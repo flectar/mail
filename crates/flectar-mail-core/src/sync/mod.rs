@@ -4,6 +4,7 @@ pub(crate) mod exchange;
 pub(crate) mod exchange_actions;
 pub mod folder_map;
 pub mod gmail;
+pub mod graph_idle;
 pub(crate) mod ingest;
 pub(crate) mod local;
 #[cfg(test)]

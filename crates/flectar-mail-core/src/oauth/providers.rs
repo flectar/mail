@@ -28,6 +28,8 @@ pub const MS_CALENDARS_SCOPE: &str = "https://graph.microsoft.com/Calendars.Read
 pub const MS_CONTACTS_SCOPE: &str = "https://graph.microsoft.com/Contacts.ReadWrite";
 /// Read-only directory lookup, independent of mail and personal contacts.
 pub const MS_DIRECTORY_SCOPE: &str = "https://graph.microsoft.com/User.ReadBasic.All";
+/// Extra scope for the optional Graph inbox listener.
+pub(crate) const MS_IMAP_SCOPE: &str = "https://outlook.office.com/IMAP.AccessAsUser.All";
 /// Reading and changing a Microsoft mailbox's settings, such as its automatic
 /// replies (#239). It needs no admin consent and works for personal accounts.
 pub const MS_MAILBOX_SETTINGS_SCOPE: &str = "https://graph.microsoft.com/MailboxSettings.ReadWrite";
@@ -76,7 +78,7 @@ pub const MICROSOFT: OAuthProviderConfig = OAuthProviderConfig {
     auth_url: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
     token_url: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
     scopes: &[
-        "https://outlook.office.com/IMAP.AccessAsUser.All",
+        MS_IMAP_SCOPE,
         "https://outlook.office.com/SMTP.Send",
         "offline_access",
         "openid",

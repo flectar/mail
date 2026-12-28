@@ -129,6 +129,36 @@ pub(crate) async fn authorize_mail(
     redirects: OAuthRedirectBrokerHandle,
     open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
 ) -> Result<OAuthOutcome> {
+    authorize_mail_with_stage(
+        provider,
+        cfg,
+        extra_scopes,
+        login_hint,
+        redirects,
+        open_url,
+        |_| {},
+    )
+    .await
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum AuthorizationStage {
+    Callback,
+    CodeExchange,
+    Identity,
+}
+
+/// Report each stage after browser launch without passing callback or token
+/// data to the observer.
+pub(crate) async fn authorize_mail_with_stage(
+    provider: Provider,
+    cfg: &OAuthProviderConfig,
+    extra_scopes: &[&str],
+    login_hint: Option<&str>,
+    redirects: OAuthRedirectBrokerHandle,
+    open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
+    mut on_stage: impl FnMut(AuthorizationStage) + Send,
+) -> Result<OAuthOutcome> {
     let mut scopes = cfg.scopes.to_vec();
     for extra in extra_scopes {
         if !scopes.contains(extra) {
@@ -210,17 +240,19 @@ pub(crate) async fn authorize_mail(
 
     tracing::info!(
         ?provider,
-        %redirect_uri,
         scopes = %scopes,
         "oauth: opening browser for sign-in"
     );
     open_url(auth_url)
         .map_err(|error| CoreError::Auth(format!("could not open sign-in browser: {error}")))?;
 
+    on_stage(AuthorizationStage::Callback);
     let code = redirect_session
         .wait(OAUTH_REDIRECT_TIMEOUT)
         .await
-        .inspect_err(|e| tracing::warn!(?provider, error = %e, "oauth: no usable callback"))?;
+        .inspect_err(|e| {
+            tracing::warn!(?provider, category = e.code(), "oauth: no usable callback")
+        })?;
     tracing::info!(?provider, "oauth: authorization code received");
     if code.state.as_deref() != Some(state.as_str()) {
         tracing::warn!(?provider, "oauth: state mismatch on callback");
@@ -249,11 +281,16 @@ pub(crate) async fn authorize_mail(
         form.push(("scope".to_string(), cfg.scopes.join(" ")));
     }
 
+    on_stage(AuthorizationStage::CodeExchange);
     let body = post_form(Owner::App, cfg.token_url, &form)
         .await
-        .inspect_err(
-            |e| tracing::warn!(?provider, error = %e, "oauth: token endpoint unreachable"),
-        )?;
+        .inspect_err(|e| {
+            tracing::warn!(
+                ?provider,
+                category = e.code(),
+                "oauth: token endpoint unreachable"
+            );
+        })?;
     let tok = parse_exchange_response(provider, &body)
         .inspect_err(|error| tracing::warn!(?provider, %error, "oauth: token exchange rejected"))?;
     super::tokens::validate_token_fields(
@@ -283,6 +320,7 @@ pub(crate) async fn authorize_mail(
             provider.as_str()
         ))
     })?;
+    on_stage(AuthorizationStage::Identity);
     let verified = super::id_token::verify(provider, id_token, &client_id, &nonce).await?;
     let microsoft_tenant = verified.tenant;
     // Microsoft profile photos require a separate Graph token and are

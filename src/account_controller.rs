@@ -504,7 +504,9 @@ pub(super) fn apply_connected_accounts(
                 keep_on_server: config.settings.keep_on_server.as_str().into(),
                 subscribed_folders_only: config.settings.subscribed_folders_only,
                 check_interval: check_interval_choice(config.settings.check_interval).into(),
-                push: config.settings.push,
+                push: config.settings.push
+                    && (account.mail_protocol != flectar_mail_core::models::MailProtocol::Graph
+                        || config.settings.graph_idle),
                 server_timeout: config
                     .settings
                     .connection

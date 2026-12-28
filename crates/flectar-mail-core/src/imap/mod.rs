@@ -1230,11 +1230,15 @@ async fn select_inner(session: &mut Session, folder: &str) -> Result<SelectedFol
 /// Open `folder` read-only (EXAMINE, RFC 9051 6.3.3): nothing done on the
 /// connection can change the mailbox, and opening it marks nothing as seen.
 pub async fn examine(session: &mut Session, folder: &str) -> Result<()> {
+    examine_count(session, folder).await.map(drop)
+}
+
+pub(crate) async fn examine_count(session: &mut Session, folder: &str) -> Result<u32> {
     with_deadline("EXAMINE", METADATA_TIMEOUT, async {
         session
             .examine(folder)
             .await
-            .map(drop)
+            .map(|info| info.exists)
             .map_err(command_error)
     })
     .await
@@ -3181,6 +3185,126 @@ pub async fn idle_wait<C>(
         unasked.take(kept);
     }
     Ok((session, outcome))
+}
+
+const IDLE_UNAVAILABLE: &str = "IDLE unavailable";
+
+fn idle_unavailable() -> CoreError {
+    CoreError::ImapRefused(IDLE_UNAVAILABLE.into())
+}
+
+pub(crate) fn is_idle_unavailable(error: &CoreError) -> bool {
+    matches!(error, CoreError::ImapRefused(reason) if reason == IDLE_UNAVAILABLE)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IdlePhase {
+    Starting,
+    Listening,
+    Finishing,
+}
+
+/// An exclusive, read-only signal session. Read the framed replies through
+/// async-imap during all three phases, including the EXISTS that its IDLE
+/// helper normally routes into a separate unsolicited queue during transitions.
+pub(crate) async fn watch_inbox_idle(
+    mut session: Session,
+    renew: Duration,
+    on_ready: impl FnOnce(),
+    mut on_change: impl FnMut(),
+) -> Result<()> {
+    use async_imap::imap_proto::{MailboxDatum, Response, Status};
+    use tokio::time::{Instant, sleep_until, timeout_at};
+
+    if !capabilities(&mut session).await?.idle {
+        logout(session).await;
+        return Err(idle_unavailable());
+    }
+    let mut count = Some(examine_count(&mut session, "INBOX").await?);
+    let mut on_ready = Some(on_ready);
+    let init_timeout = net::timeouts::scaled(METADATA_TIMEOUT);
+    let done_timeout = net::timeouts::scaled(Duration::from_secs(10));
+
+    loop {
+        let mut phase = IdlePhase::Starting;
+        let mut deadline = Instant::now() + init_timeout;
+        let tag = timeout_at(deadline, session.run_command("IDLE"))
+            .await
+            .map_err(|_| CoreError::Imap("IDLE start timed out".into()))?
+            .map_err(command_error)?;
+
+        loop {
+            let response = tokio::select! {
+                biased;
+                _ = sleep_until(deadline) => match phase {
+                    IdlePhase::Starting => return Err(CoreError::Imap("IDLE start timed out".into())),
+                    IdlePhase::Finishing => return Err(CoreError::Imap("IDLE DONE timed out".into())),
+                    IdlePhase::Listening => {
+                        phase = IdlePhase::Finishing;
+                        deadline = Instant::now() + done_timeout;
+                        timeout_at(deadline, session.run_command_untagged("DONE"))
+                            .await
+                            .map_err(|_| CoreError::Imap("IDLE DONE timed out".into()))?
+                            .map_err(command_error)?;
+                        continue;
+                    }
+                },
+                response = session.read_response() => response,
+            };
+            let response = response
+                .map_err(|error| CoreError::Imap(error.to_string()))?
+                .ok_or_else(|| CoreError::Imap("connection closed during IDLE".into()))?;
+            match response.parsed() {
+                Response::Continue { .. } if phase == IdlePhase::Starting => {
+                    phase = IdlePhase::Listening;
+                    deadline = Instant::now() + renew;
+                    if let Some(ready) = on_ready.take() {
+                        ready();
+                        // Cover the gap since Graph last saw Inbox, including
+                        // messages already counted by EXAMINE on reconnect.
+                        on_change();
+                    }
+                }
+                Response::MailboxData(MailboxDatum::Exists(exists)) => {
+                    if count.replace(*exists) != Some(*exists) {
+                        on_change();
+                    }
+                }
+                Response::Expunge(_) | Response::Vanished { .. } => count = None,
+                Response::Done {
+                    tag: received,
+                    status,
+                    outcome,
+                } if *received == tag => match status {
+                    Status::Ok if phase == IdlePhase::Finishing => {
+                        on_change();
+                        break;
+                    }
+                    Status::Bad | Status::No => {
+                        let error =
+                            refusal(ServerReply::from_outcome(*status == Status::Bad, outcome));
+                        return Err(match error {
+                            CoreError::ImapRefused(ref message)
+                                if phase == IdlePhase::Starting && !refused_for_now(message) =>
+                            {
+                                idle_unavailable()
+                            }
+                            other => other,
+                        });
+                    }
+                    _ => return Err(CoreError::Imap("server ended IDLE early".into())),
+                },
+                Response::Data {
+                    status: Status::Bye,
+                    ..
+                } => return Err(CoreError::Imap("server closed the IDLE session".into())),
+                Response::Continue { .. } | Response::Done { .. } => {
+                    return Err(CoreError::ImapParse("unexpected IDLE response".into()));
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 /// Compress a sorted UID list into an IMAP set string ("1:5,8,10:12").

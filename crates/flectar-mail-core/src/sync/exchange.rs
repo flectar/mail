@@ -25,6 +25,7 @@
 //! folders they name while the account's push setting is on (see
 //! [`push`]).
 
+mod graph_signal;
 mod push;
 mod search;
 
@@ -138,7 +139,7 @@ pub(crate) fn spawn(
     let pushed = push::Shared::default();
     let mut tasks = Vec::new();
     // New mail in seconds: the server's streaming notifications wake the
-    // sync. Graph's mail has no such signal here.
+    // sync. Graph can optionally use a dedicated read-only IDLE signal.
     if config.mail_protocol == MailProtocol::Exchange {
         tasks.push(crate::net::timeouts::spawn(push::run(
             ctx.clone(),
@@ -147,6 +148,19 @@ pub(crate) fn spawn(
             signed_in_rx,
             woken_tx,
             Arc::clone(&pushed),
+        )));
+    } else if config.provider == crate::models::Provider::Microsoft
+        && config.auth_kind == AuthKind::Oauth2
+        && !config.is_shared_mailbox()
+    {
+        tasks.push(crate::net::timeouts::spawn(graph_signal::run(
+            ctx.clone(),
+            config.clone(),
+            settings_rx.clone(),
+            signed_in_rx,
+            woken_tx,
+            Arc::clone(&pushed),
+            ctx.bus.graph_idle_reporter(config.id),
         )));
     }
     let signal = Signal {
@@ -596,6 +610,7 @@ async fn actor(
                     // The tree was read.
                     unfinished = Some(match this {
                         Scope::Everything => Scope::Everything,
+                        Scope::Inbox => Scope::Inbox,
                         Scope::Pushed(mut changes) => {
                             changes.tree = false;
                             Scope::Pushed(changes)
@@ -850,7 +865,7 @@ async fn next_wake(
         },
         _ = settings.changed() => Wake::Sync,
         _ = deadline => Wake::Due,
-        // Without a signal, as for Graph, its sender is gone.
+        // Accounts with no eligible signal have no sender.
         Some(()) = woken.recv() => Wake::Pushed,
     }
 }
@@ -906,7 +921,10 @@ async fn sync_mail(
     match client {
         Mailbox::Ews(client) if scope.tree() => sync_folders(ctx, config, client, &known).await?,
         Mailbox::Ews(_) => {}
-        Mailbox::Graph(client) => graph_folders(ctx, config.id, client, &known).await?,
+        Mailbox::Graph(client) if scope.tree() => {
+            graph_folders(ctx, config.id, client, &known).await?
+        }
+        Mailbox::Graph(_) => {}
     }
     let account_id = config.id;
     let folders = ctx
@@ -926,8 +944,10 @@ async fn sync_mail(
             let synced = repo::folders::always_synced(&folder.path, folder.role.as_deref())
                 || !config.settings.unsynced_folders.contains(&folder.path);
             let checked = checks.contains(&folder.id);
-            ((synced || checked) && (checked || scope.covers(&folder.ews_id)))
-                .then_some((folder, synced, checked))
+            ((synced || checked)
+                && (checked
+                    || scope.covers(&folder.ews_id, folder.role.as_deref() == Some(roles::INBOX))))
+            .then_some((folder, synced, checked))
         })
         .collect::<Vec<_>>();
     let is_inbox = |folder: &SyncedFolder| folder.role.as_deref() == Some(roles::INBOX);

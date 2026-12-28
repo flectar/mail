@@ -153,6 +153,7 @@ pub use privacy_consent::PrivacyConsent;
 mod oauth_browser;
 mod older_encryption;
 mod open_messages;
+mod outlook_idle;
 pub mod pdf_preview;
 mod photo_shrink;
 mod plain_text_view;
@@ -6540,6 +6541,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         &startup_state,
                         &startup_runtime,
                     );
+                    outlook_idle::bind(&app, &startup_runtime, &core.file_core().bus);
                     spawn_core_event_listener(
                         &startup_runtime,
                         core.clone(),
@@ -7668,7 +7670,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let state_for_push = Rc::clone(&state);
     let runtime_for_push = runtime.clone();
     let ui_task_tx_for_push = ui_task_tx.clone();
+    let push_urls = platform.external_urls.clone();
+    let push_intents = std::collections::HashMap::<i64, Arc<std::sync::atomic::AtomicU64>>::new();
+    let push_intents = std::cell::RefCell::new(push_intents);
     app.on_save_account_push(move |account_id, enabled| {
+        let urls = push_urls.clone();
         let Some(app) = app_weak.upgrade() else {
             return;
         };
@@ -7679,13 +7685,25 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let account_id = i64::from(account_id);
         app.set_sync_status(UiMessage::plain("Updating sync settings…"));
         let updates = ui_task_tx_for_push.clone();
+        let generation = push_intents
+            .borrow_mut()
+            .entry(account_id)
+            .or_default()
+            .clone();
+        let ticket = generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            .wrapping_add(1);
+        let save = core.set_account_push(account_id, enabled, urls);
         runtime_for_push.spawn(async move {
-            let message = match core.set_account_push(account_id, enabled).await {
+            let message = match save.await {
                 Ok(()) => UiMessage::plain("Sync settings updated."),
                 Err(error) => UiMessage::detail("Could not update sync settings: {}", error),
             };
-            // Reload either way so the switch shows the saved choice.
+            // A late permission callback must not overwrite a newer choice.
             let accounts = core.load_account_snapshot().await.ok();
+            if generation.load(std::sync::atomic::Ordering::SeqCst) != ticket {
+                return;
+            }
             let _ = updates
                 .send(UiTaskUpdate {
                     message,

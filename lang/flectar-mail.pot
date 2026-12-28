@@ -14273,11 +14273,43 @@ msgid "How often this account checks its server."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Faster inbox sync via IMAP IDLE"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Instant updates"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Off while the account checks only when you ask."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Requires full IMAP access. Only checks for Inbox changes."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Connected. IMAP signals changes and Graph downloads mail."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "IMAP access denied. Turn off and on to retry. Graph still syncs."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "IMAP IDLE unavailable. Graph still syncs."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "IMAP disconnected. Retrying while Graph syncs."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Connecting to IMAP. Graph still syncs."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "IMAP paused. Graph sync is independent."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

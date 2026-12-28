@@ -91,6 +91,8 @@ pub(super) enum Scope {
     /// The folders events named, by id, and the tree when they said it
     /// changed.
     Pushed(Changes),
+    /// Only the Inbox, resolved by role, never by IMAP UID.
+    Inbox,
 }
 
 impl Scope {
@@ -101,6 +103,7 @@ impl Scope {
                 changes.add(more);
                 Scope::Pushed(changes)
             }
+            (Scope::Inbox, Scope::Inbox) => Scope::Inbox,
             _ => Scope::Everything,
         }
     }
@@ -109,14 +112,16 @@ impl Scope {
     pub(super) fn tree(&self) -> bool {
         match self {
             Scope::Everything => true,
+            Scope::Inbox => false,
             Scope::Pushed(changes) => changes.tree,
         }
     }
 
     /// Whether the pass syncs the folder whose id is `ews_id`.
-    pub(super) fn covers(&self, ews_id: &str) -> bool {
+    pub(super) fn covers(&self, ews_id: &str, inbox: bool) -> bool {
         match self {
             Scope::Everything => true,
+            Scope::Inbox => inbox,
             Scope::Pushed(changes) => changes.folders.contains(ews_id),
         }
     }
@@ -132,6 +137,7 @@ impl Scope {
 #[derive(Debug, Default)]
 pub(super) struct Pushed {
     pub(super) changes: Changes,
+    inbox: bool,
     /// The sync must look at everything, as events may be missing.
     everything: bool,
 }
@@ -142,11 +148,17 @@ pub(super) type Shared = Arc<Mutex<Pushed>>;
 pub(super) fn take(shared: &Shared) -> Scope {
     let mut pushed = shared.lock().unwrap_or_else(PoisonError::into_inner);
     let pushed = std::mem::take(&mut *pushed);
-    if pushed.everything {
+    if pushed.everything || (pushed.inbox && !pushed.changes.is_empty()) {
         Scope::Everything
+    } else if pushed.inbox {
+        Scope::Inbox
     } else {
         Scope::Pushed(pushed.changes)
     }
+}
+
+pub(super) fn inbox(shared: &Shared) {
+    shared.lock().unwrap_or_else(PoisonError::into_inner).inbox = true;
 }
 
 /// Forget what the events told so far, as a pass of everything covers it.

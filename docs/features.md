@@ -676,6 +676,30 @@ and forwards go from the address the message reached either way.
 
 ## Microsoft Graph mail
 
+For a primary Microsoft Graph mailbox on the desktop, **Faster inbox sync via
+IMAP IDLE** in Settings → Accounts is optional and off by default. Enabling
+it requests the additional Microsoft permission `IMAP.AccessAsUser.All`.
+Microsoft grants broad IMAP access. The listener only opens the Inbox
+read-only (EXAMINE) and waits for changes. It never downloads messages or
+changes flags through IMAP. Graph continues to sync mail and send messages.
+Turning the switch off closes the listener but does not revoke consent at
+Microsoft. Each device keeps its own switch. If you sync sign-ins through
+Flectar Mail Sync, the Microsoft sign-in can still reach your other devices.
+
+If IMAP is disabled, unavailable or blocked, the normal scheduled checks
+continue. The same checks cover other folders, including mail moved by
+server rules. Manual mode disables the listener. After connecting or
+receiving a burst, the app rechecks the Inbox once more in case Graph
+has not yet caught up. A delta may return an earlier message, so a single
+result cannot cancel the follow-up. The checks share one IDLE connection
+and may increase Graph traffic. They do not replace scheduled checks.
+
+The switch records your choice. The text below it reports whether IMAP is
+connected, waiting to retry, paused, unsupported or denied. A permanent
+refusal stops automatic retries. After restoring IMAP access, turn the
+switch off and on. The setting controls incoming sync independently of
+desktop notifications, sounds and reminders.
+
 New Outlook accounts [sign in with Microsoft Graph](install.md#signing-in-to-gmail-and-outlook).
 Flectar checks each folder for changes. It searches on this device, so
 results depend on the mail history and bodies you've downloaded, and **Search

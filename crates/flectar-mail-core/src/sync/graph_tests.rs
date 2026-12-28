@@ -1653,3 +1653,74 @@ async fn a_receipt_agreed_to_goes_out_where_the_request_is_kept() {
     let sent = requests.iter().filter(|it| it.path == "/v1.0/me/sendMail");
     assert_eq!(sent.count(), 1);
 }
+
+#[tokio::test]
+async fn graph_idle_checks_inbox_delta_without_a_tree_scan_and_deduplicates() {
+    let item = message("inbox");
+    let mut f = graph_fixture(vec![
+        delta(
+            FOLDERS,
+            vec![folder("inbox", "Entrada"), folder("archive", "Archivo")],
+        ),
+        delta(INBOX, vec![]),
+        delta(ARCHIVE, vec![]),
+        count(0),
+        count(0),
+        // An IDLE notification can precede the Graph delta.
+        delta(INBOX, vec![]),
+        delta(INBOX, vec![item.clone()]),
+        count(1),
+        delta(INBOX, vec![item]),
+        count(1),
+    ])
+    .await;
+    assert!(f.pass().await.inbox_current);
+    let shared = push::Shared::default();
+    push::inbox(&shared);
+    push::inbox(&shared);
+    let scope = push::take(&shared);
+    assert_eq!(scope, Scope::Inbox);
+    assert!(!scope.tree());
+    assert!(push::take(&shared).is_empty());
+    let empty = f.pass_of(&scope, &HashSet::new()).await;
+    assert!(empty.inbox_current);
+    assert!(f.messages().await.is_empty());
+    for _ in 0..2 {
+        let pass = f.pass_of(&Scope::Inbox, &HashSet::new()).await;
+        assert!(pass.inbox_current);
+        assert_eq!(f.messages().await, [kept("Entrada", "Plan", false, true)]);
+    }
+    assert_eq!(Scope::Inbox.and(Scope::Everything), Scope::Everything);
+}
+
+#[tokio::test]
+async fn graph_idle_late_a_never_acknowledges_b() {
+    let a = message("inbox");
+    let mut b = message("inbox");
+    b["id"] = json!("second");
+    b["subject"] = json!("Second");
+    b["internetMessageId"] = json!("<second@mail.example>");
+    let mut f = graph_fixture(vec![
+        delta(FOLDERS, vec![folder("inbox", "Entrada")]),
+        delta(INBOX, vec![]),
+        count(0),
+        delta(INBOX, vec![]),
+        delta(INBOX, vec![]),
+        delta(INBOX, vec![a]),
+        count(1),
+        delta(INBOX, vec![b]),
+        count(2),
+    ])
+    .await;
+    assert!(f.pass().await.inbox_current);
+    let shared = push::Shared::default();
+    // A and its retry see nothing, B's first pass sees only A. The
+    // listener cannot prove which arrival that was, so B also retries.
+    for expected in [0, 0, 1, 2] {
+        push::inbox(&shared);
+        let scope = push::take(&shared);
+        assert_eq!(scope, Scope::Inbox);
+        assert!(f.pass_of(&scope, &HashSet::new()).await.inbox_current);
+        assert_eq!(f.messages().await.len(), expected);
+    }
+}

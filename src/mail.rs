@@ -3520,11 +3520,17 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    pub async fn set_account_push(&self, account_id: i64, push: bool) -> Result<(), String> {
-        self.core
-            .set_account_push(account_id, push)
-            .await
-            .map_err(|error| error.to_string())
+    pub fn set_account_push(
+        &self,
+        account_id: i64,
+        push: bool,
+        urls: crate::ExternalUrlOpener,
+    ) -> impl std::future::Future<Output = Result<(), String>> + Send + use<> {
+        // Register the click before handing this work to the async executor.
+        let save = self
+            .core
+            .set_push_with_consent(account_id, push, move |url| urls.open_authorization(&url));
+        async move { save.await.map_err(|error| error.to_string()) }
     }
 
     pub async fn set_account_download(&self, account_id: i64, value: &str) -> Result<(), String> {

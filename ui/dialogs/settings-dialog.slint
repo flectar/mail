@@ -551,6 +551,12 @@ component SyncServiceCard inherits Rectangle {
     }
 }
 
+// No polling. The core publishes only changes in the live IMAP connection.
+export global OutlookIdle {
+    in-out property <int> revision;
+    pure callback status(int, int) -> string;
+}
+
 export component SettingsDialog inherits Rectangle {
     in property <bool> compact: false;
     in property <[AccountRow]> connected_accounts: [];
@@ -4059,7 +4065,7 @@ export component SettingsDialog inherits Rectangle {
                                 // IMAP IDLE too, then syncs through its API (#677), and an
                                 // Exchange account for its server's streaming notifications
                                 // (#809). POP3 servers don't push.
-                                private property <bool> has-push: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "gmail" || account.mail_protocol == "exchange";
+                                private property <bool> has-push: (!root.phone-app && account.mail_protocol == "graph" && account.opened_with == "") || account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "gmail" || account.mail_protocol == "exchange";
                                 // IMAP and JMAP accounts download messages ahead of time
                                 // in the background, which this turns down or up (#253).
                                 private property <bool> has-download: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "gmail" || account.mail_protocol == "exchange" || account.mail_protocol == "graph";
@@ -4438,15 +4444,23 @@ export component SettingsDialog inherits Rectangle {
                                                 y: drop-target.check-end + drop-target.gap - 16px;
                                                 width: parent.width - self.x - 8px;
                                                 compact: root.compact;
-                                                title: @tr("Instant updates");
+                                                title: account.mail_protocol == "graph" ? @tr("Faster inbox sync via IMAP IDLE") : @tr("Instant updates");
                                                 control-shift: drop-target.switch-shift;
                                                 description: account.check_interval == "manual"
                                                     ? @tr("Off while the account checks only when you ask.")
+                                                    : account.mail_protocol == "graph" ? (!account.push
+                                                        ? @tr("Requires full IMAP access. Only checks for Inbox changes.")
+                                                        : OutlookIdle.status(account.id, OutlookIdle.revision) == "listening" ? @tr("Connected. IMAP signals changes and Graph downloads mail.")
+                                                        : OutlookIdle.status(account.id, OutlookIdle.revision) == "permission" ? @tr("IMAP access denied. Turn off and on to retry. Graph still syncs.")
+                                                        : OutlookIdle.status(account.id, OutlookIdle.revision) == "unsupported" ? @tr("IMAP IDLE unavailable. Graph still syncs.")
+                                                        : OutlookIdle.status(account.id, OutlookIdle.revision) == "retrying" ? @tr("IMAP disconnected. Retrying while Graph syncs.")
+                                                        : OutlookIdle.status(account.id, OutlookIdle.revision) == "connecting" ? @tr("Connecting to IMAP. Graph still syncs.")
+                                                        : @tr("IMAP paused. Graph sync is independent."))
                                                     : @tr("The server tells Flectar Mail of new mail as soon as it arrives.");
                                                 checked: account.push && account.check_interval != "manual";
                                                 enabled: account.check_interval != "manual";
                                                 title-color: root.body-text;
-                                                description-color: root.faint-text;
+                                                description-color: account.mail_protocol == "graph" ? root.secondary-text : root.faint-text;
                                                 toggled(checked) => { root.save_account_push(account.id, checked); }
                                             }
                                             timeout-row := SettingsSelectRow {

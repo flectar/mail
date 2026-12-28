@@ -315,6 +315,7 @@ const PER_DEVICE_ACCOUNT_SETTINGS: &[&str] = &[
     "keepOnServer",
     "checkInterval",
     "push",
+    "graphIdle",
     "security",
     "archiveRefused",
 ];
@@ -1390,6 +1391,7 @@ fn apply_account(
             // chooses otherwise here: another device may still need it.
             let mut account_settings = config.settings.clone();
             account_settings.company_directory = false;
+            account_settings.graph_idle = false;
             account_settings.keep_on_server = Default::default();
             // Signing and encrypting need this device's own keys.
             account_settings.security = Default::default();
@@ -1888,6 +1890,7 @@ fn merged_account_settings(current: &AccountSettings, synced: &AccountSettings) 
         keep_on_server: current.keep_on_server,
         check_interval: current.check_interval,
         push: current.push,
+        graph_idle: current.graph_idle && current.microsoft_tenant == synced.microsoft_tenant,
         security: current.security.clone(),
         receives_only: current.receives_only,
         archive_refused: current.archive_refused.clone(),
@@ -2648,7 +2651,12 @@ mod tests {
             .collect();
         assert_eq!(
             left_out,
-            ["archiveRefused", "microsoftTenant", "companyDirectory"]
+            [
+                "archiveRefused",
+                "graphIdle",
+                "microsoftTenant",
+                "companyDirectory"
+            ]
         );
 
         assert_eq!(
@@ -5085,11 +5093,14 @@ mod tests {
         config.settings.download = crate::models::DownloadPolicy::Everything;
         config.settings.unsynced_folders.insert("Archive".into());
         config.settings.company_directory = true;
+        config.settings.graph_idle = true;
+        assert!(!PortableAccountConfig::from(&config).settings.graph_idle);
         let body = account_body(&config, &Settings::default(), 0).unwrap();
         assert!(body["settings"].get("checkInterval").is_none(), "{body}");
         assert!(body["settings"].get("download").is_none(), "{body}");
         assert!(body["settings"].get("unsyncedFolders").is_none(), "{body}");
         assert!(body["settings"].get("companyDirectory").is_none());
+        assert!(body["settings"].get("graphIdle").is_none());
         assert!(body["settings"].get("push").is_none(), "{body}");
         assert!(
             body["settings"]["connection"].get("proxy").is_none(),
@@ -5111,13 +5122,17 @@ mod tests {
         synced.download = crate::models::DownloadPolicy::Headers;
         synced.unsynced_folders.clear();
         synced.company_directory = false;
+        synced.graph_idle = false;
         let merged = merged_account_settings(&config.settings, &synced);
         assert_eq!(merged.download, crate::models::DownloadPolicy::Everything);
         assert_eq!(merged.unsynced_folders, config.settings.unsynced_folders);
         assert!(merged.company_directory);
+        assert!(merged.graph_idle);
+        assert!(!merged_account_settings(&synced, &config.settings).graph_idle);
         let mut other = synced.clone();
         other.microsoft_tenant = Some("another-tenant".into());
         assert!(!merged_account_settings(&config.settings, &other).company_directory);
+        assert!(!merged_account_settings(&config.settings, &other).graph_idle);
         assert!(!merged_account_settings(&synced, &config.settings).company_directory);
         assert_eq!(merged.check_interval, CheckInterval::Minutes(30));
         assert!(!merged.push);

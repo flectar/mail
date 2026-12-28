@@ -38,6 +38,8 @@ pub mod files;
 pub mod foreground;
 pub mod googlecal;
 pub mod graph;
+#[cfg(test)]
+mod graph_idle_consent_tests;
 mod graph_send;
 pub mod graphcal;
 mod html_bodies;
@@ -800,8 +802,9 @@ fn restored_account(mut config: PortableAccountConfig) -> PortableAccountConfig 
         connection.certificate_exceptions.clear();
         connection.dhe_servers.clear();
     }
-    // A backup cannot opt this device into sending searches to Microsoft.
+    // A backup cannot authorize directory lookup or a new IMAP connection.
     config.settings.company_directory = false;
+    config.settings.graph_idle = false;
     config.settings.connection.proxy = net::proxy::AccountProxy::App;
     config
 }
@@ -1681,6 +1684,7 @@ pub struct Core {
     credentials: CredentialStoreHandle,
     oauth_redirects: OAuthRedirectBrokerHandle,
     handles: Arc<RwLock<HashMap<i64, AccountHandle>>>,
+    push_intents: Arc<std::sync::Mutex<HashMap<i64, Arc<PushIntentState>>>>,
     /// What each account's server asked of sync, kept while the app runs
     /// and across restarts of an account's worker.
     pace: Arc<sync::pacing::Pace>,
@@ -1761,6 +1765,77 @@ pub struct Core {
     /// that saves replaced meanwhile ([`Core::hold_draft`]).
     open_drafts: Arc<open_drafts::OpenDrafts>,
     open_messages: Arc<open_messages::OpenMessages>,
+}
+
+#[derive(Default)]
+struct PushIntentState {
+    // The writer holds this lock through the commit so a superseded choice
+    // cannot become durable after a newer choice has been registered.
+    generation: std::sync::Mutex<u64>,
+    // Serialize account removal, credential storage and worker updates, but
+    // release this lock while redeeming a token or waiting for the browser.
+    apply: tokio::sync::Mutex<()>,
+}
+
+#[derive(Clone)]
+struct PushIntent {
+    state: Arc<PushIntentState>,
+    generation: u64,
+}
+
+impl PushIntent {
+    fn is_current(&self) -> bool {
+        *self.state.generation.lock().unwrap() == self.generation
+    }
+}
+
+#[derive(Clone)]
+struct GraphIdleAccount {
+    account: Account,
+    created_at: i64,
+    tenant: Option<String>,
+}
+
+impl GraphIdleAccount {
+    fn verified_config(&self, conn: &rusqlite::Connection) -> Result<AccountConfig> {
+        let account_id = self.account.id;
+        let changed = || CoreError::NotFound("Outlook account changed or was removed".into());
+        let config = repo::accounts::get_config(conn, account_id)?.ok_or_else(changed)?;
+        let removing: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM cross_store_operations
+             WHERE kind = 'remove_account' AND account_id = ?1)",
+            [account_id],
+            |row| row.get(0),
+        )?;
+        if removing
+            || config.mail_protocol != MailProtocol::Graph
+            || config.provider != Provider::Microsoft
+            || config.auth_kind != AuthKind::Oauth2
+            || config.is_shared_mailbox()
+            || !config.email.eq_ignore_ascii_case(&self.account.email)
+            || repo::accounts::created_at(conn, account_id)? != self.created_at
+            || self
+                .tenant
+                .as_ref()
+                .is_some_and(|tenant| Some(tenant) != config.settings.microsoft_tenant.as_ref())
+        {
+            return Err(changed());
+        }
+        Ok(config)
+    }
+
+    fn matches_outcome(&self, outcome: &oauth::flow::OAuthOutcome) -> bool {
+        self.account.email.eq_ignore_ascii_case(&outcome.email)
+            && self
+                .tenant
+                .as_ref()
+                .is_none_or(|tenant| Some(tenant) == outcome.microsoft_tenant.as_ref())
+    }
+}
+
+fn graph_idle_consent_error(stage: &'static str, category: &'static str) -> CoreError {
+    tracing::warn!(stage, category, "Outlook inbox alerts update failed");
+    CoreError::Other(format!("Outlook inbox alerts: {stage} ({category})"))
 }
 
 /// Searches of the servers and the messages each found, newest search first.
@@ -2032,6 +2107,7 @@ impl Core {
             credentials,
             oauth_redirects,
             handles: Arc::new(RwLock::new(HashMap::new())),
+            push_intents: Arc::default(),
             pace: Arc::default(),
             push_hubs: Arc::default(),
             cal_tasks,
@@ -3189,6 +3265,208 @@ impl Core {
         .await
     }
 
+    fn begin_push_intent(&self, account_id: i64) -> PushIntent {
+        let state = self
+            .push_intents
+            .lock()
+            .unwrap()
+            .entry(account_id)
+            .or_default()
+            .clone();
+        let generation = {
+            let mut generation = state.generation.lock().unwrap();
+            *generation += 1;
+            *generation
+        };
+        PushIntent { state, generation }
+    }
+
+    /// The desktop switch requests the extra IMAP audience only for an
+    /// explicit opt-in. Register the choice before the returned future is
+    /// polled, so a host can dispatch it from the UI without reordering clicks.
+    pub fn set_push_with_consent<F>(
+        &self,
+        account_id: i64,
+        enabled: bool,
+        open_url: F,
+    ) -> impl std::future::Future<Output = Result<()>> + Send + use<F>
+    where
+        F: FnOnce(String) -> std::result::Result<(), String> + Send,
+    {
+        let intent = self.begin_push_intent(account_id);
+        let core = self.clone();
+        async move {
+            core.set_push_after_consent(account_id, enabled, intent, |target, intent| {
+                core.request_graph_idle_consent(target, intent, open_url)
+            })
+            .await
+        }
+    }
+
+    async fn set_push_after_consent<F, Fut>(
+        &self,
+        account_id: i64,
+        enabled: bool,
+        intent: PushIntent,
+        consent: F,
+    ) -> Result<()>
+    where
+        F: FnOnce(GraphIdleAccount, PushIntent) -> Fut + Send,
+        Fut: std::future::Future<Output = Result<()>> + Send,
+    {
+        let applying = intent.state.apply.lock().await;
+        if !intent.is_current() {
+            return Ok(());
+        }
+        let target = self
+            .db
+            .read(move |conn| {
+                let account = repo::accounts::get(conn, account_id)?
+                    .ok_or_else(|| CoreError::NotFound("account".into()))?;
+                if account.mail_protocol != MailProtocol::Graph {
+                    return Ok(None);
+                }
+                let config = repo::accounts::get_config(conn, account_id)?
+                    .ok_or_else(|| CoreError::NotFound("Outlook account".into()))?;
+                let target = GraphIdleAccount {
+                    account,
+                    created_at: repo::accounts::created_at(conn, account_id)?,
+                    tenant: config.settings.microsoft_tenant,
+                };
+                target.verified_config(conn)?;
+                Ok(Some(target))
+            })
+            .await
+            .map_err(|error| graph_idle_consent_error("account", error.code()))?;
+        let Some(target) = target else {
+            return self.set_account_push(account_id, enabled).await;
+        };
+        drop(applying);
+
+        let permission = if enabled {
+            consent(target.clone(), intent.clone()).await
+        } else {
+            Ok(())
+        };
+        let _applying = intent.state.apply.lock().await;
+        if !intent.is_current() {
+            return Ok(());
+        }
+        permission?;
+
+        let saving = intent.clone();
+        let settings = self
+            .db
+            .write(move |conn| {
+                let mut stage = "save";
+                let result: Result<Option<AccountSettings>> = (|| {
+                    let tx = conn.transaction()?;
+                    let mut config = target.verified_config(&tx)?;
+                    config.settings.graph_idle = enabled;
+                    config.settings.push = enabled;
+                    repo::accounts::set_settings(&tx, account_id, &config.settings)?;
+
+                    stage = "readback";
+                    let saved = target.verified_config(&tx)?.settings;
+                    if saved.graph_idle != enabled || saved.push != enabled {
+                        return Err(CoreError::Other("Outlook alert setting differs".into()));
+                    }
+
+                    stage = "save";
+                    let generation = saving.state.generation.lock().unwrap();
+                    if *generation != saving.generation {
+                        return Ok(None);
+                    }
+                    tx.commit()?;
+                    Ok(Some(saved))
+                })();
+                result.map_err(|error| graph_idle_consent_error(stage, error.code()))
+            })
+            .await?;
+        if let Some(settings) = settings {
+            self.notify_sync_settings_changed(account_id, settings)
+                .await;
+            tracing::info!(enabled, "Outlook inbox alert setting saved and verified");
+        }
+        Ok(())
+    }
+
+    async fn request_graph_idle_consent(
+        &self,
+        target: GraphIdleAccount,
+        intent: PushIntent,
+        open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
+    ) -> Result<()> {
+        self.credentials.ask_again();
+        let account_id = target.account.id;
+        let scope = sync::graph_idle::IMAP_SCOPE;
+        let exchange = || {
+            self.tokens
+                .access_token_for_scope(account_id, Provider::Microsoft, scope)
+        };
+        if !intent.is_current() {
+            return Ok(());
+        }
+        match exchange().await {
+            Ok(_) => return Ok(()),
+            Err(CoreError::NeedsReauth) => {}
+            Err(error) => return Err(graph_idle_consent_error("permission check", error.code())),
+        }
+        if !intent.is_current() {
+            return Ok(());
+        }
+
+        use oauth::flow::AuthorizationStage;
+        let mut stage = "authorization";
+        let outcome = self
+            .authorize_graph_feature(
+                &target.account,
+                &[scope],
+                |url| {
+                    if !intent.is_current() {
+                        return Err("Outlook inbox alert choice changed".into());
+                    }
+                    open_url(url)
+                },
+                |phase| {
+                    stage = match phase {
+                        AuthorizationStage::Callback => "callback",
+                        AuthorizationStage::CodeExchange => "code exchange",
+                        AuthorizationStage::Identity => "identity",
+                    };
+                },
+            )
+            .await;
+        {
+            let _applying = intent.state.apply.lock().await;
+            if !intent.is_current() {
+                return Ok(());
+            }
+            let outcome = outcome.map_err(|error| graph_idle_consent_error(stage, error.code()))?;
+            if !target.matches_outcome(&outcome) {
+                return Err(graph_idle_consent_error("identity", "different_account"));
+            }
+            let account = target.clone();
+            self.db
+                .read(move |conn| account.verified_config(conn))
+                .await
+                .map_err(|error| graph_idle_consent_error("account", error.code()))?;
+            self.store_sign_in(&target.account, outcome)
+                .await
+                .map_err(|error| graph_idle_consent_error("credential save", error.code()))?;
+        }
+
+        // A successful browser callback granted a mail token. Prove that a
+        // separate token can actually be minted for the IMAP audience.
+        if !intent.is_current() {
+            return Ok(());
+        }
+        exchange()
+            .await
+            .map(|_| ())
+            .map_err(|error| graph_idle_consent_error("permission exchange", error.code()))
+    }
+
     /// Choose whether an IMAP, JMAP, Gmail or Exchange account's server
     /// tells of new mail as it arrives (IMAP IDLE, JMAP's event source; #677
     /// for Gmail, #809 for Exchange), or the account checks at its interval
@@ -3610,11 +3888,16 @@ impl Core {
                 Ok(config.settings)
             })
             .await?;
+        self.notify_sync_settings_changed(account_id, settings)
+            .await;
+        Ok(())
+    }
+
+    async fn notify_sync_settings_changed(&self, account_id: i64, settings: AccountSettings) {
         if let Some(handle) = self.handles.read().await.get(&account_id).cloned() {
             handle.update_settings(settings);
             handle.send(SyncCmd::RunActions);
         }
-        Ok(())
     }
 
     /// Choose how an account's messages start: formatted or as plain text, and whether
@@ -5337,10 +5620,12 @@ impl Core {
         if respelled {
             self.restart_actor(account_id).await;
         }
-        if stored.is_ok() {
-            self.share_fresh_sign_in(account_id).await;
+        if let Some(settings) = stored? {
+            self.notify_sync_settings_changed(account_id, settings)
+                .await;
         }
-        stored
+        self.share_fresh_sign_in(account_id).await;
+        Ok(())
     }
 
     /// Keep `email`, as the provider spells it, as the account's address.
@@ -5469,6 +5754,11 @@ impl Core {
     /// beside them is for [`Self::finish_removal`]: the account is gone also
     /// when its files or the keyring keep something for now.
     async fn remove_from_stores(&self, account_id: i64) -> Result<()> {
+        // The durable removal note already refuses new consent. Invalidate
+        // pending consent and let any credential save already underway finish
+        // before discarding this account's tokens.
+        let intent = self.begin_push_intent(account_id);
+        drop(intent.state.apply.lock().await);
         let _files_guard = self.file_work_lock.lock().await;
         // No worker starts from here on (see `may_run_worker`), so the lock
         // isn't held for the rest, which can be slow. A removal that fails
@@ -15348,22 +15638,33 @@ impl Core {
         scopes: &[&str],
         open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
     ) -> Result<()> {
+        let outcome = self
+            .authorize_graph_feature(account, scopes, open_url, |_| {})
+            .await?;
+        self.store_sign_in(account, outcome).await
+    }
+
+    async fn authorize_graph_feature(
+        &self,
+        account: &Account,
+        scopes: &[&str],
+        open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
+        on_stage: impl FnMut(oauth::flow::AuthorizationStage) + Send,
+    ) -> Result<oauth::flow::OAuthOutcome> {
         credentials::check_available_async(self.credentials.clone()).await?;
         let cfg = oauth::providers::for_mail(account.provider, account.mail_protocol)
             .ok_or_else(|| CoreError::Auth("unsupported mail sign-in".into()))?;
-        let outcome = tokio::select! {
-            r = oauth::flow::authorize_mail(
+        tokio::select! {
+            r = oauth::flow::authorize_mail_with_stage(
                 Provider::Microsoft, cfg,
                 scopes,
                 Some(&account.email),
                 self.oauth_redirects.clone(),
                 open_url,
-            ) => r?,
-            _ = self.oauth_cancel.notified() => {
-                return Err(CoreError::Auth("sign-in cancelled".into()));
-            }
-        };
-        self.store_sign_in(account, outcome).await
+                on_stage,
+            ) => r,
+            _ = self.oauth_cancel.notified() => Err(CoreError::Auth("sign-in cancelled".into())),
+        }
     }
 
     /// Create a Microsoft Teams online meeting for a Microsoft account and
@@ -27375,6 +27676,7 @@ mod account_backup_import_tests {
                 ..config
             };
             config.settings.company_directory = true;
+            config.settings.graph_idle = true;
             config.settings.connection.trusted_certificate_pem =
                 crate::sieve::test_server::CERT.into();
             config
@@ -27413,6 +27715,7 @@ mod account_backup_import_tests {
         ] {
             let config = restored(email);
             assert!(!config.settings.company_directory);
+            assert!(!config.settings.graph_idle);
             assert_eq!(config.mail_protocol, servers.mail_protocol);
             let connection = &config.settings.connection;
             assert_eq!(

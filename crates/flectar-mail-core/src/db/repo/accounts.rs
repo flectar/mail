@@ -659,20 +659,28 @@ pub fn update_oauth_identity(
 
 /// Keeps the tenant a Microsoft account signed in from, when its sign-in
 /// named one; see [`AccountSettings::microsoft_tenant`].
-pub fn set_microsoft_tenant(conn: &Connection, id: i64, tenant: Option<&str>) -> Result<()> {
+pub fn set_microsoft_tenant(
+    conn: &Connection,
+    id: i64,
+    tenant: Option<&str>,
+) -> Result<Option<AccountSettings>> {
     let Some(tenant) = tenant else {
-        return Ok(());
+        return Ok(None);
     };
     let Some(mut config) = get_config(conn, id)? else {
-        return Ok(());
+        return Ok(None);
     };
     if config.settings.microsoft_tenant.as_deref() == Some(tenant) {
-        return Ok(());
+        return Ok(None);
     }
-    // Permission to send searches to one organization never carries over.
+    // Neither directory searches nor IMAP access carry across organizations.
+    // An already running IMAP listener needs this change immediately.
+    let was_listening = config.settings.graph_idle;
     config.settings.company_directory = false;
+    config.settings.graph_idle = false;
     config.settings.microsoft_tenant = Some(tenant.to_owned());
-    set_settings(conn, id, &config.settings)
+    set_settings(conn, id, &config.settings)?;
+    Ok(was_listening.then_some(config.settings))
 }
 
 /// Stores the spelling of an OAuth account's address that its provider

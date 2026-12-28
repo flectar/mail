@@ -30,19 +30,26 @@ enum MailGrant {
     GraphContacts,
     GraphDirectory,
     GraphFiles,
+    ImapIdle,
     GraphSubmission(crate::SendPermission),
 }
 
 type MailTokenCache = HashMap<(i64, MailGrant), CachedToken>;
 
+#[derive(Default)]
+struct AccountRefreshLocks {
+    /// The sign-in generation also changes when the provider reuses the refresh token.
+    credentials: Mutex<u64>,
+    imap_idle: Mutex<()>,
+}
+
 #[derive(Clone)]
 pub struct TokenProvider {
     cache: Arc<Mutex<MailTokenCache>>,
-    /// OAuth providers can rotate refresh tokens. Serialize refresh-token
-    /// grants per account so a mail refresh and a Microsoft Graph refresh can
-    /// never race and persist different generations. Accounts remain fully
-    /// independent, so one throttled tenant cannot block every mailbox.
-    refresh_locks: Arc<Mutex<HashMap<i64, Arc<Mutex<()>>>>>,
+    /// Serialize updates to each account's rotating refresh token. The IMAP
+    /// watcher releases this lock during the scoped request so Graph can
+    /// renew, then checks that its credentials still match before committing.
+    refresh_locks: Arc<Mutex<HashMap<i64, Arc<AccountRefreshLocks>>>>,
     credentials: CredentialStoreHandle,
     oauth_platform: OAuthRedirectBrokerHandle,
     /// Where an account's address is read, which a platform refresh names
@@ -62,7 +69,7 @@ const OAUTH_CREDENTIAL_VERSION: u8 = 1;
 /// Fixed diagnostic used to recognize a confirmed rejection in device sync.
 pub(crate) const TOKEN_REFRESH_REJECTED: &str = "OAuth provider rejected the token refresh";
 
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 struct OAuthCredentialBundle {
     version: u8,
     refresh_token: String,
@@ -253,6 +260,23 @@ struct TokenResponse {
     expires_in: Option<i64>,
     #[serde(default)]
     refresh_token: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
+}
+
+fn imap_scope_granted(scope: Option<&str>) -> bool {
+    // An omitted scope means the server issued what was requested. Microsoft
+    // can return the permission by name or with its Outlook resource prefix.
+    scope.is_none_or(|scopes| {
+        scopes.split_ascii_whitespace().any(|scope| {
+            matches!(
+                scope,
+                providers::MS_IMAP_SCOPE
+                    | "IMAP.AccessAsUser.All"
+                    | "https://outlook.office365.com/IMAP.AccessAsUser.All"
+            )
+        })
+    })
 }
 
 impl TokenProvider {
@@ -328,12 +352,24 @@ impl TokenProvider {
             .retain(|(owner, _), token| *owner != account_id || token.access_token != rejected);
     }
 
+    /// Discard only the IMAP watcher's access token if the server rejected it.
+    pub(crate) async fn invalidate_rejected_imap_token(&self, account_id: i64, rejected: &str) {
+        let mut cache = self.cache.lock().await;
+        let key = (account_id, MailGrant::ImapIdle);
+        if cache
+            .get(&key)
+            .is_some_and(|token| token.access_token == rejected)
+        {
+            cache.remove(&key);
+        }
+    }
+
     /// Remove all in-memory secrets and synchronization state for an account
     /// before its durable credentials are deleted.
     pub async fn forget_account(&self, account_id: i64) {
-        let refresh_lock = self.refresh_locks.lock().await.get(&account_id).cloned();
-        let _refresh_guard = match refresh_lock.as_ref() {
-            Some(lock) => Some(lock.lock().await),
+        let locks = self.refresh_locks.lock().await.get(&account_id).cloned();
+        let _refresh_guard = match locks.as_ref() {
+            Some(locks) => Some(locks.credentials.lock().await),
             None => None,
         };
         self.cache
@@ -354,8 +390,8 @@ impl TokenProvider {
         client_secret: Option<String>,
     ) -> Result<()> {
         validate_token_fields(&access_token, expires_in, refresh_token.as_deref())?;
-        let refresh_lock = self.refresh_lock(account_id).await;
-        let _refresh_guard = refresh_lock.lock().await;
+        let locks = self.account_refresh_locks(account_id).await;
+        let mut generation = locks.credentials.lock().await;
         let client_secret = client_secret.filter(|secret| !secret.trim().is_empty());
         let bundle = match refresh_token {
             Some(refresh_token) => OAuthCredentialBundle {
@@ -390,6 +426,7 @@ impl TokenProvider {
         };
         validate_oauth_credentials(&bundle)?;
         self.store_oauth_credentials(account_id, &bundle).await?;
+        *generation = generation.wrapping_add(1);
         self.remove_legacy_oauth_credentials(account_id).await;
         let expires_at_ms = token_expiry_ms(expires_in);
         let mut cache = self.cache.lock().await;
@@ -416,8 +453,8 @@ impl TokenProvider {
         issuer: TokenIssuer,
     ) -> Result<()> {
         validate_token_fields(&access_token, expires_in, Some(&refresh_token))?;
-        let refresh_lock = self.refresh_lock(account_id).await;
-        let _refresh_guard = refresh_lock.lock().await;
+        let locks = self.account_refresh_locks(account_id).await;
+        let mut generation = locks.credentials.lock().await;
         let bundle = OAuthCredentialBundle {
             version: OAUTH_CREDENTIAL_VERSION,
             refresh_token,
@@ -427,6 +464,7 @@ impl TokenProvider {
         };
         validate_oauth_credentials(&bundle)?;
         self.store_oauth_credentials(account_id, &bundle).await?;
+        *generation = generation.wrapping_add(1);
         let mut cache = self.cache.lock().await;
         cache.retain(|(owner, _), _| *owner != account_id);
         cache.insert(
@@ -497,8 +535,8 @@ impl TokenProvider {
     }
 
     pub(crate) async fn forget_graph_directory(&self, account_id: i64) {
-        let lock = self.refresh_lock(account_id).await;
-        let _guard = lock.lock().await;
+        let locks = self.account_refresh_locks(account_id).await;
+        let _guard = locks.credentials.lock().await;
         self.cache
             .lock()
             .await
@@ -513,8 +551,8 @@ impl TokenProvider {
     }
 
     pub(crate) async fn forget_graph_files(&self, account_id: i64) {
-        let lock = self.refresh_lock(account_id).await;
-        let _guard = lock.lock().await;
+        let locks = self.account_refresh_locks(account_id).await;
+        let _guard = locks.credentials.lock().await;
         self.cache
             .lock()
             .await
@@ -542,6 +580,22 @@ impl TokenProvider {
         );
     }
 
+    async fn cached_access_token(&self, account_id: i64, grant: MailGrant) -> Option<String> {
+        // The optional watcher can reuse the token up to the provider expiry
+        // buffer already applied by token_expiry_ms.
+        let margin_ms = if grant == MailGrant::ImapIdle {
+            0
+        } else {
+            5 * 60 * 1000
+        };
+        self.cache
+            .lock()
+            .await
+            .get(&(account_id, grant))
+            .filter(|token| token.expires_at_ms - crate::models::now_ms() > margin_ms)
+            .map(|token| token.access_token.clone())
+    }
+
     async fn cached_mail_token(
         &self,
         account_id: i64,
@@ -549,26 +603,30 @@ impl TokenProvider {
         provider: Provider,
         config: Option<&OAuthProviderConfig>,
     ) -> Result<String> {
-        {
-            let cache = self.cache.lock().await;
-            if let Some(tok) = cache.get(&(account_id, grant))
-                && tok.expires_at_ms - crate::models::now_ms() > 5 * 60 * 1000
-            {
-                return Ok(tok.access_token.clone());
-            }
+        if let Some(token) = self.cached_access_token(account_id, grant).await {
+            return Ok(token);
         }
 
-        let refresh_lock = self.refresh_lock(account_id).await;
-        let _refresh_guard = refresh_lock.lock().await;
+        let locks = self.account_refresh_locks(account_id).await;
+        if grant == MailGrant::ImapIdle {
+            return self
+                .imap_idle_token(account_id, &locks, |oauth| async move {
+                    Self::request_scoped(
+                        account_id,
+                        &providers::MICROSOFT,
+                        providers::MS_IMAP_SCOPE,
+                        &oauth,
+                    )
+                    .await
+                })
+                .await;
+        }
+
+        let _refresh_guard = locks.credentials.lock().await;
         // Another caller may have refreshed while this task waited for the
         // account lock. Recheck before touching the provider.
-        {
-            let cache = self.cache.lock().await;
-            if let Some(tok) = cache.get(&(account_id, grant))
-                && tok.expires_at_ms - crate::models::now_ms() > 5 * 60 * 1000
-            {
-                return Ok(tok.access_token.clone());
-            }
+        if let Some(token) = self.cached_access_token(account_id, grant).await {
+            return Ok(token);
         }
         let refreshed = match grant {
             MailGrant::GraphDirectory => {
@@ -596,6 +654,79 @@ impl TokenProvider {
         Ok(refreshed.access_token)
     }
 
+    async fn imap_idle_token<F>(
+        &self,
+        account_id: i64,
+        locks: &Arc<AccountRefreshLocks>,
+        request: impl FnOnce(OAuthCredentialBundle) -> F,
+    ) -> Result<String>
+    where
+        F: Future<Output = Result<TokenResponse>>,
+    {
+        let _imap_guard = locks.imap_idle.lock().await;
+        if let Some(token) = self
+            .cached_access_token(account_id, MailGrant::ImapIdle)
+            .await
+        {
+            return Ok(token);
+        }
+        let (oauth, generation) = {
+            let generation = locks.credentials.lock().await;
+            self.check_imap_refresh_account(account_id, locks).await?;
+            let oauth = self
+                .oauth_credentials(account_id, Some(Provider::Microsoft))
+                .await?;
+            (oauth, *generation)
+        };
+
+        // The provider call has a hard deadline in post_form. Graph and
+        // interactive sign-in can proceed while the server replies.
+        let response = request(oauth.clone()).await;
+
+        let current_generation = locks.credentials.lock().await;
+        self.check_imap_refresh_account(account_id, locks).await?;
+        let current = self
+            .oauth_credentials(account_id, Some(Provider::Microsoft))
+            .await?;
+        if *current_generation != generation || current != oauth {
+            // A new sign-in or a concurrent refresh superseded this request.
+            // Ignore the obsolete result, including any failure it returned.
+            return Err(CoreError::Network(
+                "OAuth credentials changed during IMAP token refresh".into(),
+            ));
+        }
+        let response = response?;
+        if !imap_scope_granted(response.scope.as_deref()) {
+            return Err(CoreError::NeedsReauth);
+        }
+        let refreshed = self
+            .finish_scoped_refresh(account_id, oauth, response)
+            .await?;
+        self.cache
+            .lock()
+            .await
+            .insert((account_id, MailGrant::ImapIdle), refreshed.clone());
+        Ok(refreshed.access_token)
+    }
+
+    async fn check_imap_refresh_account(
+        &self,
+        account_id: i64,
+        locks: &Arc<AccountRefreshLocks>,
+    ) -> Result<()> {
+        if self
+            .refresh_locks
+            .lock()
+            .await
+            .get(&account_id)
+            .is_some_and(|current| Arc::ptr_eq(current, locks))
+        {
+            Ok(())
+        } else {
+            Err(CoreError::NotFound(format!("account {account_id}")))
+        }
+    }
+
     /// Mint a token for optional features, such as a Microsoft calendar,
     /// without replacing the cached mail token or changing its audience.
     ///
@@ -609,10 +740,11 @@ impl TokenProvider {
         provider: Provider,
         scope: &str,
     ) -> Result<String> {
-        // Frequent lookups and contact sync use independent, narrow grants.
+        // Frequently reused optional tokens have independent, narrow grants.
         let grant = match scope {
             providers::MS_DIRECTORY_SCOPE => Some(MailGrant::GraphDirectory),
             providers::MS_CONTACTS_SCOPE => Some(MailGrant::GraphContacts),
+            providers::MS_IMAP_SCOPE => Some(MailGrant::ImapIdle),
             _ => None,
         };
         if provider == Provider::Microsoft
@@ -622,8 +754,8 @@ impl TokenProvider {
                 .cached_mail_token(account_id, grant, provider, None)
                 .await;
         }
-        let refresh_lock = self.refresh_lock(account_id).await;
-        let _refresh_guard = refresh_lock.lock().await;
+        let locks = self.account_refresh_locks(account_id).await;
+        let _refresh_guard = locks.credentials.lock().await;
         Ok(self
             .refresh_scoped(account_id, provider, scope)
             .await?
@@ -639,12 +771,25 @@ impl TokenProvider {
     ) -> Result<CachedToken> {
         let cfg =
             for_provider(provider).ok_or_else(|| CoreError::Auth("not an oauth account".into()))?;
-        let mut oauth = self.oauth_credentials(account_id, Some(provider)).await?;
+        let oauth = self.oauth_credentials(account_id, Some(provider)).await?;
+        let response = Self::request_scoped(account_id, cfg, scope, &oauth).await?;
+        self.finish_scoped_refresh(account_id, oauth, response)
+            .await
+    }
+
+    async fn request_scoped(
+        account_id: i64,
+        cfg: &OAuthProviderConfig,
+        scope: &str,
+        oauth: &OAuthCredentialBundle,
+    ) -> Result<TokenResponse> {
         #[cfg(test)]
         if let Some(granted) = crate::graph::test_server::granted(&oauth.refresh_token, scope) {
-            return Ok(CachedToken {
+            return Ok(TokenResponse {
                 access_token: granted?,
-                expires_at_ms: token_expiry_ms(Some(3600)),
+                expires_in: Some(3600),
+                refresh_token: None,
+                scope: None,
             });
         }
 
@@ -660,8 +805,16 @@ impl TokenProvider {
         }
 
         let body = post_form(Owner::Account(account_id), cfg.token_url, &form).await?;
-        let tok: TokenResponse =
-            serde_json::from_str(&body).map_err(|_| refresh_response_error(&body, true))?;
+        serde_json::from_str(&body).map_err(|_| refresh_response_error(&body, true))
+    }
+
+    /// The caller holds the account's credentials lock.
+    async fn finish_scoped_refresh(
+        &self,
+        account_id: i64,
+        mut oauth: OAuthCredentialBundle,
+        tok: TokenResponse,
+    ) -> Result<CachedToken> {
         validate_token_fields(
             &tok.access_token,
             tok.expires_in,
@@ -904,12 +1057,12 @@ impl TokenProvider {
         }
     }
 
-    async fn refresh_lock(&self, account_id: i64) -> Arc<Mutex<()>> {
+    async fn account_refresh_locks(&self, account_id: i64) -> Arc<AccountRefreshLocks> {
         self.refresh_locks
             .lock()
             .await
             .entry(account_id)
-            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .or_default()
             .clone()
     }
 }
@@ -1152,6 +1305,162 @@ mod tests {
                 .lock()
                 .await
                 .contains_key(&(17, MailGrant::Primary))
+        );
+    }
+
+    async fn microsoft_token_provider(
+        directory: &std::path::Path,
+        refresh_token: &str,
+    ) -> TokenProvider {
+        let credentials: CredentialStoreHandle = Arc::new(
+            credentials::DevelopmentFileCredentialStore::new(directory.join("credentials.json")),
+        );
+        let provider = TokenProvider::new(
+            credentials,
+            Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+        );
+        provider
+            .store_initial(
+                17,
+                "initial-graph-token".into(),
+                Some(3600),
+                Some(refresh_token.into()),
+                "test-client".into(),
+                None,
+            )
+            .await
+            .unwrap();
+        provider
+    }
+
+    #[test]
+    fn explicit_scopes_must_grant_imap() {
+        assert!(imap_scope_granted(None));
+        assert!(imap_scope_granted(Some(providers::MS_IMAP_SCOPE)));
+        assert!(imap_scope_granted(Some("IMAP.AccessAsUser.All")));
+        assert!(imap_scope_granted(Some(
+            "https://outlook.office365.com/IMAP.AccessAsUser.All offline_access"
+        )));
+        assert!(!imap_scope_granted(Some("")));
+        assert!(!imap_scope_granted(Some(
+            "https://graph.microsoft.com/IMAP.AccessAsUser.All offline_access"
+        )));
+        assert!(!imap_scope_granted(Some("Mail.ReadWrite offline_access")));
+    }
+
+    #[tokio::test]
+    async fn imap_idle_reuses_until_expiry_and_invalidates_only_its_rejected_token() {
+        let directory = tempfile::tempdir().unwrap();
+        let refresh = "imap-idle-cache-test-refresh";
+        let provider = microsoft_token_provider(directory.path(), refresh).await;
+        let scope = providers::MS_IMAP_SCOPE;
+        let get_imap = || provider.access_token_for_scope(17, Provider::Microsoft, scope);
+        let grant = |token: Option<&str>| crate::graph::test_server::grant(refresh, scope, token);
+
+        grant(Some("first-imap-token"));
+        assert_eq!(get_imap().await.unwrap(), "first-imap-token");
+        // A new grant would now fail, so this token can only come from cache.
+        grant(None);
+        assert_eq!(get_imap().await.unwrap(), "first-imap-token");
+        provider
+            .cache
+            .lock()
+            .await
+            .get_mut(&(17, MailGrant::ImapIdle))
+            .unwrap()
+            .expires_at_ms = 0;
+        assert!(matches!(get_imap().await, Err(CoreError::NeedsReauth)));
+        grant(Some("second-imap-token"));
+        assert_eq!(get_imap().await.unwrap(), "second-imap-token");
+
+        provider
+            .invalidate_rejected_imap_token(17, "first-imap-token")
+            .await;
+        grant(None);
+        assert_eq!(get_imap().await.unwrap(), "second-imap-token");
+        provider
+            .invalidate_rejected_imap_token(17, "second-imap-token")
+            .await;
+        assert!(matches!(get_imap().await, Err(CoreError::NeedsReauth)));
+        assert_eq!(
+            provider.graph_mail_token(17).await.unwrap(),
+            "initial-graph-token"
+        );
+    }
+
+    #[tokio::test]
+    async fn pending_imap_refresh_allows_graph_and_cannot_overwrite_a_new_sign_in() {
+        use tokio::sync::oneshot;
+        use tokio::time::{Duration, timeout};
+
+        let directory = tempfile::tempdir().unwrap();
+        let old_refresh = "imap-idle-race-test-refresh";
+        let provider = microsoft_token_provider(directory.path(), old_refresh).await;
+        provider.invalidate(17).await;
+        crate::graph::test_server::grant(old_refresh, "", Some("refreshed-graph-token"));
+        crate::graph::test_server::grant(old_refresh, providers::MS_IMAP_SCOPE, None);
+
+        let (started, requesting) = oneshot::channel();
+        let (reply, response) = oneshot::channel();
+        let worker = provider.clone();
+        let imap = tokio::spawn(async move {
+            let locks = worker.account_refresh_locks(17).await;
+            worker
+                .imap_idle_token(17, &locks, |_| async move {
+                    started.send(()).unwrap();
+                    response.await.unwrap();
+                    Ok(TokenResponse {
+                        access_token: "obsolete-imap-token".into(),
+                        expires_in: Some(3600),
+                        refresh_token: Some("obsolete-rotation".into()),
+                        scope: Some(providers::MS_IMAP_SCOPE.into()),
+                    })
+                })
+                .await
+        });
+        requesting.await.unwrap();
+
+        // The IMAP request hasn't returned, and Graph has to refresh.
+        assert_eq!(
+            timeout(Duration::from_secs(10), provider.graph_mail_token(17))
+                .await
+                .unwrap()
+                .unwrap(),
+            "refreshed-graph-token"
+        );
+        // A sign-in can retain the same stored refresh token.
+        provider
+            .store_initial(
+                17,
+                "new-sign-in-token".into(),
+                Some(3600),
+                None,
+                "test-client".into(),
+                None,
+            )
+            .await
+            .unwrap();
+        reply.send(()).unwrap();
+        assert!(matches!(imap.await.unwrap(), Err(CoreError::Network(_))));
+
+        // A later refresh uses the retained credentials and doesn't pick up
+        // the stale IMAP response or its refresh token.
+        crate::graph::test_server::grant(
+            old_refresh,
+            providers::MS_IMAP_SCOPE,
+            Some("new-imap-token"),
+        );
+        crate::graph::test_server::grant("obsolete-rotation", providers::MS_IMAP_SCOPE, None);
+        assert_eq!(
+            provider
+                .access_token_for_scope(17, Provider::Microsoft, providers::MS_IMAP_SCOPE)
+                .await
+                .unwrap(),
+            "new-imap-token"
+        );
+        assert_eq!(
+            provider.graph_mail_token(17).await.unwrap(),
+            "new-sign-in-token"
         );
     }
 

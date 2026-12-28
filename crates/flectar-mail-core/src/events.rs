@@ -250,12 +250,16 @@ const _: () = assert!(
 #[derive(Clone)]
 pub struct EventBus {
     tx: broadcast::Sender<CoreEvent>,
+    graph_idle: tokio::sync::watch::Sender<GraphIdleSnapshot>,
 }
 
 impl EventBus {
     pub fn new() -> Self {
         let (tx, _) = broadcast::channel(EVENT_BUS_CAPACITY);
-        EventBus { tx }
+        EventBus {
+            tx,
+            graph_idle: tokio::sync::watch::Sender::default(),
+        }
     }
 
     pub fn emit(&self, ev: CoreEvent) {
@@ -283,4 +287,97 @@ impl Default for EventBus {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Live status only. Consent is persisted separately; neither a saved
+/// preference nor successful Graph sync implies an active IMAP session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphIdleState {
+    Connecting,
+    Listening,
+    Retrying,
+    Permission,
+    Unsupported,
+    Paused,
+}
+
+#[derive(Clone, Default)]
+pub struct GraphIdleSnapshot(std::collections::BTreeMap<i64, (u64, GraphIdleState)>);
+
+impl GraphIdleSnapshot {
+    pub fn get(&self, id: i64) -> Option<GraphIdleState> {
+        self.0.get(&id).map(|v| v.1)
+    }
+}
+
+/// Each worker owns its entry, including across cancellation and replacement.
+pub(crate) struct GraphIdleReporter {
+    tx: tokio::sync::watch::Sender<GraphIdleSnapshot>,
+    id: i64,
+    generation: u64,
+}
+
+impl GraphIdleReporter {
+    pub(crate) fn set(&self, state: GraphIdleState) {
+        self.tx.send_if_modified(|map| {
+            let Some((generation, current)) = map.0.get_mut(&self.id) else {
+                return false;
+            };
+            if *generation != self.generation || *current == state {
+                return false;
+            }
+            *current = state;
+            true
+        });
+    }
+}
+
+impl Drop for GraphIdleReporter {
+    fn drop(&mut self) {
+        self.tx.send_if_modified(|map| {
+            if map
+                .0
+                .get(&self.id)
+                .is_some_and(|entry| entry.0 == self.generation)
+            {
+                map.0.remove(&self.id);
+                return true;
+            }
+            false
+        });
+    }
+}
+
+impl EventBus {
+    pub fn graph_idle_states(&self) -> tokio::sync::watch::Receiver<GraphIdleSnapshot> {
+        self.graph_idle.subscribe()
+    }
+
+    pub(crate) fn graph_idle_reporter(&self, id: i64) -> GraphIdleReporter {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let generation = NEXT.fetch_add(1, Ordering::Relaxed);
+        self.graph_idle.send_modify(|map| {
+            map.0.insert(id, (generation, GraphIdleState::Paused));
+        });
+        GraphIdleReporter {
+            tx: self.graph_idle.clone(),
+            id,
+            generation,
+        }
+    }
+}
+
+#[test]
+fn old_idle_worker_cannot_clear_or_mark_new_session_connected() {
+    let bus = EventBus::new();
+    let states = bus.graph_idle_states();
+    let first = bus.graph_idle_reporter(1);
+    let second = bus.graph_idle_reporter(1);
+    second.set(GraphIdleState::Permission);
+    first.set(GraphIdleState::Listening);
+    drop(first);
+    assert_eq!(states.borrow().get(1), Some(GraphIdleState::Permission));
+    drop(second);
+    assert_eq!(states.borrow().get(1), None);
 }

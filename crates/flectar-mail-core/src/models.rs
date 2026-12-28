@@ -714,6 +714,9 @@ pub struct AccountSettings {
     /// listen either.
     #[serde(default = "push_default")]
     pub push: bool,
+    /// Explicit consent to an additional IMAP connection for Graph.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub graph_idle: bool,
     /// Copies every message written from the account starts with, whichever
     /// sender identity it's from (#252).
     #[serde(default)]
@@ -835,6 +838,7 @@ impl AccountSettings {
             subscribed_folders_only: false,
             check_interval: CheckInterval::App,
             push: push_default(),
+            graph_idle: false,
             folder_roles: std::collections::BTreeMap::new(),
             hidden_folders: std::collections::BTreeSet::new(),
             favorite_folders: std::collections::BTreeMap::new(),
@@ -1554,6 +1558,7 @@ impl From<&AccountConfig> for PortableAccountConfig {
             settings: {
                 let mut settings = config.settings.clone();
                 settings.company_directory = false;
+                settings.graph_idle = false;
                 settings.archive_refused = None;
                 // A proxy belongs to the network a device is on, so an
                 // account moving to another device leaves its own behind.
