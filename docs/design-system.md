@@ -1275,8 +1275,9 @@ all of them are made in the same way:
 
 - On a computer the picture is the window alone, cut at its edge without its shadow.
   A window with round corners keeps them, clear outside, and one with square corners
-  stays square. The corners come from the system's own photograph of the window or,
-  on Windows, from two photographs, on black and on white. On Windows the thin border
+  stays square. How clear the corners are comes from the system's own
+  photograph of the window or, on Windows, from two photographs, on black and on
+  white. On Windows the thin border
   around the window is cut away too.
 - Every such picture is 1320 x 800 points at two pixels each, which is 2640 x 1600
   pixels. Omarchy draws a colored line around the window, which counts as a part
