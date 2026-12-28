@@ -1,3 +1,4 @@
+import { UiDirection } from "../direction.slint";
 import { WindowChrome } from "../window-chrome.slint";
 
 // The text of a field with one line. Text longer than the field scrolls
@@ -6,17 +7,23 @@ import { WindowChrome } from "../window-chrome.slint";
 // shows its start. It stands in a parent that clips, as wide as `view-width`.
 export component LineInput inherits TextInput {
     in property <length> view-width;
+    // An Arabic subject starts at the far end of its line in an English window.
+    // A hidden password is a line of dots, whatever its letters.
+    private property <bool> starts-far: UiDirection.starts-far(root.input-type == InputType.password ? "•" : root.text);
     private property <length> caret-room: 2px;
+    private property <bool> shows-start: true;
     private property <length> scrolled: 0px;
     // The text behind the caret, to know where the caret is when nothing tells
     // it: while an input method is at a word, and as the keyboard comes. The
     // caret starts in front of the text.
     private property <length> behind-caret: root.preferred-width;
+    private property <length> caret-x: root.starts-far ? root.behind-caret : root.preferred-width - root.behind-caret;
     private property <bool> window-active: WindowChrome.active;
     private property <length> composed-to: root.preedit-text == "" ? root.scrolled
-        : min(root.scrolled, root.view-width - root.caret-room - (root.preferred-width - root.behind-caret));
+        : min(root.scrolled, root.view-width - root.caret-room - root.caret-x);
 
-    x: min(0px, max(root.view-width - root.width, root.composed-to));
+    x: !root.shows-start ? min(0px, max(root.view-width - root.width, root.composed-to))
+        : root.starts-far ? root.view-width - root.width : 0px;
     width: max(root.view-width, root.preferred-width + root.caret-room);
     single-line: true;
     vertical-alignment: center;
@@ -26,24 +33,23 @@ export component LineInput inherits TextInput {
             // The place stays while the person is in another window, so a
             // click that comes back meets the letter it was aimed at.
             if root.window-active {
-                root.scrolled = 0px;
+                root.shows-start = true;
             }
-        } else if caret + root.x < 0px {
-            root.scrolled = -caret;
-        } else if caret + root.x > root.view-width - root.caret-room {
-            root.scrolled = root.view-width - root.caret-room - caret;
-        } else {
-            root.scrolled = root.x;
+            return;
         }
+        root.scrolled = caret + root.x < 0px ? -caret
+            : caret + root.x > root.view-width - root.caret-room ? root.view-width - root.caret-room - caret
+            : root.x;
+        root.shows-start = false;
     }
 
     function scroll-to-caret() {
-        root.scroll-to(root.preferred-width - root.behind-caret);
+        root.scroll-to(root.caret-x);
     }
 
     cursor-position-changed(cursor) => {
         if root.preedit-text == "" {
-            root.behind-caret = root.preferred-width - cursor.x;
+            root.behind-caret = root.starts-far ? cursor.x : root.preferred-width - cursor.x;
         }
         root.scroll-to(cursor.x);
     }

@@ -836,7 +836,8 @@ fn send_is_whole_beside_a_notice_and_files() {
     }
 
     composer.set_attachments(ModelRc::new(VecModel::from(vec![ComposeAttachment {
-        name: "Plan.pdf".into(),
+        stem: "Plan".into(),
+        extension: ".pdf".into(),
         format: "PDF".into(),
         size: "88 KB".into(),
     }])));

@@ -243,7 +243,7 @@ impl ComposeSession {
             .map(|host| quoted_as_shown(&host, &whole))
             .unwrap_or_default();
         let prepared = prepare_message_compose(&whole, action, &as_shown, |message| {
-            translated(&app, &message).into()
+            translated_unmarked(&app, &message)
         });
         if late.is_some() && whole.html_body.is_some() {
             self.original_is_formatted();
@@ -439,7 +439,7 @@ impl ComposeSession {
                 .clone()
                 .and_then(|before| {
                     let before = without_text(before);
-                    let say = |message: UiMessage| -> String { translated(&app, &message).into() };
+                    let say = |message: UiMessage| translated_unmarked(&app, &message);
                     prepare_message_compose(&before, action, "", say)
                         .ok()?
                         .quote

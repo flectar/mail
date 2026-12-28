@@ -9,6 +9,14 @@ use crate::AppWindow;
 use crate::translation::names;
 use crate::ui_message::{UiMessage, translated};
 
+/// Whether the interface goes from right to left in the language it's in.
+/// `FLECTAR_RIGHT_TO_LEFT` turns it around in any, to try it before one that
+/// reads this way is offered.
+pub(crate) fn reads_right_to_left(language: &str) -> bool {
+    flectar_mail_core::translate::right_to_left(language)
+        || std::env::var_os("FLECTAR_RIGHT_TO_LEFT").is_some_and(|value| value == "1")
+}
+
 /// The UI's languages, by their catalogs' names.
 pub(crate) const UI_LANGUAGES: &[&str] = &[
     "en", "cs", "da", "de", "es", "fr", "it", "ja", "ko", "nl", "pt_BR", "ru", "tr", "zh_Hans",
@@ -260,6 +268,24 @@ mod tests {
     }
 
     #[test]
+    fn an_unreleased_catalog_cannot_set_the_interface_direction() {
+        assert!(CATALOGS_IN_PROGRESS.contains(&"ar"));
+        assert_eq!(normalized_language_preference("ar"), "system");
+        assert_eq!(normalized_language_preference("ar-EG"), "system");
+        assert_eq!(
+            resolve("system", UI_LANGUAGES, || ["ar_EG.UTF-8".into()]
+                .into_iter()),
+            ("system", "en")
+        );
+        let (_, selected) = resolve("system", UI_LANGUAGES, || {
+            ["ar-MA".into(), "fr-MA".into()].into_iter()
+        });
+        assert_eq!(selected, "fr");
+        assert!(!flectar_mail_core::translate::right_to_left(selected));
+        assert!(flectar_mail_core::translate::right_to_left("ar"));
+    }
+
+    #[test]
     fn every_catalog_is_offered_or_in_progress() {
         let lang = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("lang");
         let catalogs: Vec<String> = std::fs::read_dir(&lang)
@@ -356,11 +382,11 @@ mod tests {
 
     #[test]
     fn every_ui_language_is_bundled_and_named_in_itself() {
-        use slint::Model;
         use slint::platform::{
             Platform, WindowAdapter,
             software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
         };
+        use slint::{ComponentHandle, Model};
         use std::rc::Rc;
 
         struct Headless;
@@ -417,6 +443,38 @@ mod tests {
         show_choices(&app, "system", UI_LANGUAGES);
         assert_eq!(app.get_language_index(), 0);
         assert_eq!(list(app.get_language_choices())[0], "System language");
+
+        // Use the real Arabic bundle as soon as Weblate supplies it, even
+        // while Settings still omits it. Before then, exercise the failure
+        // path with a missing bundle and a stale RTL flag.
+        let bundled = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("lang/ar/LC_MESSAGES/flectar-mail.po")
+            .is_file();
+        let mut candidate = UI_LANGUAGES.to_vec();
+        if !candidate.contains(&"ar") {
+            candidate.push("ar");
+        }
+        let direction = app.global::<crate::UiDirection>();
+        crate::direction::apply(&direction, !bundled);
+        crate::apply_language_from(&app, "ar-EG", &candidate);
+        assert_eq!(direction.get_right_to_left(), bundled);
+        assert_eq!(
+            crate::number_format::language(),
+            if bundled { "ar" } else { "en" }
+        );
+        let index = app.get_language_index() as usize;
+        assert_eq!(app.get_language_codes().row_data(index).unwrap(), "ar");
+        assert_eq!(
+            app.get_language_choices().row_data(index).unwrap(),
+            "العربية"
+        );
+        crate::apply_language_from(&app, "en", &candidate);
+        assert!(!direction.get_right_to_left());
+        assert_eq!(crate::number_format::language(), "en");
+        assert_eq!(
+            app.get_language_choices().row_data(0).unwrap(),
+            "System language"
+        );
     }
 
     #[test]

@@ -6,6 +6,8 @@
 
 use super::FixedWords;
 use crate::date_format::{English, JoinKey, MonthForm, PatternKey, Vocabulary};
+use crate::number_format::Digits;
+use i_slint_core::{mirroring::with_direction, translations::format_translation};
 
 struct Catalog {
     /// The catalog's directory under lang/, as Slint selects it.
@@ -62,6 +64,8 @@ const UNREAD_CONVERSATIONS: usize = 3;
 pub(crate) struct Speech {
     catalog: Option<&'static Catalog>,
     rule: Option<Rule>,
+    right_to_left: bool,
+    digits: Digits,
 }
 
 impl Speech {
@@ -72,14 +76,31 @@ impl Speech {
         Self {
             catalog,
             rule: catalog.and_then(|catalog| Rule::parse(catalog.plural)),
+            right_to_left: crate::ui_language::reads_right_to_left(language),
+            digits: Digits::default(),
         }
     }
 
+    pub(crate) fn with_digits(self, digits: Digits) -> Self {
+        Self { digits, ..self }
+    }
+
+    /// Gives a text its arguments and its count, as `@tr` does.
+    fn format(&self, text: &str, arguments: &[&str], n: i32) -> String {
+        self.in_its_direction(|| format_translation(text, arguments, n).into())
+    }
+
+    /// Puts texts together for a line in this language.
+    pub(crate) fn in_its_direction<T>(&self, texts: impl FnOnce() -> T) -> T {
+        with_direction(self.right_to_left, texts)
+    }
+
     fn single(&self, index: usize) -> String {
-        self.catalog
+        let text = self
+            .catalog
             .and_then(|catalog| catalog.singles[index])
-            .unwrap_or(SINGLES[index])
-            .to_owned()
+            .unwrap_or(SINGLES[index]);
+        self.format(text, &[], 0)
     }
 
     /// Slint's `translate_from_bundle_with_plural`: the catalog's forms by
@@ -98,7 +119,8 @@ impl Speech {
             .or(forms.first())
             .copied()
             .unwrap_or_default();
-        format(chosen, first.as_slice(), Some(n))
+        let counted = chosen.replace("{n}", &self.digits.localize(n.to_string()));
+        self.format(&counted, first.as_slice(), n)
     }
 
     /// A word of the date vocabulary by its place in build.rs's list:
@@ -211,7 +233,7 @@ impl Vocabulary for Speech {
 
     fn pattern(&self, key: PatternKey) -> String {
         match self.date(53 + key as usize) {
-            Some(pattern) => pattern.to_owned(),
+            Some(pattern) => self.format(pattern, &[], 0),
             None => English.pattern(key),
         }
     }
@@ -223,65 +245,12 @@ impl Vocabulary for Speech {
             JoinKey::Range => self.date(66),
             JoinKey::DateAtTime => self.date(67),
         };
-        format(
+        self.format(
             template.unwrap_or_else(|| key.english()),
             &["{0}", "{1}"],
-            None,
+            0,
         )
     }
-}
-
-/// Slint's `@tr` formatting: `{}` takes the next argument, `{0}` the first,
-/// `{n}` the count of a plural, and doubled braces stand for one. A
-/// reference to a missing argument stays as written.
-fn format(text: &str, arguments: &[&str], n: Option<i32>) -> String {
-    let argument = |key: &str, next: &mut usize| -> Option<String> {
-        let index = if key.is_empty() {
-            *next += 1;
-            Some(*next - 1)
-        } else {
-            key.parse::<usize>().ok()
-        };
-        match index {
-            Some(index) => arguments.get(index).map(|&argument| argument.to_owned()),
-            None => n.filter(|_| key == "n").map(|n| n.to_string()),
-        }
-    };
-    let mut out = String::with_capacity(text.len() + 8);
-    let (mut next, mut position) = (0, 0);
-    while let Some(found) = text[position..].find(['{', '}']) {
-        let brace = position + found;
-        if text.len() - position < found + 1 {
-            break;
-        }
-        if &text[brace..=brace] == "}" {
-            out.push_str(&text[position..=brace]);
-            position = if text.get(brace + 1..=brace + 1) == Some("}") {
-                brace + 2
-            } else {
-                brace + 1
-            };
-            continue;
-        }
-        if text.get(brace + 1..=brace + 1) == Some("{") {
-            out.push_str(&text[position..=brace]);
-            position = brace + 2;
-            continue;
-        }
-        let Some(end) = text[brace..].find('}').map(|end| end + brace) else {
-            out.push_str(&text[position..=brace]);
-            position = brace + 1;
-            continue;
-        };
-        out.push_str(&text[position..brace]);
-        match argument(text[brace + 1..end].trim(), &mut next) {
-            Some(value) => out.push_str(&value),
-            None => out.push_str(&text[brace..=end]),
-        }
-        position = end + 1;
-    }
-    out.push_str(&text[position..]);
-    out
 }
 
 /// A gettext plural expression, such as
@@ -453,7 +422,7 @@ impl Parser<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CATALOGS, Rule, Speech, format};
+    use super::{CATALOGS, Catalog, MORE_SENDERS, PLURALS, Rule, Speech};
     use crate::{
         AppWindow, I18n,
         date_format::{DateFormats, HourCycle},
@@ -461,7 +430,7 @@ mod tests {
     use slint::ComponentHandle;
     use std::rc::Rc;
 
-    fn headless_app() -> AppWindow {
+    fn headless_platform() -> Box<dyn slint::platform::Platform> {
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
         struct Headless(Rc<MinimalSoftwareWindow>);
         impl slint::platform::Platform for Headless {
@@ -472,8 +441,16 @@ mod tests {
             }
         }
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
-        AppWindow::new().unwrap()
+        Box::new(Headless(window))
+    }
+
+    #[test]
+    fn a_count_has_the_digits_of_the_region() {
+        let speech = Speech::new("en");
+        assert_eq!(speech.new_messages(12), "12 new messages");
+        let speech = speech.with_digits(crate::number_format::Digits::ArabicIndic);
+        assert_eq!(speech.new_messages(12), "١٢ new messages");
+        assert_eq!(speech.more_senders("Ada {n}", 3), "Ada {n} and ٣ more");
     }
 
     /// Every bundled catalog, and the source phrases, say the same as the
@@ -481,12 +458,20 @@ mod tests {
     /// date a reminder can give.
     #[test]
     fn the_words_match_the_window_in_every_language() {
-        let app = headless_app();
+        slint::platform::set_platform(headless_platform()).unwrap();
+        let app = AppWindow::new().unwrap();
+        // The tray is compiled separately. It must follow the same language
+        // switches, including the plural forms of in-progress catalogs.
+        let tray = crate::tray_ui::FlectarTray::new().unwrap();
         let i18n = app.global::<I18n>();
         let languages =
             std::iter::once("en").chain(CATALOGS.iter().map(|catalog| catalog.language));
         for language in languages {
             slint::select_bundled_translation(language).unwrap();
+            crate::direction::apply(
+                &app.global(),
+                crate::ui_language::reads_right_to_left(language),
+            );
             let speech = Speech::new(language);
             let fixed = speech.fixed();
             assert_eq!(
@@ -588,18 +573,116 @@ mod tests {
                         .as_str(),
                     "{language} {count}"
                 );
+                let messages = speech.unread_count(count);
+                let conversations = speech.unread_conversations(count);
                 assert_eq!(
-                    speech.unread_count(count),
+                    messages,
                     i18n.invoke_notification_unread_count(count).as_str(),
                     "{language} {count}"
                 );
                 assert_eq!(
-                    speech.unread_conversations(count),
+                    conversations,
                     i18n.invoke_notification_unread_conversations(count)
                         .as_str(),
                     "{language} {count}"
                 );
+                tray.set_unread(count);
+                for (grouped, label) in [(false, messages), (true, conversations)] {
+                    tray.set_conversations(grouped);
+                    assert_eq!(
+                        tray.get_unread_label().as_str(),
+                        if count == 0 { "" } else { label.as_str() },
+                        "{language} {count} grouped={grouped}"
+                    );
+                }
             }
+        }
+    }
+
+    // Keep the six forms distinguishable even before Weblate has translated
+    // the sender summary. Use its actual header as soon as the catalog lands.
+    #[test]
+    fn arabic_sender_counts_use_all_six_forms_in_slint_and_notifications() {
+        const FORMS: &[&str] = &[
+            "zero {n} {0}",
+            "one {n} {0}",
+            "two {n} {0}",
+            "few {n} {0}",
+            "many {n} {0}",
+            "other {n} {0}",
+        ];
+        static ARABIC: Catalog = Catalog {
+            language: "ar",
+            plural: "n==0 ? 0 : n==1 ? 1 : n==2 ? 2 : n%100>=3 && n%100<=10 ? 3 : n%100>=11 ? 4 : 5",
+            singles: &[],
+            dates: &[],
+            plurals: &[None, Some(FORMS), None, None],
+        };
+        let catalog = CATALOGS
+            .iter()
+            .find(|c| c.language == "ar")
+            .unwrap_or(&ARABIC);
+        let speech = Speech {
+            catalog: Some(&ARABIC),
+            rule: Rule::parse(catalog.plural),
+            right_to_left: true,
+            digits: crate::number_format::Digits::default(),
+        };
+        let context = i_slint_core::SlintContext::new(headless_platform());
+        context.set_bundled_languages([("".into(), '.'), ("ar".into(), '٫')]);
+        context.select_bundled_translation("ar").unwrap();
+        let mut text = String::new();
+        let mut forms = Vec::new();
+        for form in PLURALS[MORE_SENDERS].iter().chain(FORMS) {
+            let start = text.len() as u32;
+            text.push_str(form);
+            forms.push(start..text.len() as u32);
+        }
+        let split = PLURALS[MORE_SENDERS].len() as u32;
+        let plurals = i_slint_core::translations::BundledPlurals {
+            text: &text,
+            forms: &forms,
+            ranges: &[0..split, split..forms.len() as u32],
+            count: 1,
+        };
+        let senders = "ليلى، Ada";
+        for (n, category) in [
+            (0, "zero"),
+            (1, "one"),
+            (2, "two"),
+            (3, "few"),
+            (10, "few"),
+            (11, "many"),
+            (99, "many"),
+            (100, "other"),
+            (101, "other"),
+            (102, "other"),
+            (103, "few"),
+            (110, "few"),
+            (111, "many"),
+        ] {
+            let expected = format!("{category} {n} \u{2068}{senders}\u{2069}");
+            assert_eq!(speech.more_senders(senders, n), expected);
+            let shown = context.translate_from_bundled_plurals(
+                &plurals,
+                0,
+                &[
+                    None,
+                    Some(|count| match count {
+                        0 => 0,
+                        1 => 1,
+                        2 => 2,
+                        _ => match count % 100 {
+                            3..=10 => 3,
+                            11..=99 => 4,
+                            _ => 5,
+                        },
+                    }),
+                ],
+                &[senders],
+                n,
+            );
+            assert_eq!(shown.as_str(), expected);
         }
     }
 
@@ -620,22 +703,5 @@ mod tests {
         assert_eq!(forms, [0, 1, 2, 2, 2, 0, 1, 2, 2, 2]);
         assert!(Rule::parse("n != 1 ?").is_none());
         assert!(Rule::parse("(n").is_none());
-    }
-
-    #[test]
-    fn formatting_follows_slint() {
-        assert_eq!(format("{n} new", &[], Some(3)), "3 new");
-        assert_eq!(
-            format("{0} and {n} more", &["Ana"], Some(2)),
-            "Ana and 2 more"
-        );
-        assert_eq!(format("{} and {n}", &["Ana"], Some(2)), "Ana and 2");
-        assert_eq!(format("{{0}} {}", &["Ana"], Some(1)), "{0} Ana");
-        assert_eq!(format("{1} {x}", &["Ana"], Some(1)), "{1} {x}");
-        assert_eq!(format("{0} new", &[], Some(1)), "{0} new");
-        // Two parts in either order, as dates join them, and no count.
-        assert_eq!(format("{1} – {0}", &["9", "5"], None), "5 – 9");
-        assert_eq!(format("{} at {}", &["Mon", "10:00"], None), "Mon at 10:00");
-        assert_eq!(format("{n} {2}", &["a", "b"], None), "{n} {2}");
     }
 }

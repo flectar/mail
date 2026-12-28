@@ -156,10 +156,13 @@ fn attachment_rows(
         .filter(|a| visible_attachment(a, body_drawn))
         .map(|a| {
             let name = file_name(a);
+            let (stem, extension) = split_extension(&name);
             let media = media_type(a);
             MailAttachment {
                 id: a.id.to_string().into(),
                 name: name.as_ref().into(),
+                stem: stem.into(),
+                extension: extension.into(),
                 previewable: kind_of_preview(a).is_some(),
                 kind: file_kind(&name, &media).into(),
                 detail: media.into(),
@@ -189,7 +192,7 @@ pub(crate) fn list_attachment(
 
 fn file_name(attachment: &flectar_mail_core::models::AttachmentMeta) -> Cow<'_, str> {
     match attachment.filename.as_deref().filter(|s| !s.is_empty()) {
-        Some(name) => Cow::Borrowed(name),
+        Some(name) => flectar_mail_core::display::label(name),
         None if is_message(attachment) => {
             Cow::Owned(UNNAMED_MESSAGE.with(|name| name.borrow().to_string()))
         }
@@ -508,7 +511,9 @@ fn download(
 
 /// Name the file that the preview's dialog is about, and empty the dialog.
 fn name_file(ui: &MailAttachments<'_>, name: &str) {
-    ui.set_name(name.into());
+    let (stem, extension) = split_extension(name);
+    ui.set_stem(stem.into());
+    ui.set_extension(extension.into());
     ui.set_pages(0);
     ui.set_image(Default::default());
     ui.set_text("".into());
@@ -1039,6 +1044,29 @@ mod tests {
         assert_eq!(chip.extension, ".zip");
         assert_eq!(chip.kind, "archive");
         assert!(!chip.previewable);
+    }
+
+    #[test]
+    fn the_list_and_reader_keep_the_real_extension_on_the_same_file() {
+        let file = flectar_mail_core::models::AttachmentMeta {
+            id: 17,
+            filename: Some("invoice_\u{202E}fdp.exe".into()),
+            mime_type: None,
+            size: Some(100),
+            is_inline: false,
+            in_body: false,
+            holds_files: false,
+            inside_message: false,
+        };
+        let chip = list_attachment(&file);
+        let card = &attachment_rows(&[file], true)[0];
+        assert_eq!(chip.id, card.id);
+        assert_eq!(card.name, "invoice_fdp.exe");
+        assert_eq!(card.stem, "invoice_fdp");
+        assert_eq!(chip.stem, card.stem);
+        assert_eq!(chip.extension, card.extension);
+        assert_eq!(card.extension, ".exe");
+        assert!(!card.previewable);
     }
 
     #[test]

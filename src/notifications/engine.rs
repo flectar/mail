@@ -145,8 +145,8 @@ fn open(services: impl FnOnce() -> Result<EngineServices, String>) -> Result<Hol
             .as_ref()
             .map_or("", |settings| settings.language.as_str());
         let selected = language(preference);
-        let (_, dates) = crate::number_format::notification_digits(selected, preference);
-        let speech = Arc::new(Speech::new(selected));
+        let (counts, dates) = crate::number_format::notification_digits(selected, preference);
+        let speech = Arc::new(Speech::new(selected).with_digits(counts));
         // Names the channels, in a process the window never ran in.
         host.set_words(&speech.fixed());
         let hour_cycle = HourCycle::for_preference(
@@ -397,8 +397,10 @@ impl Window for Headless {
                 (
                     self.speech
                         .new_messages(i32::try_from(count).unwrap_or(i32::MAX)),
-                    super::summary_body(&senders, |named, more| {
-                        self.speech.more_senders(&named, more)
+                    self.speech.in_its_direction(|| {
+                        super::summary_body(&senders, |named, more| {
+                            self.speech.more_senders(&named, more)
+                        })
                     }),
                 )
             })
