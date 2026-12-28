@@ -4,9 +4,10 @@
 //! (`messages.folder_since`, `message_folders.since`): the time a message
 //! arrived stays the same through moves (RFC 9051 section 2.3.3, RFC 8621
 //! `receivedAt`), and by it an old message would go as soon as it was
-//! thrown away. Starred mail stays, and so does the mail of shared mailboxes,
-//! which others use too. The app empties the folders while it runs, as no
-//! rule on a server can look at how long mail has sat anywhere.
+//! thrown away. In a folder that is made Trash or Junk, it counts from then
+//! (`folders.role_since`). Starred mail stays, and so does the mail of shared
+//! mailboxes, which others use too. The app empties the folders while it runs,
+//! as no rule on a server can look at how long mail has sat anywhere.
 //!
 //! The same loop forgets finished actions past their undo history, for every
 //! kind of account. The calendar store forgets its own after each sync
@@ -35,7 +36,8 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// Up to `limit` messages that have sat in a folder with role `role` since
 /// before `before` (milliseconds since the epoch), unstarred and not on
 /// their way out already, for good or to another account, with their thread. A
-/// folder that lets no mail out keeps its own, and so do shared mailboxes.
+/// folder keeps all its mail if it has had the role for less long, or if it
+/// lets no mail out, and so do shared mailboxes.
 pub(crate) fn old_mail(
     conn: &Connection,
     role: &str,
@@ -47,12 +49,13 @@ pub(crate) fn old_mail(
          WHERE m.thread_id IS NOT NULL AND m.is_starred = 0
            AND m.account_id NOT IN (SELECT a.id FROM accounts a WHERE {IS_SHARED})
            AND ((EXISTS (SELECT 1 FROM folders f
-                         WHERE f.id = m.folder_id AND f.role = ?1 AND f.can_remove_mail = 1)
+                         WHERE f.id = m.folder_id AND f.role = ?1 AND f.can_remove_mail = 1
+                           AND COALESCE(f.role_since, 0) < ?2)
                  AND m.folder_since < ?2)
                 OR EXISTS (SELECT 1 FROM message_folders mf
                            JOIN folders f ON f.id = mf.folder_id
                            WHERE mf.message_id = m.id AND f.role = ?1 AND f.can_remove_mail = 1
-                             AND mf.since < ?2))
+                             AND COALESCE(f.role_since, 0) < ?2 AND mf.since < ?2))
            AND NOT EXISTS (SELECT 1 FROM pending_actions a
                            WHERE a.message_id = m.id AND a.kind = 'delete_permanently'
                              AND a.state IN ('pending', 'inflight'))
@@ -115,6 +118,8 @@ impl Core {
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
+                // Roles that the server alone gives are noted nowhere else.
+                repo::folders::note_roles(&tx)?;
                 let mut deleted = 0;
                 let mut accounts = BTreeSet::new();
                 for (role, days) in folders {

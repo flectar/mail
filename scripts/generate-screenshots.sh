@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Draws the app's own look, to see a change before it is released. The README's
+# pictures are photographs of the released app instead (scripts/photographs), so
+# don't commit those this puts in resources/screenshots.
 set -euo pipefail
 
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -124,8 +127,7 @@ render_selected() {
   fi
 }
 
-# desktop-light and desktop-dark are photographs of the released app, as are
-# frameless/macos-* and frameless/windows-* (scripts/photographs).
+# desktop-light, desktop-dark, frameless/macos-* and frameless/windows-* aren't drawn.
 render_selected desktop-profiles-light 1320 800 light default default mail false true
 render_selected desktop-profiles-dark 1320 800 dark default default mail false true
 render_selected desktop-thread-light 1320 800 light default default mail true

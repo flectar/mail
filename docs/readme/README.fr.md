@@ -47,7 +47,7 @@ Flectar Mail a son propre style, celui de l’image ci-dessus et des autres imag
   <thead>
     <tr>
       <th width="50%">Style Windows</th>
-      <th width="50%">Style Material</th>
+      <th width="50%">Style Material, sur tablette</th>
     </tr>
   </thead>
   <tbody>
@@ -63,7 +63,7 @@ Flectar Mail a son propre style, celui de l’image ci-dessus et des autres imag
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-light.png">
-          <img src="../../resources/screenshots/looks/material-light.png" alt="Flectar Mail dans le style Material" width="100%">
+          <img src="../../resources/screenshots/looks/material-light.png" alt="Flectar Mail sur tablette dans le style Material" width="100%">
         </picture>
       </td>
     </tr>
@@ -210,6 +210,7 @@ Cet autre tableau montre comment certains clients sont conçus et comment ils af
 | [Fenêtre sans bordure](../features.md#frameless-window) | Des contrôles de fenêtre dans la barre d’outils, qui conservent le comportement propre à chaque plateforme. |
 | [Calendrier, contacts et fichiers](../features.md#calendar-contacts-and-files) | Synchronisation CalDAV et CardDAV, fichiers JMAP et WebDAV, recherche dans les pièces jointes, fichiers hors ligne et aperçus. |
 | [Signatures et OpenPGP](../features.md#signatures-and-openpgp) | Signatures nommées, ainsi que signature et chiffrement OpenPGP/MIME sur ordinateur avec GnuPG. |
+| [Traduction](../features.md#translation) | Traduit les messages avec le service de votre choix, par exemple Google Traduction via la [Cloud Translation API](https://cloud.google.com/translate). |
 | [Stockage et sauvegardes](../features.md#storage-and-backups) | Espace utilisé par type de données, instantanés des bases de données, sauvegardes des comptes et règles de suppression sur le serveur POP3. |
 | [Importation des comptes et des e-mails](../features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, `.msg` d’Outlook, maildir, Apple Mail et archives ZIP. |
 | [Rendu HTML](../features.md#html-rendering) | Affiche le HTML des e-mails en Rust avec Blitz, sur le CPU ou le GPU. |

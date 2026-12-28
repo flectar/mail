@@ -1,6 +1,6 @@
 //! The read receipt bar says who asked and where the receipt would go, and
 //! each answer reaches the app. The receipts that came back for a sent
-//! message say who did what and when.
+//! message say who did what and when, and those it didn't reach have why.
 
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
@@ -16,7 +16,8 @@ slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
     import { ReadReceipts, ReceiptRequestBar, ReturnedReceipt, ReturnedReceiptList } from "../ui/read-receipts.slint";
-    export { ReadReceipts, ReturnedReceipt }
+    import { RefusedRecipients, RefusedForReason, RefusedRecipientList } from "../ui/refused-recipients.slint";
+    export { ReadReceipts, ReturnedReceipt, RefusedRecipients, RefusedForReason }
 
     export component ReceiptBarHarness inherits Window {
         width: 640px;
@@ -27,6 +28,9 @@ slint::slint! {
                 text-color: black;
             }
             ReturnedReceiptList {
+                text-color: black;
+            }
+            RefusedRecipientList {
                 text-color: black;
             }
         }
@@ -126,4 +130,22 @@ fn receipts_say_who_asked_and_who_did_what() {
         .unwrap()
         .accessible_action(&AccessibilityAction::Default);
     assert_eq!(asked.get(), 1);
+
+    // Those the server refused, one block for each reason. A long one takes
+    // the lines it needs.
+    let refused = |names: &str, reason: &str| RefusedForReason {
+        names: names.into(),
+        reason: reason.into(),
+    };
+    let show = |groups: Vec<RefusedForReason>| {
+        ui.global::<RefusedRecipients>()
+            .set_groups(slint::ModelRc::new(slint::VecModel::from(groups)));
+    };
+    let height = |label: &str| find(ui.window(), label).expect(label).geometry().height();
+    let full = "452 4.5.3 Too many recipients";
+    let many = vec!["ben@example.com"; 40].join(", ");
+    show(vec![refused("ana@example.com", ""), refused(&many, full)]);
+    let one = height("Not delivered to ana@example.com");
+    let long = height(&format!("Not delivered to {many}: {full}"));
+    assert!(long > 3.0 * one, "{long} beside {one}");
 }

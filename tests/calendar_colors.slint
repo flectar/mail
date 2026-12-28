@@ -1,0 +1,52 @@
+// The window that calendar_colors.rs opens in one look after the other.
+import { Palette } from "std-widgets.slint";
+import { CalendarAgendaRow, CalendarBar, CalendarEventRow, CalendarSourceRow, CalendarTimedBlock } from "../ui/models.slint";
+import { FunctionalCalendarView } from "../ui/components/calendar.slint";
+import { AppTheme } from "../ui/design-system.slint";
+
+export component Calendar inherits Window {
+    in property <bool> dark;
+    in property <string> view-mode;
+    in property <bool> compact;
+    in property <[CalendarTimedBlock]> blocks;
+    in property <[CalendarBar]> bars;
+    in property <[CalendarAgendaRow]> agenda;
+    in property <[CalendarEventRow]> day;
+    in property <[CalendarSourceRow]> sources;
+    // As tall as the agenda, which draws only the rows in sight.
+    preferred-width: 1200px;
+    preferred-height: 3000px;
+
+    init => { Palette.color-scheme = ColorScheme.light; }
+    changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
+
+    FunctionalCalendarView {
+        width: parent.width;
+        height: parent.height;
+        compact: root.compact;
+        view-mode: root.view-mode;
+        timed-blocks: root.blocks;
+        week-bars: root.bars;
+        week-lanes: 1;
+        month-bars: root.bars;
+        month-row-lanes: [1, 1, 1, 1, 1, 1];
+        agenda-rows: root.agenda;
+        agenda-event-count: root.agenda.length;
+        selected-day-events: root.day;
+        selected-date-has-events: true;
+        sources: root.sources;
+        background-color: AppTheme.page-bg;
+        sidebar-color: AppTheme.sidebar-bg;
+        surface-color: AppTheme.surface;
+        ui-border-color: AppTheme.border;
+        subtle-border-color: AppTheme.border-subtle;
+        title-color: AppTheme.title;
+        body-color: AppTheme.body;
+        secondary-color: AppTheme.secondary;
+        muted-color: AppTheme.muted;
+        control-color: AppTheme.control-bg;
+        control-hover-color: AppTheme.muted-control-bg;
+        accent-color: AppTheme.accent;
+        accent-background: AppTheme.accent-soft;
+    }
+}

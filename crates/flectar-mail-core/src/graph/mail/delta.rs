@@ -20,7 +20,7 @@ use std::time::Duration;
 use url::Url;
 
 const FOLDER_FIELDS: &str = "id,parentFolderId,displayName,isHidden";
-const MESSAGE_FIELDS: &str = "id,changeKey,parentFolderId,receivedDateTime,sentDateTime,subject,from,sender,toRecipients,ccRecipients,bccRecipients,replyTo,internetMessageId,internetMessageHeaders,isRead,isDraft,hasAttachments,importance,flag";
+pub(super) const MESSAGE_FIELDS: &str = "id,changeKey,parentFolderId,receivedDateTime,sentDateTime,subject,from,sender,toRecipients,ccRecipients,bccRecipients,replyTo,internetMessageId,internetMessageHeaders,isRead,isDraft,hasAttachments,importance,flag";
 
 pub(crate) struct FolderPage {
     pub state: String,
@@ -54,10 +54,10 @@ pub(crate) struct Newest {
 }
 
 #[derive(Deserialize)]
-struct MessageList {
-    value: Vec<Value>,
+pub(super) struct MessageList {
+    pub(super) value: Vec<Value>,
     #[serde(rename = "@odata.nextLink")]
-    next: Option<String>,
+    pub(super) next: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -169,7 +169,7 @@ fn headers(value: &Value) -> Option<String> {
     Some(block)
 }
 
-fn message(value: &Value) -> Result<Item> {
+pub(super) fn message(value: &Value) -> Result<Item> {
     let boolean = |name: &str| {
         value[name]
             .as_bool()
@@ -227,6 +227,25 @@ fn message(value: &Value) -> Result<Item> {
 }
 
 impl Mail {
+    /// What a path that Graph gave names in this mailbox, or None when it
+    /// names another one.
+    pub(super) fn in_mailbox<'a>(&self, segments: &'a [&'a str]) -> Option<&'a [&'a str]> {
+        if let [me, rest @ ..] = segments
+            && me.eq_ignore_ascii_case("me")
+            && self.shared.is_none()
+        {
+            return Some(rest);
+        }
+        let (user, rest) = resource_key(segments, "users")?;
+        // Graph can canonicalize a mailbox address to a directory ID.
+        let another = user.is_empty()
+            || self
+                .shared
+                .as_ref()
+                .is_some_and(|address| user.contains('@') && !user.eq_ignore_ascii_case(address));
+        (!another).then_some(rest)
+    }
+
     /// Validate both returned and persisted cursors against the collection
     /// being synced. Following a different folder's cursor during a full
     /// listing could make all the original folder's messages look deleted.
@@ -236,26 +255,12 @@ impl Mail {
 
     /// [`Self::delta_url`], or without `delta`, a link that goes on with the
     /// list itself.
-    fn page_url(&self, link: &str, folder_id: Option<&str>, delta: bool) -> Result<Url> {
+    pub(super) fn page_url(&self, link: &str, folder_id: Option<&str>, delta: bool) -> Result<Url> {
         let url = validated_graph_url(link)?;
         let bad = || invalid("mail page URL");
         let path = url.path().strip_prefix("/v1.0/").ok_or_else(bad)?;
         let segments: Vec<_> = path.split('/').collect();
-        let collection = match segments.as_slice() {
-            [me, rest @ ..] if me.eq_ignore_ascii_case("me") && self.shared.is_none() => rest,
-            _ => {
-                let (user, rest) = resource_key(&segments, "users").ok_or_else(bad)?;
-                // Graph can canonicalize a mailbox address to a directory ID.
-                if user.is_empty()
-                    || self.shared.as_ref().is_some_and(|address| {
-                        user.contains('@') && !user.eq_ignore_ascii_case(address)
-                    })
-                {
-                    return Err(bad());
-                }
-                rest
-            }
-        };
+        let collection = self.in_mailbox(&segments).ok_or_else(bad)?;
         let (resource, expected) = match folder_id {
             None => (collection, "mailFolders"),
             Some(id) => {

@@ -96,8 +96,13 @@ pub(crate) fn register(app: &AppWindow, state: &Rc<RefCell<InboxState>>) {
             });
             press_on(&state.labels, rows, key)
         };
+        let as_asked = pressed.as_asked.iter().map(|(id, _)| *id).collect();
         if let Some(operations) = pressed.operations(&app) {
-            show(&app, enqueue(&inbox, operations));
+            let core = inbox.borrow().core.clone();
+            let result = core
+                .ok_or_else(|| "mail core is unavailable".to_owned())
+                .and_then(|core| mail_work::enqueue_beside(&inbox, core, operations, as_asked));
+            show(&app, result);
         }
     });
 }
@@ -184,6 +189,9 @@ pub(crate) struct Pressed<T> {
     /// The label each piece of mail gets or loses. Those of one label are
     /// next to each other, so they go in one step.
     pub(crate) changes: Vec<(T, i64)>,
+    /// The mail that was already as the key leaves the rest, or whose account
+    /// has no label at that place.
+    pub(crate) as_asked: Vec<T>,
     /// They get the labels, rather than lose them.
     pub(crate) add: bool,
     /// Some of the mail has or lacks a label that it can't lose or get.
@@ -198,6 +206,7 @@ pub(crate) fn press<'a, T: Copy>(
     key: i32,
 ) -> Pressed<T> {
     let mut chosen = Vec::new();
+    let mut as_asked = Vec::new();
     let mut refused = false;
     for (row, mail) in rows {
         let has = |label: &Label| mail.labels.contains(&label.id);
@@ -209,18 +218,28 @@ pub(crate) fn press<'a, T: Copy>(
             }
         };
         let picked = pick(mail.rights);
-        refused |= picked.is_empty() && !pick(RowRights::ALL).is_empty();
+        if picked.is_empty() {
+            if !pick(RowRights::ALL).is_empty() {
+                refused = true;
+            } else {
+                as_asked.push(row);
+            }
+        }
         chosen.extend(picked.into_iter().map(|label| (row, label.id, has(label))));
     }
     let add = chosen.iter().any(|(_, _, applied)| !applied);
-    let mut changes = chosen
-        .into_iter()
-        .filter(|(_, _, applied)| *applied != add)
-        .map(|(row, label, _)| (row, label))
-        .collect::<Vec<_>>();
+    let mut changes = Vec::new();
+    for (row, label, applied) in chosen {
+        if applied == add {
+            as_asked.push(row);
+        } else {
+            changes.push((row, label));
+        }
+    }
     changes.sort_by_key(|(_, id)| labels.iter().position(|label| label.id == *id));
     Pressed {
         changes,
+        as_asked,
         add,
         refused,
     }
@@ -286,14 +305,23 @@ mod tests {
         row
     }
 
-    fn changes(rows: &[MailMessage], key: i32) -> Vec<(i32, i64, bool)> {
+    fn pressed(rows: &[MailMessage], key: i32) -> Pressed<(i32, MailTarget)> {
         let labels = [
             label(90, None, true),
             label(1, Some(1), false),
             label(2, Some(1), false),
             label(3, Some(2), false),
         ];
-        let pressed = press_on(&labels, rows.iter(), key);
+        press_on(&labels, rows.iter(), key)
+    }
+
+    fn as_asked(rows: &[MailMessage], key: i32) -> Vec<i32> {
+        let as_asked = pressed(rows, key).as_asked.into_iter();
+        as_asked.map(|(id, _)| id).collect()
+    }
+
+    fn changes(rows: &[MailMessage], key: i32) -> Vec<(i32, i64, bool)> {
+        let pressed = pressed(rows, key);
         let add = pressed.add;
         pressed
             .changes
@@ -318,6 +346,7 @@ mod tests {
         let rows = [row(10, 1, &[]), row(11, 2, &[])];
         assert_eq!(changes(&rows, 1), [(10, 1, true), (11, 3, true)]);
         assert_eq!(changes(&rows, 2), [(10, 2, true)]);
+        assert_eq!(as_asked(&rows, 2), [11]);
         assert!(changes(&rows, 9).is_empty());
     }
 
@@ -343,14 +372,17 @@ mod tests {
     fn rows_all_get_the_label_and_lose_it_when_all_have_it() {
         let some = [row(10, 1, &[1]), row(11, 1, &[2])];
         assert_eq!(changes(&some, 1), [(11, 1, true)]);
+        assert_eq!(as_asked(&some, 1), [10]);
         let all = [row(10, 1, &[1]), row(11, 1, &[1, 2])];
         assert_eq!(changes(&all, 1), [(10, 1, false), (11, 1, false)]);
+        assert!(as_asked(&all, 1).is_empty());
     }
 
     #[test]
     fn zero_takes_every_label_off_but_not_the_category() {
         let rows = [row(10, 1, &[90, 1, 2]), row(11, 1, &[])];
         assert_eq!(changes(&rows, 0), [(10, 1, false), (10, 2, false)]);
+        assert_eq!(as_asked(&rows, 0), [11]);
     }
 
     /// The core changes rows next to each other that do the same in one go.

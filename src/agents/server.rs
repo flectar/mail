@@ -31,7 +31,7 @@ use flectar_mail_core::{
 };
 use serde_json::{Map, Value, json};
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     hash::{BuildHasher, Hasher},
     sync::Mutex,
     time::{Duration, Instant},
@@ -499,8 +499,9 @@ impl Scope {
             .find(|account| account.id == account_id)
     }
 
-    /// Whether agents may see the calendar events of the account: one's own
-    /// events on this device alone, account 0, always.
+    /// Whether agents may see the calendar events of the account. Those of
+    /// account 0, always: one's own events on this device alone, and those of
+    /// calendars published on the web, which `list_events` says are read-only.
     fn shows_events_of(&self, account_id: i64) -> bool {
         account_id == 0 || self.account(account_id).is_some()
     }
@@ -2024,6 +2025,18 @@ async fn list_events(
     events.sort_by_key(|event| (event.starts_at, event.id));
     let more = events.len().saturating_sub(limit);
     events.truncate(limit);
+    // The name of each calendar, and whether it is read-only.
+    let calendars: HashMap<i64, (String, bool)> = core
+        .list_calendars(None)
+        .await?
+        .into_iter()
+        .map(|calendar| {
+            let name = calendar.display_name.as_deref().map(clean_untrusted);
+            let name = name.unwrap_or_else(|| "(no name)".into());
+            (calendar.id, (name, calendar.read_only))
+        })
+        .collect();
+    let calendar_of = |event: &CalendarEvent| calendars.get(&event.calendar_id?);
     let lines = events
         .iter()
         .map(|event| {
@@ -2050,6 +2063,10 @@ async fn list_events(
                 }
                 (false, None) => format!("When: {}", date(event.starts_at)),
             });
+            if let Some((name, read_only)) = calendar_of(event) {
+                let read_only = if *read_only { ", read-only" } else { "" };
+                lines.push(format!("Calendar: {name}{read_only}"));
+            }
             if let Some(location) = &event.location {
                 lines.push(format!("Where: {}", clean_untrusted(location)));
             }
@@ -2097,7 +2114,7 @@ async fn list_events(
         structured: json!({
             "events": events
                 .iter()
-                .map(|event| event_json(event, scope))
+                .map(|event| event_json(event, calendar_of(event), scope))
                 .collect::<Vec<_>>(),
         }),
         account_id: None,
@@ -2105,10 +2122,14 @@ async fn list_events(
     })
 }
 
-fn event_json(event: &CalendarEvent, scope: &Scope) -> Value {
+/// The event as agents get it, with its `calendar` by name and whether that is
+/// read-only.
+fn event_json(event: &CalendarEvent, calendar: Option<&(String, bool)>, scope: &Scope) -> Value {
     json!({
         "id": event.id,
         "account_id": (event.account_id != 0).then_some(event.account_id),
+        "calendar": calendar.map(|(name, _)| name),
+        "read_only": calendar.is_some_and(|(_, read_only)| *read_only),
         "title": event.summary.as_deref().map(clean_untrusted),
         "private": event.private,
         "start": date(event.starts_at),
@@ -2625,6 +2646,7 @@ mod tests {
             sender_blocked: false,
             receipt_request: None,
             returned_receipts: Vec::new(),
+            refused_recipients: Vec::new(),
             shows_messages_inside: false,
             text_repair: Default::default(),
         }
@@ -2742,11 +2764,18 @@ mod tests {
             // The answer in a shared mailbox is its owner's.
             (2, json!(2), Value::Null, true),
         ] {
-            let told = event_json(&event(account_id), &scope);
+            let told = event_json(&event(account_id), None, &scope);
             assert_eq!(told["account_id"], account);
             assert_eq!(told["your_answer"], answer);
             assert_eq!(told["private"], private);
+            assert_eq!(told["calendar"], Value::Null);
+            assert_eq!(told["read_only"], json!(false));
         }
+        // One of a calendar published on the web is no plan of the user's.
+        let games = ("Home games".to_owned(), true);
+        let told = event_json(&event(0), Some(&games), &scope);
+        assert_eq!(told["calendar"], json!("Home games"));
+        assert_eq!(told["read_only"], json!(true));
     }
 
     #[test]

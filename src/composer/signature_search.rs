@@ -32,14 +32,26 @@ impl ComposeSession {
             self.show_signature(0);
             return true;
         }
+        let placed = self.reopened_at.take();
         let found = {
             let document = self.document.borrow();
             let text = document.text();
             // Above the original, or at the end. The original can end with the same one.
             [insertion_point(text), text.len()]
                 .into_iter()
-                .find_map(|end| self.signature_at(&document, end))
+                .find_map(|end| Some((end, self.signature_at(&document, end)?)))
         };
+        let found = found.map(|(end, (index, range, block))| {
+            // A reply goes on above its signature, unless the cursor has moved meanwhile.
+            self.take_field_selection();
+            let selection = self.document.borrow().selection();
+            if placed == Some(end) && (selection.start, selection.end) == (offset(end), offset(end))
+            {
+                let start = offset(range.start);
+                self.edit_outside_field(|document| document.update_selection(start, start));
+            }
+            (index, block)
+        });
         self.signature_search.set(if found.is_some() {
             SignatureSearch::Done
         } else {
@@ -53,7 +65,11 @@ impl ComposeSession {
 
     /// Which of the account's signatures the text before `end` ends with, and its block there:
     /// the longest that fits, as one can end with another.
-    fn signature_at(&self, document: &RichComposeDocument, end: usize) -> Option<(usize, String)> {
+    fn signature_at(
+        &self,
+        document: &RichComposeDocument,
+        end: usize,
+    ) -> Option<(usize, std::ops::Range<usize>, String)> {
         let (index, range) = self
             .signatures
             .borrow()
@@ -74,7 +90,7 @@ impl ComposeSession {
             return None;
         }
         (account_mail_preferences::managed_signature(text, block) == Some(range.start))
-            .then(|| (index, block.to_owned()))
+            .then(|| (index, range.clone(), block.to_owned()))
     }
 
     fn show_signature(&self, index: usize) {
@@ -94,6 +110,10 @@ impl ComposeSession {
             && self.signature.borrow().is_none()
             && has_signature_line(self.document.borrow().text())
     }
+}
+
+fn offset(at: usize) -> i32 {
+    i32::try_from(at).unwrap_or(i32::MAX)
 }
 
 /// Whether a line of the message's own in `text` is the `-- ` that stands above a signature

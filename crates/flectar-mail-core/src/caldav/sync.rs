@@ -168,11 +168,11 @@ pub async fn sync_connection(
     }
 }
 
-/// One calendar's pull, and what the server says of the user's rights in
-/// it now (see [`super::discovery::Rights`]), with `principal_url` the
-/// user's principal as discovery found it. Google's calendar list says
-/// those for its calendars instead. `state` is what the server said of the
-/// calendar in this cycle, if anything.
+/// One calendar's pull, and what the server says of its color and of the
+/// user's rights in it now (see [`super::discovery::Rights`]), with
+/// `principal_url` the user's principal as discovery found it. Google's
+/// calendar list says those for its calendars instead. `state` is what the
+/// server said of the calendar in this cycle, if anything.
 async fn sync_calendar(
     db: &Db,
     t: &dyn Transport,
@@ -186,21 +186,26 @@ async fn sync_calendar(
         .read(move |conn| repo::caldav::sync_state(conn, calendar_id))
         .await?;
 
-    let rights = state
-        .as_ref()
-        .map(|item| Rights::of(item, calendar_url, principal_url));
+    let mut look_changed = false;
+    if let Some(item) = &state
+        && calendar.kind == CalendarConnectionKind::Generic
+    {
+        let rights = Rights::of(item, calendar_url, principal_url);
+        let color = item.color.clone();
+        look_changed = db
+            .write(move |conn| {
+                let recolored =
+                    repo::caldav::take_server_color(conn, calendar_id, color.as_deref())?;
+                Ok(repo::caldav::set_calendar_rights(conn, calendar_id, rights)? || recolored)
+            })
+            .await?;
+    }
     let (ctag, current_token) = state
         .map(|item| (item.ctag, item.sync_token))
         .unwrap_or_default();
-    let mut rights_changed = false;
-    if let Some(rights) = rights.filter(|_| calendar.kind == CalendarConnectionKind::Generic) {
-        rights_changed = db
-            .write(move |conn| repo::caldav::set_calendar_rights(conn, calendar_id, rights))
-            .await?;
-    }
     // Cheap gate: unchanged ctag = nothing to do.
     if ctag.is_some() && ctag == stored_ctag {
-        return Ok((rights_changed, Vec::new()));
+        return Ok((look_changed, Vec::new()));
     }
 
     // Changed hrefs via incremental sync, else the time-range fallback.
@@ -400,7 +405,7 @@ async fn sync_calendar(
         )
     })
     .await?;
-    Ok((changed_any || rights_changed, new_events))
+    Ok((changed_any || look_changed, new_events))
 }
 
 #[cfg(test)]

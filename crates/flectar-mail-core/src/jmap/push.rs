@@ -19,7 +19,7 @@ use jmap_client::{DataType, PushObject};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{broadcast, oneshot, watch};
 use tokio::time::Instant;
 
 /// The ping asked of the server, in seconds. A server may keep pings within
@@ -92,6 +92,8 @@ impl Default for Times {
 /// The connection of one sign-in, held while it has listeners.
 struct Hub {
     heard: broadcast::Sender<Heard>,
+    /// Counts the checks that reached the server of the sign-in.
+    reached: watch::Sender<u64>,
     /// Gone with the hub, which ends its connection.
     _stop: oneshot::Sender<()>,
 }
@@ -139,15 +141,41 @@ impl PushHubs {
         }
         let (heard, listening) = broadcast::channel(KEPT);
         let (stop, stopped) = oneshot::channel();
+        let (reached, checks) = watch::channel(0);
         let hub = Arc::new(Hub {
             heard: heard.clone(),
+            reached,
             _stop: stop,
         });
         hubs.insert(owner, Arc::downgrade(&hub));
-        tokio::spawn(run(ctx.clone(), owner, heard, stopped, self.times));
+        tokio::spawn(run(
+            ctx.clone(),
+            owner,
+            heard,
+            Returned(checks),
+            stopped,
+            self.times,
+        ));
         Listener {
             heard: listening,
             _hub: hub,
+        }
+    }
+
+    /// Tells each time from now on that a check reached the server.
+    #[cfg(test)]
+    pub(crate) fn checks(&self, owner: i64) -> Returned {
+        let hubs = self.hubs.lock().unwrap_or_else(PoisonError::into_inner);
+        let hub = hubs.get(&owner).and_then(Weak::upgrade).unwrap();
+        Returned(hub.reached.subscribe())
+    }
+
+    /// A check of an account that signs in as `owner` reached the server, so
+    /// a hub that waits because it couldn't tries again.
+    pub(crate) fn reached(&self, owner: i64) {
+        let hubs = self.hubs.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(hub) = hubs.get(&owner).and_then(Weak::upgrade) {
+            hub.reached.send_modify(|count| *count += 1);
         }
     }
 }
@@ -159,6 +187,7 @@ pub(crate) fn stand_in() -> (broadcast::Sender<Heard>, Listener) {
     let (stop, _) = oneshot::channel();
     let hub = Arc::new(Hub {
         heard: heard.clone(),
+        reached: watch::channel(0).0,
         _stop: stop,
     });
     (
@@ -175,12 +204,13 @@ async fn run(
     ctx: SyncCtx,
     owner: i64,
     heard: broadcast::Sender<Heard>,
+    reached: Returned,
     stopped: oneshot::Receiver<()>,
     times: Times,
 ) {
     tokio::select! {
         _ = stopped => {}
-        () = hold(&ctx, owner, &heard, times) => {}
+        () = hold(&ctx, owner, &heard, reached, times) => {}
     }
 }
 
@@ -201,17 +231,28 @@ enum Ended {
 }
 
 /// Keep a connection of `owner`'s sign-in open, opening it again whenever
-/// it ends.
-async fn hold(ctx: &SyncCtx, owner: i64, heard: &broadcast::Sender<Heard>, times: Times) {
+/// it ends. Once a check `reached` the server, a wait because it couldn't be
+/// reached is over.
+async fn hold(
+    ctx: &SyncCtx,
+    owner: i64,
+    heard: &broadcast::Sender<Heard>,
+    mut reached: Returned,
+    times: Times,
+) {
     let mut backoff = pacing::Backoff::default();
     let mut stream = Stream {
         connected: None,
         after_change: false,
         last_event_id: None,
         pings: None,
+        opened: false,
         times,
     };
     let mut announce = true;
+    // A check brought the last attempt forward. When that fails too, though
+    // the check went through, the next comes in its time.
+    let mut brought_forward = false;
     let mut returned = ctx.pace.returned(owner);
     loop {
         let pace = ctx.pace.account(owner);
@@ -223,8 +264,10 @@ async fn hold(ctx: &SyncCtx, owner: i64, heard: &broadcast::Sender<Heard>, times
             }
             continue;
         }
-        // A return from here on has the next attempt made at once.
+        // A return from here on has the next attempt made at once, and so has
+        // a check that reaches the server.
         returned.take();
+        reached.take();
         let outcome = if pace.waits_to_sign_in() {
             Err(CoreError::NeedsReauth)
         } else {
@@ -234,6 +277,13 @@ async fn hold(ctx: &SyncCtx, owner: i64, heard: &broadcast::Sender<Heard>, times
         };
         announce = true;
         let refused = matches!(outcome, Err(CoreError::Auth(_) | CoreError::NeedsReauth));
+        // One that opened did reach the server. When it broke, it may do so
+        // each time, and each brings a check that would open the next at once.
+        let unreached =
+            !stream.opened && matches!(&outcome, Err(error) if super::client::is_unreached(error));
+        if stream.opened {
+            brought_forward = false;
+        }
         let wait = match outcome {
             Ok(Ended::AfterChange) => {
                 backoff.reset();
@@ -288,7 +338,8 @@ async fn hold(ctx: &SyncCtx, owner: i64, heard: &broadcast::Sender<Heard>, times
         };
         tokio::select! {
             () = tokio::time::sleep(wait) => {}
-            () = returned.wait(), if !refused => {}
+            () = returned.wait(), if !refused => brought_forward = false,
+            () = reached.wait(), if unreached && !brought_forward => brought_forward = true,
         }
     }
 }
@@ -307,6 +358,8 @@ struct Stream {
     last_event_id: Option<String>,
     /// How often the server said it pings.
     pings: Option<Duration>,
+    /// Whether the last connection opened.
+    opened: bool,
     times: Times,
 }
 
@@ -322,6 +375,7 @@ impl Stream {
         announce: bool,
         returned: &mut Returned,
     ) -> Result<Ended> {
+        self.opened = false;
         let connected = match self.connected.take() {
             Some(connected) => connected,
             None => {
@@ -341,6 +395,7 @@ impl Stream {
             .await
             .map_err(super::client::map_error)?;
         let opened = Instant::now();
+        self.opened = true;
         if announce {
             let _ = heard.send(Heard::Opened { at: opened });
         }
