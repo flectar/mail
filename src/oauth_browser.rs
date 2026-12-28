@@ -41,6 +41,32 @@ pub(super) fn failed(
     message
 }
 
+/// The browser came back with the answer to a sign-in, but the system had ended
+/// the app that waited for it. A host calls this from any thread, before the
+/// window is there as well.
+pub fn sign_in_cut_off() {
+    crate::notifications::sign_in_cut_off();
+}
+
+/// Tell of that sign-in where the app opens, and beside the accounts.
+pub(super) fn cut_off(app: &AppWindow) {
+    let message = UiMessage::detail(
+        "OAuth failed: {}",
+        "the app was closed while the browser was open; sign in again",
+    );
+    app.set_sync_status(message.clone());
+    app.set_sign_in_failed(None, message.clone());
+    undo::warn(app, message);
+}
+
+/// The mail is there. The start screen shows the status line alone, so what it
+/// says of a sign-in that was cut off stays.
+pub(super) fn data_ready(app: &AppWindow) {
+    if app.get_sign_in_failure().key.is_empty() {
+        app.set_sync_status(UiMessage::plain("Local data ready."));
+    }
+}
+
 /// The accounts changed from `before` to what the window has now. A failed
 /// sign-in is no news once its account was checked and works, says something
 /// newer or is gone, and the next account may get the number of the one that
@@ -233,6 +259,45 @@ mod tests {
         assert!(shown());
         accounts(vec![works()]);
         assert!(!shown());
+    }
+
+    #[test]
+    fn a_sign_in_that_was_cut_off_is_told_wherever_the_app_opens() {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window, Rc::default()))).unwrap();
+        let app = AppWindow::new().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (favicons, _) = bounded_ui_channel();
+        let (avatars, _) = bounded_ui_channel();
+        let state = Rc::new(RefCell::new(InboxState::empty(
+            None,
+            UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+            None,
+            UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+            false,
+            false,
+            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        )));
+        undo::install(&app, &state, runtime.handle(), ExternalUrlOpener::default());
+        data_ready(&app);
+        assert_eq!(app.get_sync_message().key, "Local data ready.");
+        cut_off(&app);
+        data_ready(&app);
+        let notice = app.global::<Notice>();
+        assert!(notice.get_shown());
+        for told in [
+            notice.get_message(),
+            app.get_sign_in_failure(),
+            app.get_sync_message(),
+        ] {
+            assert_eq!(told.key, "OAuth failed: {}");
+            assert!(told.argument.ends_with("sign in again"), "{}", told.argument);
+        }
+        assert_eq!(app.get_sign_in_failure_account(), -1);
     }
 
     #[test]

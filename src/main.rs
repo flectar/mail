@@ -214,6 +214,7 @@ mod signature_pictures;
 pub mod spelling;
 pub use composer::{drag_files_hovered, files_drop_failed, files_dropped};
 pub use mailto_links::{Shared, open_external_links, open_shared};
+pub use oauth_browser::sign_in_cut_off;
 pub use spelling::{SpellingHost, SpellingSession};
 mod sidebar_drag;
 mod sidebar_model;
@@ -6569,7 +6570,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     if !startup_benchmark_disable_background {
                         core.notify_ui_ready();
                     }
-                    app.set_sync_status(UiMessage::plain("Local data ready."));
+                    oauth_browser::data_ready(&app);
                     startup_metrics_for_ui.emit_once(
                         "core_ready",
                         serde_json::json!({
