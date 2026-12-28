@@ -51,20 +51,14 @@ fn save_download_directory(
     }
 }
 
-/// Wires the Updates card and the sidebar notice to src/updates.rs, and
-/// starts checking in builds that offer it.
-pub(super) fn register_update_callbacks(
+/// The switch has already moved when the callback runs. Undo the toggle if
+/// the writer refuses the change or the settings aren't available yet.
+fn register_update_switch(
     app: &AppWindow,
-    state: &Rc<RefCell<InboxState>>,
-    runtime: &tokio::runtime::Handle,
-    cache_dir: &std::path::Path,
+    save: impl Fn(bool) -> Option<Result<(), String>> + 'static,
 ) {
-    let updates = app.global::<Updates>();
-    updates.set_offered(crate::updates::offered());
     let app_weak = app.as_weak();
-    let state_for_updates = Rc::clone(state);
-    let runtime_for_updates = runtime.clone();
-    updates.on_set_enabled(move |enabled| {
+    app.global::<Updates>().on_set_enabled(move |enabled| {
         let Some(app) = app_weak.upgrade() else {
             return;
         };
@@ -72,11 +66,11 @@ pub(super) fn register_update_callbacks(
         if updates.get_managed() {
             return;
         }
-        let Some(core) = state_for_updates.borrow().core.clone() else {
+        let Some(result) = save(enabled) else {
             updates.set_enabled(!enabled);
             return;
         };
-        match runtime_for_updates.block_on(core.set_check_for_updates(enabled)) {
+        match result {
             Ok(()) => {
                 crate::updates::set_enabled(enabled);
                 app.set_sync_status(UiMessage::plain("Update preference saved."));
@@ -90,6 +84,24 @@ pub(super) fn register_update_callbacks(
                 ));
             }
         }
+    });
+}
+
+/// Wires the Updates card and the sidebar notice to src/updates.rs, and
+/// starts checking in builds that offer it.
+pub(super) fn register_update_callbacks(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+    cache_dir: &std::path::Path,
+) {
+    let updates = app.global::<Updates>();
+    updates.set_offered(crate::updates::offered());
+    let state_for_updates = Rc::clone(state);
+    let runtime_for_updates = runtime.clone();
+    register_update_switch(app, move |enabled| {
+        let core = state_for_updates.borrow().core.clone()?;
+        Some(runtime_for_updates.block_on(core.set_check_for_updates(enabled)))
     });
     updates.on_check_now(crate::updates::check_now);
     updates.on_dismiss(crate::updates::dismiss);
@@ -242,7 +254,8 @@ pub(super) fn register_settings_preference_callbacks(
             ));
             return;
         };
-        match runtime_for_notification_window.block_on(core.set_notification_open_in_window(enabled))
+        match runtime_for_notification_window
+            .block_on(core.set_notification_open_in_window(enabled))
         {
             Ok(()) => {
                 crate::notifications::preferences_changed();
@@ -748,10 +761,7 @@ pub(super) fn register_settings_preference_callbacks(
                 Ok(()) => app.set_sync_status(UiMessage::plain("Corners saved.")),
                 Err(error) => {
                     crate::corners::apply(&app, previous);
-                    app.set_sync_status(UiMessage::detail(
-                        "Could not save the corners: {}",
-                        error,
-                    ));
+                    app.set_sync_status(UiMessage::detail("Could not save the corners: {}", error));
                 }
             }
         });
@@ -1893,8 +1903,7 @@ fn save_oauth_settings(
 mod tests {
     use super::*;
 
-    #[test]
-    fn hiding_settings_discards_an_unsaved_palette() {
+    fn settings_window() -> AppWindow {
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
         struct Headless(Rc<MinimalSoftwareWindow>);
         impl slint::platform::Platform for Headless {
@@ -1906,7 +1915,30 @@ mod tests {
         }
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Headless(window))).unwrap();
-        let app = AppWindow::new().unwrap();
+        AppWindow::new().unwrap()
+    }
+
+    #[test]
+    fn a_refused_save_puts_the_update_switch_back() {
+        let app = settings_window();
+        let updates = app.global::<Updates>();
+        for saved in [true, false] {
+            for result in [Some(Err("policy changed".to_owned())), None] {
+                register_update_switch(&app, move |_| result.clone());
+                // Slint's two-way binding changes before the toggled callback.
+                updates.set_enabled(!saved);
+                updates.invoke_set_enabled(!saved);
+                assert_eq!(updates.get_enabled(), saved);
+            }
+        }
+        updates.set_managed(true);
+        register_update_switch(&app, |_| panic!("managed preferences are read-only"));
+        updates.invoke_set_enabled(!updates.get_enabled());
+    }
+
+    #[test]
+    fn hiding_settings_discards_an_unsaved_palette() {
+        let app = settings_window();
         let theme = app.global::<AppTheme>();
         let draft = app.global::<ThemeDraft>();
         let saved = theme.get_custom_light_primary();

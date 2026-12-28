@@ -38,6 +38,37 @@ pub fn check_for_updates() -> Policy<bool> {
     }
 }
 
+/// Read policy on the writer thread, and only for a change to this
+/// preference. A locked switch must not prevent unrelated settings saves.
+pub(crate) fn validate_update_preference(
+    saved: bool,
+    requested: bool,
+    read_policy: impl FnOnce() -> Policy<bool>,
+) -> crate::error::Result<()> {
+    if saved != requested && read_policy().locked() {
+        return Err(crate::error::CoreError::Other(
+            "update checks are managed by your organization".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn only_an_unlocked_preference_can_change_on_the_writer_thread() {
+    for saved in [true, false] {
+        validate_update_preference(saved, saved, || panic!("unrelated change")).unwrap();
+        validate_update_preference(saved, !saved, || Policy::UserChoice).unwrap();
+        for policy in [
+            Policy::Forced(true),
+            Policy::Forced(false),
+            Policy::Unavailable,
+        ] {
+            // Even writing the forced value would lose the user's own choice.
+            assert!(validate_update_preference(saved, !saved, || policy).is_err());
+        }
+    }
+}
+
 #[cfg(windows)]
 pub use registry::diagnostics;
 

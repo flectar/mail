@@ -17816,15 +17816,11 @@ impl Core {
                 let previous = repo::settings::get(&tx)?;
                 let mut settings = previous.clone();
                 let value = change(&mut settings);
-                // Check on the writer thread too. A policy may have arrived
-                // since Settings displayed the switch.
-                if settings.check_for_updates != previous.check_for_updates
-                    && managed_settings::check_for_updates().locked()
-                {
-                    return Err(CoreError::Other(
-                        "update checks are managed by your organization".into(),
-                    ));
-                }
+                managed_settings::validate_update_preference(
+                    previous.check_for_updates,
+                    settings.check_for_updates,
+                    managed_settings::check_for_updates,
+                )?;
                 // Allow unrelated settings to be saved even if an older build
                 // persisted invalid OAuth keys; validate any newly supplied ID.
                 if settings.google_client_id != previous.google_client_id {
