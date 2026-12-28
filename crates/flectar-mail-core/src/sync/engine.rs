@@ -7535,6 +7535,7 @@ fn decode_selective_content(
         let Some(section) = fetched_by_section.get(&planned.section) else {
             // Outlook sends nothing for an empty part, so no text is missing.
             if planned.size == 0 {
+                tracing::debug!(section = %planned.section, "empty text not sent");
                 continue;
             }
             return Err(CoreError::Mime(format!(
