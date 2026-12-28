@@ -15,7 +15,7 @@ use crate::mime::{ParsedBody, ParsedHeaders};
 use crate::models::{MailProtocol, roles};
 use crate::sync::ingest::{self, Delivery, Importer};
 use rusqlite::{Connection, params};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -930,6 +930,7 @@ impl Writer<'_> {
                 let mut importer = Importer::with_own_addresses(tx, account_id, own)?;
                 let mut inserted = Vec::new();
                 let mut duplicates = Vec::new();
+                let mut threads = BTreeSet::new();
                 for Written {
                     message,
                     size,
@@ -975,18 +976,28 @@ impl Writer<'_> {
                             receipt_handled: true,
                         },
                     )?;
-                    ingest::store_body(tx, imported.message_id, &path.to_string_lossy(), &parsed)?;
-                    repo::threads::recompute(tx, imported.thread_id)?;
+                    ingest::store_body_unindexed(
+                        tx,
+                        imported.message_id,
+                        &path.to_string_lossy(),
+                        &parsed,
+                    )?;
+                    threads.insert(imported.thread_id);
                     if downloaded {
                         importer.learn_contacts(tx, &parsed.headers, &imported)?;
                     }
                     inserted.push((imported.message_id, ingest::calendar_parts(&parsed)));
+                }
+                for thread_id in threads {
+                    repo::threads::recompute(tx, thread_id)?;
                 }
                 let thread_ids = if downloaded {
                     importer.finish(tx)?.0
                 } else {
                     importer.finish_unrouted()
                 };
+                let stored = inserted.iter().map(|(message_id, _)| *message_id).collect();
+                repo::search::index_messages(tx, stored)?;
                 Ok((inserted, duplicates, thread_ids))
             })
             .await;
