@@ -477,6 +477,10 @@ Wayland, and tells it whether to glide as on KDE. Only events with a time are
 from a touchpad. The parts of a step that some compositors send for a wheel have
 none and go one to one, as before.
 
+`0060-accessibility-from-right-to-left.patch` tells screen readers the new places
+once the interface turns around while it runs. It goes together with the core's
+`0060-an-interface-from-right-to-left.patch`.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -564,5 +568,6 @@ builds the tree in every frame. Its tests in `tests/accesskit_pace.rs` use the
 patched module directly. Patch 0032 goes with the first Slint release that has
 #14852. Of patch 0033 the times go once a release has
 [slint#15678](https://github.com/slint-ui/slint/pull/15678) and its winit
-backend passes them, and the kind of glide goes with the core's 0032.
+backend passes them, and the kind of glide goes with the core's 0032. Patch 0060
+goes with the core's too.
 Remove the vendored crate when none is left.
