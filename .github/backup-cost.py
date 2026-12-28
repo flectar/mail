@@ -65,11 +65,14 @@ def adb(*args):
 
 
 def android_pss(text):
+    pids = re.findall(r"MEMINFO in pid (\d+) \[(.*?)\]", text)
+    if len(pids) != 1 or pids[0][1] != APP:
+        raise RuntimeError("Expected the foreground app's memory report: " + text[:1600])
     total = re.search(r"^\s*TOTAL(?: PSS)?:\s*([0-9]+)", text, re.M)
-    if not total:
-        raise RuntimeError(text)
+    if not total or not int(total[1]):
+        raise RuntimeError("No PSS sample: " + text[:1600])
     result = {"pss": int(total[1])}
-    for metric in ("Native Heap", "Java Heap", "Code", "TOTAL SWAP PSS"):
+    for metric in ("Native Heap", "Java Heap", "Code", "TOTAL RSS", "TOTAL SWAP PSS"):
         match = re.search(metric + r":\s*([0-9]+)", text)
         if match:
             result[metric] = int(match[1])
@@ -81,14 +84,37 @@ def android_memory(build):
     status = adb("install", "-r", "-t", OUT / build / "app.apk")
     if "Success" not in status or "Success" not in adb("shell", "pm", "clear", APP):
         raise RuntimeError("Fresh profile setup failed: " + status)
-    launch = adb("shell", "am", "start", "-W", "-n", APP + "/.IconOrange")
+    adb("logcat", "-c")
+    launch = adb("shell", "am", "start", "-W", "-a", "android.intent.action.MAIN",
+                 "-c", "android.intent.category.LAUNCHER", "-n", APP + "/.IconOrange")
+    print(build, launch, flush=True)
     if not re.search(r"Status:\s*ok", launch):
         raise RuntimeError(launch)
     time.sleep(5.5)
-    pid = adb("shell", "pidof", "-s", APP)
-    if not pid.isdecimal():
-        raise RuntimeError("No application process")
-    return android_pss(adb("shell", "dumpsys", "meminfo", "-s", pid))
+    sample = android_pss(adb("shell", "dumpsys", "meminfo", "-s", APP))
+    windows = adb("shell", "dumpsys", "window", "displays")
+    focus = [line.strip() for line in windows.splitlines() if "mCurrentFocus=" in line]
+    if not any(APP + "/" in line for line in focus):
+        activities = adb("shell", "dumpsys", "activity", "activities")
+        resumed = [line.strip() for line in activities.splitlines()
+                   if re.search(r"^\s*(?:top|m)?ResumedActivity[=:]", line)]
+        if not any(APP + "/" in line for line in resumed):
+            raise RuntimeError(f"Mail did not stay in the foreground: {focus}, {resumed}")
+    return sample
+
+
+def report_launch_failure():
+    # Collect diagnostics before the emulator is shut down, on this empty test profile.
+    for args in [
+        ("shell", "dumpsys", "activity", "exit-info", APP),
+        ("logcat", "-d", "-b", "crash", "-t", "100"),
+        ("logcat", "-d", "-t", "120", "flectar-mail:V", "AndroidRuntime:E",
+         "ActivityTaskManager:I", "NativeActivity:V", "libc:F", "*:S"),
+    ]:
+        try:
+            print(adb(*args)[-12000:], flush=True)
+        except subprocess.SubprocessError as error:
+            print(error, flush=True)
 
 
 def main(platform, task):
@@ -98,9 +124,14 @@ def main(platform, task):
     read = linux_memory if platform == "linux" else android_memory
     if platform == "android":
         abis = adb("shell", "getprop", "ro.product.cpu.abilist")
-        print("Android emulator ABIs", abis)
-        if "arm64-v8a" not in abis:
+        print("Android emulator API", adb("shell", "getprop", "ro.build.version.sdk"), flush=True)
+        print("Android emulator ABIs", abis, flush=True)
+        if "arm64-v8a" not in abis.split(","):
             raise RuntimeError("Image lacks ARM64 translation")
+        adb("shell", "wm", "dismiss-keyguard")
+        if task == "smoke":
+            print("Baseline launch", read("base"), flush=True)
+            return
     # Warm up both executables before alternating their order in each pair.
     for build in BUILDS:
         print("Warm-up", build, read(build), flush=True)
@@ -114,4 +145,9 @@ def main(platform, task):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    try:
+        main(*sys.argv[1:])
+    except Exception:
+        if sys.argv[1] == "android" and sys.argv[2] != "size":
+            report_launch_failure()
+        raise
