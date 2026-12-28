@@ -5,7 +5,7 @@ use crate::recipient_field::{parse_address, recipient_entries};
 pub(crate) use flectar_mail_core::mime::own_html;
 use flectar_mail_core::repeated_text::RepeatedEnd;
 use flectar_mail_core::{
-    Core, DraftHold, ReminderChoice,
+    ArchiveAnswered, Core, DraftHold, ReminderChoice,
     calendar_subscriptions::{CalendarSubscription, Login},
     config::Paths,
     error::CoreError,
@@ -3828,8 +3828,18 @@ impl CoreMailSource {
             .await
     }
 
+    pub async fn set_compose_markdown(&self, enabled: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.compose_markdown = enabled)
+            .await
+    }
+
     pub async fn set_reply_under_message(&self, enabled: bool) -> Result<(), String> {
         self.update_settings(move |settings| settings.reply_under_message = enabled)
+            .await
+    }
+
+    pub async fn set_send_and_archive(&self, enabled: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.send_and_archive = enabled)
             .await
     }
 
@@ -5405,8 +5415,21 @@ impl CoreMailSource {
         args: QueueSendArgs,
         as_opened: bool,
     ) -> Result<QueueSendResult, NotQueued> {
+        self.queue_send_and_archive(args, as_opened, None).await
+    }
+
+    /// [`Self::queue_send`], which also archives the conversation in `archive`.
+    async fn queue_send_and_archive(
+        &self,
+        args: QueueSendArgs,
+        as_opened: bool,
+        archive: Option<ArchiveAnswered>,
+    ) -> Result<QueueSendResult, NotQueued> {
         let draft_id = Some(args.draft_id);
-        let queued = self.core.queue_send_as_opened(args, as_opened).await;
+        let queued = self
+            .core
+            .queue_send_and_archive(args, as_opened, archive)
+            .await;
         queued.map_err(|error| NotQueued {
             error: error.into(),
             draft_id,
@@ -5517,13 +5540,14 @@ impl CoreMailSource {
     /// Save the message and queue it to leave once the user's undo delay
     /// has passed (`dispatch_at`), which is at once when it is off;
     /// `remind_at` reminds the user unless someone replies by then. `as_opened` is as for
-    /// [`Self::schedule_new_message`].
+    /// [`Self::schedule_new_message`]. The conversation in `archive` is archived with it.
     pub async fn send_new_message(
         &self,
         message: ComposeMessage<'_>,
         remind_at: Option<i64>,
         kept: Option<&str>,
         as_opened: bool,
+        archive: Option<ArchiveAnswered>,
     ) -> Result<QueueSendResult, NotQueued> {
         let draft_id = self.save_to_send(message, kept).await?;
         let args = QueueSendArgs {
@@ -5531,7 +5555,31 @@ impl CoreMailSource {
             send_at: None,
             remind_at,
         };
-        self.queue_send(args, as_opened).await
+        self.queue_send_and_archive(args, as_opened, archive).await
+    }
+
+    /// What archives with an answer that is begun now (see
+    /// [`flectar_mail_core::Core::archive_answered`]).
+    pub async fn archive_answered(
+        &self,
+        thread_id: i64,
+        message_id: Option<i64>,
+        alone: bool,
+        from: ArchiveFrom,
+    ) -> Result<Option<ArchiveAnswered>, String> {
+        self.core
+            .archive_answered(thread_id, message_id, alone, from)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// The actions that archived a conversation with the send `action_id`, or
+    /// None while it is where it was.
+    pub async fn archived_with(&self, action_id: i64) -> Result<Option<Vec<i64>>, String> {
+        self.core
+            .archived_with(action_id)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     /// Send a queued message without waiting for the rest of its delay.

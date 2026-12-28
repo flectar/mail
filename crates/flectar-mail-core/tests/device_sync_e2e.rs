@@ -12,7 +12,7 @@ use flectar_mail_core::{
     error::{CoreError, Result},
     events::CoreEvent,
     models::{
-        AccountSettings, Address, AuthKind, ConnectionSecurity, DraftAttachmentIn,
+        AccountSettings, Address, AuthKind, ConnectionSecurity, DraftAttachmentIn, Favorite,
         MailConnectionSettings, MailProfile, MailProtocol, PortableAccountConfig, Provider,
         QueueSendArgs, SaveDraftArgs, Signature, SignatureDefaults, now_ms, roles,
     },
@@ -1556,6 +1556,91 @@ fn a_device_that_updates_after_its_app_was_closed_keeps_a_choice_made_elsewhere(
             assert_eq!(settings.archive_by, ArchiveBy::Year);
             assert!(settings.archived_by_date);
             assert_eq!(settings.sender_name.as_deref(), Some("Ada"));
+        }
+    });
+}
+
+/// Both devices update from a version without favorites and get their first
+/// one each before they sync again.
+#[test]
+fn the_first_favorites_of_two_updated_devices_join() {
+    let credentials = [(); 2].map(|()| Arc::new(MemoryCredentials::default()));
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let start = async |device: usize| {
+        start_core_with(dirs[device].path(), credentials[device].clone()).await
+    };
+    let first = runtime();
+    let Some(server) = first.block_on(start_server()) else {
+        return;
+    };
+    first.block_on(async {
+        let (laptop, phone) = (start(0).await, start(1).await);
+        share_account(&server, &laptop, &phone, imap_account("me@example.com")).await;
+        // Neither the devices nor what they know of the group have favorites
+        // yet, as with the version before.
+        for core in [&laptop, &phone] {
+            let account = core.list_accounts().await.unwrap()[0].id;
+            core.db
+                .write(move |conn| {
+                    for path in ["Notes", "Travel"] {
+                        flectar_mail_core::db::repo::folders::upsert(
+                            conn,
+                            account,
+                            path,
+                            Some("/"),
+                            None,
+                        )?;
+                    }
+                    let changed = conn.execute(
+                        "UPDATE accounts SET settings_json =
+                           json_remove(settings_json, '$.favoriteFolders')",
+                        [],
+                    )?;
+                    assert_eq!(changed, 1);
+                    let changed = conn.execute(
+                        "UPDATE device_sync_mirror
+                         SET body = json_remove(body, '$.settings.favoriteFolders')
+                         WHERE collection = 'account'",
+                        [],
+                    )?;
+                    assert_eq!(changed, 1);
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        }
+    });
+    drop(first);
+
+    runtime().block_on(async {
+        let (laptop, phone) = (start(0).await, start(1).await);
+        for (core, path) in [(&laptop, "Notes"), (&phone, "Travel")] {
+            let folders = core.list_folders(None).await.unwrap();
+            let folder = folders.iter().find(|folder| folder.path == path).unwrap();
+            core.set_favorite(Favorite::Folder(folder.id), true)
+                .await
+                .unwrap();
+        }
+        for core in [&laptop, &phone, &laptop] {
+            core.notify_ui_ready();
+            eventually(|| core.device_sync_status().state == DeviceSyncState::Idle).await;
+            core.device_sync_run().await.unwrap();
+        }
+        for core in [&laptop, &phone] {
+            let folders = core.list_folders(None).await.unwrap();
+            let kept: Vec<_> = core
+                .favorites()
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|favorite| {
+                    let shown = folders
+                        .iter()
+                        .find(|folder| favorite == Favorite::Folder(folder.id));
+                    shown.unwrap().path.as_str()
+                })
+                .collect();
+            assert_eq!(kept, ["Notes", "Travel"]);
         }
     });
 }

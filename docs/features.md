@@ -1562,8 +1562,40 @@ highlight** takes a color off. New messages, replies and forwards start in the
 font and size set in Settings → General → Composing. **Remove formatting**
 returns the selection to that style and keeps its links and alignment. From
 the keyboard, Ctrl+Shift+L, Ctrl+Shift+E and Ctrl+Shift+R align paragraphs
-left, center and right, and Ctrl+\\ removes formatting (Command instead of
-Ctrl on a Mac).
+left, center and right, and Ctrl+\\ removes formatting. Ctrl+Shift+7 makes a
+numbered list, Ctrl+Shift+8 a bulleted one and Ctrl+Shift+9 a quote, and the same
+keys take them off again. Ctrl+K links the selected text (Command instead of
+Ctrl on a Mac). The description of an event has these four keys too.
+
+Typing `- ` or `* ` at the start of a line makes a bulleted list, and `1. ` or
+`1) ` a numbered one, also in front of text that is there already. Backspace
+right after that, or one undo, brings back what you typed for `-`, `*` and `1)`.
+Pasted text and plain-text messages stay as they are.
+
+**Format Markdown as you type** in Settings → General → Composing does the same
+for more marks. It starts off. These turn into formatting as soon as you type
+the last character:
+
+| You type | You get |
+| --- | --- |
+| `**bold**`, `*italic*`, `***both***`, `~~struck~~` | The text formatted, without the marks |
+| `` `code` `` | Inline code |
+| `__bold__`, `_italic_` | The same, at the next space or sign |
+| `[text](https://example.com)` | A link, for web and mail addresses |
+| `# `, `## `, `### ` at the start of a line | A heading in one of the three sizes |
+| `> ` at the start of a line | A quote |
+| `---` and Enter | A horizontal line |
+| ` ``` ` and Enter | Inline code for the lines you type next, until ` ``` ` and Enter again |
+
+A mark counts only where you typed it yourself, so pasted text stays as it is.
+On Android, a single mark or a word with one mark behind it counts as typed when
+it comes from the system's own Paste.
+Marks with a space right inside them, as in `** this **`, in names such as
+`snake_case`, in sums such as `2*3*4`, in addresses and in code stay too, and so
+do marks behind a backslash.
+Backspace right after a change, or one undo, brings back what you typed, and it
+isn't changed again. The description of an event takes the marks for bold, italic,
+struck text, links and quotes.
 
 **Find and replace…** in the composer's **⋯** menu, or Ctrl+F while writing
 (Command-F on a Mac), finds text in the message, whatever its case, and
@@ -1701,7 +1733,8 @@ With **Reply under the open message** on in Settings → General → Composing,
 **Your reply** under the message takes a short answer without opening the
 composer first, in a window with room for it. It is a reply like any other: it
 quotes the original, gets the signature, and makes the usual checks when you
-press **Send** or Ctrl+Return (Cmd+Return on a Mac). The composer opens when
+press **Send** or Ctrl+Return (Cmd+Return on a Mac), or [**Send and
+archive**](#undo-send). The composer opens when
 something keeps the reply from going out, and for **Schedule send**. Choose
 **Reply all** above the field to answer everyone, or the button beside it to go
 on in the composer with what you wrote. Above the field you see who the reply
@@ -1885,6 +1918,18 @@ shows, takes the message back and opens it again as the draft it was,
 attachments included. Choose 5, 10, 20 or 30 seconds, or turn the delay off,
 with **Undo send** in Settings → General → Composing. With it off, the composer
 stays open until the message is sent, and keeps it to fix if sending fails.
+
+A reply or a forward can take its conversation out of the way as well. Turn on
+**Send and archive** in Settings → General → Composing, and a button of that
+name stands next to **Send**, under **More options** where there is no room for
+it. It archives the conversation as **Archive** would where you began to
+answer, and Undo brings back both. The conversation stays, or comes back, when
+the message can't be sent. One that is snoozed, or back because nobody replied,
+leaves once the message is out. So does a Gmail conversation with older mail
+that isn't on this device. A conversation also stays when somebody else wrote in
+it after you began, so that you see the new message. A message you schedule
+archives nothing. In Settings → Keyboard shortcuts you can give **Send and archive** a
+key, which works without the button too.
 
 If a message can't be sent, the notice says why, the message stays in Drafts,
 and **Open draft** brings it back to fix and send again. A server can also take

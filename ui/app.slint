@@ -20,6 +20,7 @@ import { SharedMailboxes } from "shared-mailboxes.slint";
 export { MessageSource } from "message-source.slint";
 export { MessageFiles } from "message-files.slint";
 export { QuickReply } from "quick-reply.slint";
+export { SendAndArchive } from "send-and-archive.slint";
 export { FolderVisibility, FolderShownRow } from "folder-visibility.slint";
 export { ArchiveByDate } from "archive-by-date.slint";
 export { AddressBooksUi, AddressBookRow } from "address-books.slint";
@@ -45,6 +46,7 @@ export { Updates } from "updates.slint";
 export { Diagnostics } from "diagnostics.slint";
 export { LabelKey, MenuCommands, Shortcut, ShortcutCheck, Shortcuts } from "shortcuts.slint";
 export { DigitKey, LabelKeys } from "label-keys.slint";
+export { NumberKeys } from "components/number-keys.slint";
 import { Shortcuts } from "shortcuts.slint";
 export { AgentAccess, AgentAccount, AgentActivityEntry, AgentFolder } from "agent-access.slint";
 export { Notice } from "notice.slint";
@@ -1579,6 +1581,7 @@ export component AppWindow inherits Window {
     callback save_undo_send(int);
     callback save_compose_text_style(string, string);
     callback save_compose_in_window(bool);
+    callback save_compose_markdown(bool);
     // The index of new_mail_account_choices new mail starts from (#571).
     callback save_new_mail_account(int);
     callback save_mark_read(string);
@@ -1756,6 +1759,36 @@ export component AppWindow inherits Window {
     private property <int> compose-back-request: 0;
     in property <bool> render-suspended: false;
     callback suspend-rendering(bool);
+    // The window is hidden and has let go of its mail view, which is built
+    // again when the window shows (src/window_controller.rs).
+    out property <bool> view-released: false;
+    public function release-view() {
+        root.mail-comes-back = true;
+        root.view-released = true;
+    }
+    public function restore-view() {
+        root.view-released = false;
+        // Mail that shows after another view starts at its own place.
+        if root.active_view != "mail" { root.mail-comes-back = false; }
+    }
+    private property <bool> mail-comes-back: false;
+    private property <string> mail-keys-place: "list";
+    private property <bool> mail-cursor-ring: false;
+    private property <int> mail-cursor-id: -1;
+    private property <length> mail-past-header: 0px;
+    private property <bool> mail-heading-hidden: false;
+    // Mail shows with nothing in it that a new mail view couldn't bring back:
+    // nothing over it, no message being written or Undo, the reader and the list as they
+    // open, and no images that would be downloaded again.
+    private property <bool> mail-at-rest;
+    out property <bool> view-releasable: root.has-mail && root.startup_ready && root.active_view == "mail"
+        && root.mail-at-rest && !root.dialog-open && !root.view-covered && !ComposerUi.open && !root.calendar_editor_open
+        && !TabsUi.overview-open && !root.mail-folders-open && !ReaderUi.remote-images-shown
+        && !Notice.shown && !root.view-released;
+    // What kept it can end while the window is hidden, as a translation that
+    // comes in or an Undo that runs out.
+    changed view-releasable => { if root.view-releasable { root.view-at-rest(); } }
+    callback view-at-rest();
     in property <bool> startup_ready: false;
     in property <bool> startup_failed: false;
     // A damaged database stopped the launch, which no retry opens (#869).
@@ -1876,6 +1909,7 @@ export component AppWindow inherits Window {
     out property <string> display_scope_title: MailboxWords.title(root.selected_scope_mailbox, root.selected_scope_title);
     in property <bool> trash_view: false;
     in-out property <bool> mail_sidebar_collapsed: false;
+    private property <length> mail-sidebar-scroll-y: 0px;
     in-out property <bool> contacts_sidebar_collapsed: false;
     in-out property <bool> files_sidebar_collapsed: false;
     in property <string> unified_count: "";
@@ -2146,6 +2180,7 @@ export component AppWindow inherits Window {
     in-out property <string> compose_font: "default";
     // On the desktop, messages are written in a window of their own (#254).
     in-out property <bool> compose_in_window: false;
+    in-out property <bool> compose_markdown: false;
     in-out property <string> compose_text_size: "normal";
     in-out property <string> mark_read: "immediately";
     in-out property <string> message_view: "original";
@@ -3013,7 +3048,7 @@ export component AppWindow inherits Window {
 
         // The phone's navigation goes over the mail list, which keeps clear
         // of it, so that it can slide away while the list scrolls.
-        if root.active_view == "mail" : WorkspaceFrame {
+        if root.active_view == "mail" && !root.view-released : WorkspaceFrame {
             compact: root.compact-layout;
             available-width: parent.width;
             available-height: parent.height;
@@ -3028,7 +3063,19 @@ export component AppWindow inherits Window {
                 ReaderUi.email-banner-height = self.email-banner-height;
                 root.mail-dialog = self.dialog-area;
                 root.view-bars-hidden("mail", self.list-bars-hidden);
+                root.mail-at-rest = self.at-rest;
+                if root.mail-comes-back {
+                    root.mail-comes-back = false;
+                    self.take-place(root.mail-keys-place, root.mail-cursor-id, root.mail-cursor-ring,
+                        root.mail-past-header, root.mail-heading-hidden);
+                }
             }
+            keys-place <=> root.mail-keys-place;
+            cursor-ring <=> root.mail-cursor-ring;
+            cursor-id <=> root.mail-cursor-id;
+            past-header <=> root.mail-past-header;
+            heading-hidden <=> root.mail-heading-hidden;
+            changed at-rest => { root.mail-at-rest = self.at-rest; }
             changed dialog-area => { root.mail-dialog = self.dialog-area; }
             changed list-bars-hidden => { root.view-bars-hidden("mail", self.list-bars-hidden); }
             navigation-height: root.compact-nav-room;
@@ -3067,6 +3114,7 @@ export component AppWindow inherits Window {
                 root.new_profile_requested = true;
             }
             folder_filter_query <=> root.folder_filter_query;
+            sidebar-scroll-y <=> root.mail-sidebar-scroll-y;
             active_view: root.active_view;
             selected_scope: root.selected_scope;
             selected_scope_title: root.display_scope_title;
@@ -3550,6 +3598,7 @@ export component AppWindow inherits Window {
             undo_send_seconds <=> root.undo_send_seconds;
             compose_font <=> root.compose_font;
             compose_in_window <=> root.compose_in_window;
+            compose_markdown <=> root.compose_markdown;
             new_mail_account_choices: root.new_mail_account_choices;
             new_mail_account_index <=> root.new_mail_account_index;
             compose_text_size <=> root.compose_text_size;
@@ -3678,6 +3727,7 @@ export component AppWindow inherits Window {
             save_undo_send(seconds) => { root.save_undo_send(seconds); }
             save_compose_text_style(font, size) => { root.save_compose_text_style(font, size); }
             save_compose_in_window(enabled) => { root.save_compose_in_window(enabled); }
+            save_compose_markdown(enabled) => { root.save_compose_markdown(enabled); }
             save_new_mail_account(index) => { root.save_new_mail_account(index); }
             save_mark_read(choice) => { root.save_mark_read(choice); }
             save_message_view(choice) => { root.save_message_view(choice); }

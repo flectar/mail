@@ -56,6 +56,7 @@ import { Shortcuts } from "../shortcuts.slint";
 import { ShortcutEditor } from "shortcut-editor.slint";
 import { LinkTracking } from "../link-tracking.slint";
 import { QuickReply } from "../quick-reply.slint";
+import { SendAndArchive } from "../send-and-archive.slint";
 import { ReaderWindows } from "../reader-ui.slint";
 import { TabsUi } from "../components/workspace-navigation.slint";
 import { AccountProfilePicker, ProfileColorChoice, ProfileMemberChoice, ProfilePalette } from "../components/profile-controls.slint";
@@ -657,6 +658,7 @@ export component SettingsDialog inherits Rectangle {
     // The font and size new messages start in.
     in-out property <string> compose_font: "default";
     in-out property <bool> compose_in_window: false;
+    in-out property <bool> compose_markdown: false;
     // Where new mail starts: the account the mail view shows, then each
     // account that sends (#571).
     in property <[string]> new_mail_account_choices;
@@ -843,6 +845,7 @@ export component SettingsDialog inherits Rectangle {
     callback save_undo_send(int);
     callback save_compose_text_style(string, string);
     callback save_compose_in_window(bool);
+    callback save_compose_markdown(bool);
     callback save_new_mail_account(int);
     callback save_mark_read(string);
     callback save_message_view(string);
@@ -1291,6 +1294,8 @@ export component SettingsDialog inherits Rectangle {
             : card == 9 ? @tr("Send new messages from") + " " + @tr("Font") + " " + @tr("Text size")
                 + (InstalledFonts.offered ? " " + @tr("Installed font") : "")
                 + (WindowChrome.available ? " " + @tr("Write in a new window") + " " + @tr("Reply under the open message") : "")
+                + " " + @tr("Send and archive")
+                + " " + @tr("Format Markdown as you type")
                 + (root.spelling_available ? " " + @tr("Check spelling") + " " + @tr("spelling spell check dictionary misspelled words") : "")
                 + " " + @tr("writing default text style font typeface text size")
                 + " " + @tr("send new messages from account sender address")
@@ -2833,6 +2838,32 @@ export component SettingsDialog inherits Rectangle {
                                             toggled(checked) => {
                                                 QuickReply.offered = checked;
                                                 QuickReply.set-offered(checked);
+                                            }
+                                        }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        SettingsSwitchRow {
+                                            compact: root.compact;
+                                            title: @tr("Send and archive");
+                                            description: @tr("In replies and forwards, shows a button next to Send that also archives the conversation.");
+                                            checked: SendAndArchive.offered;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            toggled(checked) => {
+                                                SendAndArchive.offered = checked;
+                                                SendAndArchive.set-offered(checked);
+                                            }
+                                        }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        SettingsSwitchRow {
+                                            compact: root.compact;
+                                            title: @tr("Format Markdown as you type");
+                                            description: @tr("Turns marks such as **bold**, # Heading and [text](link) into formatting while you write.");
+                                            checked: root.compose_markdown;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            toggled(checked) => {
+                                                root.compose_markdown = checked;
+                                                root.save_compose_markdown(checked);
                                             }
                                         }
                                         if root.spelling_available : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
@@ -5314,7 +5345,7 @@ export component SettingsDialog inherits Rectangle {
                             // Each action's row opens the editor for its keys. The
                             // order is the one `src/shortcuts.rs` lists them in.
                             ShortcutSection { vertical-stretch: 0; title: @tr("Mail"); surface: TabStripMetrics.layered ? TabStripMetrics.content : root.surface; card-border-color: root.border-subtle; heading: root.heading;
-                                for action in ["compose", "reply", "reply-all", "reply-list", "forward", "edit-as-new", "message-source", "undo",
+                                for action in ["compose", "reply", "reply-all", "reply-list", "forward", "edit-as-new", "message-source", "undo", "send-and-archive",
                                     "check-mail", "check-all-mail", "search", "toggle-read", "mark-read", "mark-unread", "toggle-star",
                                     "archive", "move-to", "copy-to", "spam", "trash"] : ShortcutRow {
                                     action: action;

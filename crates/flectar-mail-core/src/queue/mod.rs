@@ -1713,13 +1713,7 @@ async fn append_sent_action(
     let mut payload = action.payload.clone();
     payload["sentAppendStarted"] = true.into();
     ctx.db
-        .write(move |conn| {
-            conn.execute(
-                "UPDATE pending_actions SET payload=?2 WHERE id=?1",
-                rusqlite::params![action_id, serde_json::to_string(&payload)?],
-            )?;
-            Ok(())
-        })
+        .write(move |conn| repo::actions::set_payload(conn, action_id, &payload))
         .await?;
     // A saved copy of a message that asks for a read receipt is marked as
     // answered, so no client sends one for it (RFC 3503 section 3.3).
