@@ -176,10 +176,11 @@ pub(crate) async fn finish_permanent_deletes(ctx: &SyncCtx, message_ids: Vec<i64
 pub(crate) async fn remove_but(
     ctx: &SyncCtx,
     message_ids: Vec<i64>,
-    stays: fn(&rusqlite::Transaction<'_>, i64) -> Result<bool>,
+    stays: impl Fn(&rusqlite::Transaction<'_>, i64) -> Result<bool> + Clone + Send + 'static,
 ) -> Result<()> {
     for some in message_ids.chunks(crate::CHANGES_AT_ONCE) {
         let some = some.to_vec();
+        let stays = stays.clone();
         let (changed, raw_paths, staged_paths) = ctx
             .db
             .write(move |conn| {
