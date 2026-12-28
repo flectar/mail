@@ -7557,12 +7557,17 @@ fn decode_selective_content(
     let mut sections = Vec::new();
     let mut calendars = crate::mime::Calendars::default();
     for planned in &item.plan.text_sections {
-        let section = fetched_by_section.get(&planned.section).ok_or_else(|| {
-            CoreError::Mime(format!(
+        let Some(section) = fetched_by_section.get(&planned.section) else {
+            // Outlook sends nothing for an empty part, so no text is missing.
+            if planned.size == 0 {
+                tracing::debug!(section = %planned.section, "empty text not sent");
+                continue;
+            }
+            return Err(CoreError::Mime(format!(
                 "server omitted planned MIME section {}",
                 planned.section
-            ))
-        })?;
+            )));
+        };
         // A calendar of another type than text/calendar is a file.
         let calendar = (planned.kind == crate::mime::TextSectionKind::Calendar).then(|| {
             crate::mime::calendar_part(&planned.mime_type, None)

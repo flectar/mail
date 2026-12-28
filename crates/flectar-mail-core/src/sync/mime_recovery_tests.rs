@@ -27,6 +27,12 @@ enum Behavior {
     /// asks for UID 2 with a NO, after sending the other messages, as
     /// Dovecot can for one it can't read. Its header comes.
     Refused,
+    /// Like Outlook, the server answers NIL for the plain part of each
+    /// message. That part is empty, except in UID 3. The HTML part comes.
+    NilPlainPart,
+    /// The server answers NIL for every part. UID 1 is an empty text, and
+    /// the others an empty text beside an empty HTML.
+    NilParts,
 }
 
 /// The quoted-printable HTML a message of one part is. A header read from
@@ -48,6 +54,30 @@ fn whole_body_plan(uid: u32) -> String {
             QP_HTML.len()
         )
     }
+}
+
+/// The BODYSTRUCTURE of UID `uid` for [`Behavior::NilPlainPart`].
+fn nil_plain_part_plan(uid: u32) -> String {
+    let plain_size = if uid == 3 { 12 } else { 0 };
+    format!(
+        "((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"US-ASCII\") NIL NIL \"QUOTED-PRINTABLE\" {plain_size} 0)(\"TEXT\" \"HTML\" (\"CHARSET\" \"UTF-8\") NIL NIL \"QUOTED-PRINTABLE\" {} 6) \"ALTERNATIVE\" (\"BOUNDARY\" \"b\") NIL NIL)",
+        QP_HTML.len()
+    )
+}
+
+/// The BODYSTRUCTURE of UID `uid` for [`Behavior::NilParts`].
+fn nil_parts_plan(uid: u32) -> String {
+    let part = |kind: &str| {
+        format!("(\"TEXT\" \"{kind}\" (\"CHARSET\" \"US-ASCII\") NIL NIL \"7BIT\" 0 0)")
+    };
+    if uid == 1 {
+        return part("PLAIN");
+    }
+    format!(
+        "({}{} \"ALTERNATIVE\" (\"BOUNDARY\" \"b\") NIL NIL)",
+        part("PLAIN"),
+        part("HTML")
+    )
 }
 
 /// The Content-Type and Content-Transfer-Encoding fields of UID `uid`'s
@@ -237,6 +267,20 @@ async fn fixture_in(ctx: SyncCtx, behavior: Behavior) -> (Fixture, Option<Sessio
                                     ));
                                     continue;
                                 }
+                                if matches!(behavior, Behavior::NilPlainPart) {
+                                    response.push_str(&format!(
+                                        "* {uid} FETCH (UID {uid} BODYSTRUCTURE {})\r\n",
+                                        nil_plain_part_plan(uid)
+                                    ));
+                                    continue;
+                                }
+                                if matches!(behavior, Behavior::NilParts) {
+                                    response.push_str(&format!(
+                                        "* {uid} FETCH (UID {uid} BODYSTRUCTURE {})\r\n",
+                                        nil_parts_plan(uid)
+                                    ));
+                                    continue;
+                                }
                                 if uid == 2 {
                                     response
                                         .push_str("* 2 FETCH (UID 2 BODYSTRUCTURE (BOGUS))\r\n");
@@ -245,6 +289,14 @@ async fn fixture_in(ctx: SyncCtx, behavior: Behavior) -> (Fixture, Option<Sessio
                                 response.push_str(&format!(
                                     "* {uid} FETCH (UID {uid} BODYSTRUCTURE {TEXT_PLAN})\r\n"
                                 ));
+                            } else if matches!(behavior, Behavior::NilParts)
+                                && !line.contains("RFC822.SIZE")
+                            {
+                                let (_, items) = line.trim_end().split_once("(UID ").unwrap();
+                                let nothing =
+                                    items.replace("BODY.PEEK[", "BODY[").replace(']', "] NIL");
+                                response
+                                    .push_str(&format!("* {uid} FETCH (UID {uid} {nothing}\r\n"));
                             } else if line.contains("BODY.PEEK[TEXT]") {
                                 assert!(
                                     line.contains("BODY.PEEK[HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] BODY.PEEK[TEXT]"),
@@ -266,6 +318,10 @@ async fn fixture_in(ctx: SyncCtx, behavior: Behavior) -> (Fixture, Option<Sessio
                                     "* {uid} FETCH (UID {uid} BODY[] {{{}}}\r\n{message})\r\n",
                                     message.len()
                                 ));
+                            } else if matches!(behavior, Behavior::NilPlainPart) {
+                                assert!(line.contains("BODY.PEEK[1.MIME] BODY.PEEK[1] BODY.PEEK[2.MIME] BODY.PEEK[2]"), "unexpected fetch: {line}");
+                                let mime = "Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n";
+                                response.push_str(&format!("* {uid} FETCH (UID {uid} BODY[1.MIME] NIL BODY[1] NIL BODY[2.MIME] {{{}}}\r\n{mime} BODY[2] {{{}}}\r\n{QP_HTML})\r\n", mime.len(), QP_HTML.len()));
                             } else {
                                 assert!(line.contains("BODY.PEEK[1]"), "unexpected fetch: {line}");
                                 let (mime, body) = match behavior {
@@ -1296,4 +1352,139 @@ async fn a_message_of_one_part_reads_through_the_message() {
     .unwrap();
     assert_eq!(fetched[0].mime_header, QP_HTML.as_bytes());
     assert_eq!(fetched[0].body, QP_HTML.as_bytes());
+}
+
+/// Downloads the bodies of `items`, message and UID, as the background does,
+/// and says how many it kept.
+async fn read_in_background(f: &Fixture, items: Vec<(i64, i64)>) -> u64 {
+    let queue = Arc::new(tokio::sync::Mutex::new(std::collections::VecDeque::from([
+        BodyChunk {
+            folder_id: f.folder.id,
+            folder_name: "INBOX".into(),
+            uid_validity: Some(7),
+            items,
+        },
+    ])));
+    let persisted = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (_settings, rx) = watch::channel(f.config.settings.clone());
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        body_worker(
+            f.ctx.clone(),
+            f.config.clone(),
+            queue,
+            persisted.clone(),
+            rx,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    persisted.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Outlook sends nothing for an empty plain part. The message reads as its
+/// HTML, like one without a plain part.
+#[tokio::test]
+async fn the_background_reads_the_html_beside_an_empty_plain_part() {
+    let (f, session) = fixture(Behavior::NilPlainPart).await;
+    drop(session);
+    let id = f.ids[0];
+    assert_eq!(read_in_background(&f, vec![(id, 1)]).await, 1);
+
+    let html = html_bodies(&f, vec![id]).await.remove(0).unwrap();
+    assert!(html.contains("Caf\u{e9} \u{2014} the plan"), "{html}");
+    let (state, snippet, text) = f
+        .ctx
+        .db
+        .read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT m.body_state, m.snippet, b.text_body
+                 FROM messages m JOIN message_bodies b ON b.message_id = m.id
+                 WHERE m.id = ?1",
+                [id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(state, "cached");
+    for shown in [&snippet, &text] {
+        assert!(shown.contains("Caf\u{e9} \u{2014} the plan"), "{shown}");
+    }
+    let commands = f.commands.lock().unwrap().clone();
+    assert!(
+        commands
+            .iter()
+            .all(|(_, line)| !line.contains("BODY.PEEK[]")),
+        "{commands:?}"
+    );
+}
+
+/// A part with text that doesn't come leaves the message to be read again,
+/// rather than kept without that text.
+#[tokio::test]
+async fn the_background_keeps_no_message_whose_text_did_not_come() {
+    let (f, session) = fixture(Behavior::NilPlainPart).await;
+    drop(session);
+    let id = f.ids[2];
+    assert_eq!(read_in_background(&f, vec![(id, 3)]).await, 0);
+
+    let (state, attempts) = f
+        .ctx
+        .db
+        .read(move |conn| {
+            Ok((
+                repo::messages::get_row(conn, id)?.unwrap().body_state,
+                repo::sync_failures::content_attempts(conn, id)?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!((state.as_str(), attempts), ("none", 1));
+}
+
+/// A message whose only text is empty opens and downloads as an empty one,
+/// without asking for the whole message.
+#[tokio::test]
+async fn a_message_whose_every_text_is_empty_is_kept_as_empty() {
+    let (f, mut session) = fixture(Behavior::NilParts).await;
+    open_second(&f, &mut session).await.unwrap();
+    // The fixture serves one connection at a time.
+    drop(session);
+    assert_eq!(read_in_background(&f, vec![(f.ids[0], 1)]).await, 1);
+
+    for id in [f.ids[0], f.ids[1]] {
+        let (state, attempts, text) = f
+            .ctx
+            .db
+            .read(move |conn| {
+                Ok((
+                    repo::messages::get_row(conn, id)?.unwrap().body_state,
+                    repo::sync_failures::content_attempts(conn, id)?,
+                    conn.query_row(
+                        "SELECT COALESCE(text_body, '') || COALESCE(html_body, '')
+                         FROM message_bodies WHERE message_id = ?1",
+                        [id],
+                        |row| row.get::<_, String>(0),
+                    )?,
+                ))
+            })
+            .await
+            .unwrap();
+        assert_eq!((state.as_str(), attempts, text.as_str()), ("cached", 0, ""));
+    }
+    let commands = f.commands.lock().unwrap().clone();
+    assert!(
+        commands
+            .iter()
+            .all(|(_, line)| !line.contains("BODY.PEEK[]")),
+        "{commands:?}"
+    );
 }
