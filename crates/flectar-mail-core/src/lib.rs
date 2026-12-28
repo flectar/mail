@@ -18611,8 +18611,8 @@ impl Core {
 
     /// Shown notifications whose mail is no longer new: read, moved out of the
     /// Inbox, snoozed or deleted, here or on another device, or whose account
-    /// was removed or shows none anymore; and those shown a week ago. The host takes them back and
-    /// then calls [`Self::notifications_withdrawn`].
+    /// was removed or shows none anymore; and those shown a week ago. The host
+    /// takes them back and then calls [`Self::notifications_withdrawn`].
     pub async fn stale_notifications(&self) -> Result<Withdrawal> {
         let now = now_ms();
         self.db

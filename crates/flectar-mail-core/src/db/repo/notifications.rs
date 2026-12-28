@@ -652,10 +652,9 @@ pub fn joinable_summaries(
 
 /// Whether a due notification goes out. Nothing does while notifications are
 /// off, for all accounts or for its own, so turning them on later doesn't
-/// replay old mail. Mail stops counting
-/// as new after the window sync uses to queue it, or once it no longer
-/// waits in the Inbox (see [`still_new`]). A thread whose AI route is still
-/// pending waits.
+/// replay old mail. Mail stops counting as new after the window sync uses to
+/// queue it, or once it no longer waits in the Inbox (see [`still_new`]). A
+/// thread whose AI route is still pending waits.
 fn decide(
     conn: &Connection,
     settings: &Settings,
@@ -761,8 +760,8 @@ pub fn next_due_at(conn: &Connection, now: i64) -> Result<Option<i64>> {
 
 /// Shown notifications whose mail is no longer new (see [`STILL_NEW`]):
 /// read, moved out of the Inbox, snoozed or deleted, or its account removed
-/// or without notifications now.
-/// So is one shown [`KEEP_MS`] ago, before its row is forgotten.
+/// or without notifications now. So is one shown [`KEEP_MS`] ago, before its
+/// row is forgotten.
 pub fn stale(conn: &Connection, now: i64) -> Result<Withdrawal> {
     let mut stmt = conn.prepare(&format!(
         "SELECT o.id, o.account_id, o.notified_message_id, o.in_summary
