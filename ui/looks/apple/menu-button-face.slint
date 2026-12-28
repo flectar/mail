@@ -1,4 +1,4 @@
-import { AppTheme, MotionSettings } from "../../design-system.slint";
+import { AppTheme, MotionSettings, ToolbarMetrics } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { Apple, MenuChevron, PopUpChevrons } from "apple.slint";
 import { FocusRing } from "focus-ring.slint";
@@ -9,13 +9,16 @@ import { SidebarMaterial } from "tokens.slint";
 // (docs/design-system.md, Looks). In a pane it is AppKit's pop-up button: a
 // push button's face with the choice and the two chevrons that say it opens a
 // list. On a bar it is a capsule of glass, as a toolbar's buttons are, with
-// the wash that follows the pointer and one chevron after the choice.
+// the wash that follows the pointer and one chevron after the choice, and so
+// it is in a toolbar.
 export component MenuButtonFace inherits Rectangle {
     // The content: the choice's name and its dot.
     in property <string> text;
     in property <color> dot;
     // The variant.
     in property <bool> on-bar;
+    // It stands in a toolbar, on a capsule of glass as the buttons beside it.
+    in property <bool> toolbar;
     // The state. This look marks no choice: its dot says it.
     in property <bool> selected;
     in property <bool> enabled;
@@ -33,7 +36,7 @@ export component MenuButtonFace inherits Rectangle {
     // A capsule on a bar, and a push button's corners in a pane
     // (button-face.slint).
     private property <length> radius: root.on-bar ? root.height / 2 : Apple.grown(root.border-radius, root.height);
-    private property <color> ink: !root.enabled ? Apple.disabled-label : root.on-bar ? Apple.on-glass : AppTheme.heading;
+    private property <color> ink: !root.enabled ? Apple.disabled-label : root.on-bar || root.toolbar ? Apple.on-glass : AppTheme.heading;
 
     // The bar is the sidebar's own ground where one shows.
     if root.on-bar && SidebarMaterial.shown : SidebarGlass { }
@@ -51,9 +54,20 @@ export component MenuButtonFace inherits Rectangle {
         animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
     }
 
+    // As a toolbar's push button (button-face.slint).
+    if root.toolbar : Glass {
+        x: -ToolbarMetrics.reach;
+        y: -ToolbarMetrics.reach;
+        width: parent.width + 2 * ToolbarMetrics.reach;
+        height: parent.height + 2 * ToolbarMetrics.reach;
+        shadow-blur: 12px;
+        shadow-y: 2px;
+    }
+
     if !root.on-bar : Rectangle {
         border-radius: root.radius;
-        background: !root.enabled ? Apple.control.transparentize(1 - Apple.off-strength)
+        background: root.toolbar ? (root.held ? Apple.fill : root.hovered ? Apple.tertiary-fill : transparent)
+            : !root.enabled ? Apple.control.transparentize(1 - Apple.off-strength)
             : root.held ? Apple.control-pressed : root.hovered ? Apple.control-hover : Apple.control;
         animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
     }
@@ -84,20 +98,20 @@ export component MenuButtonFace inherits Rectangle {
             color: root.ink;
             // On a bar the name is as large as a tab's.
             font-size: root.on-bar ? TypeScale.secondary : TypeScale.body;
-            font-weight: root.on-bar ? 500 : 400;
+            font-weight: root.on-bar || root.toolbar ? 500 : 400;
             vertical-alignment: center;
             overflow: elide;
             accessible-role: none;
         }
 
-        if root.on-bar : MenuChevron {
+        if root.on-bar || root.toolbar : MenuChevron {
             y: (parent.height - self.height) / 2;
             width: 12px;
             height: 12px;
             ink: root.ink;
         }
 
-        if !root.on-bar : PopUpChevrons {
+        if !root.on-bar && !root.toolbar : PopUpChevrons {
             y: (parent.height - self.height) / 2;
             width: 12px;
             height: 12px;

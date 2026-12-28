@@ -17,14 +17,18 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use reqwest::{Method, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::sync::atomic::AtomicBool;
 use url::Url;
 
 mod batch;
 mod changes;
 mod delta;
+mod search;
 mod upload;
 
 pub(crate) use batch::BATCH_MOST;
+pub(crate) use changes::Marked;
+pub(crate) use search::Query;
 pub(crate) use upload::{Upload, prepare};
 
 /// Room for the base64 encoding inside a 4 MiB single request.
@@ -69,6 +73,10 @@ pub(crate) struct Mail {
     /// How long a small request may take, and a download may stand still.
     /// Tests shorten it.
     wait: std::time::Duration,
+    /// Whether a message was seen to be marked read only without a change to
+    /// `isReadReceiptRequested`, as on personal accounts. That saves the first
+    /// try for the next ones, and says nothing certain about them.
+    keeps_receipts: AtomicBool,
 }
 
 fn invalid(what: &str) -> CoreError {
@@ -128,6 +136,7 @@ impl Mail {
             submission: None,
             deadline: None,
             wait: timeouts::STANDARD,
+            keeps_receipts: AtomicBool::new(false),
         }
     }
 
@@ -146,6 +155,7 @@ impl Mail {
             submission: None,
             deadline: None,
             wait: timeouts::STANDARD,
+            keeps_receipts: AtomicBool::new(false),
             tokens,
         })
     }

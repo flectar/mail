@@ -4,7 +4,7 @@ import { CalendarAgendaRow, CalendarAgendaFilterRow, CalendarEventRow } from "..
 import { AppTheme, ControlMetrics, LayoutMetrics, RailMetrics, TabStripMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "button.slint";
-import { ToolbarIconButton } from "controls.slint";
+import { IconButton, ToolbarIconButton } from "controls.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { ScrollFade } from "scroll-fade.slint";
 import { Badge } from "badge.slint";
@@ -12,12 +12,7 @@ import { ListScrollbar } from "hide-on-scroll.slint";
 import { Icons, PressSurface } from "../look.slint";
 import { PopupMenuSpace } from "popup-menu.slint";
 import { WindowChrome } from "../window-chrome.slint";
-
-export global CalendarAgendaStyle {
-    public pure function color(index: int) -> color {
-        return index == 0 ? #3478f6 : index == 1 ? #8b5cf6 : index == 2 ? #e87924 : #26a269;
-    }
-}
+import { CalendarColors } from "../calendar-colors.slint";
 
 export global CalendarAgendaNavigation {
     pure callback index([CalendarAgendaRow], string) -> int;
@@ -30,6 +25,9 @@ export component CalendarAgendaFilter inherits Rectangle {
     in property <bool> compact;
     callback toggled(int, bool);
     callback cleared;
+    // The details of a calendar, by its place among the calendar's sources: a
+    // phone has no sidebar that lists the calendars.
+    callback show-details(int);
     out property <bool> focus-visible: trigger.focus-visible;
     width: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
     height: root.width;
@@ -54,7 +52,7 @@ export component CalendarAgendaFilter inherits Rectangle {
         x: root.width - self.width;
         y: PopupMenuSpace.clear-y(root.height + 4px, self.height, root.absolute-position.y, 0px);
         width: 288px;
-        height: PopupMenuSpace.clear-height(min(400px, 74px + filter-caption.preferred-height + root.filters.length * 52px));
+        height: PopupMenuSpace.clear-height(min(400px, 80px + filter-caption.preferred-height + root.filters.length * 52px));
         close-policy: close-on-click-outside;
         forward-focus: popup-focus;
         Rectangle {
@@ -83,39 +81,56 @@ export component CalendarAgendaFilter inherits Rectangle {
                         mouse-drag-pan-enabled: root.compact;
                         for filter in root.filters: Rectangle {
                             width: filter-list.visible-width;
-                            height: filter.account == ""
-                                ? max(52px, filter-name.preferred-height + 28px)
-                                : max(52px, filter-account.y + filter-account.height + 6px);
-                            border-radius: LayoutMetrics.small-radius;
-                            background: filter-hit.has-hover ? AppTheme.muted-control-bg : transparent;
-                            border-width: filter-keyboard.focus-visible ? 2px : 0px;
-                            border-color: AppTheme.accent;
-                            accessible-role: checkbox;
-                            accessible-checkable: true;
-                            accessible-label: filter.name + (filter.account != "" ? " · " + filter.account : "");
-                            accessible-checked: filter.checked;
-                            accessible-action-default => { root.toggled(filter.id, !filter.checked); }
-                            forward-focus: filter-keyboard;
-                            Rectangle {
-                                x: 8px;
-                                y: (parent.height - self.height) / 2;
-                                width: 18px;
-                                height: 18px;
-                                border-radius: LayoutMetrics.check-radius;
-                                border-width: 1px;
-                                border-color: CalendarAgendaStyle.color(filter.color-index);
-                                background: filter.checked ? CalendarAgendaStyle.color(filter.color-index) : transparent;
-                                Image { visible: filter.checked; x: 3px; y: 3px; width: 12px; height: 12px; source: Icons.check; colorize: white; }
-                            }
-                            filter-name := Text { x: 36px; y: filter.account == "" ? max(14px, (52px - self.height) / 2) : 6px; width: parent.width - 44px; height: max(24px, self.preferred-height); text: filter.name; color: AppTheme.heading; font-size: TypeScale.body; overflow: elide; vertical-alignment: center; }
-                            filter-account := Text { x: 36px; y: filter-name.y + filter-name.height - 1px; width: parent.width - 44px; height: max(17px, self.preferred-height); text: filter.account; color: AppTheme.secondary; font-size: TypeScale.caption; overflow: elide; }
-                            filter-keyboard := FocusVisibleScope {
-                                key-pressed(event) => {
-                                    if event.text == Key.Return || event.text == Key.Space { root.toggled(filter.id, !filter.checked); return accept; }
-                                    reject
+                            height: filter-row.height;
+                            filter-row := Rectangle {
+                                x: 0px;
+                                y: 0px;
+                                width: parent.width - (filter-details.visible ? filter-details.width : 0px);
+                                height: filter.account == ""
+                                    ? max(52px, filter-name.preferred-height + 28px)
+                                    : max(52px, filter-account.y + filter-account.height + 6px);
+                                border-radius: LayoutMetrics.small-radius;
+                                background: filter-hit.has-hover ? AppTheme.muted-control-bg : transparent;
+                                border-width: filter-keyboard.focus-visible ? 2px : 0px;
+                                border-color: AppTheme.accent;
+                                accessible-role: checkbox;
+                                accessible-checkable: true;
+                                accessible-label: filter.name + (filter.account != "" ? " · " + filter.account : "");
+                                accessible-checked: filter.checked;
+                                accessible-action-default => { root.toggled(filter.id, !filter.checked); }
+                                forward-focus: filter-keyboard;
+                                Rectangle {
+                                    x: 8px;
+                                    y: (parent.height - self.height) / 2;
+                                    width: 18px;
+                                    height: 18px;
+                                    border-radius: LayoutMetrics.check-radius;
+                                    border-width: 1px;
+                                    border-color: filter.checked ? CalendarColors.mark(filter.color) : CalendarColors.line(filter.color, AppTheme.surface);
+                                    background: filter.checked ? self.border-color : transparent;
+                                    Image { visible: filter.checked; x: 3px; y: 3px; width: 12px; height: 12px; source: Icons.check; colorize: CalendarColors.check(parent.border-color); }
                                 }
+                                filter-name := Text { x: 36px; y: filter.account == "" ? max(14px, (52px - self.height) / 2) : 6px; width: parent.width - 44px; height: max(24px, self.preferred-height); text: filter.name; color: AppTheme.heading; font-size: TypeScale.body; overflow: elide; vertical-alignment: center; }
+                                filter-account := Text { x: 36px; y: filter-name.y + filter-name.height - 1px; width: parent.width - 44px; height: max(17px, self.preferred-height); text: filter.account; color: AppTheme.secondary; font-size: TypeScale.caption; overflow: elide; }
+                                filter-keyboard := FocusVisibleScope {
+                                    key-pressed(event) => {
+                                        if event.text == Key.Return || event.text == Key.Space { root.toggled(filter.id, !filter.checked); return accept; }
+                                        reject
+                                    }
+                                }
+                                filter-hit := TouchArea { mouse-cursor: ControlMetrics.press-cursor; clicked => { filter-keyboard.focus(); filter-keyboard.pointer-activated(); root.toggled(filter.id, !filter.checked); } }
                             }
-                            filter-hit := TouchArea { mouse-cursor: ControlMetrics.press-cursor; clicked => { filter-keyboard.focus(); filter-keyboard.pointer-activated(); root.toggled(filter.id, !filter.checked); } }
+                            filter-details := IconButton {
+                                visible: root.compact && filter.source >= 0;
+                                x: parent.width - self.width;
+                                y: (parent.height - self.height) / 2;
+                                width: LayoutMetrics.touch-target;
+                                height: LayoutMetrics.touch-target;
+                                icon: Icons.info;
+                                icon-color: AppTheme.secondary;
+                                tooltip-text: @tr("View details for {}", filter.name);
+                                clicked => { root.show-details(filter.source); popup.close(); }
+                            }
                         }
                     }
                 }
@@ -270,31 +285,30 @@ export component CalendarAgenda inherits Rectangle {
                         border-radius: self.width / 2;
                         // Hollow while it waits for an answer.
                         border-width: agenda-row.pending ? 1px : 0px;
-                        border-color: CalendarAgendaStyle.color(entry.event.color-index);
-                        background: agenda-row.pending ? transparent : CalendarAgendaStyle.color(entry.event.color-index);
-                        opacity: agenda-row.cancelled || agenda-row.declined ? 0.5 : 1;
+                        border-color: CalendarColors.line(entry.event.color, AppTheme.surface);
+                        background: agenda-row.pending ? transparent : CalendarColors.mark(entry.event.color);
                     }
                     VerticalBox {
                         horizontal-stretch: 1;
                         padding: 0px;
                         spacing: 3px;
-                        Text { text: entry.event.title; color: agenda-row.cancelled || agenda-row.declined ? AppTheme.muted : AppTheme.heading; font-size: TypeScale.body; font-weight: 600; overflow: elide; }
+                        Text { text: entry.event.title; color: agenda-row.cancelled || agenda-row.declined ? AppTheme.body : AppTheme.heading; font-size: TypeScale.body; font-weight: 600; overflow: elide; }
                         Text { text: root.compact ? (entry.event.calendar != "" ? entry.event.calendar : @tr("Local calendar")) + (entry.event.location != "" ? " · " + entry.event.location : "") : entry.event.location != "" ? entry.event.location : entry.event.account; color: AppTheme.secondary; font-size: TypeScale.caption; overflow: elide; }
                     }
-                    if agenda-row.cancelled: Text { text: @tr("Cancelled"); color: AppTheme.muted; font-size: TypeScale.caption; }
-                    if !agenda-row.cancelled && agenda-row.declined: Text { text: @tr("Declined"); color: AppTheme.muted; font-size: TypeScale.caption; }
+                    if agenda-row.cancelled: Text { text: @tr("Cancelled"); color: AppTheme.body; font-size: TypeScale.caption; }
+                    if !agenda-row.cancelled && agenda-row.declined: Text { text: @tr("Declined"); color: AppTheme.body; font-size: TypeScale.caption; }
                     if !agenda-row.cancelled && agenda-row.pending: Text { text: @tr("Not answered yet"); color: AppTheme.secondary; font-size: TypeScale.caption; }
                     if !root.compact: Rectangle {
                         width: min(160px, max(80px, agenda-list.visible-width / 5));
                         height: 26px;
                         border-radius: LayoutMetrics.small-radius;
-                        background: CalendarAgendaStyle.color(entry.event.color-index).with-alpha(AppTheme.dark ? 0.16 : 0.08);
+                        background: CalendarColors.fill(entry.event.color);
                         HorizontalBox {
                             padding-left: 8px;
                             padding-right: 8px;
                             spacing: 6px;
                             cross-axis-alignment: center;
-                            Image { width: 12px; height: 12px; source: Icons.calendar; colorize: CalendarAgendaStyle.color(entry.event.color-index); }
+                            Image { width: 12px; height: 12px; source: Icons.calendar; colorize: CalendarColors.mark(entry.event.color); }
                             Text { text: entry.event.calendar != "" ? entry.event.calendar : @tr("Local calendar"); color: AppTheme.body; font-size: TypeScale.caption; overflow: elide; horizontal-stretch: 1; }
                         }
                     }

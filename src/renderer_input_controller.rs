@@ -185,8 +185,9 @@ pub(super) fn register_renderer_input_callbacks(
     };
     let question = crate::link_warning::LinkQuestion::new(host, open_web.clone());
     // A link of the message, `text` being what it shows: a fragment scrolls
-    // to its place, a mailto: link starts a message, and a web link opens,
-    // after a question when it may not lead where it seems to (#257).
+    // to its place, a mailto: link starts a message, a webcal: link asks
+    // whether to subscribe to its calendar, and a web link opens, after a
+    // question when it may not lead where it seems to (#257).
     let r = renderer.clone();
     let open_message_link = Rc::new(move |host: &ReaderRef, url: &str, text: &str| {
         if url.starts_with('#') {
@@ -203,6 +204,14 @@ pub(super) fn register_renderer_input_callbacks(
                 #[cfg(desktop)]
                 ReaderKey::Window(_) => crate::mailto_links::open_from_window(host.app(), &url),
             }
+            return;
+        }
+        // It asks before it opens anything, with the whole address in sight.
+        if flectar_mail_core::calendar_subscriptions::is_link(&url) {
+            host.raise_main();
+            host.app()
+                .global::<crate::CalendarSubscriptions>()
+                .invoke_ask_for(url.as_ref().into());
             return;
         }
         match flectar_mail_core::link_safety::warning(&url, text) {

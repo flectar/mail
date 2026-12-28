@@ -24,6 +24,8 @@ pub(super) struct ServerSearch {
     found: usize,
     /// Counts searches, so that an answer for an earlier one is dropped.
     generation: u64,
+    /// The search that runs, or the last one.
+    task: Option<tokio::task::AbortHandle>,
 }
 
 #[derive(Clone)]
@@ -34,6 +36,23 @@ enum Progress {
 }
 
 impl ServerSearch {
+    /// Starts over for `list`. A search for another list ends, so that this
+    /// one doesn't wait behind it.
+    fn start(&mut self, list: (Scope, String), accounts: Vec<i64>) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+        *self = Self {
+            list: Some(list),
+            accounts: accounts
+                .into_iter()
+                .map(|account_id| (account_id, Progress::Start))
+                .collect(),
+            generation: self.generation,
+            ..Self::default()
+        };
+    }
+
     /// Takes in the answer to a search of the accounts in `asked`, and says
     /// how many of the rows it found aren't among the list's `known` rows.
     /// An account that failed goes on from where it was when tried again.
@@ -107,8 +126,8 @@ fn searchable_list(state: &InboxState) -> Option<(Scope, String)> {
     .then(|| (state.scope, query.to_owned()))
 }
 
-/// The accounts in view whose servers can be searched: not POP3, and not the
-/// mail kept only on this device.
+/// The accounts in view whose servers can be searched: not POP3 or Exchange
+/// Server, and not the mail kept only on this device.
 fn searchable_accounts(state: &InboxState) -> Vec<i64> {
     let in_view = state.accounts_in_view();
     state
@@ -117,7 +136,7 @@ fn searchable_accounts(state: &InboxState) -> Vec<i64> {
         .filter(|account| {
             matches!(
                 account.mail_protocol,
-                MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Gmail
+                MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Gmail | MailProtocol::Graph
             )
         })
         .filter(|account| in_view.as_ref().is_none_or(|ids| ids.contains(&account.id)))
@@ -199,15 +218,7 @@ fn search(app: &AppWindow, state: &Rc<RefCell<InboxState>>, runtime: &tokio::run
         let searchable = searchable_accounts(&state);
         let search = &mut state.server_search;
         if search.list.as_ref() != Some(&list) {
-            *search = ServerSearch {
-                list: Some(list.clone()),
-                accounts: searchable
-                    .into_iter()
-                    .map(|account_id| (account_id, Progress::Start))
-                    .collect(),
-                generation: search.generation,
-                ..ServerSearch::default()
-            };
+            search.start(list.clone(), searchable);
         }
         if search.searching {
             return;
@@ -241,6 +252,7 @@ fn search(app: &AppWindow, state: &Rc<RefCell<InboxState>>, runtime: &tokio::run
         async move { core.search_server(query, ids, cursors).await }
     });
     let abort = task.abort_handle();
+    state.borrow_mut().server_search.task = Some(abort.clone());
     let weak = app.as_weak();
     let state = Rc::clone(state);
     let runtime = runtime.clone();
@@ -313,6 +325,61 @@ mod tests {
 
     fn asked() -> Vec<(i64, Option<ServerSearchCursor>)> {
         vec![(1, None), (2, None)]
+    }
+
+    /// Outlook accounts in Microsoft Graph are searched beside the others.
+    /// Exchange Server and POP3 accounts aren't, and a view of one alone
+    /// doesn't offer it.
+    #[test]
+    fn graph_accounts_in_view_are_searched_and_exchange_server_ones_are_not() {
+        let (_alive, mut state) = crate::mail_drop_tests::inbox();
+        state.connected_accounts = [
+            (1, MailProtocol::Graph),
+            (2, MailProtocol::Exchange),
+            (3, MailProtocol::Pop3),
+            (4, MailProtocol::Imap),
+        ]
+        .map(|(id, mail_protocol)| Account {
+            mail_protocol,
+            ..crate::account_removal_tests::account(id)
+        })
+        .to_vec();
+        state.query = " invoice ".to_owned();
+        state.scope = Scope::UNIFIED_INBOX;
+        assert_eq!(searchable_accounts(&state), [1, 4]);
+        assert_eq!(searchable_list(&state), Some(list()));
+
+        let inbox = |account_id| Scope::Account {
+            account_id,
+            mailbox: StandardMailbox::Inbox,
+        };
+        state.scope = inbox(1);
+        assert_eq!(searchable_accounts(&state), [1]);
+        assert!(searchable_list(&state).is_some());
+        state.scope = inbox(2);
+        assert!(searchable_accounts(&state).is_empty());
+        assert!(searchable_list(&state).is_none());
+        // Nor does a mail profile without the accounts that can be searched.
+        state.scope = Scope::UNIFIED_INBOX;
+        state.profile_accounts = Some(vec![2, 3]);
+        assert!(searchable_list(&state).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_search_of_another_list_ends_the_one_that_runs() {
+        let running = tokio::spawn(std::future::pending::<()>());
+        let mut search = ServerSearch {
+            searching: true,
+            generation: 7,
+            task: Some(running.abort_handle()),
+            ..started()
+        };
+        let other = (Scope::UNIFIED_INBOX, "receipt".to_owned());
+        search.start(other.clone(), vec![1]);
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(10), running).await;
+        assert!(ended.expect("it goes on").unwrap_err().is_cancelled());
+        assert_eq!(search.stage(&other), "more");
+        assert_eq!(search.generation, 7);
     }
 
     #[test]

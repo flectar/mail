@@ -184,7 +184,8 @@ pub fn delete(conn: &Connection, sync_id: &str) -> Result<Option<i64>> {
 }
 
 /// Forget the reminder of the message a draft would send: its send was
-/// cancelled or undone, or the draft deleted. Returns whether one went.
+/// cancelled or undone, or the draft deleted. That of a message that went out
+/// with the draft's Message-ID stays. Returns whether one went.
 pub fn forget_draft(conn: &Connection, draft_id: i64) -> Result<bool> {
     let named: Option<(i64, Option<String>)> = conn
         .query_row(
@@ -196,6 +197,9 @@ pub fn forget_draft(conn: &Connection, draft_id: i64) -> Result<bool> {
     let Some((account_id, Some(message_id))) = named else {
         return Ok(false);
     };
+    if super::messages::another_went_out(conn, account_id, &message_id, draft_id)? {
+        return Ok(false);
+    }
     let sync_id: Option<String> = conn
         .query_row(
             "SELECT sync_id FROM reply_reminders WHERE account_id = ?1 AND message_id = ?2",
@@ -281,6 +285,7 @@ pub fn check(conn: &Connection, now_ms: i64) -> Result<Checked> {
             continue;
         };
         if replied(conn, thread_id, sent_at)? {
+            crate::device_sync::leave_unreadable(conn, "?1", params![reminder.sync_id])?;
             delete(conn, &reminder.sync_id)?;
             if reminder.due_at.is_some() {
                 checked.replied.push(thread_id);
@@ -326,13 +331,13 @@ pub fn attach_waiting(conn: &Connection) -> Result<Vec<i64>> {
 
 /// Forget reminders whose message never arrived here, long past their time.
 pub fn drop_stale(conn: &Connection, before_ms: i64) -> Result<usize> {
-    Ok(conn.execute(
-        "DELETE FROM reply_reminders WHERE remind_at < ?1 AND due_at IS NULL
+    let stale = "FROM reply_reminders WHERE remind_at < ?1 AND due_at IS NULL
            AND NOT EXISTS (SELECT 1 FROM messages m
                  WHERE m.account_id = reply_reminders.account_id
-                   AND m.message_id = reply_reminders.message_id)",
-        params![before_ms],
-    )?)
+                   AND m.message_id = reply_reminders.message_id)";
+    let ended = format!("SELECT sync_id {stale}");
+    crate::device_sync::leave_unreadable(conn, &ended, params![before_ms])?;
+    Ok(conn.execute(&format!("DELETE {stale}"), params![before_ms])?)
 }
 
 /// Whether a reminder came due here: a reply ends it.
@@ -340,6 +345,15 @@ pub fn any_due(conn: &Connection) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM reply_reminders WHERE due_at IS NOT NULL)",
         [],
+        |row| row.get(0),
+    )?)
+}
+
+/// When the next reminder after `now` comes due.
+pub fn next_after(conn: &Connection, now: i64) -> Result<Option<i64>> {
+    Ok(conn.query_row(
+        "SELECT MIN(remind_at) FROM reply_reminders WHERE due_at IS NULL AND remind_at > ?1",
+        params![now],
         |row| row.get(0),
     )?)
 }
@@ -432,6 +446,23 @@ mod tests {
         assert!(forget_draft(&conn, 40).unwrap());
         assert!(all(&conn).unwrap().is_empty());
         assert!(!forget_draft(&conn, 40).unwrap());
+    }
+
+    #[test]
+    fn a_draft_leaves_the_reminder_of_the_message_that_went_out() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        sent(&conn);
+        conn.execute(
+            "INSERT INTO messages (id, thread_id, account_id, folder_id, message_id, subject,
+             from_addr, date, is_read, is_draft, is_outgoing)
+             VALUES (40, 7, 1, 2, 'offer@test.dev', 'Offer', 'me@test.dev', 2000, 1, 1, 1)",
+            [],
+        )
+        .unwrap();
+        set(&conn, 1, "offer@test.dev", 5000).unwrap();
+        assert!(!forget_draft(&conn, 40).unwrap());
+        assert_eq!(all(&conn).unwrap().len(), 1);
     }
 
     #[test]

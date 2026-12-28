@@ -48,7 +48,7 @@
   <thead>
     <tr>
       <th width="50%">نمط Windows</th>
-      <th width="50%">نمط Material</th>
+      <th width="50%">نمط Material، على الجهاز اللوحي</th>
     </tr>
   </thead>
   <tbody>
@@ -64,7 +64,7 @@
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-light.png">
-          <img src="../../resources/screenshots/looks/material-light.png" alt="Flectar Mail بنمط Material" width="100%">
+          <img src="../../resources/screenshots/looks/material-light.png" alt="Flectar Mail على الجهاز اللوحي بنمط Material" width="100%">
         </picture>
       </td>
     </tr>
@@ -230,6 +230,7 @@
 | [نافذة بلا إطار](../features.md#frameless-window) | عناصر التحكم في النافذة داخل شريط الأدوات، مع الحفاظ على سلوك كل منصة. |
 | [التقويم وجهات الاتصال والملفات](../features.md#calendar-contacts-and-files) | مزامنة CalDAV وCardDAV، وملفات JMAP وWebDAV، والبحث في المرفقات، والاحتفاظ بالملفات دون اتصال ومعاينتها. |
 | [التوقيعات وOpenPGP](../features.md#signatures-and-openpgp) | توقيعات مسماة، وتوقيع OpenPGP/MIME وتشفيره على سطح المكتب عبر GnuPG. |
+| [الترجمة](../features.md#translation) | تترجم الرسائل عبر خدمة تختارها، مثل ترجمة Google من خلال [Cloud Translation API](https://cloud.google.com/translate). |
 | [التخزين والنسخ الاحتياطية](../features.md#storage-and-backups) | المساحة المستخدمة حسب النوع، ولقطات قواعد البيانات، والنسخ الاحتياطية للحسابات، وقواعد إزالة البريد من خادم POP3. |
 | [استيراد الحسابات والبريد](../features.md#importing-accounts-and-mail) | من Thunderbird وK-9 Mail وmbox و‎`.eml` و‎`.msg` من Outlook وmaildir وApple Mail وأرشيفات ZIP. |
 | [عرض HTML](../features.md#html-rendering) | عرض شيفرة HTML في الرسائل بلغة Rust عبر Blitz، باستخدام CPU أو GPU. |

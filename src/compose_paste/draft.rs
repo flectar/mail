@@ -11,7 +11,7 @@ use super::{
     is_zero_length, parse_color, parts, push_start_tag, push_text,
 };
 use crate::compose_quote::ComposeQuote;
-use crate::email_document::{css_remote, is_remote};
+use crate::email_document::{PICTURE, TakenPictures, css_remote, is_remote, take_pictures};
 use crate::rich_compose::{
     CharacterStyle, ComposeStyleRun, LayoutBlock, OBJECT_PLACEHOLDER, Rgb, quoted_plain_text,
 };
@@ -83,7 +83,7 @@ pub(crate) fn read(html: &str, base: &CharacterStyle) -> Option<Draft> {
 }
 
 /// `nodes` read into text, with their tables and rules as layout blocks when `blocks`.
-fn reading(nodes: &[Node], pictures: &Pictures, blocks: bool) -> Reader {
+fn reading(nodes: &[Node], pictures: &TakenPictures, blocks: bool) -> Reader {
     let spaced = has_empty_paragraph(nodes, blocks);
     let mut reader = Reader::new(true, if spaced { 1 } else { 2 });
     reader.draft = true;
@@ -102,7 +102,13 @@ fn has_empty_paragraph(nodes: &[Node], blocks: bool) -> bool {
     })
 }
 
-fn read_nodes(reader: &mut Reader, nodes: &[Node], pictures: &Pictures, blocks: bool, look: &str) {
+fn read_nodes(
+    reader: &mut Reader,
+    nodes: &[Node],
+    pictures: &TakenPictures,
+    blocks: bool,
+    look: &str,
+) {
     for node in nodes {
         let Node::Element {
             name,
@@ -139,60 +145,6 @@ fn read_nodes(reader: &mut Reader, nodes: &[Node], pictures: &Pictures, blocks: 
             read_nodes(reader, children, pictures, blocks, &inside);
             reader.part(&Part::End(name.clone()));
         }
-    }
-}
-
-/// The files of a draft's pictures, which its HTML holds, out of the way while it's read.
-struct Pictures(Vec<String>);
-
-const PICTURE: &str = "cid:flectar-picture-";
-
-fn take_pictures(html: &str) -> (String, Pictures) {
-    const START: &str = "data:image/";
-    let mut without = String::with_capacity(html.len().min(MAX_HTML_BYTES));
-    let mut pictures = Vec::new();
-    let mut rest = html;
-    while let Some(start) = rest.find(START) {
-        let (before, picture) = rest.split_at(start);
-        let end = picture
-            .find(|character: char| {
-                matches!(character, '"' | '\'' | ')' | '<' | '>') || character.is_ascii_whitespace()
-            })
-            .unwrap_or(picture.len());
-        without.push_str(before);
-        without.push_str(PICTURE);
-        without.push_str(&pictures.len().to_string());
-        pictures.push(picture[..end].to_owned());
-        rest = &picture[end..];
-    }
-    without.push_str(rest);
-    (without, Pictures(pictures))
-}
-
-impl Pictures {
-    fn put_back(&self, html: &str) -> String {
-        let mut pieces = html.split(PICTURE);
-        let mut whole = pieces.next().unwrap_or_default().to_owned();
-        for piece in pieces {
-            let digits = piece
-                .find(|character: char| !character.is_ascii_digit())
-                .unwrap_or(piece.len());
-            match piece[..digits]
-                .parse()
-                .ok()
-                .and_then(|at: usize| self.0.get(at))
-            {
-                Some(picture) => {
-                    whole.push_str(picture);
-                    whole.push_str(&piece[digits..]);
-                }
-                None => {
-                    whole.push_str(PICTURE);
-                    whole.push_str(piece);
-                }
-            }
-        }
-        whole
     }
 }
 

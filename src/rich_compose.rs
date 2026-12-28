@@ -80,6 +80,25 @@ pub(crate) struct WebPicture {
     height: Option<u32>,
 }
 
+/// The file a `data:` URI holds in base64, which may be broken into lines, as browsers read it.
+pub(crate) fn data_uri_file(uri: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    let (start, encoded) = uri.split_once(',')?;
+    let start = start.to_ascii_lowercase();
+    if !start.starts_with("data:") || !start.ends_with(";base64") {
+        return None;
+    }
+    let mut encoded = std::borrow::Cow::from(encoded);
+    if encoded.bytes().any(|byte| byte.is_ascii_whitespace()) {
+        encoded
+            .to_mut()
+            .retain(|character| !character.is_ascii_whitespace());
+    }
+    base64::engine::general_purpose::STANDARD
+        .decode(encoded.as_bytes())
+        .ok()
+}
+
 impl InlineImage {
     /// The image a PNG, JPEG, GIF or WebP file holds, or `None` for anything else.
     pub(crate) fn from_file_bytes(data: Vec<u8>, alt: &str) -> Option<Self> {
@@ -165,12 +184,7 @@ impl InlineImage {
 
     /// The image a `data:` URI holds, as the composer writes them.
     pub(crate) fn from_data_uri(uri: &str, alt: &str) -> Option<Self> {
-        use base64::Engine;
-        let (_, encoded) = uri.strip_prefix("data:")?.split_once(";base64,")?;
-        let data = base64::engine::general_purpose::STANDARD
-            .decode(encoded.trim())
-            .ok()?;
-        Self::from_file_bytes(data, alt)
+        Self::from_file_bytes(data_uri_file(uri)?, alt)
     }
 
     /// Its size as shown, in CSS pixels.
@@ -1915,23 +1929,25 @@ impl RichComposeDocument {
         plain_text_of(&self.text[range], &runs, described, 0).0
     }
 
+    /// Whether the text has formatting that [`Self::make_plain`] takes out.
+    pub(crate) fn has_formatting(&self) -> bool {
+        self.text
+            .split('\n')
+            .any(|line| line.starts_with(QUOTE_MARKER))
+            || self
+                .empty_paragraph
+                .is_some_and(|style| style != ParagraphStyle::default())
+            || self
+                .styles
+                .iter()
+                .any(|run| !is_plain_style(&run.style, &self.base))
+    }
+
     /// Takes all formatting out of the text, as one undoable edit that keeps the caret in its
     /// place: links keep their addresses after their text, and pictures leave their alt text.
     /// `None` when the text has no formatting to take out.
     pub(crate) fn make_plain(&mut self) -> Option<ComposeSelection> {
-        let quotes = self
-            .text
-            .split('\n')
-            .any(|line| line.starts_with(QUOTE_MARKER));
-        if !quotes
-            && self
-                .empty_paragraph
-                .is_none_or(|style| style == ParagraphStyle::default())
-            && self
-                .styles
-                .iter()
-                .all(|run| is_plain_style(&run.style, &self.base))
-        {
+        if !self.has_formatting() {
             return None;
         }
         let caret = valid_offset(&self.text, self.selection.1);
@@ -2564,11 +2580,11 @@ impl RichComposeDocument {
         &self.base
     }
 
-    /// Reopens HTML that another mail app wrote, for a message edited as new, with the
-    /// formatting and images pasting keeps. Returns `None`, leaving the document untouched,
-    /// when it holds no text.
+    /// Reopens HTML that another app wrote, for a message edited as new or the description
+    /// of an event, with the formatting and images pasting keeps. Returns `None`, leaving the
+    /// document untouched, when it holds no text.
     pub fn load_foreign_html(&mut self, html: &str) -> Option<ComposeSelection> {
-        let (text, styles) = crate::compose_paste::styled_text(html, &self.base)
+        let (text, styles) = crate::compose_paste::message_text(html, &self.base)
             .filter(|(text, _)| !text.trim().is_empty())?;
         Some(self.reopen(text, styles, None))
     }
@@ -9257,6 +9273,62 @@ mod tests {
         untouched.load("Kept", 4, 4);
         assert!(untouched.load_foreign_html("<div><br></div>").is_none());
         assert_eq!(untouched.text(), "Kept");
+    }
+
+    /// A few photos are over what a paste may take, and text of that size still is (#1788).
+    #[test]
+    fn a_message_edited_as_new_keeps_photos_larger_than_a_paste() {
+        use base64::Engine;
+        let mut photo = png(40, 20);
+        photo.resize(crate::compose_paste::MAX_HTML_BYTES / 2, 0);
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&photo);
+        let photo_html = format!("<div><img src=\"data:image/png;base64,{encoded}\"></div>");
+        let html = format!("<p>Hi <b>Jamie</b></p>{photo_html}{photo_html}<p>Bye</p>");
+        assert!(html.len() > crate::compose_paste::MAX_HTML_BYTES);
+
+        let mut document = RichComposeDocument::default();
+        document.load_foreign_html(&html).unwrap();
+        assert_eq!(document.images().count(), 2);
+        assert!(document.images().all(|image| *image.data == *photo));
+        let jamie = document.text().find("Jamie").unwrap();
+        assert_eq!(document.style_at(jamie).unwrap().marks, BOLD);
+        assert!(crate::compose_paste::styled_text(&html, &document.base).is_none());
+
+        // However its address is written.
+        let mut lines = encoded.clone();
+        lines.insert_str(encoded.len() / 2, "\r\n ");
+        let html = html
+            .replace("data:image/png", "Data:IMAGE/PNG")
+            .replace(&encoded, &lines);
+        document.load_foreign_html(&html).unwrap();
+        assert_eq!(document.images().count(), 2);
+        assert!(document.images().all(|image| *image.data == *photo));
+
+        let long = "<b>Long</b> ".repeat(crate::compose_paste::MAX_HTML_BYTES / 12 + 1);
+        assert!(document.load_foreign_html(&long).is_none());
+    }
+
+    #[test]
+    fn a_message_edited_as_new_gains_no_lines_each_time_it_is_saved() {
+        use base64::Engine;
+        let photo = base64::engine::general_purpose::STANDARD.encode(png(40, 20));
+        let mut document = RichComposeDocument::default();
+        document
+            .load_foreign_html(&format!(
+                "<p>Hi</p><p><img src=\"data:image/png;base64,{photo}\"></p><p>Bye</p>"
+            ))
+            .unwrap();
+        let text = document.text().to_owned();
+        assert_eq!(text, "Hi\n\n\u{fffc}\n\nBye");
+        for _ in 0..3 {
+            let html = document.body_html().unwrap();
+            document = RichComposeDocument::default();
+            document.load_html(&html, &text).unwrap();
+            assert_eq!(document.text(), text);
+            // Its lines come back from its HTML alone too.
+            document.load_foreign_html(&html).unwrap();
+            assert_eq!(document.text(), text);
+        }
     }
 
     #[test]

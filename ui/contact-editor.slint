@@ -46,8 +46,13 @@ export global ContactNameForm {
     callback full-edited();
 
     // The field that takes the focus as it shows, as the button that
-    // showed it is gone.
+    // showed it is gone, or as a new contact starts.
     in-out property <string> to-focus;
+
+    // A new contact starts in the first field of its name.
+    public function start() {
+        root.to-focus = root.surname-first ? "surname" : "given";
+    }
 
     public function show-all() {
         root.to-focus = !root.has-middle ? "middle" : !root.has-prefix ? "prefix" : !root.has-suffix ? "suffix" : "full";

@@ -864,7 +864,8 @@ impl Tabs {
             let mut calendar = self.context.calendar.borrow_mut();
             calendar.selected_date = date;
             calendar.visible_month = first_of_month(date);
-            calendar.view_mode = mode;
+            // A view this version doesn't know opens the week.
+            calendar.set_view(&mode);
         }
         if screen != "mail" {
             // The window reports mail hidden for this switch, as it does for
@@ -1311,7 +1312,8 @@ impl Tabs {
             let mut calendar = self.context.calendar.borrow_mut();
             calendar.selected_date = date;
             calendar.visible_month = first_of_month(date);
-            calendar.view_mode = mode;
+            // A view this version doesn't know opens the week.
+            calendar.set_view(&mode);
         }
         // Showing the calendar later loads its month.
         if !show {
@@ -1406,6 +1408,13 @@ impl Tabs {
             // Rows in the order the list had before it was turned around
             // load again.
             let rows = rows.filter(|rows| rows.order == state.list_order_for_view());
+            // So do those read before a column of the list showed more.
+            let lacks_details = |rows: &CachedRows| {
+                let shows = |core: &CoreMailSource| core.columns(state.scope).show_details();
+                state.core.as_ref().is_some_and(shows)
+                    && rows.messages.iter().any(|row| row.details.is_none())
+            };
+            let rows = rows.filter(|rows| !lacks_details(rows));
             state.mail_groups.clear();
             state.page = 1;
             state.clear_checks();
@@ -3157,6 +3166,27 @@ mod tests {
         assert_eq!(shown.selected_date, date);
         assert_eq!(shown.visible_month, first_of_month(date));
         assert_eq!(shown.view_mode, "month");
+    }
+
+    /// A view saved by a version that had others opens the week.
+    #[test]
+    fn a_saved_view_this_version_does_not_know_opens_the_week() {
+        let (app, context, _dir, _) = headless();
+        let (mut saved, date) = mail_and_calendar_tabs(1);
+        let place = Place {
+            location: Location::Calendar {
+                date,
+                mode: "year".into(),
+            },
+            ..Place::default()
+        };
+        saved.tabs[1] = SavedTab::new(&place, &MailTitle::default());
+        write_file(&context.path, &saved).unwrap();
+
+        let tabs = Tabs::new(&app, context);
+        let shown = tabs.context.calendar.borrow();
+        assert_eq!(shown.view_mode, "week");
+        assert_eq!(shown.selected_date, date);
     }
 
     #[test]

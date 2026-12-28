@@ -447,6 +447,56 @@ fn prepare_with_font(font: &parley::fontique::Blob<u8>, family: &str) -> Prepare
 }
 
 #[test]
+fn struck_text_has_its_line_through_the_middle() {
+    use parley::fontique::{Blob, FontInfoOverride};
+    // The first dark row of a text whose letters are transparent, with the ascent for Windows
+    // that its font gives.
+    let line = |win_ascent: u16, decoration: &str| {
+        let mut font = crate::compose_editor::UI_FONT_DATA.to_vec();
+        let tables = u16::from_be_bytes([font[4], font[5]]) as usize;
+        let os2 = (0..tables)
+            .map(|table| 12 + table * 16)
+            .find(|at| &font[*at..at + 4] == b"OS/2")
+            .map(|at| u32::from_be_bytes(font[at + 8..at + 12].try_into().unwrap()) as usize)
+            .unwrap();
+        font[os2 + 74..os2 + 76].copy_from_slice(&win_ascent.to_be_bytes());
+        let mut ctx = create_email_font_ctx_with_system_fonts(false);
+        ctx.collection.register_fonts(
+            Blob::new(Arc::new(font)),
+            Some(FontInfoOverride {
+                family_name: Some("Struck"),
+                ..FontInfoOverride::default()
+            }),
+        );
+        let mut prepared = prepare_email_html_with_font_ctx(
+            &format!(
+                "<body style='margin:0;background:#fff'><p style='margin:0;font:60px/100px Struck;\
+                 color:transparent;text-decoration:{decoration} #000'>nnnn</p></body>"
+            ),
+            ctx,
+        )
+        .unwrap();
+        let frame = render_prepared_cpu(&mut prepared, 100, 100, 1.0).unwrap();
+        let pixels = frame.picture();
+        pixels
+            .as_slice()
+            .chunks(pixels.width() as usize)
+            .position(|row| row[20].a > 0 && row[20].r < 80)
+            .unwrap()
+    };
+    // The font's own ascent.
+    let ascent = 1932;
+    for decoration in ["line-through", "overline"] {
+        let (said, unsaid) = (line(ascent, decoration), line(0, decoration));
+        assert_eq!(
+            said, unsaid,
+            "{decoration} of a font without one for Windows"
+        );
+        assert!(unsaid + 15 < line(0, "underline"), "{decoration}");
+    }
+}
+
+#[test]
 fn issue_342_bitmap_strikes_draw_from_outlines() {
     for (font, family) in bitmap_strike_fonts() {
         let mut prepared = prepare_with_font(&font, family);
