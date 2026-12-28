@@ -10,18 +10,20 @@ import UserNotifications
     static func main() {
         let given = ProcessInfo.processInfo.environment
         var said: [String] = []
-        // The demo accounts' made-up password, as the app's own entries.
-        for number in 1...Int(given["ACCOUNTS"]!)! {
+        // The demo accounts' made-up password, as the app's own entries: the account's
+        // number and what the password is for.
+        for line in given["ENTRIES"]!.split(separator: "\n") {
+            let parts = line.split(separator: " ")
             let entry: [CFString: Any] = [
-                kSecClass: kSecClassGenericPassword, kSecAttrService: "com.flectar.mail.account.\(number)",
-                kSecAttrAccount: "password",
+                kSecClass: kSecClassGenericPassword, kSecAttrService: "com.flectar.mail.account.\(parts[0])",
+                kSecAttrAccount: String(parts[1]),
             ]
             SecItemDelete(entry as CFDictionary)
             let kept = entry.merging([
                 kSecValueData: Data(given["PASSWORD"]!.utf8),
                 kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
             ]) { $1 }
-            said.append("password \(number): \(SecItemAdd(kept as CFDictionary, nil))")
+            said.append("\(line): \(SecItemAdd(kept as CFDictionary, nil))")
         }
         // Permission for quiet notifications, which iOS gives without a question.
         // The app then has no question of its own to put before the list.
