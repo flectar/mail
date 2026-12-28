@@ -35,8 +35,10 @@ export component IconButtonFace inherits Rectangle {
     in property <bool> joined-after;
     in property <length> group-spacing;
     // How wide the button is with its name: as wide as it's tall here, where
-    // the name isn't shown.
+    // the name isn't shown. So it needs no room and has no second line either.
     out property <length> natural-width: root.height;
+    out property <length> least-width: 0px;
+    out property <length> second-line: 0px;
 
     background: root.fill;
     border-width: root.focus-visible ? 1px : 0px;

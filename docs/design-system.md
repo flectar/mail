@@ -473,6 +473,9 @@ what stands beside the sidebar reads that.
 - A name a little too wide for its place gets smaller, such as those in the bar at
   the bottom. `FittingSize` says by how much. It measures the smaller name too,
   since small letters can stand wider apart.
+- On a tablet, a name too long for the Material look's rail goes on in a second
+  line, and its destination gets taller (`second-line`). The rail gets wider
+  where a single word needs it, as one can with larger text (`RailNames`).
 - Each workspace's create action, such as New email, is the floating button in
   the bottom corner.
 - The app draws behind the system's own bars, as

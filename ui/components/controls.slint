@@ -370,8 +370,11 @@ export component IconButton inherits Rectangle {
     out property <bool> has-focus: keyboard.has-focus;
     // The pointer is on it, for a parent that draws the help itself.
     out property <bool> hovered: hit-area.has-hover;
-    // How wide the look draws it with its name.
+    // How wide the look draws it with its name. Under a destination's icon, the
+    // least the name needs, and what one of two lines adds to the height.
     out property <length> natural-width: face.natural-width;
+    out property <length> least-width: face.least-width;
+    out property <length> second-line: face.second-line;
     in property <length> icon-size: LayoutMetrics.icon-size;
     // The button's name where a look shows one with the icon, as under a
     // destination's. The default look shows the icon alone.

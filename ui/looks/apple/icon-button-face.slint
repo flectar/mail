@@ -44,8 +44,10 @@ export component IconButtonFace inherits Rectangle {
     in property <bool> joined-before;
     in property <bool> joined-after;
     in property <length> group-spacing;
-    // The glyph alone is as wide as the button is tall.
+    // The glyph alone is as wide as the button is tall, and has no name.
     out property <length> natural-width: root.height;
+    out property <length> least-width: 0px;
+    out property <length> second-line: 0px;
 
     // How far the capsule stands out around its buttons, which makes it 36 px
     // tall, and how far its shadow reaches around it.
