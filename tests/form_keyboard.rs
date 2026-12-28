@@ -12,9 +12,9 @@ use flectar_mail::{
     CalendarEditorForm, CalendarEditorTarget, CalendarEditorTimes, CalendarEventRow,
     CalendarSourceRow, CalendarsUi, CompanyDirectory, ComposerUi, ContactEditor, ContactImport,
     EmailTemplateRow, FilesUi, FormFocus, InstalledFonts, MailAttachments, MailRules, MailboxRow,
-    MenuCommands, MotionSettings, MovePickerUi, MoveTargetRow, ProfileEditor, SavedSearchUi,
-    SidebarRow, SidebarRowKind, StoreDamage, SyncUi, TemplateForm, UnsavedChanges, UnsavedForm,
-    Unsubscribe, WhenUi,
+    MenuCommands, MotionSettings, MovePickerUi, MoveTargetRow, Notice, ProfileEditor,
+    SavedSearchUi, SidebarNavigation, SidebarRow, SidebarRowKind, SidebarTarget, StoreDamage,
+    SyncUi, TemplateForm, UnsavedChanges, UnsavedForm, Unsubscribe, WhenUi,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -1762,6 +1762,44 @@ fn the_page_has_the_keyboard_as_a_message_closes() {
     close();
     assert!(!app.keyboard_up());
     assert!(app.focused().is_some());
+    app.app.hide().unwrap();
+}
+
+/// The folders have the keyboard again once the form that one of their rows
+/// opened closes (#1902).
+#[test]
+fn the_folders_take_the_keyboard_back() {
+    let app = App::new();
+    // As the app finds the row that has the cursor. There is only one.
+    let folders = app.app.global::<SidebarNavigation>();
+    folders.on_index(|_, _| 0);
+    folders.on_target(|rows, _, _, _, _, _| SidebarTarget {
+        key: rows.row_data(0).unwrap().key,
+        ..Default::default()
+    });
+    let created = Rc::new(Cell::new(0));
+    let count = created.clone();
+    app.app
+        .on_create_folder(move |_, _, _| count.set(count.get() + 1));
+    // The list has the keyboard first.
+    let notice = app.app.global::<Notice>();
+    notice.set_keys_back(notice.get_keys_back() + 1);
+    app.settle();
+    for _ in 0..3 {
+        if app.focused_label() != "Folders" {
+            app.key(Key::F6);
+        }
+    }
+    for (last, folders) in [(Key::Escape, 0), (Key::Return, 1)] {
+        assert_eq!(app.focused_label(), "Folders");
+        app.key(Key::Return);
+        assert!(app.focused_form().is_some(), "the form has the keyboard");
+        app.key("n");
+        app.key(last);
+        assert_eq!(app.focused_form(), None);
+        assert_eq!(created.get(), folders);
+    }
+    assert_eq!(app.focused_label(), "Folders");
     app.app.hide().unwrap();
 }
 

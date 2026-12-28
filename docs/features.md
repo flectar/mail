@@ -136,7 +136,13 @@ device shows. It can't be undone, so it asks first.
 | **Shift+Home/End** and **Shift+Page Up/Page Down** | Check every message from where you started to the first, the last, or a page away |
 | **Ctrl+A** (**⌘A** on a Mac) | Select the whole list |
 | **Tab/Shift+Tab** | Move between controls |
-| **F6** | In the full workspace, move focus between the message list and reader |
+| **F6** and **Shift+F6** | Move to the next or the previous pane: the message list, the message, and the folders while the sidebar shows |
+
+In the folders, the arrow keys, **Home**, **End**, **Page Up** and **Page Down**
+move between the rows.
+**Right** opens an account or a folder with folders in it and **Left** closes it.
+**Enter** or **Space** opens the mailbox and goes to its messages. **Down** goes
+from **Find folder or label** to the first folder or label it found.
 
 With the mouse, **Ctrl+click** (**⌘-click** on a Mac) checks or unchecks a
 message, and the first one also checks the message you have open. **Shift+click**

@@ -218,6 +218,7 @@ pub use oauth_browser::sign_in_cut_off;
 pub use spelling::{SpellingHost, SpellingSession};
 mod sidebar_drag;
 mod sidebar_model;
+mod sidebar_navigation;
 mod sidebar_state;
 mod sidebar_views;
 #[cfg(desktop)]
@@ -2815,6 +2816,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     }
     app.global::<MailListNavigation>()
         .on_target(mail_navigation::target);
+    let sidebar = app.global::<SidebarNavigation>();
+    sidebar.on_target(sidebar_navigation::target);
+    sidebar.on_index(sidebar_navigation::index);
     app.global::<KeyboardKeys>().on_chord(keyboard_keys::chord);
     #[cfg(desktop)]
     label_keys::find_number_keys(&app.global::<NumberKeys>());

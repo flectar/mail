@@ -2,11 +2,11 @@
 //! picture when it comes back.
 use flectar_mail::{
     AccountMailPreferences, AccountRow, AppWindow, ComposerUi, EmailReader, MailAttachments,
-    Notice, QuickReply, ReaderUi, SidebarRow, TextEncoding, Translation,
+    MenuCommands, Notice, QuickReply, ReaderUi, SidebarRow, TextEncoding, Translation,
 };
 use i_slint_core::{item_tree::ItemRc, window::WindowInner};
 use slint::platform::{
-    Platform, WindowAdapter,
+    Platform, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType, clear_rendering_caches},
 };
 use slint::{ComponentHandle, ModelRc, Rgb8Pixel, VecModel};
@@ -157,6 +157,44 @@ fn a_hidden_window_drops_its_mail_view_and_brings_it_back() {
     app.global::<ComposerUi>().set_open(false);
     render();
     assert!(app.get_view_releasable());
+    // The keys in the folders, whose cursor a new view would not know.
+    // Without a message they come right after the list.
+    app.set_has_selected(false);
+    let switch_pane = || {
+        let text = slint::SharedString::from(slint::platform::Key::F6);
+        app.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        app.window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+        render();
+    };
+    app.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    switch_pane();
+    assert!(app.global::<MenuCommands>().get_folders_have_keys());
+    assert!(!app.get_view_releasable());
+    // They stay there while the window has no focus.
+    app.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(false));
+    render();
+    assert!(!app.get_view_releasable());
+    app.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    render();
+    assert!(!app.get_view_releasable());
+    switch_pane();
+    assert!(!app.global::<MenuCommands>().get_folders_have_keys());
+    assert!(app.get_view_releasable());
+    // Another view took their place, and mail came back with them in its list.
+    switch_pane();
+    assert!(!app.get_view_releasable());
+    app.set_active_view("calendar".into());
+    render();
+    app.set_active_view("mail".into());
+    render();
+    assert!(!app.global::<MenuCommands>().get_folders_have_keys());
+    assert!(app.get_view_releasable());
+    app.set_has_selected(true);
     // An OpenPGP message that was opened lies over the view, and so does an
     // attachment's preview, also in a narrow window.
     let preferences = app.global::<AccountMailPreferences>();

@@ -9837,6 +9837,14 @@ msgid "Clear folder filter"
 msgstr ""
 
 #: ui/components/sidebar.slint
+#: ui/dialogs/move-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/folder-visibility.slint
+#: ui/views/files-view.slint
+msgid "Folders"
+msgstr ""
+
+#: ui/components/sidebar.slint
 msgctxt "favorite folders"
 msgid "Favorites"
 msgstr ""
@@ -12379,13 +12387,6 @@ msgstr ""
 #: ui/dialogs/move-dialog.slint
 #: ui/folder-visibility.slint
 msgid "No matching folders"
-msgstr ""
-
-#: ui/dialogs/move-dialog.slint
-#: ui/dialogs/settings-dialog.slint
-#: ui/folder-visibility.slint
-#: ui/views/files-view.slint
-msgid "Folders"
 msgstr ""
 
 #: ui/dialogs/oauth-setup-dialog.slint
@@ -17190,7 +17191,11 @@ msgid "Select message"
 msgstr ""
 
 #: ui/shortcuts.slint
-msgid "Switch between list and message"
+msgid "Go to next pane"
+msgstr ""
+
+#: ui/shortcuts.slint
+msgid "Go to previous pane"
 msgstr ""
 
 #: ui/shortcuts.slint

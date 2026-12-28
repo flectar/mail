@@ -178,6 +178,9 @@ component MailDropTarget inherits DropArea {
 // selection, hover, and counts remain consistent throughout the tree.
 export component SidebarItem inherits SidebarRowSurface {
     in property <bool> interactive: true;
+    // The row's place in a list that the keyboard goes through, for screen
+    // readers, or -1.
+    in property <int> item-index: -1;
     in property <string> label;
     in property <string> accessible-name: root.label;
     // What screen readers say after the name.
@@ -483,10 +486,11 @@ export component SidebarItem inherits SidebarRowSurface {
             menu-enabled: root.row-menu-enabled;
             accessible-role: button;
             accessible-label: root.accessible-name;
+            accessible-item-index: root.item-index;
             accessible-description: root.refused ? @tr("Couldn't check this folder") : root.row-description;
             accessible-checked: root.selected;
-            accessible-expandable: root.disclosure;
-            accessible-expanded: root.disclosure-open;
+            accessible-expandable: root.disclosure || root.has-children;
+            accessible-expanded: root.disclosure ? root.disclosure-open : root.expanded;
             accessible-action-default => { root.clicked(root.scope); }
             activated => { root.clicked(root.scope); }
             open-menu(position) => { row-menu.open-at(self.absolute-position.x + position.x, self.absolute-position.y + position.y, false); }
@@ -539,6 +543,9 @@ export component SidebarItem inherits SidebarRowSurface {
 // Expansion belongs to the host model so recycled headers retain their state.
 export component SidebarSectionHeader inherits SidebarRowSurface {
     in property <bool> interactive: true;
+    // The row's place in a list that the keyboard goes through, for screen
+    // readers, or -1.
+    in property <int> item-index: -1;
     in property <string> label;
     in property <string> detail;
     // A collapsed account shows the unread mail of the folders it hides.
@@ -720,6 +727,7 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
             menu-enabled: root.heading-menu-enabled;
             accessible-role: button;
             accessible-label: root.label;
+            accessible-item-index: root.item-index;
             accessible-description: root.status-line;
             accessible-expandable: true;
             accessible-expanded: root.open;
@@ -889,10 +897,26 @@ export component SidebarSearch inherits Rectangle {
     in property <color> muted-color: AppTheme.muted;
     in property <color> hover-background: AppTheme.muted-control-bg;
     callback edited(string);
+    // Down goes from the field to the rows it searches, where they take keys.
+    in property <bool> leads-to-rows: false;
+    callback go-to-rows();
 
     height: SidebarMetrics.search-height;
+    forward-focus: field;
 
-    LineEdit {
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if root.leads-to-rows && event.text == Key.DownArrow && !event.modifiers.control
+                && !event.modifiers.alt && !event.modifiers.meta && !event.modifiers.shift {
+                root.go-to-rows();
+                return accept;
+            }
+            reject
+        }
+
+    field := LineEdit {
         width: parent.width;
         height: parent.height;
         outlined: false;
@@ -908,6 +932,7 @@ export component SidebarSearch inherits Rectangle {
         clear-icon-size: 14px;
         clear-hover-background: root.hover-background;
         edited(value) => { root.edited(value); }
+    }
     }
 }
 

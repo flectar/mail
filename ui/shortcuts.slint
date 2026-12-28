@@ -38,6 +38,8 @@ export global MenuCommands {
     // The conversation the list's cursor is on while the list has the focus,
     // or -1. A "message" command acts on it, as the list's keys do.
     in-out property <int> cursor-row: -1;
+    // The mail sidebar's folders have the keyboard, so no key acts on mail.
+    in-out property <bool> folders-have-keys: false;
     // Something asks about the message being written, over it.
     in-out property <bool> composer-asks: false;
 }
@@ -141,6 +143,7 @@ export global Shortcuts {
     in property <[Shortcut]> open-message-in-window: [{ keys: @keys(Shift + Return) }];
     in property <[Shortcut]> select-message: [{ keys: @keys(Space) }];
     in property <[Shortcut]> switch-pane: [{ keys: @keys(F6) }];
+    in property <[Shortcut]> switch-pane-back: [{ keys: @keys(Shift + F6) }];
 
     in property <[Shortcut]> find: [{ keys: @keys(Control + F) }];
     // Plus is Shift+= on many layouts; browsers zoom on Control+= as well.
@@ -259,6 +262,7 @@ export global Shortcuts {
         if action == "open-message-in-window" { return open-message-in-window; }
         if action == "select-message" { return select-message; }
         if action == "switch-pane" { return switch-pane; }
+        if action == "switch-pane-back" { return switch-pane-back; }
         if action == "find" { return find; }
         if action == "zoom-in" { return zoom-in; }
         if action == "zoom-out" { return zoom-out; }
@@ -313,7 +317,8 @@ export global Shortcuts {
         if action == "open-message" { return @tr("Open message"); }
         if action == "open-message-in-window" { return @tr("Open message in a new window"); }
         if action == "select-message" { return @tr("Select message"); }
-        if action == "switch-pane" { return @tr("Switch between list and message"); }
+        if action == "switch-pane" { return @tr("Go to next pane"); }
+        if action == "switch-pane-back" { return @tr("Go to previous pane"); }
         if action == "find" { return @tr("Find in message"); }
         if action == "zoom-in" { return @tr("Zoom in"); }
         if action == "zoom-out" { return @tr("Zoom out"); }

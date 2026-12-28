@@ -215,6 +215,29 @@ export struct SidebarRow {
     reveal_row: bool,
 }
 
+// The row of the mail sidebar the keyboard goes to (#1902).
+export struct SidebarTarget {
+    key: string,
+    // Its place among all rows, or -1 for none.
+    index: int,
+    // The keys of the rows it is in, one a line, the closest first.
+    within: string,
+    // The mailbox it opens, or "" for a row that opens none.
+    scope: string,
+    // The row opens or closes instead, or was closed around a lost cursor,
+    // and whether it is open now.
+    turns: bool,
+    open: bool,
+}
+
+export global SidebarNavigation {
+    // Leads from the row with this key to another one, by a movement of so
+    // many rows. The open mailbox and the open saved search, or -1, come last.
+    pure callback target([SidebarRow], string, string, int, string, int) -> SidebarTarget;
+    // The place of the row with this key, or -1.
+    pure callback index([SidebarRow], string) -> int;
+}
+
 // A file shown on a message-list row.
 export struct ListAttachment {
     id: string,

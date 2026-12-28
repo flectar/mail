@@ -77,6 +77,7 @@ actions! {
     "open-message-in-window" => get_open_message_in_window set_open_message_in_window,
     "select-message" => get_select_message set_select_message,
     "switch-pane" => get_switch_pane set_switch_pane,
+    "switch-pane-back" => get_switch_pane_back set_switch_pane_back,
     "find" => get_find set_find,
     "zoom-in" => get_zoom_in set_zoom_in,
     "zoom-out" => get_zoom_out set_zoom_out,
