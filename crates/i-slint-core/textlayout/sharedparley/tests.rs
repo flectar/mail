@@ -618,6 +618,24 @@ fn test_max_lines_caps_height() {
 
 type XRange = (f32, f32);
 
+fn layout_elided(
+    font_ctx: &mut FontContext,
+    text: &str,
+    builder: &super::shaping::LayoutWithoutLineBreaksBuilder,
+    width: f32,
+) -> Layout {
+    layout_text_in_context(
+        font_ctx,
+        text,
+        builder,
+        LayoutOptions {
+            max_width: Some(LogicalLength::new(width)),
+            text_overflow: TextOverflow::Elide,
+            ..Default::default()
+        },
+    )
+}
+
 /// Lays out `text` on one line, elided to `width`, and returns the kept glyph x ranges and
 /// the ellipsis x range of each run on that line.
 fn elided_line(
@@ -626,16 +644,7 @@ fn elided_line(
     width: f32,
     force_elision: bool,
 ) -> Vec<(Vec<XRange>, Option<XRange>)> {
-    let layout = layout_text_in_context(
-        font_ctx,
-        text,
-        &super::shaping::plain_builder_for_tests(),
-        LayoutOptions {
-            max_width: Some(LogicalLength::new(width)),
-            text_overflow: TextOverflow::Elide,
-            ..Default::default()
-        },
-    );
+    let layout = layout_elided(font_ctx, text, &super::shaping::plain_builder_for_tests(), width);
     let paragraph = &layout.paragraphs[0];
     let line = paragraph.layout.lines().next().unwrap();
     let elision = layout.line_elision(&line, paragraph.layout.is_rtl(), force_elision);
@@ -648,7 +657,7 @@ fn elided_line(
         .enumerate()
         .map(|(index, run)| match &elision {
             Some(elision) => (
-                elision.glyphs(&run).map(x_range).collect(),
+                elision.glyphs(index, &run).map(x_range).collect(),
                 elision.ellipsis_for_run(index).map(|(glyph, ..)| x_range(glyph)),
             ),
             None => (run.positioned_glyphs().map(x_range).collect(), None),
@@ -687,36 +696,118 @@ fn test_elide_left_to_right_line() {
 #[test]
 fn test_elide_right_to_left_line() {
     // An overflowing right-to-left line spills out on the left, so it's cut off there (#14434).
-    // The right-to-left mark makes a paragraph of Latin text right-to-left, like a file name that
-    // starts with Arabic and ends in ".docx". The test font has no Hebrew, so those glyphs are
-    // missing-glyph boxes, which still have an advance.
+    // The test font has no Hebrew, so those glyphs are missing-glyph boxes, which still have an
+    // advance.
     let font_ctx = &mut test_font_context();
-    for text in
-        ["\u{5d0}\u{5d1}\u{5d2} ".repeat(20), alloc::format!("\u{200f}{}", "abc ".repeat(20))]
-    {
-        let runs = elided_line(font_ctx, &text, 100., false);
-        let ellipses: Vec<_> = runs.iter().filter_map(|(_, ellipsis)| *ellipsis).collect();
-        assert_eq!(ellipses.len(), 1, "expected one ellipsis on the line of {text:?}");
-        let (ellipsis_start, ellipsis_end) = ellipses[0];
-        assert!(ellipsis_start >= 0.);
-        let glyphs: Vec<_> = runs.iter().flat_map(|(glyphs, _)| glyphs).collect();
-        assert!(!glyphs.is_empty());
-        assert!(
-            glyphs.iter().all(|&&(start, end)| start >= ellipsis_end - 0.01 && end <= 100.01),
-            "glyphs outside the box or under the ellipsis: {glyphs:?}"
-        );
-        let left = glyphs.iter().map(|&&(start, _)| start).fold(f32::MAX, f32::min);
-        assert!(
-            left - ellipsis_end < 0.01,
-            "the ellipsis ends at {ellipsis_end}, not at the first kept glyph at {left}"
-        );
-        let max_advance = glyphs.iter().map(|&&(start, end)| end - start).fold(0., f32::max);
-        assert!(
-            ellipsis_start < max_advance + 0.01,
-            "more than one glyph was cut before the ellipsis at {ellipsis_start}"
-        );
-        let right = glyphs.iter().map(|&&(_, end)| end).fold(f32::MIN, f32::max);
-        assert!(right > 99., "the kept text of {text:?} ends at {right}, not at the right edge");
+    let text = "\u{5d0}\u{5d1}\u{5d2} ".repeat(20);
+    let runs = elided_line(font_ctx, &text, 100., false);
+    let ellipses: Vec<_> = runs.iter().filter_map(|(_, ellipsis)| *ellipsis).collect();
+    assert_eq!(ellipses.len(), 1, "expected one ellipsis on the line of {text:?}");
+    let (ellipsis_start, ellipsis_end) = ellipses[0];
+    assert!(ellipsis_start >= 0.);
+    let glyphs: Vec<_> = runs.iter().flat_map(|(glyphs, _)| glyphs).collect();
+    assert!(!glyphs.is_empty());
+    assert!(
+        glyphs.iter().all(|&&(start, end)| start >= ellipsis_end - 0.01 && end <= 100.01),
+        "glyphs outside the box or under the ellipsis: {glyphs:?}"
+    );
+    let left = glyphs.iter().map(|&&(start, _)| start).fold(f32::MAX, f32::min);
+    assert!(
+        left - ellipsis_end < 0.01,
+        "the ellipsis ends at {ellipsis_end}, not at the first kept glyph at {left}"
+    );
+    let max_advance = glyphs.iter().map(|&&(start, end)| end - start).fold(0., f32::max);
+    assert!(
+        ellipsis_start < max_advance + 0.01,
+        "more than one glyph was cut before the ellipsis at {ellipsis_start}"
+    );
+    let right = glyphs.iter().map(|&&(_, end)| end).fold(f32::MIN, f32::max);
+    assert!(right > 99., "the kept text of {text:?} ends at {right}, not at the right edge");
+}
+
+/// What shows from left to right of the first line of `text`, elided to `width` and with the
+/// lines below dropped.
+fn elided_text(
+    font_ctx: &mut FontContext,
+    text: &str,
+    builder: &super::shaping::LayoutWithoutLineBreaksBuilder,
+    width: f32,
+) -> String {
+    let layout = layout_elided(font_ctx, text, builder, width);
+    let paragraph = &layout.paragraphs[0];
+    let line = paragraph.layout.lines().next().unwrap();
+    let has_dropped_lines = paragraph.layout.lines().len() > 1;
+    let elision = layout.line_elision(&line, paragraph.layout.is_rtl(), has_dropped_lines);
+    let is_seen = |glyph: &parley::layout::Glyph| glyph.advance > 0.;
+    let letters: std::collections::HashMap<_, _> = line
+        .runs()
+        .flat_map(|run| run.visual_clusters())
+        .filter_map(|cluster| {
+            let glyph = cluster.glyphs().find(is_seen)?;
+            Some((glyph.id, text[cluster.text_range()].chars().next()?))
+        })
+        .collect();
+    let mut shown = Vec::new();
+    let runs = line.items().filter_map(|item| match item {
+        parley::PositionedLayoutItem::GlyphRun(run) => Some(run),
+        _ => None,
+    });
+    for (index, run) in runs.enumerate() {
+        let glyphs: Vec<_> = match &elision {
+            Some(elision) => {
+                shown.extend(elision.ellipsis_for_run(index).map(|(glyph, ..)| (glyph, '…')));
+                elision.glyphs(index, &run).collect()
+            }
+            None => run.positioned_glyphs().collect(),
+        };
+        shown.extend(glyphs.into_iter().filter(is_seen).map(|glyph| (glyph, letters[&glyph.id])));
+    }
+    shown.sort_by(|(a, _), (b, _)| a.x.total_cmp(&b.x));
+    let mut x = shown[0].0.x;
+    // A whole line may be up to a pixel wider than its box
+    let spare = if elision.is_some() { 0.01 } else { 1. };
+    let is_in_box = |x: f32| x > -spare && x < width + spare;
+    assert!(is_in_box(x), "{text:?} starts at {x} at {width}px");
+    for (glyph, letter) in &shown {
+        assert!((glyph.x - x).abs() < 0.01, "{letter} is at {}, not {x}, in {text:?}", glyph.x);
+        x += glyph.advance;
+    }
+    assert!(is_in_box(x), "{text:?} ends at {x} at {width}px");
+    shown.into_iter().map(|(_, letter)| letter).collect()
+}
+
+#[test]
+fn test_elide_line_with_both_directions() {
+    // Such a line is cut where its text ends. At the edge of the box can be the start of a name.
+    // The test font has no Hebrew, so overrides turn Latin letters around.
+    let font_ctx = &mut test_font_context();
+    let as_it_grows = [
+        ("ab \u{202e}cdefgh\u{202c}", "…|a…|ab…|ab …|ab …c|ab …dc|ab …edc|ab …fedc|ab hgfedc"),
+        (
+            "ab \u{202e}cd\u{202c} efgh",
+            "…|a…|ab…|ab …|ab …c|ab dc…|ab dc …|ab dc e…|ab dc ef…|ab dc efgh",
+        ),
+        ("\u{200f}ab cdefgh", "…|a…|ab…|ab …|ab c…|ab cd…|ab cde…|ab cdef…|ab cdefgh"),
+        (
+            "\u{200f}\u{202e}ab\u{202c} cdefgh",
+            "…|…a|…ba|… ba|c… ba|cd… ba|cde… ba|cdef… ba|cdefgh ba",
+        ),
+    ];
+    let one_line = super::shaping::plain_builder_for_tests();
+    for (text, expected) in as_it_grows {
+        let mut shown: Vec<_> =
+            (12..100).map(|width| elided_text(font_ctx, text, &one_line, width as f32)).collect();
+        shown.dedup();
+        assert_eq!(shown.join("|"), expected, "{text:?}");
+    }
+    // One that fits, with others dropped below, has the ellipsis instead of the space at its end
+    let several_lines = super::shaping::wrap_builder_for_tests();
+    for (text, expected) in [
+        ("ab \u{202e}cd\u{202c} efghij", "ab dc…"),
+        ("\u{200f}ab \u{202e}cd\u{202c} efghij", "…dc ab"),
+        ("\u{200f}ab cd efghij", "ab cd…"),
+    ] {
+        assert_eq!(elided_text(font_ctx, text, &several_lines, 50.), expected, "{text:?}");
     }
 }
 

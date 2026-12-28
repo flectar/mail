@@ -639,11 +639,17 @@ impl Layout {
                 parley::PositionedLayoutItem::InlineBox(_) => None,
             })
         };
+        let text_cut = line
+            .runs()
+            .any(|run| run.is_rtl() != is_rtl)
+            .then(|| TextCut::new(line, if is_rtl { content_right } else { content_left }, &cut));
         // positioned_glyphs() yields a run's glyphs in visual order, left to right, and the runs
         // come in visual order too, so the first kept (or cut) glyph decides where the ellipsis
         // goes. The ellipsis belongs to the run of the text it follows: right of it for
         // right-to-left text, left of it otherwise.
-        let (ellipsis_x, ellipsis_run) = if is_rtl {
+        let (ellipsis_x, ellipsis_run) = if let Some(text_cut) = &text_cut {
+            text_cut.ellipsis
+        } else if is_rtl {
             let ellipsis_end = runs()
                 .find_map(|run| run.positioned_glyphs().find(|glyph| cut.keeps(glyph)))
                 .map_or(content_right, |glyph| glyph.x)
@@ -668,6 +674,7 @@ impl Layout {
         let font_size = PhysicalLength::new(run.run().font_size());
         Some(LineElision {
             cut,
+            text_cut,
             ellipsis_run,
             ellipsis: (ellipsis_glyph, info.font_for_ellipsis_glyph.clone(), font_size),
         })
@@ -677,6 +684,8 @@ impl Layout {
 /// How the last line of an elided layout is cut. See [`Layout::line_elision`].
 pub(super) struct LineElision {
     cut: GlyphCut,
+    /// Counts instead of `cut` in a line with letters in both directions.
+    text_cut: Option<TextCut>,
     /// Index of the glyph run, among the line's glyph runs, that draws the ellipsis.
     ellipsis_run: usize,
     ellipsis: (parley::layout::Glyph, parley::FontData, PhysicalLength),
@@ -699,17 +708,105 @@ impl GlyphCut {
     }
 }
 
+/// How a line with letters in both directions is cut: after the letters that fit, in the order of
+/// the text, as in Android and GTK. What stands at the edge of the box can be the start of a name.
+struct TextCut {
+    /// Which glyphs of each glyph run stay, and how far they move as the line closes up.
+    runs: Vec<(Range<usize>, f32)>,
+    /// The x of the ellipsis and its glyph run, those of the first letter that is cut off.
+    ellipsis: (f32, usize),
+}
+
+impl TextCut {
+    /// `start` is the edge the text starts from, the right one in a right-to-left paragraph.
+    fn new(line: &parley::layout::Line<Brush>, start: f32, cut: &GlyphCut) -> Self {
+        struct Glyph {
+            place: usize,
+            is_space: bool,
+            run: usize,
+            index: usize,
+            x: f32,
+            advance: f32,
+        }
+        let mut places = line.runs().flat_map(|run| run.visual_clusters()).flat_map(|cluster| {
+            let place = (cluster.text_range().start, cluster.is_space_or_nbsp());
+            cluster.glyphs().map(move |_| place)
+        });
+        let mut glyphs = Vec::new();
+        let mut runs = Vec::new();
+        for item in line.items() {
+            let parley::PositionedLayoutItem::GlyphRun(run) = item else { continue };
+            let mut x = run.offset();
+            let run_index = runs.len();
+            for ((index, glyph), (place, is_space)) in run.glyphs().enumerate().zip(&mut places) {
+                let advance = glyph.advance;
+                glyphs.push(Glyph { place, is_space, run: run_index, index, x, advance });
+                x += advance;
+            }
+            runs.push((0..0, 0.));
+        }
+
+        let mut in_order: Vec<_> = glyphs.iter().collect();
+        in_order.sort_by_key(|glyph| glyph.place);
+        // Spaces at the end make way for the ellipsis
+        let end = in_order.iter().rposition(|glyph| !glyph.is_space).map_or(0, |last| last + 1);
+        let mut width = cut.ellipsis_advance;
+        let mut kept_count = 0;
+        for letter in in_order[..end].chunk_by(|a, b| a.place == b.place) {
+            let advance = letter.iter().map(|glyph| glyph.advance).sum::<f32>();
+            if width + advance > cut.max_width {
+                break;
+            }
+            width += advance;
+            kept_count += letter.len();
+        }
+        let first_cut = in_order.get(kept_count).map(|glyph| glyph.place);
+
+        let x = if cut.is_rtl { start - width } else { start };
+        let mut x = x.min(cut.max_width - width).max(0.);
+        let mut ellipsis = None;
+        if cut.is_rtl && first_cut.is_none() {
+            ellipsis = Some((x, 0));
+            x += cut.ellipsis_advance;
+        }
+        for glyph in &glyphs {
+            if first_cut.is_none_or(|place| glyph.place < place) {
+                let run = &mut runs[glyph.run];
+                if run.0.is_empty() {
+                    *run = (glyph.index..glyph.index, x - glyph.x);
+                }
+                run.0.end = glyph.index + 1;
+                x += glyph.advance;
+            } else if ellipsis.is_none() && first_cut == Some(glyph.place) {
+                ellipsis = Some((x, glyph.run));
+                x += cut.ellipsis_advance;
+            }
+        }
+        let ellipsis = ellipsis.unwrap_or((x, runs.len().saturating_sub(1)));
+        Self { runs, ellipsis }
+    }
+}
+
 impl LineElision {
-    /// Returns the glyphs of `glyph_run` that aren't cut off.
+    /// Returns the glyphs of `glyph_run`, the one at `run_index`, that aren't cut off.
     pub(super) fn glyphs<'a>(
         &'a self,
+        run_index: usize,
         glyph_run: &'a parley::layout::GlyphRun<Brush>,
     ) -> impl Iterator<Item = parley::layout::Glyph> + Clone + 'a {
-        let cut = &self.cut;
+        let cut = self.text_cut.is_none().then_some(&self.cut);
+        let (kept, shift) =
+            self.text_cut.as_ref().map_or((0..usize::MAX, 0.), |cut| cut.runs[run_index].clone());
         glyph_run
             .positioned_glyphs()
-            .skip_while(move |glyph| cut.is_rtl && !cut.keeps(glyph))
-            .take_while(move |glyph| cut.is_rtl || cut.keeps(glyph))
+            .skip(kept.start)
+            .take(kept.len())
+            .skip_while(move |glyph| cut.is_some_and(|cut| cut.is_rtl && !cut.keeps(glyph)))
+            .take_while(move |glyph| cut.is_none_or(|cut| cut.is_rtl || cut.keeps(glyph)))
+            .map(move |mut glyph| {
+                glyph.x += shift;
+                glyph
+            })
     }
 
     /// Returns the ellipsis glyph with its font and size if the glyph run at `run_index` draws it.
