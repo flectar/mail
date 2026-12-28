@@ -151,6 +151,7 @@ pub(crate) const SYNCED_PREFERENCES: &[&str] = &[
     "composeInWindow",
     "composeMarkdown",
     "replyUnderMessage",
+    "sendAndArchive",
     "emptyTrashAfterDays",
     "emptyJunkAfterDays",
     "linkExpiryDays",

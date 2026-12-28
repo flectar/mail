@@ -5009,6 +5009,9 @@ pub struct Settings {
     /// On the desktop, a field under the open message takes a reply to it.
     #[serde(default)]
     pub reply_under_message: bool,
+    /// Replies and forwards have a button that also archives the conversation (#1862).
+    #[serde(default)]
+    pub send_and_archive: bool,
     /// The account new messages start from on this device (#571), or none
     /// for the account the mail view shows. Replies and forwards answer
     /// from the address the message reached either way. Account ids differ
@@ -5561,6 +5564,7 @@ impl Default for Settings {
             compose_in_window: false,
             compose_markdown: false,
             reply_under_message: false,
+            send_and_archive: false,
             new_mail_account: None,
             link_expiry_days: default_link_expiry_days(),
             link_password: false,
@@ -6331,6 +6335,7 @@ mod tests {
         assert!(!s.compose_in_window);
         assert!(!s.compose_markdown);
         assert!(!s.reply_under_message);
+        assert!(!s.send_and_archive);
         // New mail starts from the account the mail view shows.
         assert_eq!(s.new_mail_account, None);
         // One message is open at a time until Settings says otherwise.

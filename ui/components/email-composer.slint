@@ -15,6 +15,7 @@ import { WhenUi } from "../dialogs/when-dialog.slint";
 import { UnsavedChanges, UnsavedForm } from "../unsaved-changes.slint";
 import { TypeScale } from "../typography.slint";
 import { MenuCommands } from "../shortcuts.slint";
+import { SendAndArchive } from "../send-and-archive.slint";
 import { GoogleTranslateBadge } from "../translation.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { IconButton } from "controls.slint";
@@ -185,6 +186,9 @@ export component EmailComposer inherits Rectangle {
     callback toggle-maximize;
     callback back-requested;
     callback submit(bool);
+    // The message answers a conversation that can be archived with it.
+    in property <bool> offers-archive;
+    callback send-and-archive();
     // What sending asks first: "subject", or "attachment" with the keyword
     // the message mentions. Answered "send", "attach" or "cancel".
     in-out property <bool> send-check-open: false;
@@ -1190,6 +1194,12 @@ export component EmailComposer inherits Rectangle {
                         root.pending-key-text = "";
                         // Let the input method finish composing before acting on the draft.
                         if self.preedit-text != "" { return reject; }
+                        // Before Send and everything else that has a key here, as
+                        // people chose this one.
+                        if !root.signature-mode && SendAndArchive.is-asked-by(event) {
+                            if root.can-send { root.send-and-archive(); }
+                            return accept;
+                        }
                         if (event.text == Key.Escape) {
                             if (FindInText.open) {
                                 root.close-find();
@@ -1824,6 +1834,8 @@ export component EmailComposer inherits Rectangle {
             subtle-border-color: root.subtle-border-color;
             signature: root.signature-mode;
             submit(send-now) => { root.submit(send-now); }
+            offers-archive: root.offers-archive;
+            send-and-archive => { root.send-and-archive(); }
             schedule-send => {
                 root.keep-focus();
                 root.schedule-send();

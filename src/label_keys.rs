@@ -47,6 +47,7 @@ pub(crate) fn note_key(event: &KeyEvent, modifiers: ModifiersState) {
     note_digit(event);
     DIGIT.set(PRINTED.get().filter(|_| alone));
     HELD.set(event.repeat);
+    crate::shortcuts::note_digit(printed_digit(event.physical_key));
 }
 
 /// Takes note of the digit alone, for a window without labels.

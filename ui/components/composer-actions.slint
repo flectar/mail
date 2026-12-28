@@ -1416,6 +1416,10 @@ export component ComposerFooter inherits Rectangle {
     in property <color> secondary-color;
     in property <color> subtle-border-color;
     callback submit(bool);
+    // The message answers a conversation that can be archived with it, and Settings
+    // show the button for that.
+    in property <bool> offers-archive: false;
+    callback send-and-archive();
     // Pick when the message goes out.
     callback schedule-send();
     // When the message reminds the user unless someone replies, as shown,
@@ -1434,16 +1438,20 @@ export component ComposerFooter inherits Rectangle {
 
     // Where Send, Schedule send, Attach and Share by link end, before the
     // reminder.
-    private property <length> start-group-end: schedule-button.x + schedule-button.width
-        + (attach-button.visible ? (root.compact ? 4px : 8px) + attach-button.width : 0px)
+    private property <length> attach-group: (attach-button.visible ? (root.compact ? 4px : 8px) + attach-button.width : 0px)
         + (link-button.visible ? 2px + link-button.width : 0px);
+    private property <length> start-group-end: schedule-button.x + schedule-button.width + root.attach-group;
     // When the bar is too narrow for them all, More options takes "Remind me
-    // if no reply" first and then Save draft. Phones always have the reminder
-    // there. The reminder is 32 px, 2 px after Schedule send, and 8 px keep
+    // if no reply" first, then Save draft and then Send and archive. Phones always
+    // have the reminder and Send and archive there. The reminder is 32 px, 2 px after Schedule send, and 8 px keep
     // the groups apart.
     private property <bool> save-draft-in-bar: root.start-group-end + 8px <= save-draft.x;
     private property <bool> reminder-in-bar: !root.compact && root.save-draft-in-bar
         && root.start-group-end + 2px + 32px + 8px <= save-draft.x;
+    private property <bool> can-archive: root.offers-archive && !root.signature;
+    private property <bool> archive-in-bar: root.can-archive && !root.compact
+        && send-button.x + send-button.width + 8px + archive-button.content-width + 6px + schedule-button.width
+            + root.attach-group + 8px <= more-area.x;
     private property <bool> can-save-draft: root.has-content && !root.shrinking-photos && !root.attaching-files;
     // "Attach files", or what's attached, shows whole beside Attach or not at
     // all, as the paperclip says it too, 12 px before what follows it.
@@ -1495,10 +1503,22 @@ export component ComposerFooter inherits Rectangle {
                 clicked => { root.submit(true); }
             }
 
+            archive-button := Button {
+                visible: root.archive-in-bar;
+                x: send-button.x + send-button.width + 8px;
+                y: send-button.y;
+                width: self.content-width;
+                height: send-button.height;
+                text: @tr("Send and archive");
+                enabled: send-button.enabled;
+                clicked => { root.send-and-archive(); }
+            }
+
             // Send later: pick when the message goes out.
             schedule-button := IconButton {
                 visible: !root.signature;
-                x: send-button.x + send-button.width + (root.compact ? 4px : 6px);
+                x: (root.archive-in-bar ? archive-button.x + archive-button.width : send-button.x + send-button.width)
+                    + (root.compact ? 4px : 6px);
                 y: (parent.height - self.height) / 2;
                 width: root.compact ? 44px : 32px;
                 height: root.compact ? 44px : 32px;
@@ -1609,6 +1629,13 @@ export component ComposerFooter inherits Rectangle {
                     compact: root.compact;
                     label: @tr("More options");
                     entries: [
+                        {
+                            id: "send-and-archive",
+                            title: @tr("Send and archive"),
+                            icon: Icons.archive,
+                            hidden: !root.can-archive || root.archive-in-bar,
+                            disabled: !send-button.enabled,
+                        },
                         { id: "save-draft", title: @tr("Save draft"), hidden: root.save-draft-in-bar, disabled: !root.can-save-draft },
                         {
                             id: "remind",
@@ -1624,7 +1651,9 @@ export component ComposerFooter inherits Rectangle {
                         { id: "discard", title: @tr("Discard"), group: 2, hidden: !root.compact },
                     ];
                     activated(id, index) => {
-                        if id == "save-draft" {
+                        if id == "send-and-archive" {
+                            root.send-and-archive();
+                        } else if id == "save-draft" {
                             root.submit(false);
                         } else if id == "remind" {
                             root.remind();

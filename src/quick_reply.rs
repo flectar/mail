@@ -126,6 +126,9 @@ pub(crate) fn attach(reader: &ReaderRef) {
     let host = reader.host();
     ui.on_send_later(move || answer(&host, ReplyStep::AskWhen));
     let host = reader.host();
+    ui.on_send_and_archive(move || answer(&host, ReplyStep::SendAndArchive));
+    composer::answer_keys(&reader.global(), &reader.app().as_weak());
+    let host = reader.host();
     ui.on_go_on(move |anchor, cursor| {
         if let Some(reader) = host.upgrade() {
             finish_word(&reader);
@@ -274,6 +277,7 @@ fn show(reader: &ReaderRef) {
     let ui = reader.global::<QuickReply>();
     ui.set_ready(true);
     ui.set_in_window(composer::writes_in_window(reader.key()));
+    ui.set_offers_archive(offers_archive(reader, shown.message));
     let elsewhere = match composer::open_reply(shown.message) {
         Some(OpenReply::Under { text, all, sending }) => {
             set_text_of(
@@ -314,6 +318,29 @@ fn show(reader: &ReaderRef) {
     if continues || shown.text != Text::Waits {
         set_text_of(reader.key(), Text::None);
         ui.set_written(SharedString::new());
+    }
+}
+
+/// Whether the reply to `message` can archive it: one that is open as it was
+/// begun, and otherwise as Archive is offered now.
+fn offers_archive(reader: &ReaderRef, message: i64) -> bool {
+    if !composer::is_offered(reader.app()) {
+        return false;
+    }
+    composer::open_answer_archives(message).unwrap_or_else(|| {
+        let row = INSTALLED.with_borrow(|installed| {
+            let installed = installed.as_ref()?;
+            crate::reader_host::row(&installed.state, reader.key())
+        });
+        row.is_some_and(|row| composer::takes(&row))
+    })
+}
+
+/// Archive is offered in `reader` where it wasn't, or the other way round.
+pub(crate) fn archive_changed(reader: &ReaderRef) {
+    if let Some(message) = shown_in(reader.key()) {
+        let offers = offers_archive(reader, message);
+        reader.global::<QuickReply>().set_offers_archive(offers);
     }
 }
 
