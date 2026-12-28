@@ -423,7 +423,7 @@ export component AccountMailSection inherits VerticalLayout {
                 // Copies of every message written from the account (#252).
                 VerticalLayout {
                     spacing: 8px;
-                    Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Automatic Cc and Bcc"); color: root.title-color; font-weight: 600; }
+                    Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Automatic Cc and Bcc"); color: root.title-color; font-weight: 600; wrap: word-wrap; }
                     Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Every message you write from this account starts with these copies, and shows them so you can take them out. Each sender address can add its own."); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
                     CopiesFields { cc <=> AccountMailPreferences.copies-cc; bcc <=> AccountMailPreferences.copies-bcc; enabled: !AccountMailPreferences.busy; }
                     ActionButton { compact: root.compact; text: @tr("Save copies"); primary: true; enabled: !AccountMailPreferences.busy; clicked => { AccountMailPreferences.save-copies(); } }
@@ -662,7 +662,7 @@ export component AccountMailSection inherits VerticalLayout {
             compact: root.compact;
             VerticalLayout {
                 spacing: 10px;
-                Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Verified recipient keys"); color: root.title-color; font-weight: 600; }
+                Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Verified recipient keys"); color: root.title-color; font-weight: 600; wrap: word-wrap; }
                 Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Compare fingerprints with recipients through a separate trusted channel, then enter one email=fingerprint per line. Importing a key alone does not verify it."); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
                 TextEdit { height: 130px; text <=> AccountMailPreferences.recipient-keys; input-label: @tr("Verified recipient keys"); placeholder-text: @tr("person@example.org=FULL_FINGERPRINT"); enabled: !AccountMailPreferences.busy; }
                 ActionButton { compact: root.compact; text: @tr("Save OpenPGP settings"); primary: true; enabled: !AccountMailPreferences.busy; clicked => { AccountMailPreferences.save-security(); } }

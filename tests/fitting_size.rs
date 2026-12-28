@@ -19,6 +19,7 @@ slint::slint! {
         in property <float> least;
         in property <bool> wraps;
         out property <length> fitted: size.fitted;
+        out property <bool> fits: size.fits;
         // What a name of that size takes.
         out property <length> taken: name.min-width;
 
@@ -71,15 +72,18 @@ fn a_name_that_gets_smaller_shows_whole() {
             ui.set_room(room);
             let (fitted, taken) = (ui.get_fitted(), ui.get_taken());
             let what = format!("wraps {wraps}, spacing {spacing}: {taken} of {room} at {fitted}");
-            assert!(fitted < 12., "{what}");
+            assert!(fitted < 12. && ui.get_fits(), "{what}");
             // The width of a text is rounded up.
             assert!(taken <= room.ceil(), "{what}");
             assert!(taken >= room * 0.95 - 1., "{what}");
         }
-        // It doesn't get smaller than it may.
+        // It doesn't get smaller than it may, and says so where that is too large.
         ui.set_least(0.75);
+        ui.set_room(whole * 0.9);
+        assert!(ui.get_fits());
         ui.set_room(whole / 2.);
         assert_eq!(ui.get_fitted(), 9.);
+        assert!(!ui.get_fits());
         // A size of nothing would mean the default one.
         ui.set_least(0.);
         ui.set_room(0.);

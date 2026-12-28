@@ -472,7 +472,8 @@ what stands beside the sidebar reads that.
 - Tabs stack when their labels don't fit.
 - A name a little too wide for its place gets smaller, such as those in the bar at
   the bottom. `FittingSize` says by how much. It measures the smaller name too,
-  since small letters can stand wider apart.
+  since small letters can stand wider apart. Where a theme's card is still too
+  narrow (`fits`), the names of all three go on in a second line.
 - On a tablet, a name too long for the Material look's rail goes on in a second
   line, and its destination gets taller (`second-line`). The rail gets wider
   where a single word needs it, as one can with larger text (`RailNames`).

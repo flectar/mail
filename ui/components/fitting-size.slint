@@ -10,16 +10,19 @@ export component FittingSize {
     in property <int> weight;
     in property <length> letter-spacing;
     in property <length> room;
-    // The part of that size it never goes below. It ends in "…" then.
+    // The part of that size it never goes below. Where that isn't enough, it
+    // doesn't fit.
     in property <float> least;
     // It may wrap, so only its longest word needs the room.
     in property <bool> wraps;
 
-    out property <length> fitted: root.near == root.size || smaller.min-width <= root.room ? root.near
-        : max(1px, max(root.size * root.least, root.near - (smaller.min-width - root.room) * root.per-pixel));
+    out property <length> fitted: max(1px, max(root.size * root.least, root.exact));
+    out property <bool> fits: root.exact >= root.size * root.least - 0.01px;
     // How tall a line of it is at its full size.
     out property <length> line: whole.preferred-height;
 
+    private property <length> exact: root.near == root.size || smaller.min-width <= root.room ? root.near
+        : root.near - (smaller.min-width - root.room) * root.per-pixel;
     private property <length> near: max(1px, root.size * clamp(root.room / max(1px, whole.min-width), root.least, 1));
     // How much smaller it has to be for each pixel. Both widths are rounded up,
     // so the difference may be a pixel less.
