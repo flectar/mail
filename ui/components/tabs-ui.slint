@@ -58,6 +58,8 @@ export global TabsUi {
     // negative value means nothing is pending. `list-restore-view` names the
     // mailbox, search and filter it belongs to, one per line.
     in-out property <length> list-offset;
+    // The height of all of the list's rows, which the mail view keeps current.
+    in-out property <length> list-content-height;
     // The list's loaded rows end near the ones it shows, where it asks for
     // more, which the mail view keeps current too. So it reads until a list
     // is laid out.
@@ -83,6 +85,8 @@ export global TabsUi {
     // where mail was and return there in the same tab.
     callback mail-hidden();
     callback mail-shown();
+    // The hidden window let go of the mail view, and tabs keep where it is.
+    callback mail-released();
 }
 
 export component WorkspaceIcon inherits Image {

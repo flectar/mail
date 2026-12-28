@@ -6025,8 +6025,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         let (selected_thread, selected_body_changed) =
             reader_host::mail_changed(&mail_update_state, &changed);
-        // A change behind another view waits for mail to show.
-        if !open_changed_unseen.read_again(selected_thread, selected_body_changed, mail_active) {
+        // A change behind another view, or while the window is hidden, waits
+        // for mail to show.
+        let mail_shown = mail_update_app
+            .upgrade()
+            .is_some_and(|app| mail_view_model::mail_shows(&app));
+        if !open_changed_unseen.read_again(selected_thread, selected_body_changed, mail_shown) {
             return;
         }
 
@@ -6705,7 +6709,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         if previous != view.as_str() {
             if previous == "mail" {
                 // Tabs keep where mail was before its reader goes.
-                app.global::<TabsUi>().invoke_mail_hidden();
+                if app.get_view_released() {
+                    app.global::<TabsUi>().invoke_mail_released();
+                } else {
+                    app.global::<TabsUi>().invoke_mail_hidden();
+                }
                 product_body_generation.set(product_body_generation.get().wrapping_add(1));
                 // A read this stops is asked again when mail shows.
                 let read_stopped = product_body_pending.take().is_some();
@@ -10390,7 +10398,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let pressure_renderer = Rc::downgrade(&email_renderer);
     let pressure_state = Rc::downgrade(&state);
     let pressure_runtime = runtime.clone();
-    memory::on_memory_pressure(move |level| {
+    memory::on_memory_pressure(move |level, overscan_off| {
         let (Some(app), Some(renderer), Some(state)) = (
             pressure_app.upgrade(),
             pressure_renderer.upgrade(),
@@ -10398,7 +10406,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         ) else {
             return;
         };
-        let until = std::time::Instant::now() + memory::PRESSURE_WINDOW;
+        let until = std::time::Instant::now() + overscan_off;
         if renderer.borrow_mut().release_caches(until) {
             let tiles = renderer.borrow().retained_tiles();
             let host = ReaderRef::main(&app);

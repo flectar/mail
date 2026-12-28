@@ -191,6 +191,8 @@ pub struct PreparedEmail {
     pub notice: Option<String>,
     abort: Option<blitz_traits::net::AbortController>,
     resolved_size: (u32, u32, u32, u32, u32),
+    /// A section was opened or closed since the message was prepared.
+    sections_changed: bool,
 }
 
 impl Drop for PreparedEmail {
@@ -303,6 +305,9 @@ pub struct GpuEmailRenderer {
     pub loaded_key: Option<(u64, bool)>,
     /// What the message shown repeats, once its body is in.
     pub repeated_end: Option<flectar_mail_core::repeated_text::RepeatedEnd>,
+    /// The same of the message that a hidden window let go of, by its number.
+    /// It comes back as it was, whatever is found meanwhile.
+    pub left_end: Option<(i32, flectar_mail_core::repeated_text::RepeatedEnd)>,
     pub zoom: f32,
     pub auto_fit: bool,
     fit_viewport: Option<(f32, f32)>,
@@ -396,6 +401,7 @@ impl GpuEmailRenderer {
             appearance: EmailAppearance::default(),
             loaded_key: None,
             repeated_end: None,
+            left_end: None,
             zoom: 1.0,
             auto_fit: false,
             fit_viewport: None,
@@ -2921,6 +2927,7 @@ fn prepare_email_html_at_with_font_ctx(
         notice,
         abort: abort.0.take(),
         resolved_size: size,
+        sections_changed: false,
     })
 }
 
