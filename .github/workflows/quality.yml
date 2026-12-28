@@ -498,10 +498,12 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Lint the opt-in model runtime
         run: cargo clippy -p flectar-mail-core --all-targets --locked --features local-embeddings -- -D warnings
-      # The feature changes only the search, and the Test job runs all other
-      # tests. So a pull request, a merge group or a run started by hand runs
-      # only the search's tests here. Main runs all of them with the feature
-      # too, and so does a release, which calls this workflow from another.
+      # The feature changes how the search finds mail by meaning, which the
+      # assistant and the writing samples use too, and the features of some
+      # shared libraries. A pull request, a merge group or a run started by hand
+      # runs only the search's tests with it, and the Test job runs all tests
+      # without it. Only main and a release, which calls this workflow from
+      # another, run all of them with it, so a failure elsewhere shows there.
       - name: Test the opt-in model runtime
         shell: bash
         env:
@@ -513,7 +515,8 @@ jobs:
           cargo test -p flectar-mail-core --lib --locked --features local-embeddings "${filter[@]}" \
             | tee "$RUNNER_TEMP/model-tests.txt"
           # Cargo passes too when these names find nothing. Today they find 134.
-          passed=$(grep -oE '[0-9]+ passed' "$RUNNER_TEMP/model-tests.txt" | cut -d' ' -f1)
+          # Without a count the sum is 0, which fails with the message below.
+          passed=$(grep -oE '[0-9]+ passed' "$RUNNER_TEMP/model-tests.txt" | awk '{ all += $1 } END { print all + 0 }' || true)
           if (( passed < 120 )); then
             echo "::error::Only $passed tests ran, so the names no longer find the search's tests."
             exit 1
