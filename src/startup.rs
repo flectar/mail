@@ -2112,12 +2112,18 @@ mod warm_start_tests {
             }],
             "preferences": {"notificationsEnabled": false}
         });
-        crate::data_controller::restore_account_backup(
+        let source =
+            crate::mail::backup::AccountBackup::parse(backup.to_string().as_bytes()).unwrap();
+        let restored = core_runtime
+            .block_on(crate::data_controller::restore_account_backup(
+                source, &core,
+            ))
+            .unwrap();
+        crate::data_controller::show_restored_backup(
             app,
-            backup.to_string().as_bytes(),
-            &core,
             &harness.state,
             core_runtime.handle(),
+            restored,
         )
         .unwrap();
         assert_eq!(app.get_connected_accounts().row_count(), 1);

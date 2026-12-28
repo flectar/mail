@@ -189,8 +189,27 @@ pub fn resolve_default(conn: &Connection, account: &AccountConfig) -> Result<Sen
         .ok_or_else(|| CoreError::Other("account has no authorized sender identity".into()))
 }
 
-/// Insert or edit a user-declared identity. Provider-owned rows are never
-/// overwritten: their settings belong to the provider.
+/// A file can suggest an address, never approve one. Neither a provider
+/// identity nor a previous choice on this device can be overwritten.
+pub(crate) fn insert_pending_manual(
+    conn: &Connection,
+    account_id: i64,
+    email: &str,
+    display_name: Option<&str>,
+    reply_to: Option<&str>,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO sender_identities (
+           account_id,email,display_name,reply_to_email,verification_status,source
+         ) VALUES (?1,?2,?3,?4,'pending','manual')
+         ON CONFLICT(account_id,email) DO NOTHING",
+        params![account_id, email, display_name, reply_to],
+    )?;
+    Ok(())
+}
+
+/// Insert or edit a user-declared identity. Saving a restored address
+/// approves it. Provider-owned rows are never overwritten.
 pub fn save_manual(conn: &Connection, identity: &SenderIdentity) -> Result<()> {
     let existing = conn
         .query_row(
@@ -214,7 +233,8 @@ pub fn save_manual(conn: &Connection, identity: &SenderIdentity) -> Result<()> {
          ) VALUES (?1,?2,?3,?4,0,0,'accepted',?5,'manual')
          ON CONFLICT(account_id,email) DO UPDATE SET
            email=excluded.email,display_name=excluded.display_name,
-           reply_to_email=excluded.reply_to_email,last_synced_at=excluded.last_synced_at",
+           reply_to_email=excluded.reply_to_email,last_synced_at=excluded.last_synced_at,
+           verification_status=excluded.verification_status",
         params![
             identity.account_id,
             identity.email,

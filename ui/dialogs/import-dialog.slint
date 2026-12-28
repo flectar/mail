@@ -43,6 +43,39 @@ export struct ImportFailureRow {
     error: string,
 }
 
+export struct ImportCopyRecipients {
+    sender: string,
+    cc: string,
+    bcc: string,
+}
+
+export struct ImportCopiesRow {
+    choice: int,
+    email: string,
+    recipients: [ImportCopyRecipients],
+    selected: bool,
+}
+
+export struct ImportBackupReport {
+    restored: bool,
+    signatures: int,
+    senders: int,
+    templates: int,
+    skipped-signatures: int,
+    skipped-senders: int,
+}
+
+export struct ImportSignatureRow {
+    choice: int,
+    email: string,
+    name: string,
+    text: string,
+    truncated: bool,
+    for-new-mail: bool,
+    for-replies: bool,
+    selected: bool,
+}
+
 // A store of mail the source keeps, followed by its folders.
 export struct ImportMailRow {
     is-store: bool,
@@ -67,8 +100,11 @@ export global AccountImport {
     // The import goes on with the dialog hidden; a row above the mail list
     // shows how far it is, and then how it ended.
     in-out property <bool> in-background: false;
-    // choose | reading | review | mail | importing | done | error
+    // choose | reading | review | backup | mail | importing | done | error
     in-out property <string> stage: "choose";
+    in-out property <[ImportSignatureRow]> backup-signatures;
+    in-out property <[ImportCopiesRow]> backup-copies;
+    in property <ImportBackupReport> backup-report;
     // k9 | thunderbird
     in property <string> source;
     in property <[ImportProfileRow]> profiles;
@@ -96,7 +132,7 @@ export global AccountImport {
     in property <bool> stopping;
     // too-many-files | unreadable | too-large | unknown-format | malformed | unsupported-version
     // | no-accounts | no-mail | multiple-profiles | not-a-profile
-    // | network-profile | restore-failed | failed | mail-failed
+    // | network-profile | restore-failed | restore-incomplete | failed | mail-failed
     in property <string> error-code;
     in property <string> error-detail;
     in property <int> imported;
@@ -180,7 +216,7 @@ global ImportText {
     public pure function error(code: string, detail: string) -> string {
         if code == "too-many-files" { return @tr("Add at most {} files at a time.", detail); }
         if code == "unreadable" { return @tr("The file could not be read: {}", detail); }
-        if code == "too-large" { return @tr("The settings file is too large."); }
+        if code == "too-large" { return @tr("This file is larger than {} MB.", detail); }
         if code == "unknown-format" { return @tr("This is not a supported settings export or mail file. Choose a .k9s file, a Thunderbird profile export or prefs.js, a Flectar Mail backup, or mail saved as .mbox, .eml or .msg files."); }
         if code == "malformed" { return @tr("The file is damaged: {}", detail); }
         if code == "unsupported-version" { return @tr("This settings format (version {}) is not supported.", detail); }
@@ -189,6 +225,7 @@ global ImportText {
         if code == "multiple-profiles" { return @tr("This folder contains several Thunderbird profiles. Choose the profile folder inside it that you want to import."); }
         if code == "not-a-profile" { return @tr("This folder is not a Thunderbird profile. Choose the folder that contains prefs.js."); }
         if code == "network-profile" { return @tr("This Thunderbird profile is on a network location. Choose the profile folder itself to import it."); }
+        if code == "restore-incomplete" { return @tr("Accounts, signatures and templates were restored, but not all preferences: {}. Restore the same backup again to add the rest.", detail); }
         if code == "restore-failed" { return @tr("The backup could not be restored: {}", detail); }
         if code == "mail-failed" { return @tr("The import stopped: {}. The mail imported until then was kept, and importing the same mail again adds the rest.", detail); }
         return @tr("Import failed: {}", detail);
@@ -196,6 +233,7 @@ global ImportText {
 
     // Read problems concern the chosen source; others happen while writing.
     public pure function error-title(code: string) -> string {
+        if code == "restore-incomplete" { return @tr("Backup partly restored"); }
         if code == "restore-failed" || code == "failed" { return @tr("Could not import accounts"); }
         if code == "mail-failed" { return @tr("Could not import all the mail"); }
         if code == "no-mail" { return @tr("No mail found"); }
@@ -365,10 +403,11 @@ export component ImportDialog inherits Rectangle {
     private property <string> other-label: root.stage == "choose" ? (AccountImport.folder-supported ? @tr("Choose folder…") : "")
         : root.stage == "importing" ? (AccountImport.mail-progress < 0 ? "" : AccountImport.stopping ? @tr("Stopping…") : @tr("Stop"))
         : root.goes-back ? @tr("Back") : "";
-    private property <bool> goes-back: root.stage == "review" || root.stage == "mail" || root.stage == "error";
+    private property <bool> goes-back: root.stage == "review" || root.stage == "backup" || root.stage == "mail" || root.stage == "error";
     private property <bool> can-other: root.stage != "importing" || !AccountImport.stopping;
     // With no folder chosen, the accounts chosen before are imported alone.
     private property <string> next-label: root.stage == "choose" ? @tr("Choose file…")
+        : root.stage == "backup" ? @tr("Restore backup")
         : root.stage == "review" && AccountImport.has-mail ? @tr("Next")
         : root.stage == "review" || (root.stage == "mail" && AccountImport.mail-selected-count == 0 && AccountImport.selected-count > 0)
             ? @tr("Import one account" | "Import {n} accounts" % AccountImport.selected-count)
@@ -432,8 +471,10 @@ export component ImportDialog inherits Rectangle {
 
             FormTitle {
                 text: AccountImport.stage == "review" ? @tr("Choose accounts to import")
+                    : AccountImport.stage == "backup" ? @tr("Review outgoing mail")
                     : AccountImport.stage == "mail" ? @tr("Choose mail to import")
                     : AccountImport.stage == "done" && AccountImport.mail-stopped ? @tr("Import stopped")
+                    : AccountImport.stage == "done" && AccountImport.backup-report.restored ? @tr("Backup restored")
                     : AccountImport.stage == "done" ? @tr("Import complete")
                     : AccountImport.stage == "error" ? ImportText.error-title(AccountImport.error-code)
                     : @tr("Import accounts and mail");
@@ -601,6 +642,137 @@ export component ImportDialog inherits Rectangle {
                 Rectangle { vertical-stretch: 1; }
             }
 
+            // Copies are chosen per new account, signatures per default.
+            if AccountImport.stage == "backup" : VerticalLayout {
+                spacing: 10px;
+                vertical-stretch: 1;
+                Text {
+                    text: @tr("Choose what to add automatically to mail you send. Copies you leave unchecked aren't restored.");
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.secondary;
+                    wrap: word-wrap;
+                }
+                StepScroll {
+                    compact: root.compact;
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: 8px;
+                        for item in AccountImport.backup-copies : Rectangle {
+                            border-radius: LayoutMetrics.corner-radius;
+                            border-width: 1px;
+                            border-color: item.selected ? AppTheme.accent : AppTheme.border-subtle;
+                            background: AppTheme.surface-raised;
+                            HorizontalLayout {
+                                padding: 10px;
+                                spacing: 8px;
+                                SelectionCheckBox {
+                                    checked: item.selected;
+                                    accessible-label: @tr("Send automatic copies from {}", item.email);
+                                    toggled(checked) => { item.selected = checked; }
+                                }
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    horizontal-stretch: 1;
+                                    alignment: start;
+                                    Text {
+                                        text: item.email;
+                                        color: AppTheme.title;
+                                        font-size: TypeScale.body;
+                                        font-weight: 600;
+                                        wrap: word-wrap;
+                                    }
+                                    for group in item.recipients : VerticalLayout {
+                                        spacing: 4px;
+                                        Text {
+                                            text: group.sender == "" ? @tr("Copies of every message")
+                                                : @tr("Copies when sending from {}", group.sender);
+                                            color: AppTheme.secondary;
+                                            font-size: TypeScale.secondary;
+                                            wrap: word-wrap;
+                                        }
+                                        if group.cc != "" : Text {
+                                            text: @tr("Cc: {}", group.cc);
+                                            color: AppTheme.body;
+                                            font-size: TypeScale.body;
+                                            wrap: word-wrap;
+                                        }
+                                        if group.bcc != "" : Text {
+                                            text: @tr("Bcc: {}", group.bcc);
+                                            color: AppTheme.body;
+                                            font-size: TypeScale.body;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if AccountImport.backup-signatures.length > 0 : Text {
+                            text: @tr("Signatures are saved even if you leave them off. Pictures and formatting don't show here.");
+                            color: AppTheme.secondary;
+                            font-size: TypeScale.secondary;
+                            wrap: word-wrap;
+                        }
+                        for signature in AccountImport.backup-signatures : Rectangle {
+                            border-radius: LayoutMetrics.corner-radius;
+                            border-width: 1px;
+                            border-color: signature.selected ? AppTheme.accent : AppTheme.border-subtle;
+                            background: AppTheme.surface-raised;
+                            HorizontalLayout {
+                                padding: 10px;
+                                spacing: 8px;
+                                SelectionCheckBox {
+                                    checked: signature.selected;
+                                    enabled: !signature.truncated;
+                                    accessible-label: signature.for-new-mail && signature.for-replies
+                                        ? @tr("Use {0} for all messages from {1}", signature.name, signature.email)
+                                        : signature.for-new-mail ? @tr("Use {0} for new messages from {1}", signature.name, signature.email)
+                                        : @tr("Use {0} for replies and forwards from {1}", signature.name, signature.email);
+                                    toggled(checked) => { signature.selected = checked; }
+                                }
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    horizontal-stretch: 1;
+                                    alignment: start;
+                                    Text {
+                                        text: signature.email;
+                                        color: AppTheme.title;
+                                        font-size: TypeScale.body;
+                                        font-weight: 600;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: signature.for-new-mail && signature.for-replies ? @tr("All messages")
+                                            : signature.for-new-mail ? @tr("New messages") : @tr("Replies & forwards");
+                                        color: AppTheme.secondary;
+                                        font-size: TypeScale.secondary;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: signature.name;
+                                        color: AppTheme.title;
+                                        font-size: TypeScale.body;
+                                        font-weight: 600;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: signature.text;
+                                        color: AppTheme.body;
+                                        font-size: TypeScale.body;
+                                        wrap: word-wrap;
+                                    }
+                                    if signature.truncated : Text {
+                                        text: @tr("This signature is too long to show in full. It will be saved, and you can turn it on in Settings → Accounts → Signatures.");
+                                        color: AppTheme.secondary;
+                                        font-size: TypeScale.secondary;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Review: one row per source account.
             if AccountImport.stage == "review" : VerticalLayout {
                 spacing: 10px;
@@ -711,14 +883,17 @@ export component ImportDialog inherits Rectangle {
                     font-size: TypeScale.body;
                     wrap: word-wrap;
                 }
-                if AccountImport.account-results && AccountImport.imported == 0 : Text {
+                if AccountImport.account-results && AccountImport.imported == 0
+                    && !(AccountImport.backup-report.restored && AccountImport.already-present > 0) : Text {
                     text: @tr("No accounts were imported.");
                     color: AppTheme.body;
                     font-size: TypeScale.body;
                     wrap: word-wrap;
                 }
                 if AccountImport.account-results && AccountImport.already-present > 0 : Text {
-                    text: @tr("One account was already in Flectar Mail and was left unchanged." | "{n} accounts were already in Flectar Mail and were left unchanged." % AccountImport.already-present);
+                    text: AccountImport.backup-report.restored
+                        ? @tr("One existing account kept its settings." | "{n} existing accounts kept their settings." % AccountImport.already-present)
+                        : @tr("One account was already in Flectar Mail and was left unchanged." | "{n} accounts were already in Flectar Mail and were left unchanged." % AccountImport.already-present);
                     color: AppTheme.secondary;
                     font-size: TypeScale.secondary;
                     wrap: word-wrap;
@@ -766,6 +941,36 @@ export component ImportDialog inherits Rectangle {
                     VerticalLayout {
                         alignment: start;
                         spacing: 6px;
+                        if AccountImport.backup-report.signatures > 0 : Text {
+                            text: @tr("Added one signature." | "Added {n} signatures." % AccountImport.backup-report.signatures);
+                            color: AppTheme.body;
+                            font-size: TypeScale.body;
+                            wrap: word-wrap;
+                        }
+                        if AccountImport.backup-report.senders > 0 : Text {
+                            text: @tr("Check one restored sender address in Settings before using it." | "Check {n} restored sender addresses in Settings before using them." % AccountImport.backup-report.senders);
+                            color: AppTheme.body;
+                            font-size: TypeScale.body;
+                            wrap: word-wrap;
+                        }
+                        if AccountImport.backup-report.templates > 0 : Text {
+                            text: @tr("Added one email template." | "Added {n} email templates." % AccountImport.backup-report.templates);
+                            color: AppTheme.body;
+                            font-size: TypeScale.body;
+                            wrap: word-wrap;
+                        }
+                        if AccountImport.backup-report.skipped-signatures > 0 : Text {
+                            text: @tr("One signature wasn't added because its account has 20 already." | "{n} signatures weren't added because their accounts have 20 already." % AccountImport.backup-report.skipped-signatures);
+                            color: AppTheme.body;
+                            font-size: TypeScale.body;
+                            wrap: word-wrap;
+                        }
+                        if AccountImport.backup-report.skipped-senders > 0 : Text {
+                            text: @tr("One sender address wasn't added because its account has 1,000 already." | "{n} sender addresses weren't added because their accounts have 1,000 already." % AccountImport.backup-report.skipped-senders);
+                            color: AppTheme.body;
+                            font-size: TypeScale.body;
+                            wrap: word-wrap;
+                        }
                         for failure in AccountImport.failures : Text {
                             text: @tr("{} could not be imported: {}", failure.email, failure.error);
                             color: AppTheme.destructive-text;
@@ -852,6 +1057,7 @@ export component ImportActivity inherits Rectangle {
         ? (AccountImport.mail-progress < 0 ? @tr("Importing accounts…") : @tr("Importing mail… {}%", Math.round(AccountImport.mail-progress * 100)))
         : AccountImport.stage == "error" ? ImportText.error-title(AccountImport.error-code)
         : AccountImport.mail-stopped ? @tr("Import stopped")
+        : AccountImport.backup-report.restored ? @tr("Backup restored")
         : @tr("Import complete");
 
     height: root.shown ? 44px : 0px;
