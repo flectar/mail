@@ -3401,10 +3401,10 @@ mod tests {
         assert_eq!(details.reply_to_addresses, "");
         assert_eq!(details.reply_to.row_count(), 2);
 
-        email.reply_to_line = Some(ReplyToLine {
+        email.reply_to_line = Some(Box::new(ReplyToLine {
             addresses: people,
             warning: true,
-        });
+        }));
         let details = super::super::mail_render_projection::message_details(&email, false, &[]);
         assert_eq!(
             details.reply_to.row_data(0).unwrap(),
@@ -3430,10 +3430,10 @@ mod tests {
             email: "pay@xn--pypal-4ve.com".into(),
         };
         email.reply_to_people = vec![reply.clone()];
-        email.reply_to_line = Some(ReplyToLine {
+        email.reply_to_line = Some(Box::new(ReplyToLine {
             addresses: vec![reply],
             warning: false,
-        });
+        }));
         let details = super::super::mail_render_projection::message_details(&email, false, &[]);
         assert_eq!(details.from.text, "Support <help@xn--80ak6aa92e.com>");
         assert_eq!(details.reply_to.row_data(0).unwrap(), "Billing <pay@xn--pypal-4ve.com>");
@@ -3463,14 +3463,14 @@ mod tests {
         };
         let mut open = message(1);
         open.body_pending = false;
-        open.reply_to_line = Some(line.clone());
+        open.reply_to_line = Some(Box::new(line.clone()));
         open.reply_to_people = line.addresses.clone();
         open.reply_list = Some("users@lists.example".into());
         let mut old = vec![open];
         let mut refreshed = vec![message(1)];
         carry_selected_detail(&mut old, &mut refreshed, Some(1));
         assert_eq!(refreshed[0].reply_to_people, line.addresses);
-        assert_eq!(refreshed[0].reply_to_line, Some(line));
+        assert_eq!(refreshed[0].reply_to_line, Some(Box::new(line)));
         assert_eq!(
             refreshed[0].reply_list.as_deref(),
             Some("users@lists.example")
