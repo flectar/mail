@@ -252,8 +252,9 @@ types text elsewhere. Give a new command an item there.
 **Badge** (`badge.slint`) shows a short status or count beside what it
 describes, such as a folder's unread count, This device or Paid. As
 shadcn's Badge, it has the control corners and 12 px medium text, and it's
-20 px tall. `neutral` is a count or a plain fact, `accent` what's current or
-new, `solid` a strong label such as a calendar's provider, and `destructive` a
+20 px tall. `neutral` is a count or a plain fact, `word` a fact that has to be
+read, such as Draft, in the color of the text, `accent` what's current or new,
+`solid` a strong label such as a calendar's provider, and `destructive` a
 problem. The accent tint is see-through, so a selected row's count still
 shows.
 
@@ -1264,20 +1265,49 @@ The App Store allows an iOS app 4 GB uncompressed, and each of its binaries
 ([App Store Connect Help](https://developer.apple.com/help/app-store-connect/reference/maximum-build-file-sizes/)).
 The program has 121,896,960 bytes of them and the look's library 121,782,272.
 
-### A look's pictures
+### The pictures of the app
 
-The README shows each look on the system it is made for, since a look's font,
-its icons and the ground of its window may be that system's own.
+The README, the feature pages and the website show the released app as people see
+it. Every picture is a photograph, which the system takes from its own screen, and
+all of them are made in the same way:
 
-Twelve pictures are made as photographs of the released app, which the system
-takes from its own screen. Windows 11 takes the Windows-style look's and
-`frameless/windows-*`, macOS takes the Apple-style look's, `frameless/macos-*`,
-`desktop-light` and `desktop-dark`, and an iPhone takes
-`looks/apple-mobile-*`. On a computer the system's own wallpaper is behind the
-window. Only the desktop around the window is cut away, and on Windows the thin
-border the system draws around it. No color is changed and nothing is scaled.
-Remote images are switched on for the pictures, which the app leaves off at
-first. `FLECTAR_LOOK` names the look, which people choose in Settings.
+- On a computer the picture is the window alone, cut at its edge without its shadow.
+  A window with round corners keeps them, clear outside, and one with square corners
+  stays square. The corners come from the system's own photograph of the window or,
+  on Windows, from two photographs, on black and on white. On Windows the thin border
+  around the window is cut away too.
+- Every such picture is 1320 x 800 points at two pixels each, which is 2640 x 1600
+  pixels. Omarchy draws a colored line around the window, which counts as a part
+  of it.
+- On a phone and on a tablet the picture is the whole screen with the system's own
+  bar, clear outside its round corners. Android's emulator has a square display. Its
+  round corners are cut after the shapes Google publishes for a Pixel 9 Pro and a Pixel
+  Tablet, and its battery and signal are full.
+- No color is changed, nothing is scaled and nothing is painted.
+
+Each look is shown on the system it is made for, since its font, its icons and
+the ground of its window may be that system's own:
+
+| Pictures | System |
+|---|---|
+| `looks/windows`, `frameless/windows` | Windows 11 |
+| `desktop*`, `frameless/macos` | macOS 26 |
+| `looks/apple` | macOS 27, whose design the look follows |
+| `frameless/linux-gnome` | GNOME on Fedora |
+| `frameless/linux-kde` | KDE Plasma on Fedora |
+| `looks/omarchy` | Omarchy's newest release, with two of its themes |
+| `looks/material` | An Android tablet |
+| `mobile`, `looks/material-mobile` | An Android phone |
+| `looks/apple-mobile` | An iPhone |
+
+`looks/apple-light.png` and `looks/apple-dark.png` show the app as built after
+0.1.0-beta.2, until the next release's photographs take their place.
+
+A desktop is set up as on a new computer: its own wallpaper, its own window buttons
+and, for Omarchy, exactly the fonts Omarchy installs. GNOME has the fonts that stand in
+for Arial, Times and Courier, which Fedora Workstation installs with its office programs.
+Remote images are switched on
+for the pictures, which the app leaves off at first.
 
 GitHub's machines have no screen of high resolution, so the script adds one. On a
 Mac it also shows macOS's own wallpaper file in a window under all others where
@@ -1285,39 +1315,36 @@ macOS leaves it off, and sets transparency, motion and scroll bars as on a new
 Mac. On Windows it has Mica drawn without a graphics card. The clock stands at the
 demo mail's day.
 
-The iPhone is Apple's simulator. The released iPhone package runs on a real
-iPhone only, so the simulator gets the same version built for it from the
+The Android phone and tablet are Google's emulator, which runs the released
+package. The iPhone is Apple's simulator. The released iPhone package runs on a
+real iPhone only, so the simulator gets the same version built for it from the
 release's tag, with nothing changed in it. It is built without the app's Google
 and Microsoft registrations, which only a release gets. It is optimized less,
 which no picture shows. The app has the permission for notifications beforehand,
-since iOS would otherwise ask for it in front of the list. simctl takes the
-photograph with the round corners and the black island of the iPhone's display.
+since iOS would otherwise ask for it in front of the list.
 
-`scripts/photographs/photograph.py` takes them. It starts a small mail
-server with the demo mailbox on the same machine, and the app fetches its mail
-from there. It deletes the app's data on the machine first, so it runs only on
-GitHub's. The Photographs workflow starts it for a release when asked to, with
-the release's tag:
+`scripts/photographs/photograph.py` takes them. It starts a small server with the
+demo mailbox, its calendars, contacts and files on the same machine, and the app
+fetches them from there. It deletes the app's data on the machine first, so it runs
+only on GitHub's. The Photographs workflow starts it for a release when asked to,
+with the release's tag:
 
 1. Run it once the release is out:
-   `gh workflow run photographs.yml -f tag=v0.1.0-beta.2`. Windows and macOS
-   take minutes. The iPhone's app is compiled first, which takes about two
-   hours.
+   `gh workflow run photographs.yml -f tag=v0.1.0-beta.2`. The iPhone's app is
+   compiled first, which takes about two hours. The others take less than one.
 2. Look at every picture closely, and at the uncut photographs in `screens`.
+   `machine.txt` names the system and the app's version, and `image.txt` the image a
+   Linux desktop came from.
 3. Make the files smaller without loss, with `oxipng -o 4`, and copy what is in
    `pictures` over `resources/screenshots`.
 
 What a system needs for this is in a module of its own beside the script, such
-as `windows.py`, `mac.py` and `iphone.py`. The script's first lines say what
+as `windows.py`, `mac.py` and `android.py`. The script's first lines say what
 each of its functions does.
 
-`scripts/generate-look-screenshots.sh` draws the pictures of the other looks
-offscreen, from the app's real window and the fixture of the other screenshots
-(`src/screenshot_looks.rs`): Omarchy's and the Material-style look's, both on
-Linux. The Look screenshots workflow runs it when asked to, and the pictures in
-its artifacts go in `resources/screenshots/looks`. `apple-light.png` and
-`apple-dark.png` there are still drawn ones, until a release's photographs take
-their place.
+`scripts/generate-look-screenshots.sh` draws a look offscreen, from the app's real
+window and the fixture of the other screenshots (`src/screenshot_looks.rs`). That
+shows a change before it is released. Its pictures don't go in the README.
 
 ### Keeping a face free
 

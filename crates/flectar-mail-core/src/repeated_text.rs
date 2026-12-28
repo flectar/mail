@@ -407,12 +407,15 @@ fn earlier_messages(
 
 fn stored_body(conn: &Connection, message_id: i64) -> Result<Option<Body>> {
     Ok(conn
-        .prepare_cached("SELECT text_body, html_body FROM message_bodies WHERE message_id = ?1")?
+        .prepare_cached(&format!(
+            "SELECT b.text_body, b.html_body, {}
+             FROM message_bodies b JOIN messages m ON m.id = b.message_id
+             WHERE b.message_id = ?1",
+            repo::messages::READ_WHOLE
+        ))?
         .query_row([message_id], |row| {
-            Ok(Body {
-                text: row.get(0)?,
-                html: row.get(1)?,
-            })
+            let (text, html) = repo::messages::kept_body(row)?;
+            Ok(Body { text, html })
         })
         .optional()?)
 }

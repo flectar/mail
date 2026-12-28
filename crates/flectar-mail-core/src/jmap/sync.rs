@@ -15,6 +15,7 @@ use crate::models::{
     AccountConfig, Address, DownloadPolicy, Importance, MailProtocol, MailRights,
     SenderDeliveryStatus, ServerRulesState, ServerSearchCursor, now_ms, roles,
 };
+use crate::open_drafts::OpenDrafts;
 use crate::queue::{batch::in_parts, note_each};
 use crate::sync::body_failures::{self, BodyFailure};
 use crate::sync::engine::{
@@ -141,7 +142,7 @@ const SESSION_REREAD_INTERVAL: std::time::Duration = std::time::Duration::from_s
 
 /// Reads the account's automatic replies back, so that replies set in
 /// webmail show in the app too.
-async fn sync_auto_reply(
+pub(crate) async fn sync_auto_reply(
     ctx: &SyncCtx,
     account_id: i64,
     connected: &ConnectedClient,
@@ -2031,6 +2032,7 @@ pub(super) async fn read_again(
     if gone.is_empty() {
         return Ok(());
     }
+    let open_drafts = ctx.open_drafts.clone();
     let (thread_ids, stale_paths) = ctx
         .db
         .write(move |conn| {
@@ -2039,6 +2041,7 @@ pub(super) async fn read_again(
             let mut stale_paths = Vec::new();
             delete_destroyed(
                 &tx,
+                &open_drafts,
                 account_id,
                 gone,
                 &mut changed_threads,
@@ -2200,6 +2203,7 @@ async fn persist_emails(
     let shared = config.jmap_shared_mailbox();
     let Page { emails, asked } = page;
     let sends = ctx.jmap_sends.clone();
+    let open_drafts = ctx.open_drafts.clone();
     let (thread_ids, notified_threads, stale_paths, waiting, left) = ctx
         .db
         .write(move |conn| {
@@ -2258,6 +2262,7 @@ async fn persist_emails(
                     // that is listed.
                     delete_destroyed(
                         &tx,
+                        &open_drafts,
                         account_id,
                         vec![remote_id],
                         &mut changed_threads,
@@ -2463,7 +2468,11 @@ async fn persist_emails(
                 let goes_out = !is_draft
                     || primary_folder.role.as_deref() == Some(roles::SCHEDULED);
                 let existing = match existing {
-                    Some(row) if same_email && goes_out && kept_as_draft(&tx, row.id)? => {
+                    Some(row)
+                        if same_email
+                            && goes_out
+                            && kept_as_draft(&tx, &open_drafts, row.id)? =>
+                    {
                         changed_threads.extend(row.thread_id);
                         None
                     }
@@ -2826,6 +2835,7 @@ async fn finish_email_sync(
     let cutoff = mail_history.cutoff_ms_at(now_ms());
     let unsynced = config.settings.unsynced_folders.clone();
     let sends = ctx.jmap_sends.clone();
+    let open_drafts = ctx.open_drafts.clone();
     let (thread_ids, stale_paths, left, stands) = ctx
         .db
         .write(move |conn| {
@@ -2835,6 +2845,7 @@ async fn finish_email_sync(
             let mut left = Vec::new();
             delete_destroyed(
                 &tx,
+                &open_drafts,
                 account_id,
                 destroyed,
                 &mut changed_threads,
@@ -2878,7 +2889,7 @@ async fn finish_email_sync(
                         if let Some(thread_id) = thread_id {
                             changed_threads.insert(thread_id);
                         }
-                        if kept_as_draft(&tx, id)? {
+                        if kept_as_draft(&tx, &open_drafts, id)? {
                             continue;
                         }
                         if let Some(path) = path {
@@ -2963,11 +2974,19 @@ fn changed_here(conn: &rusqlite::Connection, id: i64) -> Result<bool> {
 }
 
 /// Whether the message, whose Email is gone or went out, stays as a draft that
-/// is only here (see [`changed_here`]).
-fn kept_as_draft(tx: &rusqlite::Transaction<'_>, id: i64) -> Result<bool> {
+/// is only here (see [`changed_here`]). For one that goes, `open_drafts` keeps the
+/// Message-ID while someone has it open.
+fn kept_as_draft(
+    tx: &rusqlite::Transaction<'_>,
+    open_drafts: &OpenDrafts,
+    id: i64,
+) -> Result<bool> {
     let changed = changed_here(tx, id)?;
     if changed {
         repo::messages::forget_jmap_remote(tx, id)?;
+    } else if open_drafts.is_open(id) {
+        let row = repo::messages::get_row(tx, id)?;
+        open_drafts.note_gone(id, row.and_then(|row| row.message_id));
     }
     Ok(changed)
 }
@@ -2976,6 +2995,7 @@ fn kept_as_draft(tx: &rusqlite::Transaction<'_>, id: i64) -> Result<bool> {
 /// no longer has, but those still waiting to be created there.
 fn delete_destroyed(
     tx: &rusqlite::Transaction<'_>,
+    open_drafts: &OpenDrafts,
     account_id: i64,
     destroyed: Vec<String>,
     changed_threads: &mut HashSet<i64>,
@@ -2988,7 +3008,7 @@ fn delete_destroyed(
             if let Some(thread_id) = row.thread_id {
                 changed_threads.insert(thread_id);
             }
-            if kept_as_draft(tx, row.id)? {
+            if kept_as_draft(tx, open_drafts, row.id)? {
                 continue;
             }
             if let Some(path) = row.raw_path {
@@ -5190,12 +5210,17 @@ async fn save_draft_action(
     // can search for it, or replaced it with one that can still go out.
     let mut left_drafts = false;
     if saving && !agents && found.missing {
-        left_drafts = match sent_with(c, &draft_mailbox, &message_id).await {
-            Ok(sent) => !sent.is_empty(),
-            Err(jmap_client::Error::Method(error)) if cannot_search(&error) => false,
-            Err(error) => return Err(client::map_error(error)),
+        let sent = match sent_with(c, &draft_mailbox, &message_id).await {
+            Err(jmap_client::Error::Method(error)) if cannot_search(&error) => Vec::new(),
+            sent => sent.map_err(client::map_error)?,
         };
-        if !left_drafts && found.anothers {
+        let sent = first_that_went_out(ctx, config.id, c, sent).await?;
+        left_drafts = sent.is_some();
+        if let Some(sent) = sent {
+            // Once the save is done, only the sent message here tells a send
+            // that is queued later.
+            drafts::store_sent(ctx, config, drafts::read_sent(c, &sent).await?).await?;
+        } else if found.anothers {
             note_made_anew(ctx, draft_id).await?;
         }
     }
@@ -5332,6 +5357,14 @@ async fn save_draft_action(
         Standing::Draft | Standing::Scheduled | Standing::Sent | Standing::Gone => {}
     }
     // Another app may have replaced the Email with one that went out since.
+    let known = (message_id.as_str(), draft_mailbox.as_str());
+    if !saving
+        && standing == Standing::Gone
+        && existing_remote.is_some()
+        && went_out_anew(ctx, config, c, draft_id, known).await?
+    {
+        return Err(second_send(ctx, draft_id, true).await?);
+    }
     if saving
         && standing == Standing::Gone
         && let Some(gone) = &existing_remote
@@ -5339,14 +5372,14 @@ async fn save_draft_action(
         if !noted.is_empty() {
             // What an interrupted save adds late is known by the Message-ID.
             note_made_anew(ctx, draft_id).await?;
-        } else if leave_gone(ctx, draft_id, gone).await? {
+        } else if leave_gone(ctx, config, c, (draft_id, gone), known).await? {
             return Box::pin(save_draft_action(ctx, config, c, action)).await;
         }
     }
     let replaces = existing_remote
         .as_deref()
         .filter(|_| matches!(standing, Standing::Draft | Standing::Scheduled));
-    let Some(new) = drafts::add_version(
+    let added = drafts::add_version(
         ctx,
         config.id,
         c,
@@ -5362,9 +5395,11 @@ async fn save_draft_action(
         },
         replaces,
     )
-    .await?
-    else {
-        return Ok(());
+    .await?;
+    let new = match added {
+        drafts::Added::Version(new) => new,
+        drafts::Added::Cancelled => return Ok(()),
+        drafts::Added::Apart => return Box::pin(save_draft_action(ctx, config, c, action)).await,
     };
     let remote = new.id.clone();
     if !action_is_inflight(ctx, action.id).await? {
@@ -5397,7 +5432,7 @@ async fn save_draft_action(
     if users
         && matches!(before, Ok(Some(drafts::Before::Gone)))
         && let Some(gone) = &existing_remote
-        && leave_gone(ctx, draft_id, gone).await?
+        && leave_gone(ctx, config, c, (draft_id, gone), known).await?
     {
         // The version just added has the Message-ID of that one.
         return Box::pin(save_draft_action(ctx, config, c, action)).await;
@@ -5451,7 +5486,7 @@ async fn end_waiting_send(ctx: &SyncCtx, draft_id: i64) -> Result<bool> {
     Ok(ended.is_some())
 }
 
-/// Note for a send of the draft that waits what
+/// Note for the save of the draft that runs, and a send of it that waits, what
 /// [`repo::actions::note_made_anew`] says. Returns whether that is new.
 async fn note_made_anew(ctx: &SyncCtx, draft_id: i64) -> Result<bool> {
     ctx.db
@@ -5463,9 +5498,22 @@ async fn note_made_anew(ctx: &SyncCtx, draft_id: i64) -> Result<bool> {
 /// app deleted the draft, or replaced it with a version that may have gone out
 /// since, with the same Message-ID. The draft gets another one, unless a send
 /// of it waits, by whose Message-ID the other devices know it. That send then
-/// asks before it counts such a message as this one. Returns whether the draft
-/// has to be saved with another Message-ID.
-async fn leave_gone(ctx: &SyncCtx, draft_id: i64, gone: &str) -> Result<bool> {
+/// asks before it counts such a message as this one. The draft also keeps it
+/// when one is known to have gone out with it, by which the next send asks.
+/// Returns whether the draft has to be saved with another Message-ID.
+async fn leave_gone(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    c: &ConnectedClient,
+    (draft_id, gone): (i64, &str),
+    known: (&str, &str),
+) -> Result<bool> {
+    let waits = ctx
+        .db
+        .read(move |conn| repo::actions::send_waits(conn, draft_id));
+    if !waits.await? && went_out_anew(ctx, config, c, draft_id, known).await? {
+        return Ok(false);
+    }
     let gone = gone.to_owned();
     ctx.db
         .write(move |conn| {
@@ -5482,6 +5530,33 @@ async fn leave_gone(ctx: &SyncCtx, draft_id: i64, gone: &str) -> Result<bool> {
             Ok(apart)
         })
         .await
+}
+
+/// Whether a message with the draft's `message_id` is known to have gone out,
+/// here or on the server, outside Drafts, its `mailbox`. One that only the server
+/// showed is stored here. A server that can't search for it shows none.
+async fn went_out_anew(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    c: &ConnectedClient,
+    draft_id: i64,
+    (message_id, mailbox): (&str, &str),
+) -> Result<bool> {
+    let here = ctx
+        .db
+        .read(move |conn| repo::draft_versions::went_out(conn, draft_id));
+    if here.await? {
+        return Ok(true);
+    }
+    let sent = match sent_with(c, mailbox, message_id).await {
+        Err(jmap_client::Error::Method(error)) if cannot_search(&error) => Vec::new(),
+        sent => sent.map_err(client::map_error)?,
+    };
+    let sent = first_that_went_out(ctx, config.id, c, sent).await?;
+    if let Some(sent) = &sent {
+        drafts::store_sent(ctx, config, drafts::read_sent(c, sent).await?).await?;
+    }
+    Ok(sent.is_some())
 }
 
 /// Whether the account may take the draft out of Drafts, as the server last
@@ -5817,6 +5892,22 @@ async fn sent_with(
     Ok(c.email_query(filter).await?.ids().to_vec())
 }
 
+/// The first of `emails`, which left Drafts, that somebody may have got. One that
+/// the server refused to everyone never went out.
+async fn first_that_went_out(
+    ctx: &SyncCtx,
+    account_id: i64,
+    c: &ConnectedClient,
+    emails: Vec<String>,
+) -> Result<Option<String>> {
+    for email in emails {
+        if !refused::never_went_out(ctx, account_id, c, &email).await? {
+            return Ok(Some(email));
+        }
+    }
+    Ok(None)
+}
+
 /// Whether the server can't search for a Message-ID.
 fn cannot_search(error: &MethodError) -> bool {
     matches!(
@@ -6008,12 +6099,7 @@ async fn went_out(
         }
         found => found.map_err(client::map_error)?,
     };
-    for sent in found {
-        if !refused::never_went_out(ctx, config.id, c, &sent).await? {
-            return Ok(Some(sent));
-        }
-    }
-    Ok(None)
+    first_that_went_out(ctx, config.id, c, found).await
 }
 
 /// The sender of a draft and the server's identity that sends as it.
@@ -6695,6 +6781,9 @@ async fn download_ahead(c: &ConnectedClient, blob_id: &str) -> Result<Vec<u8>> {
         })?
 }
 
+/// What a download that the server turned down says before the HTTP status.
+pub(crate) const DOWNLOAD_REFUSED: &str = "JMAP message download returned HTTP ";
+
 /// A message or one of its parts that somebody or a rule waits for, or that
 /// is saved, moved or edited. It comes for as long as its data does, and ends
 /// when the server is silent for `c.timeout` (#1701).
@@ -6725,9 +6814,7 @@ pub(crate) async fn download_message_bounded(
         ));
     }
     if !status.is_success() {
-        return Err(CoreError::Jmap(format!(
-            "JMAP message download returned HTTP {status}"
-        )));
+        return Err(CoreError::Jmap(format!("{DOWNLOAD_REFUSED}{status}")));
     }
     if response
         .headers()

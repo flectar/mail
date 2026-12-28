@@ -195,6 +195,8 @@ struct MockJmap {
     /// The server takes no second Email with a Message-ID (RFC 8621 section
     /// 4.8). It takes the last by its id for the one that is there.
     one_per_message: bool,
+    /// The uploads with a Message-ID that none of its Emails had at the start.
+    own_ids: std::sync::Mutex<HashSet<String>>,
     /// It doesn't say which one is there, though it must.
     hides_existing: bool,
     /// Its search doesn't know the Emails that it took since the start.
@@ -359,6 +361,7 @@ impl Default for MockJmap {
             imported: None,
             lose_import: Arc::default(),
             one_per_message: false,
+            own_ids: std::sync::Mutex::default(),
             hides_existing: false,
             search_behind: false,
             late_import: Arc::default(),
@@ -668,6 +671,10 @@ impl MockJmap {
                 let mut calls = calls.lock().unwrap();
                 calls.push(("upload".to_owned(), json!(body.len())));
                 let uploads = calls.iter().filter(|(name, _)| name == "upload").count();
+                if !String::from_utf8_lossy(&body).contains("<plans@mail.example>") {
+                    let own = format!("uploaded-{uploads}");
+                    self.own_ids.lock().unwrap().insert(own);
+                }
                 json!({
                     "accountId": account, "type": "message/rfc822",
                     "blobId": format!("uploaded-{uploads}"), "size": body.len()
@@ -987,6 +994,7 @@ impl MockJmap {
                     if let Some(imported) = &self.imported {
                         let mut places = self.places.lock().unwrap();
                         if self.one_per_message
+                            && !self.own_ids.lock().unwrap().contains(blob)
                             && let Some((id, _)) = places
                                 .iter()
                                 .filter(|(_, place)| !place.is_null())
@@ -9500,6 +9508,7 @@ async fn a_jmap_account_is_back_soon_after_its_server() {
     config.jmap_url = format!("http://127.0.0.1:{}", server.port);
     config.settings.push = false;
     crate::db::testutil::store_settings(&ctx.db, &config).await;
+    let account_id = config.id;
     let (commands, rx) = mpsc::channel(8);
     let (_contacts, contacts_rx) = mpsc::channel(1);
     let (_settings, settings) = watch::channel(config.settings.clone());
@@ -9518,7 +9527,9 @@ async fn a_jmap_account_is_back_soon_after_its_server() {
         ),
     ));
     server
-        .passes(&ctx.db, || commands.try_send(SyncCmd::RunActions).unwrap())
+        .passes(&ctx, account_id, || {
+            commands.try_send(SyncCmd::RunActions).unwrap()
+        })
         .await;
     worker.abort();
 }
@@ -10158,8 +10169,10 @@ async fn calendars_switched_from_caldav_keep_their_events() {
                     shows,
                 )
             };
-            let work = calendar(&mine, "/dav/work/", "Work", Some("#112233"), true)?;
-            let home = calendar(&mine, "/dav/home/", "Home", None, false)?;
+            let work = calendar(&mine, "/dav/work/", "Work", None, true)?;
+            repo::caldav::set_calendar_color(conn, work, "#112233", true)?;
+            // What the CalDAV server says of a color isn't the user's.
+            let home = calendar(&mine, "/dav/home/", "Home", Some("#445566"), false)?;
             let shared = calendar(&team, "/dav/team/", "Team", None, true)?;
             repo::caldav::set_default_calendar(conn, 1, home)?;
             let standup = caldav_event(conn, work, "e1@calendar.example", "Standup");
@@ -12537,16 +12550,44 @@ async fn jmap_calendar_changes_go_to_the_server_and_events_follow() {
     // A change the server refuses says why, and changes nothing here.
     calendars.lock().unwrap().refuse_calendars =
         Some(json!({"type": "forbidden", "description": "Not yours to change"}));
-    let recolor = Recolor {
+    let rename = Rename {
         id: "personal".into(),
-        color: "#26a269".into(),
+        name: "Mine".into(),
     };
-    let error = change_calendars(&ctx, &mock, recolor).await.unwrap_err();
+    let error = change_calendars(&ctx, &mock, rename).await.unwrap_err();
     assert!(error.to_string().contains("Not yours to change"), "{error}");
     assert_eq!(
         calendars_here(&ctx, connection).await,
         [here("Clients", None, false), here("Personal", None, true)]
     );
+    // But a color stays on this device, and the server's no longer replaces
+    // it. One of a calendar that isn't here has nowhere to stay.
+    let recolor = |id: &str| Recolor {
+        id: id.into(),
+        color: "#26a269".into(),
+    };
+    let (changed, listed) = change_calendars(&ctx, &mock, recolor("personal"))
+        .await
+        .unwrap();
+    assert!(changed);
+    let kept = [
+        here("Clients", None, false),
+        here("Personal", Some("#26a269"), true),
+    ];
+    assert_eq!(calendars_here(&ctx, connection).await, kept);
+    assert_eq!(
+        calendar_named(&listed, "Personal").color.as_deref(),
+        Some("#26a269")
+    );
+    let mut personal = own_calendar("personal", "Personal", 1);
+    personal["color"] = json!("#e87924");
+    calendars.lock().unwrap().put_calendar(personal);
+    sync().await;
+    assert_eq!(calendars_here(&ctx, connection).await, kept);
+    let error = change_calendars(&ctx, &mock, recolor("elsewhere"))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("Not yours to change"), "{error}");
     calendars.lock().unwrap().refuse_calendars = Some(json!({"type": "forbidden"}));
     let create = Create {
         name: "More".into(),
@@ -12572,8 +12613,8 @@ async fn jmap_calendar_changes_go_to_the_server_and_events_follow() {
 }
 
 /// The color and the default the user chose for a calendar on another
-/// device show here too. A color of this device's own, such as one a
-/// switch from CalDAV kept, stays while the server's doesn't change.
+/// device show here too. A color that this device alone has, such as one a
+/// switch from CalDAV kept, stays.
 #[tokio::test]
 async fn jmap_calendar_colors_and_defaults_chosen_elsewhere_follow() {
     let (_dir, ctx, _config) = fixture().await;
@@ -12599,7 +12640,7 @@ async fn jmap_calendar_colors_and_defaults_chosen_elsewhere_follow() {
                 .into_iter()
                 .find(|calendar| calendar.url == "personal")
                 .unwrap();
-            repo::caldav::set_calendar_color(conn, personal.id, Some("#e87924"))
+            repo::caldav::set_calendar_color(conn, personal.id, "#e87924", true)
         })
         .await
         .unwrap();
@@ -12607,6 +12648,7 @@ async fn jmap_calendar_colors_and_defaults_chosen_elsewhere_follow() {
         let mut server = calendars.lock().unwrap();
         let mut personal = own_calendar("personal", "Mine", 1);
         personal["isDefault"] = json!(false);
+        personal["color"] = json!("#8b5cf6");
         server.put_calendar(personal);
         team["isDefault"] = json!(true);
         team["color"] = json!("#26A269");

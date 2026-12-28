@@ -1,4 +1,4 @@
-import { EmailLink, EmailRow, EmailTile, EmailReader, MailboxRole, MailProfileRow, SidebarRow, MailLabelRow, MailListEntry, MessageDetails, ThreadMessageRow } from "../models.slint";
+import { EmailLink, EmailRow, EmailTile, EmailReader, MailboxRole, MailDragApi, MailProfileRow, SidebarRow, MailLabelRow, MailListEntry, MessageDetails, ThreadMessageRow } from "../models.slint";
 import { LayoutMetrics, MotionSettings, TabStripMetrics } from "../design-system.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { MailSidebar } from "../components/sidebar.slint";
@@ -346,6 +346,12 @@ export component MailView inherits FocusScope {
     }
     capture-key-pressed(event) => {
         if event.modifiers.control || event.modifiers.meta || event.modifiers.alt { return reject; }
+        if event.text == Key.Escape && MailDragApi.dragging {
+            MailDragApi.cancel-drag();
+            // A row that has gone meanwhile can't say that its drag is over.
+            MailDragApi.dragging = false;
+            return accept;
+        }
         if event.text == Key.Escape && root.single-pane && root.compact-page == "message"
             && !EmailReader.find-open && !ReaderUi.has_selection && !EmailReader.caret-mode && !reading-pane.dialog-open {
             root.compact-page = "list";
@@ -478,6 +484,7 @@ export component MailView inherits FocusScope {
                 x: root.content-x + (root.single-pane ? root.list-page-offset : 0px);
                 y: 0px;
                 width: root.single-pane ? root.content-width : root.effective-list-pane-width;
+                widest: root.single-pane ? root.content-width : root.list-pane-maximum-width;
                 height: parent.height;
                 opacity: !root.single-pane || root.compact-page == "list" ? 1 : 0;
                 animate opacity { duration: 170ms; easing: ease-out; enabled: root.single-pane && MotionSettings.enabled; }

@@ -77,6 +77,11 @@ impl<'a> Turn<'a> {
         let deletions = actions.iter().filter(|action| deletes(&action.kind));
         let gone = deletions.filter_map(|action| action.message_id);
         crate::sync::finish_permanent_deletes(self.ctx, gone.collect()).await?;
+        self.ended(actions).await
+    }
+
+    /// Notes that the claimed `actions` are over, and leaves their mail.
+    pub(super) async fn ended(&self, actions: Vec<PendingAction>) -> Result<()> {
         let ids = actions.iter().map(|action| action.id).collect::<Vec<_>>();
         note_each(self.ctx, &ids, |conn, id| {
             repo::actions::set_state(conn, id, "done", None)

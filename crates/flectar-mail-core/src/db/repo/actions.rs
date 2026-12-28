@@ -1715,7 +1715,7 @@ fn save_draft_of(conn: &Connection, id: i64) -> Result<()> {
         .optional()?;
     if let Some(draft) = draft {
         // Its Message-ID may be that of an older text that went out.
-        if made_anew(conn, id)? {
+        if made_anew(conn, draft)? {
             save_with_new_id(conn, draft)?;
         } else {
             save_again(conn, draft)?;
@@ -1724,15 +1724,18 @@ fn save_draft_of(conn: &Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// Whether a save made the draft of the send `id` anew under the Message-ID
-/// that the draft still has (see [`note_made_anew`]).
-pub fn made_anew(conn: &Connection, id: i64) -> Result<bool> {
+/// Whether a save made the draft anew under the Message-ID that it still has,
+/// as its newest send or save notes (see [`note_made_anew`]).
+pub fn made_anew(conn: &Connection, draft_id: i64) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS (
            SELECT 1 FROM pending_actions pa JOIN messages m ON m.id = pa.message_id
-           WHERE pa.id = ?1 AND pa.kind = 'send'
+           WHERE m.id = ?1
+             AND pa.id IN (SELECT MAX(id) FROM pending_actions
+                           WHERE message_id = ?1 AND kind IN ('send', 'save_draft')
+                           GROUP BY kind)
              AND json_extract(pa.payload, '$.madeAnew') = trim(m.message_id, '<> '))",
-        params![id],
+        params![draft_id],
         |row| row.get(0),
     )?)
 }
@@ -1754,16 +1757,7 @@ pub fn save_with_new_id(conn: &Connection, draft_id: i64) -> Result<()> {
 /// text than the draft: the newest save of that waits, failed for good or made
 /// way for a send, or it made the draft anew (see [`note_made_anew`]).
 pub fn may_have_newer_text(conn: &Connection, draft_id: i64) -> Result<bool> {
-    let send: Option<i64> = conn
-        .query_row(
-            "SELECT id FROM pending_actions
-             WHERE message_id = ?1 AND kind = 'send' AND state IN ('pending', 'inflight')
-             ORDER BY id DESC LIMIT 1",
-            params![draft_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(send.map_or(Ok(false), |send| made_anew(conn, send))?
+    Ok(made_anew(conn, draft_id)?
         || conn
             .query_row(
                 "SELECT state <> 'done' FROM pending_actions
@@ -1775,29 +1769,35 @@ pub fn may_have_newer_text(conn: &Connection, draft_id: i64) -> Result<bool> {
             .unwrap_or(false))
 }
 
-/// Note for the send of a draft that waits that the draft was gone from the
-/// server, or may have been, and a save made it anew under the same Message-ID,
-/// which the note keeps. It may have gone out as it was before, which the server
-/// doesn't show at once. When another of the user's devices sends the text here,
-/// the send still asks, once too often. Returns whether that is new.
+/// Note for the send of a draft that waits, and for the saves that run or wait,
+/// that the draft was gone from the server, or may have been, and that save
+/// made it anew under the same Message-ID, which the note keeps. It may have
+/// gone out as it was before, which the server doesn't show at once. A send
+/// queued later finds the note with the newest save (see [`queue_save`]). When
+/// another of the user's devices sends the text here, the send still asks, once
+/// too often. Returns whether that is new.
 pub fn note_made_anew(conn: &Connection, draft_id: i64) -> Result<bool> {
-    Ok(conn.execute(
+    let new = !made_anew(conn, draft_id)?;
+    let noted = conn.execute(
         "UPDATE pending_actions
          SET payload = json_set(payload, '$.madeAnew', trim(m.message_id, '<> '))
          FROM messages m
          WHERE m.id = ?1 AND m.message_id <> ''
-           AND pending_actions.message_id = m.id AND pending_actions.kind = 'send'
+           AND pending_actions.message_id = m.id
+           AND pending_actions.kind IN ('send', 'save_draft')
            AND pending_actions.state IN ('pending', 'inflight')
            AND json_extract(payload, '$.madeAnew') IS NOT trim(m.message_id, '<> ')",
         params![draft_id],
-    )? > 0)
+    )?;
+    Ok(new && noted > 0)
 }
 
 /// Take back [`note_made_anew`]: the save itself removed the version before.
 pub fn forget_made_anew(conn: &Connection, draft_id: i64) -> Result<()> {
     conn.execute(
         "UPDATE pending_actions SET payload = json_remove(payload, '$.madeAnew')
-         WHERE message_id = ?1 AND kind = 'send' AND state IN ('pending', 'inflight')",
+         WHERE message_id = ?1 AND kind IN ('send', 'save_draft')
+           AND state IN ('pending', 'inflight')",
         params![draft_id],
     )?;
     Ok(())
@@ -1871,6 +1871,21 @@ pub fn save_again(conn: &Connection, draft_id: i64) -> Result<bool> {
         return Ok(false);
     }
     Ok(queue_save_of(conn, draft_id)?.is_some())
+}
+
+/// Queue a save of a draft that got another Message-ID while one runs. What that
+/// one takes to the server may still have the Message-ID from before.
+pub fn save_after_running(conn: &Connection, draft_id: i64) -> Result<()> {
+    let only_running: bool = conn.query_row(
+        "SELECT COUNT(*) > 0 AND MIN(state = 'inflight') FROM pending_actions
+         WHERE message_id = ?1 AND kind = 'save_draft' AND state IN ('pending', 'inflight')",
+        params![draft_id],
+        |row| row.get(0),
+    )?;
+    if only_running {
+        queue_save_of(conn, draft_id)?;
+    }
+    Ok(())
 }
 
 /// Queue a save of the draft if its account uploads drafts, and return it.
@@ -1980,7 +1995,8 @@ pub fn note_put_aside(conn: &Connection, draft_id: i64, message: &str) -> Result
 /// wait make way, and so do those that failed, as the text goes up now. After a
 /// send that was taken back, or a save or send that failed, it is marked
 /// `beside`: the server may have another app's version by now, and that one
-/// stays. What [`replace_refused`] noted goes on to it.
+/// stays. What [`note_made_anew`] and [`replace_refused`] say of the save before
+/// goes on with this one.
 pub fn queue_save(
     conn: &Connection,
     account_id: i64,
@@ -1997,9 +2013,21 @@ pub fn queue_save(
             params![draft_id],
             |row| row.get(0),
         )?;
+    let made_anew: Option<String> = conn
+        .query_row(
+            "SELECT json_extract(payload, '$.madeAnew') FROM pending_actions
+             WHERE message_id = ?1 AND kind = 'save_draft' ORDER BY id DESC LIMIT 1",
+            params![draft_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
     let mut payload = serde_json::json!({ "draftId": draft_id });
     if beside {
         payload["beside"] = serde_json::Value::Bool(true);
+    }
+    if let Some(made_anew) = made_anew {
+        payload["madeAnew"] = made_anew.into();
     }
     let never_sent: Option<String> = conn
         .query_row(
@@ -3024,6 +3052,68 @@ mod tests {
             .unwrap();
         queue_send_again(&conn, send, 0, &payload).unwrap();
         assert!(!may_have_newer_text(&conn, draft).unwrap());
+    }
+
+    /// Without a send that waits, the save itself keeps the doubt, for the saves
+    /// after it and for a send that is queued later. What a later save removes
+    /// itself says nothing about it.
+    #[test]
+    fn a_draft_scheduled_after_it_was_made_anew_is_in_doubt() {
+        let conn = testutil::conn();
+        let draft = draft_with_saves(&conn, "jmap", &["done"]);
+        conn.execute(
+            "UPDATE messages SET message_id = 'plans@test.dev', jmap_id = 'E1' WHERE id = ?1",
+            [draft],
+        )
+        .unwrap();
+        assert!(!note_made_anew(&conn, draft).unwrap(), "no save runs");
+        let first = queue_save(&conn, 1, draft, None, None).unwrap();
+        set_state(&conn, first, "inflight", None).unwrap();
+        assert!(note_made_anew(&conn, draft).unwrap());
+        set_state(&conn, first, "done", None).unwrap();
+        let payload = serde_json::json!({ "draftId": draft });
+        let send = enqueue(&conn, 1, "send", Some(draft), None, &payload, None).unwrap();
+        assert!(may_have_newer_text(&conn, draft).unwrap());
+
+        let second = queue_save(&conn, 1, draft, None, None).unwrap();
+        set_state(&conn, second, "inflight", None).unwrap();
+        assert!(!note_made_anew(&conn, draft).unwrap(), "noted already");
+        set_state(&conn, second, "done", None).unwrap();
+        assert!(may_have_newer_text(&conn, draft).unwrap());
+
+        // The server has the draft under that Message-ID, so it is saved over it.
+        assert_eq!(
+            crate::db::repo::sent_drafts::end_waiting(&conn, draft).unwrap(),
+            Some(send)
+        );
+        assert_eq!(waiting_saves(&conn), 1);
+        conn.execute("UPDATE pending_actions SET state = 'done'", [])
+            .unwrap();
+        assert!(!may_have_newer_text(&conn, draft).unwrap());
+    }
+
+    /// The person typed on, so the next save waits already when the one that runs
+    /// notes its doubt. A send that is queued after both finds it.
+    #[test]
+    fn a_save_that_waits_keeps_the_doubt_of_the_one_that_runs() {
+        for forgotten in [false, true] {
+            let conn = testutil::conn();
+            let draft = draft_with_saves(&conn, "jmap", &["inflight", "pending"]);
+            conn.execute(
+                "UPDATE messages SET message_id = 'plans@test.dev', jmap_id = 'E1' WHERE id = ?1",
+                [draft],
+            )
+            .unwrap();
+            assert!(note_made_anew(&conn, draft).unwrap());
+            if forgotten {
+                forget_made_anew(&conn, draft).unwrap();
+            }
+            conn.execute("UPDATE pending_actions SET state = 'done'", [])
+                .unwrap();
+            let payload = serde_json::json!({ "draftId": draft });
+            enqueue(&conn, 1, "send", Some(draft), None, &payload, None).unwrap();
+            assert_eq!(may_have_newer_text(&conn, draft).unwrap(), !forgotten);
+        }
     }
 
     #[test]
