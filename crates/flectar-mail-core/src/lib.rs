@@ -23302,6 +23302,39 @@ mod notification_dispatch_tests {
             .unwrap()
     }
 
+    /// The app icon counts no mail of an account without notifications (#1926).
+    #[tokio::test]
+    async fn the_app_icon_leaves_a_quiet_account_out() {
+        let (_tmp, core, _) = seeded(3).await;
+        // The last message is in a second account.
+        core.db
+            .write(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO accounts (id, email, provider, auth_kind, username,
+                       incoming_host, incoming_port, smtp_host, smtp_port, created_at,
+                       mail_protocol, settings_json)
+                     SELECT 2, 'second@test.dev', provider, auth_kind, 'second@test.dev',
+                       incoming_host, incoming_port, smtp_host, smtp_port, created_at,
+                       mail_protocol, settings_json FROM accounts WHERE id = 1;
+                     INSERT INTO folders (id, account_id, path, role)
+                     VALUES (2, 2, 'INBOX', 'inbox');
+                     UPDATE threads SET account_id = 2 WHERE id = 3;
+                     UPDATE messages SET account_id = 2, folder_id = 2 WHERE thread_id = 3;",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        core.update_settings(|settings| settings.notification_scope = "all".into())
+            .await
+            .unwrap();
+        for (on, count) in [(true, 3), (false, 2), (true, 3)] {
+            core.set_account_notifications(2, on).await.unwrap();
+            let (unread, _) = core.unread_badge().await.unwrap().unwrap();
+            assert_eq!(unread, count, "account 2 with notifications {on}");
+        }
+    }
+
     #[tokio::test]
     async fn dispatch_publishes_every_due_notification_once() {
         let count = NOTIFICATION_BATCH + 2;
