@@ -5834,6 +5834,9 @@ export component SettingsDialog inherits Rectangle {
                 animate x { duration: 260ms; easing: spring(0.08); enabled: MotionSettings.movement; }
                 animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
                 animate drop-shadow-blur { duration: 180ms; easing: ease-out; enabled: MotionSettings.movement; }
+                // Keeps a click on a free part of the drawer from what lies behind,
+                // where it would close the drawer.
+                TouchArea { }
                 VerticalBox {
                     padding-top: 18px;
                     padding-right: 12px;

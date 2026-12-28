@@ -200,6 +200,10 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
     private property <length> content-top: MailListMetrics.titled-head && root.action-folded
         ? LayoutMetrics.sidebar-action-top - 8px : LayoutMetrics.sidebar-action-top;
 
+    // Keeps a click on a free part of a phone's drawer from what lies behind,
+    // where it would close the drawer.
+    if root.touch-mode : TouchArea { }
+
     if !root.collapsed: VerticalBox {
         x: SidebarMetrics.action-inset;
         y: root.content-top;
