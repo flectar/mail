@@ -1037,7 +1037,9 @@ list where a pointer is used, is filled with the accent under white text
 (`accent-selection` in `SettingsMetrics` and `MailListMetrics`, and `on-accent`
 on `SidebarRowFace`), and so is the row under the pointer in a menu
 (`MenuMetrics.accent-highlight`). The mail sidebar's chosen row stays
-gray, as a Mac's source list is. In a window that isn't in front all of that is
+gray, as a Mac's source list is. No page of Settings has an arrow to open it, so
+their icons stand under the search field's, as in System Settings
+(`SidebarMetrics.page-icon-left`). In a window that isn't in front all of that is
 gray, and so are the switches and the main button, as AppKit has them
 (`SystemColors.in-front`). A control 28 px tall or more is a capsule and an
 icon's button round, as both systems have them, and a smaller one has small
