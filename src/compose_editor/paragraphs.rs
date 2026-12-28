@@ -687,6 +687,19 @@ mod tests {
     }
 
     #[test]
+    fn a_long_link_in_an_arabic_paragraph_is_drawn_whole() {
+        let text = "راجع https://example.org/abcdefghijklmnopqrstuvwxyz0123456789";
+        let (_, editor, _) = layout(text, 120., |_| ParagraphStyle::default());
+        editor.with_buffer(|buffer| {
+            let glyphs: Vec<_> = buffer.layout_runs().flat_map(|run| run.glyphs).collect();
+            for (at, letter) in text.char_indices().filter(|(_, letter)| *letter != ' ') {
+                let is_drawn = glyphs.iter().any(|g| (g.start..g.end).contains(&at));
+                assert!(is_drawn, "{letter} at {at}");
+            }
+        });
+    }
+
+    #[test]
     fn an_isolated_name_cannot_choose_the_surrounding_paragraph_direction() {
         let mut fonts = FontSystem::new();
         let mut buffer = Buffer::new(&mut fonts, Metrics::new(16., 22.));
