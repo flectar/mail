@@ -107,29 +107,51 @@ pub(crate) fn symbols(fonts: &mut Collection) -> Vec<FamilyId> {
     symbols_on(std::env::consts::OS, fonts)
 }
 
-/// The [`symbols`] of `system` that `fonts` has.
+/// The fonts of [`symbols`] on a Mac. `CTFontCreateForString` names them for symbols Helvetica Neue
+/// lacks: arrows are in Lucida Grande, hearts and check marks in Zapf Dingbats, the envelope in
+/// Menlo, and a watch that asks to be text in Apple Symbols. In this order most symbols come from
+/// the font it names.
 ///
-/// Windows has one font for all of them. macOS has several. These are the fonts `CTFontCreateForString` names for the symbols
-/// Helvetica Neue lacks: arrows are in Lucida Grande, stars and the sun in Hiragino Sans, hearts
-/// and check marks in Zapf Dingbats, the envelope in Menlo, and a watch that asks to be text in
-/// Apple Symbols. In this order most symbols come from the font it names.
+/// It names Hiragino Sans for stars. That one isn't here, as it would also draw the punctuation
+/// after a Latin word in Chinese, which goes by the reader's language (`han_fallback`).
+pub(crate) const SYMBOLS_ON_MACOS: [&str; 5] = [
+    "Lucida Grande",
+    "Zapf Dingbats",
+    "Menlo",
+    "Apple Symbols",
+    "STIX Two Math",
+];
+
+/// The font of [`symbols_in_color`] on a Mac.
+pub(crate) const COLOR_ON_MACOS: &str = "Apple Color Emoji";
+
+/// The [`symbols`] of `system` that `fonts` has.
 pub(crate) fn symbols_on(system: &str, fonts: &mut Collection) -> Vec<FamilyId> {
     let names: &[&str] = match system {
         "windows" => &["Segoe UI Symbol"],
-        "macos" => &[
-            "Lucida Grande",
-            "Hiragino Sans",
-            "Zapf Dingbats",
-            "Menlo",
-            "Apple Symbols",
-            "STIX Two Math",
-        ],
+        "macos" => &SYMBOLS_ON_MACOS,
         _ => &[],
     };
     names
         .iter()
         .filter_map(|name| fonts.family_id(name))
         .collect()
+}
+
+/// The font a Mac draws a symbol in that no font for text has, such as a wastebasket, even where
+/// it doesn't ask to be emoji. Only for [`ask_last`], as it also has some that the fonts for
+/// Chinese and Japanese draw as text, such as a circled 祝.
+pub(crate) fn symbols_in_color(fonts: &mut Collection) -> Option<FamilyId> {
+    symbols_in_color_on(std::env::consts::OS, fonts)
+}
+
+/// The [`symbols_in_color`] of `system`, if `fonts` has it.
+pub(crate) fn symbols_in_color_on(system: &str, fonts: &mut Collection) -> Option<FamilyId> {
+    if system == "macos" {
+        fonts.family_id(COLOR_ON_MACOS)
+    } else {
+        None
+    }
 }
 
 /// Look for characters no font for text has in the ones for symbols. Its fallback is empty for

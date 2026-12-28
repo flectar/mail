@@ -2766,7 +2766,11 @@ fn create_email_font_ctx_with_han_fallback(system_fonts: bool) -> EmailFontCtx {
         crate::han_fallback::HanFallback::install_discovered(fonts, &mut font_ctx.collection)
     });
     if !symbols.is_empty() {
-        crate::emoji_font::ask_last(&mut font_ctx.collection, symbols);
+        let in_color = crate::emoji_font::symbols_in_color(&mut font_ctx.collection);
+        crate::emoji_font::ask_last(
+            &mut font_ctx.collection,
+            symbols.into_iter().chain(in_color),
+        );
     }
     EmailFontCtx { font_ctx, han }
 }
@@ -3232,67 +3236,115 @@ mod tests {
     #[test]
     fn symbols_are_text_unless_they_are_or_ask_to_be_emoji() {
         use parley::fontique::{
-            Blob, Collection, CollectionOptions, FamilyId, FontInfoOverride, GenericFamily,
-            SourceCache,
+            Blob, Collection, CollectionOptions, FallbackKey, FamilyId, FontInfoOverride,
+            GenericFamily, Script, SourceCache,
         };
         use std::sync::Arc;
 
-        let mut collection = Collection::new(CollectionOptions {
-            shared: false,
-            system_fonts: false,
-        });
-        let mut register = |name: &str, font: &'static [u8]| -> (FamilyId, u64) {
+        const CHINESE: &[u8] =
+            include_bytes!("../resources/fonts/noto-sans-sc/NotoSansSC-Regular.otf");
+        const EMOJI: &[u8] = crate::emoji_font::NOTO_EMOJI;
+
+        let register = |fonts: &mut Collection, name: &str, font: &'static [u8]| {
             let blob = Blob::new(Arc::new(font) as _);
             let id = blob.id();
             let named = FontInfoOverride {
                 family_name: Some(name),
                 ..FontInfoOverride::default()
             };
-            (collection.register_fonts(blob, Some(named))[0].0, id)
+            (fonts.register_fonts(blob, Some(named))[0].0, id)
         };
-        // The outline emoji font stands in for the system's fonts, as it has all these characters.
-        let (text, _) = register("Text", crate::compose_editor::UI_FONT_DATA);
-        let (color, in_color) = register("Apple Color Emoji", crate::emoji_font::NOTO_EMOJI);
-        let (last, _) = register("Apple Symbols", crate::emoji_font::NOTO_EMOJI);
-        let (first, as_text) = register("Zapf Dingbats", crate::emoji_font::NOTO_EMOJI);
-        collection.set_generic_families(GenericFamily::Emoji, [color].into_iter());
-
-        // In the order macOS asks them, without those that aren't installed.
-        let symbols = crate::emoji_font::symbols_on("macos", &mut collection);
-        assert_eq!(symbols, [first, last]);
-        super::fall_back_to(&mut collection, text, &symbols);
-        crate::emoji_font::ask_last(&mut collection, symbols);
-
-        let mut fonts = parley::FontContext {
-            source_cache: SourceCache::new_shared(),
-            collection,
-        };
-        let mut layouts = parley::LayoutContext::<[u8; 4]>::new();
-        // After letters of these scripts a symbol takes their fallback.
-        for before in ["", "a ", "愛", "ש ", "Да "] {
-            for (symbol, font) in [
-                ("❤", as_text),
-                ("❤\u{fe0e}", as_text),
-                ("❤\u{fe0f}", in_color),
-                ("✔", as_text),
-                ("✔\u{fe0f}", in_color),
-                ("☎", as_text),
-                ("⌚", in_color),
-                ("⌚\u{fe0e}", as_text),
-                ("⌚\u{fe0f}", in_color),
-            ] {
-                let shown = format!("{before}{symbol}");
-                let mut layout = layouts
-                    .ranged_builder(&mut fonts, &shown, 1.0, true)
-                    .build(&shown);
-                layout.break_all_lines(None);
-                let run = layout
-                    .lines()
-                    .flat_map(|line| line.runs())
-                    .find(|run| run.text_range().contains(&before.len()))
-                    .unwrap();
-                assert_eq!(run.font().data.id(), font, "the font of {shown:?}");
+        // As on a Mac. The outline emoji font stands in for the system's fonts, as it has all
+        // these symbols, and lacks the punctuation of Chinese and the circled 祝.
+        let collection = |with_symbols: bool| {
+            let mut fonts = Collection::new(CollectionOptions {
+                shared: false,
+                system_fonts: false,
+            });
+            let (text, _) = register(&mut fonts, "Text", crate::compose_editor::UI_FONT_DATA);
+            let (color, in_color) = register(&mut fonts, "Apple Color Emoji", EMOJI);
+            let (chinese, in_chinese) = register(&mut fonts, "Heiti SC", CHINESE);
+            // Punctuation of Chinese must not come from this one.
+            register(&mut fonts, "Hiragino Sans", CHINESE);
+            let mut expected: Vec<FamilyId> = Vec::new();
+            let mut as_text = in_color;
+            if with_symbols {
+                let (last, _) = register(&mut fonts, "Apple Symbols", EMOJI);
+                let (first, id) = register(&mut fonts, "Zapf Dingbats", EMOJI);
+                expected.extend([first, last]);
+                as_text = id;
             }
+            fonts.set_generic_families(GenericFamily::Emoji, [color].into_iter());
+            let han = FallbackKey::new(Script::from_bytes(*b"Hani"), None);
+            fonts.set_fallbacks(han, [chinese].into_iter());
+
+            // In the order of the list, without those that aren't installed.
+            let symbols = crate::emoji_font::symbols_on("macos", &mut fonts);
+            assert_eq!(symbols, expected);
+            super::fall_back_to(&mut fonts, text, &symbols);
+            let last = crate::emoji_font::symbols_in_color_on("macos", &mut fonts);
+            crate::emoji_font::ask_last(&mut fonts, symbols.into_iter().chain(last));
+            (fonts, as_text, in_color, in_chinese)
+        };
+
+        // Without the fonts for symbols, all come in color, as a wastebasket does on a Mac.
+        for with_symbols in [true, false] {
+            let (collection, as_text, in_color, in_chinese) = collection(with_symbols);
+            let mut fonts = parley::FontContext {
+                source_cache: SourceCache::new_shared(),
+                collection,
+            };
+            let mut layouts = parley::LayoutContext::<[u8; 4]>::new();
+            // After letters of these scripts a symbol takes their fallback.
+            for before in ["", "a ", "愛", "ש ", "Да "] {
+                for (symbol, font) in [
+                    ("❤", as_text),
+                    ("❤\u{fe0e}", as_text),
+                    ("❤\u{fe0f}", in_color),
+                    ("✔", as_text),
+                    ("✔\u{fe0f}", in_color),
+                    ("⌚", in_color),
+                    ("⌚\u{fe0e}", as_text),
+                    ("⌚\u{fe0f}", in_color),
+                    ("1\u{fe0f}\u{20e3}", in_color),
+                    ("。", in_chinese),
+                    ("㊗", in_chinese),
+                    ("㊗\u{fe0f}", in_color),
+                ] {
+                    // The stand-in has this one, unlike the Mac's fonts for symbols.
+                    if with_symbols && symbol == "㊗" {
+                        continue;
+                    }
+                    let shown = format!("{before}{symbol}");
+                    let mut layout = layouts
+                        .ranged_builder(&mut fonts, &shown, 1.0, true)
+                        .build(&shown);
+                    layout.break_all_lines(None);
+                    let run = layout
+                        .lines()
+                        .flat_map(|line| line.runs())
+                        .find(|run| run.text_range().contains(&before.len()))
+                        .unwrap_or_else(|| panic!("no font for {shown:?}"));
+                    assert_eq!(run.font().data.id(), font, "the font of {shown:?}");
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_has_every_font_for_symbols() {
+        use parley::fontique::{Collection, CollectionOptions};
+
+        let mut fonts = Collection::new(CollectionOptions {
+            shared: false,
+            system_fonts: true,
+        });
+        let names = crate::emoji_font::SYMBOLS_ON_MACOS
+            .into_iter()
+            .chain([crate::emoji_font::COLOR_ON_MACOS]);
+        for name in names {
+            assert!(fonts.family_id(name).is_some(), "no font named {name}");
         }
     }
 
