@@ -1,8 +1,8 @@
 diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
-index 452c229a58..4125e29f97 100644
+index f42b6ec84f..cbbc0df2ef 100644
 --- a/crates/i-slint-backend-winit/winitwindowadapter.rs
 +++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
-@@ -2409,10 +2409,15 @@ impl WinitWindowAdapter {
+@@ -2425,10 +2425,15 @@ impl WinitWindowAdapter {
                  if is_mapped {
                      // This asks the X server, which wouldn't answer before the window manager is
                      // done.

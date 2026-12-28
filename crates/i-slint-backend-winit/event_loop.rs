@@ -312,7 +312,11 @@ impl winit::application::ApplicationHandler<SlintEvent> for EventLoopState {
                 .values()
                 .filter_map(|w| w.upgrade())
             {
-                if w.window().has_active_animations() && !w.is_minimized_on_screen() {
+                // The window's state last, because X11 answers that only after a round trip.
+                if !w.pending_redraw()
+                    && w.window().has_active_animations()
+                    && !w.is_minimized_on_screen()
+                {
                     w.request_redraw();
                 }
             }

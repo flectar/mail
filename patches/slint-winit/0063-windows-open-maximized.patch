@@ -1,5 +1,5 @@
 diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
-index 4125e29..659c033 100644
+index cbbc0df..c5576fb 100644
 --- a/crates/i-slint-backend-winit/winitwindowadapter.rs
 +++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
 @@ -301,6 +301,33 @@ fn work_area(hwnd: windows::Win32::Foundation::HWND) -> Option<windows::Win32::F
@@ -68,7 +68,7 @@ index 4125e29..659c033 100644
          let resizable = window_attributes.resizable;
  
          let overriding_scale_factor = overriding_scale_factor();
-@@ -2394,6 +2432,18 @@ impl WinitWindowAdapter {
+@@ -2410,6 +2448,18 @@ impl WinitWindowAdapter {
                  );
              }
  
@@ -87,7 +87,7 @@ index 4125e29..659c033 100644
              // Pre-render the first frame before mapping the window to avoid a flash of
              // uninitialized VRAM on X11 (no background_pixmap). Skipped on Wayland, where
              // rendering before the initial configure makes the compositor mis-size the window.
-@@ -2431,6 +2481,11 @@ impl WinitWindowAdapter {
+@@ -2447,6 +2497,11 @@ impl WinitWindowAdapter {
                  }
              }
  
