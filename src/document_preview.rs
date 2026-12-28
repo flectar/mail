@@ -107,11 +107,12 @@ pub(crate) async fn preview(
     let data = read_at_most(file, limit + 1).await?;
     let picture = kind == Some(PreviewKind::Image);
     if data.len() > limit {
-        return Ok(Preview::Notice(UiMessage::plain(if picture {
-            "This image is too large to preview. Download it to view locally."
+        let words = if picture {
+            UiMessage::plain("This image is too large to preview. Download it to view locally.")
         } else {
-            "This file is too large to preview. Download it to view locally."
-        })));
+            UiMessage::plain("This file is too large to preview. Download it to view locally.")
+        };
+        return Ok(Preview::Notice(words));
     }
     if picture {
         return decode_image(move || {
