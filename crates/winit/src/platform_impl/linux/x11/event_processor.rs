@@ -904,6 +904,17 @@ impl EventProcessor {
             || atom == atoms[_XSETTINGS_SETTINGS]
         {
             self.process_dpi_change(&mut callback);
+        } else if atom == atoms[_NET_WM_STATE] || atom == atoms[WM_STATE] {
+            let window = xev.window as xproto::Window;
+
+            // The window's `Expose` can come before this, while it still counted as minimized.
+            if self.with_window(window, |window| window.minimized_changed()) == Some(true) {
+                let event = Event::WindowEvent {
+                    window_id: mkwid(window),
+                    event: WindowEvent::RedrawRequested,
+                };
+                callback(&self.target, event);
+            }
         }
     }
 

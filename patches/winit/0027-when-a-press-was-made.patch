@@ -157,10 +157,10 @@ index 124504feea..9cce935a0c 100644
                  window_id,
              );
 diff --git a/crates/winit/src/platform_impl/linux/x11/event_processor.rs b/crates/winit/src/platform_impl/linux/x11/event_processor.rs
-index 31c9b3733e..1fa844a32a 100644
+index 3e0caf00ce..7815fa9921 100644
 --- a/crates/winit/src/platform_impl/linux/x11/event_processor.rs
 +++ b/crates/winit/src/platform_impl/linux/x11/event_processor.rs
-@@ -1126,16 +1126,17 @@ impl EventProcessor {
+@@ -1137,16 +1137,17 @@ impl EventProcessor {
              return;
          }
  
@@ -181,7 +181,7 @@ index 31c9b3733e..1fa844a32a 100644
              },
  
              // Suppress emulated scroll wheel clicks, since we handle the real motion events for
-@@ -1157,10 +1158,10 @@ impl EventProcessor {
+@@ -1168,10 +1169,10 @@ impl EventProcessor {
                  },
                  ElementState::Released => return,
              },
@@ -195,7 +195,7 @@ index 31c9b3733e..1fa844a32a 100644
          };
  
          let event = Event::WindowEvent { window_id, event };
-@@ -1464,6 +1465,7 @@ impl EventProcessor {
+@@ -1475,6 +1476,7 @@ impl EventProcessor {
                      location,
                      force: None, // TODO
                      id,

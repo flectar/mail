@@ -305,6 +305,12 @@ a finger went down or up, in milliseconds. X11 and Wayland send that time with t
 event, Windows has it with the message (`GetMessageTime`), and AppKit and UIKit
 have a `timestamp`. winit gives none on Android, on Orbital and in a browser.
 
+`0022-x11-keep-whether-a-window-is-minimized.patch` keeps the answer to whether a
+window is minimized until the window manager changes the window's state. winit
+asked the X server each time and waited for its answer, and Slint asks for every
+frame of an animation. The event that tells of a window that is back can come
+before the one that tells of its new state, so the window is drawn again when the
+answer changes.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
