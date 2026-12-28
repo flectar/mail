@@ -387,6 +387,8 @@ def main():
             for theme in ("light", "dark") if some else ():
                 system.theme(theme)
                 for shot in some:
+                    if theme not in shot[2].get("themes", [theme]):
+                        continue
                     # Another picture may still come well.
                     try:
                         photograph(system, *shot, theme, out, box)

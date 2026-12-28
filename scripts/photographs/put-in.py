@@ -35,9 +35,6 @@ ROOT = Path(__file__).resolve().parents[2]
 FOLDER = ROOT / "resources/screenshots"
 METAINFO = ROOT / "resources/com.flectar.mail.metainfo.xml"
 ALTSTORE = ROOT / "scripts/ios-release.py"
-# AltStore's list names these two, which scripts/generate-screenshots.sh draws. No part
-# of the workflow photographs them.
-DRAWN = {"mobile-agenda-light.png", "tablet-agenda-light.png"}
 GROUNDS = ("#ffffff", "#0d1117")
 # On the sheet, in pixels.
 WIDTH, HEIGHT, CORNER, GAP = 528, 330, 160, 8
@@ -47,7 +44,7 @@ def named():
     """Every photograph that a page or a store shows."""
     pages = [ROOT / "README.md", *(ROOT / "docs").rglob("*.md"), METAINFO]
     found = {name for page in pages for name in re.findall(r"resources/screenshots/([\w/-]+\.png)", page.read_text(encoding="utf-8"))}
-    return (found | set(re.findall(r'"([\w/-]+-(?:light|dark)\.png)"', ALTSTORE.read_text(encoding="utf-8")))) - DRAWN
+    return found | set(re.findall(r'"([\w/-]+-(?:light|dark)\.png)"', ALTSTORE.read_text(encoding="utf-8")))
 
 
 def sizes():

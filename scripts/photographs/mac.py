@@ -60,6 +60,12 @@ def desk(*words):
     return run(State.work / "desk", *words)
 
 
+def make_desk():
+    State.work = Path(tempfile.mkdtemp())
+    run("clang", "-fobjc-arc", "-Wall", "-Werror", "-framework", "Cocoa", "-framework", "ImageIO", "-framework", "QuartzCore",
+        "-o", State.work / "desk", Path(__file__).with_name("mac-desk.m"))
+
+
 def keep(*words):
     """Start the part of mac-desk.m that stays, and wait until it is ready."""
     program = subprocess.Popen([State.work / "desk", *map(str, words)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -74,9 +80,7 @@ def keep(*words):
 
 def prepare(app):
     State.app = app
-    State.work = Path(tempfile.mkdtemp())
-    run("clang", "-fobjc-arc", "-Wall", "-Werror", "-framework", "Cocoa", "-framework", "ImageIO", "-framework", "QuartzCore",
-        "-o", State.work / "desk", Path(__file__).with_name("mac-desk.m"))
+    make_desk()
     # While the clock is right: before the day of the signature macOS tells nothing of it.
     run("codesign", "--verify", "--deep", "--strict", app)
     signature = subprocess.run(["codesign", "-dvvv", str(app)], capture_output=True, text=True).stderr

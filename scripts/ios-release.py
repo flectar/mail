@@ -43,8 +43,8 @@ PRIVACY_KEY = re.compile(r"NS\w+UsageDescription")
 TINT_COLOR = "#FE660C"
 ICON = "platform/ios/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
 SCREENSHOTS = {
-    "iphone": ("looks/apple-mobile-light.png", "looks/apple-mobile-dark.png", "mobile-agenda-light.png"),
-    "ipad": ("tablet-agenda-light.png",),
+    "iphone": ("iphone-light.png", "iphone-agenda-light.png", "looks/apple-mobile-light.png"),
+    "ipad": ("ipad-light.png", "ipad-agenda-light.png"),
 }
 
 
