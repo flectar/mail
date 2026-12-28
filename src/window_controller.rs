@@ -1225,6 +1225,7 @@ mod tests {
         app: &crate::AppWindow,
         window: &slint::platform::software_renderer::MinimalSoftwareWindow,
     ) {
+        use slint::ComponentHandle;
         slint::platform::update_timers_and_animations();
         app.window().request_redraw();
         window.draw_if_needed(|renderer| {
