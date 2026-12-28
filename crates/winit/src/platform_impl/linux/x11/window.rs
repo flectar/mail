@@ -61,6 +61,8 @@ pub struct SharedState {
     pub base_size: Option<Size>,
     pub visibility: Visibility,
     pub has_focus: bool,
+    // The last answer of `is_minimized`, until the window manager changes the state.
+    pub minimized: Option<bool>,
     // Use `Option` to not apply hittest logic when it was never requested.
     pub cursor_hittest: Option<bool>,
 }
@@ -100,6 +102,7 @@ impl SharedState {
             resize_increments: None,
             base_size: None,
             has_focus: false,
+            minimized: None,
             cursor_hittest: None,
         })
     }
@@ -862,6 +865,12 @@ impl UnownedWindow {
 
     #[inline]
     pub fn is_minimized(&self) -> Option<bool> {
+        // Held until the answer is kept, so that `minimized_changed` can't come in between.
+        let mut shared_state = self.shared_state_lock();
+        if shared_state.minimized.is_some() {
+            return shared_state.minimized;
+        }
+
         let atoms = self.xconn.atoms();
         let state_atom = atoms[_NET_WM_STATE];
         let state = self.xconn.get_property(
@@ -871,12 +880,23 @@ impl UnownedWindow {
         );
         let hidden_atom = atoms[_NET_WM_STATE_HIDDEN];
 
-        Some(match state {
+        let minimized = match state {
             Ok(atoms) => {
                 atoms.iter().any(|atom: &xproto::Atom| *atom as xproto::Atom == hidden_atom)
             },
-            _ => false,
-        })
+            // The window has no state at all.
+            Err(util::GetPropertyError::TypeMismatch(_)) => false,
+            Err(_) => return Some(false),
+        };
+        shared_state.minimized = Some(minimized);
+        Some(minimized)
+    }
+
+    /// Forgets the kept answer of `is_minimized`. Returns whether the window was minimized and no
+    /// longer is.
+    pub(super) fn minimized_changed(&self) -> bool {
+        let before = self.shared_state_lock().minimized.take();
+        before == Some(true) && self.is_minimized() == Some(false)
     }
 
     /// Refresh the API for the given monitor.
