@@ -16,6 +16,10 @@
       Flectar Mail is a native Rust and Slint mail client with offline-first
       storage, Gmail and Microsoft account support, contacts, and calendars.
     </p>
+    <p>
+      You can translate messages with a service you choose, such as Google
+      Translate through the Cloud Translation API (cloud.google.com/translate).
+    </p>
   </description>
   <content_rating type="oars-1.1">
     <content_attribute id="social-chat">intense</content_attribute>
@@ -46,11 +50,11 @@
       <caption>Minimal desktop inbox in the dark theme</caption>
     </screenshot>
     <screenshot>
-      <image type="source" width="780" height="1688">https://raw.githubusercontent.com/flectar/mail/main/resources/screenshots/mobile-light.png</image>
+      <image type="source" width="1206" height="2622">https://raw.githubusercontent.com/flectar/mail/main/resources/screenshots/mobile-light.png</image>
       <caption>Compact mobile inbox in the light theme</caption>
     </screenshot>
     <screenshot>
-      <image type="source" width="780" height="1688">https://raw.githubusercontent.com/flectar/mail/main/resources/screenshots/mobile-dark.png</image>
+      <image type="source" width="1206" height="2622">https://raw.githubusercontent.com/flectar/mail/main/resources/screenshots/mobile-dark.png</image>
       <caption>Compact mobile inbox in the dark theme</caption>
     </screenshot>
   </screenshots>

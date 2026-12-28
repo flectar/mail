@@ -47,7 +47,7 @@ Flectar Mail — лёгкое нативное приложение для по�
   <thead>
     <tr>
       <th width="50%">Стиль Windows</th>
-      <th width="50%">Стиль Material</th>
+      <th width="50%">Стиль Material, на планшете</th>
     </tr>
   </thead>
   <tbody>
@@ -63,7 +63,7 @@ Flectar Mail — лёгкое нативное приложение для по�
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-light.png">
-          <img src="../../resources/screenshots/looks/material-light.png" alt="Flectar Mail в стиле Material" width="100%">
+          <img src="../../resources/screenshots/looks/material-light.png" alt="Flectar Mail на планшете в стиле Material" width="100%">
         </picture>
       </td>
     </tr>
@@ -210,6 +210,7 @@ Flectar Mail — лёгкое нативное приложение для по�
 | [Окно без рамки](../features.md#frameless-window) | Кнопки окна на панели инструментов с привычным поведением каждой платформы. |
 | [Календарь, контакты и файлы](../features.md#calendar-contacts-and-files) | Синхронизация CalDAV и CardDAV, файлы JMAP и WebDAV, поиск по вложениям, офлайн-файлы и предпросмотр. |
 | [Подписи и OpenPGP](../features.md#signatures-and-openpgp) | Именованные подписи, а также подписание и шифрование OpenPGP/MIME на компьютере через GnuPG. |
+| [Перевод](../features.md#translation) | Письма переводит выбранный вами сервис, например Google Переводчик через [Cloud Translation API](https://cloud.google.com/translate). |
 | [Хранилище и резервные копии](../features.md#storage-and-backups) | Занятое место по типам данных, снимки баз данных, резервные копии аккаунтов и правила удаления почты POP3 с сервера. |
 | [Импорт аккаунтов и почты](../features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, `.msg` из Outlook, maildir, Apple Mail и ZIP-архивы. |
 | [Отображение HTML](../features.md#html-rendering) | HTML писем отображается движком Blitz на Rust — на CPU или GPU. |

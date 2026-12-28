@@ -70,6 +70,10 @@ pub enum CoreError {
     NotSent(&'static str),
     #[error("smtp error: {0}")]
     Smtp(String),
+    /// The server took the message and refused everyone it goes to, for this
+    /// reason. Nothing went out, and it doesn't try again by itself.
+    #[error("smtp error: {0}")]
+    RecipientsRefused(String),
     #[error("tls error: {0}")]
     Tls(String),
     /// A server's certificate passed every check but the name: it is issued
@@ -201,7 +205,9 @@ impl CoreError {
             CoreError::SendUncertain(_) => "send_uncertain",
             CoreError::ScheduledElsewhere => "scheduled_elsewhere",
             CoreError::NotSent(_) => "not_sent",
-            CoreError::Smtp(_) | CoreError::SmtpAuthPolicy { .. } => "smtp",
+            CoreError::Smtp(_)
+            | CoreError::RecipientsRefused(_)
+            | CoreError::SmtpAuthPolicy { .. } => "smtp",
             CoreError::Tls(_)
             | CoreError::CertificateNameMismatch(_)
             | CoreError::KeyExchange(_) => "tls",

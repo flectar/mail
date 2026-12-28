@@ -134,6 +134,7 @@ fn move_draft(
             attachment_id: None,
             filename: Some(name),
             size: None,
+            text_beside: None,
         }));
         repo::draft_gaps::set_missing_files(conn, draft_id, missing)?;
     }
