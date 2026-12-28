@@ -118,6 +118,77 @@ fn mixed_message_actions_stay_in_their_reader_window() {
     }
 }
 
+#[test]
+fn a_found_word_is_marked_in_its_own_message_alone() {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let app = AppWindow::new().unwrap();
+    let main = ReaderRef::main(&app);
+    let detached = ReaderRef::Window {
+        window: ReaderWindow::new().unwrap(),
+        app: app.clone_strong(),
+        id: 1,
+    };
+    for host in [&main, &detached] {
+        let renderer = Rc::new(RefCell::new(GpuEmailRenderer::default()));
+        renderer.borrow_mut().set_overlay_selection(true);
+        register_renderer_input_callbacks(
+            host,
+            &renderer,
+            false,
+            ExternalUrlOpener::new(|_| Ok(())),
+        );
+        let reader = host.email();
+        let open = |id, html: &str, allow_remote_images| {
+            let mut message = mail::fixture_messages().remove(0);
+            message.id = id;
+            message.html_part = true;
+            message.body_pending = false;
+            message.html = Some(html.to_owned());
+            apply_email(host, message, &renderer, false, allow_remote_images).unwrap();
+        };
+        let find = |status: &str| {
+            reader.set_query("harbor".into());
+            reader.invoke_find("harbor".into(), 0);
+            // The pane tells what the match scrolled to, which paints it.
+            let ui = host.ui();
+            ui.invoke_email_scroll(-ui.get_email_scroll_y(), ui.get_email_viewport_height());
+            std::thread::sleep(Duration::from_millis(25));
+            slint::platform::update_timers_and_animations();
+            assert_eq!(reader.get_find_status(), status);
+            assert_eq!(host.ui().get_selected_text(), "harbor");
+            assert!(reader.get_selection_start().valid && reader.get_selection_end().valid);
+            assert_eq!(reader.get_selection_rects().row_count(), 1);
+        };
+        // The find bar stays open, empty, for the next message.
+        let nothing_marked = || {
+            assert!(reader.get_find_open());
+            assert_eq!(reader.get_query(), "");
+            assert_eq!(reader.get_find_status(), "");
+            assert_eq!(host.ui().get_selected_text(), "");
+            assert!(!reader.get_selection_start().valid && !reader.get_selection_end().valid);
+            assert_eq!(reader.get_selection_rects().row_count(), 0);
+        };
+        let first = "<p>The harbor opens at nine.</p>";
+        let second = "<p>Two walks this week.</p><p>One by the harbor, one to the harbor.</p>";
+
+        open(1, first, false);
+        reader.set_find_open(true);
+        find("1 / 1");
+        // The same message drawn anew keeps what is selected.
+        open(1, first, true);
+        assert_eq!(host.ui().get_selected_text(), "harbor");
+        assert!(reader.get_selection_start().valid && reader.get_selection_end().valid);
+        assert_eq!(reader.get_selection_rects().row_count(), 1);
+
+        open(2, second, false);
+        nothing_marked();
+        find("1 / 2");
+        open(1, first, false);
+        nothing_marked();
+        find("1 / 1");
+    }
+}
+
 /// Conversations 1 and 2 in one account's inbox, a message each.
 /// Conversation 1 is unread.
 fn seed_inbox(runtime: &tokio::runtime::Runtime, core: &CoreMailSource) {
