@@ -7734,7 +7734,15 @@ msgstr ""
 #: ui/dialogs/calendar-event-dialog.slint
 #: ui/menu-bar.slint
 #: ui/quick-reply.slint
+#: ui/shortcuts.slint
 msgid "Send"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/quick-reply.slint
+#: ui/shortcuts.slint
+msgid "Send and archive"
 msgstr ""
 
 #: ui/components/composer-actions.slint
@@ -13802,6 +13810,12 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
+"In replies and forwards, shows a button next to Send that also archives the "
+"conversation."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
 "Add a language in Windows Settings, under Time & language, to check spelling."
 msgstr ""
 
@@ -15428,6 +15442,10 @@ msgstr ""
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Text fields copy, cut, paste and select all with this key."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "This key already does something while you write a message."
 msgstr ""
 
 #: ui/dialogs/shortcut-editor.slint

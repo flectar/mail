@@ -186,6 +186,7 @@ export component ShortcutEditor inherits Rectangle {
                 : @tr("This key moves through lists and text. Try it with Ctrl or Alt.");
         }
         if reason == "editing" { return @tr("Text fields copy, cut, paste and select all with this key."); }
+        if reason == "writing" { return @tr("This key already does something while you write a message."); }
         if reason == "altgr" { return @tr("Many keyboards type characters with Ctrl+Alt, so shortcuts can't use it."); }
         if reason == "super" {
             return KeyboardKeys.windows

@@ -68,6 +68,7 @@ pub(super) fn show_checked(app: &AppWindow, state: &InboxState) {
 pub(super) fn show_selected(reader: &ReaderRef, selected: Option<&MailMessage>) {
     let limits = selected.map_or_else(MailLimits::default, of);
     reader.global::<MailLimitsUi>().set_selected(limits);
+    crate::quick_reply::archive_changed(reader);
 }
 
 /// The accounts with a Trash among `mailboxes` that can be emptied.

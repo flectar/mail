@@ -514,6 +514,53 @@ async fn a_copy_leaves_the_original_and_is_made_once() {
     );
 }
 
+/// An archive that waits for its message to be sent has yet to reach the
+/// server, which has the original where it was until then.
+#[tokio::test]
+async fn the_original_goes_no_sooner_than_a_move_that_waits() {
+    let mut accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let account = accounts.pop3;
+    let receipt = accounts.message(account, "Receipt").await.unwrap();
+    let trips = accounts.folder(accounts.local, "Trips").await;
+    let due = now_ms() + 3_600_000;
+    accounts
+        .core
+        .db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE accounts SET mail_protocol = 'imap' WHERE id = ?1",
+                [account],
+            )?;
+            let none = serde_json::json!({});
+            for (kind, at) in [("archive", due), ("star", due + 1)] {
+                repo::actions::enqueue(conn, account, kind, Some(receipt), None, &none, Some(at))?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    accounts
+        .core
+        .transfer_mail(ActionTarget::Messages(vec![receipt]), trips, true)
+        .await
+        .unwrap();
+    assert_eq!(accounts.report().await.moved, 1);
+    let removal: Option<i64> = accounts
+        .core
+        .db
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT not_before FROM pending_actions WHERE kind = 'remove_transferred'",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(removal, Some(due));
+}
+
 #[tokio::test]
 async fn a_transfer_a_restart_interrupted_carries_on_from_its_stage() {
     let directory = tempfile::tempdir().unwrap();

@@ -945,6 +945,8 @@ fn reset(app: &AppWindow) {
     reply.set_ready(false);
     reply.set_written(Default::default());
     reply.set_recipients(0);
+    reply.set_offers_archive(false);
+    app.global::<ComposerUi>().set_offers_archive(false);
     reply.set_to(Default::default());
     reply.set_from(Default::default());
     app.set_calendar_editor_open(false);
@@ -1361,6 +1363,15 @@ fn states() -> Vec<State> {
         },
         State {
             desktop_only: true,
+            ..state("mail quick reply that archives", |app| {
+                let reply = app.global::<QuickReply>();
+                reply.set_offered(true);
+                reply.set_offers_archive(true);
+                reply.set_written("Thanks, see you on Friday.".into());
+            })
+        },
+        State {
+            desktop_only: true,
             ..state("mail quick reply to everyone", |app| {
                 let reply = app.global::<QuickReply>();
                 reply.set_offered(true);
@@ -1635,6 +1646,13 @@ fn states() -> Vec<State> {
             composer.set_to("jamie.rivera@example.com".into());
             composer.set_subject("Re: Quarterly planning notes".into());
             composer.set_from_label("alex@flectar.com".into());
+            composer.set_open(true);
+        }),
+        state("compose an answer that archives", |app| {
+            let composer = app.global::<ComposerUi>();
+            composer.set_to("jamie.rivera@example.com".into());
+            composer.set_subject("Re: Quarterly planning notes".into());
+            composer.set_offers_archive(true);
             composer.set_open(true);
         }),
         state("compose find", |app| {

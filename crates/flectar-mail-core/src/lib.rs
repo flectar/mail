@@ -5,6 +5,7 @@
 pub mod accounts;
 pub mod agents;
 pub mod ai;
+mod answered_archive;
 pub mod archive_by_date;
 mod auto_replies;
 pub mod autolabel;
@@ -560,6 +561,7 @@ mod address_book_name_tests {
     }
 }
 
+pub use crate::answered_archive::ArchiveAnswered;
 pub use crate::db::repo::notifications::{
     NewMailNotification, NotificationBatch, NotificationOutcome, ShownNotification, Withdrawal,
 };
@@ -1748,6 +1750,8 @@ pub struct Core {
     /// The bodies the reader asked for that wait until their account's worker
     /// is through with others (#1181).
     waiting_bodies: Arc<body_requests::WaitingBodies>,
+    /// The sends that archive the conversation they answer (#1862).
+    answered_archives: Arc<answered_archive::AnsweredArchives>,
     /// Flectar Mail Sync: this device's setup kept the same on the user's other
     /// devices.
     device_sync: Arc<device_sync::Service>,
@@ -2062,6 +2066,7 @@ impl Core {
             connectivity: Arc::default(),
             body_failures: Arc::default(),
             waiting_bodies: Arc::default(),
+            answered_archives: Arc::new(answered_archive::AnsweredArchives::new()),
             device_sync: Arc::new(device_sync::Service::new()),
             accounts_started: Arc::new(tokio::sync::watch::Sender::new(false)),
             missed_since: Arc::new(std::sync::Mutex::new(Some(missed_since))),
@@ -2316,6 +2321,12 @@ impl Core {
         {
             let c = core.clone();
             tokio::spawn(async move { c.transfer_loop().await });
+        }
+
+        // Conversations archived with the answer to them follow that answer.
+        {
+            let c = core.clone();
+            tokio::spawn(async move { c.answered_archive_loop().await });
         }
 
         // Calendar mail that a JMAP server was to send and refused to.
@@ -9947,6 +9958,7 @@ impl Core {
             }
         }
         if cancelled {
+            self.settle_answered_archives().await;
             self.bus.emit(CoreEvent::SendPermissionsChanged);
         }
         if cancelled && let Some((account_id, draft_id)) = action {
@@ -10518,11 +10530,20 @@ impl Core {
         }
         let account_id = self
             .db
-            .write(move |conn| repo::actions::expedite(conn, action_id))
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let account_id = repo::actions::expedite(&tx, action_id)?;
+                if account_id.is_some() {
+                    answered_archive::hurry(&tx, action_id)?;
+                }
+                tx.commit()?;
+                Ok(account_id)
+            })
             .await?;
         match account_id {
-            Some(account_id) => {
-                self.nudge(Some(account_id), || SyncCmd::RunActions).await;
+            Some(_) => {
+                // What it archives can be in another account.
+                self.nudge(None, || SyncCmd::RunActions).await;
                 Ok(true)
             }
             None => Ok(false),
@@ -10539,6 +10560,13 @@ impl Core {
     /// server gets a few more tries first, as the network is often back a
     /// moment after a device wakes.
     pub async fn wait_for_send(&self, action_id: i64) -> Result<()> {
+        let ended = self.wait_for_send_to_end(action_id).await;
+        // The caller finds the conversation it answers where it belongs now.
+        self.settle_answered_archives().await;
+        ended
+    }
+
+    async fn wait_for_send_to_end(&self, action_id: i64) -> Result<()> {
         let observed_at = now_ms();
         let mut permissions = None;
         let mut first_unreached = None;
@@ -11793,6 +11821,21 @@ impl Core {
         args: QueueSendArgs,
         as_opened: bool,
     ) -> Result<QueueSendResult> {
+        self.queue_send_and_archive(args, as_opened, None).await
+    }
+
+    /// [`Self::queue_send_as_opened`], which also archives the conversation in
+    /// `archive`: at once when there is time to undo the send, else once the
+    /// message is out, as also one that is snoozed or back for want of a
+    /// reply. It comes back if the message doesn't go out, and
+    /// [`Self::archived_with`] tells what was archived. A message for later
+    /// archives nothing.
+    pub async fn queue_send_and_archive(
+        &self,
+        args: QueueSendArgs,
+        as_opened: bool,
+        archive: Option<ArchiveAnswered>,
+    ) -> Result<QueueSendResult> {
         // A reminder at or before the time the message goes out would come
         // as it leaves.
         if let (Some(send_at), Some(remind_at)) = (args.send_at, args.remind_at)
@@ -11928,7 +11971,10 @@ impl Core {
         let scheduled = args.send_at.is_some();
         let shared = share_as.is_some();
         let remind_at = args.remind_at;
-        let (action_id, account_id, thread_id, unshared) = self
+        let archive = archive.filter(|_| !scheduled);
+        let archives = archive.is_some();
+        let at_once = settings.undo_send_seconds > 0;
+        let (action_id, account_id, thread_id, unshared, moved) = self
             .db
             .write(move |conn| {
                 let mut unshared = false;
@@ -11945,6 +11991,7 @@ impl Core {
                 };
                 if let Some(me) = &share_as {
                     let tx = conn.transaction()?;
+                    let moved = answered_archive::drop_for_draft(&tx, draft_id)?;
                     repo::sent_drafts::renew_if_changed(&tx, draft_id)?;
                     let action = schedule_shared_send(
                         &tx,
@@ -11957,9 +12004,10 @@ impl Core {
                     )?;
                     remind(&tx)?;
                     tx.commit()?;
-                    return Ok((action, row.account_id, row.thread_id, false));
+                    return Ok((action, row.account_id, row.thread_id, false, moved));
                 }
                 let tx = conn.transaction()?;
+                let mut moved = answered_archive::drop_for_draft(&tx, draft_id)?;
                 repo::sent_drafts::renew_if_changed(&tx, draft_id)?;
                 let left = repo::sent_drafts::leave_imap_version(&tx, draft_id, as_opened)?;
                 remind(&tx)?;
@@ -12004,7 +12052,7 @@ impl Core {
                         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                     )
                     .optional()?;
-                if let Some((action_id, state, taken)) = queued {
+                let aid = if let Some((action_id, state, taken)) = queued {
                     if state == "inflight" || taken {
                         return Err(CoreError::Other("this message is being sent".into()));
                     }
@@ -12025,22 +12073,36 @@ impl Core {
                         unshared = true;
                     }
                     repo::actions::queue_send_again(conn, action_id, not_before, &payload)?;
-                    tx.commit()?;
-                    return Ok((action_id, row.account_id, row.thread_id, unshared));
+                    action_id
+                } else {
+                    repo::actions::enqueue(
+                        conn,
+                        row.account_id,
+                        "send",
+                        Some(draft_id),
+                        row.thread_id,
+                        &payload,
+                        Some(not_before),
+                    )?
+                };
+                if let Some(archive) = archive {
+                    moved.extend(answered_archive::carry(
+                        &tx,
+                        aid,
+                        archive,
+                        dispatch_at,
+                        at_once,
+                    )?);
                 }
-                let aid = repo::actions::enqueue(
-                    conn,
-                    row.account_id,
-                    "send",
-                    Some(draft_id),
-                    row.thread_id,
-                    &payload,
-                    Some(not_before),
-                )?;
                 tx.commit()?;
-                Ok((aid, row.account_id, row.thread_id, unshared))
+                Ok((aid, row.account_id, row.thread_id, unshared, moved))
             })
             .await?;
+        if archives {
+            self.follow_answered_archive(action_id, moved).await;
+        } else {
+            self.tell_answered(moved).await;
+        }
         if remind_at.is_some() || unshared {
             self.device_sync_now();
         }
@@ -24617,10 +24679,17 @@ struct Reverted {
 /// already undone or failed, and those whose mail its folders keep.
 fn revert_actions(conn: &mut rusqlite::Connection, ids: &[i64]) -> Result<Reverted> {
     let tx = conn.transaction()?;
+    let reverted = revert_actions_in(&tx, ids)?;
+    tx.commit()?;
+    Ok(reverted)
+}
+
+/// [`revert_actions`] in a transaction the caller commits.
+fn revert_actions_in(tx: &rusqlite::Transaction, ids: &[i64]) -> Result<Reverted> {
     let mut reverted = Reverted::default();
     let mut threads = std::collections::BTreeSet::new();
     for id in ids {
-        let Some(action) = repo::actions::get(&tx, *id)? else {
+        let Some(action) = repo::actions::get(tx, *id)? else {
             continue;
         };
         if action.kind == "send"
@@ -24628,7 +24697,7 @@ fn revert_actions(conn: &mut rusqlite::Connection, ids: &[i64]) -> Result<Revert
         {
             continue;
         }
-        match by_itself(&tx, || revert_action_in(&tx, &action))? {
+        match by_itself(tx, || revert_action_in(tx, &action))? {
             Ok(()) => {}
             Err(CoreError::NotAllowed(_)) => {
                 reverted.kept = true;
@@ -24648,9 +24717,8 @@ fn revert_actions(conn: &mut rusqlite::Connection, ids: &[i64]) -> Result<Revert
         }
     }
     for &thread_id in &threads {
-        repo::threads::recompute(&tx, thread_id)?;
+        repo::threads::recompute(tx, thread_id)?;
     }
-    tx.commit()?;
     reverted.threads = threads.into_iter().collect();
     Ok(reverted)
 }

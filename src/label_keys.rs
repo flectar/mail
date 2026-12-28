@@ -44,6 +44,7 @@ pub(crate) fn note_key(event: &KeyEvent, modifiers: ModifiersState) {
     let alone = event.state.is_pressed() && modifiers.is_empty();
     DIGIT.set(alone.then(|| printed_digit(event.physical_key)).flatten());
     HELD.set(event.repeat);
+    crate::shortcuts::note_digit(printed_digit(event.physical_key));
 }
 
 /// The digit of a key in the row above the letters.
