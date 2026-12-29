@@ -1915,7 +1915,7 @@ fn reason(error: &Value) -> String {
         .or_else(|| {
             error["type"]
                 .as_str()
-                .map(|kind| format!("the server refused the change: {kind}"))
+                .map(|kind| format!("{}{kind}", client::REFUSED_CHANGE))
         })
         .unwrap_or_else(|| "the server didn't answer for the change".into())
 }
