@@ -164,34 +164,46 @@ impl Phone {
 
     /// The item with this id or label, and its corner on the screen.
     fn find(&self, name: &str) -> (ItemRc, LogicalPoint) {
+        // The toolbar of a wide window is there too, hidden, with the same buttons.
+        let item = self
+            .named(name, true)
+            .into_iter()
+            .next()
+            .or_else(|| self.named(name, false).into_iter().next())
+            .unwrap_or_else(|| panic!("no {name}"));
+        let start = item.map_to_window(item.geometry().origin);
+        (item, start)
+    }
+
+    /// The first item with this id or label that shows.
+    fn shown(&self, name: &str) -> ItemRc {
+        let first = self.named(name, true).into_iter().next();
+        first.unwrap_or_else(|| panic!("no {name} shows"))
+    }
+
+    /// The items with this id or label, or only those that show.
+    fn named(&self, name: &str, shown: bool) -> Vec<ItemRc> {
         let window = WindowInner::from_pub(self.ui.window());
         let mut roots = vec![ItemRc::new_root(window.component())];
         for popup in window.active_popups().iter() {
             roots.push(ItemRc::new_root(popup.component.clone()));
         }
-        let find = |shown: bool| {
-            roots.iter().find_map(|root| {
-                root.visit_descendants(|item| {
-                    let named = |property| {
-                        item.accessible_string_property(property)
-                            .is_some_and(|value| value == name)
-                    };
-                    if (named(AccessibleStringProperty::Id)
-                        || named(AccessibleStringProperty::Label))
-                        && (!shown || item.is_visible())
-                    {
-                        return ControlFlow::Break(item.clone());
-                    }
-                    ControlFlow::Continue(())
-                })
-            })
-        };
-        // The toolbar of a wide window is there too, hidden, with the same buttons.
-        let item = find(true)
-            .or_else(|| find(false))
-            .unwrap_or_else(|| panic!("no {name}"));
-        let start = item.map_to_window(item.geometry().origin);
-        (item, start)
+        let mut items = Vec::new();
+        for root in roots {
+            root.visit_descendants(|item| {
+                let named = |property| {
+                    item.accessible_string_property(property)
+                        .is_some_and(|value| value == name)
+                };
+                if (named(AccessibleStringProperty::Id) || named(AccessibleStringProperty::Label))
+                    && (!shown || item.is_visible())
+                {
+                    items.push(item.clone());
+                }
+                ControlFlow::<()>::Continue(())
+            });
+        }
+        items
     }
 
     /// Presses a key and gives the names of what has the focus then, and of what is around it.
@@ -429,11 +441,12 @@ fn the_month_filters_calendars() {
     phone.page(411, 836);
     let act = |name: &str| {
         phone
-            .find(name)
-            .0
+            .shown(name)
             .accessible_action(&AccessibilityAction::Default);
         phone.advance(500);
     };
+    // The one of a wide window's toolbar doesn't show.
+    assert_eq!(phone.named(FILTER, true).len(), 1, "how many filters show");
     act(FILTER);
     act("Work");
     assert_eq!(phone.ui.get_asked(), -7);
@@ -443,5 +456,5 @@ fn the_month_filters_calendars() {
     phone.advance(500);
     act("Work");
     assert_eq!(phone.ui.get_asked(), 7);
-    phone.find("No events match your filters");
+    phone.shown("No events match your filters");
 }
