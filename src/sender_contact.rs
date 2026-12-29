@@ -111,10 +111,16 @@ pub(super) fn install(
 
 /// Save someone of the message a reader shows, or open their contact.
 pub(super) fn attach(reader: &ReaderRef) {
+    reader
+        .global::<SectionsUi>()
+        .set_contacts(reader.app().global::<SectionsUi>().get_contacts());
     let ui = reader.global::<SenderContact>();
     let host = reader.host();
     ui.on_add(move |name, address| {
-        if let Some(controller) = controller() {
+        if let Some(controller) = controller()
+            && let Some(reader) = host.upgrade()
+            && reader.global::<SectionsUi>().get_contacts()
+        {
             controller.add(&host, &name, &address);
         }
     });
@@ -289,6 +295,9 @@ fn open(host: &ReaderHost, address: &str) {
     let Some(reader) = host.upgrade() else {
         return;
     };
+    if !reader.global::<SectionsUi>().get_contacts() {
+        return;
+    }
     let Some(id) = shown(host.key()).and_then(|people| people.contact(address)) else {
         return;
     };

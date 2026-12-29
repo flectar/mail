@@ -2,6 +2,7 @@ import { AppTheme, LayoutMetrics, MotionSettings, RailMetrics, SidebarMetrics } 
 import { SlotDestinationButton } from "../../components/controls.slint";
 import { BackdropPiece } from "../../components/window-backdrop.slint";
 import { WindowChrome, WindowControlsClearance } from "../../window-chrome.slint";
+import { SectionsUi } from "../../sections.slint";
 import { Icons } from "icons.slint";
 import { Apple } from "apple.slint";
 import { SidebarGlass } from "glass.slint";
@@ -107,7 +108,7 @@ export component SwitcherSlot inherits Rectangle {
         : SidebarMaterial.pane-width > LayoutMetrics.sidebar-width / 2;
     private property <bool> in-panel: !root.compact && root.panel;
     private property <bool> in-column: !root.compact && !root.panel;
-    // A capsule's button, and the glass around the five of them, which is as
+    // A capsule's button, and the glass around the buttons, which is as
     // tall as a toolbar's.
     private property <length> cell-width: 34px;
     private property <length> cell-height: 30px;
@@ -145,9 +146,10 @@ export component SwitcherSlot inherits Rectangle {
         private property <length> start: max(SidebarMetrics.panel-margin + SidebarMetrics.action-inset, clearance.leading);
         // After the window's buttons the capsule has what is left of the
         // sidebar, and its buttons narrow to that.
+        private property <int> destinations: SectionsUi.contacts ? 5 : 4;
         private property <length> cell: min(root.cell-width,
             Math.floor((self.width - SidebarMetrics.panel-margin - SidebarMetrics.action-inset
-                - self.start - 2 * root.rim) / 5px) * 1px);
+                - self.start - 2 * root.rim) / (self.destinations * 1px)) * 1px);
 
         clearance := WindowControlsClearance { width: parent.width; height: parent.height; }
 
@@ -156,7 +158,7 @@ export component SwitcherSlot inherits Rectangle {
         if root.dimmed : Rectangle {
             x: parent.start;
             y: (parent.height - self.height) / 2;
-            width: 5 * parent.cell + 2 * root.rim;
+            width: parent.destinations * parent.cell + 2 * root.rim;
             height: root.cell-height + 2 * root.rim;
             border-radius: self.height / 2;
             background: AppTheme.sidebar-tint;
@@ -166,14 +168,14 @@ export component SwitcherSlot inherits Rectangle {
         SidebarGlass {
             x: parent.start;
             y: (parent.height - self.height) / 2;
-            width: 5 * parent.cell + 2 * root.rim;
+            width: parent.destinations * parent.cell + 2 * root.rim;
             height: root.cell-height + 2 * root.rim;
         }
 
         HorizontalLayout {
             x: parent.start + root.rim;
             y: (parent.height - root.cell-height) / 2;
-            width: 5 * parent.cell;
+            width: parent.destinations * parent.cell;
             height: root.cell-height;
 
             Destination {
@@ -197,7 +199,7 @@ export component SwitcherSlot inherits Rectangle {
                 chosen => { root.select-view("files"); }
             }
 
-            Destination {
+            if SectionsUi.contacts : Destination {
                 icon: Icons.contacts;
                 name: root.contacts-name;
                 current: root.active-view == "contacts";
@@ -215,7 +217,7 @@ export component SwitcherSlot inherits Rectangle {
         if root.dimmed : BackdropPiece {
             x: parent.start;
             y: (parent.height - self.height) / 2;
-            width: 5 * parent.cell + 2 * root.rim;
+            width: parent.destinations * parent.cell + 2 * root.rim;
             height: root.cell-height + 2 * root.rim;
             border-radius: self.height / 2;
         }
@@ -262,7 +264,7 @@ export component SwitcherSlot inherits Rectangle {
             chosen => { root.select-view("files"); }
         }
 
-        ColumnDestination {
+        if SectionsUi.contacts : ColumnDestination {
             icon: Icons.contacts;
             name: root.contacts-name;
             current: root.active-view == "contacts";

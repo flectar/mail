@@ -4905,6 +4905,20 @@ impl BackgroundSettings {
     }
 }
 
+/// Optional sections of the workspace. An older installation or backup has
+/// no choices for newly added sections, which start out visible.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Sections {
+    pub contacts: bool,
+}
+
+impl Default for Sections {
+    fn default() -> Self {
+        Self { contacts: true }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -4967,6 +4981,8 @@ pub struct Settings {
     /// switcher in compact layouts. Saved tabs are kept while they are hidden.
     #[serde(default = "default_true")]
     pub show_tabs: bool,
+    #[serde(default)]
+    pub sections: Sections,
     /// Group replies with the messages they answer into conversations. Off
     /// lists, opens and acts on every message on its own.
     #[serde(default = "default_true")]
@@ -5566,6 +5582,7 @@ impl Default for Settings {
             swipe_left_action: default_swipe_left(),
             swipe_right_action: default_swipe_right(),
             show_tabs: true,
+            sections: Sections::default(),
             conversation_view: true,
             keep_messages_open: false,
             workspace_layout: default_workspace_layout(),

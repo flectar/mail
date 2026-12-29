@@ -1,5 +1,6 @@
 import { VerticalBox } from "std-widgets.slint";
 import { TypeScale } from "../typography.slint";
+import { SectionsUi } from "../sections.slint";
 import { ActionTooltip, ActionTooltipSource } from "tooltip-bubble.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings, RailMetrics, TabStripMetrics, TooltipMetrics } from "../design-system.slint";
 import { IconButton } from "controls.slint";
@@ -122,7 +123,7 @@ export component ProductRail inherits Rectangle {
             clicked => { root.select-view("files"); }
         }
 
-        ProductRailItem {
+        if SectionsUi.contacts : ProductRailItem {
             label: @tr("Contacts");
             outline-icon: Icons.contacts;
             filled-icon: Icons.contacts-filled;
@@ -240,7 +241,7 @@ export component CompactProductNav inherits CompactNavSurface {
         interactive: root.interactive;
         clicked => { root.select-view("files"); }
     }
-    CompactProductNavItem {
+    if SectionsUi.contacts : CompactProductNavItem {
         horizontal-stretch: 1;
         label: @tr("Contacts");
         outline-icon: Icons.contacts;

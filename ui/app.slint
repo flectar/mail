@@ -59,6 +59,8 @@ export { IgnoreMail } from "ignored-mail.slint";
 export { TextEncoding } from "text-encoding.slint";
 export { RemoteImages, RemoteImageEntry } from "remote-images.slint";
 import { ContactEditor, ContactExit, ContactNameForm } from "contact-editor.slint";
+import { SectionsUi } from "sections.slint";
+export { SectionsUi }
 export { ContactEditor, ContactNameForm }
 import { UnsavedChanges, UnsavedForm } from "unsaved-changes.slint";
 export { UnsavedChanges }
@@ -625,6 +627,8 @@ export global I18n {
         if (key == "Tabs preference updated for this session.") { return @tr("Tabs preference updated for this session."); }
         if (key == "Tabs preference saved.") { return @tr("Tabs preference saved."); }
         if (key == "Could not save tabs preference: {}") { return @tr("Could not save tabs preference: {}", argument); }
+        if (key == "Could not save the section settings: {}") { return @tr("Could not save the section settings: {}", argument); }
+        if (key == "Contacts will be hidden next time you open the app. You have unsaved changes.") { return @tr("Contacts will be hidden next time you open the app. You have unsaved changes."); }
         if (key == "Could not save spelling preference: {}") { return @tr("Could not save spelling preference: {}", argument); }
         if (key == "At most {} tabs can be open. Close a tab to open another.") { return @tr("At most {} tabs can be open. Close a tab to open another.", argument); }
         if (key == "Mail grouping is active for this session.") { return @tr("Mail grouping is active for this session."); }
@@ -2078,6 +2082,8 @@ export component AppWindow inherits Window {
             ContactNameForm.start();
         } else if exit == ContactExit.scope {
             root.select-contact-scope(scope);
+        } else if exit == ContactExit.hide {
+            SectionsUi.save-contacts(false);
         }
     }
     // A tab shown in a single-pane layout opens on its list or its reader.
@@ -3703,6 +3709,10 @@ export component AppWindow inherits Window {
             save_avatar_visibility(enabled) => { root.save_avatar_visibility(enabled); }
             save_list_rows => { root.save_list_rows(); }
             save_show_tabs(enabled) => { root.save_show_tabs(enabled); }
+            choose-contacts(enabled) => {
+                if enabled { SectionsUi.save-contacts(true); }
+                else { root.leave-contact(ContactExit.hide, 0, ""); }
+            }
             save_spelling_enabled(enabled) => { root.save_spelling_enabled(enabled); }
             prepare_profile_members(profile-id, account-id) => {
                 root.prepare_profile_members(profile-id, account-id);

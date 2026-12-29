@@ -3,7 +3,7 @@
 //! ui/menu-bar.slint has the menus with their titles, and `native` makes them
 //! in AppKit. An item does what a button or a key of the app does already, in
 //! the window in front. One that can't do anything now is gray and never
-//! missing, as Apple's guidelines ask, so people learn where it is.
+//! missing, unless the person has hidden the whole section in Settings.
 
 use super::*;
 use crate::composer::HostRef;
@@ -15,7 +15,11 @@ use std::rc::Weak;
 #[cfg(target_os = "macos")]
 mod native;
 #[cfg(target_os = "macos")]
-pub(crate) use native::{connect, install, reload};
+pub(crate) use native::{connect, install, reload, sections_changed};
+
+fn hidden(app: &AppWindow, id: &str) -> bool {
+    id == "view:contacts" && !app.global::<SectionsUi>().get_contacts()
+}
 
 /// The app's window in front, which the menus act on.
 enum Front {
@@ -291,6 +295,9 @@ impl Menus {
     /// it can't do anything.
     fn command(&self, front: Option<&Rc<Front>>, id: &str) -> Option<Command> {
         let app = self.app.upgrade()?;
+        if hidden(&app, id) {
+            return None;
+        }
         let (name, argument) = id.split_once(':').unwrap_or((id, ""));
         match name {
             // ---- Flectar Mail, and Help ----

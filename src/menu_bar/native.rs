@@ -38,6 +38,7 @@ pub(crate) fn install(app: &AppWindow) {
     NSWindow::setAllowsAutomaticWindowTabbing(false, main_thread);
     let menu = MainMenu::new(main_thread);
     BAR.set(Some(Rc::new(Bar::new(app, &menu, main_thread))));
+    sections_changed(app);
     NSApplication::sharedApplication(main_thread).setMainMenu(Some(&menu));
     // SAFETY: AppKit takes a menu, or none, for its question.
     unsafe { app_delegate::answer(main_thread, sel!(applicationDockMenu:), dock_menu) };
@@ -57,6 +58,16 @@ extern "C-unwind" fn dock_menu(
 pub(crate) fn connect(mail: &Rc<RefCell<InboxState>>) {
     if let Some(bar) = bar() {
         bar.menus.mail.replace(Rc::downgrade(mail));
+    }
+}
+
+pub(crate) fn sections_changed(app: &AppWindow) {
+    if let Some(bar) = bar() {
+        for item in &bar.items {
+            if item.id.starts_with("view:") {
+                item.native.setHidden(hidden(app, item.id.as_str()));
+            }
+        }
     }
 }
 

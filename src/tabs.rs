@@ -481,6 +481,42 @@ impl TabStrip {
         }
     }
 
+    /// Forget a section without adding it to Reopen Closed Tab. Settings
+    /// can cover any section, including the one being hidden right now.
+    fn hide_section(&mut self, section: &str) -> Closed {
+        self.closed
+            .retain(|tab| tab.place.location.workspace() != section);
+        let changed = self.tabs[self.active].place.location.workspace() == section;
+        for index in (0..self.tabs.len()).rev() {
+            let tab = &mut self.tabs[index];
+            if tab.place.location.workspace() != section {
+                continue;
+            }
+            if let Some(page) = tab.place.settings.take() {
+                tab.place = Place {
+                    settings: Some(page),
+                    ..Place::default()
+                };
+                tab.title = MailTitle::default();
+                tab.rows = None;
+            } else {
+                self.tabs.remove(index);
+                if index < self.active {
+                    self.active -= 1;
+                }
+            }
+        }
+        if self.tabs.is_empty() {
+            self.insert(0, Place::default(), MailTitle::default(), None);
+        }
+        self.active = self.active.min(self.tabs.len() - 1);
+        if changed {
+            Closed::Active(self.active)
+        } else {
+            Closed::Inactive
+        }
+    }
+
     /// Close every tab but `id`. Closed tabs are remembered right to left, so
     /// reopening them one by one puts each back where it was.
     fn close_others(&mut self, id: i32) -> Closed {
@@ -804,6 +840,8 @@ pub(crate) fn register(app: &AppWindow, context: TabContext) {
     let owner = Rc::clone(&tabs);
     global.on_regroup(move || owner.regroup());
     let owner = Rc::clone(&tabs);
+    global.on_hide_section(move |section| owner.hide_section(&section));
+    let owner = Rc::clone(&tabs);
     global.on_navigated(move || {
         if owner.restored.get() {
             owner.schedule_save();
@@ -832,8 +870,11 @@ pub(crate) fn register(app: &AppWindow, context: TabContext) {
 impl Tabs {
     /// Load the saved tabs and show them in the strip.
     fn new(app: &AppWindow, context: TabContext) -> Rc<Self> {
-        let strip = read_file(&context.path)
+        let mut strip = read_file(&context.path)
             .map_or_else(|| TabStrip::new(Place::default()), TabStrip::restore);
+        if !app.global::<SectionsUi>().get_contacts() {
+            strip.hide_section("contacts");
+        }
         let tabs = Rc::new_cyclic(|weak| Self {
             context,
             strip: RefCell::new(strip),
@@ -1069,6 +1110,28 @@ impl Tabs {
                 conversation: None,
             },
             ..Place::default()
+        }
+    }
+
+    fn hide_section(&self, section: &str) {
+        let Some(app) = self.app() else { return };
+        if app.get_settings_return_view() == section {
+            app.set_settings_return_view("mail".into());
+        }
+        if self.restored.get() {
+            // Capture the current page before filtering. The switch can be
+            // the first thing used after opening Settings from this section.
+            self.capture(false);
+            let closed = self.strip.borrow_mut().hide_section(section);
+            self.closed(closed);
+        } else {
+            // The late startup read can supply a choice the early read missed.
+            self.strip.borrow_mut().hide_section(section);
+            if app.get_active_view() == section {
+                app.set_active_view("mail".into());
+            }
+            self.publish();
+            self.show_saved_screen(&app);
         }
     }
 
@@ -2120,6 +2183,47 @@ mod tests {
         assert_eq!(scopes(&strip), [B]);
     }
 
+    fn contacts() -> Place {
+        Place {
+            location: Location::Contacts,
+            ..Place::default()
+        }
+    }
+
+    #[test]
+    fn hiding_a_section_forgets_it_in_open_and_closed_tabs_only() {
+        let mut strip = strip_of(&[A, B, C]);
+        let b = strip.tabs[1].id;
+        strip.close(b, &Place::default());
+        for index in [0, 2, 4] {
+            strip.insert(index, contacts(), MailTitle::default(), None);
+        }
+        let first = strip.tabs[0].id;
+        strip.close(first, &Place::default());
+        strip.active = 2;
+        let selected = strip.tabs[2].id;
+        assert_eq!(strip.hide_section("contacts"), Closed::Inactive);
+        assert_eq!(strip.tabs[strip.active].id, selected);
+        assert_eq!(scopes(&strip), [A, C]);
+        assert_eq!(strip.reopen(), Some(1));
+        assert_eq!(scopes(&strip), [A, B, C]);
+        assert_eq!(strip.reopen(), None);
+    }
+
+    #[test]
+    fn hiding_the_active_section_shows_its_neighbor_or_the_inbox() {
+        let mut strip = strip_of(&[A, B]);
+        strip.insert(1, contacts(), MailTitle::default(), None);
+        strip.active = 1;
+        assert_eq!(strip.hide_section("contacts"), Closed::Active(1));
+        assert_eq!(strip.tabs[strip.active].place, mail(B));
+
+        let mut strip = TabStrip::new(contacts());
+        assert_eq!(strip.hide_section("contacts"), Closed::Active(0));
+        assert_eq!(strip.tabs[0].place, Place::default());
+        assert_eq!(strip.reopen(), None);
+    }
+
     #[test]
     fn closed_tabs_reopen_where_they_were() {
         let mut strip = strip_of(&[A, B, C]);
@@ -2753,6 +2857,28 @@ mod tests {
 
     /// Drives the registered callbacks the way the tab strip and keyboard
     /// shortcuts do, so a strip borrow held across activation would panic.
+    #[test]
+    fn hiding_contacts_from_settings_keeps_settings_open_and_back_goes_to_mail() {
+        let (app, context, _dir, _) = headless();
+        register(&app, context);
+        let ui = app.global::<TabsUi>();
+        ui.invoke_restore_active();
+        app.set_active_view("contacts".into());
+        ui.invoke_create();
+        app.set_active_view("contacts".into());
+        app.invoke_open_settings();
+        assert_eq!(ui.get_rows().row_count(), 2);
+        crate::settings_controller::apply_sections(
+            &app,
+            flectar_mail_core::models::Sections { contacts: false },
+        );
+        assert_eq!(app.get_active_view(), "settings");
+        assert_eq!(ui.get_rows().row_count(), 1);
+        assert!(!ui.get_can_reopen());
+        app.invoke_close_settings();
+        assert_eq!(app.get_active_view(), "mail");
+    }
+
     #[test]
     fn selecting_cycling_and_closing_tabs_through_the_ui() {
         let (app, context, _dir, _) = headless();
@@ -3468,6 +3594,23 @@ mod tests {
     #[test]
     fn the_window_opens_on_a_saved_contacts_tab() {
         opens_on_saved_screen(Location::Contacts, None);
+    }
+
+    #[test]
+    fn hidden_contacts_cannot_return_on_startup_or_when_leaving_settings() {
+        let (app, context, _dir, _) = headless();
+        let mut strip = TabStrip::new(contacts());
+        let mut settings = contacts();
+        settings.settings = Some("General".into());
+        strip.insert(1, settings, MailTitle::default(), None);
+        write_file(&context.path, &strip.saved()).unwrap();
+
+        app.global::<SectionsUi>().set_contacts(false);
+        let tabs = Tabs::new(&app, context);
+        assert_eq!(tabs.strip.borrow().tabs.len(), 1);
+        assert_eq!(app.get_active_view(), "settings");
+        app.invoke_close_settings();
+        assert_eq!(app.get_active_view(), "mail");
     }
 
     #[test]

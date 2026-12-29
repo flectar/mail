@@ -6,7 +6,37 @@
 //! from accumulating one closure per setting.
 
 use super::*;
-use flectar_mail_core::models::{CustomTheme, SwipeAction};
+use flectar_mail_core::models::{CustomTheme, Sections, SwipeAction};
+
+/// A hidden section has no navigation commands, even in another window or
+/// in the history of closed tabs. Mail still uses the address book.
+pub(crate) fn apply_sections(app: &AppWindow, sections: Sections) {
+    if app.global::<SectionsUi>().get_contacts() == sections.contacts {
+        return;
+    }
+    // A restore can finish in the background after someone started editing.
+    // Keep that form reachable until they close the app, which asks first.
+    if !sections.contacts && app.global::<ContactEditor>().invoke_unsaved() {
+        undo::tell(
+            app,
+            UiMessage::plain(
+                "Contacts will be hidden next time you open the app. You have unsaved changes.",
+            ),
+        );
+        return;
+    }
+    reader_host::for_each_reader(app, |reader| {
+        reader
+            .global::<SectionsUi>()
+            .set_contacts(sections.contacts);
+    });
+    #[cfg(target_os = "macos")]
+    menu_bar::sections_changed(app);
+    if !sections.contacts {
+        app.global::<TabsUi>()
+            .invoke_hide_section("contacts".into());
+    }
+}
 
 /// Account colors, short names, profiles and mail-list markers.
 pub(super) fn apply_account_presentation_settings(
@@ -1116,6 +1146,31 @@ pub(super) fn register_settings_preference_callbacks(
             enabled,
             languages,
         );
+    });
+
+    let app_weak = app.as_weak();
+    let state_for_sections = Rc::clone(state);
+    let runtime_for_sections = runtime.clone();
+    app.global::<SectionsUi>().on_save_contacts(move |enabled| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(core) = state_for_sections.borrow().core.clone() else {
+            return undo::tell(
+                &app,
+                UiMessage::plain("Local data storage is unavailable. Retry startup."),
+            );
+        };
+        match runtime_for_sections.block_on(core.update_settings(move |settings| {
+            settings.sections.contacts = enabled;
+            settings.sections
+        })) {
+            Ok(sections) => apply_sections(&app, sections),
+            Err(error) => undo::tell(
+                &app,
+                UiMessage::detail("Could not save the section settings: {}", error),
+            ),
+        }
     });
 
     let app_weak = app.as_weak();

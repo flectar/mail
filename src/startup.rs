@@ -1419,6 +1419,7 @@ pub(crate) fn apply_presentation(app: &AppWindow, settings: &Settings, change: S
         app.global::<crate::MotionSettings>()
             .set_preference(settings.reduce_motion.as_str().into());
         crate::text_size::apply(app, settings.interface_text_size);
+        crate::settings_controller::apply_sections(app, settings.sections);
     }
     let formats_changed = app.get_time_format().as_str() != settings.time_format.as_str()
         || app.get_first_weekday().as_str() != settings.first_weekday.as_str();

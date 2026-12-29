@@ -1046,6 +1046,12 @@ pins and desktop shortcuts change color with it. On macOS, the color shows in th
 Dock, the app switcher and the menu bar while Flectar Mail is running.
 Notifications and the Finder keep the default icon.
 
+Turn off **Show Contacts** in Settings → General → Appearance to hide the
+address book. Hiding a section closes its tabs and removes its buttons,
+menu commands and shortcuts. Turn it back on in Settings to use it again.
+Your contacts stay saved. Address suggestions and learning addresses from
+mail keep their own settings. An account backup includes this choice.
+
 The full workspace keeps your folders, message list, and selected email visible
 together. The minimal layout reduces visual noise and gives each part of your
 inbox more room when you need it.

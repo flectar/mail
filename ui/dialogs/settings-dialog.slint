@@ -1,6 +1,7 @@
 import { FormSurface } from "../components/form-surface.slint";
 import { AccountMailPreferences, AccountMailSection } from "../components/account-mail-preferences.slint";
 import { Tabs } from "../components/tabs.slint";
+import { SectionsUi } from "../sections.slint";
 import { CompanyDirectory } from "../company-directory.slint";
 import { LargeFilesCard } from "../link-services.slint";
 import { CalendarSubscriptionSettings } from "../calendar-subscriptions.slint";
@@ -817,6 +818,7 @@ export component SettingsDialog inherits Rectangle {
     callback save_custom_theme(color, color, color, color, color, color, color, color, color, color) -> bool;
     callback save_avatar_visibility(bool);
     callback save_show_tabs(bool);
+    callback choose-contacts(bool);
     callback save_spelling_enabled(bool);
     callback save_group_mail_by_date(bool);
     callback save_conversation_view(bool);
@@ -1271,6 +1273,7 @@ export component SettingsDialog inherits Rectangle {
                 + (!SettingsMetrics.offers-palette || LookSettings.follows-system-theme ? "" : " " + @tr("Monochrome sidebar icons"))
                 + " " + @tr("No avatars")
                 + " " + @tr("Message list density") + " " + @tr("Message preview") + " " + @tr("Tabs")
+                + " " + @tr("Show Contacts")
                 + (WindowChrome.available ? " " + @tr("Frameless window") : "")
                 + " " + @tr("Reduce motion") + " " + @tr("Interface text size")
                 + (!SettingsMetrics.offers-palette || LookSettings.follows-system-theme ? "" : " " + @tr("Corners"))
@@ -2371,6 +2374,20 @@ export component SettingsDialog inherits Rectangle {
                                             toggled(checked) => {
                                                 root.show_tabs = checked;
                                                 root.save_show_tabs(checked);
+                                            }
+                                        }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        SettingsSwitchRow {
+                                            compact: root.compact;
+                                            title: @tr("Show Contacts");
+                                            description: @tr("Hiding Contacts closes its tabs. Address suggestions still work.");
+                                            checked <=> SectionsUi.contacts;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            toggled(checked) => {
+                                                // Keep the old choice until the form and the save agree.
+                                                SectionsUi.contacts = !checked;
+                                                root.choose-contacts(checked);
                                             }
                                         }
                                         Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }

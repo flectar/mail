@@ -1,0 +1,6 @@
+// Optional destinations. Every window has a copy so a command in a
+// separate conversation window follows the main window's choice too.
+export global SectionsUi {
+    in-out property <bool> contacts: true;
+    callback save-contacts(bool);
+}
