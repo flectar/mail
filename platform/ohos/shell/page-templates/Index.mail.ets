@@ -378,6 +378,10 @@ struct Index {
           })
           .focusable(true)
           .defaultFocus(true)
+          // The native backend registers ArkUI's XComponent accessibility
+          // provider and exposes Slint's accessible item tree through it, so
+          // this XComponent stays a plain provider host without grouping its
+          // own accessibility children into one node.
           .onLoad((context?: object): void => {
             if (context) {
               this.installBridge(context);

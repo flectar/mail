@@ -116,6 +116,9 @@ impl OhosPlatform {
             }
 
             slint::platform::update_timers_and_animations();
+            if let Some(window) = self.window.borrow().clone() {
+                crate::accessibility::poll_live_regions(window.window());
+            }
 
             if self.quit.load(Ordering::Relaxed) {
                 break;
@@ -282,6 +285,11 @@ impl OhosPlatform {
                 crate::log::info("surface shown; repaint requested");
             }
             BackendEvent::Task(task) => task(),
+            BackendEvent::WindowTask(task) => {
+                let window_ref = self.window.borrow();
+                let window = window_ref.as_ref().map(|w| w.window());
+                task(window);
+            }
             BackendEvent::Wake => {}
         }
     }

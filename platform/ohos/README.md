@@ -532,6 +532,12 @@ OpenHarmony 6.0.2.130 (API 22), foldable phone (HUAWEI Mate X7):
   can't be dropped, and folders are left out.
 - The soft keyboard is summoned explicitly (Alt+Shift on 2-in-1) because the
   system suppresses it for native surfaces with a physical keyboard.
+- Accessibility: the XComponent registers ArkUI's native XComponent
+  accessibility provider since API 13 and exposes Slint's accessible item tree
+  (roles, labels, values, states, bounds, focus, copy/paste/cut, and live-region
+  announcements) to the system screen reader; `platform/ohos/ACCESSIBILITY.md`
+  describes the mapping and current limits. Reduce-motion follows API 23+ and
+  the app's own Reduce motion setting works on older APIs.
 - Alternate app icons need API 26, so Settings offers them only from there,
   and the window title bar keeps the primary icon while the launcher/taskbar
   uses the alternate one. The system refuses a switch while a theme from its

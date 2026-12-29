@@ -254,6 +254,10 @@ pub unsafe fn register(component: *mut ffi::OH_NativeXComponent) -> i32 {
         )
     };
     crate::log::info(&format!("register XComponent axis callback: rc={rc_axis}"));
+    // The XComponent accessibility provider exists since API 13; register it
+    // after the input callbacks so the Slint window is ready when queried.
+    // SAFETY: `component` is the live XComponent passed by the loader.
+    unsafe { crate::accessibility::install(component) };
     rc
 }
 

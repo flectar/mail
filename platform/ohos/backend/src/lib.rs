@@ -12,6 +12,7 @@
 //!   attaches ([`gpu`]), and otherwise Slint's software renderer, presenting
 //!   through the `OHNativeWindow` buffer queue ([`present::Presenter`]).
 
+pub mod accessibility;
 pub mod asset;
 pub mod clipboard;
 pub mod display;
