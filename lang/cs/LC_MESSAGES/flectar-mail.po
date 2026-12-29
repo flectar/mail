@@ -3,8 +3,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-27 18:19+0000\n"
-"Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
+"PO-Revision-Date: 2026-12-27 21:58+0000\n"
+"Last-Translator: Lukas Zlesak <lzlesak@gmail.com>\n"
 "Language-Team: Czech <https://translate.flectar.com/projects/flectar-mail/"
 "mail/cs/>\n"
 "Language: cs\n"
@@ -5375,7 +5375,7 @@ msgstr "Vypnout"
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Radicchio"
-msgstr "Radicchio"
+msgstr "Čekanka"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
@@ -5415,7 +5415,7 @@ msgstr "Banán"
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Citron"
-msgstr "Citron"
+msgstr "Citrón"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
