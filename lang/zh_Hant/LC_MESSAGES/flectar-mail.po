@@ -118,26 +118,26 @@ msgstr "伺服器位址是從 {} 自己的設定填入。"
 msgid "I checked this server and trust it"
 msgstr "我已檢查並信任這部伺服器"
 
+#: ui/address-books.slint
+msgid "Address books of {}"
+msgstr "{} 的通訊錄"
+
 #: ui/address-books.slint ui/dialogs/settings-dialog.slint
 msgid "Address books"
 msgstr "通訊錄"
 
-#: ui/address-books.slint ui/calendars.slint
-#: ui/components/account-mail-preferences.slint ui/components/calendar.slint
-#: ui/components/composer-fields.slint ui/components/email-templates.slint
-#: ui/components/notice-toast.slint ui/components/profile-controls.slint
-#: ui/components/rule-editor.slint ui/components/search-picker.slint
-#: ui/device-sync.slint ui/dialogs/attachment-preview-dialog.slint
-#: ui/dialogs/calendar-details-dialog.slint
-#: ui/dialogs/company-directory-dialog.slint ui/dialogs/compose-dialog.slint
-#: ui/dialogs/import-dialog.slint ui/dialogs/move-dialog.slint
-#: ui/dialogs/rendering-info-dialog.slint ui/dialogs/settings-dialog.slint
-#: ui/dialogs/shortcut-editor.slint ui/dialogs/store-damage-dialog.slint
-#: ui/dialogs/unsubscribe-dialog.slint ui/dialogs/when-dialog.slint
-#: ui/folder-roles.slint ui/folder-visibility.slint ui/shared-mailboxes.slint
-#: ui/views/files-view.slint ui/window-chrome.slint
-msgid "Close"
-msgstr "關閉"
+#: ui/address-books.slint
+#, fuzzy
+#| msgid ""
+#| "The address books on this account's server. New contacts go to the "
+#| "default one, and contacts only in address books that don't sync stay on "
+#| "the server."
+msgid ""
+"The address books shared along with this mailbox. Contacts only in address "
+"books that don't sync stay on the server."
+msgstr ""
+"此帳號伺服器上的通訊錄。新聯絡人會儲存到預設通訊錄中，而僅存在於未同步通訊錄"
+"中的聯絡人會保留在伺服器上。"
 
 #: ui/address-books.slint
 msgid ""
@@ -155,6 +155,14 @@ msgstr "正在讀取通訊錄…"
 #: ui/dialogs/settings-dialog.slint ui/folder-visibility.slint
 msgid "Sync"
 msgstr "同步"
+
+#: ui/address-books.slint
+msgid "No address books"
+msgstr "沒有通訊錄"
+
+#: ui/address-books.slint ui/dialogs/folder-dialog.slint
+msgid "New address book"
+msgstr "新增通訊錄"
 
 #: ui/address-books.slint
 msgctxt "address book"
@@ -175,17 +183,9 @@ msgstr "唯讀"
 msgid "Sync {}"
 msgstr "同步 {}"
 
-#: ui/address-books.slint ui/calendars.slint
+#: ui/address-books.slint ui/calendars.slint ui/views/mail-reading-pane.slint
 msgid "Actions for {}"
 msgstr "{} 的操作"
-
-#: ui/address-books.slint
-msgid "No address books"
-msgstr "沒有通訊錄"
-
-#: ui/address-books.slint ui/dialogs/folder-dialog.slint
-msgid "New address book"
-msgstr "新增通訊錄"
 
 #: ui/address-books.slint ui/calendars.slint
 msgid "Rename…"
@@ -412,13 +412,12 @@ msgstr "要求內容"
 msgid "Make it shorter, keeping what matters."
 msgstr "在保留重點的前提下縮短內容。"
 
-#: ui/ai.slint ui/certificate-trust.slint
+#: ui/ai.slint ui/app.slint ui/certificate-trust.slint
 #: ui/components/account-mail-preferences.slint
 #: ui/components/composer-actions.slint ui/components/composer-controls.slint
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 #: ui/dialogs/shortcut-editor.slint ui/link-services.slint
 #: ui/older-encryption.slint ui/remote-images.slint ui/translation.slint
-#: ui/views/contacts-view.slint
 msgid "Remove"
 msgstr "移除"
 
@@ -859,6 +858,13 @@ msgstr "尚未回覆"
 msgid "(untitled event)"
 msgstr "（未命名活動）"
 
+#. Someone else's, of which only the time shows.
+#: ui/app.slint
+#, fuzzy
+#| msgid "Create event…"
+msgid "Private event"
+msgstr "建立活動…"
+
 #: ui/app.slint
 msgid "Recovered mail"
 msgstr "已復原的郵件"
@@ -867,6 +873,11 @@ msgstr "已復原的郵件"
 msgctxt "title of a collapsible section in a message"
 msgid "Details"
 msgstr "詳細資料"
+
+#: ui/app.slint ui/components/email-composer.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Quoted text"
+msgstr "引用的文字"
 
 #: ui/app.slint
 msgid "No conversation history"
@@ -945,10 +956,10 @@ msgstr[0] "{n} 個未讀會話"
 msgid "Archive"
 msgstr "封存"
 
+#. OneDrive keeps what is deleted in its recycle bin.
 #: ui/app.slint ui/components/account-mail-preferences.slint
 #: ui/components/email-templates.slint ui/dialogs/calendar-details-dialog.slint
-#: ui/dialogs/delete-question.slint ui/views/contacts-view.slint
-#: ui/views/files-view.slint
+#: ui/dialogs/delete-question.slint ui/views/files-view.slint
 msgid "Delete"
 msgstr "刪除"
 
@@ -1784,8 +1795,41 @@ msgid "Too many email links are waiting to open."
 msgstr "等待開啟的郵件連結過多。"
 
 #: ui/app.slint
-msgid "The email link will open when you close this message."
+#, fuzzy
+#| msgid "The email link will open when you close this message."
+msgid "The email link will open when you close this."
 msgstr "關閉此郵件後，將會開啟該郵件連結。"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "The email link will open when you close this message."
+msgid "The email link will open once this message's files are in."
+msgstr "關閉此郵件後，將會開啟該郵件連結。"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "The email link will open when you close this message."
+msgid "What you shared will open when you close this."
+msgstr "關閉此郵件後，將會開啟該郵件連結。"
+
+#: ui/app.slint
+msgid "What you shared will open once this message's files are in."
+msgstr ""
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Attaching the message…"
+#| msgid_plural "Attaching {0} messages…"
+msgid "Attaching what you shared…"
+msgstr "正在附加 {0} 封訊息…"
+
+#: ui/app.slint
+msgid "Nothing you shared could be added to this message."
+msgstr ""
+
+#: ui/app.slint ui/dialogs/import-dialog.slint
+msgid "Add at most {} files at a time."
+msgstr ""
 
 #: ui/app.slint
 msgid "The message you were writing was saved to Drafts."
@@ -2248,6 +2292,37 @@ msgstr "無法讀取訊息原始碼：{}"
 msgid "Could not save the message: {}"
 msgstr "無法儲存訊息：{}"
 
+#: ui/app.slint ui/components/account-mail-preferences.slint
+#: ui/dialogs/oauth-setup-dialog.slint ui/network.slint
+msgid "Saving…"
+msgstr "正在儲存…"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "{} messages"
+msgid "{0} message saved."
+msgid_plural "{0} messages saved."
+msgstr[0] "{} 封訊息"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "{} could not be imported: {}"
+msgid "{0} message could not be fetched: {1}"
+msgid_plural "{0} messages could not be fetched: {1}"
+msgstr[0] "無法匯入 {}：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not save the rule: {}"
+msgid "Could not save the rest: {}"
+msgstr "無法儲存規則：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "This message is too long to translate."
+msgid "This name is too long. Use up to {} characters."
+msgstr "此訊息過長，無法翻譯。"
+
 #: ui/app.slint
 msgid "Copies saved."
 msgstr "已儲存副本。"
@@ -2439,6 +2514,18 @@ msgid "Saved to contacts."
 msgstr "已儲存至聯絡人。"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Account no longer exists."
+msgid "This contact no longer exists."
+msgstr "帳號已不存在。"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not save contact: {}"
+msgid "Could not open contact: {}"
+msgstr "無法儲存聯絡人：{}"
+
+#: ui/app.slint
 msgid "Could not delete: contact storage is unavailable."
 msgstr "無法刪除：聯絡人儲存空間無法使用。"
 
@@ -2459,6 +2546,10 @@ msgid "Local contact storage is still starting…"
 msgstr "本機聯絡人儲存空間仍在啟動中…"
 
 #: ui/app.slint
+msgid "This contact was deleted meanwhile. Save it to add it as a new contact."
+msgstr ""
+
+#: ui/app.slint
 msgid "Loading contacts…"
 msgstr "正在載入聯絡人…"
 
@@ -2466,9 +2557,93 @@ msgstr "正在載入聯絡人…"
 msgid "Local calendar"
 msgstr "本機行事曆"
 
+#: ui/app.slint ui/dialogs/calendar-files-dialog.slint
+#, fuzzy
+#| msgid "Important"
+msgid "Import events"
+msgstr "重要"
+
+#: ui/app.slint ui/dialogs/calendar-files-dialog.slint
+#, fuzzy
+#| msgid "Edit calendar"
+msgid "Export a calendar"
+msgstr "編輯行事曆"
+
+#: ui/app.slint
+#, fuzzy
+#| msgctxt "kind of file"
+#| msgid "Calendar file"
+msgid "Calendar files"
+msgstr "行事曆檔案"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "No new contacts to import."
+msgid "No new events to import."
+msgstr "沒有可匯入的新聯絡人。"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Imported one contact."
+#| msgid_plural "Imported {0} contacts."
+msgid "Imported one event."
+msgid_plural "Imported {0} events."
+msgstr[0] "已匯入 {0} 位聯絡人。"
+
+#: ui/app.slint ui/dialogs/calendar-files-dialog.slint
+#, fuzzy
+#| msgid "{n} card can't be read and is left out"
+#| msgid_plural "{n} cards can't be read and are left out"
+msgid "{n} event can't be read and is left out"
+msgid_plural "{n} events can't be read and are left out"
+msgstr[0] "{n} 張卡片無法讀取，已略過"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "No contacts found in this file."
+msgid "No events found in this file."
+msgstr "此檔案中找不到聯絡人。"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "This file is larger than 64 MB."
+msgid "This file is larger than {} MB."
+msgstr "此檔案大於 64 MB。"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not read the calendars: {}"
+msgid "Could not read the calendar file: {}"
+msgstr "無法讀取行事曆：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Listed calendar events"
+msgid "This calendar has no events."
+msgstr "列出行事曆活動"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Calendar removed."
+msgid "Calendar exported."
+msgstr "已移除行事曆。"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not import contacts: {}"
+msgid "Could not import events: {}"
+msgstr "無法匯入聯絡人：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not create the calendar: {}"
+msgid "Could not export the calendar: {}"
+msgstr "無法建立行事曆：{}"
+
 #: ui/app.slint ui/components/calendar.slint ui/components/tab-overview.slint
 #: ui/components/workspace-navigation.slint
-#: ui/dialogs/calendar-event-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/calendar-files-dialog.slint ui/dialogs/settings-dialog.slint
 #: ui/menu-bar.slint
 msgid "Calendar"
 msgstr "行事曆"
@@ -2530,6 +2705,12 @@ msgid "Removed from your calendar."
 msgstr "已從您的行事曆移除。"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Removed from your calendar."
+msgid "Removed from the shared calendar."
+msgstr "已從您的行事曆移除。"
+
+#: ui/app.slint
 msgid "Could not answer: {}"
 msgstr "無法回覆：{}"
 
@@ -2572,6 +2753,12 @@ msgstr "無法回覆讀取回條要求：{}"
 #: ui/app.slint
 msgid "Could not show the message: {}"
 msgstr "無法顯示訊息：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "No settings found"
+msgid "No better text encoding was found."
+msgstr "找不到設定"
 
 #: ui/app.slint
 msgid "Could not load the message: {}"
@@ -2930,14 +3117,32 @@ msgid ""
 msgstr "永久刪除已排入佇列。伺服器確認後，郵件將消失。"
 
 #: ui/app.slint
-msgid "Message action failed: {}"
-msgstr "訊息動作失敗：{}"
+#, fuzzy
+#| msgid "The server didn't answer as expected. It said: {}"
+msgid "The mail server didn't make the change. It said: {}"
+msgstr "伺服器未如預期回應。其訊息為：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "The server didn't accept the key."
+msgid "The mail server didn't make the change."
+msgstr "伺服器不接受此金鑰。"
 
 #: ui/app.slint
 msgid ""
-"Your message may have gone out, but the mail server didn't confirm it. Check "
-"Sent before you send it again."
-msgstr "您的訊息可能已寄出，但郵件伺服器未確認。重新傳送前請檢查「已寄件」。"
+"The mail server didn't answer, so the change may not have been made. Try "
+"again later."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Trash wasn't emptied, because mail was moved there in the meantime. Empty "
+"Trash again to delete everything in it."
+msgstr ""
+
+#: ui/app.slint
+msgid "Message action failed: {}"
+msgstr "訊息動作失敗：{}"
 
 #: ui/app.slint
 msgid "Message action failed: message is no longer available"
@@ -2951,6 +3156,11 @@ msgstr "沒有其他可移動此郵件的資料夾。"
 
 #: ui/app.slint
 msgid "You don't have permission to change some of this mail."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"{} has no archive folder. To archive mail, create a folder named “{}” there."
 msgstr ""
 
 #: ui/app.slint
@@ -3173,6 +3383,10 @@ msgid "This can no longer be undone."
 msgstr "此動作已無法復原。"
 
 #: ui/app.slint
+msgid "Could not undo. The mail was moved or deleted in the meantime."
+msgstr ""
+
+#: ui/app.slint
 msgid "Could not undo: {}"
 msgstr "無法復原：{}"
 
@@ -3207,6 +3421,26 @@ msgstr "無法封鎖：{}"
 #: ui/app.slint
 msgid "Could not unblock: {}"
 msgstr "無法解除封鎖：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not save the copies: {}"
+msgid "Could not save the choice: {}"
+msgstr "無法儲存副本：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Conversation moved."
+#| msgid_plural "{0} conversations moved."
+msgid "Conversation ignored."
+msgid_plural "{0} conversations ignored."
+msgstr[0] "已移動 {0} 個會話。"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Open to see the message inside."
+msgid "Replies to this message are ignored."
+msgstr "開啟以檢視其中的郵件。"
 
 #: ui/app.slint
 msgid "You can allow up to {} senders and domains."
@@ -3280,6 +3514,34 @@ msgstr[0] "無法移動或複製 {0} 封訊息：{1}"
 #: ui/app.slint
 msgid "Could not update label: {}"
 msgstr "無法更新標籤：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Label added."
+msgid "Label added: {}"
+msgstr "已新增標籤。"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Label added."
+msgid "Labels added: {}"
+msgstr "已新增標籤。"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Label removed."
+msgid "Label removed: {}"
+msgstr "已移除標籤。"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Label removed."
+msgid "Labels removed: {}"
+msgstr "已移除標籤。"
+
+#: ui/app.slint
+msgid "A label was deleted in the meantime and can't be put back."
+msgstr ""
 
 #: ui/app.slint
 msgid "Could not save label: {}"
@@ -3375,6 +3637,25 @@ msgstr "只有草稿可以重新開啟編輯。"
 
 #: ui/app.slint
 msgid "Could not open draft: {}"
+msgstr "無法開啟草稿：{}"
+
+#: ui/app.slint ui/views/mail-reading-pane.slint
+msgid "This message couldn't be downloaded."
+msgstr "無法下載此郵件。"
+
+#: ui/app.slint ui/views/mail-reading-pane.slint
+msgid ""
+"This message couldn't be downloaded. Check the connection and try again."
+msgstr "無法下載此郵件。請檢查連線後重試。"
+
+#: ui/app.slint ui/components/account-status.slint
+msgid "Sign in again on this device to keep getting mail."
+msgstr "請在此裝置上重新登入以繼續接收郵件。"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not open draft: {}"
+msgid "Could not discard the draft: {}"
 msgstr "無法開啟草稿：{}"
 
 #: ui/app.slint
@@ -3589,8 +3870,32 @@ msgid "Message sent."
 msgstr "訊息已傳送。"
 
 #: ui/app.slint
+msgid ""
+"{} is no longer shared with you. Unsent messages that were only on this "
+"device are now in Drafts."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"{} is no longer shared with you. Unsent messages that were only on this "
+"device are now in Drafts. One of them may have been sent already."
+msgstr ""
+
+#: ui/app.slint
 msgid "Message was not sent: {} Your draft is preserved."
 msgstr "訊息未傳送：{} 您的草稿已保留。"
+
+#: ui/app.slint
+msgid ""
+"This message may already have been sent. If you send it again, it may arrive "
+"twice. Your draft is kept."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"“{}” may already have been sent. If you send it again, it may arrive twice. "
+"Your draft is kept."
+msgstr ""
 
 #: ui/app.slint
 msgid ""
@@ -4139,6 +4444,11 @@ msgid "File selection cancelled."
 msgstr "檔案選擇已取消。"
 
 #: ui/app.slint
+msgid ""
+"The change was made, but the list couldn't be read again. Refresh to see it."
+msgstr ""
+
+#: ui/app.slint
 msgid "File copied to the selected storage space."
 msgstr "檔案已複製到所選的儲存空間。"
 
@@ -4301,6 +4611,7 @@ msgstr "圖片會插入內文，其他檔案則會作為附件。"
 msgid "Empty Trash?"
 msgstr "清空垃圾桶？"
 
+#. OneDrive keeps what is deleted in its recycle bin.
 #: ui/app.slint ui/reader-window.slint ui/views/files-view.slint
 msgid "Delete permanently?"
 msgstr "永久刪除？"
@@ -4323,7 +4634,8 @@ msgid "Permanently delete this conversation from Trash?"
 msgstr "要從垃圾桶永久刪除此會話嗎？"
 
 #: ui/app.slint ui/components/calendar.slint
-#: ui/components/confirmation-dialog.slint ui/reader-window.slint
+#: ui/components/confirmation-dialog.slint ui/dialogs/delete-question.slint
+#: ui/reader-window.slint
 msgid "This action cannot be undone."
 msgstr "此動作無法復原。"
 
@@ -4447,6 +4759,30 @@ msgid "Add the label {} to selected mail?"
 msgstr "為所選郵件新增標籤 {}？"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Add the label {} to selected mail?"
+msgid "Add the labels {} to selected mail?"
+msgstr "為所選郵件新增標籤 {}？"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Add the label {} to selected mail?"
+msgid "Remove the label {} from selected mail?"
+msgstr "為所選郵件新增標籤 {}？"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Remove stars from selected mail?"
+msgid "Remove the labels {} from selected mail?"
+msgstr "移除所選郵件的星號？"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Remove stars from selected mail?"
+msgid "Remove all labels from selected mail?"
+msgstr "移除所選郵件的星號？"
+
+#: ui/app.slint
 msgid "Move selected mail to {}?"
 msgstr "將所選郵件移到 {}？"
 
@@ -4507,6 +4843,10 @@ msgstr "複製"
 #: ui/app.slint ui/components/rule-editor.slint
 msgid "Add label"
 msgstr "新增標籤"
+
+#: ui/app.slint ui/remote-images.slint ui/shared-mailboxes.slint
+msgid "Add"
+msgstr "新增"
 
 #: ui/app.slint
 msgid "Move"
@@ -4572,6 +4912,14 @@ msgstr "傳送密碼"
 #: ui/app.slint
 msgid "Don't send"
 msgstr "不要傳送"
+
+#: ui/app.slint
+msgid "Remove this suggestion?"
+msgstr "要移除此建議嗎？"
+
+#: ui/app.slint
+msgid "Delete this contact?"
+msgstr "要刪除此聯絡人嗎？"
 
 #: ui/app.slint
 msgid "Mailbox startup failed"
@@ -4686,14 +5034,31 @@ msgstr "重新開始"
 msgid "Retry"
 msgstr "重試"
 
-#: ui/app.slint ui/device-sync.slint ui/dialogs/store-damage-dialog.slint
+#: ui/app.slint ui/device-sync.slint ui/dialogs/settings-dialog.slint
+#: ui/dialogs/store-damage-dialog.slint
 msgid "Copied"
 msgstr "已複製"
 
 #: ui/app.slint ui/components/copyable-diagnostic.slint
-#: ui/dialogs/store-damage-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/dialogs/store-damage-dialog.slint
 msgid "Copy diagnostics"
 msgstr "複製診斷資訊"
+
+#: ui/archive-by-date.slint
+msgid "Folders in the Archive"
+msgstr ""
+
+#: ui/archive-by-date.slint ui/translation.slint
+msgid "None"
+msgstr "無"
+
+#: ui/archive-by-date.slint
+msgid "One for each year"
+msgstr ""
+
+#: ui/archive-by-date.slint
+msgid "One for each month, inside its year"
+msgstr ""
 
 #: ui/auto-replies.slint
 msgid "Automatic replies are on"
@@ -4704,10 +5069,26 @@ msgstr "自動回覆已開啟"
 msgid "Turn off"
 msgstr "關閉"
 
+#: ui/calendars.slint
+msgid "Calendars of {}"
+msgstr "{} 的行事曆"
+
 #: ui/calendars.slint ui/components/account-calendars.slint
 #: ui/components/calendar.slint
 msgid "Calendars"
 msgstr "行事曆"
+
+#: ui/calendars.slint
+#, fuzzy
+#| msgid ""
+#| "The calendars on this account's server. New events go to the default one, "
+#| "and events only in calendars that don't sync stay on the server."
+msgid ""
+"The calendars shared along with this mailbox. Events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+"此帳號伺服器上的行事曆。新活動會新增到預設行事曆中，而僅存在於未同步行事曆中"
+"的活動會保留在伺服器上。"
 
 #: ui/calendars.slint
 msgid ""
@@ -4722,17 +5103,17 @@ msgid "Reading the calendars…"
 msgstr "正在讀取行事曆…"
 
 #: ui/calendars.slint
-msgctxt "calendar"
-msgid "Default"
-msgstr "預設"
-
-#: ui/calendars.slint
 msgid "No calendars"
 msgstr "沒有行事曆"
 
 #: ui/calendars.slint ui/dialogs/folder-dialog.slint
 msgid "New calendar"
 msgstr "新增行事曆"
+
+#: ui/calendars.slint
+msgctxt "calendar"
+msgid "Default"
+msgstr "預設"
 
 #: ui/calendars.slint
 msgid "Color…"
@@ -4757,6 +5138,7 @@ msgstr "選擇「{}」的顯示顏色。"
 #: ui/components/notice-toast.slint ui/components/rule-editor.slint
 #: ui/device-sync.slint ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/calendar-files-dialog.slint
 #: ui/dialogs/company-directory-dialog.slint
 #: ui/dialogs/contact-import-dialog.slint ui/dialogs/folder-dialog.slint
 #: ui/dialogs/import-dialog.slint ui/dialogs/oauth-setup-dialog.slint
@@ -4764,7 +5146,7 @@ msgstr "選擇「{}」的顯示顏色。"
 #: ui/dialogs/shortcut-editor.slint ui/dialogs/store-damage-dialog.slint
 #: ui/dialogs/unsubscribe-dialog.slint ui/link-services.slint ui/network.slint
 #: ui/older-encryption.slint ui/remote-images.slint ui/shared-mailboxes.slint
-#: ui/views/contacts-view.slint ui/views/files-view.slint
+#: ui/translation.slint ui/views/files-view.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Cancel"
 msgstr "取消"
@@ -4928,7 +5310,6 @@ msgstr[0] "{n} 個行事曆"
 msgid "JMAP"
 msgstr "JMAP"
 
-#. The longest label, kept whole in one row.
 #: ui/components/account-calendars.slint
 #: ui/dialogs/calendar-details-dialog.slint ui/dialogs/settings-dialog.slint
 #: ui/views/onboarding-view.slint
@@ -4974,12 +5355,28 @@ msgid "Connect Outlook calendar"
 msgstr "連線 Outlook 行事曆"
 
 #: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
+msgid "Add CalDAV calendar"
+msgstr "新增 CalDAV 行事曆"
+
+#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
 msgid "Invitations for events you create here are sent from {}."
 msgstr "您在此建立的活動邀請將由 {} 寄出。"
 
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
-msgid "Add CalDAV calendar"
-msgstr "新增 CalDAV 行事曆"
+#: ui/components/account-list-card.slint
+#: ui/components/account-mail-preferences.slint ui/components/calendar.slint
+#: ui/components/composer-fields.slint ui/components/email-templates.slint
+#: ui/components/notice-toast.slint ui/components/picker-card.slint
+#: ui/components/profile-controls.slint ui/components/rule-editor.slint
+#: ui/device-sync.slint ui/dialogs/attachment-preview-dialog.slint
+#: ui/dialogs/calendar-details-dialog.slint
+#: ui/dialogs/company-directory-dialog.slint ui/dialogs/compose-dialog.slint
+#: ui/dialogs/import-dialog.slint ui/dialogs/rendering-info-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/dialogs/shortcut-editor.slint
+#: ui/dialogs/store-damage-dialog.slint ui/dialogs/unsubscribe-dialog.slint
+#: ui/dialogs/when-dialog.slint ui/folder-roles.slint ui/shared-mailboxes.slint
+#: ui/views/files-view.slint ui/window-chrome.slint
+msgid "Close"
+msgstr "關閉"
 
 #: ui/components/account-mail-preferences.slint
 #: ui/components/composer-fields.slint ui/views/mail-reading-pane.slint
@@ -5162,11 +5559,11 @@ msgstr "電子郵件地址"
 msgid "alias@example.com"
 msgstr "alias@example.com"
 
-#: ui/components/account-mail-preferences.slint
+#: ui/components/account-mail-preferences.slint ui/new-sender-name.slint
 msgid "Sender name"
 msgstr "寄件者名稱"
 
-#: ui/components/account-mail-preferences.slint
+#: ui/components/account-mail-preferences.slint ui/new-sender-name.slint
 msgid "Name shown to recipients (optional)"
 msgstr "顯示給收件者的名稱（選填）"
 
@@ -5365,11 +5762,6 @@ msgid "Senders from other domains get no reply."
 msgstr "來自其他網域的寄件者不會收到回覆。"
 
 #: ui/components/account-mail-preferences.slint
-#: ui/dialogs/oauth-setup-dialog.slint ui/network.slint
-msgid "Saving…"
-msgstr "正在儲存…"
-
-#: ui/components/account-mail-preferences.slint
 msgid ""
 "OpenPGP protects message bodies and attachments. Digital signatures let "
 "recipients check who signed a message."
@@ -5519,10 +5911,6 @@ msgstr "將於明天 {} 再次檢查"
 msgid "Checking again {}"
 msgstr "將於 {} 再次檢查"
 
-#: ui/components/account-status.slint
-msgid "Sign in again on this device to keep getting mail."
-msgstr "請在此裝置上重新登入以繼續接收郵件。"
-
 #: ui/components/account-status.slint ui/dialogs/settings-dialog.slint
 msgctxt "two parts of a status line"
 msgid "{0} · {1}"
@@ -5540,7 +5928,7 @@ msgstr "{} · 正在自動重試"
 msgid "Account settings"
 msgstr "帳號設定"
 
-#: ui/components/account-status.slint
+#: ui/components/account-status.slint ui/views/files-view.slint
 msgid "Sign in again"
 msgstr "重新登入"
 
@@ -5802,6 +6190,7 @@ msgid "Filters only affect this agenda."
 msgstr "篩選器僅影響此議程。"
 
 #: ui/components/calendar-agenda.slint ui/components/calendar.slint
+#: ui/dialogs/calendar-files-dialog.slint
 msgid "{n} event"
 msgid_plural "{n} events"
 msgstr[0] "{n} 個活動"
@@ -6380,6 +6769,12 @@ msgid "Agenda"
 msgstr "議程"
 
 #: ui/components/calendar.slint
+#, fuzzy
+#| msgid "More contact actions"
+msgid "More calendar actions"
+msgstr "更多聯絡人動作"
+
+#: ui/components/calendar.slint
 msgid "Local time · {}"
 msgstr "本機時間 · {}"
 
@@ -6390,6 +6785,18 @@ msgstr "議程 · {}"
 #: ui/components/calendar.slint
 msgid "No events for this date"
 msgstr "此日期沒有活動"
+
+#: ui/components/calendar.slint
+#, fuzzy
+#| msgid "Import contacts…"
+msgid "Import events…"
+msgstr "匯入聯絡人…"
+
+#: ui/components/calendar.slint
+#, fuzzy
+#| msgid "Export mail…"
+msgid "Export a calendar…"
+msgstr "匯出郵件…"
 
 #. One event of a repeating series goes alone, or with all the others.
 #: ui/components/calendar.slint
@@ -6404,6 +6811,12 @@ msgstr "要刪除此活動嗎？"
 #: ui/components/calendar.slint
 msgid "Delete only this event, or every event in the series?"
 msgstr "只刪除此活動，還是刪除整個系列中的所有活動？"
+
+#: ui/components/calendar.slint
+#, fuzzy
+#| msgid "This event will be removed from your calendar."
+msgid "This event will be removed from the shared calendar."
+msgstr "此活動將從您的行事曆移除。"
 
 #: ui/components/calendar.slint
 msgid "This event will be removed from your calendar."
@@ -6473,6 +6886,51 @@ msgstr "{0}，淺色 {1}"
 #: ui/components/composer-actions.slint
 msgid "{0}, dark {1}"
 msgstr "{0}，深色 {1}"
+
+#. Menu for the current paragraph in the message being written.
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Alignment and direction"
+msgstr ""
+
+#. Align the paragraph to the edge where its writing starts.
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+#, fuzzy
+#| msgid "Automatic replies"
+msgid "Automatic alignment"
+msgstr "自動回覆"
+
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Align left"
+msgstr "靠左對齊"
+
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Align center"
+msgstr "置中對齊"
+
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Align right"
+msgstr "靠右對齊"
+
+#. Detect the writing direction from the paragraph's text.
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+#, fuzzy
+#| msgid "Automatic replies"
+msgid "Automatic direction"
+msgstr "自動回覆"
+
+#. Set the paragraph's writing direction, as in English.
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+#, fuzzy
+#| msgid "Close tabs to the right"
+msgid "Left to right"
+msgstr "關閉右側分頁"
+
+#. Set the paragraph's writing direction, as in Arabic.
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+#, fuzzy
+#| msgid "Reset to default"
+msgid "Right to left"
+msgstr "重設為預設"
 
 #: ui/components/composer-actions.slint
 msgid "Improving the text…"
@@ -6588,22 +7046,6 @@ msgid "Remove formatting"
 msgstr "清除格式"
 
 #: ui/components/composer-actions.slint ui/menu-bar.slint
-msgid "Align"
-msgstr "對齊"
-
-#: ui/components/composer-actions.slint ui/menu-bar.slint
-msgid "Align left"
-msgstr "靠左對齊"
-
-#: ui/components/composer-actions.slint ui/menu-bar.slint
-msgid "Align center"
-msgstr "置中對齊"
-
-#: ui/components/composer-actions.slint ui/menu-bar.slint
-msgid "Align right"
-msgstr "靠右對齊"
-
-#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Paragraph style"
 msgstr "段落樣式"
 
@@ -6717,7 +7159,7 @@ msgstr "檔案"
 msgid "Remove attachment"
 msgstr "移除附件"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/views/files-view.slint
 msgid "Remove link"
 msgstr "移除連結"
 
@@ -7153,10 +7595,6 @@ msgid "No dictionaries installed"
 msgstr "未安裝字典"
 
 #: ui/components/email-composer.slint
-msgid "Quoted text"
-msgstr "引用的文字"
-
-#: ui/components/email-composer.slint
 msgid "Hide the quoted message"
 msgstr "隱藏引用的訊息"
 
@@ -7217,16 +7655,8 @@ msgid "Attach files…"
 msgstr "附加檔案…"
 
 #: ui/components/email-composer.slint
-msgid "Discard changes to this signature?"
-msgstr "要捨棄對此簽名的變更嗎？"
-
-#: ui/components/email-composer.slint
 msgid "Discard this draft?"
 msgstr "要捨棄此草稿嗎？"
-
-#: ui/components/email-composer.slint
-msgid "What you changed since it was last saved won't be kept."
-msgstr "上次儲存後所做的變更將不會保留。"
 
 #: ui/components/email-composer.slint
 msgid "The message and its attachments will be removed from this composer."
@@ -7590,6 +8020,13 @@ msgid ""
 msgstr "您不在賓客名單中，因此主辦者可能不會列入您的回覆。"
 
 #: ui/components/invitation-card.slint
+#, fuzzy
+#| msgid ""
+#| "You aren't on the guest list, so the organizer may not count your answer."
+msgid "{} isn't on the guest list, so the organizer may not count the answer."
+msgstr "您不在賓客名單中，因此主辦者可能不會列入您的回覆。"
+
+#: ui/components/invitation-card.slint
 msgid "Not in your calendar yet. Answering adds it."
 msgstr "尚未加入您的行事曆。回覆後即會加入。"
 
@@ -7601,6 +8038,12 @@ msgstr "與 {} 時間重疊"
 msgid "At the same time as {} and one other event"
 msgid_plural "At the same time as {} and {n} other events"
 msgstr[0] "與 {} 及其他 {n} 個活動時間重疊"
+
+#: ui/components/invitation-card.slint
+#, fuzzy
+#| msgid "You answered the invitation"
+msgid "You can't answer this invitation for {}."
+msgstr "您回覆了邀請"
 
 #: ui/components/invitation-card.slint ui/dialogs/calendar-details-dialog.slint
 msgid "Accept"
@@ -7722,6 +8165,23 @@ msgstr "Scroll Lock"
 msgctxt "Keyboard key"
 msgid "Print Screen"
 msgstr "Print Screen"
+
+#: ui/components/label-row.slint
+msgid "Smart category"
+msgstr "智慧分類"
+
+#: ui/components/label-row.slint ui/components/settings-components.slint
+#: ui/views/mail-list-pane.slint
+msgid "{}, {}"
+msgstr "{}, {}"
+
+#: ui/components/label-row.slint ui/dialogs/shortcut-editor.slint
+msgid "Keyboard shortcut"
+msgstr "鍵盤快速鍵"
+
+#: ui/components/label-row.slint ui/views/mail-reading-pane.slint
+msgid "Edit label"
+msgstr "編輯標籤"
 
 #: ui/components/mail-security-fields.slint
 msgid "Manage trusted certificate"
@@ -7920,6 +8380,10 @@ msgstr "{} · 移動自 {}"
 #: ui/components/profile-controls.slint
 msgid "{} · in {}"
 msgstr "{} · 位於 {}"
+
+#: ui/components/profile-controls.slint
+msgid "Choose a profile for {}"
+msgstr "為 {} 選擇設定檔"
 
 #: ui/components/profile-controls.slint
 msgid "Choose profile"
@@ -8214,7 +8678,7 @@ msgstr "下列任一條件"
 msgid "New rule"
 msgstr "新增規則"
 
-#: ui/components/rule-editor.slint ui/dialogs/settings-dialog.slint
+#: ui/components/rule-editor.slint
 msgid "Edit rule"
 msgstr "編輯規則"
 
@@ -8446,10 +8910,6 @@ msgstr "或"
 msgid "{0}, no shortcut"
 msgstr "{0}，無快速鍵"
 
-#: ui/components/settings-components.slint ui/views/mail-list-pane.slint
-msgid "{}, {}"
-msgstr "{}, {}"
-
 #: ui/components/settings-components.slint
 msgid "Change shortcut"
 msgstr "變更快速鍵"
@@ -8614,7 +9074,8 @@ msgstr "所有帳號"
 msgid "All Inboxes"
 msgstr "所有收件匣"
 
-#: ui/components/sidebar.slint ui/views/mail-reading-pane.slint
+#: ui/components/sidebar.slint ui/dialogs/settings-dialog.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Labels"
 msgstr "標籤"
 
@@ -8804,26 +9265,6 @@ msgid "Dark · Primary button text"
 msgstr "深色 · 主要按鈕文字"
 
 #: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
-msgid "Theme"
-msgstr "佈景主題"
-
-#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
-msgid "Color scheme"
-msgstr "配色方案"
-
-#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
-msgid "System"
-msgstr "系統"
-
-#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
-msgid "Dark"
-msgstr "深色"
-
-#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
-msgid "Palette"
-msgstr "調色盤"
-
-#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
 #: ui/menu-bar.slint
 msgid "Default"
 msgstr "預設"
@@ -8839,6 +9280,10 @@ msgstr "自訂"
 #: ui/components/theme-editor.slint
 msgid "Custom palette"
 msgstr "自訂調色盤"
+
+#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
+msgid "Dark"
+msgstr "深色"
 
 #: ui/components/theme-editor.slint
 msgid "Unsaved changes"
@@ -8868,6 +9313,22 @@ msgstr "文字"
 msgid "Border"
 msgstr "邊框"
 
+#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
+msgid "Theme"
+msgstr "佈景主題"
+
+#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
+msgid "Color scheme"
+msgstr "配色方案"
+
+#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
+msgid "System"
+msgstr "系統"
+
+#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
+msgid "Palette"
+msgstr "調色盤"
+
 #: ui/components/theme-editor.slint
 msgid "Checked text contrast meets 4.5:1 · minimum {}:1"
 msgstr "檢查的文字對比符合 4.5:1 · 最低 {}:1"
@@ -8887,16 +9348,22 @@ msgid "Reset this palette"
 msgstr "重設此調色盤"
 
 #: ui/components/theme-editor.slint
-msgid "Revert"
-msgstr "還原"
-
-#: ui/components/theme-editor.slint
 msgid "Save palette"
 msgstr "儲存調色盤"
+
+#: ui/components/theme-editor.slint
+msgid "Revert"
+msgstr "還原"
 
 #: ui/components/time-field.slint
 msgid "Enter a time such as {}"
 msgstr "請輸入時間，例如 {}"
+
+#: ui/components/workspace-layout.slint
+#, fuzzy
+#| msgid "Sidebar"
+msgid "Sidebar width"
+msgstr "側邊欄"
 
 #: ui/components/workspace-layout.slint
 msgid "Newest first"
@@ -8946,10 +9413,24 @@ msgstr "縮放至符合大小"
 msgid "Fit to width"
 msgstr "符合寬度"
 
-#. The words on a scanner the app draws itself, as on iOS.
+#. The words on a scanner or a scan menu the app shows itself.
 #: ui/device-sync.slint
 msgid "Scan the QR code your other device shows."
 msgstr "請掃描您其他裝置顯示的 QR 碼。"
+
+#: ui/device-sync.slint
+msgid "Scan QR code"
+msgstr "掃描 QR 碼"
+
+#: ui/device-sync.slint
+msgid "Take a photo"
+msgstr ""
+
+#: ui/device-sync.slint
+#, fuzzy
+#| msgid "Choose date"
+msgid "Choose a picture"
+msgstr "選擇日期"
 
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "Unnamed device"
@@ -9155,10 +9636,6 @@ msgstr "輸入您其他裝置顯示的代碼，或使用您的復原碼。"
 #: ui/device-sync.slint
 msgid "Enter code"
 msgstr "輸入代碼"
-
-#: ui/device-sync.slint
-msgid "Scan QR code"
-msgstr "掃描 QR 碼"
 
 #: ui/device-sync.slint
 msgid "Show QR code"
@@ -9369,6 +9846,13 @@ msgstr "請在手機設定中開啟 Flectar Mail 的相機存取權以掃描 QR 
 
 #: ui/device-sync.slint
 msgid "The QR code scanner didn't start. Try again, or use a code instead."
+msgstr "QR 碼掃描器未啟動。請再試一次，或改用代碼。"
+
+#: ui/device-sync.slint
+#, fuzzy
+#| msgid "The QR code scanner didn't start. Try again, or use a code instead."
+msgid ""
+"There's no QR code in that picture. Try again with the whole code in view."
 msgstr "QR 碼掃描器未啟動。請再試一次，或改用代碼。"
 
 #: ui/device-sync.slint
@@ -9694,10 +10178,6 @@ msgid "Reminders are for every event in the series."
 msgstr "提醒適用於此系列中的每個活動。"
 
 #: ui/dialogs/calendar-details-dialog.slint
-msgid "MY RESPONSE"
-msgstr "我的回覆"
-
-#: ui/dialogs/calendar-details-dialog.slint
 msgid "Answer for only this event, or for every event in the series?"
 msgstr "只回覆此活動，還是回覆系列中的所有活動？"
 
@@ -9710,6 +10190,16 @@ msgstr "此活動"
 #: ui/dialogs/calendar-event-dialog.slint
 msgid "All events"
 msgstr "所有活動"
+
+#: ui/dialogs/calendar-details-dialog.slint
+#, fuzzy
+#| msgid "MY RESPONSE"
+msgid "RESPONSE"
+msgstr "我的回覆"
+
+#: ui/dialogs/calendar-details-dialog.slint
+msgid "MY RESPONSE"
+msgstr "我的回覆"
 
 #: ui/dialogs/calendar-details-dialog.slint
 msgid "Close calendar details"
@@ -9838,6 +10328,12 @@ msgid ""
 msgstr "此行事曆的同步已暫停。變更會等到您在「設定」中重新開啟同步後才會進行。"
 
 #: ui/dialogs/calendar-event-dialog.slint
+#, fuzzy
+#| msgid "No other folder to move this mail to."
+msgid "You don't have permission to invite people in this calendar."
+msgstr "沒有其他可移動此郵件的資料夾。"
+
+#: ui/dialogs/calendar-event-dialog.slint
 msgid "FROM"
 msgstr "開始"
 
@@ -9909,21 +10405,50 @@ msgstr "只變更此活動，還是變更系列中的所有活動？"
 msgid "Events changed on their own keep those changes."
 msgstr "個別變更過的活動會保留其變更。"
 
-#: ui/dialogs/calendar-event-dialog.slint
-msgid "Discard event changes?"
-msgstr "要捨棄活動變更嗎？"
+#: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/contact-import-dialog.slint
+msgid "Importing…"
+msgstr "正在匯入…"
 
-#: ui/dialogs/calendar-event-dialog.slint
-msgid "The event has not been saved."
-msgstr "活動尚未儲存。"
+#: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/contact-import-dialog.slint ui/dialogs/import-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Import"
+msgstr "匯入"
 
-#: ui/dialogs/calendar-event-dialog.slint
-msgid "Discard changes"
-msgstr "捨棄變更"
+#: ui/dialogs/calendar-files-dialog.slint
+#, fuzzy
+#| msgid "Export…"
+msgid "Exporting…"
+msgstr "匯出…"
 
-#: ui/dialogs/calendar-event-dialog.slint
-msgid "Keep editing"
-msgstr "繼續編輯"
+#: ui/dialogs/calendar-files-dialog.slint ui/dialogs/settings-dialog.slint
+msgid "Export"
+msgstr "匯出"
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid "{n} event can't go to Outlook and stays on this device"
+msgid_plural "{n} events can't go to Outlook and stay on this device"
+msgstr[0] ""
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid ""
+"Events the calendar already has stay as they are. Guests aren't imported, so "
+"nobody gets an email."
+msgstr ""
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid ""
+"This device has an Outlook calendar's events from about 3 months before you "
+"added it to about a year ahead. These are saved to an ICS file, with their "
+"guests and notes."
+msgstr ""
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid ""
+"The events of this calendar are saved to an ICS file, with their guests and "
+"notes."
+msgstr ""
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Copy the sign-in link and open it in your browser."
@@ -10020,7 +10545,7 @@ msgstr "啟用目錄搜尋"
 msgid "Write email"
 msgstr "撰寫郵件"
 
-#: ui/dialogs/company-directory-dialog.slint
+#: ui/dialogs/company-directory-dialog.slint ui/views/mail-reading-pane.slint
 msgid "Add to contacts"
 msgstr "新增至聯絡人"
 
@@ -10067,15 +10592,6 @@ msgstr "新聯絡人將儲存至 {}。"
 msgid "New contacts are saved on this device."
 msgstr "新聯絡人會儲存在此裝置上。"
 
-#: ui/dialogs/contact-import-dialog.slint
-msgid "Importing…"
-msgstr "正在匯入…"
-
-#: ui/dialogs/contact-import-dialog.slint ui/dialogs/import-dialog.slint
-#: ui/dialogs/settings-dialog.slint
-msgid "Import"
-msgstr "匯入"
-
 #: ui/dialogs/delete-question.slint
 msgid "Delete label?"
 msgstr "要刪除標籤嗎？"
@@ -10091,6 +10607,12 @@ msgstr "刪除行事曆？"
 #: ui/dialogs/delete-question.slint
 msgid "Delete saved search?"
 msgstr "要刪除已儲存的搜尋嗎？"
+
+#: ui/dialogs/delete-question.slint
+#, fuzzy
+#| msgid "New signature"
+msgid "Delete signature?"
+msgstr "新增簽名"
 
 #: ui/dialogs/delete-question.slint
 msgid "Delete folder?"
@@ -10136,12 +10658,66 @@ msgid "“{}” leaves the sidebar. The mail it finds stays where it is."
 msgstr "「{}」會從側邊欄移除。它找到的郵件仍會留在原處。"
 
 #: ui/dialogs/delete-question.slint
+msgid ""
+"“{}” will be deleted from this account. Messages you have already written "
+"keep it."
+msgstr ""
+
+#: ui/dialogs/delete-question.slint
 msgid "Delete “{}” and its contents from this device? This can't be undone."
 msgstr "要從此裝置刪除「{}」及其內容嗎？此操作無法復原。"
 
 #: ui/dialogs/delete-question.slint
 msgid "Delete “{}” and its contents from the mail server?"
 msgstr "要從郵件伺服器刪除「{}」及其內容嗎？"
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard event changes?"
+msgstr "要捨棄活動變更嗎？"
+
+#: ui/dialogs/discard-question.slint
+#, fuzzy
+#| msgid "Discard changes to this signature?"
+msgid "Discard changes to this contact?"
+msgstr "要捨棄對此簽名的變更嗎？"
+
+#: ui/dialogs/discard-question.slint
+#, fuzzy
+#| msgid "Discard changes to this signature?"
+msgid "Discard changes to this template?"
+msgstr "要捨棄對此簽名的變更嗎？"
+
+#: ui/dialogs/discard-question.slint
+#, fuzzy
+#| msgid "Discard changes to this signature?"
+msgid "Discard changes to this profile?"
+msgstr "要捨棄對此簽名的變更嗎？"
+
+#: ui/dialogs/discard-question.slint
+#, fuzzy
+#| msgid "Discard changes to this signature?"
+msgid "Discard changes to this rule?"
+msgstr "要捨棄對此簽名的變更嗎？"
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this signature?"
+msgstr "要捨棄對此簽名的變更嗎？"
+
+#: ui/dialogs/discard-question.slint
+msgid "The event has not been saved."
+msgstr "活動尚未儲存。"
+
+#: ui/dialogs/discard-question.slint
+msgid "What you changed since it was last saved won't be kept."
+msgstr "上次儲存後所做的變更將不會保留。"
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes"
+msgstr "捨棄變更"
+
+#: ui/dialogs/discard-question.slint
+msgid "Keep editing"
+msgstr "繼續編輯"
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Rename label"
@@ -10814,18 +11390,19 @@ msgstr "複製到"
 msgid "Move to"
 msgstr "移至"
 
+#. Many folders are found by searching, as the Move to list finds them.
 #: ui/dialogs/move-dialog.slint ui/folder-visibility.slint
 msgid "Search folders"
 msgstr "搜尋資料夾"
+
+#: ui/dialogs/move-dialog.slint ui/folder-visibility.slint
+msgid "No matching folders"
+msgstr "沒有相符的資料夾"
 
 #: ui/dialogs/move-dialog.slint ui/dialogs/settings-dialog.slint
 #: ui/folder-visibility.slint ui/views/files-view.slint
 msgid "Folders"
 msgstr "資料夾"
-
-#: ui/dialogs/move-dialog.slint ui/folder-visibility.slint
-msgid "No matching folders"
-msgstr "沒有相符的資料夾"
 
 #: ui/dialogs/oauth-setup-dialog.slint ui/views/onboarding-view.slint
 msgid "Sign-in settings"
@@ -10983,6 +11560,12 @@ msgid ""
 msgstr ""
 "在 Microsoft Entra 中為 Flectar Mail 註冊桌面應用程式，並將 http://localhost "
 "作為重新導向 URI。用戶端密碼請留空。"
+
+#: ui/dialogs/oauth-setup-dialog.slint
+msgid ""
+"To connect your calendar, enable the Google Calendar API and the CalDAV API "
+"too."
+msgstr ""
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid "Package name"
@@ -11882,9 +12465,13 @@ msgstr ""
 "桶 垃圾郵件 條件 動作"
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid ""
+#| "translation translate languages foreign deepl libretranslate ai model "
+#| "ollama lm studio always never"
 msgid ""
-"translation translate languages foreign deepl libretranslate ai model ollama "
-"lm studio always never"
+"translation translate languages foreign deepl microsoft azure libretranslate "
+"ai model ollama lm studio always never"
 msgstr ""
 "翻譯 翻譯 語言 外文 DeepL LibreTranslate AI 模型 Ollama LM Studio 總是 永不"
 
@@ -12817,6 +13404,10 @@ msgid "Cancel sign-in"
 msgstr "取消登入"
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Mail synchronization error: {}"
+msgstr "郵件同步錯誤：{}"
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Couldn't check mail · Retrying automatically"
 msgstr "無法檢查郵件 · 正在自動重試"
 
@@ -12888,10 +13479,6 @@ msgstr "隱藏帳號設定"
 #: ui/dialogs/settings-dialog.slint
 msgid "Show account settings"
 msgstr "顯示帳號設定"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Mail synchronization error: {}"
-msgstr "郵件同步錯誤：{}"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Signatures"
@@ -13109,7 +13696,7 @@ msgstr "Outlook 聯絡人"
 msgid "Google Contacts"
 msgstr "Google 聯絡人"
 
-#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/views/files-view.slint
 msgid "Disconnect"
 msgstr "中斷連接"
 
@@ -13277,10 +13864,6 @@ msgid ""
 "asks you to sign in securely."
 msgstr ""
 "密碼與 OAuth 權杖會保留在系統金鑰圈中。還原後的裝置會要求您安全地登入。"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Export"
-msgstr "匯出"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Delete all local data"
@@ -13721,30 +14304,6 @@ msgid "Could not save this profile. Check the name and try again."
 msgstr "無法儲存此設定檔。請檢查名稱後再試一次。"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Choose a profile for {}"
-msgstr "為 {} 選擇設定檔"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Folders of {}"
-msgstr "{} 的資料夾"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Shortcut for {}"
-msgstr "{} 的快速鍵"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Special folders of {}"
-msgstr "{} 的特殊資料夾"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Address books of {}"
-msgstr "{} 的通訊錄"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Calendars of {}"
-msgstr "{} 的行事曆"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Delete all local data?"
 msgstr "要刪除所有本機資料嗎？"
 
@@ -13854,6 +14413,12 @@ msgstr "此帳號的郵件僅儲存在此裝置上。請先匯出以保留備份
 #: ui/dialogs/settings-dialog.slint
 msgid "Messages on the mail server will not be deleted."
 msgstr "郵件伺服器上的訊息不會被刪除。"
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Drafts that are only on this device and messages waiting to be sent will be "
+"deleted."
+msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Remove account"
@@ -14048,8 +14613,8 @@ msgid "The system uses this key."
 msgstr "系統正在使用此鍵。"
 
 #: ui/dialogs/shortcut-editor.slint
-msgid "Keyboard shortcut"
-msgstr "鍵盤快速鍵"
+msgid "Shortcut for {}"
+msgstr "{} 的快速鍵"
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Press the keys for {0}"
@@ -14852,6 +15417,10 @@ msgid "{0} · {1}"
 msgstr "{0} · {1}"
 
 #: ui/folder-roles.slint
+msgid "Special folders of {}"
+msgstr "{} 的特殊資料夾"
+
+#: ui/folder-roles.slint
 msgid ""
 "Flectar Mail files mail in the folders your server marks for each purpose. "
 "Choose others if those aren't right."
@@ -14862,6 +15431,10 @@ msgstr ""
 #: ui/folder-roles.slint ui/folder-visibility.slint
 msgid "Reading the folders…"
 msgstr "正在讀取資料夾…"
+
+#: ui/folder-visibility.slint
+msgid "Folders of {}"
+msgstr "{} 的資料夾"
 
 #: ui/folder-visibility.slint
 msgid ""
@@ -14909,7 +15482,7 @@ msgstr "開啟 {}（{}）"
 msgid "Stop turning on {} ({})"
 msgstr "停止開啟 {}（{}）"
 
-#: ui/link-services.slint
+#: ui/link-services.slint ui/views/files-view.slint
 msgid "Finish signing in in your browser."
 msgstr "請在瀏覽器中完成登入。"
 
@@ -15113,6 +15686,13 @@ msgstr "在新視窗中開啟"
 msgid "Close window"
 msgstr "關閉尋找"
 
+#: ui/menu-bar.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Save search…"
+msgid "Save as .eml…"
+msgstr "儲存搜尋…"
+
 #: ui/menu-bar.slint
 msgid "Print…"
 msgstr ""
@@ -15181,6 +15761,12 @@ msgctxt "menu in a Mac's menu bar"
 msgid "Message"
 msgstr "訊息"
 
+#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Reply to"
+msgid "Reply to list"
+msgstr "回覆至"
+
 #: ui/menu-bar.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Forward as attachment"
@@ -15229,6 +15815,11 @@ msgstr ""
 msgctxt "menu in a Mac's menu bar"
 msgid "Help"
 msgstr ""
+
+#. {} is one or more email addresses, separated by commas.
+#: ui/models.slint ui/views/mail-reading-pane.slint
+msgid "Reply to {}"
+msgstr "回覆至 {}"
 
 #: ui/network.slint
 msgid "Kind of proxy"
@@ -15572,10 +16163,6 @@ msgid ""
 msgstr ""
 "允許的寄件者適用於您的所有帳號，而允許某個網域即允許該網域下的所有地址。"
 
-#: ui/remote-images.slint ui/shared-mailboxes.slint
-msgid "Add"
-msgstr "新增"
-
 #: ui/remote-images.slint
 msgid ""
 "Allowed senders take effect when you turn off loading images from all "
@@ -15681,6 +16268,18 @@ msgid "Check every account for new mail"
 msgstr "檢查所有帳號的新郵件"
 
 #: ui/shortcuts.slint
+#, fuzzy
+#| msgid "Could not save label: {}"
+msgid "Add or remove label {}"
+msgstr "無法儲存標籤：{}"
+
+#: ui/shortcuts.slint
+#, fuzzy
+#| msgid "Remove all"
+msgid "Remove all labels"
+msgstr "全部移除"
+
+#: ui/shortcuts.slint
 msgid "Previous message"
 msgstr "上一封郵件"
 
@@ -15744,6 +16343,12 @@ msgstr "此訊息過長，無法翻譯。"
 #: ui/translation.slint
 msgid "This message is already in {}."
 msgstr "此訊息已經是 {}。"
+
+#: ui/translation.slint
+#, fuzzy
+#| msgid "Messages aren't translated."
+msgid "Parts of this message weren't translated."
+msgstr "不會翻譯訊息。"
 
 #: ui/translation.slint
 msgid "The text changed while it was being translated. Translate it again."
@@ -15827,6 +16432,12 @@ msgstr ""
 
 #: ui/translation.slint
 msgid ""
+"Microsoft Translator translates with your Azure Translator key and receives "
+"the text you translate. It doesn't store the text or use it for training."
+msgstr ""
+
+#: ui/translation.slint
+msgid ""
 "Your LibreTranslate server, or libretranslate.com with a key, receives the "
 "text you translate."
 msgstr ""
@@ -15846,12 +16457,12 @@ msgid "Messages aren't translated."
 msgstr "不會翻譯訊息。"
 
 #: ui/translation.slint
-msgid "None"
-msgstr "無"
-
-#: ui/translation.slint
 msgid "AI model"
 msgstr "AI 模型"
+
+#: ui/translation.slint
+msgid "Region, if your resource is regional"
+msgstr ""
 
 #: ui/translation.slint
 msgid "Translates with {} on {}."
@@ -15872,6 +16483,12 @@ msgstr "正在檢查服務…"
 #: ui/translation.slint
 msgid "The service is ready."
 msgstr "服務已就緒。"
+
+#: ui/translation.slint
+#, fuzzy
+#| msgid "The translation service didn't accept the key."
+msgid "The translation service didn't accept the key or the region."
+msgstr "翻譯服務不接受此金鑰。"
 
 #: ui/translation.slint
 msgid "The language translations are written in."
@@ -16011,14 +16628,6 @@ msgid "Add to favorites"
 msgstr "加入我的最愛"
 
 #: ui/views/contacts-view.slint
-msgid "Remove this suggestion?"
-msgstr "要移除此建議嗎？"
-
-#: ui/views/contacts-view.slint
-msgid "Delete this contact?"
-msgstr "要刪除此聯絡人嗎？"
-
-#: ui/views/contacts-view.slint
 msgid "Remove suggestion"
 msgstr "移除建議"
 
@@ -16070,12 +16679,46 @@ msgid "Keep server version"
 msgstr "保留伺服器版本"
 
 #: ui/views/contacts-view.slint
+#, fuzzy
+#| msgid "NAME"
+msgid "LAST NAME"
+msgstr "名稱"
+
+#: ui/views/contacts-view.slint
+msgid "FIRST NAME"
+msgstr ""
+
+#: ui/views/contacts-view.slint
+msgid "MIDDLE NAME"
+msgstr ""
+
+#: ui/views/contacts-view.slint
+msgid "SECOND LAST NAME"
+msgstr ""
+
+#. What comes before a person's name, such as "Dr."
+#: ui/views/contacts-view.slint
+msgid "PREFIX"
+msgstr ""
+
+#. What comes after a person's name, such as "Jr."
+#: ui/views/contacts-view.slint
+msgid "SUFFIX"
+msgstr ""
+
+#: ui/views/contacts-view.slint
 msgid "NAME"
 msgstr "名稱"
 
 #: ui/views/contacts-view.slint
 msgid "Full name"
 msgstr "全名"
+
+#: ui/views/contacts-view.slint
+#, fuzzy
+#| msgid "Rename folder"
+msgid "More name fields"
+msgstr "重新命名資料夾"
 
 #: ui/views/contacts-view.slint
 msgid "Label"
@@ -16185,6 +16828,7 @@ msgstr "郵件附件"
 msgid "Connect storage"
 msgstr "連接儲存空間"
 
+#. A mailbox shared with the account has no OneDrive.
 #: ui/views/files-view.slint
 msgid "Server storage"
 msgstr "伺服器儲存空間"
@@ -16246,8 +16890,18 @@ msgid "Upload a file or create a folder to get started."
 msgstr "請上傳檔案或建立資料夾以開始使用。"
 
 #: ui/views/files-view.slint
+msgid "Connect OneDrive to browse and manage your files."
+msgstr ""
+
+#: ui/views/files-view.slint
 msgid "Select an account and connect its storage."
 msgstr "請選擇帳號並連接其儲存空間。"
+
+#: ui/views/files-view.slint
+#, fuzzy
+#| msgid "Connect another provider"
+msgid "Connect OneDrive"
+msgstr "連接其他供應商"
 
 #: ui/views/files-view.slint
 msgid "Upload or create a folder"
@@ -16292,6 +16946,20 @@ msgstr "圖片與文字會顯示在這裡。其他格式則可下載。"
 #: ui/views/files-view.slint
 msgid "Clear displayed activity"
 msgstr "清除顯示的活動"
+
+#: ui/views/files-view.slint
+msgid "This deletes the shortcut “{}”. What it leads to stays."
+msgstr ""
+
+#: ui/views/files-view.slint
+msgid ""
+"This deletes “{}” from a folder shared with you. Only its owner may be able "
+"to restore it."
+msgstr ""
+
+#: ui/views/files-view.slint
+msgid "“{}” moves to the OneDrive recycle bin."
+msgstr ""
 
 #: ui/views/files-view.slint
 msgid ""
@@ -16402,6 +17070,12 @@ msgstr ""
 #: ui/views/files-view.slint
 msgid "Destination folder"
 msgstr "目的地資料夾"
+
+#: ui/views/files-view.slint
+msgid ""
+"Enter an email address to invite someone. Without one, you get a link that "
+"anyone can open without signing in until you remove it."
+msgstr ""
 
 #: ui/views/files-view.slint
 msgid "Enter the recipient’s principal URL on this server."
@@ -16524,12 +17198,29 @@ msgid "Subscription changes are unavailable on this server version."
 msgstr "此伺服器版本不支援變更訂閱。"
 
 #: ui/views/files-view.slint
+#, fuzzy
+#| msgid "Create"
+msgid "Create link"
+msgstr "建立"
+
+#: ui/views/files-view.slint
 msgid "Uses the selected account’s saved credentials."
 msgstr "使用所選帳號已儲存的認證資訊。"
 
 #: ui/views/files-view.slint
 msgid "Storage URL"
 msgstr "儲存空間 URL"
+
+#: ui/views/files-view.slint
+#, fuzzy
+#| msgid "Connect another provider"
+msgid "Disconnect OneDrive?"
+msgstr "連接其他供應商"
+
+#: ui/views/files-view.slint
+msgid "One waiting change will be dropped. Nothing changes in OneDrive."
+msgid_plural "{} waiting changes will be dropped. Nothing changes in OneDrive."
+msgstr[0] ""
 
 #: ui/views/files-view.slint
 msgid "Transfers and operations"
@@ -16688,6 +17379,18 @@ msgstr "在新分頁中開啟"
 msgid "Open in new tab"
 msgstr "在新分頁中開啟"
 
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Summarize conversation"
+msgid "Stop ignoring conversation"
+msgstr "摘要會話"
+
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Close conversation"
+msgid "Ignore conversation"
+msgstr "關閉會話"
+
 #. Read out first for an unread message, as its dot comes first in the row.
 #: ui/views/mail-list-pane.slint
 msgctxt "state of one message"
@@ -16713,6 +17416,13 @@ msgstr "已回覆"
 #: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "No reply yet"
 msgstr "尚未回覆"
+
+#: ui/views/mail-list-pane.slint
+#, fuzzy
+#| msgid "Ignore"
+msgctxt "conversation"
+msgid "Ignored"
+msgstr "忽略"
 
 #: ui/views/mail-list-pane.slint
 msgid "{} messages in this conversation"
@@ -16749,6 +17459,20 @@ msgstr "此裝置上沒有符合的郵件。"
 #: ui/views/mail-reading-pane.slint
 msgid "Rendering message…"
 msgstr "正在呈現訊息…"
+
+#: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Open in new tabs"
+msgid "Open in contacts"
+msgstr "在新分頁中開啟"
+
+#: ui/views/mail-reading-pane.slint
+msgid "Copy email address"
+msgstr "複製電子郵件地址"
+
+#: ui/views/mail-reading-pane.slint
+msgid "Copy name and email address"
+msgstr "複製名稱與電子郵件地址"
 
 #. A label: the addresses Reply sends an answer to.
 #: ui/views/mail-reading-pane.slint
@@ -16803,26 +17527,15 @@ msgstr "回覆將傳送至 {}"
 msgid "Replies go to another domain: {}"
 msgstr "回覆將傳送到其他網域：{}"
 
-#. {} is one or more email addresses, separated by commas.
-#: ui/views/mail-reading-pane.slint
-msgid "Reply to {}"
-msgstr "回覆至 {}"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Copy email address"
-msgstr "複製電子郵件地址"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Copy name and email address"
-msgstr "複製名稱與電子郵件地址"
-
 #: ui/views/mail-reading-pane.slint
 msgid "Close message"
 msgstr "關閉訊息"
 
 #: ui/views/mail-reading-pane.slint
-msgid "May have gone out. Check Sent first."
-msgstr "可能已送出。請先檢查「已寄件」。"
+#, fuzzy
+#| msgid "This message has already been sent."
+msgid "May already have been sent"
+msgstr "此訊息已經傳送。"
 
 #. The send is tried again later. {} says why it hasn't gone out yet.
 #: ui/views/mail-reading-pane.slint
@@ -16878,6 +17591,14 @@ msgid "View plain text"
 msgstr "檢視純文字"
 
 #: ui/views/mail-reading-pane.slint
+msgid "Undo text encoding repair"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Repair text encoding"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
 msgid "Use message appearance"
 msgstr "使用訊息外觀"
 
@@ -16906,12 +17627,32 @@ msgid "Unsubscribe…"
 msgstr "取消訂閱…"
 
 #: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "{n} new contact"
+#| msgid_plural "{n} new contacts"
+msgid "Open sender in contacts"
+msgstr "{n} 位新聯絡人"
+
+#: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Add to contacts"
+msgid "Add sender to contacts"
+msgstr "新增至聯絡人"
+
+#: ui/views/mail-reading-pane.slint
 msgid "Unblock sender"
 msgstr "解除封鎖寄件者"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Block sender…"
 msgstr "封鎖寄件者…"
+
+#: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Rule applied to one message."
+#| msgid_plural "Rule applied to {0} messages."
+msgid "Ignore replies to this message"
+msgstr "規則已套用至 {0} 封郵件。"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Create rule…"
@@ -16942,14 +17683,6 @@ msgid "Available labels"
 msgstr "可用標籤"
 
 #: ui/views/mail-reading-pane.slint
-msgid "Smart category"
-msgstr "智慧分類"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Edit label"
-msgstr "編輯標籤"
-
-#: ui/views/mail-reading-pane.slint
 msgid "No matching labels"
 msgstr "沒有相符的標籤"
 
@@ -16978,17 +17711,12 @@ msgid "Retry images"
 msgstr "重試載入圖片"
 
 #: ui/views/mail-reading-pane.slint
+msgid "Some images can't be shown here because of their size or number."
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
 msgid "Reload message"
 msgstr "重新載入訊息"
-
-#: ui/views/mail-reading-pane.slint
-msgid ""
-"This message couldn't be downloaded. Check the connection and try again."
-msgstr "無法下載此郵件。請檢查連線後重試。"
-
-#: ui/views/mail-reading-pane.slint
-msgid "This message couldn't be downloaded."
-msgstr "無法下載此郵件。"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Remote images were blocked to protect your privacy."
@@ -17015,8 +17743,8 @@ msgid "Blocked image"
 msgstr "已封鎖圖片"
 
 #: ui/views/mail-reading-pane.slint
-msgid "Image exceeds limits"
-msgstr "圖片超出限制"
+msgid "Image can't be shown here"
+msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Image unavailable"
@@ -17050,7 +17778,7 @@ msgstr "訊息送達時的原始樣貌"
 msgid "Save…"
 msgstr "儲存…"
 
-#. A picture in the message, opened or saved like an attachment.
+#. A picture opens and saves like an attachment, or opens in the browser.
 #: ui/views/mail-reading-pane.slint
 msgid "Open image"
 msgstr "開啟圖片"
@@ -17246,6 +17974,21 @@ msgstr "留空即可從您的電子郵件網域透過自動探索尋找。"
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "還原"
+
+#~ msgid ""
+#~ "Your message may have gone out, but the mail server didn't confirm it. "
+#~ "Check Sent before you send it again."
+#~ msgstr ""
+#~ "您的訊息可能已寄出，但郵件伺服器未確認。重新傳送前請檢查「已寄件」。"
+
+#~ msgid "May have gone out. Check Sent first."
+#~ msgstr "可能已送出。請先檢查「已寄件」。"
+
+#~ msgid "Image exceeds limits"
+#~ msgstr "圖片超出限制"
+
+#~ msgid "Align"
+#~ msgstr "對齊"
 
 #~ msgid "Bold · Ctrl+B"
 #~ msgstr "粗體 · Ctrl+B"
