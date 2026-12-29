@@ -30,19 +30,26 @@ const SIGN_IN_ARGUMENT: &str = "--sign-in";
 ///
 /// macOS ends the agent's process when the agent is unregistered, so the app
 /// can't be that process: turning "Start automatically" off would close it.
+///
+/// Up to beta 2 it was. macOS keeps such an entry's arguments after an update
+/// and starts the app itself, which then opens the app anew in the same way,
+/// so that the entry can move to the agent's present name.
 #[cfg(target_os = "macos")]
 pub(crate) fn run_agent_if_requested() -> Option<i32> {
     let mut arguments = std::env::args_os().skip(1);
-    if arguments.next()? != SIGN_IN_ARGUMENT || arguments.next().is_some() {
+    let argument = arguments.next()?;
+    let former = argument == BACKGROUND_ARGUMENT && imp::started_as_former_agent();
+    if !(former || argument == SIGN_IN_ARGUMENT) || arguments.next().is_some() {
         return None;
     }
-    Some(match agent::open_app() {
-        Ok(()) => 0,
+    match agent::open_app() {
+        Ok(()) => Some(0),
         Err(error) => {
             agent::log(&format!("could not open Flectar Mail at sign-in: {error}"));
-            1
+            // Started as the app, it can still be the app.
+            (!former).then_some(1)
         }
-    })
+    }
 }
 
 /// Whether this installation can register a sign-in entry.
@@ -1073,11 +1080,16 @@ mod login_item {
             })
     }
 
+    /// Whether launchd started this process as the agent under its former
+    /// name. It names the agent in the environment.
+    pub(super) fn started_as_former_agent() -> bool {
+        std::env::var_os("XPC_SERVICE_NAME").is_some_and(|name| name == FORMER.0)
+    }
+
     pub(super) fn move_to_present_name() -> io::Result<()> {
-        // macOS ends the process of an agent that is unregistered. Up to beta
-        // 2 that process was the app, so one started that way waits for the
-        // next start. launchd names the agent in the environment.
-        if std::env::var_os("XPC_SERVICE_NAME").is_some_and(|name| name == FORMER.0) {
+        // macOS ends the process of an agent that is unregistered. This one is
+        // the app only if it could not be opened anew.
+        if started_as_former_agent() {
             return Ok(());
         }
         // The installed app moves the entry later.
