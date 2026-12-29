@@ -2370,11 +2370,11 @@ fn measure_email(email: &mut PreparedEmail, size: (u32, u32, u32, u32, u32), zoo
 }
 
 fn content_surface_width(document: &HtmlDocument, viewport: f32) -> f32 {
-    // The page is a whole number of device pixels wide. At a fractional scale
-    // that can be enough more than the viewport for its boxes, which end on
-    // whole logical pixels, to reach one past it.
+    // The page is a whole number of device pixels wide, which at a fractional
+    // scale can be a little more than the viewport. Its boxes end on whole
+    // device pixels, so one that is wider than the page is so by at least one.
     let page = document.viewport();
-    let page = (page.window_size.0 as f32 / page.scale()).round();
+    let page = (page.window_size.0 as f32 + 0.5) / page.scale();
     let mut width = viewport;
     // Only laid out boxes count. A section closed again keeps the geometry its
     // content had while open, and the document's own children still reach it.
