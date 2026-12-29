@@ -91,10 +91,12 @@ the one `primaryAccounts` names for `urn:ietf:params:jmap:calendars`
 ## Scheduling
 
 - The user's scheduling addresses are the `mailto:` addresses of their
-  participant identities (ParticipantIdentity/get, `calendarAddress`),
-  refreshed when unknown or a day old. A server with none schedules for no
-  one, and the app mails invitations and answers itself, as for a CalDAV
-  server that doesn't schedule.
+  participant identities (ParticipantIdentity/get, `calendarAddress`), asked
+  for in the request each sync makes for changes and stored when they changed.
+  A server that starts or stops scheduling counts from the next sync on. One
+  with none schedules for no one, and the app mails invitations and answers
+  itself, as for a CalDAV server that doesn't schedule. A shared account's
+  server is asked whose account it is when that is unknown or a day old.
 - Whether the server tells the guests of a change is decided when the change
   is made and kept with it (`calendar_events.server_schedules`, and the
   queued answers and occurrence changes), so an address learned meanwhile

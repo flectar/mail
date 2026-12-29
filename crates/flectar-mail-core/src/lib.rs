@@ -13586,21 +13586,6 @@ impl Core {
             }
         }
 
-        // Whether its server or this app invites the guests is decided
-        // below, by what the server last said of its scheduling. One that
-        // said a while ago it schedules for no one may have started to, and
-        // one whose participant identities changed may have stopped.
-        if !args.attendees.is_empty() {
-            caldav::task::recheck_scheduling_for_meeting(
-                &self.calendar_db,
-                &self.db,
-                &self.credentials,
-                account_id,
-                args.calendar_id,
-            )
-            .await;
-        }
-
         let uid = format!("{}-{}@flectar-mail", now_ms(), crate::mime::rand_token());
         let attendees: Vec<EventAttendee> = args
             .attendees
@@ -13836,7 +13821,7 @@ impl Core {
             _ => return Err(CoreError::Other("invalid RSVP response".into())),
         };
         let event_id = args.event_id;
-        let (row, invited, held_by, held_series, (scheduling, to_send_by), default) = self
+        let (row, invited, held_by, held_series, scheduling, default) = self
             .calendar_db
             .read(move |conn| {
                 let mut row = repo::calendar::sync_row_for(conn, event_id)?
@@ -13852,17 +13837,8 @@ impl Core {
                     .filter(|_| row.caldav_href.is_some())
                     .or(held_series.as_ref().map(|(_, calendar_id)| *calendar_id));
                 let (held_by, scheduling) = calendar_in(conn, held_in)?;
-                // Who tells the organizer goes by an answer still current.
-                let to_send_by = scheduling_to_send_by(conn, held_by.as_ref())?;
                 let default = repo::caldav::default_calendar(conn, row.event.account_id)?;
-                Ok((
-                    row,
-                    invited,
-                    held_by,
-                    held_series,
-                    (scheduling, to_send_by),
-                    default,
-                ))
+                Ok((row, invited, held_by, held_series, scheduling, default))
             })
             .await?;
         if !event_edit::may_answer(&row.event, held_by.as_ref()) {
@@ -13897,16 +13873,9 @@ impl Core {
         };
 
         let answering = Answering::of(&account, &identities, &ev.attendees, scheduling.as_ref());
-        // An account that can't mail leaves the organizer to its server by
-        // the answer it has, outdated or not: no one else could tell them.
-        let route_by = if config.sends_mail() {
-            to_send_by
-        } else {
-            scheduling.clone()
-        };
         let route = AnswerRoute::of(
             held_by.as_ref(),
-            route_by.as_ref(),
+            scheduling.as_ref(),
             invitation
                 .as_deref()
                 .is_some_and(calendar::client_schedules),
@@ -14126,31 +14095,6 @@ impl Core {
             return Err(CoreError::Other("event must end after it starts".into()));
         }
         let event_id = args.event_id;
-        // Guests the edit adds are invited as below, as for a new meeting
-        // (see `create_event_with_details`).
-        if args.notify && !args.attendees.is_empty() {
-            let before = self
-                .calendar_db
-                .read(move |conn| repo::calendar::get(conn, event_id))
-                .await?;
-            if let Some(before) = before
-                && args.attendees.iter().any(|guest| {
-                    !before
-                        .attendees
-                        .iter()
-                        .any(|had| had.email.trim().eq_ignore_ascii_case(guest.email.trim()))
-                })
-            {
-                caldav::task::recheck_scheduling_for_meeting(
-                    &self.calendar_db,
-                    &self.db,
-                    &self.credentials,
-                    before.account_id,
-                    before.calendar_id,
-                )
-                .await;
-            }
-        }
         let (stored, calendar, scheduling) = self.edit_context(event_id).await?;
         let existing = stored.event.clone();
         // An event without a title may stay so, as it came.
@@ -14262,16 +14206,11 @@ impl Core {
             let mut after = stored.clone();
             after.event.attendees = guests_after_edit(&existing.attendees, &args.attendees);
             // As the push is to go (see [`Self::queue_cal_push`]).
-            let to_send_by = calendar.clone();
-            let to_send_by = self
-                .calendar_db
-                .read(move |conn| scheduling_to_send_by(conn, to_send_by.as_ref()))
-                .await?;
             let server_schedules = stored.server_schedules
                 || event_edit::server_schedules(
                     &after.event,
                     calendar.as_ref(),
-                    to_send_by.as_ref(),
+                    scheduling.as_ref(),
                     false,
                 );
             if !guests_of(
@@ -14709,7 +14648,7 @@ impl Core {
         own: Option<OwnChange>,
         tell: bool,
     ) -> Result<()> {
-        let (row, calendar, _) = edit_context_in(conn, event_id)?;
+        let (row, calendar, scheduling) = edit_context_in(conn, event_id)?;
         let mut copy = caldav::push::edited_copy(&row, email)
             .ok_or_else(|| CoreError::NotFound("series".into()))?;
         if let Some(own) = own {
@@ -14726,7 +14665,7 @@ impl Core {
                     && event_edit::server_schedules(
                         &row.event,
                         calendar.as_ref(),
-                        scheduling_to_send_by(conn, calendar.as_ref())?.as_ref(),
+                        scheduling.as_ref(),
                         false,
                     ),
             };
@@ -14826,7 +14765,7 @@ impl Core {
                 let tx = conn.transaction()?;
                 let result = (|| {
                     let conn = &tx;
-                    let (row, calendar, _) = edit_context_in(conn, event_id)?;
+                    let (row, calendar, scheduling) = edit_context_in(conn, event_id)?;
                     if calendar.as_ref().is_some_and(|calendar| calendar.read_only) {
                         return Err(CoreError::Other("calendar is read-only".into()));
                     }
@@ -14868,7 +14807,7 @@ impl Core {
                             && event_edit::server_schedules(
                                 &row.event,
                                 calendar.as_ref(),
-                                scheduling_to_send_by(conn, calendar.as_ref())?.as_ref(),
+                                scheduling.as_ref(),
                                 false,
                             ),
                     };
@@ -14975,13 +14914,8 @@ impl Core {
         event_edit::check_deletion(ev, calendar.as_ref())?;
         let tell =
             notify || (ev.is_local && !event_edit::is_over(ev, row.ical_raw.as_deref(), now_ms()));
-        let to_send_by = calendar.clone();
-        let to_send_by = self
-            .calendar_db
-            .read(move |conn| scheduling_to_send_by(conn, to_send_by.as_ref()))
-            .await?;
         let server_tells =
-            tell && event_edit::server_schedules(ev, calendar.as_ref(), to_send_by.as_ref(), true);
+            tell && event_edit::server_schedules(ev, calendar.as_ref(), scheduling.as_ref(), true);
         if notify && ev.is_local && !ev.attendees.is_empty() {
             let account_id = ev.account_id;
             let (account, own) = self
@@ -16275,8 +16209,7 @@ impl Core {
         event_id: i64,
         deletion: bool,
     ) -> Result<bool> {
-        let (row, calendar, _) = edit_context_in(conn, event_id)?;
-        let scheduling = scheduling_to_send_by(conn, calendar.as_ref())?;
+        let (row, calendar, scheduling) = edit_context_in(conn, event_id)?;
         Ok(event_edit::server_schedules(
             &row.event,
             calendar.as_ref(),
@@ -20190,24 +20123,6 @@ fn edit_context_in(
     repo::jmap_calendars::mark_private(conn, std::slice::from_mut(&mut row.event))?;
     let (calendar, scheduling) = calendar_in(conn, row.event.calendar_id)?;
     Ok((row, calendar, scheduling))
-}
-
-/// What the server of `calendar` said of its scheduling, to decide by
-/// whether it is to tell a meeting's people of a change (see
-/// [`event_edit::server_schedules`]): none once that answer is known to be
-/// outdated, as its participant identities changed since (see
-/// [`repo::caldav::identities_seen`]), until it is asked again. It may no
-/// longer schedule for them, and this app tells them then, rather than no one.
-fn scheduling_to_send_by(
-    conn: &rusqlite::Connection,
-    calendar: Option<&Calendar>,
-) -> Result<Option<caldav::discovery::Scheduling>> {
-    let Some(calendar) = calendar else {
-        return Ok(None);
-    };
-    Ok(repo::caldav::scheduling(conn, calendar.connection_id)?
-        .filter(|(_, checked_at)| *checked_at != 0)
-        .map(|(scheduling, _)| scheduling))
 }
 
 /// The calendar `calendar_id` and what its server said of its scheduling.
@@ -30785,13 +30700,7 @@ mod invitation_tests {
                                 addresses: vec!["me@test.dev".into()],
                             };
                             let connection = repo::caldav::get_connection(conn, 5)?.unwrap();
-                            repo::caldav::set_scheduling(
-                                conn,
-                                &connection,
-                                &owner,
-                                None,
-                                now_ms(),
-                            )?;
+                            repo::caldav::set_scheduling(conn, &connection, &owner, now_ms())?;
                             Ok(())
                         })
                         .await
@@ -30881,7 +30790,7 @@ mod invitation_tests {
                     addresses: vec!["me@test.dev".into()],
                 };
                 let connection = repo::caldav::get_connection(conn, 5)?.unwrap();
-                repo::caldav::set_scheduling(conn, &connection, &owner, None, now_ms())?;
+                repo::caldav::set_scheduling(conn, &connection, &owner, now_ms())?;
                 Ok(())
             })
             .await
@@ -32961,80 +32870,44 @@ mod invitation_tests {
         assert_eq!(queued[3].1.get("schedule"), None);
     }
 
-    /// A JMAP server whose answer that it schedules for the guest is known
-    /// to be outdated, as its participant identities changed since, may no
-    /// longer: this app tells the organizer of the answer, and the server is
-    /// asked not to, rather than no one telling them.
+    /// An event goes with the change that tells its server: one that can't be
+    /// queued leaves it as it was, rather than gone here and still there.
     #[tokio::test]
-    async fn an_outdated_jmap_answer_leaves_the_organizer_to_this_apps_mail() {
+    async fn an_event_whose_deletion_cant_be_queued_stays() {
         let (core, _temp, id) = invited().await;
         let event = invitations(&core, id).await[0].id;
         held_by(&core, event, CalendarConnectionKind::Jmap).await;
         core.calendar_db
             .write(|conn| {
-                conn.execute(
-                    "UPDATE calendar_connections
-                     SET auto_schedule = 1, schedule_addresses = '[\"me@test.dev\"]',
-                         schedule_checked_at = 0
-                     WHERE id = 5",
-                    [],
+                conn.execute_batch(
+                    "CREATE TRIGGER no_deletion BEFORE INSERT ON pending_actions
+                     WHEN NEW.kind = 'cal_delete'
+                     BEGIN SELECT RAISE(ABORT, 'disk full'); END",
                 )?;
                 Ok(())
             })
             .await
             .unwrap();
-        core.rsvp_event(answer(event, "accepted", None))
-            .await
-            .unwrap();
-        assert_eq!(drafts(&core).await, 1, "this app tells the organizer");
-        let queued = queued_answers(&core).await;
-        assert_eq!(queued.len(), 1);
-        assert_eq!(
-            queued[0].1.get("schedule"),
-            None,
-            "the server is asked not to"
-        );
-    }
-
-    /// An account that can't mail leaves the answer to the organizer to the
-    /// JMAP server that said it schedules for the guest, even when that
-    /// answer is known to be outdated: no one else could tell them.
-    #[tokio::test]
-    async fn an_account_that_cant_mail_leaves_the_organizer_to_its_server() {
-        let (core, _temp, id) = invited().await;
-        let event = invitations(&core, id).await[0].id;
-        held_by(&core, event, CalendarConnectionKind::Jmap).await;
-        core.db
-            .write(|conn| {
-                conn.execute("UPDATE accounts SET smtp_host = '' WHERE id = 1", [])?;
-                Ok(())
-            })
-            .await
-            .unwrap();
+        let deleted = || async {
+            core.calendar_db
+                .read(move |conn| {
+                    Ok(conn.query_row(
+                        "SELECT deleted FROM calendar_events WHERE id = ?1",
+                        [event],
+                        |row| row.get::<_, bool>(0),
+                    )?)
+                })
+                .await
+                .unwrap()
+        };
+        core.delete_event(event, false).await.unwrap_err();
+        assert!(!deleted().await);
         core.calendar_db
-            .write(|conn| {
-                conn.execute(
-                    "UPDATE calendar_connections
-                     SET auto_schedule = 1, schedule_addresses = '[\"me@test.dev\"]',
-                         schedule_checked_at = 0
-                     WHERE id = 5",
-                    [],
-                )?;
-                Ok(())
-            })
+            .write(|conn| Ok(conn.execute_batch("DROP TRIGGER no_deletion")?))
             .await
             .unwrap();
-        core.rsvp_event(answer(event, "accepted", None))
-            .await
-            .unwrap();
-        assert_eq!(drafts(&core).await, 0, "this app can't tell the organizer");
-        let queued = queued_answers(&core).await;
-        assert_eq!(queued.len(), 1);
-        assert_eq!(
-            queued[0].1.get("schedule"),
-            Some(&serde_json::Value::Bool(true)),
-            "the server is asked to"
-        );
+        core.delete_event(event, false).await.unwrap();
+        assert!(deleted().await);
     }
 
     /// Has the organizer of `event` hear by mail that it is accepted, as

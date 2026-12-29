@@ -212,55 +212,46 @@ const OWNER: &str = "urn:ietf:params:jmap:principals:owner";
 /// as this app's events name people by email. It sends the scheduling
 /// messages of a change it is asked to (section 5.9.2), which it can only do
 /// for those. A server that names none schedules for no one.
-///
-/// With it, the state of the participant identities it read them from, when
-/// the server tells it: a change of that state asks again (see
-/// [`repo::caldav::identities_seen`]).
-pub(crate) async fn scheduling(c: &ConnectedClient) -> Result<(Scheduling, Option<String>)> {
+pub(crate) async fn scheduling(c: &ConnectedClient) -> Result<Scheduling> {
     let remote = remote_account(c).ok_or_else(not_offered)?;
-    let (mut addresses, state): (Vec<String>, _) = if c.shared {
-        (owner_address(c, &remote).await?.into_iter().collect(), None)
+    let addresses: Vec<String> = if c.shared {
+        owner_address(c, &remote).await?.into_iter().collect()
     } else {
-        let get = json!({"accountId": remote, "ids": null, "properties": ["calendarAddress"]});
         let answer = c
-            .calls(&USING, vec![(IDENTITIES, get)])
+            .calls(&USING, vec![identities_call(&remote)])
             .await
             .map_err(client::map_error)?
             .remove(0);
-        let state = identities_state(&answer);
-        let addresses = answered(IDENTITIES, answer)?
-            .iter()
-            .filter_map(|identity| identity["calendarAddress"].as_str())
-            .filter_map(email_of)
-            .collect();
-        (addresses, state)
+        return scheduling_of(answer);
     };
+    Ok(scheduling_for(addresses))
+}
+
+/// The call that asks for the user's participant identities in the account
+/// `remote`.
+fn identities_call(remote: &str) -> (&'static str, Value) {
+    let get = json!({"accountId": remote, "ids": null, "properties": ["calendarAddress"]});
+    (IDENTITIES, get)
+}
+
+/// How the server schedules for the user, by its `answer` to
+/// [`identities_call`].
+fn scheduling_of(answer: Answer) -> Result<Scheduling> {
+    let addresses = answered(IDENTITIES, answer)?
+        .iter()
+        .filter_map(|identity| identity["calendarAddress"].as_str())
+        .filter_map(email_of)
+        .collect();
+    Ok(scheduling_for(addresses))
+}
+
+/// Scheduling for `addresses`, or for no one without any.
+fn scheduling_for(mut addresses: Vec<String>) -> Scheduling {
     addresses.sort();
     addresses.dedup();
-    Ok((
-        Scheduling {
-            auto_schedule: !addresses.is_empty(),
-            addresses,
-        },
-        state,
-    ))
-}
-
-/// A ParticipantIdentity/get of none of them, which tells only their
-/// state, for the account `remote` (see [`identities_state`]).
-fn identities_probe(remote: &str) -> (&'static str, Value) {
-    (IDENTITIES, json!({"accountId": remote, "ids": []}))
-}
-
-/// The state of the participant identities that the answer to a
-/// ParticipantIdentity/get tells, if any.
-fn identities_state(answer: &Answer) -> Option<String> {
-    match answer {
-        Answer::Done(response) => response["state"]
-            .as_str()
-            .filter(|state| !state.is_empty())
-            .map(str::to_owned),
-        _ => None,
+    Scheduling {
+        auto_schedule: !addresses.is_empty(),
+        addresses,
     }
 }
 
@@ -2307,23 +2298,19 @@ impl Source<'_> {
             synced.changed |= self.list_events(&known).await?;
             return Ok(synced);
         };
-        // One request asks for the changes of both. It asks too for the
-        // state of the user's participant identities, a change of which may
-        // change whom the server schedules for. A shared account's server
-        // schedules for its owner (see `scheduling`).
+        // One request asks for the changes of both, and whom the server
+        // schedules for, which a shared account's server says otherwise (see
+        // [`scheduling`]).
         let mut calls = self.change_calls(&CALENDARS, &calendar_state, 0);
         calls.extend(self.change_calls(&EVENTS, &event_state, 3));
         if !self.c.shared {
-            calls.push(identities_probe(self.remote));
+            calls.push(identities_call(self.remote));
         }
         let mut answers = self.calls(calls).await?.into_iter();
         let calendars = read_changes(&CALENDARS, &mut answers)?;
         let events = read_changes(&EVENTS, &mut answers)?;
-        if let Some(state) = answers.next().as_ref().and_then(identities_state) {
-            let connection_id = self.connection.id;
-            self.db
-                .write(move |conn| repo::caldav::identities_seen(conn, connection_id, &state))
-                .await?;
+        if let Some(identities) = answers.next() {
+            self.keep_scheduling(identities).await?;
         }
         let (put, widened) = match calendars {
             Some(calendars) if !calendars.more => self.store_calendars(calendars, false).await?,
@@ -2354,6 +2341,35 @@ impl Source<'_> {
             synced.changed |= self.list_events(&known).await?;
         }
         Ok(synced)
+    }
+
+    /// Keeps whom the server schedules for, by its answer `identities` to
+    /// [`identities_call`], when that changed, as once an administrator turns
+    /// scheduling on. One that fails to say leaves what it last said.
+    async fn keep_scheduling(&self, identities: Answer) -> Result<()> {
+        let said = match scheduling_of(identities) {
+            Ok(said) => said,
+            Err(error) => {
+                tracing::debug!(%error, "calendars came without whom their server schedules for");
+                return Ok(());
+            }
+        };
+        let connection_id = self.connection.id;
+        let kept = self
+            .db
+            .read(move |conn| repo::caldav::scheduling(conn, connection_id))
+            .await?;
+        if kept.is_some_and(|(kept, _)| kept == said) {
+            return Ok(());
+        }
+        self.db
+            .write(move |conn| {
+                if let Some(connection) = repo::caldav::get_connection(conn, connection_id)? {
+                    repo::caldav::set_scheduling(conn, &connection, &said, now_ms())?;
+                }
+                Ok(())
+            })
+            .await
     }
 
     /// A /changes call of `kind` since `since` and gets of what it created
@@ -3258,7 +3274,7 @@ mod tests {
             auto_schedule: true,
             addresses: vec!["jane.doe@example.com".to_owned()],
         };
-        assert!(repo::caldav::set_scheduling(&conn, &connection, &scheduling, None, 1).unwrap());
+        assert!(repo::caldav::set_scheduling(&conn, &connection, &scheduling, 1).unwrap());
         assert!(give_way(&conn, &connection, &logins).unwrap());
         assert!(
             repo::jmap_calendars::standing_by(&conn, 1, "https://jmap.example.com", "u1").unwrap()
@@ -3277,7 +3293,7 @@ mod tests {
         assert!(!syncs_the_same(&conn, &team, "https://jmap.example.com", &logins).unwrap());
         // A sync that asked as it was, before the edit, doesn't bring the
         // old principal's addresses back.
-        assert!(!repo::caldav::set_scheduling(&conn, &connection, &scheduling, None, 2).unwrap());
+        assert!(!repo::caldav::set_scheduling(&conn, &connection, &scheduling, 2).unwrap());
         assert!(repo::caldav::scheduling(&conn, team.id).unwrap().is_none());
         assert!(!syncs_the_same(&conn, &team, "https://jmap.example.com", &logins).unwrap());
         // As on another principal or server.
@@ -3292,9 +3308,7 @@ mod tests {
             },
         ] {
             repo::caldav::update_connection(&conn, &connection).unwrap();
-            assert!(
-                repo::caldav::set_scheduling(&conn, &connection, &scheduling, None, 1).unwrap()
-            );
+            assert!(repo::caldav::set_scheduling(&conn, &connection, &scheduling, 1).unwrap());
             repo::caldav::update_connection(&conn, &moved).unwrap();
             assert!(repo::caldav::scheduling(&conn, moved.id).unwrap().is_none());
         }
