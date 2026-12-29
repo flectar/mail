@@ -10,7 +10,7 @@ use lettre::address::Envelope;
 use lettre::transport::smtp::{
     authentication::{Credentials, Mechanism},
     client::{AsyncSmtpConnection, AsyncTokioStream},
-    commands::{Data, Mail, Noop, Rcpt},
+    commands::{Data, Mail, Rcpt},
     extension::{ClientId, Extension, MailBodyParameter, MailParameter},
     response::Severity,
 };
@@ -860,14 +860,12 @@ async fn submit(
     }
 }
 
-/// Cheap connectivity/auth probe used by test_connection.
+/// Connects and signs in as sending does, for test_connection. Every reply up
+/// to there has been read, so nothing is asked after it: NOOP would only say
+/// again that the server answers, and some servers don't know it.
 pub async fn test_connection(cfg: &AccountConfig, auth: &SmtpAuth) -> Result<()> {
     let gate = Gate::until(None, cfg.settings.connection.server_timeout(), None);
     let mut connection = connect(cfg, auth, gate).await?;
-    connection
-        .command(Noop)
-        .await
-        .map_err(|error| map_smtp_error(cfg, error))?;
     connection.quit().await.ok();
     Ok(())
 }
