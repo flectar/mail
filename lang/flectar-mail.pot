@@ -13768,8 +13768,9 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
-"Includes sender icons and tracking pixels. When off, images load "
-"automatically only in mail from your allowed senders."
+"Leaves out mail in Spam and from blocked senders. Includes sender icons and "
+"tracking pixels. When off, images load automatically only in mail from your "
+"allowed senders."
 msgstr ""
 
 #. "utm_source" is part of web addresses; it stays as it is.

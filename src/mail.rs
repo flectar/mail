@@ -194,6 +194,9 @@ pub struct MailMessage {
     pub in_shared_mailbox: bool,
     /// Its sender is blocked: their mail goes to Spam.
     pub sender_blocked: bool,
+    /// It is in Spam. Only a message of the open conversation says so, not a
+    /// list row.
+    pub in_spam: bool,
     /// What its menu offers for the encoding of its text (#883).
     pub text_repair: flectar_mail_core::models::TextRepair,
     /// The calendar the message carries, as the card above it shows it
@@ -288,6 +291,7 @@ impl MailMessage {
             in_scheduled: false,
             in_shared_mailbox: false,
             sender_blocked: false,
+            in_spam: false,
             text_repair: Default::default(),
             invitation: None,
             receipt: None,
@@ -6771,6 +6775,7 @@ fn summary_to_message(
         in_scheduled: false,
         in_shared_mailbox: false,
         sender_blocked: false,
+        in_spam: false,
         text_repair: Default::default(),
         invitation: None,
         receipt: None,
@@ -6915,6 +6920,7 @@ fn message_summary_to_message(
         in_scheduled: false,
         in_shared_mailbox: false,
         sender_blocked: false,
+        in_spam: false,
         text_repair: Default::default(),
         invitation: None,
         receipt: None,
@@ -7140,6 +7146,7 @@ fn detail_to_message(
         in_scheduled: false,
         in_shared_mailbox: message.in_shared_mailbox,
         sender_blocked: message.sender_blocked,
+        in_spam: message.in_spam,
         text_repair: message.text_repair,
         invitation: None,
         receipt: message.receipt_request.clone().map(|request| ReceiptAsk {

@@ -541,32 +541,34 @@ impl GpuEmailRenderer {
     pub fn prepare_email_html(
         &self,
         html: &str,
-        allow_remote_override: bool,
+        allow_remote: bool,
     ) -> Result<PreparedEmail, String> {
         self.prepare_scanned_html(
             &ScannedHtml::new(html),
-            allow_remote_override,
+            allow_remote,
             &Repeated::default(),
         )
     }
 
+    /// `allow_remote` is for this message alone, whatever
+    /// `configure_resources` allows the others.
     pub fn prepare_scanned_html(
         &self,
         html: &ScannedHtml<'_>,
-        allow_remote_override: bool,
+        allow_remote: bool,
         repeated: &Repeated,
     ) -> Result<PreparedEmail, String> {
         let _runtime = self
             .resource_runtime
             .as_ref()
             .map(tokio::runtime::Handle::enter);
-        let provider = if allow_remote_override && !self.remote_resources_enabled {
+        let provider = if allow_remote != self.remote_resources_enabled {
             self.net_waker
                 .as_ref()
                 .map(|waker| {
                     crate::remote::email_image_provider_prioritized(
                         Arc::clone(waker),
-                        true,
+                        allow_remote,
                         self.resources.clone(),
                         self.resource_priorities.clone(),
                     )
@@ -3989,7 +3991,7 @@ mod tests {
                 &format!(
                     r#"<html><body><img alt="remote pixel" src="http://{address}/pixel.png"></body></html>"#
                 ),
-                false,
+                true,
             )
             .expect("email should parse");
         renderer.set_email(prepared);

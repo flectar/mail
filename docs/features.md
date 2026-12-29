@@ -2195,8 +2195,12 @@ its images blocked until you choose **Load images**.
 Open **Allowed senders** under Settings → General → Reading → Remote images
 to search or remove them. You can have up to 512 addresses and domains in
 all. [Flectar Mail Sync](#flectar-mail-sync) carries additions and removals
-to your other devices. **Load images from all senders** lets all mail load
-images, including tracking pixels, and turns on sender icons too.
+to your other devices.
+
+**Load images from all senders** lets mail load images, including tracking
+pixels, and turns on sender icons too. Mail in Spam and mail from senders you
+blocked keep their images blocked. There, **Load images** still shows them for
+the message you have open.
 
 **Export…** saves the list as a plain text JSON file. Keep it private since
 it contains email addresses. **Import…** shows the new addresses and domains

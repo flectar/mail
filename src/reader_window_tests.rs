@@ -1103,6 +1103,38 @@ fn show_in_window(inbox: &Inbox, id: i64) {
     reader_window::load_now(1, &inbox.runtime);
 }
 
+/// Images from all senders leave out the one message of a conversation that is
+/// in Spam, for as long as it is there.
+#[test]
+fn a_message_in_spam_keeps_its_images_from_the_web() {
+    let inbox = inbox();
+    inbox.state.borrow_mut().remote_images_enabled = true;
+    // An address the app never asks, so the test needs no network.
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (4,1,'Spam','spam');
+         INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,date,is_read,body_state)
+         VALUES (3,1,1,1,3,'Re: Quarterly plan','sender@example.test',3,1,'cached');
+         UPDATE threads SET message_count=2 WHERE id=1;
+         INSERT INTO message_bodies (message_id,html_body)
+         VALUES (1,'<p>One</p><img src=\"http://127.0.0.1:9/a.png\">'),
+                (3,'<p>Two</p><img src=\"http://127.0.0.1:9/b.png\">');",
+    );
+    let rows = inbox.state.borrow().messages.clone();
+    let row = rows.iter().find(|row| row.thread_id == Some(1)).unwrap();
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    let loads = |id: i64| {
+        show_in_window(&inbox, id);
+        window(1).global::<ReaderUi>().get_remote_images_shown()
+    };
+    let web = cfg!(feature = "remote-content");
+    assert_eq!([loads(1), loads(3)], [web; 2]);
+    write(&inbox, "UPDATE messages SET folder_id=4 WHERE id=3");
+    assert_eq!([loads(1), loads(3)], [web, false]);
+    write(&inbox, "UPDATE messages SET folder_id=1 WHERE id=3");
+    assert_eq!([loads(1), loads(3)], [web; 2]);
+}
+
 /// The source view (#253) is of the message open in the conversation, also
 /// when that isn't the newest one, in both readers.
 #[test]

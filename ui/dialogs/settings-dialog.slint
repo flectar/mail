@@ -2699,7 +2699,7 @@ export component SettingsDialog inherits Rectangle {
                                             compact: root.compact;
                                             title: @tr("Load images from all senders");
                                             description: !root.remote-images-available ? @tr("Unavailable in this minimal build.")
-                                                : @tr("Includes sender icons and tracking pixels. When off, images load automatically only in mail from your allowed senders.");
+                                                : @tr("Leaves out mail in Spam and from blocked senders. Includes sender icons and tracking pixels. When off, images load automatically only in mail from your allowed senders.");
                                             enabled: root.remote-images-available;
                                             checked: root.remote-images-enabled;
                                             title-color: root.body-text;

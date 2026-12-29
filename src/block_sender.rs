@@ -209,14 +209,15 @@ impl Controller {
 
     /// The loaded rows, the conversations the readers keep and those read
     /// ahead follow the block list: `blocked` says what a message's sender is
-    /// now, if it changed. An allowed sender's remote images load only while
-    /// they aren't blocked (#988).
+    /// now, if it changed. Remote images that load by a choice in Settings do
+    /// so only while their sender isn't blocked (#988).
     fn mark_blocked(&self, blocked: impl Fn(&MailMessage) -> Option<bool>) {
         let mut redraw = false;
+        let from_all = self.state.borrow().remote_images_enabled;
         let mut mark = |message: &mut MailMessage| {
             if let Some(blocked) = blocked(message) {
-                redraw |=
-                    message.sender_blocked != blocked && message.remote_image_sender.is_some();
+                redraw |= message.sender_blocked != blocked
+                    && (from_all || message.remote_image_sender.is_some());
                 message.sender_blocked = blocked;
             }
         };

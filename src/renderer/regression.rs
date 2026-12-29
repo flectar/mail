@@ -3267,6 +3267,34 @@ fn picture_loaded(r: &GpuEmailRenderer) -> bool {
         .is_some()
 }
 
+/// A message can be kept from the web while others aren't, and the other way
+/// round. Nothing is asked for here, as the runtime never runs.
+#[test]
+fn whether_images_load_from_the_web_is_each_messages_own() {
+    use crate::remote::{ResourceState, resource_key};
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let url = "https://images.invalid/a.png";
+    for others in [false, true] {
+        let mut r = GpuEmailRenderer::default();
+        r.configure_resources(runtime.handle().clone(), others)
+            .unwrap();
+        for allowed in [false, true] {
+            let html = format!("<body><img src='{url}'></body>");
+            r.set_email(r.prepare_email_html(&html, allowed).unwrap());
+            let key = resource_key(r.email.as_ref().unwrap().document.id(), url);
+            let state = r.resources.lock().unwrap().get(&key).copied();
+            assert_eq!(
+                state != Some(ResourceState::Blocked),
+                allowed && cfg!(feature = "remote-content"),
+                "allowed {allowed}, others {others}: {state:?}"
+            );
+        }
+    }
+}
+
 /// A renderer on `backend` whose message is a picture in `color` taller than
 /// the first tile, once the picture has loaded.
 fn picture_renderer(

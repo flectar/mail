@@ -2571,7 +2571,8 @@ pub(super) fn schedule_favicon_fetches(
     let (loader, tx, pending_count, generation) = {
         let mut state = state.borrow_mut();
         // Fetching a spam sender's icon would tell the icon service, and
-        // through it whoever watches, which spam the user looked at.
+        // through it whoever watches, which spam the user looked at. The
+        // open conversation can hold such mail as well.
         if !state.remote_images_enabled || is_spam_scope(state.scope) {
             return;
         }
@@ -2601,6 +2602,7 @@ pub(super) fn schedule_favicon_fetches(
         .borrow()
         .conversation_messages
         .iter()
+        .filter(|message| !message.in_spam && !message.sender_blocked)
         .map(|message| message.domain.clone())
         .collect::<Vec<_>>();
     let mut to_fetch = Vec::new();
@@ -3340,6 +3342,7 @@ mod tests {
             in_scheduled: false,
             in_shared_mailbox: false,
             sender_blocked: false,
+            in_spam: false,
             text_repair: Default::default(),
             invitation: None,
             receipt: None,

@@ -202,6 +202,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             in_scheduled: message.in_scheduled,
             in_shared_mailbox: false,
             sender_blocked: false,
+            in_spam: false,
             text_repair: Default::default(),
             invitation: None,
             receipt: None,
@@ -2335,6 +2336,7 @@ mod warm_start_tests {
             in_scheduled: false,
             in_shared_mailbox: false,
             sender_blocked: false,
+            in_spam: false,
             text_repair: Default::default(),
             invitation: None,
             receipt: None,
@@ -2883,6 +2885,25 @@ mod warm_start_tests {
                 .row_count(),
             0
         );
+    }
+
+    #[test]
+    fn images_from_all_senders_leave_out_spam_and_blocked_senders() {
+        let harness = Harness::new();
+        harness.state.borrow_mut().remote_images_enabled = true;
+        let web = cfg!(feature = "remote-content");
+        let mut mail = message();
+        let allowed =
+            |mail: &MailMessage, once| harness.state.borrow().allow_remote_images(mail, once);
+        assert_eq!(allowed(&mail, false), web);
+        mail.in_spam = true;
+        assert!(!allowed(&mail, false));
+        // Load images is for one message, wherever it is.
+        assert_eq!(allowed(&mail, true), web);
+        mail.in_spam = false;
+        mail.sender_blocked = true;
+        assert!(!allowed(&mail, false));
+        assert_eq!(allowed(&mail, true), web);
     }
 
     /// Remote images turned off by a restore, a reset or another device stop
