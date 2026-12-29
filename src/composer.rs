@@ -53,7 +53,8 @@ mod suggestions;
 mod template_from_message;
 mod text_field;
 pub(crate) use answered::{
-    Archived, answer_keys, is_offered, offer as offer_archive, open_answer_archives, sent, takes,
+    Archived, answer_keys, is_offered, not_archived, offer as offer_archive, open_answer_archives,
+    sent, takes,
 };
 pub(crate) use kept::{OwnSave, tell_what_came_back};
 #[cfg(mobile)]
@@ -2667,6 +2668,9 @@ impl Composers {
                     Some(archived) => crate::undo::archived(&app, archived),
                     None => {
                         let _ = refresh_from_source(&app, &self.state, &self.runtime, true, &[]);
+                        if let Some(why) = self.not_archived(update.action_id) {
+                            crate::undo::stayed(&app, why);
+                        }
                     }
                 }
                 mailto_links::open_pending_soon(&app);

@@ -104,6 +104,8 @@ enum Shown {
     Failed,
     /// An event saved in a calendar that the calendar's filter hides.
     SavedOutOfView(i64),
+    /// A conversation wasn't archived with the answer to it, for this reason.
+    Stayed(mail::Acted),
     /// News with nothing to take back.
     Note,
 }
@@ -125,6 +127,9 @@ struct Undo {
     /// The moved drafts the user hasn't closed the notice of. It comes back
     /// after others too, as nothing else tells of them.
     moved: RefCell<Vec<MovedDrafts>>,
+    /// Why conversations weren't archived with their answers. It is told once
+    /// the notices of other things are gone.
+    stayed: RefCell<Vec<mail::Acted>>,
     /// The browser asks for one now.
     consenting: Cell<Option<Request>>,
     cancel_consent: RefCell<Option<tokio::sync::oneshot::Sender<()>>>,
@@ -170,6 +175,7 @@ pub(super) fn install(
             uncertain: Cell::new(false),
             refused: Cell::new(false),
             moved: RefCell::default(),
+            stayed: RefCell::default(),
             consenting: Cell::new(None),
             cancel_consent: RefCell::default(),
             pending: RefCell::default(),
@@ -262,6 +268,15 @@ pub(super) fn archived(app: &AppWindow, archived: composer::Archived) {
     if !archived.action_ids.is_empty() {
         gesture(app, archived.action_ids, archived.batch);
     }
+}
+
+/// A message is out, but the conversation it answered wasn't archived: say
+/// both, why as Archive does, now or once the notice of something else is gone.
+pub(super) fn stayed(app: &AppWindow, why: mail::Acted) {
+    with_undo(|undo| {
+        let free = undo.shown.borrow().is_none();
+        undo.tell_stayed(app, why, free);
+    });
 }
 
 /// Mail was just archived, moved, deleted, marked or starred: tell of it,
@@ -393,10 +408,11 @@ pub(super) fn back_in_view(id: Option<i64>) {
 /// Mail stays as it was, as the folders it is in don't let the user do what
 /// they asked for.
 pub(super) fn not_allowed(app: &AppWindow) {
-    tell(
-        app,
-        UiMessage::plain("You don't have permission to change this mail."),
-    );
+    tell(app, not_allowed_message());
+}
+
+fn not_allowed_message() -> UiMessage {
+    UiMessage::plain("You don't have permission to change this mail.")
 }
 
 /// Why mail wasn't archived in the account `address`, which has no folder for
@@ -702,6 +718,14 @@ pub(super) fn send_before_exit(runtime: &tokio::runtime::Handle, limit: Duration
     });
 }
 
+/// Whether a message is still on its way.
+#[cfg(all(test, desktop))]
+pub(super) fn sending_any() -> bool {
+    let mut any = false;
+    with_undo(|undo| any = !undo.pending.borrow().is_empty());
+    any
+}
+
 pub(super) fn handed_over_finished(action_id: i64, result: Result<(), mail::NotSent>) {
     with_undo(|undo| undo.finished(action_id, result));
 }
@@ -826,6 +850,15 @@ impl Undo {
         if shown != Shown::Failed && *self.shown.borrow() == Some(Shown::Failed) {
             self.untold.set(true);
         }
+        // So does why a conversation stayed.
+        if let Some(Shown::Stayed(why)) = self.shown.borrow().as_ref()
+            && shown != Shown::Stayed(why.clone())
+        {
+            let mut stayed = self.stayed.borrow_mut();
+            if !stayed.contains(why) {
+                stayed.insert(0, why.clone());
+            }
+        }
         let notice = app.global::<Notice>();
         notice.set_text(message);
         notice.set_note(UiMessage::EMPTY);
@@ -895,8 +928,38 @@ impl Undo {
                 self.failed.borrow_mut().action_ids.clear();
                 self.ask_again(&app);
                 self.show_saves();
+                let why = self.stayed.borrow().first().cloned();
+                if let Some(why) = why.filter(|_| self.shown.borrow().is_none()) {
+                    self.tell_stayed(&app, why, true);
+                }
             }
         }
+    }
+
+    /// Say why a conversation wasn't archived with the answer to it, or with
+    /// `now` unset keep that for later.
+    fn tell_stayed(self: &Rc<Self>, app: &AppWindow, why: mail::Acted, now: bool) {
+        let shown = Shown::Stayed(why.clone());
+        self.stayed.borrow_mut().retain(|other| *other != why);
+        if !now {
+            if self.shown.borrow().as_ref() != Some(&shown) {
+                self.stayed.borrow_mut().push(why);
+            }
+            return;
+        }
+        // Each stays as long as the one Archive shows.
+        let (reason, hide_after) = match &why {
+            mail::Acted::NoArchive(address) => (no_archive(address), None),
+            _ => (not_allowed_message(), Some(ANSWER_NOTICE_FOR)),
+        };
+        self.show(
+            app,
+            shown,
+            UiMessage::plain("Message sent."),
+            "",
+            hide_after,
+        );
+        app.global::<Notice>().set_note(reason);
     }
 
     /// The notice's Close button.
@@ -1251,6 +1314,9 @@ impl Undo {
             .then(|| composer::sent(ended.draft_id, action_id))
             .flatten()
             .filter(|archived| !archived.action_ids.is_empty());
+        let stayed = (result.is_ok() && archived.is_none())
+            .then(|| composer::not_archived(action_id))
+            .flatten();
         let shown = Shown::Send {
             action_id,
             draft_id: ended.draft_id,
@@ -1265,6 +1331,7 @@ impl Undo {
                     }) =>
             {
                 self.refused.set(true);
+                self.stayed.borrow_mut().extend(stayed);
                 self.hide_notice();
             }
             // As for a message that had no delay.
@@ -1279,6 +1346,12 @@ impl Undo {
                         "undo",
                         Some(GESTURE_NOTICE_FOR),
                     );
+                }
+            }
+            Ok(()) if stayed.is_some() => {
+                if let Some(why) = stayed {
+                    let free = showing || self.shown.borrow().is_none();
+                    self.tell_stayed(&app, why, free);
                 }
             }
             Ok(()) if showing => self.show(

@@ -319,6 +319,167 @@ fn mail_that_came_in_meanwhile_keeps_the_conversation() {
     assert_eq!(reading.notice().get_note_message().key, "");
 }
 
+const NO_ARCHIVE: &str =
+    "{} has no archive folder. To archive mail, create a folder named “{}” there.";
+
+impl Reading {
+    /// The server has no archive folder any more.
+    fn no_archive(&self) {
+        windows::write(&self.inbox, "DELETE FROM folders WHERE id = 6;");
+    }
+
+    /// What the notice says, or nothing when none shows.
+    fn told(&self) -> Option<String> {
+        let notice = self.notice();
+        (notice.get_shown()).then(|| notice.get_message().key.to_string())
+    }
+
+    /// That the message is out, and under it why the conversation stays.
+    fn is_out_but(&self, why: &str) -> bool {
+        self.told().as_deref() == Some("Message sent.")
+            && self.notice().get_note_message().key == why
+    }
+
+    fn sends_from_the_field(&self) {
+        self.type_in("Yes, please.");
+        self.session();
+        self.field().invoke_send_and_archive();
+        self.until(|| self.sessions().is_empty());
+    }
+}
+
+/// As long as the message can be taken back, the notice offers that.
+#[test]
+fn a_missing_archive_folder_is_told_of_once_the_message_is_out() {
+    let reading = offered();
+    reading.no_archive();
+    reading.sends_from_the_field();
+    let notice = reading.notice();
+    assert_eq!(reading.told().as_deref(), Some("Sending message…"));
+    assert_eq!(notice.get_note_message().key, "");
+    assert_eq!(notice.get_action(), "undo");
+    reading.ends(IS_OUT, || {
+        reading.turn_once();
+        reading.told().as_deref() != Some("Sending message…")
+    });
+    assert!(reading.is_out_but(NO_ARCHIVE));
+    let said = notice.get_note_message();
+    assert_eq!(said.argument, "fixture@example.test");
+    assert_eq!(said.second_argument, "Archive");
+    assert_eq!(notice.get_action(), "");
+    assert_eq!(reading.folder(), INBOX);
+    notice.invoke_dismiss();
+    assert_eq!(reading.told(), None);
+}
+
+#[test]
+fn a_missing_archive_folder_is_told_of_without_time_to_undo() {
+    let reading = offered();
+    reading.no_archive();
+    reading.no_time_to_undo();
+    let main = reading.main();
+    reading.answer("reply", "Fine with me.");
+    main.invoke_send_and_archive();
+    assert!(main.get_sending());
+    assert_eq!(reading.told(), None);
+    reading.ends(IS_OUT, || !main.get_open());
+    assert!(reading.is_out_but(NO_ARCHIVE));
+    assert_eq!(reading.folder(), INBOX);
+}
+
+/// Another notice, which may offer Undo, is left alone, and the reason comes
+/// after it, once for every account.
+#[test]
+fn a_missing_archive_folder_waits_for_another_notice() {
+    let reading = offered();
+    let app = &reading.inbox.app;
+    reading.no_archive();
+    reading.sends_from_the_field();
+    crate::undo::blocked(app, "ana@example.org".into(), Vec::new());
+    let blocked = reading.told();
+    reading.ends(IS_OUT, || {
+        reading.turn_once();
+        reading.rows("SELECT state FROM pending_actions WHERE kind = 'send'") == ["done"]
+            && !crate::undo::sending_any()
+    });
+    assert_eq!(reading.told(), blocked);
+    let notice = reading.notice();
+    notice.invoke_dismiss();
+    assert!(reading.is_out_but(NO_ARCHIVE));
+
+    crate::undo::blocked(app, "ana@example.org".into(), Vec::new());
+    let same = crate::mail::Acted::NoArchive("fixture@example.test".into());
+    crate::undo::stayed(app, same);
+    crate::undo::stayed(app, crate::mail::Acted::NotAllowed);
+    assert_eq!(reading.told(), blocked);
+    notice.invoke_dismiss();
+    assert!(reading.is_out_but(NO_ARCHIVE));
+    notice.invoke_dismiss();
+    assert!(reading.is_out_but("You don't have permission to change this mail."));
+    notice.invoke_dismiss();
+    assert_eq!(reading.told(), None);
+}
+
+/// First whom the message didn't reach, then why the conversation stays.
+#[test]
+fn a_missing_archive_folder_comes_after_those_the_server_refused() {
+    let reading = offered();
+    reading.no_archive();
+    reading.sends_from_the_field();
+    windows::write(
+        &reading.inbox,
+        "INSERT INTO refused_recipients (message_id, recipient, reason)
+         SELECT message_id, 'ana@example.test', '550 a' FROM pending_actions
+         WHERE kind = 'send';",
+    );
+    let notice = reading.notice();
+    reading.ends(IS_OUT, || {
+        reading.turn_once();
+        reading.told().as_deref() != Some("Sending message…")
+    });
+    assert_eq!(notice.get_action(), "edit-as-new");
+    notice.invoke_dismiss();
+    assert!(reading.is_out_but(NO_ARCHIVE));
+}
+
+/// The server hears of the archive when the message is due, and what it says
+/// against that is told after the message, as for Archive itself.
+#[test]
+fn an_archive_the_server_refuses_is_told_of_after_the_message() {
+    let reading = offered();
+    reading.sends_from_the_field();
+    let archives = "SELECT CAST(id AS TEXT) FROM pending_actions WHERE kind = 'archive'";
+    let archives = reading.rows(archives);
+    assert_eq!(archives.len(), 1);
+    let refused = crate::startup::FailedChanges {
+        action_ids: archives.iter().map(|id| id.parse().unwrap()).collect(),
+        why: flectar_mail_core::events::ChangeFailure::Unsaid,
+    };
+    crate::undo::changes_failed(&reading.inbox.app, refused);
+    assert_eq!(reading.told().as_deref(), Some("Sending message…"));
+    reading.ends(IS_OUT, || {
+        reading.turn_once();
+        reading.told().as_deref() == Some("Message sent.")
+    });
+    reading.notice().invoke_dismiss();
+    let refused = "The mail server didn't make the change.";
+    assert_eq!(reading.told().as_deref(), Some(refused));
+}
+
+/// A message that didn't go out has its own notice.
+#[test]
+fn a_missing_archive_folder_is_no_news_when_the_message_stays() {
+    let reading = offered();
+    reading.no_archive();
+    reading.sends_from_the_field();
+    reading.ends(FAILED, || {
+        reading.turn_once();
+        reading.notice().get_action() == "open-draft"
+    });
+    reading.notice().invoke_dismiss();
+    assert_eq!(reading.told(), None);
+}
+
 #[test]
 fn a_message_window_closes_with_the_conversation() {
     let reading = offered();

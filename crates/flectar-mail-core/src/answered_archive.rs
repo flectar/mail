@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 use crate::db::repo;
-use crate::error::Result;
+use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
 use crate::models::{ActionKind, ActionParams, ArchiveFrom, now_ms};
 use crate::{Core, SyncCmd, by_itself};
@@ -41,6 +41,24 @@ pub struct ArchiveAnswered {
     pub from: ArchiveFrom,
 }
 
+/// Why the folders kept an answered conversation from being archived.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NotArchived {
+    /// The account with this address has no archive folder.
+    NoArchive(String),
+    /// They don't let the user move it.
+    NotAllowed,
+}
+
+/// What became of the conversation that was to be archived.
+enum Outcome {
+    /// It went, with these actions.
+    Archived(i64, Vec<i64>),
+    /// It stays. Without a reason there is nothing to tell of.
+    Stays(Option<NotArchived>),
+}
+
 /// What a send's payload has in `archive`.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,6 +73,9 @@ struct Carried {
     /// It was to be made, but the conversation stays where it is.
     #[serde(default)]
     stays: bool,
+    /// Why, if the user is to hear of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    why: Option<NotArchived>,
     /// The message went out or won't, so nothing is left to do.
     #[serde(default)]
     ended: bool,
@@ -164,10 +185,13 @@ fn step(conn: &Connection, send: i64, carried: &Carried, now: i64, since: i64) -
 /// conversation since. Returns the conversation, or none when it stays. That it
 /// can't be archived keeps no message from going out.
 fn make(tx: &Transaction, carried: &mut Carried) -> Result<Option<i64>> {
-    let archived = archive(tx, &carried.archive)?;
-    carried.stays = archived.is_none();
-    let (thread, actions) = archived.unzip();
-    carried.actions = Some(actions.unwrap_or_default());
+    let (thread, actions, why) = match archive(tx, &carried.archive)? {
+        Outcome::Archived(thread, actions) => (Some(thread), actions, None),
+        Outcome::Stays(why) => (None, Vec::new(), why),
+    };
+    carried.stays = thread.is_none();
+    carried.why = why;
+    carried.actions = Some(actions);
     Ok(thread)
 }
 
@@ -213,12 +237,12 @@ fn takes_new_mail(conn: &Connection, archive: &ArchiveAnswered) -> Result<bool> 
     Ok(on_gmail && !repo::gmail::conversation_is_here(conn, thread)?)
 }
 
-fn archive(tx: &Transaction, archive: &ArchiveAnswered) -> Result<Option<(i64, Vec<i64>)>> {
+fn archive(tx: &Transaction, archive: &ArchiveAnswered) -> Result<Outcome> {
     let Some(thread) = thread_of(tx, archive)? else {
-        return Ok(None);
+        return Ok(Outcome::Stays(None));
     };
     if !archive.alone && has_mail_after(tx, thread, archive.newest)? {
-        return Ok(None);
+        return Ok(Outcome::Stays(None));
     }
     let only = archive.alone.then_some([archive.message_id]);
     let params = ActionParams {
@@ -235,11 +259,12 @@ fn archive(tx: &Transaction, archive: &ArchiveAnswered) -> Result<Option<(i64, V
         )
     })?;
     Ok(match applied {
-        Ok(applied) if applied.nothing_allowed() => None,
-        Ok(applied) => Some((thread, applied.ids())),
+        Ok(applied) if applied.nothing_allowed() => Outcome::Stays(Some(NotArchived::NotAllowed)),
+        Ok(applied) => Outcome::Archived(thread, applied.ids()),
+        Err(CoreError::NoArchive(address)) => Outcome::Stays(Some(NotArchived::NoArchive(address))),
         Err(error) => {
             tracing::warn!(%error, "an answered conversation can't be archived");
-            None
+            Outcome::Stays(None)
         }
     })
 }
@@ -305,6 +330,7 @@ pub(crate) fn carry(
         due,
         actions: None,
         stays: false,
+        why: None,
         ended: false,
     };
     let later = ends_a_wait(tx, &carried.archive)? || takes_new_mail(tx, &carried.archive)?;
@@ -468,6 +494,14 @@ impl Core {
                     .filter(|carried| !carried.stays)
                     .and_then(|carried| carried.actions))
             })
+            .await
+    }
+
+    /// Why the conversation that was to be archived with the send `send` stays,
+    /// if the folders are the reason.
+    pub async fn not_archived_with(&self, send: i64) -> Result<Option<NotArchived>> {
+        self.db
+            .read(move |conn| Ok(carried(conn, send)?.and_then(|carried| carried.why)))
             .await
     }
 

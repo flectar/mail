@@ -7,7 +7,7 @@
 use super::*;
 use crate::{
     SendAndArchive,
-    mail::MailTarget,
+    mail::{Acted, MailTarget},
     mail_limits,
     mail_view_model::refresh_rows_only,
     mail_work::UndoableBatch,
@@ -159,7 +159,20 @@ pub(crate) fn sent(draft_id: i64, action_id: i64) -> Option<Archived> {
     .flatten()
 }
 
+/// Why the conversation answered with the send `action_id` stays though it was
+/// to be archived, if there is something to tell of.
+pub(crate) fn not_archived(action_id: i64) -> Option<Acted> {
+    with_composers(|composers| composers.not_archived(action_id)).flatten()
+}
+
 impl Composers {
+    pub(super) fn not_archived(&self, action_id: i64) -> Option<Acted> {
+        self.runtime
+            .block_on(self.core()?.not_archived_with(action_id))
+            .inspect_err(|error| tracing::warn!(%error, "why a conversation stays"))
+            .ok()?
+    }
+
     /// What archives with an answer to `message` begun in `reader`, as it is
     /// now. Without a message it is the newest of the conversation.
     fn answered_in(&self, reader: ReaderKey, message: Option<i64>) -> Option<Answered> {

@@ -715,6 +715,79 @@ async fn the_answer_goes_out_where_nothing_can_be_archived() {
     assert_eq!(archived.await.unwrap(), None);
 }
 
+impl Answer {
+    /// Why the conversation stays though it was to go with the send `send`.
+    async fn stays_for(&self, send: i64) -> Option<NotArchived> {
+        self.core.not_archived_with(send).await.unwrap()
+    }
+}
+
+/// The reason is kept with the send, so it is there once the message is out,
+/// also after a restart.
+#[tokio::test]
+async fn a_send_keeps_why_its_conversation_stays() {
+    for at_once in [true, false] {
+        let answer = Answer::begin().await;
+        if !at_once {
+            answer.no_time_to_undo().await;
+        }
+        let wish = answer.wish().await;
+        answer
+            .write(|conn| Ok(conn.execute("DELETE FROM folders WHERE id = ?1", [ARCHIVE])?))
+            .await;
+        let sent = answer.send(wish).await.action_id;
+        let no_archive = Some(NotArchived::NoArchive("me@test.dev".into()));
+        let before = no_archive.clone().filter(|_| at_once);
+        assert_eq!(answer.stays_for(sent).await, before, "{at_once}");
+        let answer = answer.restart().await;
+        answer.state(sent, "done").await;
+        answer.core.settle_answered_archives().await;
+        answer.all_end().await;
+        assert_eq!(answer.stays_for(sent).await, no_archive, "{at_once}");
+        assert_eq!(answer.folder().await, INBOX);
+    }
+}
+
+/// A mailbox somebody shares without its Archive keeps its mail.
+#[tokio::test]
+async fn a_shared_mailbox_that_keeps_its_mail_is_a_reason() {
+    let answer = Answer::begin_at("jmap").await;
+    let wish = answer.wish().await;
+    answer
+        .write(|conn| {
+            conn.execute("DELETE FROM folders WHERE id = ?1", [ARCHIVE])?;
+            conn.execute(
+                "UPDATE accounts SET settings_json = json_set(settings_json,
+                    '$.connection.oauthLoginEmail', 'somebody@test.dev')",
+                [],
+            )?;
+            Ok(())
+        })
+        .await;
+    let sent = answer.send(wish).await.action_id;
+    assert_eq!(answer.folder().await, INBOX);
+    let why = answer.stays_for(sent).await;
+    assert_eq!(why, Some(NotArchived::NotAllowed));
+}
+
+/// Nothing is told of a conversation that went, or that new mail keeps.
+#[tokio::test]
+async fn a_conversation_that_went_or_has_new_mail_gives_no_reason() {
+    for new_mail in [false, true] {
+        let answer = Answer::begin().await;
+        let (wish, thread) = (answer.wish().await, answer.thread);
+        if new_mail {
+            answer
+                .write(move |conn| Ok(add_message(conn, thread, "b@test.dev", INBOX)))
+                .await;
+        }
+        let sent = answer.send(wish).await.action_id;
+        let folder = if new_mail { INBOX } else { ARCHIVE };
+        assert_eq!(answer.folder().await, folder);
+        assert_eq!(answer.stays_for(sent).await, None, "{new_mail}");
+    }
+}
+
 #[tokio::test]
 async fn only_a_message_of_the_conversation_is_answered_there() {
     let answer = Answer::begin().await;
@@ -1160,6 +1233,7 @@ fn the_rest_of_the_payload_reads_as_before() {
         due: 9,
         actions,
         stays: false,
+        why: None,
         ended: false,
     };
     write_carried(&conn, send, &carried_now(None)).unwrap();
