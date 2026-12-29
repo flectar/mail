@@ -875,6 +875,9 @@ impl Tabs {
         if !app.global::<SectionsUi>().get_contacts() {
             strip.hide_section("contacts");
         }
+        if !app.global::<SectionsUi>().get_calendar() {
+            strip.hide_section("calendar");
+        }
         let tabs = Rc::new_cyclic(|weak| Self {
             context,
             strip: RefCell::new(strip),
@@ -2870,7 +2873,40 @@ mod tests {
         assert_eq!(ui.get_rows().row_count(), 2);
         crate::settings_controller::apply_sections(
             &app,
-            flectar_mail_core::models::Sections { contacts: false },
+            flectar_mail_core::models::Sections {
+                contacts: false,
+                ..Default::default()
+            },
+        );
+        assert_eq!(app.get_active_view(), "settings");
+        assert_eq!(ui.get_rows().row_count(), 1);
+        assert!(!ui.get_can_reopen());
+        app.invoke_close_settings();
+        assert_eq!(app.get_active_view(), "mail");
+    }
+
+    #[test]
+    fn a_hidden_calendar_cannot_return_from_saved_tabs_or_settings() {
+        let (app, context, _dir, _) = headless();
+        let (saved, _) = mail_and_calendar_tabs(1);
+        write_file(&context.path, &saved).unwrap();
+        app.global::<SectionsUi>().set_calendar(false);
+        register(&app, context);
+        let ui = app.global::<TabsUi>();
+        ui.invoke_restore_active();
+        assert_eq!(app.get_active_view(), "mail");
+        assert_eq!(ui.get_rows().row_count(), 1);
+        crate::settings_controller::apply_sections(&app, Default::default());
+        app.set_active_view("calendar".into());
+        ui.invoke_create();
+        app.set_active_view("calendar".into());
+        app.invoke_open_settings();
+        crate::settings_controller::apply_sections(
+            &app,
+            flectar_mail_core::models::Sections {
+                calendar: false,
+                ..Default::default()
+            },
         );
         assert_eq!(app.get_active_view(), "settings");
         assert_eq!(ui.get_rows().row_count(), 1);

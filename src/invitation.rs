@@ -61,22 +61,35 @@ pub(super) fn attach(reader: &ReaderRef) {
     let ui = reader.global::<Invitation>();
     let host = reader.host();
     ui.on_answer(move |response| {
-        with_controller(|controller| controller.answer(&host, response.to_string()));
+        with_calendar(|controller| controller.answer(&host, response.to_string()));
     });
     let host = reader.host();
-    ui.on_remove(move || with_controller(|controller| controller.remove(&host)));
+    ui.on_remove(move || with_calendar(|controller| controller.remove(&host)));
     let host = reader.host();
-    ui.on_add(move || with_controller(|controller| controller.add(&host)));
+    ui.on_add(move || with_calendar(|controller| controller.add(&host)));
     let host = reader.host();
-    ui.on_trust(move || with_controller(|controller| controller.trust(&host)));
+    ui.on_trust(move || with_calendar(|controller| controller.trust(&host)));
     let host = reader.host();
     ui.on_show_in_calendar(move || {
-        with_controller(|controller| controller.show_in_calendar(&host));
+        with_calendar(|controller| controller.show_in_calendar(&host));
     });
     let host = reader.host();
     ui.on_open_link(move |url| {
         if let Some(reader) = host.upgrade() {
             reader.open_link(url);
+        }
+    });
+}
+
+/// A pending action in another reader may outlive the button on its card.
+fn with_calendar(f: impl FnOnce(&Rc<Controller>)) {
+    with_controller(|controller| {
+        if controller
+            .app
+            .upgrade()
+            .is_some_and(|app| app.global::<SectionsUi>().get_calendar())
+        {
+            f(controller);
         }
     });
 }

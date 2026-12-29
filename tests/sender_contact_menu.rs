@@ -202,9 +202,11 @@ fn the_sender_is_saved_and_then_opened_from_either_menu() {
 
     // Saving a sender works in both menus even with Contacts hidden.
     ui.global::<SectionsUi>().set_contacts(false);
+    ui.global::<SectionsUi>().set_calendar(false);
     // The More menu offers it beside blocking the sender.
     open_more_menu(window);
     let entry = find(window, "Add sender to contacts").expect("the More menu offers it");
+    assert!(find(window, "Create event…").is_none());
     assert!(find(window, "Block sender…").is_some());
     click(window, &entry);
     assert_eq!(added.get(), 1);
@@ -234,7 +236,9 @@ fn the_sender_is_saved_and_then_opened_from_either_menu() {
 
     // With Contacts shown again, both menus open their contact.
     ui.global::<SectionsUi>().set_contacts(true);
+    ui.global::<SectionsUi>().set_calendar(true);
     open_more_menu(window);
+    assert!(find(window, "Create event…").is_some());
     assert!(find(window, "Add sender to contacts").is_none());
     let entry = find(window, "Open sender in contacts").expect("the More menu opens it");
     click(window, &entry);

@@ -1046,10 +1046,15 @@ pins and desktop shortcuts change color with it. On macOS, the color shows in th
 Dock, the app switcher and the menu bar while Flectar Mail is running.
 Notifications and the Finder keep the default icon.
 
-Turn off **Show Contacts** in Settings → General → Appearance to hide the
-address book. Hiding a section closes its tabs and removes the buttons,
-menu commands and shortcuts that open it. This choice stays on each device
-and is included in account backups.
+In Settings → General → Appearance, **Show Calendar** and **Show Contacts**
+choose which sections appear. Hiding a section closes its tabs and removes
+the buttons, menu commands and shortcuts that open it. These choices stay
+on each device and are included in account backups.
+
+Hiding Calendar pauses calendar sync and event reminders. Your events,
+subscriptions and reminder settings stay saved. If you're editing an event,
+save or close it first. Turn Calendar back on to see your events and resume
+sync and reminders.
 
 Your contacts stay saved. You can still add a sender to your contacts from
 a message. Address suggestions and learning addresses from mail keep their
@@ -2251,6 +2256,10 @@ letters that look Latin in `аррӏе.com`, shows in ASCII instead, as
 such as `bücher.de` or `пример.рф`, show as written.
 
 ## Calendar invitations
+
+With Calendar hidden, invitations still show the event in the message.
+Choose **Turn on Calendar** on the card, then choose your answer. Turning
+Calendar on sends no reply.
 
 A message with an invitation shows a card above it with the event's day and
 time, where it takes place, who organizes it, who else is invited, and how many

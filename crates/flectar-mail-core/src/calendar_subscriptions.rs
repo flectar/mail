@@ -185,6 +185,9 @@ impl Core {
     /// subscriptions, however recently they were read. One whose server said
     /// how long to wait is left until then.
     pub async fn refresh_calendars(&self) -> Result<()> {
+        if !self.cal_tasks.enabled() {
+            return Ok(());
+        }
         self.calendar_db
             .write(|conn| {
                 conn.execute("UPDATE calendar_subscriptions SET next_check_at = 0", [])?;

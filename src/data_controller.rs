@@ -375,12 +375,13 @@ fn restore_preferences(
         settings.show_tabs = enabled;
     }
     // Older backups may know only some of the sections on this device.
-    if let Some(enabled) = preferences
-        .get("sections")
-        .and_then(|sections| sections.get("contacts"))
-        .and_then(|value| value.as_bool())
-    {
-        settings.sections.contacts = enabled;
+    if let Some(sections) = preferences.get("sections") {
+        if let Some(enabled) = sections.get("contacts").and_then(|value| value.as_bool()) {
+            settings.sections.contacts = enabled;
+        }
+        if let Some(enabled) = sections.get("calendar").and_then(|value| value.as_bool()) {
+            settings.sections.calendar = enabled;
+        }
     }
     if let Some(enabled) = preferences
         .get("conversationView")
@@ -1831,6 +1832,24 @@ fn exported_mark_read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_backup_changes_only_the_sections_it_knows() {
+        let mut settings = Settings::default();
+        settings.sections.calendar = false;
+        restore_preferences(
+            &mut settings,
+            &serde_json::json!({"sections":{"contacts":false}}),
+        );
+        assert!(!settings.sections.calendar);
+        assert!(!settings.sections.contacts);
+        restore_preferences(
+            &mut settings,
+            &serde_json::json!({"sections":{"calendar":true,"contacts":"true"}}),
+        );
+        assert!(settings.sections.calendar);
+        assert!(!settings.sections.contacts);
+    }
 
     #[test]
     fn older_backups_keep_contacts_and_new_ones_only_change_visibility() {

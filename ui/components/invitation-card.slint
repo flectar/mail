@@ -1,6 +1,7 @@
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Invitation } from "../invitation.slint";
+import { SectionsUi } from "../sections.slint";
 import { Button } from "button.slint";
 import { ToolbarIconButton } from "controls.slint";
 import { Icons } from "../look.slint";
@@ -118,7 +119,10 @@ export component InvitationCard inherits Rectangle {
     // meeting's.
     private property <bool> joinable: Invitation.join-url != "" && !Invitation.cancelled && !root.answer-kind
         && !Invitation.kept-out && !Invitation.out-of-date && !Invitation.unconfirmed;
-    private property <bool> has-actions: Invitation.answerable || Invitation.removable || Invitation.addable || Invitation.unconfirmed;
+    private property <bool> offer-calendar: !SectionsUi.calendar && !Invitation.kept-out
+        && (Invitation.answerable || Invitation.removable || Invitation.addable || Invitation.unconfirmed || Invitation.in-calendar);
+    private property <bool> has-actions: root.offer-calendar || (SectionsUi.calendar
+        && (Invitation.answerable || Invitation.removable || Invitation.addable || Invitation.unconfirmed));
     private property <bool> join-below: root.compact && root.has-actions;
 
     background: AppTheme.control-bg;
@@ -213,7 +217,7 @@ export component InvitationCard inherits Rectangle {
                 }
             }
 
-            if Invitation.in-calendar : VerticalLayout {
+            if SectionsUi.calendar && Invitation.in-calendar : VerticalLayout {
                 alignment: start;
                 ToolbarIconButton {
                     compact: root.compact;
@@ -252,16 +256,16 @@ export component InvitationCard inherits Rectangle {
             tint: AppTheme.destructive-text;
             text: @tr("This event has since been cancelled.");
         }
-        if Invitation.answerable && !Invitation.invited : CardNote {
+        if SectionsUi.calendar && Invitation.answerable && !Invitation.invited : CardNote {
             icon: Icons.info;
             text: root.yours ? @tr("You aren't on the guest list, so the organizer may not count your answer.")
                 : @tr("{} isn't on the guest list, so the organizer may not count the answer.", Invitation.owner);
         }
-        if Invitation.held : CardNote {
+        if SectionsUi.calendar && Invitation.held : CardNote {
             icon: Icons.calendar;
             text: @tr("Not in your calendar yet. Answering adds it.");
         }
-        if Invitation.conflict != "" : CardNote {
+        if SectionsUi.calendar && Invitation.conflict != "" : CardNote {
             icon: Icons.alert;
             tint: AppTheme.body;
             text: Invitation.more-conflicts == 0 ? @tr("At the same time as {}", Invitation.conflict)
@@ -280,10 +284,18 @@ export component InvitationCard inherits Rectangle {
         if root.has-actions || (root.joinable && !root.join-below) : HorizontalLayout {
             spacing: 8px;
 
-            if Invitation.answerable : AnswerButton { compact: root.compact; answer: "ACCEPTED"; text: @tr("Accept"); }
-            if Invitation.answerable : AnswerButton { compact: root.compact; answer: "TENTATIVE"; text: @tr("Maybe"); }
-            if Invitation.answerable : AnswerButton { compact: root.compact; answer: "DECLINED"; text: @tr("Decline"); }
-            if Invitation.removable : Button {
+            if root.offer-calendar : Button {
+                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
+                preferred-width: self.content-width;
+                horizontal-stretch: root.compact ? 1 : 0;
+                text: @tr("Turn on Calendar");
+                enabled: !Invitation.working;
+                clicked => { SectionsUi.save-calendar(true); }
+            }
+            if SectionsUi.calendar && Invitation.answerable : AnswerButton { compact: root.compact; answer: "ACCEPTED"; text: @tr("Accept"); }
+            if SectionsUi.calendar && Invitation.answerable : AnswerButton { compact: root.compact; answer: "TENTATIVE"; text: @tr("Maybe"); }
+            if SectionsUi.calendar && Invitation.answerable : AnswerButton { compact: root.compact; answer: "DECLINED"; text: @tr("Decline"); }
+            if SectionsUi.calendar && Invitation.removable : Button {
                 height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
                 preferred-width: max(96px, self.content-width);
                 min-width: self.preferred-width;
@@ -292,7 +304,7 @@ export component InvitationCard inherits Rectangle {
                 enabled: !Invitation.working;
                 clicked => { Invitation.remove(); }
             }
-            if Invitation.addable : Button {
+            if SectionsUi.calendar && Invitation.addable : Button {
                 height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
                 preferred-width: max(96px, self.content-width);
                 min-width: self.preferred-width;
@@ -304,7 +316,7 @@ export component InvitationCard inherits Rectangle {
                 enabled: !Invitation.working;
                 clicked => { Invitation.add(); }
             }
-            if Invitation.unconfirmed : Button {
+            if SectionsUi.calendar && Invitation.unconfirmed : Button {
                 height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
                 preferred-width: max(96px, self.content-width);
                 min-width: self.preferred-width;

@@ -1232,7 +1232,7 @@ async fn reminders_want_checks(core: &Core, remind_while_closed: bool) -> bool {
         && core
             .get_settings()
             .await
-            .is_ok_and(|settings| settings.event_reminders)
+            .is_ok_and(|settings| settings.event_reminders_enabled())
         && core.syncs_calendars().await
 }
 
@@ -2165,6 +2165,14 @@ mod tests {
             "reminders that need the app running"
         );
 
+        core.update_settings(|s| s.sections.calendar = false)
+            .await
+            .unwrap();
+        assert!(!reminders_want_checks(&core, true).await, "calendar hidden");
+        core.update_settings(|s| s.sections.calendar = true)
+            .await
+            .unwrap();
+        assert!(reminders_want_checks(&core, true).await);
         let mut settings = core.get_settings().await.unwrap();
         settings.event_reminders = false;
         core.set_settings(settings).await.unwrap();

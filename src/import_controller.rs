@@ -1960,7 +1960,7 @@ mod tests {
                 {"name":"New","html":"Hi","forNewMail":true},
                 {"name":"Reply","html":"Bye","forReplies":true}
             ]}}},
-            "preferences":{"sections":{"contacts":false},"mailProfiles":[{"name":"Travel","color":"#123456"}]}
+            "preferences":{"sections":{"contacts":false,"calendar":false},"mailProfiles":[{"name":"Travel","color":"#123456"}]}
         });
         std::fs::write(&file, backup.to_string()).unwrap();
         install_import_picker(inbox, file);
@@ -2016,6 +2016,7 @@ mod tests {
         assert_eq!(saved.settings.copies.bcc[0].email, "archive@example.test");
         let stored = runtime.block_on(core.load_settings()).unwrap();
         assert!(!stored.sections.contacts);
+        assert!(!stored.sections.calendar);
         assert!(!app.global::<crate::SectionsUi>().get_contacts());
         let defaults = &stored.signature_defaults[&saved.id.to_string()];
         assert!(defaults.new_id.is_none());

@@ -1009,6 +1009,20 @@ mod tests {
         assert!(!hand_ahead(&core, &silent, &FakeWindow(true)).await);
         assert_eq!(handed(&calendar_file).await, kept);
 
+        // Hiding the section also clears what the system holds. Showing it
+        // again hands back the same upcoming reminders.
+        core.update_settings(|s| s.sections.calendar = false)
+            .await
+            .unwrap();
+        assert!(hand_ahead(&core, &host, &FakeWindow(true)).await);
+        assert!(host.scheduled.lock().unwrap().is_empty());
+        assert!(handed(&calendar_file).await.is_empty());
+        core.update_settings(|s| s.sections.calendar = true)
+            .await
+            .unwrap();
+        assert!(hand_ahead(&core, &host, &FakeWindow(true)).await);
+        assert_eq!(host.scheduled.lock().unwrap().len(), 2);
+
         // Reminders turned off: the system lets go of them all.
         let mut settings = core.get_settings().await.unwrap();
         settings.event_reminders = false;

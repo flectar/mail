@@ -500,6 +500,10 @@ pub(crate) async fn store_calendar_events(
             })
             .await?;
     }
+    // Keep the invitation on its message, but leave the user's events alone.
+    if !ctx.calendars.enabled() {
+        return Ok(());
+    }
     let ids: Vec<i64> = messages.iter().map(|(id, _)| *id).collect();
     let (own, kept_out, adding, known, senders) = ctx
         .db

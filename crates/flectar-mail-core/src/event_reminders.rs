@@ -176,6 +176,9 @@ impl Core {
             return Ok(None);
         }
         let settings = self.get_settings().await?;
+        if !settings.sections.calendar {
+            return Ok(None);
+        }
         let plan = self.plan_reminders(&settings, now).await?;
         let mut next_at = plan.next_at;
         if !plan.due.is_empty() {
@@ -286,7 +289,7 @@ impl Core {
             return Ok(Vec::new());
         }
         let settings = self.get_settings().await?;
-        if !settings.event_reminders {
+        if !settings.event_reminders_enabled() {
             return Ok(Vec::new());
         }
         let mut ahead = self.plan_reminders(&settings, now).await?.ahead;
@@ -340,7 +343,7 @@ impl Core {
             return Ok(None);
         }
         let settings = self.get_settings().await?;
-        if !settings.event_reminders {
+        if !settings.event_reminders_enabled() {
             return Ok(None);
         }
         let plan = self.plan_reminders(&settings, now).await?;
@@ -374,7 +377,7 @@ impl Core {
             return Ok(Vec::new());
         }
         let settings = self.get_settings().await?;
-        let current = if settings.event_reminders {
+        let current = if settings.event_reminders_enabled() {
             self.plan_reminders(&settings, now).await?.current
         } else {
             HashMap::new()
@@ -419,6 +422,9 @@ impl Core {
     /// Take a reminder down and show it again after the snooze the settings
     /// give.
     pub async fn snooze_reminder(&self, event_id: i64, occurrence: i64) -> Result<()> {
+        if !self.cal_tasks.enabled() {
+            return Ok(());
+        }
         let minutes = self
             .get_settings()
             .await?
@@ -449,6 +455,9 @@ impl Core {
     /// Take a reminder down for good. It shows again only for an alarm of
     /// its occurrence still to go off.
     pub async fn dismiss_reminder(&self, event_id: i64, occurrence: i64) -> Result<()> {
+        if !self.cal_tasks.enabled() {
+            return Ok(());
+        }
         let now = now_ms();
         let shown = self.shown_by_system(event_id, occurrence, now).await?;
         let account = self
@@ -478,6 +487,9 @@ impl Core {
         event_id: i64,
         occurrence: i64,
     ) -> Result<Option<String>> {
+        if !self.cal_tasks.enabled() {
+            return Ok(None);
+        }
         let now = now_ms();
         let shown = self.shown_by_system(event_id, occurrence, now).await?;
         let (account, join_url) = self
@@ -632,14 +644,7 @@ impl Core {
                 ))
             })
             .await?;
-        Ok(plan(
-            &events,
-            &sources,
-            &states,
-            &handed,
-            &default_alarms(settings),
-            now,
-        ))
+        Ok(plan(&events, &sources, &states, &handed, settings, now))
     }
 }
 
@@ -680,9 +685,10 @@ fn plan(
     sources: &HashMap<i64, Source>,
     states: &HashMap<(i64, i64), ReminderState>,
     handed: &HashSet<(i64, i64, i64)>,
-    defaults: &[Alarm],
+    settings: &Settings,
     now: i64,
 ) -> Plan {
+    let defaults = default_alarms(settings);
     let mut plan = Plan::default();
     let mut parsed: HashMap<i64, EventAlarms> = HashMap::new();
     let mut seen = HashSet::new();
@@ -700,7 +706,7 @@ fn plan(
         let (alarms, _) = alarms_for(
             event,
             sources.get(&event.id),
-            defaults,
+            &defaults,
             Some((start, end)),
             &mut parsed,
         );
@@ -756,19 +762,22 @@ fn plan(
         plan.current.insert(key, due_at);
         // When it came due: as its alarm went off, or as it was to show
         // again.
-        let came_due = match previous {
-            Some(state) if state.due_at == due_at => match state.next_at {
-                Some(next) if next <= now => Some(next),
-                Some(next) => {
-                    soonest(&mut plan.next_at, next);
-                    ahead(next);
-                    None
-                }
-                None => None,
-            },
+        let next = match previous {
+            Some(state) if state.due_at == due_at => state.next_at,
             _ => Some(due_at),
         };
-        if let Some(came_due) = came_due {
+        // A disabled calendar has no scheduled wakes. Skip missed alerts
+        // when it returns, but keep later repeats of the same alarm.
+        let next = match (next, settings.calendar_resumed_at) {
+            (Some(at), Some(resumed)) if at <= resumed => alarm.again_after(due_at, resumed),
+            _ => next,
+        };
+        if let Some(came_due) = next {
+            if came_due > now {
+                soonest(&mut plan.next_at, came_due);
+                ahead(came_due);
+                continue;
+            }
             let again_at = alarm.again_after(due_at, now);
             if let Some(again) = again_at {
                 soonest(&mut plan.next_at, again);

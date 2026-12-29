@@ -1371,7 +1371,10 @@ mod tests {
         sections.on_save_contacts(move |contacts| {
             crate::settings_controller::apply_sections(
                 &weak.unwrap(),
-                flectar_mail_core::models::Sections { contacts },
+                flectar_mail_core::models::Sections {
+                    contacts,
+                    ..Default::default()
+                },
             );
         });
         app.set_contact_notes("Met in Turin".into());
@@ -1384,7 +1387,10 @@ mod tests {
         // A backup may have finished while the user was editing.
         crate::settings_controller::apply_sections(
             &app,
-            flectar_mail_core::models::Sections { contacts: false },
+            flectar_mail_core::models::Sections {
+                contacts: false,
+                ..Default::default()
+            },
         );
         assert!(sections.get_contacts());
         for answer in ["Keep editing", "Discard changes"] {

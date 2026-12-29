@@ -3402,6 +3402,11 @@ pub enum ActionKind {
 }
 
 impl Settings {
+    /// Hiding Calendar suspends reminders without changing the user's choice.
+    pub fn event_reminders_enabled(&self) -> bool {
+        self.sections.calendar && self.event_reminders
+    }
+
     pub fn mail_grouping(&self) -> MailGrouping {
         if self.conversation_view {
             MailGrouping::Conversations
@@ -4910,12 +4915,16 @@ impl BackgroundSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Sections {
+    pub calendar: bool,
     pub contacts: bool,
 }
 
 impl Default for Sections {
     fn default() -> Self {
-        Self { contacts: true }
+        Self {
+            calendar: true,
+            contacts: true,
+        }
     }
 }
 
@@ -5118,6 +5127,10 @@ pub struct Settings {
     /// Remind of events before they start, on this device.
     #[serde(default = "default_true")]
     pub event_reminders: bool,
+    /// Skip alerts missed while Calendar was off, including after a restart.
+    /// Local time of the last reactivation in milliseconds since the epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendar_resumed_at: Option<i64>,
     /// How many minutes before they start the events kept here remind of
     /// them when they have no reminders of their own: the ones made here
     /// and the invitations answered from mail. 0 reminds as one starts.
@@ -5622,6 +5635,7 @@ impl Default for Settings {
             voice_profile: String::new(),
             voice_learned_at: 0,
             event_reminders: true,
+            calendar_resumed_at: None,
             default_reminders: default_event_reminder_minutes(),
             reminder_snooze_minutes: default_reminder_snooze_minutes(),
             reminder_sound: String::new(),

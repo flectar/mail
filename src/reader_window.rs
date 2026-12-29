@@ -976,6 +976,18 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     });
 
     register_renderer_input_callbacks(&host, &reader.renderer, false, windows.opener.clone());
+    // A new reader starts with the same destinations as the main window.
+    // An invitation can turn Calendar on through the same save as Settings.
+    let sections = host.global::<SectionsUi>();
+    let main = app.global::<SectionsUi>();
+    sections.set_contacts(main.get_contacts());
+    sections.set_calendar(main.get_calendar());
+    let main_window = app.as_weak();
+    sections.on_save_calendar(move |enabled| {
+        if enabled && let Some(app) = main_window.upgrade() {
+            app.global::<SectionsUi>().invoke_save_calendar(true);
+        }
+    });
     crate::invitation::attach(&host);
     crate::read_receipts::attach(&host);
     crate::translation::attach(&host);

@@ -233,30 +233,39 @@ fn window(width: u32, height: u32) -> (AppWindow, Rc<MinimalSoftwareWindow>) {
     (app, window)
 }
 
-fn contacts_navigation(width: u32) {
+fn optional_navigation(width: u32) {
     let (app, window) = window(width, 844);
     let draw = show(&window, &app);
     let loads = Rc::new(RefCell::new(Vec::new()));
     let log = loads.clone();
     app.on_load_contact(move |id, _| log.borrow_mut().push(id));
-    for (id, shown) in [(1, true), (2, false), (3, true)] {
-        app.global::<flectar_mail::SectionsUi>().set_contacts(shown);
+    let sections = app.global::<flectar_mail::SectionsUi>();
+    for (id, contacts, calendar) in [
+        (1, true, true),
+        (2, false, true),
+        (3, false, false),
+        (4, true, false),
+        (5, true, true),
+    ] {
+        sections.set_contacts(contacts);
+        sections.set_calendar(calendar);
         draw();
         assert!(rail_button(&app, "Mail").is_some());
-        assert_eq!(rail_button(&app, "Contacts").is_some(), shown);
+        assert_eq!(rail_button(&app, "Contacts").is_some(), contacts);
+        assert_eq!(rail_button(&app, "Calendar").is_some(), calendar);
         app.invoke_show_contact(id, "person@example.com".into());
     }
-    assert_eq!(*loads.borrow(), [1, 3]);
+    assert_eq!(*loads.borrow(), [1, 4, 5]);
 }
 
 #[test]
-fn contacts_can_be_hidden_from_the_rail() {
-    contacts_navigation(1320);
+fn sections_can_be_hidden_from_the_rail() {
+    optional_navigation(1320);
 }
 
 #[test]
-fn contacts_can_be_hidden_from_the_phone_bar() {
-    contacts_navigation(390);
+fn sections_can_be_hidden_from_the_phone_bar() {
+    optional_navigation(390);
 }
 
 #[test]

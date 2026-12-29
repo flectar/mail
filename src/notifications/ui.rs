@@ -588,6 +588,9 @@ pub(crate) fn startup_failed(app: &AppWindow, start_for_reader: bool) {
 /// Open the calendar on a reminder's occurrence, with its details, as an
 /// invitation's Show in Calendar does.
 fn show_event(app: &AppWindow, event: EventRoute) {
+    if !app.global::<crate::SectionsUi>().get_calendar() {
+        return;
+    }
     let Some(calendar) = WINDOW.with(|window| window.borrow().as_ref()?.calendar.upgrade()) else {
         return;
     };

@@ -90,6 +90,12 @@ impl Controller {
 
     /// Read the message a reader shows, then open the editor with it.
     fn create(&self, host: &ReaderHost) {
+        if !host
+            .upgrade()
+            .is_some_and(|reader| reader.global::<SectionsUi>().get_calendar())
+        {
+            return;
+        }
         let Some(core) = self.core() else {
             return;
         };
@@ -126,6 +132,9 @@ impl Controller {
     /// unless it is as it opened.
     fn show(&self, reader: &ReaderRef, found: EventFromMessage) {
         let app = reader.app();
+        if !app.global::<SectionsUi>().get_calendar() {
+            return;
+        }
         reader.raise_main();
         if crate::calendar_form::unsaved(app) {
             app.set_active_view("calendar".into());

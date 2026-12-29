@@ -111,9 +111,6 @@ pub(super) fn install(
 
 /// Save someone of the message a reader shows, or open their contact.
 pub(super) fn attach(reader: &ReaderRef) {
-    reader
-        .global::<SectionsUi>()
-        .set_contacts(reader.app().global::<SectionsUi>().get_contacts());
     let ui = reader.global::<SenderContact>();
     let host = reader.host();
     ui.on_add(move |name, address| {

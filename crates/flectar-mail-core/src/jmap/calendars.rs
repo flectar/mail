@@ -120,6 +120,9 @@ pub(crate) async fn offer(
     if c.session_changed() {
         *known = None;
     }
+    if !ctx.calendars.enabled() {
+        return;
+    }
     let outcome = async {
         let offer = match known.clone() {
             Some(offer) => offer,

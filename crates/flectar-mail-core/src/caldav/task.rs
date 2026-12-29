@@ -277,6 +277,7 @@ pub(crate) fn keep_waiting_occurrences(
 #[derive(Clone)]
 pub struct CalTaskHandle {
     pub account_id: i64,
+    enabled: watch::Sender<bool>,
     tx: mpsc::Sender<()>,
     reasons: Reasons,
     cycles: watch::Receiver<Cycles>,
@@ -292,6 +293,16 @@ struct Cycles {
 }
 
 impl CalTaskHandle {
+    /// A background check must not wait for a cycle while Calendar is off,
+    /// even if it already had this handle when the setting changed.
+    async fn wait(&self, mut cycles: watch::Receiver<Cycles>, next: u64) {
+        let mut enabled = self.enabled.subscribe();
+        tokio::select! {
+            _ = cycles.wait_for(|cycles| cycles.finished >= next) => {}
+            _ = enabled.wait_for(|on| !on) => {}
+        }
+    }
+
     /// Have a cycle run now, as someone asked for it or did something that
     /// needs it.
     pub fn nudge(&self) {
@@ -324,7 +335,7 @@ impl CalTaskHandle {
             self.wake();
             now.started + 1
         };
-        let _ = cycles.wait_for(|cycles| cycles.finished >= next).await;
+        self.wait(cycles, next).await;
     }
 
     /// Nudge, and return once a cycle that started after the nudge has
@@ -335,7 +346,7 @@ impl CalTaskHandle {
         // change: wait for the one after it.
         let next = cycles.borrow_and_update().started + 1;
         self.nudge();
-        let _ = cycles.wait_for(|cycles| cycles.finished >= next).await;
+        self.wait(cycles, next).await;
     }
 }
 
@@ -345,6 +356,10 @@ impl CalTaskHandle {
 /// on their pushes.
 #[derive(Clone)]
 pub struct CalTasks {
+    // Shared by every account, including connections added by mail workers
+    // after startup. Park a task between cycles so a write in flight can
+    // settle and re-enabling never races a second worker against it.
+    enabled: watch::Sender<bool>,
     handles: Arc<RwLock<HashMap<i64, CalTaskHandle>>>,
     db: Db,
     mail_db: Db,
@@ -364,6 +379,7 @@ impl CalTasks {
         credentials: CredentialStoreHandle,
     ) -> Self {
         Self {
+            enabled: watch::Sender::new(true),
             handles: Arc::default(),
             db,
             mail_db,
@@ -380,17 +396,18 @@ impl CalTasks {
         Self { metered, ..self }
     }
 
+    pub(crate) fn set_enabled(&self, enabled: bool) {
+        self.enabled
+            .send_if_modified(|old| std::mem::replace(old, enabled) != enabled);
+    }
+
+    pub(crate) fn enabled(&self) -> bool {
+        *self.enabled.borrow()
+    }
+
     /// Start the account's task, in place of one running.
     pub async fn start(&self, account_id: i64) {
-        let handle = spawn(
-            self.db.clone(),
-            self.mail_db.clone(),
-            self.bus.clone(),
-            self.tokens.clone(),
-            self.credentials.clone(),
-            self.metered.clone(),
-            account_id,
-        );
+        let handle = spawn_task(self, account_id);
         self.handles.write().await.insert(account_id, handle);
     }
 
@@ -424,6 +441,9 @@ impl CalTasks {
 
     /// Wake the account's task, or every task, for a cycle now.
     pub async fn nudge(&self, account_id: Option<i64>) {
+        if !self.enabled() {
+            return;
+        }
         let handles = self.handles.read().await;
         match account_id {
             Some(id) => {
@@ -438,34 +458,40 @@ impl CalTasks {
     /// As [`Self::nudge`], for a reason that the app found by itself (see
     /// [`CalTaskHandle::wake`]).
     pub async fn wake(&self, account_id: i64) {
-        if let Some(handle) = self.handles.read().await.get(&account_id) {
+        if let Some(handle) = self.handle(account_id).await {
             handle.wake();
         }
     }
 
     /// As [`Self::nudge`], as the network came back or changed.
     pub async fn network_back(&self, account_id: i64) {
-        if let Some(handle) = self.handles.read().await.get(&account_id) {
+        if let Some(handle) = self.handle(account_id).await {
             handle.network_back();
         }
     }
 
     /// The tasks running now.
     pub async fn handles(&self) -> Vec<CalTaskHandle> {
+        if !self.enabled() {
+            return Vec::new();
+        }
         self.handles.read().await.values().cloned().collect()
     }
 
     /// The account's calendar task, while one runs.
     pub async fn handle(&self, account_id: i64) -> Option<CalTaskHandle> {
+        if !self.enabled() {
+            return None;
+        }
         self.handles.read().await.get(&account_id).cloned()
     }
 
     pub async fn is_running(&self, account_id: i64) -> bool {
-        self.handles.read().await.contains_key(&account_id)
+        self.enabled() && self.handles.read().await.contains_key(&account_id)
     }
 
     pub async fn is_empty(&self) -> bool {
-        self.handles.read().await.is_empty()
+        !self.enabled() || self.handles.read().await.is_empty()
     }
 }
 
@@ -479,6 +505,7 @@ impl CalTasks {
             account_id,
             CalTaskHandle {
                 account_id,
+                enabled: self.enabled.clone(),
                 tx,
                 reasons: Reasons::default(),
                 cycles,
@@ -497,11 +524,27 @@ pub fn spawn(
     metered: Arc<Metered>,
     account_id: i64,
 ) -> CalTaskHandle {
+    let tasks = CalTasks::new(db, mail_db, bus, tokens, credentials).with_metered(metered);
+    spawn_task(&tasks, account_id)
+}
+
+fn spawn_task(tasks: &CalTasks, account_id: i64) -> CalTaskHandle {
+    let CalTasks {
+        db,
+        mail_db,
+        bus,
+        tokens,
+        credentials,
+        metered,
+        ..
+    } = tasks.clone();
+    let mut enabled = tasks.enabled.subscribe();
     let (tx, mut rx) = mpsc::channel::<()>(1);
     let (cycles, seen) = watch::channel(Cycles::default());
     let reasons = Reasons::default();
     let handle = CalTaskHandle {
         account_id,
+        enabled: tasks.enabled.clone(),
         tx,
         reasons: reasons.clone(),
         cycles: seen,
@@ -513,6 +556,15 @@ pub fn spawn(
         let mut at_once = None;
         let mut front = crate::foreground::watch();
         loop {
+            if !*enabled.borrow() {
+                // No timer, store access or network while hidden. A removed
+                // account still closes its channel. Resume with one check.
+                tokio::select! {
+                    Ok(()) = enabled.changed() => at_once = Some(Check::Asked),
+                    wake = rx.recv() => if wake.is_none() { break; },
+                }
+                continue;
+            }
             let interval = crate::sync::engine::configured_sync_interval(&mail_db).await;
             let waits = lists.values().filter_map(|list| list.wait.again_at());
             let in_front = *front.borrow_and_update();
@@ -525,6 +577,10 @@ pub fn spawn(
             }
             let mut check = tokio::select! {
                 biased;
+                Ok(()) = enabled.changed() => {
+                    at_once = Some(Check::Asked);
+                    continue;
+                }
                 nudged = rx.recv() => match nudged {
                     Some(()) => reasons.take(Check::Woken),
                     None => break, // handle dropped: account removed / calendars paused
@@ -2217,6 +2273,7 @@ mod tests {
         let (cycles, seen) = watch::channel(Cycles::default());
         let handle = CalTaskHandle {
             account_id: 1,
+            enabled: watch::Sender::new(true),
             tx,
             reasons: Reasons::default(),
             cycles: seen,
@@ -2293,6 +2350,59 @@ mod tests {
         cycles.send_modify(|cycles| cycles.started += 1);
         cycles.send_modify(|cycles| cycles.finished += 1);
         assert!(futures::poll!(after.as_mut()).is_ready());
+    }
+
+    #[tokio::test]
+    async fn hiding_calendar_releases_checks_already_waiting_for_a_cycle() {
+        let (handle, mut nudges, _cycles) = handle();
+        let mut check = std::pin::pin!(handle.sync_now());
+        assert!(futures::poll!(check.as_mut()).is_pending());
+        assert!(nudges.try_recv().is_ok());
+        handle.enabled.send_replace(false);
+        assert!(futures::poll!(check.as_mut()).is_ready());
+        // A caller can still have a handle obtained before the switch.
+        assert!(futures::poll!(std::pin::pin!(handle.synced())).is_ready());
+    }
+
+    #[tokio::test]
+    async fn a_hidden_calendar_worker_parks_and_resumes_without_another_nudge() {
+        let dir = tempfile::tempdir().unwrap();
+        let mail_db = Db::open(&dir.path().join("mail.db")).unwrap();
+        let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
+        let credentials: CredentialStoreHandle = std::sync::Arc::new(MemoryStore::default());
+        let tokens = TokenProvider::new(
+            credentials.clone(),
+            std::sync::Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+        );
+        let tasks = CalTasks::new(db, mail_db, EventBus::new(), tokens, credentials);
+        tasks.set_enabled(false);
+        tasks.start(1).await;
+        let mut cycles = tasks.handles.read().await[&1].cycles.clone();
+        let limit = std::time::Duration::from_secs(10);
+        for expected in [1, 2] {
+            assert!(tasks.is_empty().await);
+            assert!(tasks.handles().await.is_empty());
+            assert!(tasks.handle(1).await.is_none());
+            tasks.network_back(1).await;
+            tasks.wake(1).await;
+            tasks.nudge(None).await;
+            tokio::task::yield_now().await;
+            assert_eq!(cycles.borrow().started, expected - 1);
+            tasks.set_enabled(true);
+            assert!(tasks.is_running(1).await);
+            tokio::time::timeout(limit, cycles.wait_for(|c| c.finished == expected))
+                .await
+                .unwrap()
+                .unwrap();
+            tasks.set_enabled(false);
+        }
+        tasks.stop(1).await;
+        assert!(
+            tokio::time::timeout(limit, cycles.wait_for(|_| false))
+                .await
+                .unwrap()
+                .is_err()
+        );
     }
 
     #[tokio::test]

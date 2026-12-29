@@ -101,7 +101,7 @@ export component ProductRail inherits Rectangle {
             clicked => { root.select-view("mail"); }
         }
 
-        ProductRailItem {
+        if SectionsUi.calendar : ProductRailItem {
             label: @tr("Calendar");
             outline-icon: Icons.calendar;
             filled-icon: Icons.calendar-filled;
@@ -217,7 +217,7 @@ export component CompactProductNav inherits CompactNavSurface {
         interactive: root.interactive;
         clicked => { root.select-view("mail"); }
     }
-    CompactProductNavItem {
+    if SectionsUi.calendar : CompactProductNavItem {
         horizontal-stretch: 1;
         label: @tr("Calendar");
         outline-icon: Icons.calendar;
