@@ -1065,6 +1065,16 @@ pub(super) fn reorder_connected_account_rows(
     true
 }
 
+/// The pictures from the web that `reader` shows now, so that no browser has to ask for them.
+fn shown_pictures(
+    state: &Rc<RefCell<InboxState>>,
+    reader: ReaderKey,
+) -> crate::email_document::Pictures {
+    crate::reader_host::renderer(state, reader)
+        .map(|renderer| renderer.borrow().pictures_from_the_web())
+        .unwrap_or_default()
+}
+
 /// Print the message `reader` shows.
 pub(super) fn print_shown_message(
     app: &AppWindow,
@@ -1082,14 +1092,11 @@ pub(super) fn print_shown_message(
             UiMessage::plain("This message couldn't be downloaded.")
         });
     }
-    let pictures = crate::reader_host::renderer(state, reader)
-        .map(|renderer| renderer.borrow().pictures_from_the_web())
-        .unwrap_or_default();
-    let page = crate::print_page::of(app, &message, pictures);
+    let page = crate::print_page::of(app, &message, shown_pictures(state, reader));
     open_temporary_html(PRINTED_FILE, &page).map_err(failed)
 }
 
-/// Open the message `reader` shows in the browser.
+/// Open the message `reader` shows in the browser, with the pictures it shows.
 pub(super) fn open_shown_message_in_browser(
     state: &Rc<RefCell<InboxState>>,
     reader: ReaderKey,
@@ -1099,7 +1106,8 @@ pub(super) fn open_shown_message_in_browser(
     let html = message
         .html
         .unwrap_or_else(|| preview_document(&message.preview));
-    open_temporary_html(MESSAGE_FILE, &crate::email_document::export_html(&html))
+    let page = crate::email_document::export_html(&html, shown_pictures(state, reader));
+    open_temporary_html(MESSAGE_FILE, &page)
 }
 
 /// How the names of the files start that a browser prints and opens messages from.

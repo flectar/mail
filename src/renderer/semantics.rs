@@ -626,7 +626,7 @@ impl GpuEmailRenderer {
         counts
     }
 
-    /// The pictures from the web that the message shows, to print with it.
+    /// The pictures from the web that the message shows, for its page in a browser or on paper.
     pub(crate) fn pictures_from_the_web(&self) -> crate::email_document::Pictures {
         let mut pictures = crate::email_document::Pictures::new();
         let Some(email) = &self.email else {
