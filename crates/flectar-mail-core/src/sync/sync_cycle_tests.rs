@@ -4697,6 +4697,100 @@ async fn a_server_search_pages_through_the_folders_newest_first() {
     );
 }
 
+async fn folder_account(dir: &std::path::Path, port: u16) -> (crate::Core, i64) {
+    let core = crate::Core::start_mail_ui_with_credentials(
+        Paths::for_tests(dir),
+        Arc::new(credentials::DevelopmentFileCredentialStore::new(
+            dir.join("credentials.json"),
+        )),
+    )
+    .await
+    .unwrap();
+    let (config, _) = account_with_inbox(&core.sync_ctx(), port).await;
+    let account = config.id;
+    core.db
+        .write(move |conn| repo::accounts::set_settings(conn, account, &config.settings))
+        .await
+        .unwrap();
+    (core, account)
+}
+
+/// Before the next sync, even when the cached Inbox uses a slash.
+#[tokio::test]
+async fn a_new_imap_folder_keeps_the_root_delimiter_from_list() {
+    for (wire, expected) in [("NIL", None), ("\".\"", Some("."))] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let server = serve(listener, commands.clone(), move |command, fields| {
+            let tag = fields[0];
+            match fields[1] {
+                "CAPABILITY" => format!("* CAPABILITY IMAP4rev1\r\n{tag} OK capability\r\n"),
+                "LIST" => {
+                    assert_eq!(&fields[2..], ["\"\"", "\"\""]);
+                    format!("* LIST (\\Noselect) {wire} \"\"\r\n{tag} OK listed\r\n")
+                }
+                "LOGIN" | "CREATE" | "SUBSCRIBE" => format!("{tag} OK done\r\n"),
+                _ => panic!("unexpected command {command:?}"),
+            }
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let (core, account) = folder_account(temp.path(), port).await;
+        let id = core
+            .create_folder_in(account, None, "Work/Q1".into())
+            .await
+            .unwrap();
+        server.await.unwrap();
+        let listed = core.list_folders(Some(account)).await.unwrap();
+        let created = listed.iter().find(|f| f.id == id).unwrap();
+        assert_eq!(created.delimiter.as_deref(), expected);
+        assert_eq!(created.can_create_children, expected.is_some());
+        assert!(
+            commands
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|line| line.contains(" CREATE \"Work/Q1\""))
+        );
+        if expected.is_none() {
+            assert!(core.child_folder(account, Some(id), "Other").await.is_err());
+            assert!(
+                core.create_folder(account, Some(id), "Other".into())
+                    .await
+                    .is_err()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_imap_folder_list_must_give_an_unambiguous_root() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut first = true;
+    let server = serve(listener, Default::default(), move |command, fields| {
+        let tag = fields[0];
+        match fields[1] {
+            "CAPABILITY" => format!("* CAPABILITY IMAP4rev1\r\n{tag} OK capability\r\n"),
+            "LOGIN" => format!("{tag} OK done\r\n"),
+            "LIST" if first => {
+                first = false;
+                format!("{tag} OK no matches\r\n")
+            }
+            "LIST" => format!("* LIST () NIL \"\"\r\n* LIST () \"/\" \"\"\r\n{tag} OK listed\r\n"),
+            _ => panic!("unexpected command {command:?}"),
+        }
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let (core, account) = folder_account(temp.path(), port).await;
+    let config = core.folder_account_config(account).await.unwrap();
+    let mut session = core.connect_folder_imap(&config).await.unwrap();
+    assert!(imap::root_delimiter(&mut session).await.is_err());
+    assert!(imap::root_delimiter(&mut session).await.is_err());
+    imap::logout(session).await;
+    server.await.unwrap();
+}
+
 /// A NIL delimiter makes the slashes in both names ordinary characters.
 /// Changing one mailbox must leave the other and its subscription alone.
 #[tokio::test]
@@ -4719,20 +4813,10 @@ async fn a_flat_imap_folder_has_no_descendants() {
             }
         });
         let temp = tempfile::tempdir().unwrap();
-        let core = crate::Core::start_mail_ui_with_credentials(
-            Paths::for_tests(temp.path()),
-            Arc::new(credentials::DevelopmentFileCredentialStore::new(
-                temp.path().join("credentials.json"),
-            )),
-        )
-        .await
-        .unwrap();
-        let (config, _) = account_with_inbox(&core.sync_ctx(), port).await;
-        let account = config.id;
+        let (core, account) = folder_account(temp.path(), port).await;
         let (folder, other) = core
             .db
             .write(move |conn| {
-                repo::accounts::set_settings(conn, account, &config.settings)?;
                 Ok((
                     repo::folders::upsert(conn, account, "Work/Q1", None, None)?,
                     repo::folders::upsert(conn, account, "Work/Q1/Other", None, None)?,

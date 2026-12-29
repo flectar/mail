@@ -833,6 +833,16 @@ fn folder_path_delimiter(protocol: MailProtocol, folder: &repo::folders::Folder)
     }
 }
 
+fn imap_child_delimiter(parent: &repo::folders::Folder) -> Result<&str> {
+    parent
+        .delimiter
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            CoreError::Other("the server does not allow subfolders inside this folder".into())
+        })
+}
+
 /// Why account `config` chooses no folders for its roles: its provider
 /// gives them (#252).
 /// A folder's name after its parents' names, outermost first: IMAP names
@@ -8736,35 +8746,32 @@ impl Core {
             }
             MailProtocol::Imap => {
                 let config = self.folder_account_config(account_id).await?;
-                let delimiter = match parent.as_ref().and_then(|folder| folder.delimiter.clone()) {
-                    Some(delimiter) if !delimiter.is_empty() => delimiter,
-                    _ => {
-                        self.db
-                            .read(move |conn| {
-                                Ok(repo::folders::list(conn, Some(account_id))?
-                                    .into_iter()
-                                    .find_map(|folder| {
-                                        folder.delimiter.filter(|value| !value.is_empty())
-                                    })
-                                    .unwrap_or_else(|| "/".into()))
-                            })
-                            .await?
-                    }
-                };
-                if name.contains(&delimiter) {
-                    return Err(CoreError::Other(format!(
-                        "folder names cannot contain the hierarchy separator {delimiter:?}"
-                    )));
-                }
-                let encoded_leaf = imap::encode_mailbox_name(&name);
+                let leaf = imap::encode_mailbox_name(&name);
                 let parent_local_id = parent.as_ref().map(|folder| folder.id);
-                let remote_name = parent
-                    .as_ref()
-                    .map(|parent| format!("{}{delimiter}{encoded_leaf}", parent.path))
-                    .unwrap_or(encoded_leaf);
+                let (remote_name, parent_delimiter) = match &parent {
+                    Some(parent) => {
+                        let separator = imap_child_delimiter(parent)?;
+                        (
+                            format!("{}{separator}{leaf}", parent.path),
+                            Some(separator.to_owned()),
+                        )
+                    }
+                    None => (leaf, None),
+                };
                 // As long as the account's server timeout says (#252).
-                net::timeouts::scope(config.settings.connection.server_timeout(), async {
+                let delimiter = net::timeouts::scope(config.settings.connection.server_timeout(), async {
                     let mut session = self.connect_folder_imap(&config).await?;
+                    let delimiter = match parent_delimiter {
+                        Some(value) => Some(value),
+                        None => imap::root_delimiter(&mut session).await?,
+                    };
+                    if let Some(separator) = &delimiter
+                        && name.contains(separator)
+                    {
+                        return Err(CoreError::Other(format!(
+                            "folder names cannot contain the hierarchy separator {separator:?}"
+                        )));
+                    }
                     imap::create_folder(&mut session, &remote_name).await?;
                     // Clients that show only subscribed folders, this one
                     // among them, list it then.
@@ -8772,19 +8779,26 @@ impl Core {
                         tracing::warn!(account_id, %error, "could not subscribe to a new folder");
                     }
                     imap::logout(session).await;
-                    Ok::<_, CoreError>(())
+                    Ok::<_, CoreError>(delimiter)
                 })
                 .await?;
                 self.db
                     .write(move |conn| {
-                        let folder_id = repo::folders::upsert(
-                            conn,
+                        let tx = conn.transaction()?;
+                        let folder_id = repo::folders::upsert_discovered(
+                            &tx,
                             account_id,
                             &remote_name,
-                            Some(&delimiter),
+                            delimiter.as_deref(),
                             None,
+                            true,
+                            repo::folders::FolderPermissions {
+                                can_create_children: delimiter.is_some(),
+                                ..repo::folders::FolderPermissions::FULL
+                            },
                         )?;
-                        repo::folders::set_parent(conn, folder_id, parent_local_id)?;
+                        repo::folders::set_parent(&tx, folder_id, parent_local_id)?;
+                        tx.commit()?;
                         Ok(folder_id)
                     })
                     .await?
@@ -8905,14 +8919,7 @@ impl Core {
                             .ok_or_else(|| CoreError::NotFound(format!("folder {id}")))?;
                         let delimiter = match protocol {
                             MailProtocol::Gmail => "/".to_owned(),
-                            // As for a new IMAP folder: its parent's, or
-                            // the account's.
-                            MailProtocol::Imap => std::iter::once(parent)
-                                .chain(&folders)
-                                .find_map(|folder| {
-                                    folder.delimiter.clone().filter(|value| !value.is_empty())
-                                })
-                                .unwrap_or_else(|| "/".into()),
+                            MailProtocol::Imap => imap_child_delimiter(parent)?.to_owned(),
                             _ => folder_path_delimiter(protocol, parent),
                         };
                         format!("{}{delimiter}{leaf}", parent.path)

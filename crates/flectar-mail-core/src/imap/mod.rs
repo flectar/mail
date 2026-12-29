@@ -1074,6 +1074,31 @@ pub async fn list_folders(session: &mut Session) -> Result<Vec<RemoteFolder>> {
     with_deadline("LIST", METADATA_TIMEOUT, list_folders_inner(session)).await
 }
 
+/// LIST "" "" asks about the root even when it has no mailboxes yet
+/// (RFC 9051, 6.3.9). Only an explicit NIL establishes flat names.
+pub(crate) async fn root_delimiter(session: &mut Session) -> Result<Option<String>> {
+    with_deadline("LIST", METADATA_TIMEOUT, async {
+        let mut names = session.list(None, None).await.map_err(command_error)?;
+        let mut root = None;
+        while let Some(item) = names.next().await {
+            let name = item.map_err(command_error)?;
+            let delimiter = match name.delimiter() {
+                None => None,
+                Some(value) if value.chars().count() == 1 => Some(value.to_owned()),
+                Some(_) => return Err(CoreError::Imap("invalid root delimiter in LIST".into())),
+            };
+            if root.as_ref().is_some_and(|known| known != &delimiter) {
+                return Err(CoreError::Imap(
+                    "LIST returned conflicting root delimiters".into(),
+                ));
+            }
+            root = Some(delimiter);
+        }
+        root.ok_or_else(|| CoreError::Imap("LIST returned no root delimiter".into()))
+    })
+    .await
+}
+
 async fn list_folders_inner(session: &mut Session) -> Result<Vec<RemoteFolder>> {
     let mut out = Vec::new();
     {
