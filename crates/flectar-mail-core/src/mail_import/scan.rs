@@ -257,7 +257,7 @@ impl Node {
         }
     }
 
-    fn is_maildir(&self) -> bool {
+    fn has_maildir_dirs(&self) -> bool {
         matches!(&self.kind, NodeKind::Folder(children)
         if children.iter().any(|child| {
             matches!(child.kind, NodeKind::Folder(_)) && matches!(child.name.as_str(), "cur" | "new")
@@ -390,21 +390,14 @@ impl Found {
 /// The folders found in a chosen folder. When it is a maildir itself, or
 /// holds messages of its own, it is a folder too.
 fn found_in_root(tree: &mut Tree, root: &Node) -> Vec<Found> {
-    if root.is_maildir() {
-        return vec![maildir(tree, root, None, 0)];
-    }
-    let level = find(tree, &root.children(), 0);
-    let mut folders = level.folders;
-    if !level.loose.is_empty() {
-        folders.insert(
-            0,
-            Found {
-                name: root.name.clone(),
-                parts: level.loose,
-                size: level.loose_size,
-                children: Vec::new(),
-            },
-        );
+    let Level {
+        mut folders,
+        mut own,
+        ..
+    } = find(tree, root.children(), 0, false);
+    if own.has_mail() {
+        own.name = root.name.clone();
+        folders.insert(0, own);
     }
     folders
 }
@@ -412,17 +405,58 @@ fn found_in_root(tree: &mut Tree, root: &Node) -> Vec<Found> {
 #[derive(Default)]
 struct Level {
     folders: Vec<Found>,
-    /// Single messages in the folder itself.
-    loose: Vec<Part>,
-    loose_size: u64,
+    is_maildir: bool,
+    /// Loose messages, Maildir deliveries and Dovecot subfolders belong
+    /// to the folder itself, even at the root of a mixed export.
+    own: Found,
 }
 
-fn find(tree: &mut Tree, nodes: &[&Node], depth: usize) -> Level {
+impl Level {
+    fn into_folder(mut self, name: &str) -> Found {
+        self.own.name = name.to_owned();
+        self.own.children.extend(self.folders);
+        self.own
+    }
+}
+
+/// A Maildir's cur and new hold individual deliveries, but an export
+/// can use the same names for folders of mailboxes. Keep those and
+/// nested folders in the ordinary scan, even alongside deliveries.
+fn take_deliveries(tree: &mut Tree, nodes: &mut Vec<&Node>, parent: &mut Found) {
+    nodes.retain(|child| {
+        let NodeKind::File { location, size } = &child.kind else {
+            return true;
+        };
+        if child.name.starts_with('.') {
+            return false;
+        }
+        if !delivery_name(&child.name) && tree.head(location).is_ok_and(|head| is_mbox(&head)) {
+            return true;
+        }
+        parent.parts.push(Part::Message(location.clone()));
+        parent.size += size;
+        false
+    });
+}
+
+/// Avoid opening each message in a Maildir. Thunderbird uses timestamps;
+/// other stores use a timestamp, a unique part and the host, or add flags.
+fn delivery_name(name: &str) -> bool {
+    if strip_mbox_extension(name) != name {
+        return false;
+    }
+    let timestamp = name.split('.').next().unwrap_or_default();
+    (timestamp.len() >= 10 && timestamp.bytes().all(|byte| byte.is_ascii_digit()))
+        || [":2,", "!2,", ";2,"]
+            .iter()
+            .any(|marker| name.contains(marker))
+}
+
+fn find(tree: &mut Tree, mut nodes: Vec<&Node>, depth: usize, files_are_mboxes: bool) -> Level {
     let mut level = Level::default();
     if depth > MAX_DEPTH {
         return level;
     }
-    let mut nodes = nodes.to_vec();
     nodes.sort_by(|left, right| {
         (left.name.to_lowercase(), &left.name).cmp(&(right.name.to_lowercase(), &right.name))
     });
@@ -432,25 +466,51 @@ fn find(tree: &mut Tree, nodes: &[&Node], depth: usize) -> Level {
         .map(|node| (node.name.as_str(), *node))
         .collect::<HashMap<_, _>>();
     let mut claimed = HashSet::new();
+    // Resolve cur and new before their siblings. Only a Maildir owns
+    // tmp, which can contain unfinished deliveries at any depth.
+    let mut scanned = HashMap::new();
+    for name in ["cur", "new"] {
+        if let Some(folder) = folders.get(name) {
+            let mut children = folder.children();
+            take_deliveries(tree, &mut children, &mut level.own);
+            scanned.insert(name, children);
+        }
+    }
+    level.is_maildir =
+        !scanned.is_empty() && (!level.own.parts.is_empty() || scanned.values().all(Vec::is_empty));
+    if level.is_maildir {
+        claimed.insert("tmp".to_owned());
+    }
+    let mut descend = |tree: &mut Tree, folder: &Node| match scanned.remove(folder.name.as_str()) {
+        Some(children) => find(tree, children, depth + 1, true),
+        None => find(tree, folder.children(), depth + 1, false),
+    };
 
     for node in &nodes {
         let NodeKind::File { location, size } = &node.kind else {
             continue;
         };
-        if node.name.starts_with('.') || NOT_MAIL.iter().any(|ext| has_extension(&node.name, ext)) {
-            continue;
-        }
-        if has_extension(&node.name, "eml") || has_extension(&node.name, "msg") {
-            level.loose.push(Part::Message(location.clone()));
-            level.loose_size += size;
-            continue;
-        }
-        let Ok(head) = tree.head(location) else {
-            continue;
-        };
-        // An empty mbox file is a Thunderbird folder without messages.
-        if !is_mbox(&head) && !(head.is_empty() && folders.contains_key(sbd(&node.name).as_str())) {
-            continue;
+        // The files left by take_deliveries have already passed the header check.
+        if !files_are_mboxes {
+            if node.name.starts_with('.')
+                || NOT_MAIL.iter().any(|ext| has_extension(&node.name, ext))
+            {
+                continue;
+            }
+            if has_extension(&node.name, "eml") || has_extension(&node.name, "msg") {
+                level.own.parts.push(Part::Message(location.clone()));
+                level.own.size += size;
+                continue;
+            }
+            let Ok(head) = tree.head(location) else {
+                continue;
+            };
+            // An empty mbox file is a Thunderbird folder without messages.
+            if !is_mbox(&head)
+                && !(head.is_empty() && folders.contains_key(sbd(&node.name).as_str()))
+            {
+                continue;
+            }
         }
         let name = strip_mbox_extension(&node.name).to_owned();
         let mut found = Found {
@@ -465,13 +525,13 @@ fn find(tree: &mut Tree, nodes: &[&Node], depth: usize) -> Level {
         };
         for subfolders in [sbd(&node.name), name] {
             if let Some(folder) = folders.get(subfolders.as_str())
-                && !folder.is_maildir()
                 && claimed.insert(subfolders.clone())
             {
-                let below = find(tree, &folder.children(), depth + 1);
+                let below = descend(tree, folder);
                 found.children.extend(below.folders);
-                found.parts.extend(below.loose);
-                found.size += below.loose_size;
+                found.children.extend(below.own.children);
+                found.parts.extend(below.own.parts);
+                found.size += below.own.size;
             }
         }
         level.folders.push(found);
@@ -481,125 +541,82 @@ fn find(tree: &mut Tree, nodes: &[&Node], depth: usize) -> Level {
         let NodeKind::Folder(_) = &node.kind else {
             continue;
         };
-        if node.name.starts_with('.') || claimed.contains(&node.name) {
+        if claimed.contains(&node.name) {
             continue;
         }
-        let children = node.children();
-        if node.is_maildir() {
-            let subfolders = folders.get(sbd(&node.name).as_str()).copied();
-            if let Some(subfolders) = subfolders {
-                claimed.insert(subfolders.name.clone());
+        if node.name.starts_with('.') {
+            if level.is_maildir && node.has_maildir_dirs() {
+                let below = descend(tree, node);
+                dovecot(&mut level.own, &node.name, below);
             }
-            level.folders.push(maildir(tree, node, subfolders, depth));
             continue;
         }
-        if let Some(name) = node.name.strip_suffix(".sbd") {
-            // The folder's own file is missing; its subfolders remain.
-            let below = find(tree, &children, depth + 1);
-            level.folders.push(Found {
-                name: name.to_owned(),
-                parts: below.loose,
-                size: below.loose_size,
-                children: below.folders,
-            });
-            continue;
-        }
-        if let Some(name) = strip_extension(&node.name, "mbox") {
-            // Apple Mail's export: the messages are in the file `mbox`.
+        let mut contents = if let Some(name) = strip_extension(&node.name, "mbox") {
+            // Apple Mail's export: the messages are in the file mbox.
+            let mut children = node.children();
             let mailbox = children
                 .iter()
-                .find(|child| child.name == "mbox" && matches!(child.kind, NodeKind::File { .. }));
-            let rest = children
-                .iter()
-                .copied()
-                .filter(|child| child.name != "mbox")
-                .collect::<Vec<_>>();
-            let below = find(tree, &rest, depth + 1);
-            let mut found = Found {
-                name: name.to_owned(),
-                parts: below.loose,
-                size: below.loose_size,
-                children: below.folders,
-            };
+                .position(|child| {
+                    child.name == "mbox" && matches!(child.kind, NodeKind::File { .. })
+                })
+                .map(|index| children.remove(index));
+            let mut contents = find(tree, children, depth + 1, false);
             if let Some(Node {
                 kind: NodeKind::File { location, size },
                 ..
             }) = mailbox
             {
-                found.parts.insert(0, Part::Mbox(location.clone()));
-                found.size += size;
+                contents.own.parts.insert(0, Part::Mbox(location.clone()));
+                contents.own.size += size;
             }
-            level.folders.push(found);
-            continue;
-        }
-        let below = find(tree, &children, depth + 1);
-        level.folders.push(Found {
-            name: node.name.clone(),
-            parts: below.loose,
-            size: below.loose_size,
-            children: below.folders,
-        });
+            if !contents.is_maildir {
+                level.folders.push(contents.into_folder(name));
+                continue;
+            }
+            contents
+        } else {
+            descend(tree, node)
+        };
+        // A Maildir's name is literal, even if it ends in .mbox or .sbd.
+        let name = if contents.is_maildir {
+            if let Some(subfolders) = folders.get(sbd(&node.name).as_str())
+                && claimed.insert(subfolders.name.clone())
+            {
+                contents.folders.extend(descend(tree, subfolders).folders);
+            }
+            &node.name
+        } else {
+            // A Thunderbird folder's own file may be missing, leaving its .sbd.
+            node.name.strip_suffix(".sbd").unwrap_or(&node.name)
+        };
+        let found = contents.into_folder(name);
+        level.folders.push(found);
     }
     level
 }
 
-/// A maildir: its messages are the files in `cur` and `new`. Its subfolders
-/// are Thunderbird's `<name>.sbd` next to it, and Dovecot's `.<name>`
-/// maildirs inside it, where dots separate the levels of the name.
-fn maildir(tree: &mut Tree, node: &Node, sbd_folder: Option<&Node>, depth: usize) -> Found {
-    let mut found = Found {
-        name: node.name.clone(),
-        ..Found::default()
+/// Dovecot keeps subfolders as .<name> maildirs, with dots separating
+/// the levels of the name.
+fn dovecot(found: &mut Found, name: &str, below: Level) {
+    let mut path = name.split('.').filter(|part| !part.is_empty());
+    let Some(leaf) = path.next_back() else {
+        return;
     };
-    for child in node.children() {
-        match (&child.kind, child.name.as_str()) {
-            (NodeKind::Folder(files), "cur" | "new") => {
-                for file in files {
-                    if let NodeKind::File { location, size } = &file.kind
-                        && !file.name.starts_with('.')
-                    {
-                        found.parts.push(Part::Message(location.clone()));
-                        found.size += size;
-                    }
-                }
+    let mut level = &mut found.children;
+    for name in path {
+        let position = match level.iter().position(|folder| folder.name == name) {
+            Some(position) => position,
+            None => {
+                level.push(Found {
+                    name: name.to_owned(),
+                    ..Found::default()
+                });
+                level.len() - 1
             }
-            (NodeKind::Folder(_), name) if name.starts_with('.') && child.is_maildir() => {
-                let mut path = name[1..]
-                    .split('.')
-                    .filter(|part| !part.is_empty())
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>();
-                let Some(leaf) = path.pop() else {
-                    continue;
-                };
-                let mut sub = maildir(tree, child, None, depth + 1);
-                sub.name = leaf;
-                let mut level = &mut found.children;
-                for name in path {
-                    let position = match level.iter().position(|folder| folder.name == name) {
-                        Some(position) => position,
-                        None => {
-                            level.push(Found {
-                                name,
-                                ..Found::default()
-                            });
-                            level.len() - 1
-                        }
-                    };
-                    level = &mut level[position].children;
-                }
-                level.push(sub);
-            }
-            _ => {}
-        }
+        };
+        level = &mut level[position].children;
     }
-    if let Some(folder) = sbd_folder
-        && depth < MAX_DEPTH
-    {
-        let below = find(tree, &folder.children(), depth + 1);
-        found.children.extend(below.folders);
-    }
-    found
+    level.push(below.into_folder(leaf));
 }
 
 fn flatten(found: Vec<Found>, path: &[String], folders: &mut Vec<SourceFolder>) {
