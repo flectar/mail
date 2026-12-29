@@ -1444,6 +1444,11 @@ fn an_accounts_card_turns_its_notifications_off() {
     };
 
     let (app, window) = window(1320, 2400);
+    app.on_settings_search_matches(|haystack, query| {
+        haystack
+            .to_lowercase()
+            .contains(&query.trim().to_lowercase())
+    });
     let saved = Rc::new(RefCell::new(Vec::new()));
     let log = saved.clone();
     app.on_save_account_notifications(move |account, on| log.borrow_mut().push((account, on)));
@@ -1486,9 +1491,12 @@ fn an_accounts_card_turns_its_notifications_off() {
     assert!(!open(&app) && !checked(&switch(&app, TITLE)));
     assert!(shown(&app, ALL_OFF));
 
-    // The search keeps the page.
+    // The search finds it from another page.
+    app.set_settings_tab("General".into());
+    draw();
     search_settings(&app, TITLE);
     draw();
+    assert_eq!(app.get_settings_tab(), "Accounts");
     assert!(has_switch(&app));
 
     // Nothing to choose where the app shows no notifications.
