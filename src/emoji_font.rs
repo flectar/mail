@@ -100,70 +100,65 @@ fn go_before_undrawn_emoji(fonts: &mut Collection, drawn: FamilyId) {
     }
 }
 
-/// The system's fonts for characters that are text unless they ask to be emoji, such as a heart
-/// (<https://www.unicode.org/reports/tr51/#Presentation_Style>), in the order they are asked. The
-/// fonts for text on Windows and a Mac lack many of them.
-pub(crate) fn symbols(fonts: &mut Collection) -> Vec<FamilyId> {
+/// The system's font for characters that are text unless they ask to be emoji, such as a heart
+/// (<https://www.unicode.org/reports/tr51/#Presentation_Style>). The fonts for text on Windows
+/// lack most of them. A Mac has several, which are only asked last ([`last_symbols`]).
+pub(crate) fn symbols(fonts: &mut Collection) -> Option<FamilyId> {
     symbols_on(std::env::consts::OS, fonts)
 }
 
-/// The fonts of [`symbols`] on a Mac. `CTFontCreateForString` names them for symbols Helvetica Neue
-/// lacks: arrows are in Lucida Grande, hearts and check marks in Zapf Dingbats, the envelope in
-/// Menlo, and a watch that asks to be text in Apple Symbols. In this order most symbols come from
-/// the font it names.
-///
-/// It names Hiragino Sans for stars. That one isn't here, as it would also draw the punctuation
-/// after a Latin word in Chinese, which goes by the reader's language (`han_fallback`).
-pub(crate) const SYMBOLS_ON_MACOS: [&str; 5] = [
-    "Lucida Grande",
-    "Zapf Dingbats",
-    "Menlo",
-    "Apple Symbols",
-    "STIX Two Math",
-];
-
-/// The font of [`symbols_in_color`] on a Mac.
-pub(crate) const COLOR_ON_MACOS: &str = "Apple Color Emoji";
-
-/// The [`symbols`] of `system` that `fonts` has.
-pub(crate) fn symbols_on(system: &str, fonts: &mut Collection) -> Vec<FamilyId> {
-    let names: &[&str] = match system {
-        "windows" => &["Segoe UI Symbol"],
-        "macos" => &SYMBOLS_ON_MACOS,
-        _ => &[],
-    };
-    names
-        .iter()
-        .filter_map(|name| fonts.family_id(name))
-        .collect()
-}
-
-/// The font a Mac draws a symbol in that no font for text has, such as a wastebasket, even where
-/// it doesn't ask to be emoji. Only for [`ask_last`], as it also has some that the fonts for
-/// Chinese and Japanese draw as text, such as a circled 祝.
-pub(crate) fn symbols_in_color(fonts: &mut Collection) -> Option<FamilyId> {
-    symbols_in_color_on(std::env::consts::OS, fonts)
-}
-
-/// The [`symbols_in_color`] of `system`, if `fonts` has it.
-pub(crate) fn symbols_in_color_on(system: &str, fonts: &mut Collection) -> Option<FamilyId> {
-    if system == "macos" {
-        fonts.family_id(COLOR_ON_MACOS)
+/// The font of [`symbols`] on `system`, if `fonts` has it.
+pub(crate) fn symbols_on(system: &str, fonts: &mut Collection) -> Option<FamilyId> {
+    if system == "windows" {
+        fonts.family_id("Segoe UI Symbol")
     } else {
         None
     }
 }
 
-/// Look for characters no font for text has in the ones for symbols. Its fallback is empty for
+/// The fonts of [`last_symbols`] on a Mac. `CTFontCreateForString` names them for symbols that
+/// Helvetica Neue and the fonts for Chinese and Japanese lack: the option key is in Lucida Grande,
+/// hearts and check marks in Zapf Dingbats, the gear in Menlo, the information sign in Apple
+/// Symbols and the stopwatch in STIX Two Math. In this order most come from the font it names.
+///
+/// A symbol no font for text has, such as a wastebasket, is in color even where it doesn't ask to
+/// be emoji.
+pub(crate) const SYMBOLS_ON_MACOS: [&str; 6] = [
+    "Lucida Grande",
+    "Zapf Dingbats",
+    "Menlo",
+    "Apple Symbols",
+    "STIX Two Math",
+    "Apple Color Emoji",
+];
+
+/// The system's fonts for [`ask_last`], in the order they are asked. The fonts for Chinese and
+/// Japanese come before them, so what those have, such as a star or a circled 祝, keeps its look.
+pub(crate) fn last_symbols(fonts: &mut Collection) -> Vec<FamilyId> {
+    last_symbols_on(std::env::consts::OS, fonts)
+}
+
+/// The [`last_symbols`] of `system` that `fonts` has.
+pub(crate) fn last_symbols_on(system: &str, fonts: &mut Collection) -> Vec<FamilyId> {
+    if system == "macos" {
+        SYMBOLS_ON_MACOS
+            .iter()
+            .filter_map(|name| fonts.family_id(name))
+            .collect()
+    } else {
+        symbols_on(system, fonts).into_iter().collect()
+    }
+}
+
+/// Look for characters no font for text has in the one for symbols. Its fallback is empty for
 /// characters of no script, and for these scripts names a font that was asked before.
 fn use_for_symbols(fonts: &mut Collection) {
-    let symbols = symbols(fonts);
-    if symbols.is_empty() {
+    let Some(symbols) = symbols(fonts) else {
         return;
-    }
+    };
     for script in [*b"Zyyy", *b"Latn", *b"Grek", *b"Cyrl"] {
         let key = FallbackKey::new(Script::from_bytes(script), None);
-        fonts.set_fallbacks(key, symbols.iter().copied());
+        fonts.set_fallbacks(key, std::iter::once(symbols));
     }
 }
 

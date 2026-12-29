@@ -2784,10 +2784,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let noto_emoji = emoji_font::use_for_emoji()?;
     let mut fonts = slint::fontique_012::shared_collection();
     han_fallback::install_ui(&mut fonts);
-    let symbols = emoji_font::symbols(&mut fonts);
-    let in_color = emoji_font::symbols_in_color(&mut fonts);
-    let last = symbols.into_iter().chain(in_color).chain([noto_emoji]);
-    emoji_font::ask_last(&mut fonts, last);
+    let symbols = emoji_font::last_symbols(&mut fonts);
+    emoji_font::ask_last(&mut fonts, symbols.into_iter().chain([noto_emoji]));
     renderer::share_system_fonts(&fonts);
 
     // Construct the window before opening or migrating either database. Seed
