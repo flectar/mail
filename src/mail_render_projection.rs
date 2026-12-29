@@ -518,7 +518,7 @@ pub(super) fn apply_email(
         (-scroll, ui.get_email_viewport_height())
     };
     // Drop the old DOM, decoded images and tiles before allocating the
-    // replacement. Selection offsets above are small and can be restored.
+    // replacement. The selection above can be restored.
     email_renderer.borrow_mut().clear();
     release_email_tiles(host);
     ui.set_email_links(ModelRc::default());
