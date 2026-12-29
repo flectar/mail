@@ -1471,6 +1471,11 @@ impl CoreMailSource {
     /// server too, part of one as ordinary read actions. The list is the one
     /// [`Self::load_page`] shows for the scope.
     pub async fn mark_all_read(&self, scope: Scope) -> Result<Acted, String> {
+        // A merged list has no single server folder. Never widen the action
+        // to the entire profile if a stale menu invokes it.
+        if matches!(scope, Scope::ProfileFolder(_)) {
+            return Err("Choose a folder in one account.".to_owned());
+        }
         let profile = self.profile_accounts();
         let mut accounts = self
             .core
@@ -1538,8 +1543,14 @@ impl CoreMailSource {
                 retain_profile_accounts(profile.as_deref(), &mut shown, &mut folders);
                 let mut labels = self.core.list_labels().await.unwrap_or_default();
                 retain_profile_labels(profile.as_deref(), &mut labels);
-                let scope =
-                    validated_startup_scope(preferred_scope, &shown, &folders, local_mail, &labels);
+                let scope = validated_startup_scope(
+                    preferred_scope,
+                    &shown,
+                    &folders,
+                    local_mail,
+                    &labels,
+                    profile.as_deref(),
+                );
                 let page = self
                     .load_page_with_context(PageLoadContext {
                         scope,
@@ -1696,7 +1707,15 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())?;
         // Unified totals add up the shown accounts only.
         badges.retain(|counts| profile_shows(profile, counts.account_id));
-        let server_only = server_only_folders(scope, folders);
+        let mailboxes = mailbox_entries_with_counts(accounts, folders, local_mail, &badges);
+        let server_only = if let Scope::ProfileFolder(id) = scope {
+            crate::profile_folders::sources(&mailboxes, profile, local_mail, id)
+                .into_iter()
+                .map(|(_, folder)| folder)
+                .collect()
+        } else {
+            server_only_folders(scope, folders)
+        };
         let server_only_unread = if server_only.is_empty() {
             0
         } else {
@@ -1722,7 +1741,7 @@ impl CoreMailSource {
                 .iter()
                 .map(|counts| counts.inbox.max(0) as usize)
                 .sum(),
-            mailboxes: mailbox_entries_with_counts(accounts, folders, local_mail, &badges),
+            mailboxes,
             unified_mailboxes: unified_mailbox_entries(&badges),
             sidebar_badges: sidebar_badges(&badges),
             non_empty_views: crate::sidebar_views::NonEmptyViews::of(&badges),
@@ -1769,6 +1788,11 @@ impl CoreMailSource {
             .map(|metadata| metadata.mailboxes.clone())
             .unwrap_or_else(|| mailbox_entries(accounts, folders, local_mail));
         let mut resolved = resolve_scope(scope, folders, &labels);
+        if let Scope::ProfileFolder(id) = scope {
+            resolved.profile_folders = Some(crate::profile_folders::sources(
+                &mailboxes, profile, local_mail, id,
+            ));
+        }
         // The mailbox of an account the profile leaves out shows the
         // profile's inbox instead.
         if resolved
@@ -1882,6 +1906,10 @@ impl CoreMailSource {
         let from_trash = shows_only_trash(query, resolved.view);
         let in_drafts = shows_only_drafts(query, resolved.view);
         let archive_list = ArchiveList::of(query, resolved);
+        let sources = resolved
+            .profile_folders
+            .as_ref()
+            .filter(|_| query.trim().is_empty());
         // A search there finds mail of every folder.
         let in_scheduled = resolved.view == View::Scheduled && query.trim().is_empty();
         let mut rows: Vec<_> = rows
@@ -1892,6 +1920,14 @@ impl CoreMailSource {
                 } else if in_scheduled {
                     message.list_in_scheduled();
                 }
+                let archive_list = sources.map_or(archive_list, |folders| {
+                    folders
+                        .iter()
+                        .find(|(owner, _)| *owner == message.account_id)
+                        .map_or(ArchiveList::Nowhere, |(_, folder)| {
+                            ArchiveList::Folder(*folder)
+                        })
+                });
                 MailMessage {
                     from_trash,
                     archive_list,
@@ -2074,8 +2110,9 @@ impl CoreMailSource {
                 limit,
                 order,
             };
-            let page = match profile_accounts {
-                Some(accounts) => {
+            let page = match (&resolved.profile_folders, profile_accounts) {
+                (Some(sources), _) => self.core.list_profile_threads(sources.clone(), page).await,
+                (None, Some(accounts)) => {
                     self.core
                         .list_threads_for_accounts(
                             resolved.view,
@@ -2087,7 +2124,7 @@ impl CoreMailSource {
                         )
                         .await
                 }
-                None => {
+                (None, None) => {
                     self.core
                         .list_threads(
                             resolved.view,
@@ -2156,8 +2193,9 @@ impl CoreMailSource {
                 limit,
                 order,
             };
-            let page = match profile_accounts {
-                Some(accounts) => {
+            let page = match (&resolved.profile_folders, profile_accounts) {
+                (Some(sources), _) => self.core.list_profile_messages(sources.clone(), page).await,
+                (None, Some(accounts)) => {
                     self.core
                         .list_messages_for_accounts(
                             resolved.view,
@@ -2169,7 +2207,7 @@ impl CoreMailSource {
                         )
                         .await
                 }
-                None => {
+                (None, None) => {
                     self.core
                         .list_messages(
                             resolved.view,
@@ -6442,7 +6480,8 @@ fn server_only_folders(scope: Scope, folders: &[FolderInfo]) -> Vec<i64> {
                 .map(|folder| folder.id)
                 .collect();
         }
-        Scope::Important
+        Scope::ProfileFolder(_)
+        | Scope::Important
         | Scope::Other
         | Scope::Snoozed
         | Scope::Scheduled
@@ -6537,12 +6576,15 @@ fn list_owner(scope: Scope) -> ListOwner {
             ListOwner::Unified
         }
         Scope::Label { id, .. } => ListOwner::Label(id),
-        Scope::Folder(id) => ListOwner::Folder(id),
+        Scope::Folder(id) | Scope::ProfileFolder(id) => ListOwner::Folder(id),
         Scope::Account { account_id, .. } => ListOwner::Account(account_id),
     }
 }
 
 struct ScopeResolution {
+    // None for ordinary lists. Some(empty) means an unavailable profile
+    // folder and must return an empty page.
+    profile_folders: Option<Vec<(i64, i64)>>,
     account_id: Option<i64>,
     folder_id: Option<i64>,
     /// The folder is All Mail, not one of the user's own.
@@ -6555,6 +6597,7 @@ struct ScopeResolution {
 
 fn resolve_scope(scope: Scope, folders: &[FolderInfo], labels: &[Label]) -> ScopeResolution {
     let unfiltered = |view, title: &str| ScopeResolution {
+        profile_folders: None,
         account_id: None,
         folder_id: None,
         all_mail: false,
@@ -6590,6 +6633,17 @@ fn resolve_scope(scope: Scope, folders: &[FolderInfo], labels: &[Label]) -> Scop
             },
             None => resolve_scope(Scope::UNIFIED_INBOX, folders, labels),
         },
+        Scope::ProfileFolder(id) => ScopeResolution {
+            profile_folders: Some(Vec::new()),
+            ..unfiltered(
+                View::All,
+                &folders
+                    .iter()
+                    .find(|folder| folder.id == id)
+                    .map(folder_label)
+                    .unwrap_or_default(),
+            )
+        },
         Scope::Folder(id) => match folders.iter().find(|folder| folder.id == id) {
             Some(folder) => ScopeResolution {
                 account_id: Some(folder.account_id),
@@ -6619,6 +6673,7 @@ fn validated_startup_scope(
     folders: &[FolderInfo],
     local_mail: Option<i64>,
     labels: &[Label],
+    profile: Option<&[i64]>,
 ) -> Scope {
     let scope = match preferred {
         Scope::Unified(_) | Scope::Important | Scope::Other | Scope::Snoozed | Scope::Scheduled => {
@@ -6633,6 +6688,11 @@ fn validated_startup_scope(
                     kind: LabelKind::of(label.is_auto, label.owner_account_id),
                     id,
                 })
+        }
+        Scope::ProfileFolder(id) => {
+            let entries = mailbox_entries(accounts, folders, local_mail);
+            (!crate::profile_folders::sources(&entries, profile, local_mail, id).is_empty())
+                .then_some(preferred)
         }
         Scope::Folder(_) => mailbox_entries(accounts, folders, local_mail)
             .iter()
@@ -7233,7 +7293,8 @@ fn folder_label(folder: &FolderInfo) -> String {
             .or(folder.delimiter.as_deref())
             .filter(|delimiter| !delimiter.is_empty())
             .and_then(|delimiter| folder.display_name.rsplit_once(delimiter))
-            .map(|(_, leaf)| leaf.trim().to_owned())
+            // Whitespace can distinguish two sibling folders on a server.
+            .map(|(_, leaf)| leaf.to_owned())
             .unwrap_or_else(|| folder.display_name.clone()),
     }
 }
@@ -7262,10 +7323,11 @@ fn listed_mail(list: ListRead<'_>, folders: &[FolderInfo], archived: Vec<i64>) -
     };
     let scheduled = view == View::Scheduled && !searches;
     ListedMail {
-        folders: match folder_id.filter(|_| !searches) {
-            Some(folder) => vec![folder],
-            None if view == View::Done && !searches => archived,
-            None => folders
+        folders: match (folder_id, &list.resolved.profile_folders) {
+            (Some(folder), _) if !searches => vec![folder],
+            (_, Some(sources)) if !searches => sources.iter().map(|(_, folder)| *folder).collect(),
+            _ if view == View::Done && !searches => archived,
+            _ => folders
                 .iter()
                 .filter(|folder| role.is_some() && folder.role.as_deref() == role)
                 .map(|folder| folder.id)
@@ -7797,7 +7859,7 @@ mod tests {
                 let scope = unified.visible_for(&accounts);
                 assert!(entries.iter().any(|entry| entry.scope == Some(scope)));
                 assert_eq!(
-                    validated_startup_scope(unified, &accounts, &[], None, &[]),
+                    validated_startup_scope(unified, &accounts, &[], None, &[], None),
                     scope
                 );
                 let before = resolve_scope(unified, &[], &[]);
@@ -7812,7 +7874,7 @@ mod tests {
                 mailbox: StandardMailbox::Sent,
             };
             assert_eq!(
-                validated_startup_scope(removed, &accounts, &[], None, &[]),
+                validated_startup_scope(removed, &accounts, &[], None, &[], None),
                 Scope::Account {
                     account_id: 1,
                     mailbox: StandardMailbox::Inbox
@@ -7853,7 +7915,7 @@ mod tests {
         ];
         for scope in kept {
             assert_eq!(
-                validated_startup_scope(scope, &accounts, &folders, None, &[]),
+                validated_startup_scope(scope, &accounts, &folders, None, &[], None),
                 scope
             );
         }
@@ -7870,7 +7932,7 @@ mod tests {
         ];
         for scope in stale {
             assert_eq!(
-                validated_startup_scope(scope, &accounts, &folders, None, &[]),
+                validated_startup_scope(scope, &accounts, &folders, None, &[], None),
                 Scope::UNIFIED_INBOX
             );
         }
@@ -8643,7 +8705,7 @@ mod tests {
         let inbox = local.iter().find(|entry| entry.folder_id == 21).unwrap();
         assert_eq!(inbox.scope, Some(Scope::Folder(21)));
         assert_eq!(
-            validated_startup_scope(Scope::Folder(21), &[], &folders, Some(9), &[]),
+            validated_startup_scope(Scope::Folder(21), &[], &folders, Some(9), &[], None),
             Scope::Folder(21)
         );
 
@@ -8653,7 +8715,7 @@ mod tests {
         let entries = mailbox_entries(&[test_account()], &folders, None);
         assert!(entries.iter().all(|entry| entry.account_id == 1));
         assert_eq!(
-            validated_startup_scope(Scope::Folder(21), &[], &folders, None, &[]),
+            validated_startup_scope(Scope::Folder(21), &[], &folders, None, &[], None),
             Scope::UNIFIED_INBOX
         );
     }
@@ -8782,15 +8844,22 @@ mod tests {
         assert_eq!(automatic.title, "Newsletters");
         // Saved selections follow a label into its current sidebar section.
         assert_eq!(
-            validated_startup_scope(label(LabelKind::Global, 32), &[], &[], None, &labels),
+            validated_startup_scope(label(LabelKind::Global, 32), &[], &[], None, &labels, None),
             label(LabelKind::Category, 32)
         );
         assert_eq!(
-            validated_startup_scope(label(LabelKind::Category, 31), &[], &[], None, &labels),
+            validated_startup_scope(
+                label(LabelKind::Category, 31),
+                &[],
+                &[],
+                None,
+                &labels,
+                None
+            ),
             label(LabelKind::Global, 31)
         );
         assert_eq!(
-            validated_startup_scope(label(LabelKind::Global, 999), &[], &[], None, &labels),
+            validated_startup_scope(label(LabelKind::Global, 999), &[], &[], None, &labels, None),
             Scope::UNIFIED_INBOX
         );
 
@@ -8817,7 +8886,8 @@ mod tests {
                 &[],
                 &[],
                 None,
-                &[account_label]
+                &[account_label],
+                None,
             ),
             label(LabelKind::Account, 33)
         );

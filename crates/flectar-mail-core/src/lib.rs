@@ -6888,6 +6888,32 @@ impl Core {
             .await
     }
 
+    /// A page of a profile folder, given its (account, folder) pairs. Use
+    /// one cursor across the accounts, including when several dates tie.
+    pub async fn list_profile_threads(
+        &self,
+        sources: Vec<(i64, i64)>,
+        page: ThreadPageRequest,
+    ) -> Result<ThreadPage> {
+        let args =
+            repo::threads::ListArgs::profile_folders(sources, page.cursor, page.limit, page.order);
+        self.db
+            .read(move |conn| repo::threads::list(conn, &args))
+            .await
+    }
+
+    /// The same profile folder for a list of individual messages.
+    pub async fn list_profile_messages(
+        &self,
+        sources: Vec<(i64, i64)>,
+        page: MessagePageRequest,
+    ) -> Result<MessagePage> {
+        let args = repo::threads::ListArgs::profile_folders(sources, None, page.limit, page.order);
+        self.db
+            .read(move |conn| repo::threads::list_messages(conn, &args, page.cursor))
+            .await
+    }
+
     /// The inbox tab or label a list is narrowed to. A category label filters
     /// to its single resolved tab; a manual label is a cross-cutting filter.
     /// Split conventions: -1 = Important, -2 = Other, positive ids = custom

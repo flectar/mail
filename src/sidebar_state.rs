@@ -170,6 +170,9 @@ pub(crate) fn forget_account(state: &mut InboxState, account_id: i64) {
     for row in &state.mailboxes {
         if row.account_id == account_id {
             state.collapsed_folder_ids.remove(&row.folder_id);
+            state
+                .collapsed_sidebar_sections
+                .remove(&crate::profile_folders::key(row.folder_id));
             state.initialized_sidebar_folders.remove(&row.folder_id);
         }
     }

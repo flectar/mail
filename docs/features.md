@@ -1018,6 +1018,14 @@ that belong to it. Choose a profile in that menu to focus the mail view on its
 accounts: the unified inbox, search, counts, and sidebar show only their mail,
 while your tabs stay the same. **All accounts** shows everything again.
 
+In a profile with two or more mail accounts, **Profile folders** brings
+together folders with the same name under the same parents. For example,
+open **Work → Receipts** to read receipts from both accounts in one list
+with a combined unread count. **Home → Receipts** stays separate. Names
+are case-sensitive. You can still open or manage each folder under its
+account. Hidden folders, mail on this device and account labels stay out
+of the combined list.
+
 Each account can also have a name of its own, such as Office or Shop. Type it
 in **Account name** under the account in Settings → Accounts. The sidebar, the
 unified inbox and every list of accounts then show it instead of the address,

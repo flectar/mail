@@ -519,7 +519,6 @@ pub(crate) fn apply_warm_start_snapshot(
         // scope until settings load.
         state.profile_accounts = snapshot.profile_accounts;
         let _ = state.set_connected_accounts(snapshot.accounts);
-        state.set_scope(snapshot.scope);
         state.inbox_count = snapshot.inbox_count;
         state.grouping = snapshot.grouping;
         state.list_order = snapshot.order;
@@ -529,11 +528,9 @@ pub(crate) fn apply_warm_start_snapshot(
             .into_iter()
             .map(MailMessage::from)
             .collect();
-        state.mailboxes = snapshot
-            .mailboxes
-            .into_iter()
-            .map(MailboxEntry::from)
-            .collect();
+        // A profile folder is validated against this snapshot's mailbox tree.
+        state.set_mailboxes(snapshot.mailboxes.into_iter().map(MailboxEntry::from).collect());
+        state.set_scope(snapshot.scope);
         state.unified_mailboxes = snapshot
             .unified_mailboxes
             .into_iter()

@@ -147,6 +147,8 @@ pub(crate) enum Scope {
     Label { kind: LabelKind, id: i64 },
     /// A provider folder outside the standard mailboxes.
     Folder(i64),
+    /// Matching folders in the active profile, anchored to a real folder.
+    ProfileFolder(i64),
     /// One standard mailbox of one account, whether or not the provider
     /// reported a matching role folder.
     Account {
@@ -170,9 +172,12 @@ impl Scope {
                 matches!(mailbox, StandardMailbox::Sent | StandardMailbox::Drafts)
             }
             Self::Scheduled => true,
-            Self::Important | Self::Other | Self::Snoozed | Self::Label { .. } | Self::Folder(_) => {
-                false
-            }
+            Self::Important
+            | Self::Other
+            | Self::Snoozed
+            | Self::Label { .. }
+            | Self::Folder(_)
+            | Self::ProfileFolder(_) => false,
         }
     }
 
@@ -193,6 +198,7 @@ impl Scope {
         match self {
             Self::Account { mailbox, .. } => Self::Unified(mailbox),
             Self::Folder(_)
+            | Self::ProfileFolder(_)
             | Self::Label {
                 kind: LabelKind::Account,
                 ..
@@ -236,7 +242,7 @@ impl Scope {
             Self::Other => MailboxRole::Other,
             Self::Snoozed => MailboxRole::Snoozed,
             Self::Scheduled => MailboxRole::Scheduled,
-            Self::Label { .. } | Self::Folder(_) => MailboxRole::None,
+            Self::Label { .. } | Self::Folder(_) | Self::ProfileFolder(_) => MailboxRole::None,
         }
     }
 
@@ -258,6 +264,7 @@ impl Scope {
 
 const UNIFIED_PREFIX: &str = "Unified ";
 const FOLDER_PREFIX: &str = "Folder:";
+const PROFILE_FOLDER_PREFIX: &str = "ProfileFolder:";
 const ACCOUNT_PREFIX: &str = "Account:";
 
 impl fmt::Display for Scope {
@@ -270,6 +277,7 @@ impl fmt::Display for Scope {
             Self::Scheduled => formatter.write_str("Scheduled"),
             Self::Label { kind, id } => write!(formatter, "{}:{id}", kind.prefix()),
             Self::Folder(id) => write!(formatter, "{FOLDER_PREFIX}{id}"),
+            Self::ProfileFolder(id) => write!(formatter, "{PROFILE_FOLDER_PREFIX}{id}"),
             Self::Account {
                 account_id,
                 mailbox,
@@ -302,6 +310,9 @@ impl FromStr for Scope {
         }
         if let Some(folder_id) = key.strip_prefix(FOLDER_PREFIX) {
             return id(folder_id).map(Self::Folder);
+        }
+        if let Some(folder_id) = key.strip_prefix(PROFILE_FOLDER_PREFIX) {
+            return id(folder_id).map(Self::ProfileFolder);
         }
         if let Some(rest) = key.strip_prefix(ACCOUNT_PREFIX) {
             let (account_id, label) = rest.split_once(':').ok_or_else(error)?;
@@ -464,6 +475,7 @@ mod tests {
             Scope::Snoozed,
             Scope::Scheduled,
             Scope::Folder(-3),
+            Scope::ProfileFolder(17),
         ];
         for mailbox in StandardMailbox::ALL {
             scopes.push(Scope::Unified(mailbox));
@@ -612,6 +624,7 @@ mod tests {
             let expected = match scope {
                 Scope::Account { mailbox, .. } => Scope::Unified(mailbox),
                 Scope::Folder(_)
+                | Scope::ProfileFolder(_)
                 | Scope::Label {
                     kind: LabelKind::Account,
                     ..

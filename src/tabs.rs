@@ -324,7 +324,7 @@ fn english_mailbox_title(location: &Location, title: &str) -> Option<MailTitle> 
         Scope::Account { mailbox, .. } => title
             .strip_suffix(&format!(" / {}", mailbox.label()))?
             .to_owned(),
-        Scope::Folder(_) | Scope::Label { .. } => return None,
+        Scope::Folder(_) | Scope::ProfileFolder(_) | Scope::Label { .. } => return None,
     };
     Some(MailTitle::Mailbox {
         scope: *scope,
@@ -1990,6 +1990,7 @@ fn sync_rows(model: &VecModel<TabRow>, rows: impl Iterator<Item = TabRow>) {
 /// profile leaves out is not shown either.
 fn available_scope(scope: Scope, state: &InboxState) -> Option<Scope> {
     match scope {
+        Scope::ProfileFolder(_) => state.shows_scope(scope).then_some(scope),
         Scope::Unified(_) | Scope::Important | Scope::Other | Scope::Snoozed | Scope::Scheduled => {
             Some(scope)
         }

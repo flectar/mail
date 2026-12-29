@@ -481,11 +481,12 @@ impl Menus {
                 let mail = mail.try_borrow().ok()?;
                 let unread = mail.messages.iter().any(|row| row.unread);
                 // As in the sidebar, not for a folder that is only read here.
-                let marks = mail
-                    .mailboxes
-                    .iter()
-                    .find(|entry| entry.scope == Some(mail.scope))
-                    .is_none_or(|entry| entry.mail_rights.mark_read);
+                let marks = !matches!(mail.scope, Scope::ProfileFolder(_))
+                    && mail
+                        .mailboxes
+                        .iter()
+                        .find(|entry| entry.scope == Some(mail.scope))
+                        .is_none_or(|entry| entry.mail_rights.mark_read);
                 when(
                     app.get_active_view() == "mail" && marks && (unread || app.get_can_load_more()),
                     move || {

@@ -161,6 +161,7 @@ pub mod platform;
 mod popup_back;
 mod preview_controls;
 mod print_page;
+mod profile_folders;
 pub mod qr_scanner;
 pub use qr_scanner::{
     QrScannerHost, ScanError, ScanFuture, ScanResult, ScanTexts, is_pairing_code,
@@ -741,6 +742,7 @@ struct InboxState {
     mail_list_entries: Rc<VecModel<MailListEntry>>,
     mail_groups: MailGroupState,
     mailboxes: Vec<MailboxEntry>,
+    profile_folders: profile_folders::Sources,
     unified_mailboxes: Vec<MailboxEntry>,
     sidebar_badges: SidebarBadges,
     /// Where the sidebar shows each built-in mailbox (#665).
@@ -1099,6 +1101,7 @@ fn takes_mail(state: &InboxState, id: i64) -> bool {
 fn listed_folder(state: &InboxState, account_id: i64, from: Option<Scope>) -> Option<i64> {
     let mailbox = match from? {
         Scope::Folder(id) => return Some(id),
+        Scope::ProfileFolder(id) => return profile_folders::source(state, id, account_id),
         Scope::Unified(mailbox) | Scope::Account { mailbox, .. } => mailbox,
         Scope::Important | Scope::Other => StandardMailbox::Inbox,
         Scope::Snoozed | Scope::Scheduled | Scope::Label { .. } => return None,
@@ -1192,7 +1195,20 @@ fn resolve_mail_move(
         Some(Scope::Unified(mailbox) | Scope::Account { mailbox, .. }) => Some(mailbox),
         _ => None,
     };
-    if from == Some(target_scope) {
+    // The picker can outlive a folder. A missing source would turn a
+    // folder move into one from wherever the mail is now.
+    let same_folder = if let Some(Scope::ProfileFolder(id)) = from {
+        let source = profile_folders::source(state, id, message.account_id);
+        if source.is_none()
+            || matches!(message.archive_list, mail::ArchiveList::Folder(id) if source != Some(id))
+        {
+            return Err("message is no longer available".to_owned());
+        }
+        matches!(target_scope, Scope::Folder(id) if source == Some(id))
+    } else {
+        false
+    };
+    if from == Some(target_scope) || same_folder {
         return Err("message is already in this destination".to_owned());
     }
     if draft_stays(message, target_scope, target_account_id) {
@@ -1282,7 +1298,7 @@ fn resolve_mail_move(
                 None => return Err("this account has no drafts destination".to_owned()),
             }
         }
-        Scope::Unified(_) => {
+        Scope::Unified(_) | Scope::ProfileFolder(_) => {
             return Err("this unified mailbox is not a drop destination".to_owned());
         }
         // Snoozing needs a time, which Snooze asks for.
@@ -1813,6 +1829,7 @@ impl InboxState {
             use_wgpu,
             using_core: false,
             mailboxes: Vec::new(),
+            profile_folders: Default::default(),
             unified_mailboxes: Vec::new(),
             sidebar_badges: SidebarBadges::default(),
             sidebar_views: Default::default(),
@@ -1954,6 +1971,7 @@ impl InboxState {
     /// one that is gone, so what was open goes with the folder. The folders
     /// of accounts that a profile hides are only out of view, and keep it.
     fn set_mailboxes(&mut self, mailboxes: Vec<MailboxEntry>) {
+        self.profile_folders.take();
         let before = std::mem::replace(&mut self.mailboxes, mailboxes);
         let accounts: HashSet<i64> = self.mailboxes.iter().map(|row| row.account_id).collect();
         let folders: HashSet<i64> = self.mailboxes.iter().map(|row| row.folder_id).collect();
@@ -1962,6 +1980,8 @@ impl InboxState {
             .filter(|row| accounts.contains(&row.account_id) && !folders.contains(&row.folder_id))
         {
             self.collapsed_folder_ids.remove(&gone.folder_id);
+            self.collapsed_sidebar_sections
+                .remove(&profile_folders::key(gone.folder_id));
             self.initialized_sidebar_folders.remove(&gone.folder_id);
         }
     }
@@ -2011,6 +2031,7 @@ impl InboxState {
     fn scope_account(&self) -> Option<i64> {
         match self.scope {
             Scope::Account { account_id, .. } => Some(account_id),
+            Scope::ProfileFolder(_) => None,
             Scope::Folder(_) => self
                 .mailboxes
                 .iter()
@@ -2069,6 +2090,7 @@ impl InboxState {
     /// inbox if they are not.
     fn shows_scope(&self, scope: Scope) -> bool {
         match scope {
+            Scope::ProfileFolder(id) => profile_folders::available(self, id),
             Scope::Unified(_)
             | Scope::Important
             | Scope::Other
@@ -2099,6 +2121,9 @@ impl InboxState {
             core.set_profile_accounts(accounts.clone());
         }
         let changed = self.profile_accounts != accounts;
+        if changed {
+            self.profile_folders.take();
+        }
         self.profile_accounts = accounts;
         changed
     }
@@ -5119,7 +5144,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 // unless it is a folder that was just deleted.
                 let shown_removed = matches!(
                     state.scope,
-                    Scope::Folder(id) if update.removed_folders.contains(&id)
+                    Scope::Folder(id) | Scope::ProfileFolder(id) if update.removed_folders.contains(&id)
                 );
                 let navigate = shown_removed || state.scope == update.issued_scope;
                 if shown_removed {
@@ -5338,7 +5363,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         let selected_folder_is_deleted = matches!(
             current_scope,
-            Scope::Folder(id) if removed_folders.contains(&id)
+            Scope::Folder(id) | Scope::ProfileFolder(id) if removed_folders.contains(&id)
         );
         let scope = if selected_folder_is_deleted {
             Scope::UNIFIED_INBOX
@@ -5384,7 +5409,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let state = hide_folder_state.borrow();
             (state.scope, folder_tree_ids(&state.mailboxes, folder_id))
         };
-        let scope = if matches!(current_scope, Scope::Folder(id) if hidden_folders.contains(&id)) {
+        let scope = if matches!(current_scope, Scope::Folder(id) | Scope::ProfileFolder(id) if hidden_folders.contains(&id)) {
             Scope::UNIFIED_INBOX
         } else {
             current_scope
@@ -6344,7 +6369,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         let _ = state.set_connected_accounts(accounts);
                         state.account_configs = account_configs;
                         state.local_mail = local_mail;
-                        state.set_scope(scope);
                         state.remote_images_enabled = allow_remote_images;
                         state.mark_read = settings
                             .as_ref()
@@ -6366,13 +6390,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             page.filter(|page| page.account_count > 0 || local_mail.is_some())
                         {
                             state.using_core = true;
+                            state.set_mailboxes(page.mailboxes);
+                            state.set_scope(scope);
                             if state.scope == Scope::UNIFIED_INBOX {
                                 state.inbox_count = page.messages.len();
                             }
                             state.messages = page.messages;
                             state.list_order = page.order;
                             state.labels = page.labels;
-                            state.set_mailboxes(page.mailboxes);
                             state.unified_mailboxes = page.unified_mailboxes;
                             state.next_cursor = page.next_cursor;
                             // Preparing the first HTML body can be much more
@@ -6384,7 +6409,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             state.using_core = true;
                             state.messages.clear();
                             state.labels.clear();
-                            state.mailboxes.clear();
+                            state.set_mailboxes(Vec::new());
+                            state.set_scope(scope);
                             state.unified_mailboxes.clear();
                             state.inbox_count = 0;
                             state.next_cursor = None;
@@ -9872,12 +9898,22 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let scope = scope.parse().unwrap_or(Scope::UNIFIED_INBOX);
         // A folder this device doesn't sync, or one whose sync the server
         // turned down, is checked as it's opened (#253, #979).
-        if let Scope::Folder(folder_id) = scope
+        let folders = match scope {
+            Scope::Folder(id) => vec![id],
+            Scope::ProfileFolder(id) => profile_folders::shown(&state_for_scope.borrow(), id)
+                .iter()
+                .map(|(_, folder)| *folder)
+                .collect(),
+            _ => Vec::new(),
+        };
+        if !folders.is_empty()
             && let Some(core) = state_for_scope.borrow().core.clone()
         {
             runtime_for_scope.spawn(async move {
-                if let Err(error) = core.check_folder(folder_id).await {
-                    tracing::debug!(folder_id, %error, "an opened folder couldn't be checked");
+                for folder_id in folders {
+                    if let Err(error) = core.check_folder(folder_id).await {
+                        tracing::debug!(folder_id, %error, "an opened folder couldn't be checked");
+                    }
                 }
             });
         }

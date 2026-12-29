@@ -9870,6 +9870,10 @@ msgid "Global label {}"
 msgstr ""
 
 #: ui/components/sidebar.slint
+msgid "Profile folders"
+msgstr ""
+
+#: ui/components/sidebar.slint
 msgid "Saved searches"
 msgstr ""
 
