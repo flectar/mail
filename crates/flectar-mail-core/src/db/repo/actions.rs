@@ -468,6 +468,25 @@ pub fn has_due_sends(conn: &Connection, account_id: i64, now: i64) -> Result<boo
     )?)
 }
 
+/// A series answer changes every occurrence. It must neither overtake an
+/// earlier answer to one date nor be overtaken by one (#1676). Different
+/// dates are independent. The queue id also orders clicks in the same ms.
+fn behind_answer_sql(waits: &str) -> String {
+    format!(
+        "EXISTS (
+           SELECT 1 FROM pending_actions older
+           WHERE older.account_id = pending_actions.account_id
+             AND older.kind = 'cal_answer' AND older.id < pending_actions.id
+             AND older.state IN ('pending', 'inflight') AND {waits}
+             AND json_extract(older.payload, '$.eventId')
+                 = json_extract(pending_actions.payload, '$.eventId')
+             AND (json_extract(older.payload, '$.occurrence') IS NULL
+               OR json_extract(pending_actions.payload, '$.occurrence') IS NULL
+               OR json_extract(older.payload, '$.occurrence')
+                  = json_extract(pending_actions.payload, '$.occurrence')))"
+    )
+}
+
 /// Due CalDAV write actions (the calendar task's slice of the queue).
 pub fn due_calendar(
     conn: &Connection,
@@ -475,14 +494,18 @@ pub fn due_calendar(
     now: i64,
     limit: i64,
 ) -> Result<Vec<PendingAction>> {
-    let mut stmt = conn.prepare(
+    // Keep a retry out of the way of other events. If both answers are
+    // due they can run in one pass, with a fresh check just before sending.
+    let waiting = behind_answer_sql("(older.state = 'inflight' OR older.not_before > ?2)");
+    let mut stmt = conn.prepare(&format!(
         "SELECT id, account_id, kind, message_id, thread_id, payload, state,
                 attempts, not_before, created_at
          FROM pending_actions
          WHERE account_id = ?1 AND state = 'pending' AND (not_before IS NULL OR not_before <= ?2)
            AND kind LIKE 'cal!_%' ESCAPE '!'
-         ORDER BY created_at ASC LIMIT ?3",
-    )?;
+           AND (kind <> 'cal_answer' OR NOT {waiting})
+         ORDER BY id ASC LIMIT ?3"
+    ))?;
     let rows = stmt
         .query_map(params![account_id, now, limit], from_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1146,6 +1169,16 @@ pub fn claim(conn: &Connection, id: i64) -> Result<Option<Vec<i64>>> {
         )
         .optional()?;
     let send = kind.as_deref() == Some("send");
+    if kind.as_deref() == Some("cal_answer")
+        && conn
+            .prepare_cached(&format!(
+                "SELECT {} FROM pending_actions WHERE id = ?1",
+                behind_answer_sql("TRUE")
+            ))?
+            .query_row([id], |row| row.get::<_, bool>(0))?
+    {
+        return Ok(None);
+    }
     if kind.as_deref() == Some("empty_trash")
         && conn.query_row(
             &format!(
@@ -2874,6 +2907,67 @@ mod tests {
         // Nudged for it already: nothing new until the send comes due.
         assert!(mail_due_between(&conn, 200, 4_000).unwrap().is_empty());
         assert_eq!(mail_due_between(&conn, 4_000, 6_000).unwrap(), [1]);
+    }
+
+    #[test]
+    fn retrying_a_series_and_a_date_keeps_the_users_order() {
+        for (first, last) in [(None, Some(100)), (Some(100), None)] {
+            let conn = testutil::calendar_conn();
+            let answer = |event: i64, date: Option<i64>| {
+                let mut payload = serde_json::json!({ "eventId": event });
+                if let Some(date) = date {
+                    payload["occurrence"] = date.into();
+                }
+                enqueue(&conn, 1, "cal_answer", None, None, &payload, None).unwrap()
+            };
+            let due = |now| {
+                due_calendar(&conn, 1, now, 50)
+                    .unwrap()
+                    .into_iter()
+                    .map(|a| a.id)
+                    .collect::<Vec<_>>()
+            };
+            let older = answer(7, first);
+            cancel_waiting_answers(&conn, 7, last).unwrap();
+            let newer = answer(7, last);
+            let other = answer(8, None);
+            conn.execute("UPDATE pending_actions SET created_at = 0", [])
+                .unwrap();
+            assert_eq!(due(0), [older, newer, other]);
+            assert!(try_claim(&conn, older).unwrap());
+            assert!(!try_claim(&conn, newer).unwrap(), "still in flight");
+            assert_eq!(due(0), [other]);
+            bump_attempt(&conn, older, 300, "busy").unwrap();
+            assert!(!try_claim(&conn, newer).unwrap(), "stale batch");
+            assert_eq!(due(299), [other]);
+            assert!(try_claim(&conn, other).unwrap());
+            set_state(&conn, other, "done", None).unwrap();
+            assert_eq!(due(300), [older, newer]);
+            assert!(try_claim(&conn, older).unwrap());
+            set_state(&conn, older, "done", None).unwrap();
+            assert!(try_claim(&conn, newer).unwrap());
+            set_state(&conn, newer, "done", None).unwrap();
+            assert!(due(500).is_empty());
+        }
+    }
+
+    #[test]
+    fn answers_to_independent_dates_and_a_terminal_failure_do_not_block() {
+        let conn = testutil::calendar_conn();
+        let answer = |date: Option<i64>| {
+            let payload = serde_json::json!({ "eventId": 7, "occurrence": date });
+            enqueue(&conn, 1, "cal_answer", None, None, &payload, None).unwrap()
+        };
+        let first = answer(Some(100));
+        let second = answer(Some(200));
+        assert!(try_claim(&conn, first).unwrap());
+        defer_offline(&conn, first, 5000, "offline").unwrap();
+        assert!(try_claim(&conn, second).unwrap());
+        set_state(&conn, second, "done", None).unwrap();
+        let series = answer(None);
+        assert!(!try_claim(&conn, series).unwrap());
+        set_state(&conn, first, "failed", Some("no longer invited")).unwrap();
+        assert!(try_claim(&conn, series).unwrap());
     }
 
     #[test]

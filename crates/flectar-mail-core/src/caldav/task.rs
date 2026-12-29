@@ -912,9 +912,8 @@ impl Cycle<'_> {
             .map(|(id, _)| *id)
             .collect();
 
-        // Claim due cal_% actions up front. Answers to invitations and
-        // reminders are carried out on their own below; the rest are nudges
-        // carrying intent, which the routed pushes perform.
+        // Only claim an answer immediately before sending. An older answer
+        // to the same meeting could fail while this batch is running.
         let now = now_ms();
         let (claimed, owed): (Vec<repo::actions::PendingAction>, bool) = self
             .db
@@ -926,7 +925,7 @@ impl Cycle<'_> {
                 };
                 let mut out = Vec::new();
                 for a in due {
-                    if repo::actions::try_claim(conn, a.id)? {
+                    if a.kind == ANSWER_KIND || repo::actions::try_claim(conn, a.id)? {
                         out.push(a);
                     }
                 }
@@ -1009,8 +1008,15 @@ impl Cycle<'_> {
         let sessions = ready;
         // Answers go before the pull, which then brings the answered copies.
         let held = self.held(lists.values()).await?;
-        let mut answered = Vec::new();
         for action in &answers {
+            let id = action.id;
+            if !self
+                .db
+                .write(move |conn| repo::actions::try_claim(conn, id))
+                .await?
+            {
+                continue;
+            }
             let outcome = if is_held(&held, action) {
                 Err(CoreError::Offline)
             } else {
@@ -1023,12 +1029,14 @@ impl Cycle<'_> {
                     "answer to an invitation failed"
                 );
             }
+            // Commit success or the next retry before considering a later
+            // answer to this series. No database lock spans a network call.
             let outcome = Outcome::of(&outcome);
-            // Settings says why one failed, until one goes through.
+            // Waiting for a connection or credentials on the first attempt
+            // leaves the answer pending. No new calendar state to announce.
             states_changed |= action.attempts > 0 || !matches!(outcome, Outcome::Waiting(_));
-            answered.push((action.id, action.attempts, outcome));
+            settle(self.db, vec![(id, action.attempts, outcome)]).await?;
         }
-        settle(self.db, answered).await?;
 
         // One snapshot routes every pending change to exactly one connection.
         let mut routes = self
