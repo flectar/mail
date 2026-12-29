@@ -60,7 +60,7 @@ mkdir -p \
 cp "$binary_path" "$app_dir/Contents/MacOS/flectar-mail"
 # Registered with Login Items through SMAppService for "Start automatically".
 # The second one is the agent's former name, which the app moves away from.
-for agent in com.flectar.mail.start com.flectar.mail.login; do
+for agent in com.flectar.mail.trial com.flectar.mail.login; do
   cp "$project_dir/platform/macos/$agent.plist" "$app_dir/Contents/Library/LaunchAgents/$agent.plist"
   plutil -lint "$app_dir/Contents/Library/LaunchAgents/$agent.plist"
 done

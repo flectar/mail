@@ -734,7 +734,7 @@ mod names {
     /// The agent's label, and the name of its property list in the bundle's
     /// Contents/Library/LaunchAgents directory. macOS reads that file when the
     /// agent is registered, so a change to it needs a new registration.
-    pub(super) const PRESENT: &str = "com.flectar.mail.start";
+    pub(super) const PRESENT: &str = "com.flectar.mail.trial";
     /// The name up to beta 2. Its property list stays in the bundle, as macOS
     /// neither reads nor removes an entry without one.
     pub(super) const FORMER: &str = "com.flectar.mail.login";
@@ -832,8 +832,8 @@ mod names {
             for (name, file, list) in [
                 (
                     PRESENT,
-                    "com.flectar.mail.start.plist",
-                    include_str!("../platform/macos/com.flectar.mail.start.plist"),
+                    "com.flectar.mail.trial.plist",
+                    include_str!("../platform/macos/com.flectar.mail.trial.plist"),
                 ),
                 (
                     FORMER,
@@ -1010,7 +1010,7 @@ use login_item as imp;
 /// `SMAppService`. macOS lists it under Login Items attributed to Flectar
 /// Mail, may ask the user to approve it, and reports when the user turns it
 /// off there. `scripts/package-macos.sh` installs
-/// `platform/macos/com.flectar.mail.start.plist` into
+/// `platform/macos/com.flectar.mail.trial.plist` into
 /// `Contents/Library/LaunchAgents`, so it can only be registered from a
 /// bundle.
 #[cfg(target_os = "macos")]

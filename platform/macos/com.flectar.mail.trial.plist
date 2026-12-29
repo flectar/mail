@@ -8,7 +8,7 @@
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.flectar.mail.start</string>
+  <string>com.flectar.mail.trial</string>
   <key>BundleProgram</key>
   <string>Contents/MacOS/flectar-mail</string>
   <key>ProgramArguments</key>
