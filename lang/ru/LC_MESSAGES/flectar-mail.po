@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-22 07:59+0000\n"
+"PO-Revision-Date: 2026-12-27 15:45+0000\n"
 "Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Russian <https://translate.flectar.com/projects/flectar-mail/"
 "mail/ru/>\n"
@@ -142,18 +142,12 @@ msgid "Address books"
 msgstr "Адресные книги"
 
 #: ui/address-books.slint
-#, fuzzy
-#| msgid ""
-#| "The address books on this account's server. New contacts go to the "
-#| "default one, and contacts only in address books that don't sync stay on "
-#| "the server."
 msgid ""
 "The address books shared along with this mailbox. Contacts only in address "
 "books that don't sync stay on the server."
 msgstr ""
-"Адресные книги на сервере этой учётной записи. Новые контакты попадают в "
-"книгу по умолчанию, а контакты, которые есть только в несинхронизируемых "
-"книгах, остаются на сервере."
+"Адресные книги, которыми поделились вместе с этим почтовым ящиком. Контакты, "
+"которые есть только в адресных книгах без синхронизации, остаются на сервере."
 
 #: ui/address-books.slint
 msgid ""
@@ -882,10 +876,8 @@ msgstr "(событие без названия)"
 
 #. Someone else's, of which only the time shows.
 #: ui/app.slint
-#, fuzzy
-#| msgid "Create event…"
 msgid "Private event"
-msgstr "Создать событие…"
+msgstr "Личное событие"
 
 #: ui/app.slint
 msgid "Recovered mail"
@@ -1903,10 +1895,8 @@ msgid "Too many email links are waiting to open."
 msgstr "Слишком много почтовых ссылок ожидают открытия."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "The email link will open when you close this message."
 msgid "The email link will open when you close this."
-msgstr "Почтовая ссылка откроется, когда вы закроете это сообщение."
+msgstr "Ссылка из письма откроется, когда вы закроете это."
 
 #: ui/app.slint
 #, fuzzy
@@ -2441,10 +2431,8 @@ msgid "Could not save the rest: {}"
 msgstr "Не удалось сохранить правило: {}"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "This message is too long to translate."
 msgid "This name is too long. Use up to {} characters."
-msgstr "Это сообщение слишком длинное для перевода."
+msgstr "Это имя слишком длинное. Используйте не более {} символов."
 
 #: ui/app.slint
 msgid "Copies saved."
@@ -2652,16 +2640,12 @@ msgid "Saved to contacts."
 msgstr "Сохранено в контактах."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Account no longer exists."
 msgid "This contact no longer exists."
-msgstr "Учётная запись больше не существует."
+msgstr "Этот контакт больше не существует."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Could not save contact: {}"
 msgid "Could not open contact: {}"
-msgstr "Не удалось сохранить контакт: {}"
+msgstr "Не удалось открыть контакт: {}"
 
 #: ui/app.slint
 msgid "Could not delete: contact storage is unavailable."
@@ -2686,6 +2670,8 @@ msgstr "Локальное хранилище контактов ещё запу
 #: ui/app.slint
 msgid "This contact was deleted meanwhile. Save it to add it as a new contact."
 msgstr ""
+"Этот контакт тем временем был удалён. Сохраните его, чтобы добавить как "
+"новый контакт."
 
 #: ui/app.slint
 msgid "Loading contacts…"
@@ -2848,10 +2834,8 @@ msgid "Removed from your calendar."
 msgstr "Удалено из вашего календаря."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Removed from your calendar."
 msgid "Removed from the shared calendar."
-msgstr "Удалено из вашего календаря."
+msgstr "Удалено из общего календаря."
 
 #: ui/app.slint
 msgid "Could not answer: {}"
@@ -3291,28 +3275,28 @@ msgstr ""
 "сервера."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "The server didn't answer as expected. It said: {}"
 msgid "The mail server didn't make the change. It said: {}"
-msgstr "Сервер ответил не так, как ожидалось. Он сообщил: {}"
+msgstr "Почтовый сервер не внёс изменение. Он сообщил: {}"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "The server didn't accept the key."
 msgid "The mail server didn't make the change."
-msgstr "Сервер не принял ключ."
+msgstr "Почтовый сервер не внёс изменение."
 
 #: ui/app.slint
 msgid ""
 "The mail server didn't answer, so the change may not have been made. Try "
 "again later."
 msgstr ""
+"Почтовый сервер не ответил, поэтому изменение, возможно, не было внесено. "
+"Попробуйте позже."
 
 #: ui/app.slint
 msgid ""
 "Trash wasn't emptied, because mail was moved there in the meantime. Empty "
 "Trash again to delete everything in it."
 msgstr ""
+"Корзина не была очищена, потому что тем временем в неё переместили почту. "
+"Очистите Корзину ещё раз, чтобы удалить всё в ней."
 
 #: ui/app.slint
 msgid "Message action failed: {}"
@@ -3334,6 +3318,8 @@ msgstr "У вас нет разрешения изменять некоторы�
 msgid ""
 "{} has no archive folder. To archive mail, create a folder named “{}” there."
 msgstr ""
+"У {} нет папки архива. Чтобы архивировать почту, создайте там папку с именем "
+"«{}»."
 
 #: ui/app.slint
 msgid "Label added."
@@ -3587,7 +3573,7 @@ msgstr "Это действие уже нельзя отменить."
 
 #: ui/app.slint
 msgid "Could not undo. The mail was moved or deleted in the meantime."
-msgstr ""
+msgstr "Не удалось отменить. Письмо тем временем было перемещено или удалено."
 
 #: ui/app.slint
 msgid "Could not undo: {}"
@@ -3626,26 +3612,19 @@ msgid "Could not unblock: {}"
 msgstr "Не удалось разблокировать: {}"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Could not save the copies: {}"
 msgid "Could not save the choice: {}"
-msgstr "Не удалось сохранить копии: {}"
+msgstr "Не удалось сохранить выбор: {}"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Conversation moved."
-#| msgid_plural "{0} conversations moved."
 msgid "Conversation ignored."
 msgid_plural "{0} conversations ignored."
-msgstr[0] "Перемещена {0} переписка."
-msgstr[1] "Перемещено {0} переписки."
-msgstr[2] "Перемещено {0} переписок."
+msgstr[0] "Переписка игнорируется."
+msgstr[1] "{0} переписки игнорируются."
+msgstr[2] "{0} переписок игнорируются."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Open to see the message inside."
 msgid "Replies to this message are ignored."
-msgstr "Откройте, чтобы увидеть вложенное сообщение."
+msgstr "Ответы на это сообщение игнорируются."
 
 #: ui/app.slint
 msgid "You can allow up to {} senders and domains."
@@ -3878,10 +3857,8 @@ msgid "Sign in again on this device to keep getting mail."
 msgstr "Войдите снова на этом устройстве, чтобы продолжать получать почту."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Could not open draft: {}"
 msgid "Could not discard the draft: {}"
-msgstr "Не удалось открыть черновик: {}"
+msgstr "Не удалось удалить черновик: {}"
 
 #: ui/app.slint
 msgid "Could not open draft: invalid account identifier"
@@ -4723,6 +4700,8 @@ msgstr "Выбор файла отменён."
 msgid ""
 "The change was made, but the list couldn't be read again. Refresh to see it."
 msgstr ""
+"Изменение внесено, но список не удалось перечитать. Обновите, чтобы увидеть "
+"его."
 
 #: ui/app.slint
 msgid "File copied to the selected storage space."
@@ -5563,17 +5542,12 @@ msgid "Calendars"
 msgstr "Календари"
 
 #: ui/calendars.slint
-#, fuzzy
-#| msgid ""
-#| "The calendars on this account's server. New events go to the default one, "
-#| "and events only in calendars that don't sync stay on the server."
 msgid ""
 "The calendars shared along with this mailbox. Events only in calendars that "
 "don't sync stay on the server."
 msgstr ""
-"Календари на сервере этой учётной записи. Новые события попадают в календарь "
-"по умолчанию, а события, которые есть только в несинхронизируемых "
-"календарях, остаются на сервере."
+"Календари, которыми поделились вместе с этим почтовым ящиком. События, "
+"которые есть только в календарях без синхронизации, остаются на сервере."
 
 #: ui/calendars.slint
 msgid ""
@@ -7409,10 +7383,8 @@ msgid "Delete only this event, or every event in the series?"
 msgstr "Удалить только это событие или все события серии?"
 
 #: ui/components/calendar.slint
-#, fuzzy
-#| msgid "This event will be removed from your calendar."
 msgid "This event will be removed from the shared calendar."
-msgstr "Это событие будет удалено из вашего календаря."
+msgstr "Это событие будет удалено из общего календаря."
 
 #: ui/components/calendar.slint
 msgid "This event will be removed from your calendar."
@@ -7486,14 +7458,12 @@ msgstr "{0}, тёмный {1}"
 #. Menu for the current paragraph in the message being written.
 #: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Alignment and direction"
-msgstr ""
+msgstr "Выравнивание и направление"
 
 #. Align the paragraph to the edge where its writing starts.
 #: ui/components/composer-actions.slint ui/menu-bar.slint
-#, fuzzy
-#| msgid "Automatic replies"
 msgid "Automatic alignment"
-msgstr "Автоматические ответы"
+msgstr "Автоматическое выравнивание"
 
 #: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Align left"
@@ -7509,24 +7479,18 @@ msgstr "По правому краю"
 
 #. Detect the writing direction from the paragraph's text.
 #: ui/components/composer-actions.slint ui/menu-bar.slint
-#, fuzzy
-#| msgid "Automatic replies"
 msgid "Automatic direction"
-msgstr "Автоматические ответы"
+msgstr "Автоматическое направление"
 
 #. Set the paragraph's writing direction, as in English.
 #: ui/components/composer-actions.slint ui/menu-bar.slint
-#, fuzzy
-#| msgid "Close tabs to the right"
 msgid "Left to right"
-msgstr "Закрыть вкладки справа"
+msgstr "Слева направо"
 
 #. Set the paragraph's writing direction, as in Arabic.
 #: ui/components/composer-actions.slint ui/menu-bar.slint
-#, fuzzy
-#| msgid "Reset to default"
 msgid "Right to left"
-msgstr "Сбросить"
+msgstr "Справа налево"
 
 #: ui/components/composer-actions.slint
 msgid "Improving the text…"
@@ -8805,12 +8769,8 @@ msgstr ""
 "Вас нет в списке гостей, поэтому организатор может не учесть ваш ответ."
 
 #: ui/components/invitation-card.slint
-#, fuzzy
-#| msgid ""
-#| "You aren't on the guest list, so the organizer may not count your answer."
 msgid "{} isn't on the guest list, so the organizer may not count the answer."
-msgstr ""
-"Вас нет в списке гостей, поэтому организатор может не учесть ваш ответ."
+msgstr "{} нет в списке гостей, поэтому организатор может не учесть ответ."
 
 #: ui/components/invitation-card.slint
 msgid "Not in your calendar yet. Answering adds it."
@@ -8828,10 +8788,8 @@ msgstr[1] "В одно время с {} и ещё {n} событиями"
 msgstr[2] "В одно время с {} и ещё {n} событиями"
 
 #: ui/components/invitation-card.slint
-#, fuzzy
-#| msgid "You answered the invitation"
 msgid "You can't answer this invitation for {}."
-msgstr "Вы ответили на приглашение"
+msgstr "Вы не можете ответить на это приглашение за {}."
 
 #: ui/components/invitation-card.slint ui/dialogs/calendar-details-dialog.slint
 msgid "Accept"
@@ -11131,10 +11089,8 @@ msgid "All events"
 msgstr "Все события"
 
 #: ui/dialogs/calendar-details-dialog.slint
-#, fuzzy
-#| msgid "MY RESPONSE"
 msgid "RESPONSE"
-msgstr "МОЙ ОТВЕТ"
+msgstr "ОТВЕТ"
 
 #: ui/dialogs/calendar-details-dialog.slint
 msgid "MY RESPONSE"
@@ -11272,10 +11228,8 @@ msgstr ""
 "снова не включите её в настройках."
 
 #: ui/dialogs/calendar-event-dialog.slint
-#, fuzzy
-#| msgid "You don't have permission to change some of this mail."
 msgid "You don't have permission to invite people in this calendar."
-msgstr "У вас нет разрешения изменять некоторые из этих сообщений."
+msgstr "У вас нет разрешения приглашать людей в этот календарь."
 
 #: ui/dialogs/calendar-event-dialog.slint
 msgid "FROM"
@@ -11605,10 +11559,8 @@ msgid "Delete saved search?"
 msgstr "Удалить сохранённый поиск?"
 
 #: ui/dialogs/delete-question.slint
-#, fuzzy
-#| msgid "New signature"
 msgid "Delete signature?"
-msgstr "Новая подпись"
+msgstr "Удалить подпись?"
 
 #: ui/dialogs/delete-question.slint
 msgid "Delete folder?"
@@ -11664,6 +11616,8 @@ msgid ""
 "“{}” will be deleted from this account. Messages you have already written "
 "keep it."
 msgstr ""
+"«{}» будет удалена из этого аккаунта. В уже написанных вами сообщениях она "
+"сохранится."
 
 #: ui/dialogs/delete-question.slint
 msgid "Delete “{}” and its contents from this device? This can't be undone."
@@ -11680,28 +11634,20 @@ msgid "Discard event changes?"
 msgstr "Отменить изменения события?"
 
 #: ui/dialogs/discard-question.slint
-#, fuzzy
-#| msgid "Discard changes to this signature?"
 msgid "Discard changes to this contact?"
-msgstr "Отменить изменения в этой подписи?"
+msgstr "Отменить изменения в этом контакте?"
 
 #: ui/dialogs/discard-question.slint
-#, fuzzy
-#| msgid "Discard changes to this signature?"
 msgid "Discard changes to this template?"
-msgstr "Отменить изменения в этой подписи?"
+msgstr "Отменить изменения в этом шаблоне?"
 
 #: ui/dialogs/discard-question.slint
-#, fuzzy
-#| msgid "Discard changes to this signature?"
 msgid "Discard changes to this profile?"
-msgstr "Отменить изменения в этой подписи?"
+msgstr "Отменить изменения в этом профиле?"
 
 #: ui/dialogs/discard-question.slint
-#, fuzzy
-#| msgid "Discard changes to this signature?"
 msgid "Discard changes to this rule?"
-msgstr "Отменить изменения в этой подписи?"
+msgstr "Отменить изменения в этом правиле?"
 
 #: ui/dialogs/discard-question.slint
 msgid "Discard changes to this signature?"
@@ -17260,10 +17206,8 @@ msgid "Continue editing"
 msgstr "Продолжить редактирование"
 
 #: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-reading-pane.slint
-#, fuzzy
-#| msgid "Reply to"
 msgid "Reply to list"
-msgstr "Ответ"
+msgstr "Ответить в список"
 
 #: ui/menu-bar.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
@@ -18233,32 +18177,30 @@ msgid "Keep server version"
 msgstr "Сохранить версию сервера"
 
 #: ui/views/contacts-view.slint
-#, fuzzy
-#| msgid "NAME"
 msgid "LAST NAME"
-msgstr "ИМЯ"
+msgstr "ФАМИЛИЯ"
 
 #: ui/views/contacts-view.slint
 msgid "FIRST NAME"
-msgstr ""
+msgstr "ИМЯ"
 
 #: ui/views/contacts-view.slint
 msgid "MIDDLE NAME"
-msgstr ""
+msgstr "ОТЧЕСТВО"
 
 #: ui/views/contacts-view.slint
 msgid "SECOND LAST NAME"
-msgstr ""
+msgstr "ВТОРАЯ ФАМИЛИЯ"
 
 #. What comes before a person's name, such as "Dr."
 #: ui/views/contacts-view.slint
 msgid "PREFIX"
-msgstr ""
+msgstr "ПРЕФИКС"
 
 #. What comes after a person's name, such as "Jr."
 #: ui/views/contacts-view.slint
 msgid "SUFFIX"
-msgstr ""
+msgstr "СУФФИКС"
 
 #: ui/views/contacts-view.slint
 msgid "NAME"
@@ -18269,10 +18211,8 @@ msgid "Full name"
 msgstr "Полное имя"
 
 #: ui/views/contacts-view.slint
-#, fuzzy
-#| msgid "Rename folder"
 msgid "More name fields"
-msgstr "Переименовать папку"
+msgstr "Дополнительные поля имени"
 
 #: ui/views/contacts-view.slint
 msgid "Label"
@@ -18445,17 +18385,15 @@ msgstr "Загрузите файл или создайте папку, чтоб
 
 #: ui/views/files-view.slint
 msgid "Connect OneDrive to browse and manage your files."
-msgstr ""
+msgstr "Подключите OneDrive, чтобы просматривать свои файлы и управлять ими."
 
 #: ui/views/files-view.slint
 msgid "Select an account and connect its storage."
 msgstr "Выберите учётную запись и подключите её хранилище."
 
 #: ui/views/files-view.slint
-#, fuzzy
-#| msgid "Connect another provider"
 msgid "Connect OneDrive"
-msgstr "Другой провайдер"
+msgstr "Подключить OneDrive"
 
 #: ui/views/files-view.slint
 msgid "Upload or create a folder"
@@ -18506,17 +18444,19 @@ msgstr "Очистить список действий"
 
 #: ui/views/files-view.slint
 msgid "This deletes the shortcut “{}”. What it leads to stays."
-msgstr ""
+msgstr "Это удалит ярлык «{}». То, на что он ведёт, останется."
 
 #: ui/views/files-view.slint
 msgid ""
 "This deletes “{}” from a folder shared with you. Only its owner may be able "
 "to restore it."
 msgstr ""
+"Это удалит «{}» из папки, которой с вами поделились. Восстановить его, "
+"возможно, сможет только владелец."
 
 #: ui/views/files-view.slint
 msgid "“{}” moves to the OneDrive recycle bin."
-msgstr ""
+msgstr "«{}» перемещается в корзину OneDrive."
 
 #: ui/views/files-view.slint
 msgid ""
@@ -18635,6 +18575,9 @@ msgid ""
 "Enter an email address to invite someone. Without one, you get a link that "
 "anyone can open without signing in until you remove it."
 msgstr ""
+"Введите адрес электронной почты, чтобы пригласить кого-нибудь. Без него вы "
+"получите ссылку, которую любой сможет открыть без входа, пока вы её не "
+"удалите."
 
 #: ui/views/files-view.slint
 msgid "Enter the recipient’s principal URL on this server."
@@ -18759,10 +18702,8 @@ msgid "Subscription changes are unavailable on this server version."
 msgstr "Изменение подписок недоступно в этой версии сервера."
 
 #: ui/views/files-view.slint
-#, fuzzy
-#| msgid "Create"
 msgid "Create link"
-msgstr "Создать"
+msgstr "Создать ссылку"
 
 #: ui/views/files-view.slint
 msgid "Uses the selected account’s saved credentials."
@@ -18773,17 +18714,16 @@ msgid "Storage URL"
 msgstr "URL хранилища"
 
 #: ui/views/files-view.slint
-#, fuzzy
-#| msgid "Connect another provider"
 msgid "Disconnect OneDrive?"
-msgstr "Другой провайдер"
+msgstr "Отключить OneDrive?"
 
 #: ui/views/files-view.slint
 msgid "One waiting change will be dropped. Nothing changes in OneDrive."
 msgid_plural "{} waiting changes will be dropped. Nothing changes in OneDrive."
 msgstr[0] ""
-msgstr[1] ""
-msgstr[2] ""
+"Одно ожидающее изменение будет отменено. В OneDrive ничего не изменится."
+msgstr[1] "{} ожидающих изменения будут отменены. В OneDrive ничего не изменится."
+msgstr[2] "{} ожидающих изменений будут отменены. В OneDrive ничего не изменится."
 
 #: ui/views/mail-list-pane.slint
 msgid "Copied verification code {}"
@@ -18949,16 +18889,12 @@ msgid "Open in new tab"
 msgstr "Открыть в новой вкладке"
 
 #: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-#, fuzzy
-#| msgid "Summarize conversation"
 msgid "Stop ignoring conversation"
-msgstr "Обобщить переписку"
+msgstr "Перестать игнорировать переписку"
 
 #: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-#, fuzzy
-#| msgid "Close conversation"
 msgid "Ignore conversation"
-msgstr "Закрыть переписку"
+msgstr "Игнорировать переписку"
 
 #: ui/views/mail-list-pane.slint
 msgid "Profile: {}"
@@ -18981,11 +18917,9 @@ msgid "No reply yet"
 msgstr "Ответа пока нет"
 
 #: ui/views/mail-list-pane.slint
-#, fuzzy
-#| msgid "Ignore"
 msgctxt "conversation"
 msgid "Ignored"
-msgstr "Пропустить"
+msgstr "Игнорируется"
 
 #: ui/views/mail-list-pane.slint
 msgid "{} messages in this conversation"
@@ -19024,10 +18958,8 @@ msgid "Rendering message…"
 msgstr "Отрисовка письма…"
 
 #: ui/views/mail-reading-pane.slint
-#, fuzzy
-#| msgid "Open in new tabs"
 msgid "Open in contacts"
-msgstr "Открыть в новых вкладках"
+msgstr "Открыть в контактах"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Copy email address"
@@ -19194,17 +19126,12 @@ msgid "Unsubscribe…"
 msgstr "Отписаться…"
 
 #: ui/views/mail-reading-pane.slint
-#, fuzzy
-#| msgid "{n} new contact"
-#| msgid_plural "{n} new contacts"
 msgid "Open sender in contacts"
-msgstr "{n} новый контакт"
+msgstr "Открыть отправителя в контактах"
 
 #: ui/views/mail-reading-pane.slint
-#, fuzzy
-#| msgid "Add to contacts"
 msgid "Add sender to contacts"
-msgstr "Добавить в контакты"
+msgstr "Добавить отправителя в контакты"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Unblock sender"
@@ -19215,11 +19142,8 @@ msgid "Block sender…"
 msgstr "Заблокировать отправителя…"
 
 #: ui/views/mail-reading-pane.slint
-#, fuzzy
-#| msgid "Rule applied to one message."
-#| msgid_plural "Rule applied to {0} messages."
 msgid "Ignore replies to this message"
-msgstr "Правило применено к {0} сообщению."
+msgstr "Игнорировать ответы на это сообщение"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Create rule…"
@@ -19268,6 +19192,7 @@ msgstr "Повторить загрузку изображений"
 #: ui/views/mail-reading-pane.slint
 msgid "Some images can't be shown here because of their size or number."
 msgstr ""
+"Некоторые изображения нельзя показать здесь из-за их размера или количества."
 
 #: ui/views/mail-reading-pane.slint
 msgid "Reload message"
@@ -19299,7 +19224,7 @@ msgstr "Изображение заблокировано"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Image can't be shown here"
-msgstr ""
+msgstr "Изображение нельзя показать здесь"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Image unavailable"
