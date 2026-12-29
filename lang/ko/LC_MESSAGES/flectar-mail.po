@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-27 15:38+0000\n"
+"PO-Revision-Date: 2026-12-27 18:19+0000\n"
 "Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Korean <https://translate.flectar.com/projects/flectar-mail/"
 "mail/ko/>\n"
@@ -1754,10 +1754,8 @@ msgid "Could not save the order of this list: {}"
 msgstr "이 목록의 순서를 저장하지 못했습니다. {}"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Could not save the order of this list: {}"
 msgid "Could not save the columns of this list: {}"
-msgstr "이 목록의 순서를 저장하지 못했습니다. {}"
+msgstr "이 목록의 열을 저장하지 못했습니다: {}"
 
 #: ui/app.slint
 msgid "Profile changes require local mail data."
@@ -3990,16 +3988,16 @@ msgid "Add a subject or message to the template."
 msgstr "서식에 제목이나 본문을 입력하십시오."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Save or close the event you're editing first."
 msgid "Save or close the template you're editing first."
-msgstr "먼저 편집 중인 일정을 저장하거나 닫으십시오."
+msgstr "먼저 편집 중인 템플릿을 저장하거나 닫으십시오."
 
 #: ui/app.slint
 msgid ""
 "An encrypted message can't be saved as a template, as templates are stored "
 "unencrypted."
 msgstr ""
+"암호화된 메시지는 템플릿으로 저장할 수 없습니다. 템플릿은 암호화되지 않은 "
+"상태로 저장됩니다."
 
 #: ui/app.slint
 msgid "Email template saved."
@@ -5021,6 +5019,8 @@ msgid ""
 "A template keeps only text. The message's formatting, pictures and files "
 "aren't included."
 msgstr ""
+"템플릿에는 텍스트만 저장됩니다. 메시지의 서식, 그림 및 파일은 포함되지 "
+"않습니다."
 
 #: ui/app.slint
 msgid "Mailbox startup failed"
@@ -5179,136 +5179,126 @@ msgstr "끄기"
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Radicchio"
-msgstr ""
+msgstr "라디키오"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Cherry blossom"
-msgstr ""
+msgstr "벚꽃"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Tomato"
-msgstr ""
+msgstr "토마토"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Flamingo"
-msgstr ""
+msgstr "플라밍고"
 
 #: ui/calendar-colors.slint
-#, fuzzy
-#| msgid "Change time"
 msgctxt "calendar color"
 msgid "Tangerine"
-msgstr "시간 변경"
+msgstr "귤"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Pumpkin"
-msgstr ""
+msgstr "호박"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Mango"
-msgstr ""
+msgstr "망고"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Banana"
-msgstr ""
+msgstr "바나나"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Citron"
-msgstr ""
+msgstr "시트론"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Avocado"
-msgstr ""
+msgstr "아보카도"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Pistachio"
-msgstr ""
+msgstr "피스타치오"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Sage"
-msgstr ""
+msgstr "세이지"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Basil"
-msgstr ""
+msgstr "바질"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Eucalyptus"
-msgstr ""
+msgstr "유칼립투스"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Peacock"
-msgstr ""
+msgstr "피콕"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Cobalt"
-msgstr ""
+msgstr "코발트"
 
 #: ui/calendar-colors.slint
-#, fuzzy
-#| msgid "Blue"
 msgctxt "calendar color"
 msgid "Blueberry"
-msgstr "파란색"
+msgstr "블루베리"
 
 #: ui/calendar-colors.slint
-#, fuzzy
-#| msgid "Renderer"
 msgctxt "calendar color"
 msgid "Lavender"
-msgstr "렌더러"
+msgstr "라벤더"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Wisteria"
-msgstr ""
+msgstr "위스테리아"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Amethyst"
-msgstr ""
+msgstr "자수정"
 
 #: ui/calendar-colors.slint
-#, fuzzy
-#| msgid "Graphite"
 msgctxt "calendar color"
 msgid "Grape"
-msgstr "흑연색"
+msgstr "포도"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Cocoa"
-msgstr ""
+msgstr "코코아"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Birch"
-msgstr ""
+msgstr "자작나무"
 
 #: ui/calendar-colors.slint
-#, fuzzy
-#| msgid "Graphite"
 msgctxt "calendar color"
 msgid "Graphite"
-msgstr "흑연색"
+msgstr "흑연"
 
 #: ui/calendar-subscriptions.slint
 msgid "Published on the web"
-msgstr ""
+msgstr "웹에 게시됨"
 
 #: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
 #: ui/dialogs/settings-dialog.slint
@@ -5316,55 +5306,47 @@ msgid "The server did not accept the username or app password."
 msgstr "서버에서 사용자 이름이나 앱 비밀번호를 거부했습니다."
 
 #: ui/calendar-subscriptions.slint
-#, fuzzy
-#| msgid "This event will be removed from your calendar."
 msgid "This address doesn't lead to a calendar."
-msgstr "내 캘린더에서 이 일정을 제거합니다."
+msgstr "이 주소는 캘린더로 연결되지 않습니다."
 
 #: ui/calendar-subscriptions.slint
-#, fuzzy
-#| msgid "This file is too large for a list of allowed senders."
 msgid ""
 "This calendar is too large for Flectar Mail. Look for one with fewer events."
-msgstr "이 파일은 허용된 보낸 사람 목록으로 사용하기에 너무 큽니다."
-
-#: ui/calendar-subscriptions.slint
-#, fuzzy
-#| msgid "Storage usage could not be calculated. Try again."
-msgid "The file of this calendar isn't complete. Try again later."
-msgstr "저장 공간 사용량을 계산하지 못했습니다. 다시 시도하세요."
-
-#: ui/calendar-subscriptions.slint
-#, fuzzy
-#| msgid ""
-#| "The mail server didn't answer, so the change may not have been made. Try "
-#| "again later."
-msgid "The calendar's server didn't send the calendar. Try again later."
 msgstr ""
-"메일 서버가 응답하지 않아 변경 사항이 적용되지 않았을 수 있습니다. 나중에 다"
-"시 시도하십시오."
+"이 캘린더는 Flectar Mail에 비해 너무 큽니다. 일정이 더 적은 캘린더를 "
+"찾아보십시오."
+
+#: ui/calendar-subscriptions.slint
+msgid "The file of this calendar isn't complete. Try again later."
+msgstr "이 캘린더의 파일이 완전하지 않습니다. 나중에 다시 시도하십시오."
+
+#: ui/calendar-subscriptions.slint
+msgid "The calendar's server didn't send the calendar. Try again later."
+msgstr "캘린더의 서버가 캘린더를 보내지 않았습니다. 나중에 다시 시도하십시오."
 
 #: ui/calendar-subscriptions.slint
 msgid ""
 "This address leads into a local network. Subscribe in Settings with the "
 "server's own address."
 msgstr ""
+"이 주소는 로컬 네트워크로 연결됩니다. 설정에서 서버의 실제 주소로 "
+"구독하십시오."
 
 #: ui/calendar-subscriptions.slint
 msgid "This calendar can't be reached over a secure connection (https)."
-msgstr ""
+msgstr "이 캘린더는 보안 연결(https)로 연결할 수 없습니다."
 
 #: ui/calendar-subscriptions.slint
-#, fuzzy
-#| msgid "Export a calendar"
 msgid "You already subscribe to this calendar."
-msgstr "캘린더 내보내기"
+msgstr "이미 이 캘린더를 구독하고 있습니다."
 
 #: ui/calendar-subscriptions.slint
 msgid ""
 "The address of this calendar isn't on this device any more. Remove the "
 "calendar and subscribe again."
 msgstr ""
+"이 캘린더의 주소가 더 이상 이 기기에 없습니다. 캘린더를 제거하고 다시 "
+"구독하십시오."
 
 #: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
 #: ui/dialogs/settings-dialog.slint
@@ -5382,16 +5364,12 @@ msgid "Sign in again"
 msgstr "다시 로그인"
 
 #: ui/calendar-subscriptions.slint
-#, fuzzy
-#| msgid "Show in calendar"
 msgid "Show the reminders in this calendar"
-msgstr "캘린더에서 보기"
+msgstr "이 캘린더의 알림 표시"
 
 #: ui/calendar-subscriptions.slint ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Subscription"
 msgid "Calendar subscriptions"
-msgstr "구독"
+msgstr "캘린더 구독"
 
 #: ui/calendar-subscriptions.slint
 #: ui/dialogs/calendar-subscription-dialog.slint
@@ -5399,12 +5377,12 @@ msgid ""
 "Calendars published on the web, such as a team's games. They're read-only "
 "and stay on this device."
 msgstr ""
+"팀 경기 일정처럼 웹에 게시된 캘린더입니다. 읽기 전용이며 이 기기에만 "
+"저장됩니다."
 
 #: ui/calendar-subscriptions.slint ui/components/calendar.slint
-#, fuzzy
-#| msgid "Export a calendar"
 msgid "Subscribe to a calendar…"
-msgstr "캘린더 내보내기"
+msgstr "캘린더 구독…"
 
 #: ui/calendar-subscriptions.slint ui/dialogs/settings-dialog.slint
 msgid "Check now"
@@ -7069,14 +7047,10 @@ msgid "MY CALENDARS"
 msgstr "내 캘린더"
 
 #: ui/components/calendar.slint
-#, fuzzy
-#| msgid "DESCRIPTION"
 msgid "SUBSCRIPTIONS"
-msgstr "설명"
+msgstr "구독"
 
 #: ui/components/calendar.slint
-#, fuzzy
-#| msgid "Subscription"
 msgid "Subscriptions"
 msgstr "구독"
 
@@ -7544,51 +7518,37 @@ msgid "Remove attachment"
 msgstr "첨부 파일 제거"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "New version available"
 msgid "No longer available"
-msgstr "새 버전 사용 가능"
+msgstr "더 이상 사용할 수 없음"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "Until downloaded"
 msgid "Not downloaded"
-msgstr "다운로드할 때까지"
+msgstr "다운로드되지 않음"
 
 #: ui/components/composer-actions.slint ui/views/files-view.slint
 msgid "Remove link"
 msgstr "링크 제거"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid ""
-#| "This message couldn't be downloaded. Check the connection and try again."
 msgid "One file couldn't be downloaded. Check the connection and try again."
 msgid_plural ""
 "{n} files couldn't be downloaded. Check the connection and try again."
-msgstr[0] ""
-"이 메일을 다운로드하지 못했습니다. 연결을 확인하고 다시 시도하십시오."
+msgstr[0] "파일 {n}개를 다운로드하지 못했습니다. 연결을 확인하고 다시 시도하십시오."
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "Storage usage could not be calculated. Try again."
 msgid "One file couldn't be downloaded. Try again later."
 msgid_plural "{n} files couldn't be downloaded. Try again later."
-msgstr[0] "저장 공간 사용량을 계산하지 못했습니다. 다시 시도하세요."
+msgstr[0] "파일 {n}개를 다운로드하지 못했습니다. 나중에 다시 시도하십시오."
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "Email template is no longer available."
 msgid "One file is no longer available and can't be added."
 msgid_plural "{n} files are no longer available and can't be added."
-msgstr[0] "이 메일 서식은 더 이상 사용할 수 없습니다."
+msgstr[0] "파일 {n}개는 더 이상 사용할 수 없어 추가할 수 없습니다."
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "The device was not added."
 msgid "One file was added."
 msgid_plural "{n} files were added."
-msgstr[0] "기기를 추가하지 않았습니다."
+msgstr[0] "파일 {n}개를 추가했습니다."
 
 #: ui/components/composer-actions.slint
 msgid "Shrink photos"
@@ -7791,10 +7751,8 @@ msgstr "번역 중…"
 
 #: ui/components/composer-actions.slint ui/translation.slint
 #: ui/views/mail-reading-pane.slint
-#, fuzzy
-#| msgid "Translate with"
 msgid "Translate with Google"
-msgstr "번역 서비스"
+msgstr "Google로 번역"
 
 #: ui/components/composer-contact-menu.slint
 msgid "Directory"
@@ -8110,18 +8068,14 @@ msgid "Add the quoted text back"
 msgstr "인용문 다시 추가"
 
 #: ui/components/email-composer.slint
-#, fuzzy
-#| msgid "Send without subject"
 msgid "Send without it"
 msgid_plural "Send without them"
-msgstr[0] "제목 없이 보내기"
+msgstr[0] "파일 없이 보내기"
 
 #: ui/components/email-composer.slint
-#, fuzzy
-#| msgid "Send without subject"
 msgid "Send without this file?"
 msgid_plural "Send without these {n} files?"
-msgstr[0] "제목 없이 보내기"
+msgstr[0] "파일 {n}개 없이 보내시겠습니까?"
 
 #: ui/components/email-composer.slint
 msgid "Send without a subject?"
@@ -8132,11 +8086,9 @@ msgid "Did you mean to attach a file?"
 msgstr "파일 첨부를 잊으셨습니까?"
 
 #: ui/components/email-composer.slint
-#, fuzzy
-#| msgid "Nothing you shared could be added to this message."
 msgid "It couldn't be added to the message."
 msgid_plural "They couldn't be added to the message."
-msgstr[0] "공유한 항목을 이 메시지에 추가하지 못했습니다."
+msgstr[0] "메시지에 추가하지 못했습니다."
 
 #: ui/components/email-composer.slint
 msgid "People see the subject first, in their list of mail."
@@ -8833,37 +8785,31 @@ msgstr "계정 비밀번호를 사용하려면 비워 두십시오"
 #: ui/components/mail-table.slint
 msgctxt "the head of a column in the mail list"
 msgid "{} column"
-msgstr ""
+msgstr "{} 열"
 
 #: ui/components/mail-table.slint ui/views/mail-list-pane.slint
 msgid "Columns"
-msgstr ""
+msgstr "열"
 
 #: ui/components/mail-table.slint
-#, fuzzy
-#| msgid "Move to"
 msgid "Move left"
-msgstr "이동할 위치"
+msgstr "왼쪽으로 이동"
 
 #: ui/components/mail-table.slint
-#, fuzzy
-#| msgid "Move to"
 msgid "Move right"
-msgstr "이동할 위치"
+msgstr "오른쪽으로 이동"
 
 #: ui/components/mail-table.slint
 msgid "Wider"
-msgstr ""
+msgstr "넓게"
 
 #: ui/components/mail-table.slint
 msgid "Narrower"
-msgstr ""
+msgstr "좁게"
 
 #: ui/components/mail-table.slint
-#, fuzzy
-#| msgid "Hide calendars"
 msgid "Hide column"
-msgstr "캘린더 숨기기"
+msgstr "열 숨기기"
 
 #: ui/components/notice-toast.slint
 msgid "Open draft"
@@ -9522,14 +9468,10 @@ msgid "Mark all as read…"
 msgstr "모두 읽음으로 표시…"
 
 #: ui/components/sidebar-controls.slint
-#, fuzzy
-#| msgid "Add to favorites"
 msgid "Add to Favorites"
 msgstr "즐겨찾기에 추가"
 
 #: ui/components/sidebar-controls.slint
-#, fuzzy
-#| msgid "Remove from favorites"
 msgid "Remove from Favorites"
 msgstr "즐겨찾기에서 제거"
 
@@ -9669,8 +9611,6 @@ msgid "Clear folder filter"
 msgstr "폴더 필터 지우기"
 
 #: ui/components/sidebar.slint
-#, fuzzy
-#| msgid "Favorites"
 msgctxt "favorite folders"
 msgid "Favorites"
 msgstr "즐겨찾기"
@@ -10798,7 +10738,7 @@ msgstr "회의 참여"
 
 #: ui/dialogs/calendar-details-dialog.slint
 msgid "COLOR"
-msgstr ""
+msgstr "색상"
 
 #: ui/dialogs/calendar-details-dialog.slint ui/views/contacts-view.slint
 msgid "EMAIL"
@@ -10867,8 +10807,6 @@ msgid "Local"
 msgstr "이 기기"
 
 #: ui/dialogs/calendar-details-dialog.slint
-#, fuzzy
-#| msgid "Subscription"
 msgctxt "a calendar on the web"
 msgid "Subscription"
 msgstr "구독"
@@ -11102,28 +11040,24 @@ msgid ""
 msgstr "이 캘린더의 일정이 참석자 및 메모와 함께 ICS 파일로 저장됩니다."
 
 #: ui/dialogs/calendar-subscription-dialog.slint
-#, fuzzy
-#| msgid "Export a calendar"
 msgid "Subscribe to a calendar"
-msgstr "캘린더 내보내기"
+msgstr "캘린더 구독"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
 msgid "Address, such as webcal://… or https://…"
-msgstr ""
+msgstr "주소(예: webcal://… 또는 https://…)"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
 msgid "Public holidays in…"
-msgstr ""
+msgstr "…의 공휴일"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
 msgid "Public holidays come from Google."
-msgstr ""
+msgstr "공휴일 정보는 Google에서 제공됩니다."
 
 #: ui/dialogs/calendar-subscription-dialog.slint
-#, fuzzy
-#| msgid "Subject (optional)"
 msgid "Name (optional)"
-msgstr "제목(선택 사항)"
+msgstr "이름(선택 사항)"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
 #: ui/dialogs/settings-dialog.slint
@@ -11137,18 +11071,14 @@ msgid "Password"
 msgstr "비밀번호"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
-#, fuzzy
-#| msgid "Could not reach the company directory. Try again."
 msgid "Couldn't reach the calendar's server. Try again later."
-msgstr "회사 디렉터리에 연결할 수 없습니다. 다시 시도하십시오."
+msgstr "캘린더의 서버에 연결할 수 없습니다. 나중에 다시 시도하십시오."
 
 #: ui/dialogs/calendar-subscription-dialog.slint ui/link-services.slint
 msgid "Sign in"
 msgstr "로그인"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
-#, fuzzy
-#| msgid "Subscribe"
 msgctxt "a calendar on the web"
 msgid "Subscribe"
 msgstr "구독"
@@ -13018,7 +12948,7 @@ msgstr "캘린더에 초대 추가"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "subscribe calendar address webcal ics public holidays"
-msgstr ""
+msgstr "구독 캘린더 주소 webcal ics 공휴일"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Remote images"
@@ -13132,10 +13062,8 @@ msgid "Quit Flectar Mail"
 msgstr "Flectar Mail 종료"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Keep running in the background"
 msgid "Hide Dock icon in the background"
-msgstr "백그라운드에서 계속 실행"
+msgstr "백그라운드에서 Dock 아이콘 숨기기"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Start automatically"
@@ -13231,16 +13159,12 @@ msgstr ""
 "팸함 조건 작업"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid ""
-#| "translation translate languages foreign deepl microsoft azure "
-#| "libretranslate ai model ollama lm studio always never"
 msgid ""
 "translation translate languages foreign deepl google microsoft azure "
 "libretranslate ai model ollama lm studio always never"
 msgstr ""
-"번역 언어 외국어 DeepL Microsoft Azure LibreTranslate AI 모델 Ollama LM "
-"Studio 항상 안 함"
+"번역 언어 외국어 DeepL Google Microsoft Azure LibreTranslate AI 모델 Ollama "
+"LM Studio 항상 안 함"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -13755,6 +13679,8 @@ msgid ""
 "Removes Flectar Mail from the Dock and app switcher while its windows are "
 "closed. Requires the menu bar icon."
 msgstr ""
+"창이 닫혀 있는 동안 Flectar Mail을 Dock 및 앱 전환기에서 제거합니다. 메뉴 "
+"막대 아이콘이 필요합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -16456,87 +16382,61 @@ msgid "Has attachments"
 msgstr "첨부 파일 있음"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgctxt "forwarded message header"
-#| msgid "To: {}"
 msgctxt "a column and what it says"
 msgid "{}: {}"
-msgstr "받는 사람: {}"
+msgstr "{}: {}"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Star"
 msgctxt "mail column"
 msgid "Star"
-msgstr "별표로 표시"
+msgstr "별표"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Important"
 msgctxt "mail column"
 msgid "Importance"
-msgstr "중요"
+msgstr "중요도"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Attachments"
 msgctxt "mail column"
 msgid "Attachments"
-msgstr "첨부 파일"
+msgstr "첨부파일"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Send"
 msgctxt "mail column"
 msgid "Sender"
-msgstr "보내기"
+msgstr "보낸 사람"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Recipient"
 msgctxt "mail column"
 msgid "Recipient"
 msgstr "받는 사람"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Subject"
 msgctxt "mail column"
 msgid "Subject"
 msgstr "제목"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Date"
 msgctxt "mail column"
 msgid "Date"
 msgstr "날짜"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Size"
 msgctxt "mail column"
 msgid "Size"
 msgstr "크기"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Account"
 msgctxt "mail column"
 msgid "Account"
 msgstr "계정"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgctxt "kind of file"
-#| msgid "Folder"
 msgctxt "mail column"
 msgid "Folder"
 msgstr "폴더"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Labels"
 msgctxt "mail column"
 msgid "Labels"
 msgstr "라벨"
@@ -17380,18 +17280,13 @@ msgid "Translation settings…"
 msgstr "번역 설정…"
 
 #: ui/translation.slint
-#, fuzzy
-#| msgid ""
-#| "Translate messages in other languages with a service you choose. Nothing "
-#| "is sent until you translate a message, or ask for a language to be "
-#| "translated always."
 msgid ""
 "Translate messages in other languages with a service you choose. None of "
 "your mail is sent until you translate a message, or ask for a language to be "
 "translated always."
 msgstr ""
-"선택한 서비스로 외국어 메일을 번역합니다. 직접 번역하거나 특정 언어를 항상 번"
-"역하도록 설정할 때만 메일 내용을 보냅니다."
+"선택한 서비스로 다른 언어의 메시지를 번역합니다. 메시지를 직접 번역하거나 "
+"특정 언어를 항상 번역하도록 요청하기 전까지는 어떤 메일도 전송되지 않습니다."
 
 #: ui/translation.slint
 msgid "Service"
@@ -17421,18 +17316,14 @@ msgstr ""
 "습니다. 텍스트를 저장하거나 학습에 사용하지 않습니다."
 
 #: ui/translation.slint
-#, fuzzy
-#| msgid ""
-#| "Microsoft Translator translates with your Azure Translator key and "
-#| "receives the text you translate. It doesn't store the text or use it for "
-#| "training."
 msgid ""
 "Google Translate works with your Cloud Translation API key and receives the "
 "text you translate. Google holds it in memory only while it translates, and "
 "doesn't share it or use it for training."
 msgstr ""
-"Microsoft Translator는 Azure Translator 키로 번역하며 번역할 텍스트를 전송받"
-"습니다. 텍스트를 저장하거나 학습에 사용하지 않습니다."
+"Google Translate는 Cloud Translation API 키로 작동하며 번역할 텍스트를 "
+"전송받습니다. Google은 번역하는 동안에만 텍스트를 메모리에 보관하며, "
+"공유하거나 학습에 사용하지 않습니다."
 
 #: ui/translation.slint
 msgid ""
@@ -17455,10 +17346,8 @@ msgid "Messages aren't translated."
 msgstr "메일을 번역하지 않습니다."
 
 #: ui/translation.slint
-#, fuzzy
-#| msgid "Translate"
 msgid "Google Translate"
-msgstr "번역"
+msgstr "Google Translate"
 
 #: ui/translation.slint
 msgid "AI model"
@@ -18333,22 +18222,16 @@ msgid "An account can't check mail"
 msgstr "새 메일을 확인할 수 없는 계정이 있습니다"
 
 #: ui/views/mail-list-pane.slint
-#, fuzzy
-#| msgid "Show tabs"
 msgid "Show as table"
-msgstr "탭 표시"
+msgstr "표로 보기"
 
 #: ui/views/mail-list-pane.slint
-#, fuzzy
-#| msgid "Open in a new window"
 msgid "Needs a wider window"
-msgstr "새 창에서 열기"
+msgstr "더 넓은 창이 필요합니다"
 
 #: ui/views/mail-list-pane.slint
-#, fuzzy
-#| msgid "Show folders"
 msgid "Show every folder like this"
-msgstr "폴더 표시"
+msgstr "모든 폴더를 이렇게 표시"
 
 #: ui/views/mail-list-pane.slint
 msgid "Filter and sort mail"
@@ -18481,8 +18364,6 @@ msgstr "나"
 
 #. On the card of a message that was written and not sent.
 #: ui/views/mail-reading-pane.slint
-#, fuzzy
-#| msgid "Drafts"
 msgid "Draft"
 msgstr "임시보관함"
 
@@ -18618,10 +18499,8 @@ msgid "Create event…"
 msgstr "일정 만들기…"
 
 #: ui/views/mail-reading-pane.slint
-#, fuzzy
-#| msgid "Save as .eml…"
 msgid "Save as template…"
-msgstr ".eml로 저장…"
+msgstr "템플릿으로 저장…"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Unsubscribe…"

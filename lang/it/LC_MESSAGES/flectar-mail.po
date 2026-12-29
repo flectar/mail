@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-27 15:38+0000\n"
+"PO-Revision-Date: 2026-12-27 18:19+0000\n"
 "Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Italian <https://translate.flectar.com/projects/flectar-mail/"
 "mail/it/>\n"
@@ -1787,10 +1787,8 @@ msgid "Could not save the order of this list: {}"
 msgstr "Impossibile salvare l'ordine di questo elenco: {}"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Could not save the order of this list: {}"
 msgid "Could not save the columns of this list: {}"
-msgstr "Impossibile salvare l'ordine di questo elenco: {}"
+msgstr "Impossibile salvare le colonne di questo elenco: {}"
 
 #: ui/app.slint
 msgid "Profile changes require local mail data."
@@ -4112,16 +4110,16 @@ msgid "Add a subject or message to the template."
 msgstr "Aggiungi un oggetto o un messaggio al modello."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Save or close the event you're editing first."
 msgid "Save or close the template you're editing first."
-msgstr "Salva o chiudi prima l'evento che stai modificando."
+msgstr "Salva o chiudi prima il modello che stai modificando."
 
 #: ui/app.slint
 msgid ""
 "An encrypted message can't be saved as a template, as templates are stored "
 "unencrypted."
 msgstr ""
+"Un messaggio crittografato non può essere salvato come modello, poiché i "
+"modelli sono archiviati senza crittografia."
 
 #: ui/app.slint
 msgid "Email template saved."
@@ -5193,6 +5191,8 @@ msgid ""
 "A template keeps only text. The message's formatting, pictures and files "
 "aren't included."
 msgstr ""
+"Un modello mantiene solo il testo. La formattazione, le immagini e i file "
+"del messaggio non sono inclusi."
 
 #: ui/app.slint
 msgid "Mailbox startup failed"
@@ -5351,136 +5351,126 @@ msgstr "Disattiva"
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Radicchio"
-msgstr ""
+msgstr "Radicchio"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Cherry blossom"
-msgstr ""
+msgstr "Fiore di ciliegio"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Tomato"
-msgstr ""
+msgstr "Pomodoro"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Flamingo"
-msgstr ""
+msgstr "Fenicottero"
 
 #: ui/calendar-colors.slint
-#, fuzzy
-#| msgid "Change time"
 msgctxt "calendar color"
 msgid "Tangerine"
-msgstr "Cambia ora"
+msgstr "Mandarino"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Pumpkin"
-msgstr ""
+msgstr "Zucca"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Mango"
-msgstr ""
+msgstr "Mango"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Banana"
-msgstr ""
+msgstr "Banana"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Citron"
-msgstr ""
+msgstr "Cedro"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Avocado"
-msgstr ""
+msgstr "Avocado"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Pistachio"
-msgstr ""
+msgstr "Pistacchio"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Sage"
-msgstr ""
+msgstr "Salvia"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Basil"
-msgstr ""
+msgstr "Basilico"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Eucalyptus"
-msgstr ""
+msgstr "Eucalipto"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Peacock"
-msgstr ""
+msgstr "Pavone"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Cobalt"
-msgstr ""
+msgstr "Cobalto"
 
 #: ui/calendar-colors.slint
-#, fuzzy
-#| msgid "Blue"
 msgctxt "calendar color"
 msgid "Blueberry"
-msgstr "Blu"
+msgstr "Mirtillo"
 
 #: ui/calendar-colors.slint
-#, fuzzy
-#| msgid "Renderer"
 msgctxt "calendar color"
 msgid "Lavender"
-msgstr "Renderer"
+msgstr "Lavanda"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Wisteria"
-msgstr ""
+msgstr "Glicine"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Amethyst"
-msgstr ""
+msgstr "Ametista"
 
 #: ui/calendar-colors.slint
-#, fuzzy
-#| msgid "Graphite"
 msgctxt "calendar color"
 msgid "Grape"
-msgstr "Grafite"
+msgstr "Uva"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Cocoa"
-msgstr ""
+msgstr "Cacao"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Birch"
-msgstr ""
+msgstr "Betulla"
 
 #: ui/calendar-colors.slint
-#, fuzzy
-#| msgid "Graphite"
 msgctxt "calendar color"
 msgid "Graphite"
 msgstr "Grafite"
 
 #: ui/calendar-subscriptions.slint
 msgid "Published on the web"
-msgstr ""
+msgstr "Pubblicato sul web"
 
 #: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
 #: ui/dialogs/settings-dialog.slint
@@ -5488,55 +5478,50 @@ msgid "The server did not accept the username or app password."
 msgstr "Il server non ha accettato il nome utente o la password dell'app."
 
 #: ui/calendar-subscriptions.slint
-#, fuzzy
-#| msgid "This event will be removed from your calendar."
 msgid "This address doesn't lead to a calendar."
-msgstr "Questo evento verrà rimosso dal tuo calendario."
+msgstr "Questo indirizzo non porta a un calendario."
 
 #: ui/calendar-subscriptions.slint
-#, fuzzy
-#| msgid "This file is too large for a list of allowed senders."
 msgid ""
 "This calendar is too large for Flectar Mail. Look for one with fewer events."
-msgstr "Questo file è troppo grande per un elenco di mittenti consentiti."
+msgstr ""
+"Questo calendario è troppo grande per Flectar Mail. Cercane uno con meno "
+"eventi."
 
 #: ui/calendar-subscriptions.slint
-#, fuzzy
-#| msgid "Storage usage could not be calculated. Try again."
 msgid "The file of this calendar isn't complete. Try again later."
-msgstr "Impossibile calcolare l'utilizzo dell'archiviazione. Riprova."
+msgstr "Il file di questo calendario non è completo. Riprova più tardi."
 
 #: ui/calendar-subscriptions.slint
-#, fuzzy
-#| msgid ""
-#| "The mail server didn't answer, so the change may not have been made. Try "
-#| "again later."
 msgid "The calendar's server didn't send the calendar. Try again later."
 msgstr ""
-"Il server di posta non ha risposto, quindi la modifica potrebbe non essere "
-"stata applicata. Riprova più tardi."
+"Il server del calendario non ha inviato il calendario. Riprova più tardi."
 
 #: ui/calendar-subscriptions.slint
 msgid ""
 "This address leads into a local network. Subscribe in Settings with the "
 "server's own address."
 msgstr ""
+"Questo indirizzo porta a una rete locale. Abbonati in Impostazioni con "
+"l'indirizzo del server stesso."
 
 #: ui/calendar-subscriptions.slint
 msgid "This calendar can't be reached over a secure connection (https)."
 msgstr ""
+"Impossibile raggiungere questo calendario tramite una connessione sicura "
+"(https)."
 
 #: ui/calendar-subscriptions.slint
-#, fuzzy
-#| msgid "Export a calendar"
 msgid "You already subscribe to this calendar."
-msgstr "Esporta un calendario"
+msgstr "Sei già abbonato a questo calendario."
 
 #: ui/calendar-subscriptions.slint
 msgid ""
 "The address of this calendar isn't on this device any more. Remove the "
 "calendar and subscribe again."
 msgstr ""
+"L'indirizzo di questo calendario non è più su questo dispositivo. Rimuovi il "
+"calendario e abbonati di nuovo."
 
 #: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
 #: ui/dialogs/settings-dialog.slint
@@ -5554,16 +5539,12 @@ msgid "Sign in again"
 msgstr "Accedi di nuovo"
 
 #: ui/calendar-subscriptions.slint
-#, fuzzy
-#| msgid "Show in calendar"
 msgid "Show the reminders in this calendar"
-msgstr "Mostra nel calendario"
+msgstr "Mostra i promemoria in questo calendario"
 
 #: ui/calendar-subscriptions.slint ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Subscription"
 msgid "Calendar subscriptions"
-msgstr "Abbonamento"
+msgstr "Abbonamenti ai calendari"
 
 #: ui/calendar-subscriptions.slint
 #: ui/dialogs/calendar-subscription-dialog.slint
@@ -5571,12 +5552,12 @@ msgid ""
 "Calendars published on the web, such as a team's games. They're read-only "
 "and stay on this device."
 msgstr ""
+"Calendari pubblicati sul web, come le partite di una squadra. Sono di sola "
+"lettura e restano su questo dispositivo."
 
 #: ui/calendar-subscriptions.slint ui/components/calendar.slint
-#, fuzzy
-#| msgid "Export a calendar"
 msgid "Subscribe to a calendar…"
-msgstr "Esporta un calendario"
+msgstr "Abbonati a un calendario…"
 
 #: ui/calendar-subscriptions.slint ui/dialogs/settings-dialog.slint
 msgid "Check now"
@@ -7286,16 +7267,12 @@ msgid "MY CALENDARS"
 msgstr "I MIEI CALENDARI"
 
 #: ui/components/calendar.slint
-#, fuzzy
-#| msgid "DESCRIPTION"
 msgid "SUBSCRIPTIONS"
-msgstr "DESCRIZIONE"
+msgstr "ABBONAMENTI"
 
 #: ui/components/calendar.slint
-#, fuzzy
-#| msgid "Subscription"
 msgid "Subscriptions"
-msgstr "Abbonamento"
+msgstr "Abbonamenti"
 
 #: ui/components/calendar.slint
 msgid "Hide {}"
@@ -7761,56 +7738,41 @@ msgid "Remove attachment"
 msgstr "Rimuovi allegato"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "New version available"
 msgid "No longer available"
-msgstr "Nuova versione disponibile"
+msgstr "Non più disponibile"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "Until downloaded"
 msgid "Not downloaded"
-msgstr "Finché non viene scaricato"
+msgstr "Non scaricato"
 
 #: ui/components/composer-actions.slint ui/views/files-view.slint
 msgid "Remove link"
 msgstr "Rimuovi link"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid ""
-#| "This message couldn't be downloaded. Check the connection and try again."
 msgid "One file couldn't be downloaded. Check the connection and try again."
 msgid_plural ""
 "{n} files couldn't be downloaded. Check the connection and try again."
-msgstr[0] ""
-"Impossibile scaricare questo messaggio. Controlla la connessione e riprova."
-msgstr[1] ""
-"Impossibile scaricare questo messaggio. Controlla la connessione e riprova."
+msgstr[0] "Impossibile scaricare un file. Controlla la connessione e riprova."
+msgstr[1] "Impossibile scaricare {n} file. Controlla la connessione e riprova."
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "Storage usage could not be calculated. Try again."
 msgid "One file couldn't be downloaded. Try again later."
 msgid_plural "{n} files couldn't be downloaded. Try again later."
-msgstr[0] "Impossibile calcolare l'utilizzo dell'archiviazione. Riprova."
-msgstr[1] "Impossibile calcolare l'utilizzo dell'archiviazione. Riprova."
+msgstr[0] "Impossibile scaricare un file. Riprova più tardi."
+msgstr[1] "Impossibile scaricare {n} file. Riprova più tardi."
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "Email template is no longer available."
 msgid "One file is no longer available and can't be added."
 msgid_plural "{n} files are no longer available and can't be added."
-msgstr[0] "Il modello di e-mail non è più disponibile."
-msgstr[1] "Il modello di e-mail non è più disponibile."
+msgstr[0] "Un file non è più disponibile e non può essere aggiunto."
+msgstr[1] "{n} file non sono più disponibili e non possono essere aggiunti."
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "The device was not added."
 msgid "One file was added."
 msgid_plural "{n} files were added."
-msgstr[0] "Il dispositivo non è stato aggiunto."
-msgstr[1] "Il dispositivo non è stato aggiunto."
+msgstr[0] "Un file è stato aggiunto."
+msgstr[1] "{n} file sono stati aggiunti."
 
 #: ui/components/composer-actions.slint
 msgid "Shrink photos"
@@ -8019,10 +7981,8 @@ msgstr "Traduzione…"
 
 #: ui/components/composer-actions.slint ui/translation.slint
 #: ui/views/mail-reading-pane.slint
-#, fuzzy
-#| msgid "Translate with"
 msgid "Translate with Google"
-msgstr "Traduci con"
+msgstr "Traduci con Google"
 
 #: ui/components/composer-contact-menu.slint
 msgid "Directory"
@@ -8339,20 +8299,16 @@ msgid "Add the quoted text back"
 msgstr "Reinserisci il testo citato"
 
 #: ui/components/email-composer.slint
-#, fuzzy
-#| msgid "Send without subject"
 msgid "Send without it"
 msgid_plural "Send without them"
-msgstr[0] "Invia senza oggetto"
-msgstr[1] "Invia senza oggetto"
+msgstr[0] "Invia senza"
+msgstr[1] "Invia senza"
 
 #: ui/components/email-composer.slint
-#, fuzzy
-#| msgid "Send without subject"
 msgid "Send without this file?"
 msgid_plural "Send without these {n} files?"
-msgstr[0] "Invia senza oggetto"
-msgstr[1] "Invia senza oggetto"
+msgstr[0] "Invia senza questo file?"
+msgstr[1] "Invia senza questi {n} file?"
 
 #: ui/components/email-composer.slint
 msgid "Send without a subject?"
@@ -8363,16 +8319,10 @@ msgid "Did you mean to attach a file?"
 msgstr "Volevi allegare un file?"
 
 #: ui/components/email-composer.slint
-#, fuzzy
-#| msgid "Nothing you shared could be added to this message."
 msgid "It couldn't be added to the message."
 msgid_plural "They couldn't be added to the message."
-msgstr[0] ""
-"Non è stato possibile aggiungere a questo messaggio nulla di ciò che hai "
-"condiviso."
-msgstr[1] ""
-"Non è stato possibile aggiungere a questo messaggio nulla di ciò che hai "
-"condiviso."
+msgstr[0] "Non è stato possibile aggiungerlo al messaggio."
+msgstr[1] "Non è stato possibile aggiungerli al messaggio."
 
 #: ui/components/email-composer.slint
 msgid "People see the subject first, in their list of mail."
@@ -9083,37 +9033,31 @@ msgstr "Lascia vuoto per usare quello dell'account"
 #: ui/components/mail-table.slint
 msgctxt "the head of a column in the mail list"
 msgid "{} column"
-msgstr ""
+msgstr "Colonna {}"
 
 #: ui/components/mail-table.slint ui/views/mail-list-pane.slint
 msgid "Columns"
-msgstr ""
+msgstr "Colonne"
 
 #: ui/components/mail-table.slint
-#, fuzzy
-#| msgid "Move to"
 msgid "Move left"
-msgstr "Sposta in"
+msgstr "Sposta a sinistra"
 
 #: ui/components/mail-table.slint
-#, fuzzy
-#| msgid "Move to"
 msgid "Move right"
-msgstr "Sposta in"
+msgstr "Sposta a destra"
 
 #: ui/components/mail-table.slint
 msgid "Wider"
-msgstr ""
+msgstr "Più larga"
 
 #: ui/components/mail-table.slint
 msgid "Narrower"
-msgstr ""
+msgstr "Più stretta"
 
 #: ui/components/mail-table.slint
-#, fuzzy
-#| msgid "Hide calendars"
 msgid "Hide column"
-msgstr "Nascondi calendari"
+msgstr "Nascondi colonna"
 
 #: ui/components/notice-toast.slint
 msgid "Open draft"
@@ -9779,14 +9723,10 @@ msgid "Mark all as read…"
 msgstr "Contrassegna tutti come letti…"
 
 #: ui/components/sidebar-controls.slint
-#, fuzzy
-#| msgid "Add to favorites"
 msgid "Add to Favorites"
 msgstr "Aggiungi ai preferiti"
 
 #: ui/components/sidebar-controls.slint
-#, fuzzy
-#| msgid "Remove from favorites"
 msgid "Remove from Favorites"
 msgstr "Rimuovi dai preferiti"
 
@@ -9926,8 +9866,6 @@ msgid "Clear folder filter"
 msgstr "Cancella filtro cartelle"
 
 #: ui/components/sidebar.slint
-#, fuzzy
-#| msgid "Favorites"
 msgctxt "favorite folders"
 msgid "Favorites"
 msgstr "Preferiti"
@@ -11082,7 +11020,7 @@ msgstr "Partecipa alla riunione"
 
 #: ui/dialogs/calendar-details-dialog.slint
 msgid "COLOR"
-msgstr ""
+msgstr "COLORE"
 
 #: ui/dialogs/calendar-details-dialog.slint ui/views/contacts-view.slint
 msgid "EMAIL"
@@ -11151,8 +11089,6 @@ msgid "Local"
 msgstr "Locale"
 
 #: ui/dialogs/calendar-details-dialog.slint
-#, fuzzy
-#| msgid "Subscription"
 msgctxt "a calendar on the web"
 msgid "Subscription"
 msgstr "Abbonamento"
@@ -11396,28 +11332,24 @@ msgstr ""
 "relativi invitati e note."
 
 #: ui/dialogs/calendar-subscription-dialog.slint
-#, fuzzy
-#| msgid "Export a calendar"
 msgid "Subscribe to a calendar"
-msgstr "Esporta un calendario"
+msgstr "Abbonati a un calendario"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
 msgid "Address, such as webcal://… or https://…"
-msgstr ""
+msgstr "Indirizzo, ad esempio webcal://… o https://…"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
 msgid "Public holidays in…"
-msgstr ""
+msgstr "Giorni festivi in…"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
 msgid "Public holidays come from Google."
-msgstr ""
+msgstr "I giorni festivi provengono da Google."
 
 #: ui/dialogs/calendar-subscription-dialog.slint
-#, fuzzy
-#| msgid "Subject (optional)"
 msgid "Name (optional)"
-msgstr "Oggetto (facoltativo)"
+msgstr "Nome (facoltativo)"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
 #: ui/dialogs/settings-dialog.slint
@@ -11431,18 +11363,14 @@ msgid "Password"
 msgstr "Password"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
-#, fuzzy
-#| msgid "Could not reach the company directory. Try again."
 msgid "Couldn't reach the calendar's server. Try again later."
-msgstr "Impossibile raggiungere la directory aziendale. Riprova."
+msgstr "Impossibile raggiungere il server del calendario. Riprova più tardi."
 
 #: ui/dialogs/calendar-subscription-dialog.slint ui/link-services.slint
 msgid "Sign in"
 msgstr "Accedi"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
-#, fuzzy
-#| msgid "Subscribe"
 msgctxt "a calendar on the web"
 msgid "Subscribe"
 msgstr "Abbonati"
@@ -13367,7 +13295,7 @@ msgstr "Aggiungi gli inviti al mio calendario"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "subscribe calendar address webcal ics public holidays"
-msgstr ""
+msgstr "abbonati calendario indirizzo webcal ics giorni festivi"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Remote images"
@@ -13484,10 +13412,8 @@ msgid "Quit Flectar Mail"
 msgstr "Esci da Flectar Mail"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Keep running in the background"
 msgid "Hide Dock icon in the background"
-msgstr "Mantieni in esecuzione in background"
+msgstr "Nascondi l'icona nel Dock in background"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Start automatically"
@@ -13591,16 +13517,12 @@ msgstr ""
 "azioni"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid ""
-#| "translation translate languages foreign deepl microsoft azure "
-#| "libretranslate ai model ollama lm studio always never"
 msgid ""
 "translation translate languages foreign deepl google microsoft azure "
 "libretranslate ai model ollama lm studio always never"
 msgstr ""
-"traduzione traduci lingue straniere deepl microsoft azure libretranslate ia "
-"modello ollama lm studio sempre mai"
+"traduzione traduci lingue straniere deepl google microsoft azure "
+"libretranslate ia modello ollama lm studio sempre mai"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -14149,6 +14071,8 @@ msgid ""
 "Removes Flectar Mail from the Dock and app switcher while its windows are "
 "closed. Requires the menu bar icon."
 msgstr ""
+"Rimuove Flectar Mail dal Dock e dal commutatore di app quando le sue "
+"finestre sono chiuse. Richiede l'icona nella barra dei menu."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -16961,87 +16885,61 @@ msgid "Has attachments"
 msgstr "Con allegati"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgctxt "forwarded message header"
-#| msgid "To: {}"
 msgctxt "a column and what it says"
 msgid "{}: {}"
-msgstr "A: {}"
+msgstr "{}: {}"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Star"
 msgctxt "mail column"
 msgid "Star"
-msgstr "Metti stellina"
+msgstr "Stellina"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Important"
 msgctxt "mail column"
 msgid "Importance"
-msgstr "Importanti"
+msgstr "Importanza"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Attachments"
 msgctxt "mail column"
 msgid "Attachments"
 msgstr "Allegati"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Send"
 msgctxt "mail column"
 msgid "Sender"
-msgstr "Invia"
+msgstr "Mittente"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Recipient"
 msgctxt "mail column"
 msgid "Recipient"
 msgstr "Destinatario"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Subject"
 msgctxt "mail column"
 msgid "Subject"
 msgstr "Oggetto"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Date"
 msgctxt "mail column"
 msgid "Date"
 msgstr "Data"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Size"
 msgctxt "mail column"
 msgid "Size"
 msgstr "Dimensione"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Account"
 msgctxt "mail column"
 msgid "Account"
 msgstr "Account"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgctxt "kind of file"
-#| msgid "Folder"
 msgctxt "mail column"
 msgid "Folder"
 msgstr "Cartella"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Labels"
 msgctxt "mail column"
 msgid "Labels"
 msgstr "Etichette"
@@ -17898,19 +17796,14 @@ msgid "Translation settings…"
 msgstr "Impostazioni di traduzione…"
 
 #: ui/translation.slint
-#, fuzzy
-#| msgid ""
-#| "Translate messages in other languages with a service you choose. Nothing "
-#| "is sent until you translate a message, or ask for a language to be "
-#| "translated always."
 msgid ""
 "Translate messages in other languages with a service you choose. None of "
 "your mail is sent until you translate a message, or ask for a language to be "
 "translated always."
 msgstr ""
-"Traduci i messaggi in altre lingue con un servizio a tua scelta. Nulla viene "
-"inviato finché non traduci un messaggio o chiedi che una lingua sia sempre "
-"tradotta."
+"Traduci i messaggi in altre lingue con un servizio a tua scelta. Nessuna "
+"delle tue e-mail viene inviata finché non traduci un messaggio o chiedi che "
+"una lingua venga sempre tradotta."
 
 #: ui/translation.slint
 msgid "Service"
@@ -17942,18 +17835,14 @@ msgstr ""
 "il testo che traduci. Non memorizza il testo né lo usa per l'addestramento."
 
 #: ui/translation.slint
-#, fuzzy
-#| msgid ""
-#| "Microsoft Translator translates with your Azure Translator key and "
-#| "receives the text you translate. It doesn't store the text or use it for "
-#| "training."
 msgid ""
 "Google Translate works with your Cloud Translation API key and receives the "
 "text you translate. Google holds it in memory only while it translates, and "
 "doesn't share it or use it for training."
 msgstr ""
-"Microsoft Translator traduce con la tua chiave di Azure Translator e riceve "
-"il testo che traduci. Non memorizza il testo né lo usa per l'addestramento."
+"Google Translate funziona con la tua chiave API di Cloud Translation e "
+"riceve il testo che traduci. Google lo tiene in memoria solo durante la "
+"traduzione e non lo condivide né lo usa per l'addestramento."
 
 #: ui/translation.slint
 msgid ""
@@ -17976,10 +17865,8 @@ msgid "Messages aren't translated."
 msgstr "I messaggi non vengono tradotti."
 
 #: ui/translation.slint
-#, fuzzy
-#| msgid "Translate"
 msgid "Google Translate"
-msgstr "Traduci"
+msgstr "Google Translate"
 
 #: ui/translation.slint
 msgid "AI model"
@@ -18867,22 +18754,16 @@ msgid "An account can't check mail"
 msgstr "Un account non riesce a controllare la posta"
 
 #: ui/views/mail-list-pane.slint
-#, fuzzy
-#| msgid "Show tabs"
 msgid "Show as table"
-msgstr "Mostra schede"
+msgstr "Mostra come tabella"
 
 #: ui/views/mail-list-pane.slint
-#, fuzzy
-#| msgid "Open in a new window"
 msgid "Needs a wider window"
-msgstr "Apri in una nuova finestra"
+msgstr "Richiede una finestra più larga"
 
 #: ui/views/mail-list-pane.slint
-#, fuzzy
-#| msgid "Show folders"
 msgid "Show every folder like this"
-msgstr "Mostra cartelle"
+msgstr "Mostra tutte le cartelle in questo modo"
 
 #: ui/views/mail-list-pane.slint
 msgid "Filter and sort mail"
@@ -19016,10 +18897,8 @@ msgstr "Tu"
 
 #. On the card of a message that was written and not sent.
 #: ui/views/mail-reading-pane.slint
-#, fuzzy
-#| msgid "Drafts"
 msgid "Draft"
-msgstr "Bozze"
+msgstr "Bozza"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Show who it was sent to"
@@ -19153,10 +19032,8 @@ msgid "Create event…"
 msgstr "Crea evento…"
 
 #: ui/views/mail-reading-pane.slint
-#, fuzzy
-#| msgid "Save as .eml…"
 msgid "Save as template…"
-msgstr "Salva come .eml…"
+msgstr "Salva come modello…"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Unsubscribe…"

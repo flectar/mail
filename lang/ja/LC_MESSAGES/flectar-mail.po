@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-27 15:38+0000\n"
+"PO-Revision-Date: 2026-12-27 18:19+0000\n"
 "Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Japanese <https://translate.flectar.com/projects/flectar-mail/"
 "mail/ja/>\n"
@@ -1768,10 +1768,8 @@ msgid "Could not save the order of this list: {}"
 msgstr "このリストの順序を保存できませんでした：{}"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Could not save the order of this list: {}"
 msgid "Could not save the columns of this list: {}"
-msgstr "このリストの順序を保存できませんでした：{}"
+msgstr "このリストの列を保存できませんでした：{}"
 
 #: ui/app.slint
 msgid "Profile changes require local mail data."
@@ -4031,16 +4029,16 @@ msgid "Add a subject or message to the template."
 msgstr "テンプレートに件名または本文を追加してください。"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Save or close the event you're editing first."
 msgid "Save or close the template you're editing first."
-msgstr "先に編集中の予定を保存または閉じてください。"
+msgstr "先に編集中のテンプレートを保存または閉じてください。"
 
 #: ui/app.slint
 msgid ""
 "An encrypted message can't be saved as a template, as templates are stored "
 "unencrypted."
 msgstr ""
+"暗号化されたメッセージはテンプレートとして保存できません。テンプレートは暗号"
+"化されずに保存されるためです。"
 
 #: ui/app.slint
 msgid "Email template saved."
@@ -5079,6 +5077,8 @@ msgid ""
 "A template keeps only text. The message's formatting, pictures and files "
 "aren't included."
 msgstr ""
+"テンプレートに保持されるのはテキストのみです。メッセージの書式、画像、"
+"ファイルは含まれません。"
 
 #: ui/app.slint
 msgid "Mailbox startup failed"
@@ -5237,136 +5237,126 @@ msgstr "オフにする"
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Radicchio"
-msgstr ""
+msgstr "ラディッキオ"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Cherry blossom"
-msgstr ""
+msgstr "桜"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Tomato"
-msgstr ""
+msgstr "トマト"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Flamingo"
-msgstr ""
+msgstr "フラミンゴ"
 
 #: ui/calendar-colors.slint
-#, fuzzy
-#| msgid "Change time"
 msgctxt "calendar color"
 msgid "Tangerine"
-msgstr "時刻を変更"
+msgstr "タンジェリン"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Pumpkin"
-msgstr ""
+msgstr "パンプキン"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Mango"
-msgstr ""
+msgstr "マンゴー"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Banana"
-msgstr ""
+msgstr "バナナ"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Citron"
-msgstr ""
+msgstr "シトロン"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Avocado"
-msgstr ""
+msgstr "アボカド"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Pistachio"
-msgstr ""
+msgstr "ピスタチオ"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Sage"
-msgstr ""
+msgstr "セージ"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Basil"
-msgstr ""
+msgstr "バジル"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Eucalyptus"
-msgstr ""
+msgstr "ユーカリ"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Peacock"
-msgstr ""
+msgstr "ピーコック"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Cobalt"
-msgstr ""
+msgstr "コバルト"
 
 #: ui/calendar-colors.slint
-#, fuzzy
-#| msgid "Blue"
 msgctxt "calendar color"
 msgid "Blueberry"
-msgstr "青"
+msgstr "ブルーベリー"
 
 #: ui/calendar-colors.slint
-#, fuzzy
-#| msgid "Renderer"
 msgctxt "calendar color"
 msgid "Lavender"
-msgstr "レンダラー"
+msgstr "ラベンダー"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Wisteria"
-msgstr ""
+msgstr "ウィステリア"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Amethyst"
-msgstr ""
+msgstr "アメジスト"
 
 #: ui/calendar-colors.slint
-#, fuzzy
-#| msgid "Graphite"
 msgctxt "calendar color"
 msgid "Grape"
-msgstr "グラファイト"
+msgstr "グレープ"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Cocoa"
-msgstr ""
+msgstr "ココア"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Birch"
-msgstr ""
+msgstr "バーチ"
 
 #: ui/calendar-colors.slint
-#, fuzzy
-#| msgid "Graphite"
 msgctxt "calendar color"
 msgid "Graphite"
 msgstr "グラファイト"
 
 #: ui/calendar-subscriptions.slint
 msgid "Published on the web"
-msgstr ""
+msgstr "Web で公開"
 
 #: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
 #: ui/dialogs/settings-dialog.slint
@@ -5374,55 +5364,51 @@ msgid "The server did not accept the username or app password."
 msgstr "サーバーがユーザー名またはアプリパスワードを受け付けませんでした。"
 
 #: ui/calendar-subscriptions.slint
-#, fuzzy
-#| msgid "This event will be removed from your calendar."
 msgid "This address doesn't lead to a calendar."
-msgstr "この予定はカレンダーから削除されます。"
+msgstr "このアドレスはカレンダーを指していません。"
 
 #: ui/calendar-subscriptions.slint
-#, fuzzy
-#| msgid "This file is too large for a list of allowed senders."
 msgid ""
 "This calendar is too large for Flectar Mail. Look for one with fewer events."
-msgstr "このファイルは許可した差出人のリストとしては大きすぎます。"
+msgstr ""
+"このカレンダーは Flectar Mail にとって大きすぎます。予定の少ないカレンダーを"
+"お探しください。"
 
 #: ui/calendar-subscriptions.slint
-#, fuzzy
-#| msgid "Storage usage could not be calculated. Try again."
 msgid "The file of this calendar isn't complete. Try again later."
-msgstr "ストレージの使用量を計算できませんでした。もう一度お試しください。"
+msgstr ""
+"このカレンダーのファイルは完全ではありません。しばらくしてからもう一度お試し"
+"ください。"
 
 #: ui/calendar-subscriptions.slint
-#, fuzzy
-#| msgid ""
-#| "The mail server didn't answer, so the change may not have been made. Try "
-#| "again later."
 msgid "The calendar's server didn't send the calendar. Try again later."
 msgstr ""
-"メールサーバーから応答がなかったため、変更が行われていない可能性があります。"
-"しばらくしてからもう一度お試しください。"
+"カレンダーのサーバーからカレンダーが送信されませんでした。しばらくしてからも"
+"う一度お試しください。"
 
 #: ui/calendar-subscriptions.slint
 msgid ""
 "This address leads into a local network. Subscribe in Settings with the "
 "server's own address."
 msgstr ""
+"このアドレスはローカルネットワーク内を指しています。設定でサーバー自体の"
+"アドレスを使って登録してください。"
 
 #: ui/calendar-subscriptions.slint
 msgid "This calendar can't be reached over a secure connection (https)."
-msgstr ""
+msgstr "このカレンダーには安全な接続（https）でアクセスできません。"
 
 #: ui/calendar-subscriptions.slint
-#, fuzzy
-#| msgid "Export a calendar"
 msgid "You already subscribe to this calendar."
-msgstr "カレンダーをエクスポート"
+msgstr "このカレンダーはすでに購読しています。"
 
 #: ui/calendar-subscriptions.slint
 msgid ""
 "The address of this calendar isn't on this device any more. Remove the "
 "calendar and subscribe again."
 msgstr ""
+"このカレンダーのアドレスはこのデバイスにもう残っていません。カレンダーを削除"
+"して、もう一度購読してください。"
 
 #: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
 #: ui/dialogs/settings-dialog.slint
@@ -5440,16 +5426,12 @@ msgid "Sign in again"
 msgstr "再度サインイン"
 
 #: ui/calendar-subscriptions.slint
-#, fuzzy
-#| msgid "Show in calendar"
 msgid "Show the reminders in this calendar"
-msgstr "カレンダーで表示"
+msgstr "このカレンダーのリマインダーを表示"
 
 #: ui/calendar-subscriptions.slint ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Subscription"
 msgid "Calendar subscriptions"
-msgstr "サブスクリプション"
+msgstr "カレンダーの購読"
 
 #: ui/calendar-subscriptions.slint
 #: ui/dialogs/calendar-subscription-dialog.slint
@@ -5457,12 +5439,12 @@ msgid ""
 "Calendars published on the web, such as a team's games. They're read-only "
 "and stay on this device."
 msgstr ""
+"チームの試合日程など、Web で公開されているカレンダーです。読み取り専用で、こ"
+"のデバイスにのみ保存されます。"
 
 #: ui/calendar-subscriptions.slint ui/components/calendar.slint
-#, fuzzy
-#| msgid "Export a calendar"
 msgid "Subscribe to a calendar…"
-msgstr "カレンダーをエクスポート"
+msgstr "カレンダーを購読…"
 
 #: ui/calendar-subscriptions.slint ui/dialogs/settings-dialog.slint
 msgid "Check now"
@@ -7143,14 +7125,10 @@ msgid "MY CALENDARS"
 msgstr "マイカレンダー"
 
 #: ui/components/calendar.slint
-#, fuzzy
-#| msgid "DESCRIPTION"
 msgid "SUBSCRIPTIONS"
-msgstr "説明"
+msgstr "サブスクリプション"
 
 #: ui/components/calendar.slint
-#, fuzzy
-#| msgid "Subscription"
 msgid "Subscriptions"
 msgstr "サブスクリプション"
 
@@ -7619,52 +7597,41 @@ msgid "Remove attachment"
 msgstr "添付ファイルを削除"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "New version available"
 msgid "No longer available"
-msgstr "新しいバージョンがあります"
+msgstr "利用できなくなりました"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "Until downloaded"
 msgid "Not downloaded"
-msgstr "ダウンロードするまで"
+msgstr "未ダウンロード"
 
 #: ui/components/composer-actions.slint ui/views/files-view.slint
 msgid "Remove link"
 msgstr "リンクを削除"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid ""
-#| "This message couldn't be downloaded. Check the connection and try again."
 msgid "One file couldn't be downloaded. Check the connection and try again."
 msgid_plural ""
 "{n} files couldn't be downloaded. Check the connection and try again."
 msgstr[0] ""
-"このメールをダウンロードできませんでした。接続を確認して、もう一度お試しくだ"
-"さい。"
+"{n} 件のファイルをダウンロードできませんでした。接続を確認して、もう一度お試"
+"しください。"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "Storage usage could not be calculated. Try again."
 msgid "One file couldn't be downloaded. Try again later."
 msgid_plural "{n} files couldn't be downloaded. Try again later."
-msgstr[0] "ストレージの使用量を計算できませんでした。もう一度お試しください。"
+msgstr[0] ""
+"{n} 件のファイルをダウンロードできませんでした。しばらくしてからもう一度お試"
+"しください。"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "Email template is no longer available."
 msgid "One file is no longer available and can't be added."
 msgid_plural "{n} files are no longer available and can't be added."
-msgstr[0] "そのメールテンプレートは利用できなくなりました。"
+msgstr[0] "{n} 件のファイルは利用できなくなり、追加できません。"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "The device was not added."
 msgid "One file was added."
 msgid_plural "{n} files were added."
-msgstr[0] "デバイスは追加されませんでした。"
+msgstr[0] "{n} 件のファイルを追加しました。"
 
 #: ui/components/composer-actions.slint
 msgid "Shrink photos"
@@ -7867,10 +7834,8 @@ msgstr "翻訳中…"
 
 #: ui/components/composer-actions.slint ui/translation.slint
 #: ui/views/mail-reading-pane.slint
-#, fuzzy
-#| msgid "Translate with"
 msgid "Translate with Google"
-msgstr "翻訳に使用するサービス"
+msgstr "Google で翻訳"
 
 #: ui/components/composer-contact-menu.slint
 msgid "Directory"
@@ -8186,18 +8151,14 @@ msgid "Add the quoted text back"
 msgstr "引用テキストを再び追加"
 
 #: ui/components/email-composer.slint
-#, fuzzy
-#| msgid "Send without subject"
 msgid "Send without it"
 msgid_plural "Send without them"
-msgstr[0] "件名なしで送信"
+msgstr[0] "添付せずに送信"
 
 #: ui/components/email-composer.slint
-#, fuzzy
-#| msgid "Send without subject"
 msgid "Send without this file?"
 msgid_plural "Send without these {n} files?"
-msgstr[0] "件名なしで送信"
+msgstr[0] "この {n} 件のファイルを添付せずに送信しますか？"
 
 #: ui/components/email-composer.slint
 msgid "Send without a subject?"
@@ -8208,11 +8169,9 @@ msgid "Did you mean to attach a file?"
 msgstr "ファイルを添付し忘れていませんか？"
 
 #: ui/components/email-composer.slint
-#, fuzzy
-#| msgid "Nothing you shared could be added to this message."
 msgid "It couldn't be added to the message."
 msgid_plural "They couldn't be added to the message."
-msgstr[0] "共有したものはどれもこのメッセージに追加できませんでした。"
+msgstr[0] "メッセージに追加できませんでした。"
 
 #: ui/components/email-composer.slint
 msgid "People see the subject first, in their list of mail."
@@ -8911,37 +8870,31 @@ msgstr "空欄にするとアカウントのものを使用します"
 #: ui/components/mail-table.slint
 msgctxt "the head of a column in the mail list"
 msgid "{} column"
-msgstr ""
+msgstr "{} 列"
 
 #: ui/components/mail-table.slint ui/views/mail-list-pane.slint
 msgid "Columns"
-msgstr ""
+msgstr "列"
 
 #: ui/components/mail-table.slint
-#, fuzzy
-#| msgid "Move to"
 msgid "Move left"
-msgstr "移動先"
+msgstr "左に移動"
 
 #: ui/components/mail-table.slint
-#, fuzzy
-#| msgid "Move to"
 msgid "Move right"
-msgstr "移動先"
+msgstr "右に移動"
 
 #: ui/components/mail-table.slint
 msgid "Wider"
-msgstr ""
+msgstr "幅を広げる"
 
 #: ui/components/mail-table.slint
 msgid "Narrower"
-msgstr ""
+msgstr "幅を狭める"
 
 #: ui/components/mail-table.slint
-#, fuzzy
-#| msgid "Hide calendars"
 msgid "Hide column"
-msgstr "カレンダーを非表示"
+msgstr "列を非表示"
 
 #: ui/components/notice-toast.slint
 msgid "Open draft"
@@ -9604,14 +9557,10 @@ msgid "Mark all as read…"
 msgstr "すべて既読にする…"
 
 #: ui/components/sidebar-controls.slint
-#, fuzzy
-#| msgid "Add to favorites"
 msgid "Add to Favorites"
 msgstr "お気に入りに追加"
 
 #: ui/components/sidebar-controls.slint
-#, fuzzy
-#| msgid "Remove from favorites"
 msgid "Remove from Favorites"
 msgstr "お気に入りから削除"
 
@@ -9751,8 +9700,6 @@ msgid "Clear folder filter"
 msgstr "フォルダーフィルターをクリア"
 
 #: ui/components/sidebar.slint
-#, fuzzy
-#| msgid "Favorites"
 msgctxt "favorite folders"
 msgid "Favorites"
 msgstr "お気に入り"
@@ -10889,7 +10836,7 @@ msgstr "会議に参加"
 
 #: ui/dialogs/calendar-details-dialog.slint
 msgid "COLOR"
-msgstr ""
+msgstr "色"
 
 #: ui/dialogs/calendar-details-dialog.slint ui/views/contacts-view.slint
 msgid "EMAIL"
@@ -10960,11 +10907,9 @@ msgid "Local"
 msgstr "ローカル"
 
 #: ui/dialogs/calendar-details-dialog.slint
-#, fuzzy
-#| msgid "Subscription"
 msgctxt "a calendar on the web"
 msgid "Subscription"
-msgstr "サブスクリプション"
+msgstr "購読"
 
 #: ui/dialogs/calendar-details-dialog.slint
 msgid "CalDAV"
@@ -11199,28 +11144,24 @@ msgstr ""
 "このカレンダーの予定は、ゲストとメモとともに ICS ファイルに保存されます。"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
-#, fuzzy
-#| msgid "Export a calendar"
 msgid "Subscribe to a calendar"
-msgstr "カレンダーをエクスポート"
+msgstr "カレンダーを購読"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
 msgid "Address, such as webcal://… or https://…"
-msgstr ""
+msgstr "webcal://… や https://… などのアドレス"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
 msgid "Public holidays in…"
-msgstr ""
+msgstr "…の祝日"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
 msgid "Public holidays come from Google."
-msgstr ""
+msgstr "祝日は Google から提供されます。"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
-#, fuzzy
-#| msgid "Subject (optional)"
 msgid "Name (optional)"
-msgstr "件名（省略可）"
+msgstr "名前（任意）"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
 #: ui/dialogs/settings-dialog.slint
@@ -11234,21 +11175,19 @@ msgid "Password"
 msgstr "パスワード"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
-#, fuzzy
-#| msgid "Could not reach the company directory. Try again."
 msgid "Couldn't reach the calendar's server. Try again later."
-msgstr "会社のディレクトリに接続できませんでした。もう一度お試しください。"
+msgstr ""
+"カレンダーのサーバーに接続できませんでした。しばらくしてからもう一度お試しく"
+"ださい。"
 
 #: ui/dialogs/calendar-subscription-dialog.slint ui/link-services.slint
 msgid "Sign in"
 msgstr "サインイン"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
-#, fuzzy
-#| msgid "Subscribe"
 msgctxt "a calendar on the web"
 msgid "Subscribe"
-msgstr "登録する"
+msgstr "購読"
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Copy the sign-in link and open it in your browser."
@@ -13150,7 +13089,7 @@ msgstr "招待をカレンダーに追加"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "subscribe calendar address webcal ics public holidays"
-msgstr ""
+msgstr "購読 カレンダー アドレス webcal ics 祝日"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Remote images"
@@ -13269,10 +13208,8 @@ msgid "Quit Flectar Mail"
 msgstr "Flectar Mail を終了"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Keep running in the background"
 msgid "Hide Dock icon in the background"
-msgstr "バックグラウンドで実行を続ける"
+msgstr "バックグラウンドで Dock アイコンを非表示にする"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Start automatically"
@@ -13383,16 +13320,12 @@ msgstr ""
 "trash spam junk cleanup conditions actions"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid ""
-#| "translation translate languages foreign deepl microsoft azure "
-#| "libretranslate ai model ollama lm studio always never"
 msgid ""
 "translation translate languages foreign deepl google microsoft azure "
 "libretranslate ai model ollama lm studio always never"
 msgstr ""
-"翻訳 翻訳する 言語 外国語 DeepL Microsoft Azure LibreTranslate AI モデル "
-"Ollama LM Studio 常に しない"
+"翻訳 翻訳する 言語 外国語 deepl google microsoft azure libretranslate AI "
+"モデル Ollama LM Studio 常に しない"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -13927,6 +13860,8 @@ msgid ""
 "Removes Flectar Mail from the Dock and app switcher while its windows are "
 "closed. Requires the menu bar icon."
 msgstr ""
+"ウィンドウを閉じている間、Dock とアプリスイッチャーから Flectar Mail を削除し"
+"ます。メニューバーアイコンが必要です。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -16669,87 +16604,61 @@ msgid "Has attachments"
 msgstr "添付ファイルあり"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgctxt "forwarded message header"
-#| msgid "To: {}"
 msgctxt "a column and what it says"
 msgid "{}: {}"
-msgstr "宛先：{}"
+msgstr "{}：{}"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Star"
 msgctxt "mail column"
 msgid "Star"
-msgstr "スターを付ける"
+msgstr "スター"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Important"
 msgctxt "mail column"
 msgid "Importance"
-msgstr "重要"
+msgstr "重要度"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Attachments"
 msgctxt "mail column"
 msgid "Attachments"
 msgstr "添付ファイル"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Send"
 msgctxt "mail column"
 msgid "Sender"
-msgstr "送信"
+msgstr "送信者"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Recipient"
 msgctxt "mail column"
 msgid "Recipient"
 msgstr "受信者"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Subject"
 msgctxt "mail column"
 msgid "Subject"
 msgstr "件名"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Date"
 msgctxt "mail column"
 msgid "Date"
 msgstr "日付"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Size"
 msgctxt "mail column"
 msgid "Size"
 msgstr "サイズ"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Account"
 msgctxt "mail column"
 msgid "Account"
 msgstr "アカウント"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgctxt "kind of file"
-#| msgid "Folder"
 msgctxt "mail column"
 msgid "Folder"
 msgstr "フォルダー"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Labels"
 msgctxt "mail column"
 msgid "Labels"
 msgstr "ラベル"
@@ -17598,18 +17507,13 @@ msgid "Translation settings…"
 msgstr "翻訳の設定…"
 
 #: ui/translation.slint
-#, fuzzy
-#| msgid ""
-#| "Translate messages in other languages with a service you choose. Nothing "
-#| "is sent until you translate a message, or ask for a language to be "
-#| "translated always."
 msgid ""
 "Translate messages in other languages with a service you choose. None of "
 "your mail is sent until you translate a message, or ask for a language to be "
 "translated always."
 msgstr ""
-"選択したサービスで他の言語のメールを翻訳します。メールを翻訳するか、言語を常"
-"に翻訳するよう設定するまで、何も送信されません。"
+"選択したサービスで他の言語のメッセージを翻訳します。メッセージを翻訳するか、"
+"言語を常に翻訳するよう設定するまで、メールは送信されません。"
 
 #: ui/translation.slint
 msgid "Service"
@@ -17640,18 +17544,14 @@ msgstr ""
 "ストを受け取ります。テキストは保存されず、トレーニングにも使用されません。"
 
 #: ui/translation.slint
-#, fuzzy
-#| msgid ""
-#| "Microsoft Translator translates with your Azure Translator key and "
-#| "receives the text you translate. It doesn't store the text or use it for "
-#| "training."
 msgid ""
 "Google Translate works with your Cloud Translation API key and receives the "
 "text you translate. Google holds it in memory only while it translates, and "
 "doesn't share it or use it for training."
 msgstr ""
-"Microsoft Translator は Azure Translator のキーを使用して翻訳し、翻訳するテキ"
-"ストを受け取ります。テキストは保存されず、トレーニングにも使用されません。"
+"Google 翻訳は Cloud Translation API キーを使用し、翻訳するテキストを受け取り"
+"ます。Google は翻訳中のみテキストをメモリに保持し、共有したりトレーニングに使"
+"用したりすることはありません。"
 
 #: ui/translation.slint
 msgid ""
@@ -17675,10 +17575,8 @@ msgid "Messages aren't translated."
 msgstr "メールは翻訳されません。"
 
 #: ui/translation.slint
-#, fuzzy
-#| msgid "Translate"
 msgid "Google Translate"
-msgstr "翻訳"
+msgstr "Google 翻訳"
 
 #: ui/translation.slint
 msgid "AI model"
@@ -18553,22 +18451,16 @@ msgid "An account can't check mail"
 msgstr "メールを確認できないアカウントがあります"
 
 #: ui/views/mail-list-pane.slint
-#, fuzzy
-#| msgid "Show tabs"
 msgid "Show as table"
-msgstr "タブを表示"
+msgstr "表として表示"
 
 #: ui/views/mail-list-pane.slint
-#, fuzzy
-#| msgid "Open in a new window"
 msgid "Needs a wider window"
-msgstr "新しいウィンドウで開く"
+msgstr "より広いウィンドウが必要です"
 
 #: ui/views/mail-list-pane.slint
-#, fuzzy
-#| msgid "Show folders"
 msgid "Show every folder like this"
-msgstr "フォルダーを表示"
+msgstr "すべてのフォルダーをこのように表示"
 
 #: ui/views/mail-list-pane.slint
 msgid "Filter and sort mail"
@@ -18701,8 +18593,6 @@ msgstr "自分"
 
 #. On the card of a message that was written and not sent.
 #: ui/views/mail-reading-pane.slint
-#, fuzzy
-#| msgid "Drafts"
 msgid "Draft"
 msgstr "下書き"
 
@@ -18836,10 +18726,8 @@ msgid "Create event…"
 msgstr "予定を作成…"
 
 #: ui/views/mail-reading-pane.slint
-#, fuzzy
-#| msgid "Save as .eml…"
 msgid "Save as template…"
-msgstr ".eml として保存…"
+msgstr "テンプレートとして保存…"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Unsubscribe…"

@@ -3,8 +3,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-27 15:17+0000\n"
-"Last-Translator: Lukas Zlesak <lzlesak@gmail.com>\n"
+"PO-Revision-Date: 2026-12-27 18:19+0000\n"
+"Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Czech <https://translate.flectar.com/projects/flectar-mail/"
 "mail/cs/>\n"
 "Language: cs\n"
@@ -1798,10 +1798,8 @@ msgid "Could not save the order of this list: {}"
 msgstr "Nepodařilo se uložit pořadí tohoto seznamu: {}"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Could not save the order of this list: {}"
 msgid "Could not save the columns of this list: {}"
-msgstr "Nepodařilo se uložit pořadí tohoto seznamu: {}"
+msgstr "Nepodařilo se uložit sloupce tohoto seznamu: {}"
 
 #: ui/app.slint
 msgid "Profile changes require local mail data."
@@ -4124,16 +4122,16 @@ msgid "Add a subject or message to the template."
 msgstr "Přidejte do šablony předmět nebo text zprávy."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Save or close the event you're editing first."
 msgid "Save or close the template you're editing first."
-msgstr "Nejprve uložte nebo zavřete událost, kterou právě upravujete."
+msgstr "Nejprve uložte nebo zavřete šablonu, kterou právě upravujete."
 
 #: ui/app.slint
 msgid ""
 "An encrypted message can't be saved as a template, as templates are stored "
 "unencrypted."
 msgstr ""
+"Šifrovanou zprávu nelze uložit jako šablonu, protože šablony se ukládají "
+"nešifrované."
 
 #: ui/app.slint
 msgid "Email template saved."
@@ -5216,6 +5214,8 @@ msgid ""
 "A template keeps only text. The message's formatting, pictures and files "
 "aren't included."
 msgstr ""
+"Šablona obsahuje pouze text. Formátování zprávy, obrázky a soubory nejsou "
+"zahrnuty."
 
 #: ui/app.slint
 msgid "Mailbox startup failed"
@@ -5375,136 +5375,126 @@ msgstr "Vypnout"
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Radicchio"
-msgstr ""
+msgstr "Radicchio"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Cherry blossom"
-msgstr ""
+msgstr "Sakura"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Tomato"
-msgstr ""
+msgstr "Rajče"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Flamingo"
-msgstr ""
+msgstr "Plameňák"
 
 #: ui/calendar-colors.slint
-#, fuzzy
-#| msgid "Change time"
 msgctxt "calendar color"
 msgid "Tangerine"
-msgstr "Změnit čas"
+msgstr "Mandarinka"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Pumpkin"
-msgstr ""
+msgstr "Dýně"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Mango"
-msgstr ""
+msgstr "Mango"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Banana"
-msgstr ""
+msgstr "Banán"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Citron"
-msgstr ""
+msgstr "Citron"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Avocado"
-msgstr ""
+msgstr "Avokádo"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Pistachio"
-msgstr ""
+msgstr "Pistácie"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Sage"
-msgstr ""
+msgstr "Šalvěj"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Basil"
-msgstr ""
+msgstr "Bazalka"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Eucalyptus"
-msgstr ""
+msgstr "Eukalyptus"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Peacock"
-msgstr ""
+msgstr "Páv"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Cobalt"
-msgstr ""
+msgstr "Kobalt"
 
 #: ui/calendar-colors.slint
-#, fuzzy
-#| msgid "Blue"
 msgctxt "calendar color"
 msgid "Blueberry"
-msgstr "Modrá"
+msgstr "Borůvka"
 
 #: ui/calendar-colors.slint
-#, fuzzy
-#| msgid "Renderer"
 msgctxt "calendar color"
 msgid "Lavender"
-msgstr "Vykreslování"
+msgstr "Levandule"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Wisteria"
-msgstr ""
+msgstr "Vistárie"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Amethyst"
-msgstr ""
+msgstr "Ametyst"
 
 #: ui/calendar-colors.slint
-#, fuzzy
-#| msgid "Graphite"
 msgctxt "calendar color"
 msgid "Grape"
-msgstr "Grafitová"
+msgstr "Hrozno"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Cocoa"
-msgstr ""
+msgstr "Kakao"
 
 #: ui/calendar-colors.slint
 msgctxt "calendar color"
 msgid "Birch"
-msgstr ""
+msgstr "Bříza"
 
 #: ui/calendar-colors.slint
-#, fuzzy
-#| msgid "Graphite"
 msgctxt "calendar color"
 msgid "Graphite"
-msgstr "Grafitová"
+msgstr "Grafit"
 
 #: ui/calendar-subscriptions.slint
 msgid "Published on the web"
-msgstr ""
+msgstr "Zveřejněno na webu"
 
 #: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
 #: ui/dialogs/settings-dialog.slint
@@ -5512,55 +5502,47 @@ msgid "The server did not accept the username or app password."
 msgstr "Server nepřijal uživatelské jméno ani heslo aplikace."
 
 #: ui/calendar-subscriptions.slint
-#, fuzzy
-#| msgid "This event will be removed from your calendar."
 msgid "This address doesn't lead to a calendar."
-msgstr "Tato událost bude z vašeho kalendáře odebrána."
+msgstr "Tato adresa nevede ke kalendáři."
 
 #: ui/calendar-subscriptions.slint
-#, fuzzy
-#| msgid "This file is too large for a list of allowed senders."
 msgid ""
 "This calendar is too large for Flectar Mail. Look for one with fewer events."
-msgstr "Tento soubor je pro seznam povolených odesílatelů příliš velký."
-
-#: ui/calendar-subscriptions.slint
-#, fuzzy
-#| msgid "Storage usage could not be calculated. Try again."
-msgid "The file of this calendar isn't complete. Try again later."
-msgstr "Využití úložiště se nepodařilo vypočítat. Zkuste to znovu."
-
-#: ui/calendar-subscriptions.slint
-#, fuzzy
-#| msgid ""
-#| "The mail server didn't answer, so the change may not have been made. Try "
-#| "again later."
-msgid "The calendar's server didn't send the calendar. Try again later."
 msgstr ""
-"Poštovní server neodpověděl, takže změna možná nebyla provedena. Zkuste to "
-"znovu později."
+"Tento kalendář je pro aplikaci Flectar Mail příliš velký. Najděte kalendář s "
+"menším počtem událostí."
+
+#: ui/calendar-subscriptions.slint
+msgid "The file of this calendar isn't complete. Try again later."
+msgstr "Soubor tohoto kalendáře není úplný. Zkuste to později."
+
+#: ui/calendar-subscriptions.slint
+msgid "The calendar's server didn't send the calendar. Try again later."
+msgstr "Server kalendáře neodeslal kalendář. Zkuste to později."
 
 #: ui/calendar-subscriptions.slint
 msgid ""
 "This address leads into a local network. Subscribe in Settings with the "
 "server's own address."
 msgstr ""
+"Tato adresa vede do místní sítě. Přihlaste se k odběru v Nastavení pomocí "
+"vlastní adresy serveru."
 
 #: ui/calendar-subscriptions.slint
 msgid "This calendar can't be reached over a secure connection (https)."
-msgstr ""
+msgstr "Ke kalendáři se nelze připojit přes zabezpečené připojení (https)."
 
 #: ui/calendar-subscriptions.slint
-#, fuzzy
-#| msgid "Export a calendar"
 msgid "You already subscribe to this calendar."
-msgstr "Exportovat kalendář"
+msgstr "Tento kalendář už odebíráte."
 
 #: ui/calendar-subscriptions.slint
 msgid ""
 "The address of this calendar isn't on this device any more. Remove the "
 "calendar and subscribe again."
 msgstr ""
+"Adresa tohoto kalendáře už v tomto zařízení není. Odeberte kalendář a "
+"přihlaste se k odběru znovu."
 
 #: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
 #: ui/dialogs/settings-dialog.slint
@@ -5578,16 +5560,12 @@ msgid "Sign in again"
 msgstr "Přihlásit se znovu"
 
 #: ui/calendar-subscriptions.slint
-#, fuzzy
-#| msgid "Show in calendar"
 msgid "Show the reminders in this calendar"
-msgstr "Zobrazit v kalendáři"
+msgstr "Zobrazit připomínky v tomto kalendáři"
 
 #: ui/calendar-subscriptions.slint ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Subscription"
 msgid "Calendar subscriptions"
-msgstr "Předplatné"
+msgstr "Odběry kalendářů"
 
 #: ui/calendar-subscriptions.slint
 #: ui/dialogs/calendar-subscription-dialog.slint
@@ -5595,12 +5573,12 @@ msgid ""
 "Calendars published on the web, such as a team's games. They're read-only "
 "and stay on this device."
 msgstr ""
+"Kalendáře zveřejněné na webu, například zápasy týmu. Jsou jen pro čtení a "
+"zůstávají v tomto zařízení."
 
 #: ui/calendar-subscriptions.slint ui/components/calendar.slint
-#, fuzzy
-#| msgid "Export a calendar"
 msgid "Subscribe to a calendar…"
-msgstr "Exportovat kalendář"
+msgstr "Přihlásit se k odběru kalendáře…"
 
 #: ui/calendar-subscriptions.slint ui/dialogs/settings-dialog.slint
 msgid "Check now"
@@ -7300,14 +7278,10 @@ msgid "MY CALENDARS"
 msgstr "MOJE KALENDÁŘE"
 
 #: ui/components/calendar.slint
-#, fuzzy
-#| msgid "DESCRIPTION"
 msgid "SUBSCRIPTIONS"
-msgstr "POPIS"
+msgstr "PŘEDPLATNÁ"
 
 #: ui/components/calendar.slint
-#, fuzzy
-#| msgid "Subscription"
 msgid "Subscriptions"
 msgstr "Předplatné"
 
@@ -7775,61 +7749,49 @@ msgid "Remove attachment"
 msgstr "Odebrat přílohu"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "New version available"
 msgid "No longer available"
-msgstr "K dispozici nová verze"
+msgstr "Už není k dispozici"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "Until downloaded"
 msgid "Not downloaded"
-msgstr "Dokud není stažena"
+msgstr "Není staženo"
 
 #: ui/components/composer-actions.slint ui/views/files-view.slint
 msgid "Remove link"
 msgstr "Odebrat odkaz"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid ""
-#| "This message couldn't be downloaded. Check the connection and try again."
 msgid "One file couldn't be downloaded. Check the connection and try again."
 msgid_plural ""
 "{n} files couldn't be downloaded. Check the connection and try again."
 msgstr[0] ""
-"Tuto zprávu se nepodařilo stáhnout. Zkontrolujte připojení a zkuste to znovu."
+"Jeden soubor se nepodařilo stáhnout. Zkontrolujte připojení a zkuste to "
+"znovu."
 msgstr[1] ""
-"Tuto zprávu se nepodařilo stáhnout. Zkontrolujte připojení a zkuste to znovu."
+"{n} soubory se nepodařilo stáhnout. Zkontrolujte připojení a zkuste to znovu."
 msgstr[2] ""
-"Tuto zprávu se nepodařilo stáhnout. Zkontrolujte připojení a zkuste to znovu."
+"{n} souborů se nepodařilo stáhnout. Zkontrolujte připojení a zkuste to znovu."
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "Storage usage could not be calculated. Try again."
 msgid "One file couldn't be downloaded. Try again later."
 msgid_plural "{n} files couldn't be downloaded. Try again later."
-msgstr[0] "Využití úložiště se nepodařilo vypočítat. Zkuste to znovu."
-msgstr[1] "Využití úložiště se nepodařilo vypočítat. Zkuste to znovu."
-msgstr[2] "Využití úložiště se nepodařilo vypočítat. Zkuste to znovu."
+msgstr[0] "Jeden soubor se nepodařilo stáhnout. Zkuste to později."
+msgstr[1] "{n} soubory se nepodařilo stáhnout. Zkuste to později."
+msgstr[2] "{n} souborů se nepodařilo stáhnout. Zkuste to později."
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "Email template is no longer available."
 msgid "One file is no longer available and can't be added."
 msgid_plural "{n} files are no longer available and can't be added."
-msgstr[0] "Šablona e-mailu už není dostupná."
-msgstr[1] "Šablona e-mailu už není dostupná."
-msgstr[2] "Šablona e-mailu už není dostupná."
+msgstr[0] "Jeden soubor už není k dispozici a nelze jej přidat."
+msgstr[1] "{n} soubory už nejsou k dispozici a nelze je přidat."
+msgstr[2] "{n} souborů už není k dispozici a nelze je přidat."
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "The device was not added."
 msgid "One file was added."
 msgid_plural "{n} files were added."
-msgstr[0] "Zařízení nebylo přidáno."
-msgstr[1] "Zařízení nebylo přidáno."
-msgstr[2] "Zařízení nebylo přidáno."
+msgstr[0] "Jeden soubor byl přidán."
+msgstr[1] "{n} soubory byly přidány."
+msgstr[2] "{n} souborů bylo přidáno."
 
 #: ui/components/composer-actions.slint
 msgid "Shrink photos"
@@ -8038,10 +8000,8 @@ msgstr "Překládání…"
 
 #: ui/components/composer-actions.slint ui/translation.slint
 #: ui/views/mail-reading-pane.slint
-#, fuzzy
-#| msgid "Translate with"
 msgid "Translate with Google"
-msgstr "Překládat pomocí"
+msgstr "Překládat pomocí Google"
 
 #: ui/components/composer-contact-menu.slint
 msgid "Directory"
@@ -8359,22 +8319,18 @@ msgid "Add the quoted text back"
 msgstr "Znovu přidat citovaný text"
 
 #: ui/components/email-composer.slint
-#, fuzzy
-#| msgid "Send without subject"
 msgid "Send without it"
 msgid_plural "Send without them"
-msgstr[0] "Odeslat bez předmětu"
-msgstr[1] "Odeslat bez předmětu"
-msgstr[2] "Odeslat bez předmětu"
+msgstr[0] "Odeslat bez něj"
+msgstr[1] "Odeslat bez nich"
+msgstr[2] "Odeslat bez nich"
 
 #: ui/components/email-composer.slint
-#, fuzzy
-#| msgid "Send without subject"
 msgid "Send without this file?"
 msgid_plural "Send without these {n} files?"
-msgstr[0] "Odeslat bez předmětu"
-msgstr[1] "Odeslat bez předmětu"
-msgstr[2] "Odeslat bez předmětu"
+msgstr[0] "Odeslat bez tohoto souboru?"
+msgstr[1] "Odeslat bez těchto {n} souborů?"
+msgstr[2] "Odeslat bez těchto {n} souborů?"
 
 #: ui/components/email-composer.slint
 msgid "Send without a subject?"
@@ -8385,13 +8341,11 @@ msgid "Did you mean to attach a file?"
 msgstr "Chtěli jste přiložit soubor?"
 
 #: ui/components/email-composer.slint
-#, fuzzy
-#| msgid "Nothing you shared could be added to this message."
 msgid "It couldn't be added to the message."
 msgid_plural "They couldn't be added to the message."
-msgstr[0] "Nic z toho, co jste sdíleli, nebylo možné do této zprávy přidat."
-msgstr[1] "Nic z toho, co jste sdíleli, nebylo možné do této zprávy přidat."
-msgstr[2] "Nic z toho, co jste sdíleli, nebylo možné do této zprávy přidat."
+msgstr[0] "Nepodařilo se jej přidat ke zprávě."
+msgstr[1] "Nepodařilo se je přidat ke zprávě."
+msgstr[2] "Nepodařilo se je přidat ke zprávě."
 
 #: ui/components/email-composer.slint
 msgid "People see the subject first, in their list of mail."
@@ -9097,37 +9051,31 @@ msgstr "Ponechte prázdné, chcete-li použít údaj účtu"
 #: ui/components/mail-table.slint
 msgctxt "the head of a column in the mail list"
 msgid "{} column"
-msgstr ""
+msgstr "Sloupec {}"
 
 #: ui/components/mail-table.slint ui/views/mail-list-pane.slint
 msgid "Columns"
-msgstr ""
+msgstr "Sloupce"
 
 #: ui/components/mail-table.slint
-#, fuzzy
-#| msgid "Move to"
 msgid "Move left"
-msgstr "Přesunout do"
+msgstr "Přesunout doleva"
 
 #: ui/components/mail-table.slint
-#, fuzzy
-#| msgid "Move to"
 msgid "Move right"
-msgstr "Přesunout do"
+msgstr "Přesunout doprava"
 
 #: ui/components/mail-table.slint
 msgid "Wider"
-msgstr ""
+msgstr "Širší"
 
 #: ui/components/mail-table.slint
 msgid "Narrower"
-msgstr ""
+msgstr "Užší"
 
 #: ui/components/mail-table.slint
-#, fuzzy
-#| msgid "Hide calendars"
 msgid "Hide column"
-msgstr "Skrýt kalendáře"
+msgstr "Skrýt sloupec"
 
 #: ui/components/notice-toast.slint
 msgid "Open draft"
@@ -9791,14 +9739,10 @@ msgid "Mark all as read…"
 msgstr "Označit vše jako přečtené…"
 
 #: ui/components/sidebar-controls.slint
-#, fuzzy
-#| msgid "Add to favorites"
 msgid "Add to Favorites"
 msgstr "Přidat do oblíbených"
 
 #: ui/components/sidebar-controls.slint
-#, fuzzy
-#| msgid "Remove from favorites"
 msgid "Remove from Favorites"
 msgstr "Odebrat z oblíbených"
 
@@ -9938,8 +9882,6 @@ msgid "Clear folder filter"
 msgstr "Zrušit filtr složek"
 
 #: ui/components/sidebar.slint
-#, fuzzy
-#| msgid "Favorites"
 msgctxt "favorite folders"
 msgid "Favorites"
 msgstr "Oblíbené"
@@ -11081,7 +11023,7 @@ msgstr "Připojit se ke schůzce"
 
 #: ui/dialogs/calendar-details-dialog.slint
 msgid "COLOR"
-msgstr ""
+msgstr "BARVA"
 
 #: ui/dialogs/calendar-details-dialog.slint ui/views/contacts-view.slint
 msgid "EMAIL"
@@ -11151,11 +11093,9 @@ msgid "Local"
 msgstr "Místní"
 
 #: ui/dialogs/calendar-details-dialog.slint
-#, fuzzy
-#| msgid "Subscription"
 msgctxt "a calendar on the web"
 msgid "Subscription"
-msgstr "Předplatné"
+msgstr "Odběr"
 
 #: ui/dialogs/calendar-details-dialog.slint
 msgid "CalDAV"
@@ -11394,28 +11334,24 @@ msgstr ""
 "poznámek."
 
 #: ui/dialogs/calendar-subscription-dialog.slint
-#, fuzzy
-#| msgid "Export a calendar"
 msgid "Subscribe to a calendar"
-msgstr "Exportovat kalendář"
+msgstr "Přihlásit se k odběru kalendáře"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
 msgid "Address, such as webcal://… or https://…"
-msgstr ""
+msgstr "Adresa, například webcal://… nebo https://…"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
 msgid "Public holidays in…"
-msgstr ""
+msgstr "Státní svátky v…"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
 msgid "Public holidays come from Google."
-msgstr ""
+msgstr "Státní svátky pocházejí od společnosti Google."
 
 #: ui/dialogs/calendar-subscription-dialog.slint
-#, fuzzy
-#| msgid "Subject (optional)"
 msgid "Name (optional)"
-msgstr "Předmět (volitelné)"
+msgstr "Název (volitelné)"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
 #: ui/dialogs/settings-dialog.slint
@@ -11429,21 +11365,17 @@ msgid "Password"
 msgstr "Heslo"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
-#, fuzzy
-#| msgid "Could not reach the company directory. Try again."
 msgid "Couldn't reach the calendar's server. Try again later."
-msgstr "Firemní adresář nebyl dostupný. Zkuste to znovu."
+msgstr "Nepodařilo se připojit k serveru kalendáře. Zkuste to později."
 
 #: ui/dialogs/calendar-subscription-dialog.slint ui/link-services.slint
 msgid "Sign in"
 msgstr "Přihlásit se"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
-#, fuzzy
-#| msgid "Subscribe"
 msgctxt "a calendar on the web"
 msgid "Subscribe"
-msgstr "Předplatit"
+msgstr "Odebírat"
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Copy the sign-in link and open it in your browser."
@@ -13377,7 +13309,7 @@ msgstr "Přidávat pozvánky do mého kalendáře"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "subscribe calendar address webcal ics public holidays"
-msgstr ""
+msgstr "odběr kalendář adresa webcal ics státní svátky"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Remote images"
@@ -13492,10 +13424,8 @@ msgid "Quit Flectar Mail"
 msgstr "Ukončit aplikaci Flectar Mail"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Keep running in the background"
 msgid "Hide Dock icon in the background"
-msgstr "Ponechat běžet na pozadí"
+msgstr "Skrýt ikonu v Docku na pozadí"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Start automatically"
@@ -13594,16 +13524,12 @@ msgstr ""
 "štítek označit přečtené hvězdička archiv koš spam nevyžádaná podmínky akce"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid ""
-#| "translation translate languages foreign deepl microsoft azure "
-#| "libretranslate ai model ollama lm studio always never"
 msgid ""
 "translation translate languages foreign deepl google microsoft azure "
 "libretranslate ai model ollama lm studio always never"
 msgstr ""
-"překlad překládat jazyky cizí deepl microsoft azure libretranslate ai model "
-"ollama lm studio vždy nikdy"
+"překlad překládat jazyky cizí deepl google microsoft azure libretranslate ai "
+"model ollama lm studio vždy nikdy"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -14140,6 +14066,8 @@ msgid ""
 "Removes Flectar Mail from the Dock and app switcher while its windows are "
 "closed. Requires the menu bar icon."
 msgstr ""
+"Odstraní aplikaci Flectar Mail z Docku a přepínače aplikací, dokud jsou její "
+"okna zavřená. Vyžaduje ikonu v panelu nabídek."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -16950,87 +16878,61 @@ msgid "Has attachments"
 msgstr "S přílohami"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgctxt "forwarded message header"
-#| msgid "To: {}"
 msgctxt "a column and what it says"
 msgid "{}: {}"
-msgstr "Komu: {}"
+msgstr "{}: {}"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Star"
 msgctxt "mail column"
 msgid "Star"
-msgstr "Přidat hvězdičku"
+msgstr "Hvězdička"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Important"
 msgctxt "mail column"
 msgid "Importance"
-msgstr "Důležité"
+msgstr "Důležitost"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Attachments"
 msgctxt "mail column"
 msgid "Attachments"
 msgstr "Přílohy"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Send"
 msgctxt "mail column"
 msgid "Sender"
-msgstr "Odeslat"
+msgstr "Odesílatel"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Recipient"
 msgctxt "mail column"
 msgid "Recipient"
 msgstr "Příjemce"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Subject"
 msgctxt "mail column"
 msgid "Subject"
 msgstr "Předmět"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Date"
 msgctxt "mail column"
 msgid "Date"
 msgstr "Datum"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Size"
 msgctxt "mail column"
 msgid "Size"
 msgstr "Velikost"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Account"
 msgctxt "mail column"
 msgid "Account"
 msgstr "Účet"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgctxt "kind of file"
-#| msgid "Folder"
 msgctxt "mail column"
 msgid "Folder"
 msgstr "Složka"
 
 #: ui/list-columns.slint
-#, fuzzy
-#| msgid "Labels"
 msgctxt "mail column"
 msgid "Labels"
 msgstr "Štítky"
@@ -17878,19 +17780,14 @@ msgid "Translation settings…"
 msgstr "Nastavení překladu…"
 
 #: ui/translation.slint
-#, fuzzy
-#| msgid ""
-#| "Translate messages in other languages with a service you choose. Nothing "
-#| "is sent until you translate a message, or ask for a language to be "
-#| "translated always."
 msgid ""
 "Translate messages in other languages with a service you choose. None of "
 "your mail is sent until you translate a message, or ask for a language to be "
 "translated always."
 msgstr ""
-"Překládejte zprávy v jiných jazycích pomocí služby, kterou si zvolíte. Nic "
-"se neodesílá, dokud zprávu nepřeložíte nebo dokud nepožádáte o trvalý "
-"překlad některého jazyka."
+"Překládejte zprávy v jiných jazycích pomocí služby, kterou si zvolíte. Žádná "
+"Vaše pošta není odeslána, dokud zprávu nepřeložíte nebo nepožádáte, aby byl "
+"některý jazyk překládán vždy."
 
 #: ui/translation.slint
 msgid "Service"
@@ -17922,19 +17819,14 @@ msgstr ""
 "k trénování."
 
 #: ui/translation.slint
-#, fuzzy
-#| msgid ""
-#| "Microsoft Translator translates with your Azure Translator key and "
-#| "receives the text you translate. It doesn't store the text or use it for "
-#| "training."
 msgid ""
 "Google Translate works with your Cloud Translation API key and receives the "
 "text you translate. Google holds it in memory only while it translates, and "
 "doesn't share it or use it for training."
 msgstr ""
-"Microsoft Translator provádí překlad pomocí vašeho klíče služby Azure "
-"Translator a přijímá text, který překládáte. Text neukládá ani jej nepoužívá "
-"k trénování."
+"Překladač Google funguje s Vaším klíčem Cloud Translation API a přijímá "
+"text, který překládáte. Google ho uchovává v paměti pouze po dobu překladu a "
+"nesdílí ho ani ho nepoužívá k trénování."
 
 #: ui/translation.slint
 msgid ""
@@ -17957,10 +17849,8 @@ msgid "Messages aren't translated."
 msgstr "Zprávy se nepřekládají."
 
 #: ui/translation.slint
-#, fuzzy
-#| msgid "Translate"
 msgid "Google Translate"
-msgstr "Přeložit"
+msgstr "Překladač Google"
 
 #: ui/translation.slint
 msgid "AI model"
@@ -18846,22 +18736,16 @@ msgid "An account can't check mail"
 msgstr "Některý účet nemůže kontrolovat poštu"
 
 #: ui/views/mail-list-pane.slint
-#, fuzzy
-#| msgid "Show tabs"
 msgid "Show as table"
-msgstr "Zobrazit karty"
+msgstr "Zobrazit jako tabulku"
 
 #: ui/views/mail-list-pane.slint
-#, fuzzy
-#| msgid "Open in a new window"
 msgid "Needs a wider window"
-msgstr "Otevřít v novém okně"
+msgstr "Vyžaduje širší okno"
 
 #: ui/views/mail-list-pane.slint
-#, fuzzy
-#| msgid "Show folders"
 msgid "Show every folder like this"
-msgstr "Zobrazit složky"
+msgstr "Zobrazit každou složku takto"
 
 #: ui/views/mail-list-pane.slint
 msgid "Filter and sort mail"
@@ -18996,10 +18880,8 @@ msgstr "Vy"
 
 #. On the card of a message that was written and not sent.
 #: ui/views/mail-reading-pane.slint
-#, fuzzy
-#| msgid "Drafts"
 msgid "Draft"
-msgstr "Koncepty"
+msgstr "Koncept"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Show who it was sent to"
@@ -19132,10 +19014,8 @@ msgid "Create event…"
 msgstr "Vytvořit událost…"
 
 #: ui/views/mail-reading-pane.slint
-#, fuzzy
-#| msgid "Save as .eml…"
 msgid "Save as template…"
-msgstr "Uložit jako .eml…"
+msgstr "Uložit jako šablonu…"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Unsubscribe…"
