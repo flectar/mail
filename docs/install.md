@@ -109,9 +109,10 @@ macOS asks once for each password or sign-in that Flectar Mail saved in the
 keychain, so an account with its own calendar or contacts password can ask more
 than once. Enter your Mac's password and choose **Always Allow**.
 
-Install updates manually, unless you use Homebrew. On macOS, move Flectar Mail
-to the Applications folder and open it from there: macOS may not show
-notifications from a copy anywhere else, such as one in a temporary folder.
+Install updates yourself, or let Homebrew do it with the command below. On
+macOS, move Flectar Mail to the Applications folder and open it from there:
+macOS may not show notifications from a copy anywhere else, such as one in a
+temporary folder.
 
 [Homebrew](https://formulae.brew.sh/cask/flectar-mail) puts Flectar Mail into
 the Applications folder for you. The second command updates it:
