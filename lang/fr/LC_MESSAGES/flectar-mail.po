@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-22 07:59+0000\n"
+"PO-Revision-Date: 2026-12-27 18:19+0000\n"
 "Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: French <https://translate.flectar.com/projects/flectar-mail/"
 "mail/fr/>\n"
@@ -136,26 +136,22 @@ msgstr ""
 msgid "I checked this server and trust it"
 msgstr "J'ai vérifié ce serveur et je lui fais confiance"
 
+#: ui/address-books.slint
+msgid "Address books of {}"
+msgstr "Carnets d'adresses de {}"
+
 #: ui/address-books.slint ui/dialogs/settings-dialog.slint
 msgid "Address books"
 msgstr "Carnets d'adresses"
 
-#: ui/address-books.slint ui/calendars.slint
-#: ui/components/account-mail-preferences.slint ui/components/calendar.slint
-#: ui/components/composer-fields.slint ui/components/email-templates.slint
-#: ui/components/notice-toast.slint ui/components/profile-controls.slint
-#: ui/components/rule-editor.slint ui/components/search-picker.slint
-#: ui/device-sync.slint ui/dialogs/attachment-preview-dialog.slint
-#: ui/dialogs/calendar-details-dialog.slint
-#: ui/dialogs/company-directory-dialog.slint ui/dialogs/compose-dialog.slint
-#: ui/dialogs/import-dialog.slint ui/dialogs/move-dialog.slint
-#: ui/dialogs/rendering-info-dialog.slint ui/dialogs/settings-dialog.slint
-#: ui/dialogs/shortcut-editor.slint ui/dialogs/store-damage-dialog.slint
-#: ui/dialogs/unsubscribe-dialog.slint ui/dialogs/when-dialog.slint
-#: ui/folder-roles.slint ui/folder-visibility.slint ui/shared-mailboxes.slint
-#: ui/views/files-view.slint ui/window-chrome.slint
-msgid "Close"
-msgstr "Fermer"
+#: ui/address-books.slint
+msgid ""
+"The address books shared along with this mailbox. Contacts only in address "
+"books that don't sync stay on the server."
+msgstr ""
+"Les carnets d’adresses partagés avec cette boîte aux lettres. Les contacts "
+"présents uniquement dans des carnets d’adresses non synchronisés restent sur "
+"le serveur."
 
 #: ui/address-books.slint
 msgid ""
@@ -173,7 +169,15 @@ msgstr "Lecture des carnets d'adresses…"
 #: ui/address-books.slint ui/calendars.slint ui/device-sync.slint
 #: ui/dialogs/settings-dialog.slint ui/folder-visibility.slint
 msgid "Sync"
-msgstr "Synchronisation des comptes"
+msgstr "Synchronisation"
+
+#: ui/address-books.slint
+msgid "No address books"
+msgstr "Aucun carnet d'adresses"
+
+#: ui/address-books.slint ui/dialogs/folder-dialog.slint
+msgid "New address book"
+msgstr "Nouveau carnet d'adresses"
 
 #: ui/address-books.slint
 msgctxt "address book"
@@ -194,17 +198,9 @@ msgstr "Lecture seule"
 msgid "Sync {}"
 msgstr "Synchroniser {}"
 
-#: ui/address-books.slint ui/calendars.slint
+#: ui/address-books.slint ui/calendars.slint ui/views/mail-reading-pane.slint
 msgid "Actions for {}"
 msgstr "Actions pour {}"
-
-#: ui/address-books.slint
-msgid "No address books"
-msgstr "Aucun carnet d'adresses"
-
-#: ui/address-books.slint ui/dialogs/folder-dialog.slint
-msgid "New address book"
-msgstr "Nouveau carnet d'adresses"
 
 #: ui/address-books.slint ui/calendars.slint
 msgid "Rename…"
@@ -254,6 +250,7 @@ msgid "AI settings"
 msgstr "Réglages IA"
 
 #: ui/ai-summary.slint ui/components/account-status.slint
+#: ui/components/composer-actions.slint ui/components/email-composer.slint
 #: ui/dialogs/settings-dialog.slint ui/folder-refusals.slint
 #: ui/translation.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
@@ -439,18 +436,18 @@ msgstr "Ce qu’elle demande"
 msgid "Make it shorter, keeping what matters."
 msgstr "Raccourcir en gardant l’essentiel."
 
-#: ui/ai.slint ui/certificate-trust.slint
-#: ui/components/account-mail-preferences.slint
+#: ui/ai.slint ui/app.slint ui/calendar-subscriptions.slint
+#: ui/certificate-trust.slint ui/components/account-mail-preferences.slint
 #: ui/components/composer-actions.slint ui/components/composer-controls.slint
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 #: ui/dialogs/shortcut-editor.slint ui/link-services.slint
 #: ui/older-encryption.slint ui/remote-images.slint ui/translation.slint
-#: ui/views/contacts-view.slint
 msgid "Remove"
 msgstr "Supprimer"
 
-#: ui/ai.slint ui/certificate-trust.slint ui/components/composer-controls.slint
-#: ui/older-encryption.slint ui/remote-images.slint ui/translation.slint
+#: ui/ai.slint ui/calendar-subscriptions.slint ui/certificate-trust.slint
+#: ui/components/composer-controls.slint ui/older-encryption.slint
+#: ui/remote-images.slint ui/translation.slint
 msgid "Remove {}"
 msgstr "Retirer {}"
 
@@ -484,8 +481,7 @@ msgstr ""
 "signale donc, et rien de ce qu’il écrit ne part tant que vous ne l’envoyez "
 "pas."
 
-#: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
-#: ui/menu-bar.slint
+#: ui/app-icon.slint ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Orange"
 msgstr "orange"
 
@@ -498,18 +494,18 @@ msgstr "graphite"
 msgid "Light"
 msgstr "Mode clair"
 
-#: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
-#: ui/menu-bar.slint ui/views/mail-reading-pane.slint
+#: ui/app-icon.slint ui/components/composer-actions.slint ui/menu-bar.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Blue"
 msgstr "bleu"
 
-#: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
+#: ui/app-icon.slint ui/components/composer-actions.slint
 #: ui/components/theme-editor.slint ui/menu-bar.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Green"
 msgstr "Vert"
 
-#: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
+#: ui/app-icon.slint ui/components/composer-actions.slint
 #: ui/components/theme-editor.slint ui/menu-bar.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Purple"
@@ -888,6 +884,11 @@ msgstr "Pas encore répondu"
 msgid "(untitled event)"
 msgstr "(événement sans titre)"
 
+#. Someone else's, of which only the time shows.
+#: ui/app.slint
+msgid "Private event"
+msgstr "Événement privé"
+
 #: ui/app.slint
 msgid "Recovered mail"
 msgstr "Messages récupérés"
@@ -896,6 +897,11 @@ msgstr "Messages récupérés"
 msgctxt "title of a collapsible section in a message"
 msgid "Details"
 msgstr "Informations"
+
+#: ui/app.slint ui/components/email-composer.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Quoted text"
+msgstr "Texte cité"
 
 #: ui/app.slint
 msgid "No conversation history"
@@ -932,8 +938,8 @@ msgstr[1] "{n} intéractions"
 msgid "New message"
 msgstr "Nouveau message"
 
-#: ui/app.slint ui/reader-window.slint ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/app.slint ui/list-columns.slint ui/reader-window.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "(No subject)"
 msgstr "(Aucun objet)"
 
@@ -979,10 +985,10 @@ msgstr[1] "{n} conversations non lues"
 msgid "Archive"
 msgstr "Archiver"
 
+#. OneDrive keeps what is deleted in its recycle bin.
 #: ui/app.slint ui/components/account-mail-preferences.slint
 #: ui/components/email-templates.slint ui/dialogs/calendar-details-dialog.slint
-#: ui/dialogs/delete-question.slint ui/views/contacts-view.slint
-#: ui/views/files-view.slint
+#: ui/dialogs/delete-question.slint ui/views/files-view.slint
 msgid "Delete"
 msgstr "Effacer"
 
@@ -1172,6 +1178,10 @@ msgid "Link preference saved."
 msgstr "Préférence des liens enregistrée."
 
 #: ui/app.slint
+msgid "Reply preference saved."
+msgstr "Préférence de réponse enregistrée."
+
+#: ui/app.slint
 msgid "Shortcut preference saved."
 msgstr "Préférence des raccourcis enregistrée."
 
@@ -1254,6 +1264,35 @@ msgstr "Messages libellés"
 #: ui/app.slint
 msgid "Asked to send a draft"
 msgstr "Demande d’envoi d’un brouillon"
+
+#: ui/app.slint
+msgid "Listed rules"
+msgstr "Règles listées"
+
+#: ui/app.slint
+msgid "Counted the mail a rule matches"
+msgstr "Comptage des e-mails correspondant à une règle"
+
+#: ui/app.slint
+msgid "Wrote a rule for you to check"
+msgstr "Une règle a été écrite pour que vous la vérifiiez"
+
+#: ui/app.slint
+msgid "Wrote a change to a rule for you to check"
+msgstr "Une modification de règle a été écrite pour que vous la vérifiiez"
+
+#: ui/app.slint
+msgid "{} wrote this rule. Check it, and save it only if it's right."
+msgstr ""
+"{} a rédigé cette règle. Vérifiez-la et n’enregistrez-la que si elle est "
+"correcte."
+
+#: ui/app.slint
+msgid ""
+"{} wrote changes to this rule. Check it, and save it only if it's right."
+msgstr ""
+"{} a apporté des modifications à cette règle. Vérifiez-la et n’enregistrez-"
+"la que si elle est correcte."
 
 #: ui/app.slint
 msgid ""
@@ -1422,6 +1461,10 @@ msgstr "Impossible d’enregistrer la préférence de mise à jour : {}"
 #: ui/app.slint
 msgid "Could not save the link preference: {}"
 msgstr "Impossible d'enregistrer la préférence des liens : {}"
+
+#: ui/app.slint
+msgid "Could not save the reply preference: {}"
+msgstr "Impossible d’enregistrer la préférence de réponse : {}"
 
 #: ui/app.slint
 msgid "Could not save the shortcut preference: {}"
@@ -1760,6 +1803,10 @@ msgid "Could not save the order of this list: {}"
 msgstr "Impossible d’enregistrer l’ordre de cette liste : {}"
 
 #: ui/app.slint
+msgid "Could not save the columns of this list: {}"
+msgstr "Impossible d’enregistrer les colonnes de cette liste : {}"
+
+#: ui/app.slint
 msgid "Profile changes require local mail data."
 msgstr "La modification du profil nécessite les données locales des messages."
 
@@ -1852,8 +1899,34 @@ msgid "Too many email links are waiting to open."
 msgstr "Trop de liens e-mail attendent d'être ouverts."
 
 #: ui/app.slint
-msgid "The email link will open when you close this message."
-msgstr "Le lien de messagerie s’ouvrira à la fermeture de ce message."
+msgid "The email link will open when you close this."
+msgstr "Le lien de messagerie s’ouvrira à la fermeture."
+
+#: ui/app.slint
+msgid "The email link will open once this message's files are in."
+msgstr ""
+"Le lien de messagerie s’ouvrira une fois les fichiers de ce message reçus."
+
+#: ui/app.slint
+msgid "What you shared will open when you close this."
+msgstr "Ce que vous avez partagé s’ouvrira à la fermeture."
+
+#: ui/app.slint
+msgid "What you shared will open once this message's files are in."
+msgstr ""
+"Ce que vous avez partagé s’ouvrira une fois les fichiers de ce message reçus."
+
+#: ui/app.slint
+msgid "Attaching what you shared…"
+msgstr "Ajout de ce que vous avez partagé en pièce jointe…"
+
+#: ui/app.slint
+msgid "Nothing you shared could be added to this message."
+msgstr "Rien de ce que vous avez partagé n’a pu être ajouté à ce message."
+
+#: ui/app.slint ui/dialogs/import-dialog.slint
+msgid "Add at most {} files at a time."
+msgstr "Ajoutez au maximum {} fichiers à la fois."
 
 #: ui/app.slint
 msgid "The message you were writing was saved to Drafts."
@@ -2337,6 +2410,31 @@ msgstr "Impossible de lire la source du message : {}"
 msgid "Could not save the message: {}"
 msgstr "Impossible d'enregistrer le message : {}"
 
+#: ui/app.slint ui/components/account-mail-preferences.slint
+#: ui/dialogs/oauth-setup-dialog.slint ui/network.slint
+msgid "Saving…"
+msgstr "Enregistrement en cours…"
+
+#: ui/app.slint
+msgid "{0} message saved."
+msgid_plural "{0} messages saved."
+msgstr[0] "{0} message enregistré."
+msgstr[1] "{0} messages enregistrés."
+
+#: ui/app.slint
+msgid "{0} message could not be fetched: {1}"
+msgid_plural "{0} messages could not be fetched: {1}"
+msgstr[0] "{0} message n’a pas pu être récupéré : {1}"
+msgstr[1] "{0} messages n’ont pas pu être récupérés : {1}"
+
+#: ui/app.slint
+msgid "Could not save the rest: {}"
+msgstr "Impossible d’enregistrer le reste : {}"
+
+#: ui/app.slint
+msgid "This name is too long. Use up to {} characters."
+msgstr "Ce nom est trop long. Utilisez au maximum {} caractères."
+
 #: ui/app.slint
 msgid "Copies saved."
 msgstr "Copies enregistrées."
@@ -2547,6 +2645,14 @@ msgid "Saved to contacts."
 msgstr "Enregistré dans les contacts."
 
 #: ui/app.slint
+msgid "This contact no longer exists."
+msgstr "Ce contact n’existe plus."
+
+#: ui/app.slint
+msgid "Could not open contact: {}"
+msgstr "Impossible d’ouvrir le contact : {}"
+
+#: ui/app.slint
 msgid "Could not delete: contact storage is unavailable."
 msgstr "Impossible de supprimer : le stockage des contacts est indisponible."
 
@@ -2567,17 +2673,82 @@ msgid "Local contact storage is still starting…"
 msgstr "Le stockage local des contacts est encore en cours de démarrage…"
 
 #: ui/app.slint
+msgid "This contact was deleted meanwhile. Save it to add it as a new contact."
+msgstr ""
+"Ce contact a été supprimé entre-temps. Enregistrez-le pour l’ajouter comme "
+"nouveau contact."
+
+#: ui/app.slint
 msgid "Loading contacts…"
 msgstr "Chargement des contacts en cours…"
 
 #: ui/app.slint ui/components/calendar-agenda.slint
+#: ui/components/calendar.slint
 msgid "Local calendar"
 msgstr "Agenda local"
 
-#: ui/app.slint ui/components/calendar.slint ui/components/tab-overview.slint
-#: ui/components/workspace-navigation.slint
-#: ui/dialogs/calendar-event-dialog.slint ui/dialogs/settings-dialog.slint
-#: ui/menu-bar.slint
+#: ui/app.slint ui/dialogs/calendar-files-dialog.slint
+msgid "Import events"
+msgstr "Importer des événements"
+
+#: ui/app.slint ui/dialogs/calendar-files-dialog.slint
+msgid "Export a calendar"
+msgstr "Exporter un agenda"
+
+#: ui/app.slint
+msgid "Calendar files"
+msgstr "Fichiers d’agenda"
+
+#: ui/app.slint
+msgid "No new events to import."
+msgstr "Aucun nouvel événement à importer."
+
+#: ui/app.slint
+msgid "Imported one event."
+msgid_plural "Imported {0} events."
+msgstr[0] "Un événement importé."
+msgstr[1] "{0} événements importés."
+
+#: ui/app.slint ui/dialogs/calendar-files-dialog.slint
+msgid "{n} event can't be read and is left out"
+msgid_plural "{n} events can't be read and are left out"
+msgstr[0] "{n} événement ne peut pas être lu et est ignoré"
+msgstr[1] "{n} événements ne peuvent pas être lus et sont ignorés"
+
+#: ui/app.slint
+msgid "No events found in this file."
+msgstr "Aucun événement trouvé dans ce fichier."
+
+#: ui/app.slint ui/dialogs/import-dialog.slint
+msgid "This file is larger than {} MB."
+msgstr "Ce fichier dépasse {} Mo."
+
+#: ui/app.slint
+msgid "Could not read the calendar file: {}"
+msgstr "Impossible de lire le fichier d’agenda : {}"
+
+#: ui/app.slint
+msgid "This calendar has no events."
+msgstr "Cet agenda ne contient aucun événement."
+
+#: ui/app.slint
+msgid "Calendar exported."
+msgstr "Agenda exporté."
+
+#: ui/app.slint
+msgid "Could not import events: {}"
+msgstr "Impossible d’importer les événements : {}"
+
+#: ui/app.slint
+msgid "Could not export the calendar: {}"
+msgstr "Impossible d’exporter l’agenda : {}"
+
+#: ui/app.slint ui/calendar-subscriptions.slint ui/components/calendar.slint
+#: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
+#: ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint
 msgid "Calendar"
 msgstr "Agenda"
 
@@ -2638,6 +2809,10 @@ msgid "Removed from your calendar."
 msgstr "Retiré de votre calendrier."
 
 #: ui/app.slint
+msgid "Removed from the shared calendar."
+msgstr "Retiré de l’agenda partagé."
+
+#: ui/app.slint
 msgid "Could not answer: {}"
 msgstr "Impossible de répondre : {}"
 
@@ -2680,6 +2855,10 @@ msgstr "Impossible de répondre à la demande d’accusé de lecture : {}"
 #: ui/app.slint
 msgid "Could not show the message: {}"
 msgstr "Impossible d’afficher le message : {}"
+
+#: ui/app.slint
+msgid "No better text encoding was found."
+msgstr "Aucun meilleur encodage de texte n’a été trouvé."
 
 #: ui/app.slint
 msgid "Could not load the message: {}"
@@ -2744,6 +2923,12 @@ msgid "The AI server found nothing to change."
 msgstr "Le serveur IA n’a rien trouvé à changer."
 
 #: ui/app.slint
+msgid ""
+"Translated into {}. Check it before you send it. Undo restores your text."
+msgstr ""
+"Traduit en {}. Vérifiez avant de l’envoyer. Annuler restaure votre texte."
+
+#: ui/app.slint
 msgid "System language"
 msgstr "Suivre la langue du système"
 
@@ -2782,6 +2967,10 @@ msgid "Event saved on this device only. It will not sync to a calendar server."
 msgstr ""
 "Événement enregistré uniquement sur cet appareil. Il ne sera pas synchronisé "
 "avec un serveur de calendrier."
+
+#: ui/app.slint
+msgid "Event saved in a calendar you've hidden."
+msgstr "Événement enregistré dans un agenda que vous avez masqué."
 
 #: ui/app.slint
 msgid "Event saved. Changes are queued for its calendar server."
@@ -3065,16 +3254,33 @@ msgstr ""
 "confirmation du serveur."
 
 #: ui/app.slint
-msgid "Message action failed: {}"
-msgstr "L’action sur le message a échoué : {}"
+msgid "The mail server didn't make the change. It said: {}"
+msgstr ""
+"Le serveur de messagerie n’a pas effectué la modification. Il a répondu : {}"
+
+#: ui/app.slint
+msgid "The mail server didn't make the change."
+msgstr "Le serveur de messagerie n’a pas effectué la modification."
 
 #: ui/app.slint
 msgid ""
-"Your message may have gone out, but the mail server didn't confirm it. Check "
-"Sent before you send it again."
+"The mail server didn't answer, so the change may not have been made. Try "
+"again later."
 msgstr ""
-"Votre message est peut-être parti, mais le serveur de messagerie ne l’a pas "
-"confirmé. Vérifiez les messages envoyés avant de l’envoyer à nouveau."
+"Le serveur de messagerie n’a pas répondu, la modification n’a donc peut-être "
+"pas été effectuée. Réessayez plus tard."
+
+#: ui/app.slint
+msgid ""
+"Trash wasn't emptied, because mail was moved there in the meantime. Empty "
+"Trash again to delete everything in it."
+msgstr ""
+"La Corbeille n’a pas été vidée, car des e-mails y ont été déplacés entre-"
+"temps. Videz à nouveau la Corbeille pour supprimer tout son contenu."
+
+#: ui/app.slint
+msgid "Message action failed: {}"
+msgstr "L’action sur le message a échoué : {}"
 
 #: ui/app.slint
 msgid "Message action failed: message is no longer available"
@@ -3087,6 +3293,13 @@ msgstr "Vous n'avez pas l'autorisation d'effectuer cette modification."
 #: ui/app.slint
 msgid "You don't have permission to change some of this mail."
 msgstr "Vous n'avez pas l'autorisation de modifier certains de ces messages."
+
+#: ui/app.slint
+msgid ""
+"{} has no archive folder. To archive mail, create a folder named “{}” there."
+msgstr ""
+"{} n’a pas de dossier d’archive. Pour archiver des e-mails, créez-y un "
+"dossier nommé « {} »."
 
 #: ui/app.slint
 msgid "Label added."
@@ -3202,13 +3415,9 @@ msgstr "Fichiers texte"
 msgid "No folder to copy this mail to."
 msgstr "Aucun dossier où copier ces messages."
 
-#: ui/app.slint
+#: ui/app.slint ui/components/composer-actions.slint
 msgid "Attaching the original's files…"
 msgstr "Ajout des fichiers du message d’origine…"
-
-#: ui/app.slint
-msgid "Could not attach the original's files: {}"
-msgstr "Impossible d’ajouter les fichiers du message d’origine : {}"
 
 #: ui/app.slint
 msgid "Some of the original's files are over the 25 MB limit for attachments."
@@ -3329,6 +3538,10 @@ msgid "This can no longer be undone."
 msgstr "Cette action ne peut plus être annulée."
 
 #: ui/app.slint
+msgid "Could not undo. The mail was moved or deleted in the meantime."
+msgstr "Impossible d’annuler. L’e-mail a été déplacé ou supprimé entre-temps."
+
+#: ui/app.slint
 msgid "Could not undo: {}"
 msgstr "Impossible d’annuler : {}"
 
@@ -3363,6 +3576,20 @@ msgstr "Impossible de bloquer : {}"
 #: ui/app.slint
 msgid "Could not unblock: {}"
 msgstr "Impossible de débloquer : {}"
+
+#: ui/app.slint
+msgid "Could not save the choice: {}"
+msgstr "Impossible d’enregistrer le choix : {}"
+
+#: ui/app.slint
+msgid "Conversation ignored."
+msgid_plural "{0} conversations ignored."
+msgstr[0] "Conversation ignorée."
+msgstr[1] "{0} conversations ignorées."
+
+#: ui/app.slint
+msgid "Replies to this message are ignored."
+msgstr "Les réponses à ce message sont ignorées."
 
 #: ui/app.slint
 msgid "You can allow up to {} senders and domains."
@@ -3445,6 +3672,26 @@ msgid "Could not update label: {}"
 msgstr "La mise à jour du libellé a échoué : {}"
 
 #: ui/app.slint
+msgid "Label added: {}"
+msgstr "Libellé ajouté : {}"
+
+#: ui/app.slint
+msgid "Labels added: {}"
+msgstr "Libellés ajoutés : {}"
+
+#: ui/app.slint
+msgid "Label removed: {}"
+msgstr "Libellé retiré : {}"
+
+#: ui/app.slint
+msgid "Labels removed: {}"
+msgstr "Libellés retirés : {}"
+
+#: ui/app.slint
+msgid "A label was deleted in the meantime and can't be put back."
+msgstr "Un libellé a été supprimé entre-temps et ne peut pas être rétabli."
+
+#: ui/app.slint
 msgid "Could not save label: {}"
 msgstr "L’enregistrement du libellé a échoué : {}"
 
@@ -3517,6 +3764,16 @@ msgid "Could not print message: {}"
 msgstr "L’impression du message a échoué : {}"
 
 #: ui/app.slint
+msgid "This message is still loading. Print it again in a moment."
+msgstr ""
+"Ce message est encore en cours de chargement. Relancez l’impression dans un "
+"instant."
+
+#: ui/app.slint ui/views/mail-reading-pane.slint
+msgid "This message couldn't be downloaded."
+msgstr "Ce message n'a pas pu être téléchargé."
+
+#: ui/app.slint
 msgid "Opened the message in your browser."
 msgstr "Le message a été ouvert dans votre navigateur."
 
@@ -3539,6 +3796,22 @@ msgstr "Seuls les brouillons peuvent être modifiés à nouveau."
 #: ui/app.slint
 msgid "Could not open draft: {}"
 msgstr "L’ouverture du brouillon a échoué : {}"
+
+#: ui/app.slint ui/views/mail-reading-pane.slint
+msgid ""
+"This message couldn't be downloaded. Check the connection and try again."
+msgstr ""
+"Ce message n'a pas pu être téléchargé. Vérifiez la connexion et réessayez."
+
+#: ui/app.slint ui/components/account-status.slint
+#: ui/components/composer-actions.slint
+msgid "Sign in again on this device to keep getting mail."
+msgstr ""
+"Reconnectez-vous sur cet appareil pour continuer à recevoir du courrier."
+
+#: ui/app.slint
+msgid "Could not discard the draft: {}"
+msgstr "Impossible d’abandonner le brouillon : {}"
 
 #: ui/app.slint
 msgid "Could not open draft: invalid account identifier"
@@ -3610,7 +3883,7 @@ msgctxt "forwarded message header"
 msgid "Subject: {}"
 msgstr "Objet : {}"
 
-#: ui/app.slint
+#: ui/app.slint ui/list-columns.slint
 msgctxt "forwarded message header"
 msgid "To: {}"
 msgstr "À : {}"
@@ -3648,6 +3921,14 @@ msgstr ""
 "Pièces jointes ajoutées : {}. Ignorées : {} (doublon, fichier illisible ou "
 "dépassement de la limite totale de 25 Mo)."
 
+#: ui/app.slint ui/device-sync.slint
+msgid "Could not save the file: {}"
+msgstr "Impossible d’enregistrer le fichier : {}"
+
+#: ui/app.slint ui/dialogs/import-dialog.slint
+msgid "The file could not be read: {}"
+msgstr "Impossible de lire le fichier : {}"
+
 #: ui/app.slint
 msgid "Attachment removed."
 msgstr "La pièce jointe a été retirée."
@@ -3671,12 +3952,13 @@ msgstr[0] "Ajout du message en pièce jointe…"
 msgstr[1] "Ajout de {0} messages en pièces jointes…"
 
 #: ui/app.slint
-msgid "Could not attach a forwarded message: {}"
-msgstr "Impossible de joindre un message transféré : {}"
-
-#: ui/app.slint
 msgid "{} isn't a PNG, JPEG, GIF or WebP image."
 msgstr "{} n’est pas une image PNG, JPEG, GIF ou WebP."
+
+#. {} is one or more email addresses, separated by commas.
+#: ui/app.slint ui/dialogs/import-dialog.slint ui/views/mail-reading-pane.slint
+msgid "Replies go to {}"
+msgstr "Les réponses sont envoyées à {}"
 
 #: ui/app.slint
 msgid "Images and attachments can take up to 25 MB in all."
@@ -3761,8 +4043,49 @@ msgid "Message sent."
 msgstr "Le message a été envoyé."
 
 #: ui/app.slint
+msgid ""
+"{} is no longer shared with you. Unsent messages that were only on this "
+"device are now in Drafts."
+msgstr ""
+"Le partage de {} avec vous a pris fin. Les messages non envoyés qui étaient "
+"uniquement sur cet appareil sont désormais dans les Brouillons."
+
+#: ui/app.slint
+msgid ""
+"{} is no longer shared with you. Unsent messages that were only on this "
+"device are now in Drafts. One of them may have been sent already."
+msgstr ""
+"Le partage de {} avec vous a pris fin. Les messages non envoyés qui étaient "
+"uniquement sur cet appareil sont désormais dans les Brouillons. L’un d’eux a "
+"peut-être déjà été envoyé."
+
+#: ui/app.slint ui/refused-recipients.slint
+msgid "Not delivered to {}"
+msgstr "Non remis à {}"
+
+#: ui/app.slint ui/refused-recipients.slint
+msgid "Not delivered to {}: {}"
+msgstr "Non remis à {} : {}"
+
+#: ui/app.slint
 msgid "Message was not sent: {} Your draft is preserved."
 msgstr "Le message n’a pas été envoyé : {} Votre brouillon est conservé."
+
+#: ui/app.slint
+msgid ""
+"This message may already have been sent. If you send it again, it may arrive "
+"twice. Your draft is kept."
+msgstr ""
+"Ce message a peut-être déjà été envoyé. Si vous l’envoyez à nouveau, il "
+"risque d’arriver deux fois. Votre brouillon est conservé."
+
+#: ui/app.slint
+msgid ""
+"“{}” may already have been sent. If you send it again, it may arrive twice. "
+"Your draft is kept."
+msgstr ""
+"« {} » a peut-être déjà été envoyé. Si vous l’envoyez à nouveau, il risque "
+"d’arriver deux fois. Votre brouillon est conservé."
 
 #: ui/app.slint
 msgid ""
@@ -3830,6 +4153,18 @@ msgid "Add a subject or message to the template."
 msgstr "Ajoutez un objet ou un message au modèle."
 
 #: ui/app.slint
+msgid "Save or close the template you're editing first."
+msgstr "Enregistrez ou fermez d’abord le modèle que vous modifiez."
+
+#: ui/app.slint
+msgid ""
+"An encrypted message can't be saved as a template, as templates are stored "
+"unencrypted."
+msgstr ""
+"Un message chiffré ne peut pas être enregistré comme modèle, car les modèles "
+"sont stockés non chiffrés."
+
+#: ui/app.slint
 msgid "Email template saved."
 msgstr "Le modèle d’e-mail a été enregistré."
 
@@ -3892,10 +4227,6 @@ msgstr "disponible jusqu’à {}"
 #: ui/app.slint
 msgid "password protected"
 msgstr "protégé par mot de passe"
-
-#: ui/app.slint
-msgid "Remove {} to send the message."
-msgstr "Retirez {} pour envoyer le message."
 
 #: ui/app.slint
 msgid "Files over the 25 MB limit go as links."
@@ -4189,6 +4520,15 @@ msgstr ""
 "Gmail ne peut pas se connecter avec Google dans cette copie de "
 "l'application. Ajoutez-le avec un mot de passe d'application Google."
 
+#: ui/app.slint ui/dialogs/settings-dialog.slint
+msgid ""
+"Gmail can’t sign in with Google in this copy of the app. To use this account "
+"here, remove it and add it again with a Google app password."
+msgstr ""
+"Gmail ne peut pas se connecter avec Google dans cette copie de "
+"l'application. Pour utiliser ce compte ici, supprimez-le et ajoutez-le à "
+"nouveau avec un mot de passe d'application Google."
+
 #: ui/app.slint
 msgid "Choose Gmail or Outlook OAuth."
 msgstr "Sélectionnez l’authentification OAuth Gmail ou Outlook."
@@ -4313,10 +4653,12 @@ msgstr[0] "{n} élément"
 msgstr[1] "{n} éléments"
 
 #: ui/app.slint
-msgid "Queued operation #{}. Reconnect and review it in Transfers."
+msgid ""
+"This change waits for a connection. Once you are online again, resume it in "
+"Transfers."
 msgstr ""
-"Opération n°{} en file d'attente. Reconnectez-vous et vérifiez-la dans "
-"Transferts de fichiers."
+"Cette modification attend une connexion. Une fois de nouveau en ligne, "
+"reprenez-la dans Transferts."
 
 #: ui/app.slint
 msgid ""
@@ -4361,6 +4703,13 @@ msgid "File selection cancelled."
 msgstr "Sélection du fichier annulée."
 
 #: ui/app.slint
+msgid ""
+"The change was made, but the list couldn't be read again. Refresh to see it."
+msgstr ""
+"La modification a été effectuée, mais la liste n’a pas pu être relue. "
+"Actualisez pour la voir."
+
+#: ui/app.slint
 msgid "File copied to the selected storage space."
 msgstr "Fichier copié dans l'espace de stockage sélectionné."
 
@@ -4375,6 +4724,36 @@ msgid ""
 msgstr ""
 "Annulé. Actualisez le stockage avant de réessayer ; une modification côté "
 "serveur a peut-être abouti."
+
+#: ui/app.slint
+msgid ""
+"The storage has changed in the meantime. Dismiss this and make the change "
+"again."
+msgstr ""
+"Le stockage a changé entre-temps. Masquez cet élément et refaites la "
+"modification."
+
+#: ui/app.slint
+msgid ""
+"Files couldn't check what is in this folder now. Dismiss this and delete the "
+"folder while connected."
+msgstr ""
+"« Mes fichiers » n’a pas pu vérifier le contenu actuel de ce dossier. "
+"Masquez cet élément et supprimez le dossier une fois connecté."
+
+#: ui/app.slint
+msgid "The app was closed before the server answered."
+msgstr "L’application a été fermée avant la réponse du serveur."
+
+#: ui/app.slint
+msgid "Cancelled before the server answered."
+msgstr "Annulé avant la réponse du serveur."
+
+#: ui/app.slint
+msgid "The upload was interrupted before it was sent. Choose the file again."
+msgstr ""
+"Le téléversement a été interrompu avant d’être envoyé. Choisissez à nouveau "
+"le fichier."
 
 #: ui/app.slint
 msgid "Mail is still starting. Try again shortly."
@@ -4533,6 +4912,7 @@ msgstr "Les images vont dans le texte, les autres fichiers sont joints."
 msgid "Empty Trash?"
 msgstr "Effacer la corbeille ?"
 
+#. OneDrive keeps what is deleted in its recycle bin.
 #: ui/app.slint ui/reader-window.slint ui/views/files-view.slint
 msgid "Delete permanently?"
 msgstr "Effacer définitivement ?"
@@ -4559,7 +4939,8 @@ msgid "Permanently delete this conversation from Trash?"
 msgstr "Effacer définitivement cette conversation de la corbeille ?"
 
 #: ui/app.slint ui/components/calendar.slint
-#: ui/components/confirmation-dialog.slint ui/reader-window.slint
+#: ui/components/confirmation-dialog.slint ui/dialogs/delete-question.slint
+#: ui/reader-window.slint
 msgid "This action cannot be undone."
 msgstr "Cette action ne peut pas être annulée."
 
@@ -4698,6 +5079,22 @@ msgid "Add the label {} to selected mail?"
 msgstr "Ajouter le libellé {} aux messages sélectionnés ?"
 
 #: ui/app.slint
+msgid "Add the labels {} to selected mail?"
+msgstr "Ajouter les libellés {} aux e-mails sélectionnés ?"
+
+#: ui/app.slint
+msgid "Remove the label {} from selected mail?"
+msgstr "Retirer le libellé {} des e-mails sélectionnés ?"
+
+#: ui/app.slint
+msgid "Remove the labels {} from selected mail?"
+msgstr "Retirer les libellés {} des e-mails sélectionnés ?"
+
+#: ui/app.slint
+msgid "Remove all labels from selected mail?"
+msgstr "Retirer tous les libellés des e-mails sélectionnés ?"
+
+#: ui/app.slint
 msgid "Move selected mail to {}?"
 msgstr "Déplacer les messages sélectionnés vers {} ?"
 
@@ -4762,6 +5159,10 @@ msgstr "Copier"
 #: ui/app.slint ui/components/rule-editor.slint
 msgid "Add label"
 msgstr "Ajouter un libellé"
+
+#: ui/app.slint ui/remote-images.slint ui/shared-mailboxes.slint
+msgid "Add"
+msgstr "Ajouter"
 
 #: ui/app.slint
 msgid "Move"
@@ -4834,6 +5235,22 @@ msgstr "Envoyer le mot de passe"
 #: ui/app.slint
 msgid "Don't send"
 msgstr "Ne pas envoyer"
+
+#: ui/app.slint
+msgid "Remove this suggestion?"
+msgstr "Effacer cette suggestion ?"
+
+#: ui/app.slint
+msgid "Delete this contact?"
+msgstr "Effacer ce contact ?"
+
+#: ui/app.slint
+msgid ""
+"A template keeps only text. The message's formatting, pictures and files "
+"aren't included."
+msgstr ""
+"Un modèle ne conserve que le texte. La mise en forme, les images et les "
+"fichiers du message ne sont pas inclus."
 
 #: ui/app.slint
 msgid "Mailbox startup failed"
@@ -4959,14 +5376,31 @@ msgstr "Repartir de zéro"
 msgid "Retry"
 msgstr "Réessayer"
 
-#: ui/app.slint ui/device-sync.slint ui/dialogs/store-damage-dialog.slint
+#: ui/app.slint ui/device-sync.slint ui/dialogs/settings-dialog.slint
+#: ui/dialogs/store-damage-dialog.slint
 msgid "Copied"
 msgstr "Copié"
 
 #: ui/app.slint ui/components/copyable-diagnostic.slint
-#: ui/dialogs/store-damage-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/dialogs/store-damage-dialog.slint
 msgid "Copy diagnostics"
 msgstr "Copier les diagnostics"
+
+#: ui/archive-by-date.slint
+msgid "Folders in the Archive"
+msgstr "Dossiers dans les Archives"
+
+#: ui/archive-by-date.slint ui/translation.slint
+msgid "None"
+msgstr "Aucun"
+
+#: ui/archive-by-date.slint
+msgid "One for each year"
+msgstr "Un pour chaque année"
+
+#: ui/archive-by-date.slint
+msgid "One for each month, inside its year"
+msgstr "Un pour chaque mois, dans son année"
 
 #: ui/auto-replies.slint
 msgid "Automatic replies are on"
@@ -4977,10 +5411,241 @@ msgstr "Les réponses automatiques sont activées"
 msgid "Turn off"
 msgstr "Désactiver"
 
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Radicchio"
+msgstr "Radicchio"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Cherry blossom"
+msgstr "Fleur de cerisier"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Tomato"
+msgstr "Tomate"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Flamingo"
+msgstr "Flamant rose"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Tangerine"
+msgstr "Mandarine"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Pumpkin"
+msgstr "Citrouille"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Mango"
+msgstr "Mangue"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Banana"
+msgstr "Banane"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Citron"
+msgstr "Citron"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Avocado"
+msgstr "Avocat"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Pistachio"
+msgstr "Pistache"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Sage"
+msgstr "Sauge"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Basil"
+msgstr "Basilic"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Eucalyptus"
+msgstr "Eucalyptus"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Peacock"
+msgstr "Paon"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Cobalt"
+msgstr "Cobalt"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Blueberry"
+msgstr "Myrtille"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Lavender"
+msgstr "Lavande"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Wisteria"
+msgstr "Glycine"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Amethyst"
+msgstr "Améthyste"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Grape"
+msgstr "Raisin"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Cocoa"
+msgstr "Cacao"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Birch"
+msgstr "Bouleau"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Graphite"
+msgstr "Graphite"
+
+#: ui/calendar-subscriptions.slint
+msgid "Published on the web"
+msgstr "Publié sur le Web"
+
+#: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "The server did not accept the username or app password."
+msgstr ""
+"Le serveur n’a pas accepté le nom d’utilisateur ou le mot de passe "
+"d’application."
+
+#: ui/calendar-subscriptions.slint
+msgid "This address doesn't lead to a calendar."
+msgstr "Cette adresse ne mène pas à un agenda."
+
+#: ui/calendar-subscriptions.slint
+msgid ""
+"This calendar is too large for Flectar Mail. Look for one with fewer events."
+msgstr ""
+"Cet agenda est trop volumineux pour Flectar Mail. Cherchez-en un qui "
+"contient moins d’événements."
+
+#: ui/calendar-subscriptions.slint
+msgid "The file of this calendar isn't complete. Try again later."
+msgstr "Le fichier de cet agenda n’est pas complet. Réessayez plus tard."
+
+#: ui/calendar-subscriptions.slint
+msgid "The calendar's server didn't send the calendar. Try again later."
+msgstr "Le serveur de l’agenda n’a pas envoyé l’agenda. Réessayez plus tard."
+
+#: ui/calendar-subscriptions.slint
+msgid ""
+"This address leads into a local network. Subscribe in Settings with the "
+"server's own address."
+msgstr ""
+"Cette adresse mène à un réseau local. Abonnez-vous dans les Paramètres avec "
+"l’adresse propre au serveur."
+
+#: ui/calendar-subscriptions.slint
+msgid "This calendar can't be reached over a secure connection (https)."
+msgstr "Cet agenda n’est pas accessible via une connexion sécurisée (https)."
+
+#: ui/calendar-subscriptions.slint
+msgid "You already subscribe to this calendar."
+msgstr "Vous êtes déjà abonné à cet agenda."
+
+#: ui/calendar-subscriptions.slint
+msgid ""
+"The address of this calendar isn't on this device any more. Remove the "
+"calendar and subscribe again."
+msgstr ""
+"L’adresse de cet agenda ne se trouve plus sur cet appareil. Supprimez "
+"l’agenda et abonnez-vous à nouveau."
+
+#: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Offline · retrying automatically"
+msgstr "Hors ligne · relance automatique en cours"
+
+#: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
+msgid "Calendar sync error: {}"
+msgstr "Erreur de synchronisation de l’agenda : {}"
+
+#: ui/calendar-subscriptions.slint ui/components/account-status.slint
+#: ui/components/composer-actions.slint
+#: ui/dialogs/calendar-subscription-dialog.slint ui/views/files-view.slint
+msgid "Sign in again"
+msgstr "Se reconnecter"
+
+#: ui/calendar-subscriptions.slint
+msgid "Show the reminders in this calendar"
+msgstr "Afficher les rappels de cet agenda"
+
+#: ui/calendar-subscriptions.slint ui/dialogs/settings-dialog.slint
+msgid "Calendar subscriptions"
+msgstr "Abonnements aux agendas"
+
+#: ui/calendar-subscriptions.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid ""
+"Calendars published on the web, such as a team's games. They're read-only "
+"and stay on this device."
+msgstr ""
+"Agendas publiés sur le Web, comme les matchs d’une équipe. Ils sont en "
+"lecture seule et restent sur cet appareil."
+
+#: ui/calendar-subscriptions.slint ui/components/calendar.slint
+msgid "Subscribe to a calendar…"
+msgstr "S’abonner à un agenda…"
+
+#: ui/calendar-subscriptions.slint ui/dialogs/settings-dialog.slint
+msgid "Check now"
+msgstr "Vérifier maintenant"
+
+#: ui/calendar-subscriptions.slint ui/calendars.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Reading the calendars…"
+msgstr "Lecture des agendas…"
+
+#: ui/calendars.slint
+msgid "Calendars of {}"
+msgstr "Agendas de {}"
+
 #: ui/calendars.slint ui/components/account-calendars.slint
 #: ui/components/calendar.slint
 msgid "Calendars"
 msgstr "Agendas"
+
+#: ui/calendars.slint
+msgid ""
+"The calendars shared along with this mailbox. Events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+"Les agendas partagés avec cette boîte aux lettres. Les événements présents "
+"uniquement dans des agendas non synchronisés restent sur le serveur."
 
 #: ui/calendars.slint
 msgid ""
@@ -4992,21 +5657,17 @@ msgstr ""
 "non synchronisés restent sur le serveur."
 
 #: ui/calendars.slint
-msgid "Reading the calendars…"
-msgstr "Lecture des agendas…"
-
-#: ui/calendars.slint
-msgctxt "calendar"
-msgid "Default"
-msgstr "Par défaut"
-
-#: ui/calendars.slint
 msgid "No calendars"
 msgstr "Aucun agenda"
 
 #: ui/calendars.slint ui/dialogs/folder-dialog.slint
 msgid "New calendar"
 msgstr "Nouvel agenda"
+
+#: ui/calendars.slint
+msgctxt "calendar"
+msgid "Default"
+msgstr "Par défaut"
 
 #: ui/calendars.slint
 msgid "Color…"
@@ -5031,6 +5692,8 @@ msgstr "Choisissez la couleur dans laquelle s'affiche « {} »."
 #: ui/components/notice-toast.slint ui/components/rule-editor.slint
 #: ui/device-sync.slint ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
 #: ui/dialogs/company-directory-dialog.slint
 #: ui/dialogs/contact-import-dialog.slint ui/dialogs/folder-dialog.slint
 #: ui/dialogs/import-dialog.slint ui/dialogs/oauth-setup-dialog.slint
@@ -5038,8 +5701,8 @@ msgstr "Choisissez la couleur dans laquelle s'affiche « {} »."
 #: ui/dialogs/shortcut-editor.slint ui/dialogs/store-damage-dialog.slint
 #: ui/dialogs/unsubscribe-dialog.slint ui/link-services.slint ui/network.slint
 #: ui/older-encryption.slint ui/remote-images.slint ui/shared-mailboxes.slint
-#: ui/views/contacts-view.slint ui/views/files-view.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/translation.slint ui/views/files-view.slint
+#: ui/views/mail-reading-pane.slint ui/views/transfers-page.slint
 msgid "Cancel"
 msgstr "Annuler"
 
@@ -5061,7 +5724,7 @@ msgstr "Nouveau"
 
 #: ui/certificate-trust.slint
 msgid "The certificate of {}:{} changed"
-msgstr "Le certificat de {}:{} a changé"
+msgstr "Le certificat de {} :{} a changé"
 
 #: ui/certificate-trust.slint
 msgid "The certificate of {} is issued for other names"
@@ -5209,7 +5872,6 @@ msgstr[1] "{n} agendas"
 msgid "JMAP"
 msgstr "JMAP"
 
-#. The longest label, kept whole in one row.
 #: ui/components/account-calendars.slint
 #: ui/dialogs/calendar-details-dialog.slint ui/dialogs/settings-dialog.slint
 #: ui/views/onboarding-view.slint
@@ -5222,23 +5884,10 @@ msgid "Paused"
 msgstr "Suspendu"
 
 #: ui/components/account-calendars.slint ui/components/account-status.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "Sign-in required"
 msgstr "Connexion nécessaire"
-
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
-msgid "The server did not accept the username or app password."
-msgstr ""
-"Le serveur n’a pas accepté le nom d’utilisateur ou le mot de passe "
-"d’application."
-
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
-msgid "Offline · retrying automatically"
-msgstr "Hors ligne · relance automatique en cours"
-
-#: ui/components/account-calendars.slint
-msgid "Calendar sync error: {}"
-msgstr "Erreur de synchronisation de l’agenda : {}"
 
 #: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
 msgid "Switch to JMAP"
@@ -5257,12 +5906,29 @@ msgid "Connect Outlook calendar"
 msgstr "Connecter l’agenda Outlook"
 
 #: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
+msgid "Add CalDAV calendar"
+msgstr "Ajouter un agenda CalDAV"
+
+#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
 msgid "Invitations for events you create here are sent from {}."
 msgstr "Les invitations aux événements créés ici sont envoyées depuis {}."
 
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
-msgid "Add CalDAV calendar"
-msgstr "Ajouter un agenda CalDAV"
+#: ui/components/account-list-card.slint
+#: ui/components/account-mail-preferences.slint ui/components/calendar.slint
+#: ui/components/composer-fields.slint ui/components/email-templates.slint
+#: ui/components/notice-toast.slint ui/components/picker-card.slint
+#: ui/components/profile-controls.slint ui/components/rule-editor.slint
+#: ui/device-sync.slint ui/dialogs/attachment-preview-dialog.slint
+#: ui/dialogs/calendar-details-dialog.slint
+#: ui/dialogs/company-directory-dialog.slint ui/dialogs/compose-dialog.slint
+#: ui/dialogs/import-dialog.slint ui/dialogs/rendering-info-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/dialogs/shortcut-editor.slint
+#: ui/dialogs/store-damage-dialog.slint ui/dialogs/unsubscribe-dialog.slint
+#: ui/dialogs/when-dialog.slint ui/folder-roles.slint ui/shared-mailboxes.slint
+#: ui/views/files-view.slint ui/views/transfers-page.slint
+#: ui/window-chrome.slint
+msgid "Close"
+msgstr "Fermer"
 
 #: ui/components/account-mail-preferences.slint
 #: ui/components/composer-fields.slint ui/views/mail-reading-pane.slint
@@ -5297,6 +5963,20 @@ msgstr "Cci {} de votre fournisseur"
 #: ui/components/account-mail-preferences.slint
 msgid "Server allows any address at this domain"
 msgstr "Le serveur autorise n’importe quelle adresse de ce domaine"
+
+#: ui/components/account-mail-preferences.slint
+msgid ""
+"Restored from a backup. Replies will go to {}. Edit and save this address to "
+"use it."
+msgstr ""
+"Restaurée depuis une sauvegarde. Les réponses seront envoyées à {}. Modifiez "
+"et enregistrez cette adresse pour l’utiliser."
+
+#: ui/components/account-mail-preferences.slint
+msgid "Restored from a backup. Edit and save this address to use it."
+msgstr ""
+"Restaurée depuis une sauvegarde. Modifiez et enregistrez cette adresse pour "
+"l’utiliser."
 
 #: ui/components/account-mail-preferences.slint
 msgid "Awaiting verification by the provider; cannot be selected yet"
@@ -5448,9 +6128,9 @@ msgstr ""
 "Flectar Mail indique s’il a accepté le dernier message."
 
 #: ui/components/account-mail-preferences.slint
-#: ui/dialogs/settings-dialog.slint ui/remote-images.slint
-#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
-#: ui/views/onboarding-view.slint
+#: ui/components/gmail-app-password.slint ui/dialogs/settings-dialog.slint
+#: ui/remote-images.slint ui/shared-mailboxes.slint
+#: ui/views/contacts-view.slint ui/views/onboarding-view.slint
 msgid "Email address"
 msgstr "Adresse de messagerie"
 
@@ -5458,11 +6138,11 @@ msgstr "Adresse de messagerie"
 msgid "alias@example.com"
 msgstr "alias@example.com"
 
-#: ui/components/account-mail-preferences.slint
+#: ui/components/account-mail-preferences.slint ui/new-sender-name.slint
 msgid "Sender name"
 msgstr "Nom d’expéditeur"
 
-#: ui/components/account-mail-preferences.slint
+#: ui/components/account-mail-preferences.slint ui/new-sender-name.slint
 msgid "Name shown to recipients (optional)"
 msgstr "Nom visible des destinataires (facultatif)"
 
@@ -5528,7 +6208,7 @@ msgstr "Éditer la signature"
 msgid "New signature"
 msgstr "Créer une signature"
 
-#: ui/components/account-mail-preferences.slint
+#: ui/components/account-mail-preferences.slint ui/dialogs/import-dialog.slint
 msgid "New messages"
 msgstr "Pour les nouveaux messages"
 
@@ -5536,7 +6216,7 @@ msgstr "Pour les nouveaux messages"
 msgid "Signature inserted when you start a message."
 msgstr "Signature insérée quand vous commencez un message."
 
-#: ui/components/account-mail-preferences.slint
+#: ui/components/account-mail-preferences.slint ui/dialogs/import-dialog.slint
 msgid "Replies & forwards"
 msgstr "Pour les réponses et transferts"
 
@@ -5671,11 +6351,6 @@ msgstr "Ne répondre qu’à l’intérieur de mon organisation"
 #: ui/components/account-mail-preferences.slint
 msgid "Senders from other domains get no reply."
 msgstr "Les expéditeurs d’autres domaines ne reçoivent aucune réponse."
-
-#: ui/components/account-mail-preferences.slint
-#: ui/dialogs/oauth-setup-dialog.slint ui/network.slint
-msgid "Saving…"
-msgstr "Enregistrement en cours…"
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
@@ -5839,11 +6514,6 @@ msgstr "Nouvelle vérification demain à {}"
 msgid "Checking again {}"
 msgstr "Nouvelle vérification {}"
 
-#: ui/components/account-status.slint
-msgid "Sign in again on this device to keep getting mail."
-msgstr ""
-"Reconnectez-vous sur cet appareil pour continuer à recevoir du courrier."
-
 #: ui/components/account-status.slint ui/dialogs/settings-dialog.slint
 msgctxt "two parts of a status line"
 msgid "{0} · {1}"
@@ -5860,10 +6530,6 @@ msgstr "{} · Nouvelle tentative automatique"
 #: ui/components/account-status.slint ui/components/sidebar-controls.slint
 msgid "Account settings"
 msgstr "Réglages du compte"
-
-#: ui/components/account-status.slint
-msgid "Sign in again"
-msgstr "Se reconnecter"
 
 #: ui/components/account-status.slint
 msgid "Try now"
@@ -5895,11 +6561,12 @@ msgstr "Permettre aux agents IA de lire vos messages"
 
 #: ui/components/agent-access-page.slint
 msgid ""
-"Agents can read the accounts and folders you choose, your contacts and your "
-"calendars, and nothing more unless you allow it below."
+"Agents can read the accounts and folders you choose, their rules, your "
+"contacts and your calendars, and nothing more unless you allow it below."
 msgstr ""
-"Les agents peuvent lire les comptes et les dossiers que vous choisissez, vos "
-"contacts et vos agendas, et rien de plus sauf si vous l’autorisez ci-dessous."
+"Les agents peuvent lire les comptes et les dossiers que vous choisissez, "
+"leurs règles, vos contacts et vos agendas, et rien de plus sauf si vous "
+"l’autorisez ci-dessous."
 
 #: ui/components/agent-access-page.slint
 msgid "What agents can read"
@@ -6007,6 +6674,19 @@ msgid ""
 msgstr ""
 "Les agents peuvent demander d’envoyer un brouillon. Il s’ouvre pour que vous "
 "le vérifiiez, et seul vous pouvez l’envoyer."
+
+#: ui/components/agent-access-page.slint
+msgid "Write rules"
+msgstr "Rédiger des règles"
+
+#: ui/components/agent-access-page.slint
+msgid ""
+"Agents can write new rules and changes to your rules. Each one opens for you "
+"to check, and it runs only after you save it."
+msgstr ""
+"Les agents peuvent rédiger de nouvelles règles et des modifications à vos "
+"règles. Chacune s’ouvre pour que vous la vérifiiez et ne s’exécute qu’après "
+"votre enregistrement."
 
 #: ui/components/agent-access-page.slint
 msgid "Connect an app"
@@ -6139,15 +6819,21 @@ msgid "Show calendars"
 msgstr "Afficher les agendas"
 
 #: ui/components/calendar-agenda.slint ui/components/theme-editor.slint
-#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/calendar-details-dialog.slint ui/dialogs/settings-dialog.slint
 msgid "Reset"
 msgstr "Remettre à zéro"
 
 #: ui/components/calendar-agenda.slint
-msgid "Filters only affect this agenda."
-msgstr "Les filtres ne concernent que cet agenda."
+msgid "Hidden calendars still sync and remind you."
+msgstr ""
+"Les agendas masqués se synchronisent encore et vous envoient des rappels."
 
 #: ui/components/calendar-agenda.slint ui/components/calendar.slint
+msgid "View details for {}"
+msgstr "Voir les détails de {}"
+
+#: ui/components/calendar-agenda.slint ui/components/calendar.slint
+#: ui/dialogs/calendar-files-dialog.slint
 msgid "{n} event"
 msgid_plural "{n} events"
 msgstr[0] "{n} événement"
@@ -6157,10 +6843,6 @@ msgstr[1] "{n} événements"
 msgid "Cancelled"
 msgstr "Annulé"
 
-#: ui/components/calendar-agenda.slint ui/components/calendar.slint
-msgid "View details for {}"
-msgstr "Voir les détails de {}"
-
 #: ui/components/calendar-agenda.slint
 msgid "Now · {}"
 msgstr "Maintenant · {}"
@@ -6169,7 +6851,7 @@ msgstr "Maintenant · {}"
 msgid "Nothing else is scheduled this month."
 msgstr "Rien d’autre de prévu ce mois-ci."
 
-#: ui/components/calendar-agenda.slint
+#: ui/components/calendar-agenda.slint ui/components/calendar.slint
 msgid "No events match your filters"
 msgstr "Aucun événement ne correspond aux filtres actifs"
 
@@ -6605,7 +7287,7 @@ msgstr ""
 msgid "DESCRIPTION"
 msgstr "DESCRIPTION"
 
-#: ui/components/calendar.slint
+#: ui/components/calendar.slint ui/components/email-composer.slint
 msgid "+{n} more"
 msgid_plural "+{n} more"
 msgstr[0] "+{n} autres"
@@ -6666,6 +7348,14 @@ msgstr "Sélectionner {}"
 #: ui/components/calendar.slint
 msgid "MY CALENDARS"
 msgstr "MES AGENDAS"
+
+#: ui/components/calendar.slint
+msgid "SUBSCRIPTIONS"
+msgstr "ABONNEMENTS"
+
+#: ui/components/calendar.slint
+msgid "Subscriptions"
+msgstr "Abonnements"
 
 #: ui/components/calendar.slint
 msgid "Hide {}"
@@ -6744,6 +7434,10 @@ msgid "Next period"
 msgstr "Aller à la période suivante"
 
 #: ui/components/calendar.slint
+msgid "Day"
+msgstr "Jour"
+
+#: ui/components/calendar.slint
 msgid "Week"
 msgstr "Semaine"
 
@@ -6756,6 +7450,10 @@ msgid "Agenda"
 msgstr "Agenda"
 
 #: ui/components/calendar.slint
+msgid "More calendar actions"
+msgstr "Plus d’actions d’agenda"
+
+#: ui/components/calendar.slint
 msgid "Local time · {}"
 msgstr "Heure locale · {}"
 
@@ -6766,6 +7464,14 @@ msgstr "Agenda — {}"
 #: ui/components/calendar.slint
 msgid "No events for this date"
 msgstr "Aucun événement pour cette date"
+
+#: ui/components/calendar.slint
+msgid "Import events…"
+msgstr "Importer des événements…"
+
+#: ui/components/calendar.slint
+msgid "Export a calendar…"
+msgstr "Exporter un agenda…"
 
 #. One event of a repeating series goes alone, or with all the others.
 #: ui/components/calendar.slint
@@ -6780,6 +7486,10 @@ msgstr "Effacer cet événement ?"
 #: ui/components/calendar.slint
 msgid "Delete only this event, or every event in the series?"
 msgstr "Supprimer uniquement cet événement ou tous ceux de la série ?"
+
+#: ui/components/calendar.slint
+msgid "This event will be removed from the shared calendar."
+msgstr "Cet événement sera supprimé de l’agenda partagé."
 
 #: ui/components/calendar.slint
 msgid "This event will be removed from your calendar."
@@ -6849,6 +7559,43 @@ msgstr "{0}, nuance claire {1}"
 #: ui/components/composer-actions.slint
 msgid "{0}, dark {1}"
 msgstr "{0}, nuance foncée {1}"
+
+#. Menu for the current paragraph in the message being written.
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Alignment and direction"
+msgstr "Alignement et direction"
+
+#. Align the paragraph to the edge where its writing starts.
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Automatic alignment"
+msgstr "Alignement automatique"
+
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Align left"
+msgstr "Aligner à gauche"
+
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Align center"
+msgstr "Centrer"
+
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Align right"
+msgstr "Aligner à droite"
+
+#. Detect the writing direction from the paragraph's text.
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Automatic direction"
+msgstr "Direction automatique"
+
+#. Set the paragraph's writing direction, as in English.
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Left to right"
+msgstr "De gauche à droite"
+
+#. Set the paragraph's writing direction, as in Arabic.
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Right to left"
+msgstr "De droite à gauche"
 
 #: ui/components/composer-actions.slint
 msgid "Improving the text…"
@@ -6962,22 +7709,6 @@ msgstr "Aucun surlignage"
 #: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Remove formatting"
 msgstr "Effacer la mise en forme"
-
-#: ui/components/composer-actions.slint ui/menu-bar.slint
-msgid "Align"
-msgstr "Alignement"
-
-#: ui/components/composer-actions.slint ui/menu-bar.slint
-msgid "Align left"
-msgstr "Aligner à gauche"
-
-#: ui/components/composer-actions.slint ui/menu-bar.slint
-msgid "Align center"
-msgstr "Centrer"
-
-#: ui/components/composer-actions.slint ui/menu-bar.slint
-msgid "Align right"
-msgstr "Aligner à droite"
 
 #: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Paragraph style"
@@ -7094,8 +7825,65 @@ msgid "Remove attachment"
 msgstr "Retirer cette pièce jointe"
 
 #: ui/components/composer-actions.slint
+msgid "No longer available"
+msgstr "Plus disponible"
+
+#: ui/components/composer-actions.slint
+msgid "Not downloaded"
+msgstr "Non téléchargé"
+
+#: ui/components/composer-actions.slint ui/views/files-view.slint
 msgid "Remove link"
 msgstr "Retirer le lien"
+
+#: ui/components/composer-actions.slint
+msgid "Loading the original message…"
+msgstr "Chargement du message d’origine en cours…"
+
+#: ui/components/composer-actions.slint
+msgid ""
+"The original message couldn't be downloaded. Check the connection and try "
+"again."
+msgstr ""
+"Le message d’origine n’a pas pu être téléchargé. Vérifiez la connexion et "
+"réessayez."
+
+#: ui/components/composer-actions.slint
+msgid "The original message couldn't be downloaded. Try again later."
+msgstr "Le message d’origine n’a pas pu être téléchargé. Réessayez plus tard."
+
+#: ui/components/composer-actions.slint
+msgid "The original message is no longer available."
+msgstr "Le message d’origine n’est plus disponible."
+
+#: ui/components/composer-actions.slint
+msgid "One file couldn't be downloaded. Check the connection and try again."
+msgid_plural ""
+"{n} files couldn't be downloaded. Check the connection and try again."
+msgstr[0] ""
+"Un fichier n’a pas pu être téléchargé. Vérifiez la connexion et réessayez."
+msgstr[1] ""
+"{n} fichiers n’ont pas pu être téléchargés. Vérifiez la connexion et "
+"réessayez."
+
+#: ui/components/composer-actions.slint
+msgid "One file couldn't be downloaded. Try again later."
+msgid_plural "{n} files couldn't be downloaded. Try again later."
+msgstr[0] "Un fichier n’a pas pu être téléchargé. Réessayez plus tard."
+msgstr[1] "{n} fichiers n’ont pas pu être téléchargés. Réessayez plus tard."
+
+#: ui/components/composer-actions.slint
+msgid "One file is no longer available and can't be added."
+msgid_plural "{n} files are no longer available and can't be added."
+msgstr[0] "Un fichier n’est plus disponible et ne peut pas être ajouté."
+msgstr[1] ""
+"{n} fichiers ne sont plus disponibles et ne peuvent pas être ajoutés."
+
+#: ui/components/composer-actions.slint
+msgid "One file was added."
+msgid_plural "{n} files were added."
+msgstr[0] "Un fichier a été ajouté."
+msgstr[1] "{n} fichiers ont été ajoutés."
 
 #: ui/components/composer-actions.slint
 msgid "Shrink photos"
@@ -7121,16 +7909,22 @@ msgstr[1] "{n} photos, {0}"
 msgid "Save signature"
 msgstr "Enregistrer cette signature"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/quick-reply.slint
 msgid "Sending…"
 msgstr "Envoi…"
 
 #: ui/components/composer-actions.slint ui/dialogs/calendar-event-dialog.slint
-#: ui/menu-bar.slint
+#: ui/menu-bar.slint ui/quick-reply.slint ui/shortcuts.slint
 msgid "Send"
 msgstr "Envoyer"
 
+#: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/quick-reply.slint ui/shortcuts.slint
+msgid "Send and archive"
+msgstr "Envoyer et archiver"
+
 #: ui/components/composer-actions.slint ui/dialogs/when-dialog.slint
+#: ui/quick-reply.slint
 msgid "Schedule send"
 msgstr "Programmer l’envoi"
 
@@ -7162,10 +7956,15 @@ msgid "Remind me if no reply…"
 msgstr "Me rappeler sans réponse…"
 
 #: ui/components/composer-actions.slint
+msgid "Find and replace…"
+msgstr "Rechercher et remplacer…"
+
+#: ui/components/composer-actions.slint
 msgid "Request a read receipt"
 msgstr "Demander un accusé de lecture"
 
-#: ui/components/composer-actions.slint ui/views/mail-list-pane.slint
+#: ui/components/composer-actions.slint ui/list-columns.slint
+#: ui/views/mail-list-pane.slint
 msgid "High importance"
 msgstr "Importance haute"
 
@@ -7295,6 +8094,11 @@ msgstr "Traduire en"
 msgid "Translating…"
 msgstr "Traduction…"
 
+#: ui/components/composer-actions.slint ui/translation.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Translate with Google"
+msgstr "Traduire avec Google"
+
 #: ui/components/composer-contact-menu.slint
 msgid "Directory"
 msgstr "Annuaire"
@@ -7307,13 +8111,13 @@ msgstr "Sélectionner {} depuis l'annuaire de l'entreprise"
 msgid "Edit address"
 msgstr "Modifier l'adresse"
 
-#: ui/components/composer-fields.slint ui/menu-bar.slint ui/shortcuts.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint ui/quick-reply.slint
+#: ui/shortcuts.slint ui/views/mail-reading-pane.slint
 msgid "Reply"
 msgstr "Répondre à l’expéditeur"
 
-#: ui/components/composer-fields.slint ui/menu-bar.slint ui/shortcuts.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint ui/quick-reply.slint
+#: ui/shortcuts.slint ui/views/mail-reading-pane.slint
 msgid "Reply all"
 msgstr "Répondre à tous les destinataires"
 
@@ -7326,8 +8130,8 @@ msgstr "Transférer le message"
 msgid "Edit draft"
 msgstr "Modifier ce brouillon"
 
-#: ui/components/composer-fields.slint ui/menu-bar.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/components/composer-fields.slint ui/components/notice-toast.slint
+#: ui/menu-bar.slint ui/views/mail-reading-pane.slint
 msgid "Edit as new"
 msgstr "Modifier comme nouveau"
 
@@ -7344,6 +8148,7 @@ msgid "Maximize"
 msgstr "Agrandir"
 
 #: ui/components/composer-fields.slint ui/dialogs/settings-dialog.slint
+#: ui/quick-reply.slint
 msgid "Open in a new window"
 msgstr "Ouvrir dans une nouvelle fenêtre"
 
@@ -7356,7 +8161,7 @@ msgid "Choose another address…"
 msgstr "Choisir une autre adresse…"
 
 #: ui/components/composer-fields.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/quick-reply.slint ui/views/mail-reading-pane.slint
 msgid "From"
 msgstr "Expéditeur"
 
@@ -7373,7 +8178,7 @@ msgid "OpenPGP: digitally signed, not encrypted"
 msgstr "OpenPGP : signé numériquement, non chiffré"
 
 #: ui/components/composer-fields.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/quick-reply.slint ui/views/mail-reading-pane.slint
 msgid "To"
 msgstr "Destinataire"
 
@@ -7402,6 +8207,49 @@ msgstr "Nom de la signature (exemple : Professionnel)"
 #: ui/components/composer-fields.slint
 msgid "What is this email about?"
 msgstr "De quoi parle ce message ?"
+
+#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
+msgid "Previous match"
+msgstr "Occurrence précédente"
+
+#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
+msgid "Next match"
+msgstr "Occurrence suivante"
+
+#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
+msgid "Close find"
+msgstr "Masquer la recherche"
+
+#: ui/components/composer-find.slint
+msgid "No matches"
+msgstr "Aucune occurrence"
+
+#: ui/components/composer-find.slint
+msgid "Find and replace"
+msgstr "Rechercher et remplacer"
+
+#: ui/components/composer-find.slint
+msgid "One match replaced"
+msgid_plural "{n} matches replaced"
+msgstr[0] "Une occurrence remplacée"
+msgstr[1] "{n} occurrences remplacées"
+
+#: ui/components/composer-find.slint ui/menu-bar.slint ui/shortcuts.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Find in message"
+msgstr "Chercher dans le message"
+
+#: ui/components/composer-find.slint
+msgid "Replace with"
+msgstr "Remplacer par"
+
+#: ui/components/composer-find.slint
+msgid "Replace"
+msgstr "Remplacer"
+
+#: ui/components/composer-find.slint
+msgid "Replace all"
+msgstr "Tout remplacer"
 
 #: ui/components/confirmation-dialog.slint
 msgid "Confirm"
@@ -7538,10 +8386,6 @@ msgid "No dictionaries installed"
 msgstr "Aucun dictionnaire installé"
 
 #: ui/components/email-composer.slint
-msgid "Quoted text"
-msgstr "Texte cité"
-
-#: ui/components/email-composer.slint
 msgid "Hide the quoted message"
 msgstr "Masquer le message cité"
 
@@ -7570,12 +8414,43 @@ msgid "Add the quoted text back"
 msgstr "Réinsérer le texte cité"
 
 #: ui/components/email-composer.slint
+msgctxt "the original message"
+msgid "Send without it"
+msgstr "Envoyer sans l’original"
+
+#: ui/components/email-composer.slint
+msgid "Send without it"
+msgid_plural "Send without them"
+msgstr[0] "Envoyer sans ce fichier"
+msgstr[1] "Envoyer sans ces fichiers"
+
+#: ui/components/email-composer.slint
+msgid "Send without this file?"
+msgid_plural "Send without these {n} files?"
+msgstr[0] "Envoyer sans ce fichier ?"
+msgstr[1] "Envoyer sans ces {n} fichiers ?"
+
+#: ui/components/email-composer.slint
+msgid "Send without the original message?"
+msgstr "Envoyer sans le message d’origine ?"
+
+#: ui/components/email-composer.slint
 msgid "Send without a subject?"
 msgstr "Envoyer sans objet ?"
 
 #: ui/components/email-composer.slint
 msgid "Did you mean to attach a file?"
 msgstr "Vouliez-vous joindre un fichier ?"
+
+#: ui/components/email-composer.slint
+msgid "It couldn't be added to the message."
+msgid_plural "They couldn't be added to the message."
+msgstr[0] "Ce fichier n’a pas pu être ajouté au message."
+msgstr[1] "Ces fichiers n’ont pas pu être ajoutés au message."
+
+#: ui/components/email-composer.slint
+msgid "It couldn't be added to your message."
+msgstr "Il n’a pas pu être ajouté à votre message."
 
 #: ui/components/email-composer.slint
 msgid "People see the subject first, in their list of mail."
@@ -7602,18 +8477,8 @@ msgid "Attach files…"
 msgstr "Joindre des fichiers…"
 
 #: ui/components/email-composer.slint
-msgid "Discard changes to this signature?"
-msgstr "Abandonner les modifications de cette signature ?"
-
-#: ui/components/email-composer.slint
 msgid "Discard this draft?"
 msgstr "Abandonner la rédaction ?"
-
-#: ui/components/email-composer.slint
-msgid "What you changed since it was last saved won't be kept."
-msgstr ""
-"Ce que vous avez modifié depuis le dernier enregistrement ne sera pas "
-"conservé."
 
 #: ui/components/email-composer.slint
 msgid "The message and its attachments will be removed from this composer."
@@ -7801,6 +8666,26 @@ msgstr "Rechercher des polices"
 #: ui/components/font-picker.slint
 msgid "No matching fonts"
 msgstr "Aucune police correspondante"
+
+#: ui/components/gmail-app-password.slint
+msgid "Connect Gmail"
+msgstr "Connecter Gmail"
+
+#: ui/components/gmail-app-password.slint
+msgid ""
+"Use an app password created in your Google Account. Keep your regular Google "
+"password private."
+msgstr ""
+"Utilisez un mot de passe d'application créé dans votre compte Google. Gardez "
+"votre mot de passe Google habituel secret."
+
+#: ui/components/gmail-app-password.slint
+msgid "How to get an app password"
+msgstr "Comment obtenir un mot de passe d'application"
+
+#: ui/components/gmail-app-password.slint
+msgid "Google app password"
+msgstr "Mot de passe d'application Google"
 
 #: ui/components/invitation-card.slint
 msgid "You sent this invitation"
@@ -7992,6 +8877,12 @@ msgstr ""
 "compter votre réponse."
 
 #: ui/components/invitation-card.slint
+msgid "{} isn't on the guest list, so the organizer may not count the answer."
+msgstr ""
+"{} n’est pas sur la liste des invités, l’organisateur peut donc ne pas "
+"compter la réponse."
+
+#: ui/components/invitation-card.slint
 msgid "Not in your calendar yet. Answering adds it."
 msgstr "Pas encore dans votre agenda. Répondre l’ajoute."
 
@@ -8004,6 +8895,10 @@ msgid "At the same time as {} and one other event"
 msgid_plural "At the same time as {} and {n} other events"
 msgstr[0] "Au même moment que {} et un autre événement"
 msgstr[1] "Au même moment que {} et {n} autres événements"
+
+#: ui/components/invitation-card.slint
+msgid "You can't answer this invitation for {}."
+msgstr "Vous ne pouvez pas répondre à cette invitation pour {}."
 
 #: ui/components/invitation-card.slint ui/dialogs/calendar-details-dialog.slint
 msgid "Accept"
@@ -8127,6 +9022,25 @@ msgctxt "Keyboard key"
 msgid "Print Screen"
 msgstr "Print Screen"
 
+#: ui/components/label-row.slint
+msgid "Smart category"
+msgstr "Catégorie automatique"
+
+#. A screen reader hears which file it is for.
+#: ui/components/label-row.slint ui/components/settings-components.slint
+#: ui/components/sidebar.slint ui/views/mail-list-pane.slint
+#: ui/views/transfers-page.slint
+msgid "{}, {}"
+msgstr "{} – {}"
+
+#: ui/components/label-row.slint ui/dialogs/shortcut-editor.slint
+msgid "Keyboard shortcut"
+msgstr "Raccourci clavier"
+
+#: ui/components/label-row.slint ui/views/mail-reading-pane.slint
+msgid "Edit label"
+msgstr "Modifier le libellé"
+
 #: ui/components/mail-security-fields.slint
 msgid "Manage trusted certificate"
 msgstr "Gérer le certificat approuvé"
@@ -8247,6 +9161,35 @@ msgstr "Laissez vide pour conserver l’actuel"
 msgid "Leave blank to use the account's"
 msgstr "Laissez vide pour utiliser celui du compte"
 
+#: ui/components/mail-table.slint
+msgctxt "the head of a column in the mail list"
+msgid "{} column"
+msgstr "Colonne {}"
+
+#: ui/components/mail-table.slint ui/views/mail-list-pane.slint
+msgid "Columns"
+msgstr "Colonnes"
+
+#: ui/components/mail-table.slint
+msgid "Move left"
+msgstr "Déplacer à gauche"
+
+#: ui/components/mail-table.slint
+msgid "Move right"
+msgstr "Déplacer à droite"
+
+#: ui/components/mail-table.slint
+msgid "Wider"
+msgstr "Plus large"
+
+#: ui/components/mail-table.slint
+msgid "Narrower"
+msgstr "Plus étroite"
+
+#: ui/components/mail-table.slint
+msgid "Hide column"
+msgstr "Masquer la colonne"
+
 #: ui/components/notice-toast.slint
 msgid "Open draft"
 msgstr "Ouvrir le brouillon"
@@ -8255,6 +9198,11 @@ msgstr "Ouvrir le brouillon"
 #: ui/remote-images.slint
 msgid "Allow"
 msgstr "Autoriser"
+
+#: ui/components/notice-toast.slint ui/dialogs/import-dialog.slint
+#: ui/folder-visibility.slint
+msgid "Show"
+msgstr "Afficher"
 
 #: ui/components/oauth-browser-help.slint
 msgid "Browser did not open — show sign-in help"
@@ -8333,6 +9281,10 @@ msgstr "{} · déplacements depuis {}"
 #: ui/components/profile-controls.slint
 msgid "{} · in {}"
 msgstr "{} · dans {}"
+
+#: ui/components/profile-controls.slint
+msgid "Choose a profile for {}"
+msgstr "Choisissez un profil pour {}"
 
 #: ui/components/profile-controls.slint
 msgid "Choose profile"
@@ -8628,7 +9580,7 @@ msgstr "l’une de ces conditions"
 msgid "New rule"
 msgstr "Nouvelle règle"
 
-#: ui/components/rule-editor.slint ui/dialogs/settings-dialog.slint
+#: ui/components/rule-editor.slint
 msgid "Edit rule"
 msgstr "Modifier la règle"
 
@@ -8882,10 +9834,6 @@ msgstr "ou"
 msgid "{0}, no shortcut"
 msgstr "{0}, aucun raccourci"
 
-#: ui/components/settings-components.slint ui/views/mail-list-pane.slint
-msgid "{}, {}"
-msgstr "{} – {}"
-
 #: ui/components/settings-components.slint
 msgid "Change shortcut"
 msgstr "Modifier le raccourci"
@@ -8905,6 +9853,22 @@ msgstr "Rétablir {} par défaut"
 #: ui/components/sidebar-controls.slint ui/menu-bar.slint
 msgid "Mark all as read…"
 msgstr "Tout marquer comme lu…"
+
+#: ui/components/sidebar-controls.slint
+msgid "Add to Favorites"
+msgstr "Ajouter aux favoris"
+
+#: ui/components/sidebar-controls.slint
+msgid "Remove from Favorites"
+msgstr "Retirer des favoris"
+
+#: ui/components/sidebar-controls.slint
+msgid "Move up"
+msgstr "Monter"
+
+#: ui/components/sidebar-controls.slint
+msgid "Move down"
+msgstr "Descendre"
 
 #: ui/components/sidebar-controls.slint
 msgid "New subfolder"
@@ -8957,14 +9921,6 @@ msgstr "Supprimer le libellé de {}"
 #: ui/components/sidebar-controls.slint
 msgid "Edit saved search…"
 msgstr "Modifier la recherche enregistrée…"
-
-#: ui/components/sidebar-controls.slint
-msgid "Move up"
-msgstr "Monter"
-
-#: ui/components/sidebar-controls.slint
-msgid "Move down"
-msgstr "Descendre"
 
 #: ui/components/sidebar-controls.slint
 msgid "Delete saved search…"
@@ -9041,6 +9997,17 @@ msgstr "Rechercher un dossier ou un libellé"
 msgid "Clear folder filter"
 msgstr "Supprimer le filtre des dossiers"
 
+#: ui/components/sidebar.slint ui/dialogs/move-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/folder-visibility.slint
+#: ui/views/files-view.slint
+msgid "Folders"
+msgstr "Dossiers"
+
+#: ui/components/sidebar.slint
+msgctxt "favorite folders"
+msgid "Favorites"
+msgstr "Favoris"
+
 #: ui/components/sidebar.slint ui/views/contacts-view.slint
 #: ui/views/files-view.slint
 msgid "ALL ACCOUNTS"
@@ -9050,7 +10017,8 @@ msgstr "TOUS MES COMPTES"
 msgid "All Inboxes"
 msgstr "Ensemble des boîtes de réception"
 
-#: ui/components/sidebar.slint ui/views/mail-reading-pane.slint
+#: ui/components/sidebar.slint ui/dialogs/settings-dialog.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Labels"
 msgstr "Libellés"
 
@@ -9242,26 +10210,6 @@ msgid "Dark · Primary button text"
 msgstr "Sombre · Texte des boutons principaux"
 
 #: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
-msgid "Theme"
-msgstr "Apparence"
-
-#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
-msgid "Color scheme"
-msgstr "Schéma de couleurs"
-
-#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
-msgid "System"
-msgstr "Suivre le système"
-
-#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
-msgid "Dark"
-msgstr "Mode sombre"
-
-#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
-msgid "Palette"
-msgstr "Palette"
-
-#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
 #: ui/menu-bar.slint
 msgid "Default"
 msgstr "Par défaut"
@@ -9277,6 +10225,10 @@ msgstr "Personnalisée"
 #: ui/components/theme-editor.slint
 msgid "Custom palette"
 msgstr "Palette sur mesure"
+
+#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
+msgid "Dark"
+msgstr "Mode sombre"
 
 #: ui/components/theme-editor.slint
 msgid "Unsaved changes"
@@ -9306,6 +10258,22 @@ msgstr "Couleur du texte"
 msgid "Border"
 msgstr "Couleur de bordure"
 
+#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
+msgid "Theme"
+msgstr "Apparence"
+
+#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
+msgid "Color scheme"
+msgstr "Schéma de couleurs"
+
+#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
+msgid "System"
+msgstr "Système"
+
+#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
+msgid "Palette"
+msgstr "Palette"
+
 #: ui/components/theme-editor.slint
 msgid "Checked text contrast meets 4.5:1 · minimum {}:1"
 msgstr "Contraste du texte vérifié, conforme à 4,5:1 · au minimum {} : 1"
@@ -9327,16 +10295,20 @@ msgid "Reset this palette"
 msgstr "Réinitialiser la palette"
 
 #: ui/components/theme-editor.slint
-msgid "Revert"
-msgstr "Annuler les changements"
-
-#: ui/components/theme-editor.slint
 msgid "Save palette"
 msgstr "Enregistrer cette palette"
+
+#: ui/components/theme-editor.slint
+msgid "Revert"
+msgstr "Annuler les changements"
 
 #: ui/components/time-field.slint
 msgid "Enter a time such as {}"
 msgstr "Saisissez une heure comme {}"
+
+#: ui/components/workspace-layout.slint
+msgid "Sidebar width"
+msgstr "Largeur de la barre latérale"
 
 #: ui/components/workspace-layout.slint
 msgid "Newest first"
@@ -9386,10 +10358,22 @@ msgstr "Ajuster à la fenêtre"
 msgid "Fit to width"
 msgstr "Adapter à la largeur"
 
-#. The words on a scanner the app draws itself, as on iOS.
+#. The words on a scanner or a scan menu the app shows itself.
 #: ui/device-sync.slint
 msgid "Scan the QR code your other device shows."
 msgstr "Scannez le code QR qu’affiche votre autre appareil."
+
+#: ui/device-sync.slint
+msgid "Scan QR code"
+msgstr "Scanner le code QR"
+
+#: ui/device-sync.slint
+msgid "Take a photo"
+msgstr "Prendre une photo"
+
+#: ui/device-sync.slint
+msgid "Choose a picture"
+msgstr "Choisir une image"
 
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "Unnamed device"
@@ -9611,10 +10595,6 @@ msgstr ""
 #: ui/device-sync.slint
 msgid "Enter code"
 msgstr "Saisir le code"
-
-#: ui/device-sync.slint
-msgid "Scan QR code"
-msgstr "Scanner le code QR"
 
 #: ui/device-sync.slint
 msgid "Show QR code"
@@ -9847,6 +10827,13 @@ msgstr ""
 "Le scanner de codes QR n'a pas démarré. Réessayez ou utilisez plutôt un code."
 
 #: ui/device-sync.slint
+msgid ""
+"There's no QR code in that picture. Try again with the whole code in view."
+msgstr ""
+"Cette image ne contient aucun code QR. Réessayez en gardant tout le code "
+"visible."
+
+#: ui/device-sync.slint
 msgid "Code redeemed"
 msgstr "Code utilisé"
 
@@ -9952,10 +10939,6 @@ msgstr ""
 #: ui/device-sync.slint
 msgid "Save as file"
 msgstr "Enregistrer comme fichier"
-
-#: ui/device-sync.slint
-msgid "Could not save the file: {}"
-msgstr "Impossible d’enregistrer le fichier : {}"
 
 #: ui/device-sync.slint
 msgid "I saved it"
@@ -10179,6 +11162,10 @@ msgstr "Bloquer"
 msgid "Join meeting"
 msgstr "Rejoindre la réunion"
 
+#: ui/dialogs/calendar-details-dialog.slint
+msgid "COLOR"
+msgstr "COULEUR"
+
 #: ui/dialogs/calendar-details-dialog.slint ui/views/contacts-view.slint
 msgid "EMAIL"
 msgstr "E-MAIL"
@@ -10202,10 +11189,6 @@ msgid "Reminders are for every event in the series."
 msgstr "Les rappels concernent chaque événement de la série."
 
 #: ui/dialogs/calendar-details-dialog.slint
-msgid "MY RESPONSE"
-msgstr "MA RÉPONSE"
-
-#: ui/dialogs/calendar-details-dialog.slint
 msgid "Answer for only this event, or for every event in the series?"
 msgstr ""
 "Répondre seulement pour cet événement, ou pour tous les événements de la "
@@ -10220,6 +11203,14 @@ msgstr "Cet événement"
 #: ui/dialogs/calendar-event-dialog.slint
 msgid "All events"
 msgstr "Tous les événements"
+
+#: ui/dialogs/calendar-details-dialog.slint
+msgid "RESPONSE"
+msgstr "RÉPONSE"
+
+#: ui/dialogs/calendar-details-dialog.slint
+msgid "MY RESPONSE"
+msgstr "MA RÉPONSE"
 
 #: ui/dialogs/calendar-details-dialog.slint
 msgid "Close calendar details"
@@ -10244,6 +11235,11 @@ msgstr "Outlook"
 #: ui/dialogs/calendar-details-dialog.slint
 msgid "Local"
 msgstr "Calendrier local"
+
+#: ui/dialogs/calendar-details-dialog.slint
+msgctxt "a calendar on the web"
+msgid "Subscription"
+msgstr "Abonnement"
 
 #: ui/dialogs/calendar-details-dialog.slint
 msgid "CalDAV"
@@ -10354,6 +11350,11 @@ msgstr ""
 "que vous la réactiviez dans les Paramètres."
 
 #: ui/dialogs/calendar-event-dialog.slint
+msgid "You don't have permission to invite people in this calendar."
+msgstr ""
+"Vous n’avez pas l’autorisation d’inviter des personnes dans cet agenda."
+
+#: ui/dialogs/calendar-event-dialog.slint
 msgid "FROM"
 msgstr "DU"
 
@@ -10425,21 +11426,102 @@ msgstr "Modifier uniquement cet événement ou tous ceux de la série ?"
 msgid "Events changed on their own keep those changes."
 msgstr "Les événements modifiés d'eux-mêmes conservent ces modifications."
 
-#: ui/dialogs/calendar-event-dialog.slint
-msgid "Discard event changes?"
-msgstr "Abandonner les modifications de l'événement ?"
+#: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/contact-import-dialog.slint
+msgid "Importing…"
+msgstr "Importation…"
 
-#: ui/dialogs/calendar-event-dialog.slint
-msgid "The event has not been saved."
-msgstr "L'événement n'a pas été enregistré."
+#: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/contact-import-dialog.slint ui/dialogs/import-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Import"
+msgstr "Importer"
 
-#: ui/dialogs/calendar-event-dialog.slint
-msgid "Discard changes"
-msgstr "Abandonner les modifications"
+#: ui/dialogs/calendar-files-dialog.slint
+msgid "Exporting…"
+msgstr "Exportation…"
 
-#: ui/dialogs/calendar-event-dialog.slint
-msgid "Keep editing"
-msgstr "Continuer la modification"
+#: ui/dialogs/calendar-files-dialog.slint ui/dialogs/settings-dialog.slint
+msgid "Export"
+msgstr "Exporter un fichier"
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid "{n} event can't go to Outlook and stays on this device"
+msgid_plural "{n} events can't go to Outlook and stay on this device"
+msgstr[0] ""
+"{n} événement ne peut pas aller dans Outlook et reste sur cet appareil"
+msgstr[1] ""
+"{n} événements ne peuvent pas aller dans Outlook et restent sur cet appareil"
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid ""
+"Events the calendar already has stay as they are. Guests aren't imported, so "
+"nobody gets an email."
+msgstr ""
+"Les événements déjà présents dans l’agenda restent tels quels. Les invités "
+"ne sont pas importés, donc personne ne reçoit d’e-mail."
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid ""
+"This device has an Outlook calendar's events from about 3 months before you "
+"added it to about a year ahead. These are saved to an ICS file, with their "
+"guests and notes."
+msgstr ""
+"Cet appareil contient les événements d’un agenda Outlook, d’environ 3 mois "
+"avant son ajout à environ un an après. Ils sont enregistrés dans un fichier "
+"ICS, avec leurs invités et leurs notes."
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid ""
+"The events of this calendar are saved to an ICS file, with their guests and "
+"notes."
+msgstr ""
+"Les événements de cet agenda sont enregistrés dans un fichier ICS, avec "
+"leurs invités et leurs notes."
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Subscribe to a calendar"
+msgstr "S’abonner à un agenda"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Address, such as webcal://… or https://…"
+msgstr "Adresse, p. ex. webcal://… ou https://…"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Public holidays in…"
+msgstr "Jours fériés en…"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Public holidays come from Google."
+msgstr "Les jours fériés proviennent de Google."
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Name (optional)"
+msgstr "Nom (facultatif)"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Username"
+msgstr "Identifiant"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/network.slint
+#: ui/views/onboarding-view.slint
+msgid "Password"
+msgstr "Mot de passe"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Couldn't reach the calendar's server. Try again later."
+msgstr "Impossible d’atteindre le serveur de l’agenda. Réessayez plus tard."
+
+#: ui/dialogs/calendar-subscription-dialog.slint ui/link-services.slint
+msgid "Sign in"
+msgstr "Se connecter"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgctxt "a calendar on the web"
+msgid "Subscribe"
+msgstr "S’abonner"
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Copy the sign-in link and open it in your browser."
@@ -10540,7 +11622,7 @@ msgstr "Activer la recherche dans l'annuaire"
 msgid "Write email"
 msgstr "Écrire un e-mail"
 
-#: ui/dialogs/company-directory-dialog.slint
+#: ui/dialogs/company-directory-dialog.slint ui/views/mail-reading-pane.slint
 msgid "Add to contacts"
 msgstr "Ajouter aux contacts"
 
@@ -10590,15 +11672,6 @@ msgstr "Les nouveaux contacts vont dans {}."
 msgid "New contacts are saved on this device."
 msgstr "Les nouveaux contacts sont enregistrés sur cet appareil."
 
-#: ui/dialogs/contact-import-dialog.slint
-msgid "Importing…"
-msgstr "Importation…"
-
-#: ui/dialogs/contact-import-dialog.slint ui/dialogs/import-dialog.slint
-#: ui/dialogs/settings-dialog.slint
-msgid "Import"
-msgstr "Importer un fichier"
-
 #: ui/dialogs/delete-question.slint
 msgid "Delete label?"
 msgstr "Supprimer le libellé ?"
@@ -10614,6 +11687,10 @@ msgstr "Supprimer l'agenda ?"
 #: ui/dialogs/delete-question.slint
 msgid "Delete saved search?"
 msgstr "Supprimer la recherche enregistrée ?"
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete signature?"
+msgstr "Supprimer la signature ?"
 
 #: ui/dialogs/delete-question.slint
 msgid "Delete folder?"
@@ -10668,6 +11745,14 @@ msgstr ""
 "place."
 
 #: ui/dialogs/delete-question.slint
+msgid ""
+"“{}” will be deleted from this account. Messages you have already written "
+"keep it."
+msgstr ""
+"« {} » sera supprimée de ce compte. Les messages que vous avez déjà écrits "
+"la conservent."
+
+#: ui/dialogs/delete-question.slint
 msgid "Delete “{}” and its contents from this device? This can't be undone."
 msgstr ""
 "Supprimer « {} » et son contenu de cet appareil ? Cette action est "
@@ -10676,6 +11761,53 @@ msgstr ""
 #: ui/dialogs/delete-question.slint
 msgid "Delete “{}” and its contents from the mail server?"
 msgstr "Effacer « {} » et son contenu du serveur de messagerie ?"
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard event changes?"
+msgstr "Abandonner les modifications de l'événement ?"
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this contact?"
+msgstr "Abandonner les modifications de ce contact ?"
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this template?"
+msgstr "Abandonner les modifications de ce modèle ?"
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this profile?"
+msgstr "Abandonner les modifications de ce profil ?"
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this rule?"
+msgstr "Abandonner les modifications de cette règle ?"
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this signature?"
+msgstr "Abandonner les modifications de cette signature ?"
+
+#: ui/dialogs/discard-question.slint
+msgid "The event has not been saved."
+msgstr "L'événement n'a pas été enregistré."
+
+#. An AI agent wrote the rule, and it is stored nowhere yet.
+#: ui/dialogs/discard-question.slint
+msgid "The rule has not been saved."
+msgstr "La règle n’a pas été enregistrée."
+
+#: ui/dialogs/discard-question.slint
+msgid "What you changed since it was last saved won't be kept."
+msgstr ""
+"Ce que vous avez modifié depuis le dernier enregistrement ne sera pas "
+"conservé."
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes"
+msgstr "Abandonner les modifications"
+
+#: ui/dialogs/discard-question.slint
+msgid "Keep editing"
+msgstr "Continuer la modification"
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Rename label"
@@ -10946,22 +12078,18 @@ msgstr[1] ""
 "utilisent un autre serveur d’envoi."
 
 #: ui/dialogs/import-dialog.slint
+msgid "Replies will come to this address, not to {}."
+msgstr "Les réponses arriveront à cette adresse, et non à {}."
+
+#: ui/dialogs/import-dialog.slint
 msgid "A signature stored in a file outside the profile was not imported."
 msgstr ""
 "Une signature stockée dans un fichier en dehors du profil n’a pas été "
 "importée."
 
 #: ui/dialogs/import-dialog.slint
-msgid "A signature larger than 32 KB was not imported."
-msgstr "Une signature de plus de 32 Ko n’a pas été importée."
-
-#: ui/dialogs/import-dialog.slint
-msgid "The file could not be read: {}"
-msgstr "Impossible de lire le fichier : {}"
-
-#: ui/dialogs/import-dialog.slint
-msgid "The settings file is too large."
-msgstr "Le fichier de réglages est trop volumineux."
+msgid "A signature larger than {} KiB was not imported."
+msgstr "Une signature de plus de {} Kio n’a pas été importée."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -11015,6 +12143,15 @@ msgstr ""
 "dossier de profil lui-même pour l’importer."
 
 #: ui/dialogs/import-dialog.slint
+msgid ""
+"Accounts, signatures and templates were restored, but not all preferences: "
+"{}. Restore the same backup again to add the rest."
+msgstr ""
+"Les comptes, les signatures et les modèles ont été restaurés, mais pas "
+"toutes les préférences : {}. Restaurez à nouveau la même sauvegarde pour "
+"ajouter le reste."
+
+#: ui/dialogs/import-dialog.slint
 msgid "The backup could not be restored: {}"
 msgstr "La restauration de la sauvegarde a échoué : {}"
 
@@ -11029,6 +12166,10 @@ msgstr ""
 #: ui/dialogs/import-dialog.slint
 msgid "Import failed: {}"
 msgstr "Échec de l’importation : {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Backup partly restored"
+msgstr "Sauvegarde restaurée en partie"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Could not import accounts"
@@ -11110,6 +12251,10 @@ msgid "Choose file…"
 msgstr "Choisir un fichier…"
 
 #: ui/dialogs/import-dialog.slint
+msgid "Restore backup"
+msgstr "Restaurer la sauvegarde"
+
+#: ui/dialogs/import-dialog.slint
 msgid "Next"
 msgstr "Suivant"
 
@@ -11132,12 +12277,20 @@ msgid "Choose accounts to import"
 msgstr "Choisir les comptes à importer"
 
 #: ui/dialogs/import-dialog.slint
+msgid "Review outgoing mail"
+msgstr "Vérifier les e-mails sortants"
+
+#: ui/dialogs/import-dialog.slint
 msgid "Choose mail to import"
 msgstr "Choisir les messages à importer"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Import stopped"
 msgstr "Importation arrêtée"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Backup restored"
+msgstr "Sauvegarde restaurée"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Import complete"
@@ -11207,6 +12360,104 @@ msgid "One message · {1} of {2}"
 msgid_plural "{0} messages · {1} of {2}"
 msgstr[0] "{0} message · {1} sur {2}"
 msgstr[1] "{0} messages · {1} sur {2}"
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Review which sender addresses to import and where replies go. You can add "
+"others later in Settings → Accounts."
+msgstr ""
+"Vérifiez les adresses d’expéditeur à importer et la destination des "
+"réponses. Vous pourrez en ajouter d’autres plus tard dans Paramètres → "
+"Comptes."
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Choose what to add automatically to mail you send. Copies you leave "
+"unchecked aren't restored."
+msgstr ""
+"Choisissez ce qui est ajouté automatiquement aux e-mails que vous envoyez. "
+"Les copies que vous ne cochez pas ne sont pas restaurées."
+
+#: ui/dialogs/import-dialog.slint
+msgid "Choose what to add automatically to mail you send."
+msgstr ""
+"Choisissez ce qui est ajouté automatiquement aux e-mails que vous envoyez."
+
+#: ui/dialogs/import-dialog.slint
+msgid "Send automatic copies from {}"
+msgstr "Envoyer des copies automatiques des e-mails de {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Copies of every message"
+msgstr "Copies de chaque message"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Copies when sending from {}"
+msgstr "Copies lors de l’envoi depuis {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Cc: {}"
+msgstr "Cc : {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Bcc: {}"
+msgstr "Cci : {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Display name: {}"
+msgstr "Nom affiché : {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Otherwise mail is sent from {}"
+msgstr "Sinon, les e-mails sont envoyés depuis {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} as the default sender for {1}"
+msgstr "Utiliser {0} comme expéditeur par défaut pour {1}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Import {0} as a sender for {1}"
+msgstr "Importer {0} comme expéditeur pour {1}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Default sender: {}"
+msgstr "Expéditeur par défaut : {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Sender: {}"
+msgstr "Expéditeur : {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Signatures are saved even if you leave them off. Pictures and formatting "
+"don't show here."
+msgstr ""
+"Les signatures sont enregistrées même si vous ne les cochez pas. Les images "
+"et la mise en forme ne s’affichent pas ici."
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} for all messages from {1}"
+msgstr "Utiliser la signature {0} pour tous les messages de {1}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} for new messages from {1}"
+msgstr "Utiliser la signature {0} pour les nouveaux messages de {1}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} for replies and forwards from {1}"
+msgstr "Utiliser la signature {0} pour les réponses et transferts de {1}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "All messages"
+msgstr "Pour tous les messages"
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"This signature is too long to show in full. It will be saved, and you can "
+"turn it on in Settings → Accounts → Signatures."
+msgstr ""
+"Cette signature est trop longue pour être affichée en entier. Elle sera "
+"enregistrée et vous pourrez l’activer dans Paramètres → Comptes → Signatures."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -11286,6 +12537,12 @@ msgid "No accounts were imported."
 msgstr "Aucun compte n’a été importé."
 
 #: ui/dialogs/import-dialog.slint
+msgid "One existing account kept its settings."
+msgid_plural "{n} existing accounts kept their settings."
+msgstr[0] "Un compte existant a conservé ses paramètres."
+msgstr[1] "{n} comptes existants ont conservé leurs paramètres."
+
+#: ui/dialogs/import-dialog.slint
 msgid "One account was already in Flectar Mail and was left unchanged."
 msgid_plural ""
 "{n} accounts were already in Flectar Mail and were left unchanged."
@@ -11337,6 +12594,48 @@ msgstr ""
 "reste."
 
 #: ui/dialogs/import-dialog.slint
+msgid "Added one signature."
+msgid_plural "Added {n} signatures."
+msgstr[0] "Une signature a été ajoutée."
+msgstr[1] "{n} signatures ont été ajoutées."
+
+#: ui/dialogs/import-dialog.slint
+msgid "Check one restored sender address in Settings before using it."
+msgid_plural ""
+"Check {n} restored sender addresses in Settings before using them."
+msgstr[0] ""
+"Vérifiez une adresse d’expéditeur restaurée dans Paramètres avant de "
+"l’utiliser."
+msgstr[1] ""
+"Vérifiez {n} adresses d’expéditeur restaurées dans Paramètres avant de les "
+"utiliser."
+
+#: ui/dialogs/import-dialog.slint
+msgid "Added one email template."
+msgid_plural "Added {n} email templates."
+msgstr[0] "Un modèle d’e-mail a été ajouté."
+msgstr[1] "{n} modèles d’e-mail ont été ajoutés."
+
+#: ui/dialogs/import-dialog.slint
+msgid "One signature wasn't added because its account has 20 already."
+msgid_plural ""
+"{n} signatures weren't added because their accounts have 20 already."
+msgstr[0] "Une signature n’a pas été ajoutée, car son compte en a déjà 20."
+msgstr[1] ""
+"{n} signatures n’ont pas été ajoutées, car leurs comptes en ont déjà 20 "
+"chacun."
+
+#: ui/dialogs/import-dialog.slint
+msgid "One sender address wasn't added because its account has 1,000 already."
+msgid_plural ""
+"{n} sender addresses weren't added because their accounts have 1,000 already."
+msgstr[0] ""
+"Une adresse d’expéditeur n’a pas été ajoutée, car son compte en a déjà 1 000."
+msgstr[1] ""
+"{n} adresses d’expéditeur n’ont pas été ajoutées, car leurs comptes en ont "
+"déjà 1 000 chacun."
+
+#: ui/dialogs/import-dialog.slint
 msgid "{} could not be imported: {}"
 msgstr "{} n’a pas pu être importé : {}"
 
@@ -11348,12 +12647,8 @@ msgstr "Certains messages de {} n’ont pas pu être lus : {}"
 msgid "Importing mail… {}%"
 msgstr "Importation des messages… {} %"
 
-#: ui/dialogs/import-dialog.slint ui/folder-visibility.slint
-msgid "Show"
-msgstr "Afficher"
-
-#: ui/dialogs/import-dialog.slint ui/views/files-view.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/dialogs/import-dialog.slint ui/views/mail-reading-pane.slint
+#: ui/views/transfers-page.slint
 msgid "Dismiss"
 msgstr "Masquer"
 
@@ -11433,14 +12728,10 @@ msgstr "Copier vers"
 msgid "Move to"
 msgstr "Déplacer vers"
 
+#. Many folders are found by searching, as the Move to list finds them.
 #: ui/dialogs/move-dialog.slint ui/folder-visibility.slint
 msgid "Search folders"
 msgstr "Rechercher des dossiers"
-
-#: ui/dialogs/move-dialog.slint ui/dialogs/settings-dialog.slint
-#: ui/folder-visibility.slint ui/views/files-view.slint
-msgid "Folders"
-msgstr "Répertoires"
 
 #: ui/dialogs/move-dialog.slint ui/folder-visibility.slint
 msgid "No matching folders"
@@ -11616,6 +12907,14 @@ msgstr ""
 "client vide."
 
 #: ui/dialogs/oauth-setup-dialog.slint
+msgid ""
+"To connect your calendar, enable the Google Calendar API and the CalDAV API "
+"too."
+msgstr ""
+"Pour connecter votre agenda, activez aussi l’API Google Calendar et l’API "
+"CalDAV."
+
+#: ui/dialogs/oauth-setup-dialog.slint
 msgid "Package name"
 msgstr "Nom du paquet"
 
@@ -11745,7 +13044,7 @@ msgstr "Fichiers joints"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Databases"
-msgstr "Bases de données internes"
+msgstr "Bases de données"
 
 #: ui/dialogs/settings-dialog.slint ui/mailbox-words.slint
 msgid "Other"
@@ -12336,6 +13635,10 @@ msgid "Add invitations to my calendar"
 msgstr "Ajouter les invitations à mon agenda"
 
 #: ui/dialogs/settings-dialog.slint
+msgid "subscribe calendar address webcal ics public holidays"
+msgstr "s’abonner abonnement agenda calendrier adresse webcal ics jours fériés"
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Remote images"
 msgstr "Images distantes"
 
@@ -12370,6 +13673,14 @@ msgstr "Police installée"
 #: ui/dialogs/settings-dialog.slint
 msgid "Write in a new window"
 msgstr "Rédiger dans une nouvelle fenêtre"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Reply under the open message"
+msgstr "Répondre sous le message ouvert"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Format Markdown as you type"
+msgstr "Mettre en forme le Markdown pendant la saisie"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "spelling spell check dictionary misspelled words"
@@ -12443,6 +13754,10 @@ msgstr "Continuer de fonctionner en arrière-plan"
 #: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/shortcuts.slint
 msgid "Quit Flectar Mail"
 msgstr "Quitter Flectar Mail"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Hide Dock icon in the background"
+msgstr "Masquer l’icône du Dock en arrière-plan"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Start automatically"
@@ -12549,11 +13864,11 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
-"translation translate languages foreign deepl libretranslate ai model ollama "
-"lm studio always never"
+"translation translate languages foreign deepl google microsoft azure "
+"libretranslate ai model ollama lm studio always never"
 msgstr ""
-"traduction traduire langues étranger deepl libretranslate ia modèle ollama "
-"lm studio toujours jamais"
+"traduction traduire langues étrangères deepl google microsoft azure "
+"libretranslate ia modèle ollama lm studio toujours jamais"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12995,6 +14310,27 @@ msgstr ""
 "leur propre fenêtre, pour que votre courrier reste visible."
 
 #: ui/dialogs/settings-dialog.slint
+msgid "A field below the message takes a short reply and sends it."
+msgstr ""
+"Un champ sous le message permet de saisir une réponse courte et de l’envoyer."
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"In replies and forwards, shows a button next to Send that also archives the "
+"conversation."
+msgstr ""
+"Dans les réponses et les transferts, affiche à côté d’Envoyer un bouton qui "
+"archive aussi la conversation."
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Turns marks such as **bold**, # Heading and [text](link) into formatting "
+"while you write."
+msgstr ""
+"Convertit les marques comme **gras**, # Titre et [texte](lien) en mise en "
+"forme pendant que vous écrivez."
+
+#: ui/dialogs/settings-dialog.slint
 msgid ""
 "Add a language in Windows Settings, under Time & language, to check spelling."
 msgstr ""
@@ -13101,6 +14437,14 @@ msgid ""
 msgstr ""
 "Fermer la fenêtre masque Flectar Mail pendant que le courrier continue de se "
 "synchroniser. Ouvrez à nouveau Flectar Mail pour retrouver sa fenêtre."
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Removes Flectar Mail from the Dock and app switcher while its windows are "
+"closed. Requires the menu bar icon."
+msgstr ""
+"Retire Flectar Mail du Dock et du sélecteur d’applications lorsque ses "
+"fenêtres sont fermées. Nécessite l’icône de la barre des menus."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -13548,6 +14892,14 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
+"Old mail stays in Trash and Junk of {}: the mail server can't delete single "
+"messages."
+msgstr ""
+"Les anciens messages restent dans la Corbeille et dans Indésirables de {} : "
+"le serveur de messagerie ne peut pas supprimer de messages un par un."
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
 "Manage connected mailboxes and add providers. Drag an account to change its "
 "order everywhere."
 msgstr ""
@@ -13587,18 +14939,16 @@ msgid "Delete profile"
 msgstr "Supprimer ce profil"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "For Gmail with an app password, use Add mail account."
-msgstr ""
-"Pour Gmail avec un mot de passe d'application, utilisez Ajouter un compte e-"
-"mail."
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Add mail account"
 msgstr "Ajouter un compte e-mail"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Cancel sign-in"
 msgstr "Annuler la connexion en cours"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Mail synchronization error: {}"
+msgstr "Échec de la synchronisation des messages : {}"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Couldn't check mail · Retrying automatically"
@@ -13672,10 +15022,6 @@ msgstr "Masquer les réglages du compte"
 #: ui/dialogs/settings-dialog.slint
 msgid "Show account settings"
 msgstr "Afficher les réglages du compte"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Mail synchronization error: {}"
-msgstr "Échec de la synchronisation des messages : {}"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Signatures"
@@ -13777,6 +15123,18 @@ msgstr "Désactivé quand le compte ne vérifie que sur votre demande."
 msgid "The server tells Flectar Mail of new mail as soon as it arrives."
 msgstr ""
 "Le serveur prévient Flectar Mail des nouveaux messages dès leur arrivée."
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"With this switch off, the account's mail still arrives but counts only in "
+"the sidebar."
+msgstr ""
+"Si cette option est désactivée, les messages du compte continuent d’arriver, "
+"mais le nombre de non lus n’apparaît que dans la barre latérale."
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Notifications are off for all accounts."
+msgstr "Les notifications sont désactivées pour tous les comptes."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Server timeout"
@@ -13916,7 +15274,7 @@ msgstr "Outlook Contacts"
 msgid "Google Contacts"
 msgstr "Google Contacts"
 
-#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/views/files-view.slint
 msgid "Disconnect"
 msgstr "Déconnecter le compte"
 
@@ -14100,15 +15458,12 @@ msgstr[1] ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
-"Passwords and OAuth tokens stay in the system keyring. A restored device "
-"asks you to sign in securely."
+"The backup is unencrypted and includes signatures, sender addresses and "
+"email templates. Passwords and OAuth tokens stay in the system keyring."
 msgstr ""
-"Les mots de passe et les jetons OAuth restent dans le trousseau du système. "
-"Un appareil restauré vous demandera de vous reconnecter en toute sécurité."
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Export"
-msgstr "Exporter un fichier"
+"La sauvegarde n’est pas chiffrée et contient les signatures, les adresses "
+"d’expéditeur et les modèles d’e-mail. Les mots de passe et les jetons OAuth "
+"restent dans le trousseau du système."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Delete all local data"
@@ -14276,10 +15631,6 @@ msgid "It asks GitHub, without any account or mail details."
 msgstr "Il interroge GitHub, sans aucun compte ni détail de messagerie."
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Check now"
-msgstr "Vérifier maintenant"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Credits"
 msgstr "Remerciements"
 
@@ -14294,6 +15645,10 @@ msgstr "Flectar"
 #: ui/dialogs/settings-dialog.slint
 msgid "Company website"
 msgstr "Site web de la société"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Contact us"
+msgstr "Nous contacter"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Open-source contributors"
@@ -14358,7 +15713,7 @@ msgstr "Fermer les sections de paramètres"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "CalDAV settings"
-msgstr "Paramètres CalDAV"
+msgstr "Paramètres CalDAV"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Discover new calendars."
@@ -14383,10 +15738,6 @@ msgid ""
 msgstr ""
 "Pour synchroniser un seul agenda, par exemple celui d’une boîte partagée, "
 "saisissez l’adresse propre à cet agenda."
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Username"
-msgstr "Identifiant"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Usually your email address"
@@ -14454,11 +15805,6 @@ msgstr "Adresse e-mail ou DOMAIN\\name"
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Password, app password, or API token"
 msgstr "Mot de passe, mot de passe applicatif ou jeton API"
-
-#: ui/dialogs/settings-dialog.slint ui/network.slint
-#: ui/views/onboarding-view.slint
-msgid "Password"
-msgstr "Mot de passe"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Password or app password"
@@ -14578,30 +15924,6 @@ msgstr "Enregistrer ce profil"
 #: ui/dialogs/settings-dialog.slint
 msgid "Could not save this profile. Check the name and try again."
 msgstr "Échec de l’enregistrement de ce profil. Vérifiez son nom et réessayez."
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Choose a profile for {}"
-msgstr "Choisissez un profil pour {}"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Folders of {}"
-msgstr "Dossiers de {}"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Shortcut for {}"
-msgstr "Raccourci pour {}"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Special folders of {}"
-msgstr "Dossiers spéciaux de {}"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Address books of {}"
-msgstr "Carnets d'adresses de {}"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Calendars of {}"
-msgstr "Agendas de {}"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Delete all local data?"
@@ -14726,6 +16048,14 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid "Messages on the mail server will not be deleted."
 msgstr "Les messages sur le serveur de messagerie ne seront pas effacés."
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Drafts that are only on this device and messages waiting to be sent will be "
+"deleted."
+msgstr ""
+"Les brouillons présents uniquement sur cet appareil et les messages en "
+"attente d’envoi seront supprimés."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Remove account"
@@ -14854,15 +16184,6 @@ msgstr ""
 "Gmail a besoin de vos clés d'application pour se connecter sur cet appareil. "
 "Enregistrez-les pour vous connecter."
 
-#: ui/dialogs/settings-dialog.slint
-msgid ""
-"Gmail can’t sign in with Google in this copy of the app. To use this account "
-"here, remove it and add it again with a Google app password."
-msgstr ""
-"Gmail ne peut pas se connecter avec Google dans cette copie de "
-"l'application. Pour utiliser ce compte ici, supprimez-le et ajoutez-le à "
-"nouveau avec un mot de passe d'application Google."
-
 #: ui/dialogs/shortcut-editor.slint
 msgid "Remove {0}"
 msgstr "Supprimer {0}"
@@ -14895,6 +16216,10 @@ msgid "Text fields copy, cut, paste and select all with this key."
 msgstr ""
 "Les champs de texte copient, coupent, collent et sélectionnent tout avec "
 "cette touche."
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "This key already does something while you write a message."
+msgstr "Cette touche a déjà une fonction pendant la rédaction d’un message."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid ""
@@ -14948,8 +16273,8 @@ msgid "The system uses this key."
 msgstr "Le système utilise cette touche."
 
 #: ui/dialogs/shortcut-editor.slint
-msgid "Keyboard shortcut"
-msgstr "Raccourci clavier"
+msgid "Shortcut for {}"
+msgstr "Raccourci pour {}"
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Press the keys for {0}"
@@ -15835,16 +17160,20 @@ msgstr "Annulé"
 
 #: ui/file-words.slint
 msgctxt ""
-"a change to stored files in the list of transfers: its number, what it is, "
-"the file, and where it stands"
-msgid "#{0} · {1} · {2} · {3}"
-msgstr "#{0} · {1} · {2} · {3}"
+"a change to stored files in the list of transfers: what it is, the folder, "
+"and where it stands"
+msgid "{0} · {1} · {2}"
+msgstr "{0} · {1} · {2}"
 
 #: ui/file-words.slint
 msgctxt ""
 "a change's line in the list of transfers, then how much of it was sent"
 msgid "{0} · {1}"
 msgstr "{0} · {1}"
+
+#: ui/folder-roles.slint
+msgid "Special folders of {}"
+msgstr "Dossiers spéciaux de {}"
 
 #: ui/folder-roles.slint
 msgid ""
@@ -15857,6 +17186,10 @@ msgstr ""
 #: ui/folder-roles.slint ui/folder-visibility.slint
 msgid "Reading the folders…"
 msgstr "Lecture des dossiers…"
+
+#: ui/folder-visibility.slint
+msgid "Folders of {}"
+msgstr "Dossiers de {}"
 
 #: ui/folder-visibility.slint
 msgid ""
@@ -15907,7 +17240,7 @@ msgstr "Activer {} ({})"
 msgid "Stop turning on {} ({})"
 msgstr "Annuler l’activation de {} ({})"
 
-#: ui/link-services.slint
+#: ui/link-services.slint ui/views/files-view.slint
 msgid "Finish signing in in your browser."
 msgstr "Terminez la connexion dans votre navigateur."
 
@@ -15922,10 +17255,6 @@ msgstr "Adresse du serveur, par exemple cloud.example.com"
 #: ui/link-services.slint
 msgid "Name you sign in with"
 msgstr "Nom utilisé pour la connexion"
-
-#: ui/link-services.slint
-msgid "Sign in"
-msgstr "Se connecter"
 
 #: ui/link-services.slint
 msgid "Sign in in the browser"
@@ -15968,13 +17297,82 @@ msgstr ""
 "Chaque lien Nextcloud ou ownCloud reçoit son propre mot de passe, que le "
 "message laisse de côté pour que vous le transmettiez autrement."
 
+#: ui/list-columns.slint ui/views/mail-list-pane.slint
+msgctxt "state of one message"
+msgid "Unread"
+msgstr "Non lus"
+
+#: ui/list-columns.slint ui/mailbox-words.slint ui/views/mail-list-pane.slint
+msgid "Starred"
+msgstr "Avec étoile"
+
+#: ui/list-columns.slint ui/views/mail-list-pane.slint
+msgid "Has attachments"
+msgstr "Avec fichiers joints"
+
+#: ui/list-columns.slint
+msgctxt "a column and what it says"
+msgid "{}: {}"
+msgstr "{} : {}"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Star"
+msgstr "Étoile"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Importance"
+msgstr "Importance"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Attachments"
+msgstr "Pièces jointes"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Sender"
+msgstr "Expéditeur"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Recipient"
+msgstr "Destinataire"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Subject"
+msgstr "Objet"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Date"
+msgstr "Date"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Size"
+msgstr "Taille"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Account"
+msgstr "Compte"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Folder"
+msgstr "Dossier"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Labels"
+msgstr "Libellés"
+
 #: ui/mailbox-words.slint
 msgid "Inbox"
 msgstr "Réception"
-
-#: ui/mailbox-words.slint ui/views/mail-list-pane.slint
-msgid "Starred"
-msgstr "Avec étoile"
 
 #: ui/mailbox-words.slint
 msgctxt "mailbox"
@@ -16095,6 +17493,11 @@ msgstr "Ouvrir dans une nouvelle fenêtre"
 msgid "Close window"
 msgstr "Fermer la fenêtre"
 
+#: ui/menu-bar.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Save as .eml…"
+msgstr "Enregistrer sous .eml…"
+
 #: ui/menu-bar.slint
 msgid "Print…"
 msgstr "Imprimer…"
@@ -16103,10 +17506,6 @@ msgstr "Imprimer…"
 msgctxt "menu in a Mac's menu bar"
 msgid "Edit"
 msgstr "Édition"
-
-#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-reading-pane.slint
-msgid "Find in message"
-msgstr "Chercher dans le message"
 
 #: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
 msgid "Search mail"
@@ -16147,6 +17546,14 @@ msgstr "Boîte aux lettres"
 msgctxt "menu in a Mac's menu bar"
 msgid "Message"
 msgstr "Message"
+
+#: ui/menu-bar.slint ui/quick-reply.slint ui/views/mail-reading-pane.slint
+msgid "Continue editing"
+msgstr "Poursuivre la modification"
+
+#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-reading-pane.slint
+msgid "Reply to list"
+msgstr "Répondre à la liste"
 
 #: ui/menu-bar.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
@@ -16192,6 +17599,11 @@ msgstr "Tout ramener au premier plan"
 msgctxt "menu in a Mac's menu bar"
 msgid "Help"
 msgstr "Aide"
+
+#. {} is one or more email addresses, separated by commas.
+#: ui/models.slint ui/views/mail-reading-pane.slint
+msgid "Reply to {}"
+msgstr "Répondre à {}"
 
 #: ui/network.slint
 msgid "Kind of proxy"
@@ -16468,6 +17880,14 @@ msgstr ""
 "DHE), que vous avez autorisé pour eux. Les connexions restent chiffrées, "
 "sans certaines protections du chiffrement actuel."
 
+#: ui/quick-reply.slint
+msgid "Your reply"
+msgstr "Votre réponse"
+
+#: ui/quick-reply.slint
+msgid "Write a reply"
+msgstr "Écrire une réponse"
+
 #: ui/read-receipts.slint
 msgid "{} asked to be notified when you read this message."
 msgstr "{} a demandé à être prévenu lorsque vous lisez ce message."
@@ -16565,10 +17985,6 @@ msgid ""
 msgstr ""
 "Les expéditeurs autorisés s'appliquent à tous vos comptes, et un domaine "
 "autorise toutes ses adresses."
-
-#: ui/remote-images.slint ui/shared-mailboxes.slint
-msgid "Add"
-msgstr "Ajouter"
 
 #: ui/remote-images.slint
 msgid ""
@@ -16678,6 +18094,14 @@ msgid "Check every account for new mail"
 msgstr "Vérifier les nouveaux messages de chaque compte"
 
 #: ui/shortcuts.slint
+msgid "Add or remove label {}"
+msgstr "Ajouter ou retirer le libellé {}"
+
+#: ui/shortcuts.slint
+msgid "Remove all labels"
+msgstr "Retirer tous les libellés"
+
+#: ui/shortcuts.slint
 msgid "Previous message"
 msgstr "Message précédent"
 
@@ -16698,8 +18122,12 @@ msgid "Select message"
 msgstr "Sélectionner le message"
 
 #: ui/shortcuts.slint
-msgid "Switch between list and message"
-msgstr "Basculer entre la liste et le message"
+msgid "Go to next pane"
+msgstr "Aller au volet suivant"
+
+#: ui/shortcuts.slint
+msgid "Go to previous pane"
+msgstr "Aller au volet précédent"
 
 #: ui/shortcuts.slint
 msgid "Reset zoom"
@@ -16746,6 +18174,10 @@ msgstr "Ce message est trop long pour être traduit."
 #: ui/translation.slint
 msgid "This message is already in {}."
 msgstr "Ce message est déjà en {}."
+
+#: ui/translation.slint
+msgid "Parts of this message weren't translated."
+msgstr "Certaines parties de ce message n’ont pas été traduites."
 
 #: ui/translation.slint
 msgid "The text changed while it was being translated. Translate it again."
@@ -16801,13 +18233,13 @@ msgstr "Réglages de traduction…"
 
 #: ui/translation.slint
 msgid ""
-"Translate messages in other languages with a service you choose. Nothing is "
-"sent until you translate a message, or ask for a language to be translated "
-"always."
+"Translate messages in other languages with a service you choose. None of "
+"your mail is sent until you translate a message, or ask for a language to be "
+"translated always."
 msgstr ""
-"Traduisez les messages dans d’autres langues avec le service de votre choix. "
-"Rien n’est envoyé tant que vous ne traduisez pas un message, ou ne demandez "
-"pas qu’une langue soit toujours traduite."
+"Traduisez les messages en d’autres langues avec le service de votre choix. "
+"Aucun de vos e-mails n’est envoyé avant que vous ne traduisiez un message ou "
+"ne demandiez qu’une langue soit toujours traduite."
 
 #: ui/translation.slint
 msgid "Service"
@@ -16832,6 +18264,26 @@ msgstr ""
 
 #: ui/translation.slint
 msgid ""
+"Microsoft Translator translates with your Azure Translator key and receives "
+"the text you translate. It doesn't store the text or use it for training."
+msgstr ""
+"Microsoft Translator traduit avec votre clé Azure Translator et reçoit le "
+"texte que vous traduisez. Il ne stocke pas le texte et ne l’utilise pas pour "
+"l’entraînement."
+
+#: ui/translation.slint
+msgid ""
+"Google Translate works with your Cloud Translation API key and receives the "
+"text you translate. Google holds it in memory only while it translates, and "
+"doesn't share it or use it for training."
+msgstr ""
+"Google Translate fonctionne avec votre clé d’API Cloud Translation et reçoit "
+"le texte que vous traduisez. Google le conserve en mémoire uniquement "
+"pendant qu’il traduit, et ne le partage pas et ne l’utilise pas pour "
+"l’entraînement."
+
+#: ui/translation.slint
+msgid ""
 "Your LibreTranslate server, or libretranslate.com with a key, receives the "
 "text you translate."
 msgstr ""
@@ -16851,12 +18303,16 @@ msgid "Messages aren't translated."
 msgstr "Les messages ne sont pas traduits."
 
 #: ui/translation.slint
-msgid "None"
-msgstr "Aucun"
+msgid "Google Translate"
+msgstr "Google Translate"
 
 #: ui/translation.slint
 msgid "AI model"
 msgstr "Modèle IA"
+
+#: ui/translation.slint
+msgid "Region, if your resource is regional"
+msgstr "Région, si votre ressource est régionale"
 
 #: ui/translation.slint
 msgid "Translates with {} on {}."
@@ -16877,6 +18333,10 @@ msgstr "Vérification du service…"
 #: ui/translation.slint
 msgid "The service is ready."
 msgstr "Le service est prêt."
+
+#: ui/translation.slint
+msgid "The translation service didn't accept the key or the region."
+msgstr "Le service de traduction n’a pas accepté la clé ni la région."
 
 #: ui/translation.slint
 msgid "The language translations are written in."
@@ -17023,14 +18483,6 @@ msgid "Add to favorites"
 msgstr "Ajouter à mes favoris"
 
 #: ui/views/contacts-view.slint
-msgid "Remove this suggestion?"
-msgstr "Effacer cette suggestion ?"
-
-#: ui/views/contacts-view.slint
-msgid "Delete this contact?"
-msgstr "Effacer ce contact ?"
-
-#: ui/views/contacts-view.slint
 msgid "Remove suggestion"
 msgstr "Enlever la suggestion"
 
@@ -17090,12 +18542,42 @@ msgid "Keep server version"
 msgstr "Conserver la version du serveur"
 
 #: ui/views/contacts-view.slint
+msgid "LAST NAME"
+msgstr "NOM"
+
+#: ui/views/contacts-view.slint
+msgid "FIRST NAME"
+msgstr "PRÉNOM"
+
+#: ui/views/contacts-view.slint
+msgid "MIDDLE NAME"
+msgstr "DEUXIÈME PRÉNOM"
+
+#: ui/views/contacts-view.slint
+msgid "SECOND LAST NAME"
+msgstr "DEUXIÈME NOM"
+
+#. What comes before a person's name, such as "Dr."
+#: ui/views/contacts-view.slint
+msgid "PREFIX"
+msgstr "PRÉFIXE"
+
+#. What comes after a person's name, such as "Jr."
+#: ui/views/contacts-view.slint
+msgid "SUFFIX"
+msgstr "SUFFIXE"
+
+#: ui/views/contacts-view.slint
 msgid "NAME"
 msgstr "NOM"
 
 #: ui/views/contacts-view.slint
 msgid "Full name"
 msgstr "Nom et prénom"
+
+#: ui/views/contacts-view.slint
+msgid "More name fields"
+msgstr "Plus de champs de nom"
 
 #: ui/views/contacts-view.slint
 msgid "Label"
@@ -17205,6 +18687,7 @@ msgstr "Pièces jointes des messages"
 msgid "Connect storage"
 msgstr "Connecter l’espace de stockage"
 
+#. A mailbox shared with the account has no OneDrive.
 #: ui/views/files-view.slint
 msgid "Server storage"
 msgstr "Stockage du serveur"
@@ -17266,8 +18749,16 @@ msgid "Upload a file or create a folder to get started."
 msgstr "Mettez en ligne un fichier ou créez un dossier pour commencer."
 
 #: ui/views/files-view.slint
+msgid "Connect OneDrive to browse and manage your files."
+msgstr "Connectez OneDrive pour parcourir et gérer vos fichiers."
+
+#: ui/views/files-view.slint
 msgid "Select an account and connect its storage."
 msgstr "Choisissez un compte et connectez son espace de stockage."
+
+#: ui/views/files-view.slint
+msgid "Connect OneDrive"
+msgstr "Connecter OneDrive"
 
 #: ui/views/files-view.slint
 msgid "Upload or create a folder"
@@ -17281,7 +18772,7 @@ msgstr "Charger plus"
 msgid "File list width"
 msgstr "Largeur de la liste de fichiers"
 
-#: ui/views/files-view.slint
+#: ui/views/files-view.slint ui/views/transfers-page.slint
 msgid "Back to files"
 msgstr "Revenir aux fichiers"
 
@@ -17318,6 +18809,22 @@ msgid "Clear displayed activity"
 msgstr "Effacer l’historique affiché"
 
 #: ui/views/files-view.slint
+msgid "This deletes the shortcut “{}”. What it leads to stays."
+msgstr "Cela supprime le raccourci « {} ». Ce vers quoi il mène ne change pas."
+
+#: ui/views/files-view.slint
+msgid ""
+"This deletes “{}” from a folder shared with you. Only its owner may be able "
+"to restore it."
+msgstr ""
+"Cela supprime « {} » d’un dossier partagé avec vous. Seul son propriétaire "
+"pourra peut-être le restaurer."
+
+#: ui/views/files-view.slint
+msgid "“{}” moves to the OneDrive recycle bin."
+msgstr "« {} » est déplacé dans la corbeille OneDrive."
+
+#: ui/views/files-view.slint
 msgid ""
 "This permanently deletes “{}” and all of its contents from storage. This "
 "cannot be undone."
@@ -17351,7 +18858,7 @@ msgstr "Nature"
 
 #: ui/views/files-view.slint
 msgid "Files and folders"
-msgstr "Fichiers et répertoires"
+msgstr "Fichiers et dossiers"
 
 #: ui/views/files-view.slint
 msgid "Size"
@@ -17430,6 +18937,15 @@ msgid "Destination folder"
 msgstr "Dossier cible"
 
 #: ui/views/files-view.slint
+msgid ""
+"Enter an email address to invite someone. Without one, you get a link that "
+"anyone can open without signing in until you remove it."
+msgstr ""
+"Saisissez une adresse e-mail pour inviter quelqu’un. Sans adresse, vous "
+"obtenez un lien que n’importe qui peut ouvrir sans se connecter jusqu’à ce "
+"que vous le supprimiez."
+
+#: ui/views/files-view.slint
 msgid "Enter the recipient’s principal URL on this server."
 msgstr "Saisissez l’URL de principal du destinataire sur ce serveur."
 
@@ -17477,7 +18993,7 @@ msgstr "Verrou commun"
 
 #: ui/views/files-view.slint
 msgid "Include folder contents"
-msgstr "Inclure le contenu des répertoires"
+msgstr "Inclure le contenu des dossiers"
 
 #: ui/views/files-view.slint
 msgid "Locks expire after 5 minutes unless renewed."
@@ -17554,6 +19070,10 @@ msgstr ""
 "serveur."
 
 #: ui/views/files-view.slint
+msgid "Create link"
+msgstr "Créer un lien"
+
+#: ui/views/files-view.slint
 msgid "Uses the selected account’s saved credentials."
 msgstr "Utilise les identifiants enregistrés du compte choisi."
 
@@ -17562,24 +19082,16 @@ msgid "Storage URL"
 msgstr "URL de stockage"
 
 #: ui/views/files-view.slint
-msgid "Transfers and operations"
-msgstr "Transferts et actions"
+msgid "Disconnect OneDrive?"
+msgstr "Déconnecter OneDrive ?"
 
 #: ui/views/files-view.slint
-msgid ""
-"Interrupted changes need review before retrying. Refresh storage and inspect "
-"the destination first."
-msgstr ""
-"Les changements interrompus doivent être examinés avant de réessayer. "
-"Actualisez le stockage et inspectez d’abord la destination."
-
-#: ui/views/files-view.slint
-msgid "Resume"
-msgstr "Reprendre le transfert"
-
-#: ui/views/files-view.slint
-msgid "Reviewed as completed"
-msgstr "Examiné et confirmé comme terminé"
+msgid "One waiting change will be dropped. Nothing changes in OneDrive."
+msgid_plural "{} waiting changes will be dropped. Nothing changes in OneDrive."
+msgstr[0] ""
+"Une modification en attente sera abandonnée. Rien ne change dans OneDrive."
+msgstr[1] ""
+"{} modifications en attente seront abandonnées. Rien ne change dans OneDrive."
 
 #: ui/views/mail-list-pane.slint
 msgid "Copied verification code {}"
@@ -17675,20 +19187,28 @@ msgid "Unread"
 msgstr "Non lus"
 
 #: ui/views/mail-list-pane.slint
-msgid "Has attachments"
-msgstr "Avec fichiers joints"
-
-#: ui/views/mail-list-pane.slint
 msgid "Show folders"
-msgstr "Afficher les répertoires"
+msgstr "Afficher les dossiers"
 
 #: ui/views/mail-list-pane.slint
 msgid "Hide folders"
-msgstr "Masquer les répertoires"
+msgstr "Masquer les dossiers"
 
 #: ui/views/mail-list-pane.slint
 msgid "An account can't check mail"
 msgstr "Un compte ne peut pas vérifier les messages"
+
+#: ui/views/mail-list-pane.slint
+msgid "Show as table"
+msgstr "Afficher en tableau"
+
+#: ui/views/mail-list-pane.slint
+msgid "Needs a wider window"
+msgstr "Nécessite une fenêtre plus large"
+
+#: ui/views/mail-list-pane.slint
+msgid "Show every folder like this"
+msgstr "Afficher tous les dossiers comme ceci"
 
 #: ui/views/mail-list-pane.slint
 msgid "Filter and sort mail"
@@ -17726,11 +19246,13 @@ msgstr "Ouvrir dans de nouveaux onglets"
 msgid "Open in new tab"
 msgstr "Ouvrir dans un autre onglet"
 
-#. Read out first for an unread message, as its dot comes first in the row.
-#: ui/views/mail-list-pane.slint
-msgctxt "state of one message"
-msgid "Unread"
-msgstr "Non lus"
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Stop ignoring conversation"
+msgstr "Ne plus ignorer la conversation"
+
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Ignore conversation"
+msgstr "Ignorer la conversation"
 
 #: ui/views/mail-list-pane.slint
 msgid "Profile: {}"
@@ -17751,6 +19273,11 @@ msgstr "A répondu"
 #: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "No reply yet"
 msgstr "Pas encore de réponse"
+
+#: ui/views/mail-list-pane.slint
+msgctxt "conversation"
+msgid "Ignored"
+msgstr "Ignorée"
 
 #: ui/views/mail-list-pane.slint
 msgid "{} messages in this conversation"
@@ -17788,6 +19315,18 @@ msgstr "Aucun message de cet appareil ne correspond."
 msgid "Rendering message…"
 msgstr "Affichage du message…"
 
+#: ui/views/mail-reading-pane.slint
+msgid "Open in contacts"
+msgstr "Ouvrir dans les contacts"
+
+#: ui/views/mail-reading-pane.slint
+msgid "Copy email address"
+msgstr "Copier l'adresse e-mail"
+
+#: ui/views/mail-reading-pane.slint
+msgid "Copy name and email address"
+msgstr "Copier le nom et l'adresse e-mail"
+
 #. A label: the addresses Reply sends an answer to.
 #: ui/views/mail-reading-pane.slint
 msgid "Reply to"
@@ -17800,6 +19339,11 @@ msgstr "Message de {}"
 #: ui/views/mail-reading-pane.slint
 msgid "You"
 msgstr "Vous"
+
+#. On the card of a message that was written and not sent.
+#: ui/views/mail-reading-pane.slint
+msgid "Draft"
+msgstr "Brouillon"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Show who it was sent to"
@@ -17835,34 +19379,16 @@ msgstr ""
 
 #. {} is one or more email addresses, separated by commas.
 #: ui/views/mail-reading-pane.slint
-msgid "Replies go to {}"
-msgstr "Les réponses sont envoyées à {}"
-
-#. {} is one or more email addresses, separated by commas.
-#: ui/views/mail-reading-pane.slint
 msgid "Replies go to another domain: {}"
 msgstr "Les réponses sont envoyées vers un autre domaine : {}"
-
-#. {} is one or more email addresses, separated by commas.
-#: ui/views/mail-reading-pane.slint
-msgid "Reply to {}"
-msgstr "Répondre à {}"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Copy email address"
-msgstr "Copier l'adresse e-mail"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Copy name and email address"
-msgstr "Copier le nom et l'adresse e-mail"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Close message"
 msgstr "Fermer le message"
 
 #: ui/views/mail-reading-pane.slint
-msgid "May have gone out. Check Sent first."
-msgstr "Est peut-être parti. Vérifiez d’abord Envoyés."
+msgid "May already have been sent"
+msgstr "Peut-être déjà envoyé"
 
 #. The send is tried again later. {} says why it hasn't gone out yet.
 #: ui/views/mail-reading-pane.slint
@@ -17880,10 +19406,6 @@ msgstr "Envoie {}"
 #: ui/views/mail-reading-pane.slint
 msgid "Reminds you {}"
 msgstr "Vous rappelle {}"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Continue editing"
-msgstr "Poursuivre la modification"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Manage labels"
@@ -17918,6 +19440,14 @@ msgid "View plain text"
 msgstr "Voir le texte brut"
 
 #: ui/views/mail-reading-pane.slint
+msgid "Undo text encoding repair"
+msgstr "Annuler la réparation de l’encodage du texte"
+
+#: ui/views/mail-reading-pane.slint
+msgid "Repair text encoding"
+msgstr "Réparer l’encodage du texte"
+
+#: ui/views/mail-reading-pane.slint
 msgid "Use message appearance"
 msgstr "Appliquer l’apparence des messages"
 
@@ -17942,8 +19472,20 @@ msgid "Create event…"
 msgstr "Créer un événement…"
 
 #: ui/views/mail-reading-pane.slint
+msgid "Save as template…"
+msgstr "Enregistrer comme modèle…"
+
+#: ui/views/mail-reading-pane.slint
 msgid "Unsubscribe…"
 msgstr "Se désabonner…"
+
+#: ui/views/mail-reading-pane.slint
+msgid "Open sender in contacts"
+msgstr "Ouvrir l’expéditeur dans les contacts"
+
+#: ui/views/mail-reading-pane.slint
+msgid "Add sender to contacts"
+msgstr "Ajouter l’expéditeur aux contacts"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Unblock sender"
@@ -17952,6 +19494,10 @@ msgstr "Débloquer l’expéditeur"
 #: ui/views/mail-reading-pane.slint
 msgid "Block sender…"
 msgstr "Bloquer l’expéditeur…"
+
+#: ui/views/mail-reading-pane.slint
+msgid "Ignore replies to this message"
+msgstr "Ignorer les réponses à ce message"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Create rule…"
@@ -17982,32 +19528,12 @@ msgid "Available labels"
 msgstr "Libellés disponibles"
 
 #: ui/views/mail-reading-pane.slint
-msgid "Smart category"
-msgstr "Catégorie automatique"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Edit label"
-msgstr "Modifier le libellé"
-
-#: ui/views/mail-reading-pane.slint
 msgid "No matching labels"
 msgstr "Aucun libellé correspondant"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Create label…"
 msgstr "Créer un libellé…"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Previous match"
-msgstr "Occurrence précédente"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Next match"
-msgstr "Occurrence suivante"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Close find"
-msgstr "Masquer la recherche"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Some images could not be loaded."
@@ -18018,18 +19544,14 @@ msgid "Retry images"
 msgstr "Relancer le chargement des images"
 
 #: ui/views/mail-reading-pane.slint
+msgid "Some images can't be shown here because of their size or number."
+msgstr ""
+"Certaines images ne peuvent pas être affichées ici en raison de leur taille "
+"ou de leur nombre."
+
+#: ui/views/mail-reading-pane.slint
 msgid "Reload message"
 msgstr "Recharger ce message"
-
-#: ui/views/mail-reading-pane.slint
-msgid ""
-"This message couldn't be downloaded. Check the connection and try again."
-msgstr ""
-"Ce message n'a pas pu être téléchargé. Vérifiez la connexion et réessayez."
-
-#: ui/views/mail-reading-pane.slint
-msgid "This message couldn't be downloaded."
-msgstr "Ce message n'a pas pu être téléchargé."
 
 #: ui/views/mail-reading-pane.slint
 msgid "Remote images were blocked to protect your privacy."
@@ -18057,8 +19579,8 @@ msgid "Blocked image"
 msgstr "Image non chargée"
 
 #: ui/views/mail-reading-pane.slint
-msgid "Image exceeds limits"
-msgstr "L’image excède les limites autorisées"
+msgid "Image can't be shown here"
+msgstr "L’image ne peut pas être affichée ici"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Image unavailable"
@@ -18092,7 +19614,7 @@ msgstr "Le message tel qu'il est arrivé"
 msgid "Save…"
 msgstr "Enregistrer…"
 
-#. A picture in the message, opened or saved like an attachment.
+#. A picture opens and saves like an attachment, or opens in the browser.
 #: ui/views/mail-reading-pane.slint
 msgid "Open image"
 msgstr "Ouvrir l'image"
@@ -18233,18 +19755,6 @@ msgid "Sync with another device"
 msgstr "Synchroniser avec un autre appareil"
 
 #: ui/views/onboarding-view.slint
-msgid "Connect Gmail"
-msgstr "Connecter Gmail"
-
-#: ui/views/onboarding-view.slint
-msgid ""
-"Use an app password created in your Google Account. Keep your regular Google "
-"password private."
-msgstr ""
-"Utilisez un mot de passe d'application créé dans votre compte Google. Gardez "
-"votre mot de passe Google habituel secret."
-
-#: ui/views/onboarding-view.slint
 msgid "Connect using JMAP for mail sync and sending."
 msgstr "Se connecter via JMAP pour synchroniser et envoyer les messages."
 
@@ -18268,16 +19778,8 @@ msgstr ""
 "Saisissez votre adresse e-mail pour rechercher les paramètres IMAP et SMTP."
 
 #: ui/views/onboarding-view.slint
-msgid "How to get an app password"
-msgstr "Comment obtenir un mot de passe d'application"
-
-#: ui/views/onboarding-view.slint
 msgid "Username (defaults to email)"
 msgstr "Identifiant (adresse e-mail par défaut)"
-
-#: ui/views/onboarding-view.slint
-msgid "Google app password"
-msgstr "Mot de passe d'application Google"
 
 #: ui/views/onboarding-view.slint
 msgid "Server address (optional)"
@@ -18295,9 +19797,92 @@ msgstr ""
 "Laissez vide pour le trouver avec Autodiscover à partir de votre domaine e-"
 "mail."
 
+#: ui/views/transfers-page.slint
+msgid "Resume"
+msgstr "Reprendre le transfert"
+
+#: ui/views/transfers-page.slint
+msgid "Reviewed as completed"
+msgstr "Examiné et confirmé comme terminé"
+
+#: ui/views/transfers-page.slint
+msgid "Transfers and operations"
+msgstr "Transferts et actions"
+
+#: ui/views/transfers-page.slint
+msgid "No transfers yet"
+msgstr "Aucun transfert pour l’instant"
+
+#: ui/views/transfers-page.slint
+msgid ""
+"A change that needs review may have gone through. Look in your storage "
+"before you make it again."
+msgstr ""
+"Une modification nécessitant une vérification a peut-être été effectuée. "
+"Vérifiez dans votre stockage avant de la refaire."
+
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Restaurer"
+
+#~ msgid "Switch between list and message"
+#~ msgstr "Basculer entre la liste et le message"
+
+#~ msgid "The settings file is too large."
+#~ msgstr "Le fichier de réglages est trop volumineux."
+
+#~ msgid ""
+#~ "Passwords and OAuth tokens stay in the system keyring. A restored device "
+#~ "asks you to sign in securely."
+#~ msgstr ""
+#~ "Les mots de passe et les jetons OAuth restent dans le trousseau du "
+#~ "système. Un appareil restauré vous demandera de vous reconnecter en toute "
+#~ "sécurité."
+
+#~ msgid "Could not attach the original's files: {}"
+#~ msgstr "Impossible d’ajouter les fichiers du message d’origine : {}"
+
+#~ msgid "Could not attach a forwarded message: {}"
+#~ msgstr "Impossible de joindre un message transféré : {}"
+
+#~ msgid "Remove {} to send the message."
+#~ msgstr "Retirez {} pour envoyer le message."
+
+#~ msgid "Queued operation #{}. Reconnect and review it in Transfers."
+#~ msgstr ""
+#~ "Opération n°{} en file d'attente. Reconnectez-vous et vérifiez-la dans "
+#~ "Transferts de fichiers."
+
+#~ msgid "Filters only affect this agenda."
+#~ msgstr "Les filtres ne concernent que cet agenda."
+
+#~ msgid "For Gmail with an app password, use Add mail account."
+#~ msgstr ""
+#~ "Pour Gmail avec un mot de passe d'application, utilisez Ajouter un compte "
+#~ "e-mail."
+
+#~ msgid ""
+#~ "Interrupted changes need review before retrying. Refresh storage and "
+#~ "inspect the destination first."
+#~ msgstr ""
+#~ "Les changements interrompus doivent être examinés avant de réessayer. "
+#~ "Actualisez le stockage et inspectez d’abord la destination."
+
+#~ msgid ""
+#~ "Your message may have gone out, but the mail server didn't confirm it. "
+#~ "Check Sent before you send it again."
+#~ msgstr ""
+#~ "Votre message est peut-être parti, mais le serveur de messagerie ne l’a "
+#~ "pas confirmé. Vérifiez les messages envoyés avant de l’envoyer à nouveau."
+
+#~ msgid "May have gone out. Check Sent first."
+#~ msgstr "Est peut-être parti. Vérifiez d’abord Envoyés."
+
+#~ msgid "Image exceeds limits"
+#~ msgstr "L’image excède les limites autorisées"
+
+#~ msgid "Align"
+#~ msgstr "Alignement"
 
 #~ msgid "Bold · Ctrl+B"
 #~ msgstr "Gras (Ctrl+B)"
@@ -18508,9 +20093,6 @@ msgstr "Restaurer"
 
 #~ msgid "Connect a domain you already own"
 #~ msgstr "Connecter un domaine que vous possédez déjà"
-
-#~ msgid "Create and manage mailboxes for your team"
-#~ msgstr "Créer et administrer les boîtes aux lettres de votre équipe"
 
 #~ msgid "New mailboxes appear in Flectar Mail automatically"
 #~ msgstr ""

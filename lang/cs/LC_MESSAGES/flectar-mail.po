@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-22 21:05+0000\n"
+"PO-Revision-Date: 2026-12-29 11:32+0000\n"
 "Last-Translator: Lukas Zlesak <lzlesak@gmail.com>\n"
 "Language-Team: Czech <https://translate.flectar.com/projects/flectar-mail/"
 "mail/cs/>\n"
@@ -131,26 +131,21 @@ msgstr "Adresa serveru je vyplněna z vlastní konfigurace {}."
 msgid "I checked this server and trust it"
 msgstr "Zkontroloval jsem tento server a důvěřuji mu"
 
+#: ui/address-books.slint
+msgid "Address books of {}"
+msgstr "Adresáře účtu {}"
+
 #: ui/address-books.slint ui/dialogs/settings-dialog.slint
 msgid "Address books"
 msgstr "Adresáře"
 
-#: ui/address-books.slint ui/calendars.slint
-#: ui/components/account-mail-preferences.slint ui/components/calendar.slint
-#: ui/components/composer-fields.slint ui/components/email-templates.slint
-#: ui/components/notice-toast.slint ui/components/profile-controls.slint
-#: ui/components/rule-editor.slint ui/components/search-picker.slint
-#: ui/device-sync.slint ui/dialogs/attachment-preview-dialog.slint
-#: ui/dialogs/calendar-details-dialog.slint
-#: ui/dialogs/company-directory-dialog.slint ui/dialogs/compose-dialog.slint
-#: ui/dialogs/import-dialog.slint ui/dialogs/move-dialog.slint
-#: ui/dialogs/rendering-info-dialog.slint ui/dialogs/settings-dialog.slint
-#: ui/dialogs/shortcut-editor.slint ui/dialogs/store-damage-dialog.slint
-#: ui/dialogs/unsubscribe-dialog.slint ui/dialogs/when-dialog.slint
-#: ui/folder-roles.slint ui/folder-visibility.slint ui/shared-mailboxes.slint
-#: ui/views/files-view.slint ui/window-chrome.slint
-msgid "Close"
-msgstr "Zavřít"
+#: ui/address-books.slint
+msgid ""
+"The address books shared along with this mailbox. Contacts only in address "
+"books that don't sync stay on the server."
+msgstr ""
+"Adresáře sdílené společně s touto poštovní schránkou. Kontakty, které se "
+"nacházejí pouze v adresářích, jež se nesynchronizují, zůstávají na serveru."
 
 #: ui/address-books.slint
 msgid ""
@@ -171,6 +166,14 @@ msgid "Sync"
 msgstr "Synchronizace"
 
 #: ui/address-books.slint
+msgid "No address books"
+msgstr "Žádné adresáře"
+
+#: ui/address-books.slint ui/dialogs/folder-dialog.slint
+msgid "New address book"
+msgstr "Nový adresář"
+
+#: ui/address-books.slint
 msgctxt "address book"
 msgid "Default"
 msgstr "Výchozí"
@@ -189,17 +192,9 @@ msgstr "Jen pro čtení"
 msgid "Sync {}"
 msgstr "Synchronizovat {}"
 
-#: ui/address-books.slint ui/calendars.slint
+#: ui/address-books.slint ui/calendars.slint ui/views/mail-reading-pane.slint
 msgid "Actions for {}"
 msgstr "Akce pro {}"
-
-#: ui/address-books.slint
-msgid "No address books"
-msgstr "Žádné adresáře"
-
-#: ui/address-books.slint ui/dialogs/folder-dialog.slint
-msgid "New address book"
-msgstr "Nový adresář"
 
 #: ui/address-books.slint ui/calendars.slint
 msgid "Rename…"
@@ -251,6 +246,7 @@ msgid "AI settings"
 msgstr "Nastavení umělé inteligence"
 
 #: ui/ai-summary.slint ui/components/account-status.slint
+#: ui/components/composer-actions.slint ui/components/email-composer.slint
 #: ui/dialogs/settings-dialog.slint ui/folder-refusals.slint
 #: ui/translation.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
@@ -433,18 +429,18 @@ msgstr "Co to vyžaduje"
 msgid "Make it shorter, keeping what matters."
 msgstr "Zkraťte to, ale zachovejte to podstatné."
 
-#: ui/ai.slint ui/certificate-trust.slint
-#: ui/components/account-mail-preferences.slint
+#: ui/ai.slint ui/app.slint ui/calendar-subscriptions.slint
+#: ui/certificate-trust.slint ui/components/account-mail-preferences.slint
 #: ui/components/composer-actions.slint ui/components/composer-controls.slint
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 #: ui/dialogs/shortcut-editor.slint ui/link-services.slint
 #: ui/older-encryption.slint ui/remote-images.slint ui/translation.slint
-#: ui/views/contacts-view.slint
 msgid "Remove"
 msgstr "Odebrat"
 
-#: ui/ai.slint ui/certificate-trust.slint ui/components/composer-controls.slint
-#: ui/older-encryption.slint ui/remote-images.slint ui/translation.slint
+#: ui/ai.slint ui/calendar-subscriptions.slint ui/certificate-trust.slint
+#: ui/components/composer-controls.slint ui/older-encryption.slint
+#: ui/remote-images.slint ui/translation.slint
 msgid "Remove {}"
 msgstr "Odebrat {}"
 
@@ -479,8 +475,7 @@ msgstr ""
 "Flectar Mail označuje; nic z toho, co umělá inteligence napíše, není "
 "odesláno, dokud zprávu sami neodešlete."
 
-#: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
-#: ui/menu-bar.slint
+#: ui/app-icon.slint ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Orange"
 msgstr "Oranžová"
 
@@ -493,18 +488,18 @@ msgstr "Grafitová"
 msgid "Light"
 msgstr "Světlá"
 
-#: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
-#: ui/menu-bar.slint ui/views/mail-reading-pane.slint
+#: ui/app-icon.slint ui/components/composer-actions.slint ui/menu-bar.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Blue"
 msgstr "Modrá"
 
-#: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
+#: ui/app-icon.slint ui/components/composer-actions.slint
 #: ui/components/theme-editor.slint ui/menu-bar.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Green"
 msgstr "Zelená"
 
-#: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
+#: ui/app-icon.slint ui/components/composer-actions.slint
 #: ui/components/theme-editor.slint ui/menu-bar.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Purple"
@@ -883,6 +878,11 @@ msgstr "Zatím neodpovězeno"
 msgid "(untitled event)"
 msgstr "(událost bez názvu)"
 
+#. Someone else's, of which only the time shows.
+#: ui/app.slint
+msgid "Private event"
+msgstr "Soukromá událost"
+
 #: ui/app.slint
 msgid "Recovered mail"
 msgstr "Obnovená pošta"
@@ -891,6 +891,11 @@ msgstr "Obnovená pošta"
 msgctxt "title of a collapsible section in a message"
 msgid "Details"
 msgstr "Detaily"
+
+#: ui/app.slint ui/components/email-composer.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Quoted text"
+msgstr "Citovaný text"
 
 #: ui/app.slint
 msgid "No conversation history"
@@ -928,8 +933,8 @@ msgstr[2] "{n} interakcí"
 msgid "New message"
 msgstr "Nová zpráva"
 
-#: ui/app.slint ui/reader-window.slint ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/app.slint ui/list-columns.slint ui/reader-window.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "(No subject)"
 msgstr "(Bez předmětu)"
 
@@ -979,10 +984,10 @@ msgstr[2] "{n} nepřečtených konverzací"
 msgid "Archive"
 msgstr "Archivovat"
 
+#. OneDrive keeps what is deleted in its recycle bin.
 #: ui/app.slint ui/components/account-mail-preferences.slint
 #: ui/components/email-templates.slint ui/dialogs/calendar-details-dialog.slint
-#: ui/dialogs/delete-question.slint ui/views/contacts-view.slint
-#: ui/views/files-view.slint
+#: ui/dialogs/delete-question.slint ui/views/files-view.slint
 msgid "Delete"
 msgstr "Smazat"
 
@@ -1170,6 +1175,10 @@ msgid "Link preference saved."
 msgstr "Preference odkazů uložena."
 
 #: ui/app.slint
+msgid "Reply preference saved."
+msgstr "Předvolba odpovědí byla uložena."
+
+#: ui/app.slint
 msgid "Shortcut preference saved."
 msgstr "Předvolba zkratky uložena."
 
@@ -1252,6 +1261,34 @@ msgstr "Označené zprávy"
 #: ui/app.slint
 msgid "Asked to send a draft"
 msgstr "Požádán o zaslání konceptu"
+
+#: ui/app.slint
+msgid "Listed rules"
+msgstr "Vypsaná pravidla"
+
+#: ui/app.slint
+msgid "Counted the mail a rule matches"
+msgstr "Spočítal počet e-mailů, které odpovídají pravidlu"
+
+#: ui/app.slint
+msgid "Wrote a rule for you to check"
+msgstr "Napsal pravidlo ke kontrole"
+
+#: ui/app.slint
+msgid "Wrote a change to a rule for you to check"
+msgstr "Napsal změnu pravidla ke kontrole"
+
+#: ui/app.slint
+msgid "{} wrote this rule. Check it, and save it only if it's right."
+msgstr ""
+"{} napsal toto pravidlo. Zkontrolujte jej a uložte, pouze pokud je správné."
+
+#: ui/app.slint
+msgid ""
+"{} wrote changes to this rule. Check it, and save it only if it's right."
+msgstr ""
+"{} provedl v tomto pravidle změny. Zkontrolujte je a uložte, pouze pokud "
+"jsou správné."
 
 #: ui/app.slint
 msgid ""
@@ -1429,6 +1466,10 @@ msgstr "Nepodařilo se uložit předvolbu aktualizací: {}"
 #: ui/app.slint
 msgid "Could not save the link preference: {}"
 msgstr "Nepodařilo se uložit předvolbu odkazu: {}"
+
+#: ui/app.slint
+msgid "Could not save the reply preference: {}"
+msgstr "Nepodařilo se uložit předvolbu pro odpovědi: {}"
 
 #: ui/app.slint
 msgid "Could not save the shortcut preference: {}"
@@ -1757,6 +1798,10 @@ msgid "Could not save the order of this list: {}"
 msgstr "Nepodařilo se uložit pořadí tohoto seznamu: {}"
 
 #: ui/app.slint
+msgid "Could not save the columns of this list: {}"
+msgstr "Nepodařilo se uložit sloupce tohoto seznamu: {}"
+
+#: ui/app.slint
 msgid "Profile changes require local mail data."
 msgstr "Změny profilu vyžadují místní poštovní data."
 
@@ -1838,15 +1883,41 @@ msgstr "Nepodařilo se otevřít odkaz: {}"
 
 #: ui/app.slint
 msgid "This email link is too long to open."
-msgstr "Tento odkaz v e-mailu je příliš dlouhý na to, aby šel otevřít."
+msgstr "Tento e-mailový odkaz je příliš dlouhý na to, aby šel otevřít."
 
 #: ui/app.slint
 msgid "Too many email links are waiting to open."
 msgstr "Příliš mnoho e-mailových odkazů čeká na otevření."
 
 #: ui/app.slint
-msgid "The email link will open when you close this message."
-msgstr "Odkaz v e-mailu se otevře, jakmile zavřete tuto zprávu."
+msgid "The email link will open when you close this."
+msgstr "E-mailový odkaz se otevře, jakmile toto zavřete."
+
+#: ui/app.slint
+msgid "The email link will open once this message's files are in."
+msgstr ""
+"E-mailový odkaz se otevře, jakmile budou soubory z této zprávy načteny."
+
+#: ui/app.slint
+msgid "What you shared will open when you close this."
+msgstr "To, co jste sdíleli, se otevře, jakmile toto zavřete."
+
+#: ui/app.slint
+msgid "What you shared will open once this message's files are in."
+msgstr ""
+"To, co jste sdíleli, se otevře, jakmile budou soubory z této zprávy načteny."
+
+#: ui/app.slint
+msgid "Attaching what you shared…"
+msgstr "Přikládání toho, co jste sdíleli…"
+
+#: ui/app.slint
+msgid "Nothing you shared could be added to this message."
+msgstr "Nic z toho, co jste sdíleli, nebylo možné do této zprávy přidat."
+
+#: ui/app.slint ui/dialogs/import-dialog.slint
+msgid "Add at most {} files at a time."
+msgstr "Přidejte najednou maximálně {} souborů."
 
 #: ui/app.slint
 msgid "The message you were writing was saved to Drafts."
@@ -2325,6 +2396,33 @@ msgstr "Nepodařilo se načíst zdroj zprávy: {}"
 msgid "Could not save the message: {}"
 msgstr "Zprávu se nepodařilo uložit: {}"
 
+#: ui/app.slint ui/components/account-mail-preferences.slint
+#: ui/dialogs/oauth-setup-dialog.slint ui/network.slint
+msgid "Saving…"
+msgstr "Ukládání…"
+
+#: ui/app.slint
+msgid "{0} message saved."
+msgid_plural "{0} messages saved."
+msgstr[0] "{0} zpráva uložena."
+msgstr[1] "{0} zprávy uloženy."
+msgstr[2] "{0} zpráv uloženo."
+
+#: ui/app.slint
+msgid "{0} message could not be fetched: {1}"
+msgid_plural "{0} messages could not be fetched: {1}"
+msgstr[0] "{0} zprávu se nepodařilo načíst: {1}"
+msgstr[1] "Nepodařilo se načíst {0} zprávy: {1}"
+msgstr[2] "Nepodařilo se načíst {0} zpráv: {1}"
+
+#: ui/app.slint
+msgid "Could not save the rest: {}"
+msgstr "Zbytek se nepodařilo uložit: {}"
+
+#: ui/app.slint
+msgid "This name is too long. Use up to {} characters."
+msgstr "Tento název je příliš dlouhý. Použijte maximálně {} znaků."
+
 #: ui/app.slint
 msgid "Copies saved."
 msgstr "Kopie uloženy."
@@ -2526,6 +2624,14 @@ msgid "Saved to contacts."
 msgstr "Uloženo do kontaktů."
 
 #: ui/app.slint
+msgid "This contact no longer exists."
+msgstr "Tento kontakt již neexistuje."
+
+#: ui/app.slint
+msgid "Could not open contact: {}"
+msgstr "Nepodařilo se otevřít kontakt: {}"
+
+#: ui/app.slint
 msgid "Could not delete: contact storage is unavailable."
 msgstr "Nelze smazat: úložiště kontaktů není k dispozici."
 
@@ -2546,17 +2652,84 @@ msgid "Local contact storage is still starting…"
 msgstr "Načítání místního úložiště kontaktů stále probíhá…"
 
 #: ui/app.slint
+msgid "This contact was deleted meanwhile. Save it to add it as a new contact."
+msgstr ""
+"Tento kontakt byl mezitím smazán. Uložte jej, abyste jej přidali jako nový "
+"kontakt."
+
+#: ui/app.slint
 msgid "Loading contacts…"
 msgstr "Načítání kontaktů…"
 
 #: ui/app.slint ui/components/calendar-agenda.slint
+#: ui/components/calendar.slint
 msgid "Local calendar"
 msgstr "Místní kalendář"
 
-#: ui/app.slint ui/components/calendar.slint ui/components/tab-overview.slint
-#: ui/components/workspace-navigation.slint
-#: ui/dialogs/calendar-event-dialog.slint ui/dialogs/settings-dialog.slint
-#: ui/menu-bar.slint
+#: ui/app.slint ui/dialogs/calendar-files-dialog.slint
+msgid "Import events"
+msgstr "Importovat události"
+
+#: ui/app.slint ui/dialogs/calendar-files-dialog.slint
+msgid "Export a calendar"
+msgstr "Exportovat kalendář"
+
+#: ui/app.slint
+msgid "Calendar files"
+msgstr "Soubory kalendáře"
+
+#: ui/app.slint
+msgid "No new events to import."
+msgstr "Žádné nové události k importu."
+
+#: ui/app.slint
+msgid "Imported one event."
+msgid_plural "Imported {0} events."
+msgstr[0] "Byla importována jedna událost."
+msgstr[1] "Importovány {0} události."
+msgstr[2] "Importováno {0} událostí."
+
+#: ui/app.slint ui/dialogs/calendar-files-dialog.slint
+msgid "{n} event can't be read and is left out"
+msgid_plural "{n} events can't be read and are left out"
+msgstr[0] "{n} událost nelze přečíst, a proto je vynechána"
+msgstr[1] "{n} události nelze načíst, a proto jsou vynechány"
+msgstr[2] "{n} událostí nelze přečíst, a proto je vynecháno"
+
+#: ui/app.slint
+msgid "No events found in this file."
+msgstr "V tomto souboru nebyly nalezeny žádné události."
+
+#: ui/app.slint ui/dialogs/import-dialog.slint
+msgid "This file is larger than {} MB."
+msgstr "Tento soubor je větší než {} MB."
+
+#: ui/app.slint
+msgid "Could not read the calendar file: {}"
+msgstr "Nepodařilo se načíst soubor kalendáře: {}"
+
+#: ui/app.slint
+msgid "This calendar has no events."
+msgstr "Tento kalendář neobsahuje žádné události."
+
+#: ui/app.slint
+msgid "Calendar exported."
+msgstr "Kalendář exportován."
+
+#: ui/app.slint
+msgid "Could not import events: {}"
+msgstr "Události se nepodařilo importovat: {}"
+
+#: ui/app.slint
+msgid "Could not export the calendar: {}"
+msgstr "Kalendář se nepodařilo exportovat: {}"
+
+#: ui/app.slint ui/calendar-subscriptions.slint ui/components/calendar.slint
+#: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
+#: ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint
 msgid "Calendar"
 msgstr "Kalendář"
 
@@ -2617,6 +2790,10 @@ msgid "Removed from your calendar."
 msgstr "Odstraněno z vašeho kalendáře."
 
 #: ui/app.slint
+msgid "Removed from the shared calendar."
+msgstr "Odstraněno ze sdíleného kalendáře."
+
+#: ui/app.slint
 msgid "Could not answer: {}"
 msgstr "Nebylo možné odpovědět: {}"
 
@@ -2659,6 +2836,10 @@ msgstr "Nepodařilo se odpovědět na požadavek potvrzení o přečtení: {}"
 #: ui/app.slint
 msgid "Could not show the message: {}"
 msgstr "Zprávu nebylo možné zobrazit: {}"
+
+#: ui/app.slint
+msgid "No better text encoding was found."
+msgstr "Nebylo nalezeno žádné lepší kódování textu."
 
 #: ui/app.slint
 msgid "Could not load the message: {}"
@@ -2719,12 +2900,19 @@ msgstr ""
 #: ui/app.slint
 msgid "Changed by AI. Check it before you send it. Undo restores your text."
 msgstr ""
-"Upraveno pomocí umělé inteligence. Před odesláním zkontrolujte. Funkce Zpět "
-"obnoví váš text."
+"Upraveno pomocí umělé inteligence. Před odesláním zkontrolujte. Funkce "
+"Vrátit zpět obnoví váš text."
 
 #: ui/app.slint
 msgid "The AI server found nothing to change."
 msgstr "Server s umělou inteligencí nenašel nic, co by bylo třeba změnit."
+
+#: ui/app.slint
+msgid ""
+"Translated into {}. Check it before you send it. Undo restores your text."
+msgstr ""
+"Přeloženo do jazyka {}. Před odesláním zkontrolujte. Funkce Vrátit zpět "
+"obnoví váš text."
 
 #: ui/app.slint
 msgid "System language"
@@ -2765,6 +2953,10 @@ msgid "Event saved on this device only. It will not sync to a calendar server."
 msgstr ""
 "Událost je uložena pouze v tomto zařízení. Nebude synchronizována se "
 "serverem kalendáře."
+
+#: ui/app.slint
+msgid "Event saved in a calendar you've hidden."
+msgstr "Událost uložena do kalendáře, který jste skryli."
 
 #: ui/app.slint
 msgid "Event saved. Changes are queued for its calendar server."
@@ -3039,16 +3231,32 @@ msgstr ""
 "potvrdí."
 
 #: ui/app.slint
-msgid "Message action failed: {}"
-msgstr "Akce se zprávou se nezdařila: {}"
+msgid "The mail server didn't make the change. It said: {}"
+msgstr "Poštovní server změnu neprovedl. Uvedl: {}"
+
+#: ui/app.slint
+msgid "The mail server didn't make the change."
+msgstr "Poštovní server změnu neprovedl."
 
 #: ui/app.slint
 msgid ""
-"Your message may have gone out, but the mail server didn't confirm it. Check "
-"Sent before you send it again."
+"The mail server didn't answer, so the change may not have been made. Try "
+"again later."
 msgstr ""
-"Vaše zpráva možná byla odeslána, ale poštovní server to nepotvrdil. Než ji "
-"odešlete znovu, zkontrolujte Odeslanou poštu."
+"Poštovní server neodpověděl, takže změna možná nebyla provedena. Zkuste to "
+"znovu později."
+
+#: ui/app.slint
+msgid ""
+"Trash wasn't emptied, because mail was moved there in the meantime. Empty "
+"Trash again to delete everything in it."
+msgstr ""
+"Koš nebyl vyprázdněn, protože do něj byly mezitím přesunuty e-maily. "
+"Vyprázdněte koš znovu, abyste odstranili vše, co v něm je."
+
+#: ui/app.slint
+msgid "Message action failed: {}"
+msgstr "Akce se zprávou se nezdařila: {}"
 
 #: ui/app.slint
 msgid "Message action failed: message is no longer available"
@@ -3061,6 +3269,13 @@ msgstr "Nemáte oprávnění tuto poštu měnit."
 #: ui/app.slint
 msgid "You don't have permission to change some of this mail."
 msgstr "Některé z těchto zpráv nemáte oprávnění měnit."
+
+#: ui/app.slint
+msgid ""
+"{} has no archive folder. To archive mail, create a folder named “{}” there."
+msgstr ""
+"{} nemá složku pro archivaci. Chcete-li poštu archivovat, vytvořte v něm "
+"složku s názvem „{}“."
 
 #: ui/app.slint
 msgid "Label added."
@@ -3176,13 +3391,9 @@ msgstr "Textové soubory"
 msgid "No folder to copy this mail to."
 msgstr "Neexistuje složka, do které by šla tato pošta zkopírovat."
 
-#: ui/app.slint
+#: ui/app.slint ui/components/composer-actions.slint
 msgid "Attaching the original's files…"
 msgstr "Přikládání souborů původní zprávy…"
-
-#: ui/app.slint
-msgid "Could not attach the original's files: {}"
-msgstr "Soubory původní zprávy se nepodařilo přiložit: {}"
 
 #: ui/app.slint
 msgid "Some of the original's files are over the 25 MB limit for attachments."
@@ -3317,6 +3528,11 @@ msgid "This can no longer be undone."
 msgstr "Toto už nelze vrátit zpět."
 
 #: ui/app.slint
+msgid "Could not undo. The mail was moved or deleted in the meantime."
+msgstr ""
+"Akci nebylo možné vrátit zpět. Zpráva byla mezitím přesunuta nebo smazána."
+
+#: ui/app.slint
 msgid "Could not undo: {}"
 msgstr "Vrácení zpět se nepodařilo: {}"
 
@@ -3351,6 +3567,21 @@ msgstr "Blokování se nepodařilo: {}"
 #: ui/app.slint
 msgid "Could not unblock: {}"
 msgstr "Odblokování se nepodařilo: {}"
+
+#: ui/app.slint
+msgid "Could not save the choice: {}"
+msgstr "Volbu se nepodařilo uložit: {}"
+
+#: ui/app.slint
+msgid "Conversation ignored."
+msgid_plural "{0} conversations ignored."
+msgstr[0] "Konverzace ignorována."
+msgstr[1] "{0} konverzace ignorovány."
+msgstr[2] "{0} konverzací ignorováno."
+
+#: ui/app.slint
+msgid "Replies to this message are ignored."
+msgstr "Odpovědi na tuto zprávu jsou ignorovány."
 
 #: ui/app.slint
 msgid "You can allow up to {} senders and domains."
@@ -3437,6 +3668,26 @@ msgid "Could not update label: {}"
 msgstr "Štítek se nepodařilo aktualizovat: {}"
 
 #: ui/app.slint
+msgid "Label added: {}"
+msgstr "Štítek přidán: {}"
+
+#: ui/app.slint
+msgid "Labels added: {}"
+msgstr "Přidané štítky: {}"
+
+#: ui/app.slint
+msgid "Label removed: {}"
+msgstr "Štítek odstraněn: {}"
+
+#: ui/app.slint
+msgid "Labels removed: {}"
+msgstr "Štítky odstraněny: {}"
+
+#: ui/app.slint
+msgid "A label was deleted in the meantime and can't be put back."
+msgstr "Mezitím byl štítek smazán a nelze jej obnovit."
+
+#: ui/app.slint
 msgid "Could not save label: {}"
 msgstr "Štítek se nepodařilo uložit: {}"
 
@@ -3509,6 +3760,14 @@ msgid "Could not print message: {}"
 msgstr "Zprávu se nepodařilo vytisknout: {}"
 
 #: ui/app.slint
+msgid "This message is still loading. Print it again in a moment."
+msgstr "Tato zpráva se stále načítá. Zkuste ji vytisknout znovu za chvíli."
+
+#: ui/app.slint ui/views/mail-reading-pane.slint
+msgid "This message couldn't be downloaded."
+msgstr "Tuto zprávu se nepodařilo stáhnout."
+
+#: ui/app.slint
 msgid "Opened the message in your browser."
 msgstr "Zpráva byla otevřena ve vašem prohlížeči."
 
@@ -3531,6 +3790,21 @@ msgstr "K úpravám lze znovu otevřít pouze koncepty."
 #: ui/app.slint
 msgid "Could not open draft: {}"
 msgstr "Koncept se nepodařilo otevřít: {}"
+
+#: ui/app.slint ui/views/mail-reading-pane.slint
+msgid ""
+"This message couldn't be downloaded. Check the connection and try again."
+msgstr ""
+"Tuto zprávu se nepodařilo stáhnout. Zkontrolujte připojení a zkuste to znovu."
+
+#: ui/app.slint ui/components/account-status.slint
+#: ui/components/composer-actions.slint
+msgid "Sign in again on this device to keep getting mail."
+msgstr "Přihlaste se na tomto zařízení znovu, abyste dál dostávali poštu."
+
+#: ui/app.slint
+msgid "Could not discard the draft: {}"
+msgstr "Nepodařilo se zahodit koncept: {}"
 
 #: ui/app.slint
 msgid "Could not open draft: invalid account identifier"
@@ -3602,7 +3876,7 @@ msgctxt "forwarded message header"
 msgid "Subject: {}"
 msgstr "Předmět: {}"
 
-#: ui/app.slint
+#: ui/app.slint ui/list-columns.slint
 msgctxt "forwarded message header"
 msgid "To: {}"
 msgstr "Komu: {}"
@@ -3640,6 +3914,14 @@ msgstr ""
 "Přidány přílohy: {}. Přeskočeno: {} (duplicitní, nečitelné nebo nad celkovým "
 "limitem 25 MB)."
 
+#: ui/app.slint ui/device-sync.slint
+msgid "Could not save the file: {}"
+msgstr "Soubor se nepodařilo uložit: {}"
+
+#: ui/app.slint ui/dialogs/import-dialog.slint
+msgid "The file could not be read: {}"
+msgstr "Soubor se nepodařilo přečíst: {}"
+
 #: ui/app.slint
 msgid "Attachment removed."
 msgstr "Příloha byla odebrána."
@@ -3664,12 +3946,13 @@ msgstr[1] "Přikládání {0} zpráv…"
 msgstr[2] "Přikládání {0} zpráv…"
 
 #: ui/app.slint
-msgid "Could not attach a forwarded message: {}"
-msgstr "Přeposílanou zprávu se nepodařilo přiložit: {}"
-
-#: ui/app.slint
 msgid "{} isn't a PNG, JPEG, GIF or WebP image."
 msgstr "{} není obrázek PNG, JPEG, GIF ani WebP."
+
+#. {} is one or more email addresses, separated by commas.
+#: ui/app.slint ui/dialogs/import-dialog.slint ui/views/mail-reading-pane.slint
+msgid "Replies go to {}"
+msgstr "Odpovědi jdou na {}"
 
 #: ui/app.slint
 msgid "Images and attachments can take up to 25 MB in all."
@@ -3750,8 +4033,49 @@ msgid "Message sent."
 msgstr "Zpráva byla odeslána."
 
 #: ui/app.slint
+msgid ""
+"{} is no longer shared with you. Unsent messages that were only on this "
+"device are now in Drafts."
+msgstr ""
+"{} s vámi již není sdíleno. Neodeslané zprávy, které byly pouze v tomto "
+"zařízení, se nyní nacházejí v Konceptech."
+
+#: ui/app.slint
+msgid ""
+"{} is no longer shared with you. Unsent messages that were only on this "
+"device are now in Drafts. One of them may have been sent already."
+msgstr ""
+"Položka {} s vámi již není sdílena. Neodeslané zprávy, které byly uloženy "
+"pouze v tomto zařízení, se nyní nacházejí v Konceptech. Je možné, že jedna z "
+"nich již byla odeslána."
+
+#: ui/app.slint ui/refused-recipients.slint
+msgid "Not delivered to {}"
+msgstr "Nedoručeno na {}"
+
+#: ui/app.slint ui/refused-recipients.slint
+msgid "Not delivered to {}: {}"
+msgstr "Nedoručeno na {}: {}"
+
+#: ui/app.slint
 msgid "Message was not sent: {} Your draft is preserved."
 msgstr "Zpráva nebyla odeslána: {} Váš koncept je zachován."
+
+#: ui/app.slint
+msgid ""
+"This message may already have been sent. If you send it again, it may arrive "
+"twice. Your draft is kept."
+msgstr ""
+"Tato zpráva již možná byla odeslána. Pokud ji odešlete znovu, může dorazit "
+"dvakrát. Váš koncept zůstává zachován."
+
+#: ui/app.slint
+msgid ""
+"“{}” may already have been sent. If you send it again, it may arrive twice. "
+"Your draft is kept."
+msgstr ""
+"„{}“ již možná bylo odesláno. Pokud jej odešlete znovu, může dorazit "
+"dvakrát. Váš koncept zůstává zachován."
 
 #: ui/app.slint
 msgid ""
@@ -3819,6 +4143,18 @@ msgid "Add a subject or message to the template."
 msgstr "Přidejte do šablony předmět nebo text zprávy."
 
 #: ui/app.slint
+msgid "Save or close the template you're editing first."
+msgstr "Nejprve uložte nebo zavřete šablonu, kterou právě upravujete."
+
+#: ui/app.slint
+msgid ""
+"An encrypted message can't be saved as a template, as templates are stored "
+"unencrypted."
+msgstr ""
+"Šifrovanou zprávu nelze uložit jako šablonu, protože šablony se ukládají "
+"nešifrované."
+
+#: ui/app.slint
 msgid "Email template saved."
 msgstr "Šablona e-mailu byla uložena."
 
@@ -3881,10 +4217,6 @@ msgstr "dostupné do {}"
 #: ui/app.slint
 msgid "password protected"
 msgstr "chráněno heslem"
-
-#: ui/app.slint
-msgid "Remove {} to send the message."
-msgstr "Chcete-li zprávu odeslat, odeberte {}."
 
 #: ui/app.slint
 msgid "Files over the 25 MB limit go as links."
@@ -4169,6 +4501,15 @@ msgstr ""
 "V této verzi aplikace se nelze do služby Gmail přihlásit pomocí účtu Google. "
 "Přidejte jej namísto toho pomocí hesla aplikace Google."
 
+#: ui/app.slint ui/dialogs/settings-dialog.slint
+msgid ""
+"Gmail can’t sign in with Google in this copy of the app. To use this account "
+"here, remove it and add it again with a Google app password."
+msgstr ""
+"V této verzi aplikace se nelze k Gmailu přihlásit pomocí účtu Google. Chcete-"
+"li tento účet v aplikaci používat, odeberte jej a znovu přidejte s použitím "
+"hesla aplikace Google."
+
 #: ui/app.slint
 msgid "Choose Gmail or Outlook OAuth."
 msgstr "Zvolte OAuth pro Gmail nebo Outlook."
@@ -4295,10 +4636,12 @@ msgstr[1] "{n} položky"
 msgstr[2] "{n} položek"
 
 #: ui/app.slint
-msgid "Queued operation #{}. Reconnect and review it in Transfers."
+msgid ""
+"This change waits for a connection. Once you are online again, resume it in "
+"Transfers."
 msgstr ""
-"Operace #{} zařazena do fronty. Znovu se připojte a zkontrolujte ji v sekci "
-"Přenosy."
+"Tato změna čeká na připojení. Jakmile budete znovu online, pokračujte v ní v "
+"sekci Přenosy."
 
 #: ui/app.slint
 msgid ""
@@ -4346,6 +4689,13 @@ msgid "File selection cancelled."
 msgstr "Výběr souboru byl zrušen."
 
 #: ui/app.slint
+msgid ""
+"The change was made, but the list couldn't be read again. Refresh to see it."
+msgstr ""
+"Změna byla provedena, ale seznam se nepodařilo znovu načíst. Pro jeho "
+"zobrazení stránku obnovte."
+
+#: ui/app.slint
 msgid "File copied to the selected storage space."
 msgstr "Soubor byl zkopírován do vybraného úložného prostoru."
 
@@ -4360,6 +4710,33 @@ msgid ""
 msgstr ""
 "Zrušeno. Před opakovaným pokusem aktualizujte úložiště; mohlo dojít k "
 "dokončení změny na straně serveru."
+
+#: ui/app.slint
+msgid ""
+"The storage has changed in the meantime. Dismiss this and make the change "
+"again."
+msgstr ""
+"Úložiště se mezitím změnilo. Zavřete tuto položku a proveďte změnu znovu."
+
+#: ui/app.slint
+msgid ""
+"Files couldn't check what is in this folder now. Dismiss this and delete the "
+"folder while connected."
+msgstr ""
+"Sekce Soubory nemohla zkontrolovat, co v této složce nyní je. Zavřete tuto "
+"položku a složku smažte, až budete připojeni."
+
+#: ui/app.slint
+msgid "The app was closed before the server answered."
+msgstr "Aplikace byla zavřena předtím, než server odpověděl."
+
+#: ui/app.slint
+msgid "Cancelled before the server answered."
+msgstr "Zrušeno před odpovědí serveru."
+
+#: ui/app.slint
+msgid "The upload was interrupted before it was sent. Choose the file again."
+msgstr "Nahrávání bylo přerušeno ještě před odesláním. Vyberte soubor znovu."
 
 #: ui/app.slint
 msgid "Mail is still starting. Try again shortly."
@@ -4517,6 +4894,7 @@ msgstr "Obrázky se vloží do textu a ostatní soubory se přiloží."
 msgid "Empty Trash?"
 msgstr "Vysypat Koš?"
 
+#. OneDrive keeps what is deleted in its recycle bin.
 #: ui/app.slint ui/reader-window.slint ui/views/files-view.slint
 msgid "Delete permanently?"
 msgstr "Smazat trvale?"
@@ -4539,7 +4917,8 @@ msgid "Permanently delete this conversation from Trash?"
 msgstr "Trvale smazat tuto konverzaci z Koše?"
 
 #: ui/app.slint ui/components/calendar.slint
-#: ui/components/confirmation-dialog.slint ui/reader-window.slint
+#: ui/components/confirmation-dialog.slint ui/dialogs/delete-question.slint
+#: ui/reader-window.slint
 msgid "This action cannot be undone."
 msgstr "Tuto akci nelze vrátit zpět."
 
@@ -4685,6 +5064,22 @@ msgid "Add the label {} to selected mail?"
 msgstr "Přidat štítek {} k vybraným zprávám?"
 
 #: ui/app.slint
+msgid "Add the labels {} to selected mail?"
+msgstr "Přidat štítky {} k vybraným zprávám?"
+
+#: ui/app.slint
+msgid "Remove the label {} from selected mail?"
+msgstr "Odstranit štítek {} z vybrané pošty?"
+
+#: ui/app.slint
+msgid "Remove the labels {} from selected mail?"
+msgstr "Odstranit štítky {} z vybraných zpráv?"
+
+#: ui/app.slint
+msgid "Remove all labels from selected mail?"
+msgstr "Odstranit všechny štítky z vybraných zpráv?"
+
+#: ui/app.slint
 msgid "Move selected mail to {}?"
 msgstr "Přesunout vybrané zprávy do složky „{}“?"
 
@@ -4753,6 +5148,10 @@ msgstr "Kopírovat"
 #: ui/app.slint ui/components/rule-editor.slint
 msgid "Add label"
 msgstr "Přidat štítek"
+
+#: ui/app.slint ui/remote-images.slint ui/shared-mailboxes.slint
+msgid "Add"
+msgstr "Přidat"
 
 #: ui/app.slint
 msgid "Move"
@@ -4823,6 +5222,22 @@ msgstr "Odeslat heslo"
 #: ui/app.slint
 msgid "Don't send"
 msgstr "Neodesílat"
+
+#: ui/app.slint
+msgid "Remove this suggestion?"
+msgstr "Odebrat tento návrh?"
+
+#: ui/app.slint
+msgid "Delete this contact?"
+msgstr "Smazat tento kontakt?"
+
+#: ui/app.slint
+msgid ""
+"A template keeps only text. The message's formatting, pictures and files "
+"aren't included."
+msgstr ""
+"Šablona obsahuje pouze text. Formátování zprávy, obrázky a soubory nejsou "
+"zahrnuty."
 
 #: ui/app.slint
 msgid "Mailbox startup failed"
@@ -4944,14 +5359,31 @@ msgstr "Začít znovu"
 msgid "Retry"
 msgstr "Zkusit znovu"
 
-#: ui/app.slint ui/device-sync.slint ui/dialogs/store-damage-dialog.slint
+#: ui/app.slint ui/device-sync.slint ui/dialogs/settings-dialog.slint
+#: ui/dialogs/store-damage-dialog.slint
 msgid "Copied"
 msgstr "Zkopírováno"
 
 #: ui/app.slint ui/components/copyable-diagnostic.slint
-#: ui/dialogs/store-damage-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/dialogs/store-damage-dialog.slint
 msgid "Copy diagnostics"
 msgstr "Kopírovat diagnostiku"
+
+#: ui/archive-by-date.slint
+msgid "Folders in the Archive"
+msgstr "Složky v archivu"
+
+#: ui/archive-by-date.slint ui/translation.slint
+msgid "None"
+msgstr "Žádná"
+
+#: ui/archive-by-date.slint
+msgid "One for each year"
+msgstr "Jeden na každý rok"
+
+#: ui/archive-by-date.slint
+msgid "One for each month, inside its year"
+msgstr "Jeden pro každý měsíc v daném roce"
 
 #: ui/auto-replies.slint
 msgid "Automatic replies are on"
@@ -4962,10 +5394,239 @@ msgstr "Automatické odpovědi jsou zapnuté"
 msgid "Turn off"
 msgstr "Vypnout"
 
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Radicchio"
+msgstr "Čekanka"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Cherry blossom"
+msgstr "Sakura"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Tomato"
+msgstr "Rajče"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Flamingo"
+msgstr "Plameňák"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Tangerine"
+msgstr "Mandarinka"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Pumpkin"
+msgstr "Dýně"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Mango"
+msgstr "Mango"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Banana"
+msgstr "Banán"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Citron"
+msgstr "Citrón"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Avocado"
+msgstr "Avokádo"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Pistachio"
+msgstr "Pistácie"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Sage"
+msgstr "Šalvěj"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Basil"
+msgstr "Bazalka"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Eucalyptus"
+msgstr "Eukalyptus"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Peacock"
+msgstr "Páv"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Cobalt"
+msgstr "Kobalt"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Blueberry"
+msgstr "Borůvka"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Lavender"
+msgstr "Levandule"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Wisteria"
+msgstr "Vistárie"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Amethyst"
+msgstr "Ametyst"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Grape"
+msgstr "Hrozno"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Cocoa"
+msgstr "Kakao"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Birch"
+msgstr "Bříza"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Graphite"
+msgstr "Grafit"
+
+#: ui/calendar-subscriptions.slint
+msgid "Published on the web"
+msgstr "Zveřejněno na webu"
+
+#: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "The server did not accept the username or app password."
+msgstr "Server nepřijal uživatelské jméno ani heslo aplikace."
+
+#: ui/calendar-subscriptions.slint
+msgid "This address doesn't lead to a calendar."
+msgstr "Tato adresa nevede ke kalendáři."
+
+#: ui/calendar-subscriptions.slint
+msgid ""
+"This calendar is too large for Flectar Mail. Look for one with fewer events."
+msgstr ""
+"Tento kalendář je pro aplikaci Flectar Mail příliš velký. Najděte kalendář s "
+"menším počtem událostí."
+
+#: ui/calendar-subscriptions.slint
+msgid "The file of this calendar isn't complete. Try again later."
+msgstr "Soubor tohoto kalendáře není úplný. Zkuste to později."
+
+#: ui/calendar-subscriptions.slint
+msgid "The calendar's server didn't send the calendar. Try again later."
+msgstr "Server kalendáře neodeslal kalendář. Zkuste to později."
+
+#: ui/calendar-subscriptions.slint
+msgid ""
+"This address leads into a local network. Subscribe in Settings with the "
+"server's own address."
+msgstr ""
+"Tato adresa vede do místní sítě. Přihlaste se k odběru v Nastavení pomocí "
+"vlastní adresy serveru."
+
+#: ui/calendar-subscriptions.slint
+msgid "This calendar can't be reached over a secure connection (https)."
+msgstr "Ke kalendáři se nelze připojit přes zabezpečené připojení (https)."
+
+#: ui/calendar-subscriptions.slint
+msgid "You already subscribe to this calendar."
+msgstr "Tento kalendář už odebíráte."
+
+#: ui/calendar-subscriptions.slint
+msgid ""
+"The address of this calendar isn't on this device any more. Remove the "
+"calendar and subscribe again."
+msgstr ""
+"Adresa tohoto kalendáře už v tomto zařízení není. Odeberte kalendář a "
+"přihlaste se k odběru znovu."
+
+#: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Offline · retrying automatically"
+msgstr "Offline · automatické opakování"
+
+#: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
+msgid "Calendar sync error: {}"
+msgstr "Chyba synchronizace kalendáře: {}"
+
+#: ui/calendar-subscriptions.slint ui/components/account-status.slint
+#: ui/components/composer-actions.slint
+#: ui/dialogs/calendar-subscription-dialog.slint ui/views/files-view.slint
+msgid "Sign in again"
+msgstr "Přihlásit se znovu"
+
+#: ui/calendar-subscriptions.slint
+msgid "Show the reminders in this calendar"
+msgstr "Zobrazit připomínky v tomto kalendáři"
+
+#: ui/calendar-subscriptions.slint ui/dialogs/settings-dialog.slint
+msgid "Calendar subscriptions"
+msgstr "Odběry kalendářů"
+
+#: ui/calendar-subscriptions.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid ""
+"Calendars published on the web, such as a team's games. They're read-only "
+"and stay on this device."
+msgstr ""
+"Kalendáře zveřejněné na webu, například zápasy týmu. Jsou jen pro čtení a "
+"zůstávají v tomto zařízení."
+
+#: ui/calendar-subscriptions.slint ui/components/calendar.slint
+msgid "Subscribe to a calendar…"
+msgstr "Přihlásit se k odběru kalendáře…"
+
+#: ui/calendar-subscriptions.slint ui/dialogs/settings-dialog.slint
+msgid "Check now"
+msgstr "Zkontrolovat nyní"
+
+#: ui/calendar-subscriptions.slint ui/calendars.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Reading the calendars…"
+msgstr "Načítají se kalendáře…"
+
+#: ui/calendars.slint
+msgid "Calendars of {}"
+msgstr "Kalendáře účtu {}"
+
 #: ui/calendars.slint ui/components/account-calendars.slint
 #: ui/components/calendar.slint
 msgid "Calendars"
 msgstr "Kalendáře"
+
+#: ui/calendars.slint
+msgid ""
+"The calendars shared along with this mailbox. Events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+"Kalendáře sdílené společně s touto poštovní schránkou. Události v "
+"kalendářích, které se nesynchronizují, zůstávají pouze na serveru."
 
 #: ui/calendars.slint
 msgid ""
@@ -4977,21 +5638,17 @@ msgstr ""
 "pouze na serveru."
 
 #: ui/calendars.slint
-msgid "Reading the calendars…"
-msgstr "Načítají se kalendáře…"
-
-#: ui/calendars.slint
-msgctxt "calendar"
-msgid "Default"
-msgstr "Výchozí"
-
-#: ui/calendars.slint
 msgid "No calendars"
 msgstr "Žádné kalendáře"
 
 #: ui/calendars.slint ui/dialogs/folder-dialog.slint
 msgid "New calendar"
 msgstr "Nový kalendář"
+
+#: ui/calendars.slint
+msgctxt "calendar"
+msgid "Default"
+msgstr "Výchozí"
 
 #: ui/calendars.slint
 msgid "Color…"
@@ -5016,6 +5673,8 @@ msgstr "Vyberte barvu, ve které se „{}“ zobrazuje."
 #: ui/components/notice-toast.slint ui/components/rule-editor.slint
 #: ui/device-sync.slint ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
 #: ui/dialogs/company-directory-dialog.slint
 #: ui/dialogs/contact-import-dialog.slint ui/dialogs/folder-dialog.slint
 #: ui/dialogs/import-dialog.slint ui/dialogs/oauth-setup-dialog.slint
@@ -5023,8 +5682,8 @@ msgstr "Vyberte barvu, ve které se „{}“ zobrazuje."
 #: ui/dialogs/shortcut-editor.slint ui/dialogs/store-damage-dialog.slint
 #: ui/dialogs/unsubscribe-dialog.slint ui/link-services.slint ui/network.slint
 #: ui/older-encryption.slint ui/remote-images.slint ui/shared-mailboxes.slint
-#: ui/views/contacts-view.slint ui/views/files-view.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/translation.slint ui/views/files-view.slint
+#: ui/views/mail-reading-pane.slint ui/views/transfers-page.slint
 msgid "Cancel"
 msgstr "Zrušit"
 
@@ -5196,7 +5855,6 @@ msgstr[2] "{n} kalendářů"
 msgid "JMAP"
 msgstr "JMAP"
 
-#. The longest label, kept whole in one row.
 #: ui/components/account-calendars.slint
 #: ui/dialogs/calendar-details-dialog.slint ui/dialogs/settings-dialog.slint
 #: ui/views/onboarding-view.slint
@@ -5209,21 +5867,10 @@ msgid "Paused"
 msgstr "Pozastaveno"
 
 #: ui/components/account-calendars.slint ui/components/account-status.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "Sign-in required"
 msgstr "Vyžadováno přihlášení"
-
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
-msgid "The server did not accept the username or app password."
-msgstr "Server nepřijal uživatelské jméno ani heslo aplikace."
-
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
-msgid "Offline · retrying automatically"
-msgstr "Offline · automatické opakování"
-
-#: ui/components/account-calendars.slint
-msgid "Calendar sync error: {}"
-msgstr "Chyba synchronizace kalendáře: {}"
 
 #: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
 msgid "Switch to JMAP"
@@ -5242,12 +5889,29 @@ msgid "Connect Outlook calendar"
 msgstr "Připojit Kalendář Outlook"
 
 #: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
+msgid "Add CalDAV calendar"
+msgstr "Přidat kalendář CalDAV"
+
+#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
 msgid "Invitations for events you create here are sent from {}."
 msgstr "Pozvánky na události vytvořené zde se odesílají z {}."
 
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
-msgid "Add CalDAV calendar"
-msgstr "Přidat kalendář CalDAV"
+#: ui/components/account-list-card.slint
+#: ui/components/account-mail-preferences.slint ui/components/calendar.slint
+#: ui/components/composer-fields.slint ui/components/email-templates.slint
+#: ui/components/notice-toast.slint ui/components/picker-card.slint
+#: ui/components/profile-controls.slint ui/components/rule-editor.slint
+#: ui/device-sync.slint ui/dialogs/attachment-preview-dialog.slint
+#: ui/dialogs/calendar-details-dialog.slint
+#: ui/dialogs/company-directory-dialog.slint ui/dialogs/compose-dialog.slint
+#: ui/dialogs/import-dialog.slint ui/dialogs/rendering-info-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/dialogs/shortcut-editor.slint
+#: ui/dialogs/store-damage-dialog.slint ui/dialogs/unsubscribe-dialog.slint
+#: ui/dialogs/when-dialog.slint ui/folder-roles.slint ui/shared-mailboxes.slint
+#: ui/views/files-view.slint ui/views/transfers-page.slint
+#: ui/window-chrome.slint
+msgid "Close"
+msgstr "Zavřít"
 
 #: ui/components/account-mail-preferences.slint
 #: ui/components/composer-fields.slint ui/views/mail-reading-pane.slint
@@ -5282,6 +5946,19 @@ msgstr "Skrytá kopie {} od vašeho poskytovatele"
 #: ui/components/account-mail-preferences.slint
 msgid "Server allows any address at this domain"
 msgstr "Server povoluje libovolnou adresu na této doméně"
+
+#: ui/components/account-mail-preferences.slint
+msgid ""
+"Restored from a backup. Replies will go to {}. Edit and save this address to "
+"use it."
+msgstr ""
+"Obnoveno ze zálohy. Odpovědi budou směřovat na {}. Upravte a uložte tuto "
+"adresu, abyste ji mohli používat."
+
+#: ui/components/account-mail-preferences.slint
+msgid "Restored from a backup. Edit and save this address to use it."
+msgstr ""
+"Obnoveno ze zálohy. Upravte a uložte tuto adresu, abyste ji mohli používat."
 
 #: ui/components/account-mail-preferences.slint
 msgid "Awaiting verification by the provider; cannot be selected yet"
@@ -5426,9 +6103,9 @@ msgstr ""
 "poslední zprávu."
 
 #: ui/components/account-mail-preferences.slint
-#: ui/dialogs/settings-dialog.slint ui/remote-images.slint
-#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
-#: ui/views/onboarding-view.slint
+#: ui/components/gmail-app-password.slint ui/dialogs/settings-dialog.slint
+#: ui/remote-images.slint ui/shared-mailboxes.slint
+#: ui/views/contacts-view.slint ui/views/onboarding-view.slint
 msgid "Email address"
 msgstr "E-mailová adresa"
 
@@ -5436,11 +6113,11 @@ msgstr "E-mailová adresa"
 msgid "alias@example.com"
 msgstr "alias@example.com"
 
-#: ui/components/account-mail-preferences.slint
+#: ui/components/account-mail-preferences.slint ui/new-sender-name.slint
 msgid "Sender name"
 msgstr "Jméno odesílatele"
 
-#: ui/components/account-mail-preferences.slint
+#: ui/components/account-mail-preferences.slint ui/new-sender-name.slint
 msgid "Name shown to recipients (optional)"
 msgstr "Jméno zobrazené příjemcům (volitelné)"
 
@@ -5506,7 +6183,7 @@ msgstr "Upravit podpis"
 msgid "New signature"
 msgstr "Nový podpis"
 
-#: ui/components/account-mail-preferences.slint
+#: ui/components/account-mail-preferences.slint ui/dialogs/import-dialog.slint
 msgid "New messages"
 msgstr "Nové zprávy"
 
@@ -5514,7 +6191,7 @@ msgstr "Nové zprávy"
 msgid "Signature inserted when you start a message."
 msgstr "Podpis se vloží při zahájení nové zprávy."
 
-#: ui/components/account-mail-preferences.slint
+#: ui/components/account-mail-preferences.slint ui/dialogs/import-dialog.slint
 msgid "Replies & forwards"
 msgstr "Odpovědi a přeposlání"
 
@@ -5646,11 +6323,6 @@ msgstr "Odpovídat jen v rámci mé organizace"
 #: ui/components/account-mail-preferences.slint
 msgid "Senders from other domains get no reply."
 msgstr "Odesílatelé z jiných domén odpověď nedostanou."
-
-#: ui/components/account-mail-preferences.slint
-#: ui/dialogs/oauth-setup-dialog.slint ui/network.slint
-msgid "Saving…"
-msgstr "Ukládání…"
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
@@ -5813,10 +6485,6 @@ msgstr "Další kontrola zítra v {}"
 msgid "Checking again {}"
 msgstr "Další kontrola {}"
 
-#: ui/components/account-status.slint
-msgid "Sign in again on this device to keep getting mail."
-msgstr "Přihlaste se na tomto zařízení znovu, abyste dál dostávali poštu."
-
 #: ui/components/account-status.slint ui/dialogs/settings-dialog.slint
 msgctxt "two parts of a status line"
 msgid "{0} · {1}"
@@ -5833,10 +6501,6 @@ msgstr "{} · Automatické opakování"
 #: ui/components/account-status.slint ui/components/sidebar-controls.slint
 msgid "Account settings"
 msgstr "Nastavení účtu"
-
-#: ui/components/account-status.slint
-msgid "Sign in again"
-msgstr "Přihlásit se znovu"
 
 #: ui/components/account-status.slint
 msgid "Try now"
@@ -5868,11 +6532,11 @@ msgstr "Umožnit agentům AI číst vaši poštu"
 
 #: ui/components/agent-access-page.slint
 msgid ""
-"Agents can read the accounts and folders you choose, your contacts and your "
-"calendars, and nothing more unless you allow it below."
+"Agents can read the accounts and folders you choose, their rules, your "
+"contacts and your calendars, and nothing more unless you allow it below."
 msgstr ""
-"Agenti mohou číst vámi zvolené účty a složky, vaše kontakty a kalendáře a "
-"nic dalšího, pokud to níže nepovolíte."
+"Agenti mohou číst účty a složky, které vyberete, jejich pravidla, vaše "
+"kontakty a kalendáře – a nic víc, pokud to níže nepovolíte."
 
 #: ui/components/agent-access-page.slint
 msgid "What agents can read"
@@ -5979,6 +6643,19 @@ msgid ""
 msgstr ""
 "Agenti mohou požádat o odeslání konceptu. Otevře se, abyste jej "
 "zkontrolovali, a odeslat jej můžete jen vy."
+
+#: ui/components/agent-access-page.slint
+msgid "Write rules"
+msgstr "Psát pravidla"
+
+#: ui/components/agent-access-page.slint
+msgid ""
+"Agents can write new rules and changes to your rules. Each one opens for you "
+"to check, and it runs only after you save it."
+msgstr ""
+"Agenti mohou vytvářet nová pravidla a provádět změny v těch stávajících. "
+"Každé pravidlo si můžete prohlédnout a zkontrolovat; do provozu se uvede až "
+"poté, co jej uložíte."
 
 #: ui/components/agent-access-page.slint
 msgid "Connect an app"
@@ -6104,15 +6781,20 @@ msgid "Show calendars"
 msgstr "Zobrazit kalendáře"
 
 #: ui/components/calendar-agenda.slint ui/components/theme-editor.slint
-#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/calendar-details-dialog.slint ui/dialogs/settings-dialog.slint
 msgid "Reset"
 msgstr "Obnovit"
 
 #: ui/components/calendar-agenda.slint
-msgid "Filters only affect this agenda."
-msgstr "Filtry ovlivňují jen tuto agendu."
+msgid "Hidden calendars still sync and remind you."
+msgstr "Skryté kalendáře se nadále synchronizují a připomínají vám události."
 
 #: ui/components/calendar-agenda.slint ui/components/calendar.slint
+msgid "View details for {}"
+msgstr "Zobrazit podrobnosti pro {}"
+
+#: ui/components/calendar-agenda.slint ui/components/calendar.slint
+#: ui/dialogs/calendar-files-dialog.slint
 msgid "{n} event"
 msgid_plural "{n} events"
 msgstr[0] "{n} událost"
@@ -6123,10 +6805,6 @@ msgstr[2] "{n} událostí"
 msgid "Cancelled"
 msgstr "Zrušeno"
 
-#: ui/components/calendar-agenda.slint ui/components/calendar.slint
-msgid "View details for {}"
-msgstr "Zobrazit podrobnosti pro {}"
-
 #: ui/components/calendar-agenda.slint
 msgid "Now · {}"
 msgstr "Nyní · {}"
@@ -6135,7 +6813,7 @@ msgstr "Nyní · {}"
 msgid "Nothing else is scheduled this month."
 msgstr "V tomto měsíci už nic dalšího naplánováno není."
 
-#: ui/components/calendar-agenda.slint
+#: ui/components/calendar-agenda.slint ui/components/calendar.slint
 msgid "No events match your filters"
 msgstr "Žádné události neodpovídají vašim filtrům"
 
@@ -6571,7 +7249,7 @@ msgstr ""
 msgid "DESCRIPTION"
 msgstr "POPIS"
 
-#: ui/components/calendar.slint
+#: ui/components/calendar.slint ui/components/email-composer.slint
 msgid "+{n} more"
 msgid_plural "+{n} more"
 msgstr[0] "+{n} další"
@@ -6633,6 +7311,14 @@ msgstr "Vybrat {}"
 #: ui/components/calendar.slint
 msgid "MY CALENDARS"
 msgstr "MOJE KALENDÁŘE"
+
+#: ui/components/calendar.slint
+msgid "SUBSCRIPTIONS"
+msgstr "ODBĚRY"
+
+#: ui/components/calendar.slint
+msgid "Subscriptions"
+msgstr "Odběry"
 
 #: ui/components/calendar.slint
 msgid "Hide {}"
@@ -6711,6 +7397,10 @@ msgid "Next period"
 msgstr "Následující období"
 
 #: ui/components/calendar.slint
+msgid "Day"
+msgstr "Den"
+
+#: ui/components/calendar.slint
 msgid "Week"
 msgstr "Týden"
 
@@ -6723,6 +7413,10 @@ msgid "Agenda"
 msgstr "Agenda"
 
 #: ui/components/calendar.slint
+msgid "More calendar actions"
+msgstr "Další akce v kalendáři"
+
+#: ui/components/calendar.slint
 msgid "Local time · {}"
 msgstr "Místní čas · {}"
 
@@ -6733,6 +7427,14 @@ msgstr "Agenda · {}"
 #: ui/components/calendar.slint
 msgid "No events for this date"
 msgstr "Pro tento den nejsou žádné události"
+
+#: ui/components/calendar.slint
+msgid "Import events…"
+msgstr "Importovat události…"
+
+#: ui/components/calendar.slint
+msgid "Export a calendar…"
+msgstr "Exportovat kalendář…"
 
 #. One event of a repeating series goes alone, or with all the others.
 #: ui/components/calendar.slint
@@ -6747,6 +7449,10 @@ msgstr "Smazat tuto událost?"
 #: ui/components/calendar.slint
 msgid "Delete only this event, or every event in the series?"
 msgstr "Smazat jen tuto událost, nebo všechny události v sérii?"
+
+#: ui/components/calendar.slint
+msgid "This event will be removed from the shared calendar."
+msgstr "Tato událost bude ze sdíleného kalendáře odstraněna."
 
 #: ui/components/calendar.slint
 msgid "This event will be removed from your calendar."
@@ -6816,6 +7522,43 @@ msgstr "{0}, světlá {1}"
 #: ui/components/composer-actions.slint
 msgid "{0}, dark {1}"
 msgstr "{0}, tmavá {1}"
+
+#. Menu for the current paragraph in the message being written.
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Alignment and direction"
+msgstr "Zarovnání a směr"
+
+#. Align the paragraph to the edge where its writing starts.
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Automatic alignment"
+msgstr "Automatické zarovnání"
+
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Align left"
+msgstr "Zarovnat vlevo"
+
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Align center"
+msgstr "Zarovnat na střed"
+
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Align right"
+msgstr "Zarovnat vpravo"
+
+#. Detect the writing direction from the paragraph's text.
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Automatic direction"
+msgstr "Automatický směr"
+
+#. Set the paragraph's writing direction, as in English.
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Left to right"
+msgstr "Zleva doprava"
+
+#. Set the paragraph's writing direction, as in Arabic.
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Right to left"
+msgstr "Zprava doleva"
 
 #: ui/components/composer-actions.slint
 msgid "Improving the text…"
@@ -6929,22 +7672,6 @@ msgstr "Bez zvýraznění"
 #: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Remove formatting"
 msgstr "Odebrat formátování"
-
-#: ui/components/composer-actions.slint ui/menu-bar.slint
-msgid "Align"
-msgstr "Zarovnat"
-
-#: ui/components/composer-actions.slint ui/menu-bar.slint
-msgid "Align left"
-msgstr "Zarovnat vlevo"
-
-#: ui/components/composer-actions.slint ui/menu-bar.slint
-msgid "Align center"
-msgstr "Zarovnat na střed"
-
-#: ui/components/composer-actions.slint ui/menu-bar.slint
-msgid "Align right"
-msgstr "Zarovnat vpravo"
 
 #: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Paragraph style"
@@ -7061,8 +7788,69 @@ msgid "Remove attachment"
 msgstr "Odebrat přílohu"
 
 #: ui/components/composer-actions.slint
+msgid "No longer available"
+msgstr "Už není k dispozici"
+
+#: ui/components/composer-actions.slint
+msgid "Not downloaded"
+msgstr "Není staženo"
+
+#: ui/components/composer-actions.slint ui/views/files-view.slint
 msgid "Remove link"
 msgstr "Odebrat odkaz"
+
+#: ui/components/composer-actions.slint
+msgid "Loading the original message…"
+msgstr "Načítání původní zprávy…"
+
+#: ui/components/composer-actions.slint
+msgid ""
+"The original message couldn't be downloaded. Check the connection and try "
+"again."
+msgstr ""
+"Původní zprávu se nepodařilo stáhnout. Zkontrolujte připojení a zkuste to "
+"znovu."
+
+#: ui/components/composer-actions.slint
+msgid "The original message couldn't be downloaded. Try again later."
+msgstr "Původní zprávu se nepodařilo stáhnout. Zkuste to znovu později."
+
+#: ui/components/composer-actions.slint
+msgid "The original message is no longer available."
+msgstr "Původní zpráva již není k dispozici."
+
+#: ui/components/composer-actions.slint
+msgid "One file couldn't be downloaded. Check the connection and try again."
+msgid_plural ""
+"{n} files couldn't be downloaded. Check the connection and try again."
+msgstr[0] ""
+"Jeden soubor se nepodařilo stáhnout. Zkontrolujte připojení a zkuste to "
+"znovu."
+msgstr[1] ""
+"{n} soubory se nepodařilo stáhnout. Zkontrolujte připojení a zkuste to znovu."
+msgstr[2] ""
+"{n} souborů se nepodařilo stáhnout. Zkontrolujte připojení a zkuste to znovu."
+
+#: ui/components/composer-actions.slint
+msgid "One file couldn't be downloaded. Try again later."
+msgid_plural "{n} files couldn't be downloaded. Try again later."
+msgstr[0] "Jeden soubor se nepodařilo stáhnout. Zkuste to později."
+msgstr[1] "{n} soubory se nepodařilo stáhnout. Zkuste to později."
+msgstr[2] "{n} souborů se nepodařilo stáhnout. Zkuste to později."
+
+#: ui/components/composer-actions.slint
+msgid "One file is no longer available and can't be added."
+msgid_plural "{n} files are no longer available and can't be added."
+msgstr[0] "Jeden soubor už není k dispozici a nelze jej přidat."
+msgstr[1] "{n} soubory už nejsou k dispozici a nelze je přidat."
+msgstr[2] "{n} souborů už není k dispozici a nelze je přidat."
+
+#: ui/components/composer-actions.slint
+msgid "One file was added."
+msgid_plural "{n} files were added."
+msgstr[0] "Jeden soubor byl přidán."
+msgstr[1] "{n} soubory byly přidány."
+msgstr[2] "{n} souborů bylo přidáno."
 
 #: ui/components/composer-actions.slint
 msgid "Shrink photos"
@@ -7090,16 +7878,22 @@ msgstr[2] "{n} fotografií, {0}"
 msgid "Save signature"
 msgstr "Uložit podpis"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/quick-reply.slint
 msgid "Sending…"
 msgstr "Odesílání…"
 
 #: ui/components/composer-actions.slint ui/dialogs/calendar-event-dialog.slint
-#: ui/menu-bar.slint
+#: ui/menu-bar.slint ui/quick-reply.slint ui/shortcuts.slint
 msgid "Send"
 msgstr "Odeslat"
 
+#: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/quick-reply.slint ui/shortcuts.slint
+msgid "Send and archive"
+msgstr "Odeslat a archivovat"
+
 #: ui/components/composer-actions.slint ui/dialogs/when-dialog.slint
+#: ui/quick-reply.slint
 msgid "Schedule send"
 msgstr "Naplánovat odeslání"
 
@@ -7132,10 +7926,15 @@ msgid "Remind me if no reply…"
 msgstr "Připomeň mi to, pokud nepřijde odpověď…"
 
 #: ui/components/composer-actions.slint
+msgid "Find and replace…"
+msgstr "Najít a nahradit…"
+
+#: ui/components/composer-actions.slint
 msgid "Request a read receipt"
 msgstr "Vyžádat potvrzení o přečtení"
 
-#: ui/components/composer-actions.slint ui/views/mail-list-pane.slint
+#: ui/components/composer-actions.slint ui/list-columns.slint
+#: ui/views/mail-list-pane.slint
 msgid "High importance"
 msgstr "Vysoká důležitost"
 
@@ -7263,6 +8062,11 @@ msgstr "Přeložit do"
 msgid "Translating…"
 msgstr "Překládání…"
 
+#: ui/components/composer-actions.slint ui/translation.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Translate with Google"
+msgstr "Přeložit pomocí Google"
+
 #: ui/components/composer-contact-menu.slint
 msgid "Directory"
 msgstr "Adresář"
@@ -7275,13 +8079,13 @@ msgstr "Vybrat {} z firemního adresáře"
 msgid "Edit address"
 msgstr "Upravit adresu"
 
-#: ui/components/composer-fields.slint ui/menu-bar.slint ui/shortcuts.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint ui/quick-reply.slint
+#: ui/shortcuts.slint ui/views/mail-reading-pane.slint
 msgid "Reply"
 msgstr "Odpovědět"
 
-#: ui/components/composer-fields.slint ui/menu-bar.slint ui/shortcuts.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint ui/quick-reply.slint
+#: ui/shortcuts.slint ui/views/mail-reading-pane.slint
 msgid "Reply all"
 msgstr "Odpovědět všem"
 
@@ -7294,8 +8098,8 @@ msgstr "Přeposlat"
 msgid "Edit draft"
 msgstr "Upravit koncept"
 
-#: ui/components/composer-fields.slint ui/menu-bar.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/components/composer-fields.slint ui/components/notice-toast.slint
+#: ui/menu-bar.slint ui/views/mail-reading-pane.slint
 msgid "Edit as new"
 msgstr "Upravit jako novou"
 
@@ -7312,6 +8116,7 @@ msgid "Maximize"
 msgstr "Maximalizovat"
 
 #: ui/components/composer-fields.slint ui/dialogs/settings-dialog.slint
+#: ui/quick-reply.slint
 msgid "Open in a new window"
 msgstr "Otevřít v novém okně"
 
@@ -7324,7 +8129,7 @@ msgid "Choose another address…"
 msgstr "Zvolit jinou adresu…"
 
 #: ui/components/composer-fields.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/quick-reply.slint ui/views/mail-reading-pane.slint
 msgid "From"
 msgstr "Od"
 
@@ -7341,7 +8146,7 @@ msgid "OpenPGP: digitally signed, not encrypted"
 msgstr "OpenPGP: digitálně podepsáno, nezašifrováno"
 
 #: ui/components/composer-fields.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/quick-reply.slint ui/views/mail-reading-pane.slint
 msgid "To"
 msgstr "Komu"
 
@@ -7370,6 +8175,50 @@ msgstr "Název podpisu, například Práce"
 #: ui/components/composer-fields.slint
 msgid "What is this email about?"
 msgstr "O čem tento e-mail je?"
+
+#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
+msgid "Previous match"
+msgstr "Předchozí shoda"
+
+#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
+msgid "Next match"
+msgstr "Další shoda"
+
+#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
+msgid "Close find"
+msgstr "Zavřít hledání"
+
+#: ui/components/composer-find.slint
+msgid "No matches"
+msgstr "Žádné shody"
+
+#: ui/components/composer-find.slint
+msgid "Find and replace"
+msgstr "Najít a nahradit"
+
+#: ui/components/composer-find.slint
+msgid "One match replaced"
+msgid_plural "{n} matches replaced"
+msgstr[0] "Jedna shoda nahrazena"
+msgstr[1] "{n} shody nahrazeny"
+msgstr[2] "Nahrazeno {n} shod"
+
+#: ui/components/composer-find.slint ui/menu-bar.slint ui/shortcuts.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Find in message"
+msgstr "Najít ve zprávě"
+
+#: ui/components/composer-find.slint
+msgid "Replace with"
+msgstr "Nahradit za"
+
+#: ui/components/composer-find.slint
+msgid "Replace"
+msgstr "Nahradit"
+
+#: ui/components/composer-find.slint
+msgid "Replace all"
+msgstr "Nahradit vše"
 
 #: ui/components/confirmation-dialog.slint
 msgid "Confirm"
@@ -7506,10 +8355,6 @@ msgid "No dictionaries installed"
 msgstr "Nejsou nainstalované žádné slovníky"
 
 #: ui/components/email-composer.slint
-msgid "Quoted text"
-msgstr "Citovaný text"
-
-#: ui/components/email-composer.slint
 msgid "Hide the quoted message"
 msgstr "Skrýt citovanou zprávu"
 
@@ -7538,12 +8383,46 @@ msgid "Add the quoted text back"
 msgstr "Znovu přidat citovaný text"
 
 #: ui/components/email-composer.slint
+msgctxt "the original message"
+msgid "Send without it"
+msgstr "Odeslat bez toho"
+
+#: ui/components/email-composer.slint
+msgid "Send without it"
+msgid_plural "Send without them"
+msgstr[0] "Odeslat bez něj"
+msgstr[1] "Odeslat bez nich"
+msgstr[2] "Odeslat bez nich"
+
+#: ui/components/email-composer.slint
+msgid "Send without this file?"
+msgid_plural "Send without these {n} files?"
+msgstr[0] "Odeslat bez tohoto souboru?"
+msgstr[1] "Odeslat bez těchto {n} souborů?"
+msgstr[2] "Odeslat bez těchto {n} souborů?"
+
+#: ui/components/email-composer.slint
+msgid "Send without the original message?"
+msgstr "Odeslat bez původní zprávy?"
+
+#: ui/components/email-composer.slint
 msgid "Send without a subject?"
 msgstr "Odeslat bez předmětu?"
 
 #: ui/components/email-composer.slint
 msgid "Did you mean to attach a file?"
 msgstr "Chtěli jste přiložit soubor?"
+
+#: ui/components/email-composer.slint
+msgid "It couldn't be added to the message."
+msgid_plural "They couldn't be added to the message."
+msgstr[0] "Nepodařilo se jej přidat ke zprávě."
+msgstr[1] "Nepodařilo se je přidat ke zprávě."
+msgstr[2] "Nepodařilo se je přidat ke zprávě."
+
+#: ui/components/email-composer.slint
+msgid "It couldn't be added to your message."
+msgstr "Do vaší zprávy to nebylo možné přidat."
 
 #: ui/components/email-composer.slint
 msgid "People see the subject first, in their list of mail."
@@ -7570,16 +8449,8 @@ msgid "Attach files…"
 msgstr "Přiložit soubory…"
 
 #: ui/components/email-composer.slint
-msgid "Discard changes to this signature?"
-msgstr "Zahodit změny tohoto podpisu?"
-
-#: ui/components/email-composer.slint
 msgid "Discard this draft?"
 msgstr "Zahodit tento koncept?"
-
-#: ui/components/email-composer.slint
-msgid "What you changed since it was last saved won't be kept."
-msgstr "Změny provedené od posledního uložení se neuloží."
 
 #: ui/components/email-composer.slint
 msgid "The message and its attachments will be removed from this composer."
@@ -7761,6 +8632,26 @@ msgstr "Hledat písma"
 #: ui/components/font-picker.slint
 msgid "No matching fonts"
 msgstr "Žádná odpovídající písma"
+
+#: ui/components/gmail-app-password.slint
+msgid "Connect Gmail"
+msgstr "Připojit Gmail"
+
+#: ui/components/gmail-app-password.slint
+msgid ""
+"Use an app password created in your Google Account. Keep your regular Google "
+"password private."
+msgstr ""
+"Použijte heslo aplikace vytvořené ve vašem účtu Google. Běžné heslo k účtu "
+"Google nikomu nesdělujte."
+
+#: ui/components/gmail-app-password.slint
+msgid "How to get an app password"
+msgstr "Jak získat heslo aplikace"
+
+#: ui/components/gmail-app-password.slint
+msgid "Google app password"
+msgstr "Heslo aplikace Google"
 
 #: ui/components/invitation-card.slint
 msgid "You sent this invitation"
@@ -7954,6 +8845,10 @@ msgstr ""
 "Nejste na seznamu hostů, takže organizátor nemusí vaši odpověď započítat."
 
 #: ui/components/invitation-card.slint
+msgid "{} isn't on the guest list, so the organizer may not count the answer."
+msgstr "{} není na seznamu hostů, takže organizátor možná odpověď nezapočítá."
+
+#: ui/components/invitation-card.slint
 msgid "Not in your calendar yet. Answering adds it."
 msgstr "Zatím není ve vašem kalendáři. Odpovědí ji přidáte."
 
@@ -7967,6 +8862,10 @@ msgid_plural "At the same time as {} and {n} other events"
 msgstr[0] "Současně s {} a jednou další událostí"
 msgstr[1] "Současně s {} a {n} dalšími událostmi"
 msgstr[2] "Současně s {} a {n} dalšími událostmi"
+
+#: ui/components/invitation-card.slint
+msgid "You can't answer this invitation for {}."
+msgstr "Na toto pozvání pro {} nemůžete odpovědět."
 
 #: ui/components/invitation-card.slint ui/dialogs/calendar-details-dialog.slint
 msgid "Accept"
@@ -8091,6 +8990,25 @@ msgctxt "Keyboard key"
 msgid "Print Screen"
 msgstr "Print Screen"
 
+#: ui/components/label-row.slint
+msgid "Smart category"
+msgstr "Chytrá kategorie"
+
+#. A screen reader hears which file it is for.
+#: ui/components/label-row.slint ui/components/settings-components.slint
+#: ui/components/sidebar.slint ui/views/mail-list-pane.slint
+#: ui/views/transfers-page.slint
+msgid "{}, {}"
+msgstr "{}, {}"
+
+#: ui/components/label-row.slint ui/dialogs/shortcut-editor.slint
+msgid "Keyboard shortcut"
+msgstr "Klávesová zkratka"
+
+#: ui/components/label-row.slint ui/views/mail-reading-pane.slint
+msgid "Edit label"
+msgstr "Upravit štítek"
+
 #: ui/components/mail-security-fields.slint
 msgid "Manage trusted certificate"
 msgstr "Spravovat důvěryhodný certifikát"
@@ -8207,6 +9125,35 @@ msgstr "Ponechte prázdné, chcete-li zachovat stávající"
 msgid "Leave blank to use the account's"
 msgstr "Ponechte prázdné, chcete-li použít údaj účtu"
 
+#: ui/components/mail-table.slint
+msgctxt "the head of a column in the mail list"
+msgid "{} column"
+msgstr "Sloupec {}"
+
+#: ui/components/mail-table.slint ui/views/mail-list-pane.slint
+msgid "Columns"
+msgstr "Sloupce"
+
+#: ui/components/mail-table.slint
+msgid "Move left"
+msgstr "Přesunout doleva"
+
+#: ui/components/mail-table.slint
+msgid "Move right"
+msgstr "Přesunout doprava"
+
+#: ui/components/mail-table.slint
+msgid "Wider"
+msgstr "Širší"
+
+#: ui/components/mail-table.slint
+msgid "Narrower"
+msgstr "Užší"
+
+#: ui/components/mail-table.slint
+msgid "Hide column"
+msgstr "Skrýt sloupec"
+
 #: ui/components/notice-toast.slint
 msgid "Open draft"
 msgstr "Otevřít koncept"
@@ -8215,6 +9162,11 @@ msgstr "Otevřít koncept"
 #: ui/remote-images.slint
 msgid "Allow"
 msgstr "Povolit"
+
+#: ui/components/notice-toast.slint ui/dialogs/import-dialog.slint
+#: ui/folder-visibility.slint
+msgid "Show"
+msgstr "Zobrazit"
 
 #: ui/components/oauth-browser-help.slint
 msgid "Browser did not open — show sign-in help"
@@ -8292,6 +9244,10 @@ msgstr "{} · přesun z {}"
 #: ui/components/profile-controls.slint
 msgid "{} · in {}"
 msgstr "{} · v {}"
+
+#: ui/components/profile-controls.slint
+msgid "Choose a profile for {}"
+msgstr "Zvolte profil pro {}"
 
 #: ui/components/profile-controls.slint
 msgid "Choose profile"
@@ -8588,7 +9544,7 @@ msgstr "kteroukoli z těchto podmínek"
 msgid "New rule"
 msgstr "Nové pravidlo"
 
-#: ui/components/rule-editor.slint ui/dialogs/settings-dialog.slint
+#: ui/components/rule-editor.slint
 msgid "Edit rule"
 msgstr "Upravit pravidlo"
 
@@ -8839,10 +9795,6 @@ msgstr "nebo"
 msgid "{0}, no shortcut"
 msgstr "{0}, bez zkratky"
 
-#: ui/components/settings-components.slint ui/views/mail-list-pane.slint
-msgid "{}, {}"
-msgstr "{}, {}"
-
 #: ui/components/settings-components.slint
 msgid "Change shortcut"
 msgstr "Změnit zkratku"
@@ -8862,6 +9814,22 @@ msgstr "Obnovit {} na výchozí"
 #: ui/components/sidebar-controls.slint ui/menu-bar.slint
 msgid "Mark all as read…"
 msgstr "Označit vše jako přečtené…"
+
+#: ui/components/sidebar-controls.slint
+msgid "Add to Favorites"
+msgstr "Přidat do oblíbených"
+
+#: ui/components/sidebar-controls.slint
+msgid "Remove from Favorites"
+msgstr "Odebrat z oblíbených"
+
+#: ui/components/sidebar-controls.slint
+msgid "Move up"
+msgstr "Přesunout nahoru"
+
+#: ui/components/sidebar-controls.slint
+msgid "Move down"
+msgstr "Přesunout dolů"
 
 #: ui/components/sidebar-controls.slint
 msgid "New subfolder"
@@ -8914,14 +9882,6 @@ msgstr "Smazat štítek z {}"
 #: ui/components/sidebar-controls.slint
 msgid "Edit saved search…"
 msgstr "Upravit uložené hledání…"
-
-#: ui/components/sidebar-controls.slint
-msgid "Move up"
-msgstr "Přesunout nahoru"
-
-#: ui/components/sidebar-controls.slint
-msgid "Move down"
-msgstr "Přesunout dolů"
 
 #: ui/components/sidebar-controls.slint
 msgid "Delete saved search…"
@@ -8998,6 +9958,17 @@ msgstr "Najít složku nebo štítek"
 msgid "Clear folder filter"
 msgstr "Zrušit filtr složek"
 
+#: ui/components/sidebar.slint ui/dialogs/move-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/folder-visibility.slint
+#: ui/views/files-view.slint
+msgid "Folders"
+msgstr "Složky"
+
+#: ui/components/sidebar.slint
+msgctxt "favorite folders"
+msgid "Favorites"
+msgstr "Oblíbené"
+
 #: ui/components/sidebar.slint ui/views/contacts-view.slint
 #: ui/views/files-view.slint
 msgid "ALL ACCOUNTS"
@@ -9007,7 +9978,8 @@ msgstr "VŠECHNY ÚČTY"
 msgid "All Inboxes"
 msgstr "Všechny doručené pošty"
 
-#: ui/components/sidebar.slint ui/views/mail-reading-pane.slint
+#: ui/components/sidebar.slint ui/dialogs/settings-dialog.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Labels"
 msgstr "Štítky"
 
@@ -9201,26 +10173,6 @@ msgid "Dark · Primary button text"
 msgstr "Tmavá · Text primárního tlačítka"
 
 #: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
-msgid "Theme"
-msgstr "Motiv"
-
-#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
-msgid "Color scheme"
-msgstr "Barevné schéma"
-
-#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
-msgid "System"
-msgstr "Systém"
-
-#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
-msgid "Dark"
-msgstr "Tmavá"
-
-#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
-msgid "Palette"
-msgstr "Paleta"
-
-#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
 #: ui/menu-bar.slint
 msgid "Default"
 msgstr "Výchozí"
@@ -9236,6 +10188,10 @@ msgstr "Vlastní"
 #: ui/components/theme-editor.slint
 msgid "Custom palette"
 msgstr "Vlastní paleta"
+
+#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
+msgid "Dark"
+msgstr "Tmavá"
 
 #: ui/components/theme-editor.slint
 msgid "Unsaved changes"
@@ -9265,6 +10221,22 @@ msgstr "Text"
 msgid "Border"
 msgstr "Ohraničení"
 
+#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
+msgid "Theme"
+msgstr "Motiv"
+
+#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
+msgid "Color scheme"
+msgstr "Barevné schéma"
+
+#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
+msgid "System"
+msgstr "Systém"
+
+#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
+msgid "Palette"
+msgstr "Paleta"
+
 #: ui/components/theme-editor.slint
 msgid "Checked text contrast meets 4.5:1 · minimum {}:1"
 msgstr "Zkontrolovaný kontrast textu splňuje 4,5:1 · minimum {}:1"
@@ -9285,16 +10257,20 @@ msgid "Reset this palette"
 msgstr "Obnovit tuto paletu"
 
 #: ui/components/theme-editor.slint
-msgid "Revert"
-msgstr "Vrátit změny"
-
-#: ui/components/theme-editor.slint
 msgid "Save palette"
 msgstr "Uložit paletu"
+
+#: ui/components/theme-editor.slint
+msgid "Revert"
+msgstr "Vrátit změny"
 
 #: ui/components/time-field.slint
 msgid "Enter a time such as {}"
 msgstr "Zadejte čas, například {}"
+
+#: ui/components/workspace-layout.slint
+msgid "Sidebar width"
+msgstr "Šířka postranního panelu"
 
 #: ui/components/workspace-layout.slint
 msgid "Newest first"
@@ -9344,10 +10320,22 @@ msgstr "Přizpůsobit velikosti"
 msgid "Fit to width"
 msgstr "Přizpůsobit šířce"
 
-#. The words on a scanner the app draws itself, as on iOS.
+#. The words on a scanner or a scan menu the app shows itself.
 #: ui/device-sync.slint
 msgid "Scan the QR code your other device shows."
 msgstr "Naskenujte QR kód zobrazený na vašem druhém zařízení."
+
+#: ui/device-sync.slint
+msgid "Scan QR code"
+msgstr "Naskenovat QR kód"
+
+#: ui/device-sync.slint
+msgid "Take a photo"
+msgstr "Vyfoťte"
+
+#: ui/device-sync.slint
+msgid "Choose a picture"
+msgstr "Vyberte obrázek"
 
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "Unnamed device"
@@ -9564,10 +10552,6 @@ msgstr ""
 #: ui/device-sync.slint
 msgid "Enter code"
 msgstr "Zadat kód"
-
-#: ui/device-sync.slint
-msgid "Scan QR code"
-msgstr "Naskenovat QR kód"
 
 #: ui/device-sync.slint
 msgid "Show QR code"
@@ -9797,6 +10781,13 @@ msgstr ""
 "Skener QR kódů se nespustil. Zkuste to znovu nebo místo toho použijte kód."
 
 #: ui/device-sync.slint
+msgid ""
+"There's no QR code in that picture. Try again with the whole code in view."
+msgstr ""
+"Na tom obrázku není žádný QR kód. Zkuste to znovu tak, aby byl celý kód "
+"vidět."
+
+#: ui/device-sync.slint
 msgid "Code redeemed"
 msgstr "Kód uplatněn"
 
@@ -9897,10 +10888,6 @@ msgstr ""
 #: ui/device-sync.slint
 msgid "Save as file"
 msgstr "Uložit jako soubor"
-
-#: ui/device-sync.slint
-msgid "Could not save the file: {}"
-msgstr "Soubor se nepodařilo uložit: {}"
 
 #: ui/device-sync.slint
 msgid "I saved it"
@@ -10113,6 +11100,10 @@ msgstr "Zablokovat"
 msgid "Join meeting"
 msgstr "Připojit se ke schůzce"
 
+#: ui/dialogs/calendar-details-dialog.slint
+msgid "COLOR"
+msgstr "BARVA"
+
 #: ui/dialogs/calendar-details-dialog.slint ui/views/contacts-view.slint
 msgid "EMAIL"
 msgstr "E-MAIL"
@@ -10135,10 +11126,6 @@ msgid "Reminders are for every event in the series."
 msgstr "Připomínky platí pro všechny události v sérii."
 
 #: ui/dialogs/calendar-details-dialog.slint
-msgid "MY RESPONSE"
-msgstr "MOJE ODPOVĚĎ"
-
-#: ui/dialogs/calendar-details-dialog.slint
 msgid "Answer for only this event, or for every event in the series?"
 msgstr "Odpovědět jen pro tuto událost, nebo pro všechny události v sérii?"
 
@@ -10151,6 +11138,14 @@ msgstr "Tato událost"
 #: ui/dialogs/calendar-event-dialog.slint
 msgid "All events"
 msgstr "Všechny události"
+
+#: ui/dialogs/calendar-details-dialog.slint
+msgid "RESPONSE"
+msgstr "ODPOVĚĎ"
+
+#: ui/dialogs/calendar-details-dialog.slint
+msgid "MY RESPONSE"
+msgstr "MOJE ODPOVĚĎ"
 
 #: ui/dialogs/calendar-details-dialog.slint
 msgid "Close calendar details"
@@ -10175,6 +11170,11 @@ msgstr "Outlook"
 #: ui/dialogs/calendar-details-dialog.slint
 msgid "Local"
 msgstr "Místní"
+
+#: ui/dialogs/calendar-details-dialog.slint
+msgctxt "a calendar on the web"
+msgid "Subscription"
+msgstr "Odběr"
 
 #: ui/dialogs/calendar-details-dialog.slint
 msgid "CalDAV"
@@ -10282,6 +11282,10 @@ msgstr ""
 "znovu nezapnete v Nastavení."
 
 #: ui/dialogs/calendar-event-dialog.slint
+msgid "You don't have permission to invite people in this calendar."
+msgstr "Nemáte oprávnění zvát lidi do tohoto kalendáře."
+
+#: ui/dialogs/calendar-event-dialog.slint
 msgid "FROM"
 msgstr "OD"
 
@@ -10354,21 +11358,103 @@ msgstr "Změnit jen tuto událost, nebo všechny události v sérii?"
 msgid "Events changed on their own keep those changes."
 msgstr "Události změněné samostatně si tyto změny ponechají."
 
-#: ui/dialogs/calendar-event-dialog.slint
-msgid "Discard event changes?"
-msgstr "Zahodit změny události?"
+#: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/contact-import-dialog.slint
+msgid "Importing…"
+msgstr "Importuje se…"
 
-#: ui/dialogs/calendar-event-dialog.slint
-msgid "The event has not been saved."
-msgstr "Událost nebyla uložena."
+#: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/contact-import-dialog.slint ui/dialogs/import-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Import"
+msgstr "Importovat"
 
-#: ui/dialogs/calendar-event-dialog.slint
-msgid "Discard changes"
-msgstr "Zahodit změny"
+#: ui/dialogs/calendar-files-dialog.slint
+msgid "Exporting…"
+msgstr "Exportování…"
 
-#: ui/dialogs/calendar-event-dialog.slint
-msgid "Keep editing"
-msgstr "Pokračovat v úpravách"
+#: ui/dialogs/calendar-files-dialog.slint ui/dialogs/settings-dialog.slint
+msgid "Export"
+msgstr "Exportovat"
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid "{n} event can't go to Outlook and stays on this device"
+msgid_plural "{n} events can't go to Outlook and stay on this device"
+msgstr[0] ""
+"{n} událost se nemůže přenést do Outlooku a zůstává v tomto zařízení"
+msgstr[1] "{n} události nelze přenést do Outlooku; zůstanou v tomto zařízení"
+msgstr[2] "{n} událostí nelze přenést do Outlooku; zůstanou v tomto zařízení"
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid ""
+"Events the calendar already has stay as they are. Guests aren't imported, so "
+"nobody gets an email."
+msgstr ""
+"Události, které již v kalendáři jsou, zůstávají beze změny. Hosté se "
+"neimportují, takže nikdo neobdrží e-mail."
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid ""
+"This device has an Outlook calendar's events from about 3 months before you "
+"added it to about a year ahead. These are saved to an ICS file, with their "
+"guests and notes."
+msgstr ""
+"Toto zařízení obsahuje události z kalendáře Outlook, a to v rozmezí od "
+"přibližně 3 měsíců před okamžikem přidání kalendáře až po zhruba jeden rok "
+"dopředu. Tyto události se ukládají do souboru ICS, včetně informací o "
+"hostech a poznámkách."
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid ""
+"The events of this calendar are saved to an ICS file, with their guests and "
+"notes."
+msgstr ""
+"Události tohoto kalendáře se ukládají do souboru ICS, včetně hostů a "
+"poznámek."
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Subscribe to a calendar"
+msgstr "Přihlásit se k odběru kalendáře"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Address, such as webcal://… or https://…"
+msgstr "Adresa, např. webcal://… nebo https://…"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Public holidays in…"
+msgstr "Státní svátky v…"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Public holidays come from Google."
+msgstr "Státní svátky pocházejí od společnosti Google."
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Name (optional)"
+msgstr "Název (volitelné)"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Username"
+msgstr "Uživatelské jméno"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/network.slint
+#: ui/views/onboarding-view.slint
+msgid "Password"
+msgstr "Heslo"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Couldn't reach the calendar's server. Try again later."
+msgstr "Nepodařilo se připojit k serveru kalendáře. Zkuste to později."
+
+#: ui/dialogs/calendar-subscription-dialog.slint ui/link-services.slint
+msgid "Sign in"
+msgstr "Přihlásit se"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgctxt "a calendar on the web"
+msgid "Subscribe"
+msgstr "Odebírat"
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Copy the sign-in link and open it in your browser."
@@ -10468,7 +11554,7 @@ msgstr "Povolit vyhledávání v adresáři"
 msgid "Write email"
 msgstr "Napsat e-mail"
 
-#: ui/dialogs/company-directory-dialog.slint
+#: ui/dialogs/company-directory-dialog.slint ui/views/mail-reading-pane.slint
 msgid "Add to contacts"
 msgstr "Přidat do kontaktů"
 
@@ -10521,15 +11607,6 @@ msgstr "Nové kontakty se ukládají do {}."
 msgid "New contacts are saved on this device."
 msgstr "Nové kontakty se ukládají do tohoto zařízení."
 
-#: ui/dialogs/contact-import-dialog.slint
-msgid "Importing…"
-msgstr "Importuje se…"
-
-#: ui/dialogs/contact-import-dialog.slint ui/dialogs/import-dialog.slint
-#: ui/dialogs/settings-dialog.slint
-msgid "Import"
-msgstr "Importovat"
-
 #: ui/dialogs/delete-question.slint
 msgid "Delete label?"
 msgstr "Smazat štítek?"
@@ -10545,6 +11622,10 @@ msgstr "Smazat kalendář?"
 #: ui/dialogs/delete-question.slint
 msgid "Delete saved search?"
 msgstr "Smazat uložené hledání?"
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete signature?"
+msgstr "Smazat podpis?"
 
 #: ui/dialogs/delete-question.slint
 msgid "Delete folder?"
@@ -10594,12 +11675,65 @@ msgstr ""
 "„{}“ zmizí z postranního panelu. Pošta, kterou nachází, zůstane tam, kde je."
 
 #: ui/dialogs/delete-question.slint
+msgid ""
+"“{}” will be deleted from this account. Messages you have already written "
+"keep it."
+msgstr ""
+"„{}“ bude z tohoto účtu odstraněno. Zprávy, které jste již napsali, si jej "
+"zachovají."
+
+#: ui/dialogs/delete-question.slint
 msgid "Delete “{}” and its contents from this device? This can't be undone."
 msgstr "Smazat „{}“ a její obsah z tohoto zařízení? Tuto akci nelze vrátit."
 
 #: ui/dialogs/delete-question.slint
 msgid "Delete “{}” and its contents from the mail server?"
 msgstr "Smazat „{}“ a její obsah z poštovního serveru?"
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard event changes?"
+msgstr "Zahodit změny události?"
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this contact?"
+msgstr "Zahodit změny u tohoto kontaktu?"
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this template?"
+msgstr "Zahodit změny v této šabloně?"
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this profile?"
+msgstr "Zahodit změny v tomto profilu?"
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this rule?"
+msgstr "Zahodit změny v tomto pravidle?"
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this signature?"
+msgstr "Zahodit změny tohoto podpisu?"
+
+#: ui/dialogs/discard-question.slint
+msgid "The event has not been saved."
+msgstr "Událost nebyla uložena."
+
+#. An AI agent wrote the rule, and it is stored nowhere yet.
+#: ui/dialogs/discard-question.slint
+msgid "The rule has not been saved."
+msgstr "Pravidlo nebylo uloženo."
+
+#: ui/dialogs/discard-question.slint
+msgid "What you changed since it was last saved won't be kept."
+msgstr "Změny provedené od posledního uložení se neuloží."
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes"
+msgstr "Zahodit změny"
+
+#: ui/dialogs/discard-question.slint
+msgid "Keep editing"
+msgstr "Pokračovat v úpravách"
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Rename label"
@@ -10867,20 +12001,16 @@ msgstr[2] ""
 "používají jiný server odchozí pošty."
 
 #: ui/dialogs/import-dialog.slint
+msgid "Replies will come to this address, not to {}."
+msgstr "Odpovědi dorazí na tuto adresu, nikoli na {}."
+
+#: ui/dialogs/import-dialog.slint
 msgid "A signature stored in a file outside the profile was not imported."
 msgstr "Podpis uložený v souboru mimo profil nebyl importován."
 
 #: ui/dialogs/import-dialog.slint
-msgid "A signature larger than 32 KB was not imported."
-msgstr "Podpis větší než 32 KB nebyl importován."
-
-#: ui/dialogs/import-dialog.slint
-msgid "The file could not be read: {}"
-msgstr "Soubor se nepodařilo přečíst: {}"
-
-#: ui/dialogs/import-dialog.slint
-msgid "The settings file is too large."
-msgstr "Soubor s nastavením je příliš velký."
+msgid "A signature larger than {} KiB was not imported."
+msgstr "Podpis větší než {} KiB nebyl importován."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -10932,6 +12062,14 @@ msgstr ""
 "zvolte přímo složku profilu."
 
 #: ui/dialogs/import-dialog.slint
+msgid ""
+"Accounts, signatures and templates were restored, but not all preferences: "
+"{}. Restore the same backup again to add the rest."
+msgstr ""
+"Účty, podpisy a šablony byly obnoveny, ale ne všechna nastavení: {}. Pro "
+"doplnění zbytku obnovte stejnou zálohu znovu."
+
+#: ui/dialogs/import-dialog.slint
 msgid "The backup could not be restored: {}"
 msgstr "Zálohu se nepodařilo obnovit: {}"
 
@@ -10946,6 +12084,10 @@ msgstr ""
 #: ui/dialogs/import-dialog.slint
 msgid "Import failed: {}"
 msgstr "Import se nezdařil: {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Backup partly restored"
+msgstr "Záloha částečně obnovena"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Could not import accounts"
@@ -11026,6 +12168,10 @@ msgid "Choose file…"
 msgstr "Zvolit soubor…"
 
 #: ui/dialogs/import-dialog.slint
+msgid "Restore backup"
+msgstr "Obnovit zálohu"
+
+#: ui/dialogs/import-dialog.slint
 msgid "Next"
 msgstr "Další"
 
@@ -11049,12 +12195,20 @@ msgid "Choose accounts to import"
 msgstr "Zvolte účty k importu"
 
 #: ui/dialogs/import-dialog.slint
+msgid "Review outgoing mail"
+msgstr "Zkontrolovat odchozí poštu"
+
+#: ui/dialogs/import-dialog.slint
 msgid "Choose mail to import"
 msgstr "Zvolte poštu k importu"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Import stopped"
 msgstr "Import zastaven"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Backup restored"
+msgstr "Záloha obnovena"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Import complete"
@@ -11123,6 +12277,103 @@ msgid_plural "{0} messages · {1} of {2}"
 msgstr[0] "Jedna zpráva · {1} z {2}"
 msgstr[1] "{0} zprávy · {1} z {2}"
 msgstr[2] "{0} zpráv · {1} z {2}"
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Review which sender addresses to import and where replies go. You can add "
+"others later in Settings → Accounts."
+msgstr ""
+"Zkontrolujte, které adresy odesílatelů se mají importovat a kam mají "
+"směřovat odpovědi. Další adresy můžete později přidat v sekci Nastavení → "
+"Účty."
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Choose what to add automatically to mail you send. Copies you leave "
+"unchecked aren't restored."
+msgstr ""
+"Zvolte, co se má automaticky přidávat do e-mailů, které odesíláte. Kopie, "
+"které ponecháte nezaškrtnuté, nebudou obnoveny."
+
+#: ui/dialogs/import-dialog.slint
+msgid "Choose what to add automatically to mail you send."
+msgstr "Vyberte, co se má automaticky přidávat do e-mailů, které odesíláte."
+
+#: ui/dialogs/import-dialog.slint
+msgid "Send automatic copies from {}"
+msgstr "Odesílat automatické kopie z {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Copies of every message"
+msgstr "Kopie každé zprávy"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Copies when sending from {}"
+msgstr "Kopie při odesílání z {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Cc: {}"
+msgstr "Kopie: {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Bcc: {}"
+msgstr "Skrytá kopie: {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Display name: {}"
+msgstr "Zobrazované jméno: {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Otherwise mail is sent from {}"
+msgstr "Jinak je pošta odesílána z {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} as the default sender for {1}"
+msgstr "Použít {0} jako výchozího odesílatele pro {1}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Import {0} as a sender for {1}"
+msgstr "Importovat {0} jako odesílatele pro {1}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Default sender: {}"
+msgstr "Výchozí odesílatel: {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Sender: {}"
+msgstr "Odesílatel: {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Signatures are saved even if you leave them off. Pictures and formatting "
+"don't show here."
+msgstr ""
+"Podpisy se uloží, i když je nezaškrtnete. Obrázky a formátování se zde "
+"nezobrazují."
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} for all messages from {1}"
+msgstr "Použít podpis {0} pro všechny zprávy z {1}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} for new messages from {1}"
+msgstr "Použít podpis {0} pro nové zprávy z {1}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} for replies and forwards from {1}"
+msgstr "Použít podpis {0} pro odpovědi a přeposlání z {1}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "All messages"
+msgstr "Všechny zprávy"
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"This signature is too long to show in full. It will be saved, and you can "
+"turn it on in Settings → Accounts → Signatures."
+msgstr ""
+"Tento podpis je příliš dlouhý na to, aby se zobrazil celý. Bude uložen a "
+"můžete jej aktivovat v nabídce Nastavení → Účty → Podpisy."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -11202,6 +12453,13 @@ msgid "No accounts were imported."
 msgstr "Nebyly importovány žádné účty."
 
 #: ui/dialogs/import-dialog.slint
+msgid "One existing account kept its settings."
+msgid_plural "{n} existing accounts kept their settings."
+msgstr[0] "Jeden stávající účet si zachoval svá nastavení."
+msgstr[1] "{n} stávající účty si zachovaly svá nastavení."
+msgstr[2] "{n} stávajících účtů si zachovalo svá nastavení."
+
+#: ui/dialogs/import-dialog.slint
 msgid "One account was already in Flectar Mail and was left unchanged."
 msgid_plural ""
 "{n} accounts were already in Flectar Mail and were left unchanged."
@@ -11251,6 +12509,51 @@ msgid "The import was stopped. Importing the same mail again adds the rest."
 msgstr "Import byl zastaven. Opakovaný import stejné pošty doplní zbytek."
 
 #: ui/dialogs/import-dialog.slint
+msgid "Added one signature."
+msgid_plural "Added {n} signatures."
+msgstr[0] "Přidán jeden podpis."
+msgstr[1] "Přidány {n} podpisy."
+msgstr[2] "Přidáno {n} podpisů."
+
+#: ui/dialogs/import-dialog.slint
+msgid "Check one restored sender address in Settings before using it."
+msgid_plural ""
+"Check {n} restored sender addresses in Settings before using them."
+msgstr[0] ""
+"Před použitím zkontrolujte v Nastavení jednu obnovenou adresu odesílatele."
+msgstr[1] "Před použitím zkontrolujte v Nastavení {n} obnovené adresy odesílatelů."
+msgstr[2] ""
+"Před použitím zkontrolujte v Nastavení {n} obnovených adres odesílatelů."
+
+#: ui/dialogs/import-dialog.slint
+msgid "Added one email template."
+msgid_plural "Added {n} email templates."
+msgstr[0] "Přidána jedna e-mailová šablona."
+msgstr[1] "Přidány {n} e-mailové šablony."
+msgstr[2] "Přidáno {n} e-mailových šablon."
+
+#: ui/dialogs/import-dialog.slint
+msgid "One signature wasn't added because its account has 20 already."
+msgid_plural ""
+"{n} signatures weren't added because their accounts have 20 already."
+msgstr[0] "Jeden podpis nebyl přidán, protože daný účet jich má již 20."
+msgstr[1] "{n} podpisy nebyly přidány, protože jejich účty jich již mají 20."
+msgstr[2] "{n} podpisů nebylo přidáno, protože jejich účty jich již mají 20."
+
+#: ui/dialogs/import-dialog.slint
+msgid "One sender address wasn't added because its account has 1,000 already."
+msgid_plural ""
+"{n} sender addresses weren't added because their accounts have 1,000 already."
+msgstr[0] ""
+"Jedna adresa odesílatele nebyla přidána, protože daný účet jich již má 1 000."
+msgstr[1] ""
+"Adresy odesílatelů ({n}) nebyly přidány, protože jejich účty již obsahují 1 "
+"000 položek."
+msgstr[2] ""
+"Adresy odesílatelů ({n}) nebyly přidány, protože jejich účty již obsahují 1 "
+"000 položek."
+
+#: ui/dialogs/import-dialog.slint
 msgid "{} could not be imported: {}"
 msgstr "{} se nepodařilo importovat: {}"
 
@@ -11262,12 +12565,8 @@ msgstr "Některou poštu v {} se nepodařilo přečíst: {}"
 msgid "Importing mail… {}%"
 msgstr "Importuje se pošta… {} %"
 
-#: ui/dialogs/import-dialog.slint ui/folder-visibility.slint
-msgid "Show"
-msgstr "Zobrazit"
-
-#: ui/dialogs/import-dialog.slint ui/views/files-view.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/dialogs/import-dialog.slint ui/views/mail-reading-pane.slint
+#: ui/views/transfers-page.slint
 msgid "Dismiss"
 msgstr "Zavřít"
 
@@ -11347,14 +12646,10 @@ msgstr "Kopírovat do"
 msgid "Move to"
 msgstr "Přesunout do"
 
+#. Many folders are found by searching, as the Move to list finds them.
 #: ui/dialogs/move-dialog.slint ui/folder-visibility.slint
 msgid "Search folders"
 msgstr "Hledat složky"
-
-#: ui/dialogs/move-dialog.slint ui/dialogs/settings-dialog.slint
-#: ui/folder-visibility.slint ui/views/files-view.slint
-msgid "Folders"
-msgstr "Složky"
 
 #: ui/dialogs/move-dialog.slint ui/folder-visibility.slint
 msgid "No matching folders"
@@ -11528,6 +12823,14 @@ msgstr ""
 "V Microsoft Entra zaregistrujte desktopovou aplikaci pro Flectar Mail s "
 "http://localhost jako identifikátorem URI přesměrování. Tajný klíč klienta "
 "ponechte prázdný."
+
+#: ui/dialogs/oauth-setup-dialog.slint
+msgid ""
+"To connect your calendar, enable the Google Calendar API and the CalDAV API "
+"too."
+msgstr ""
+"Pro propojení kalendáře povolte rozhraní Google Calendar API a také rozhraní "
+"CalDAV API."
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid "Package name"
@@ -12248,6 +13551,10 @@ msgid "Add invitations to my calendar"
 msgstr "Přidávat pozvánky do mého kalendáře"
 
 #: ui/dialogs/settings-dialog.slint
+msgid "subscribe calendar address webcal ics public holidays"
+msgstr "odběr kalendář adresa webcal ics státní svátky"
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Remote images"
 msgstr "Vzdálené obrázky"
 
@@ -12282,6 +13589,14 @@ msgstr "Nainstalované písmo"
 #: ui/dialogs/settings-dialog.slint
 msgid "Write in a new window"
 msgstr "Psát v novém okně"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Reply under the open message"
+msgstr "Odpovězte pod otevřenou zprávou"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Format Markdown as you type"
+msgstr "Formátovat Markdown při psaní"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "spelling spell check dictionary misspelled words"
@@ -12354,6 +13669,10 @@ msgstr "Ponechat běžet na pozadí"
 #: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/shortcuts.slint
 msgid "Quit Flectar Mail"
 msgstr "Ukončit aplikaci Flectar Mail"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Hide Dock icon in the background"
+msgstr "Skrýt ikonu v Docku na pozadí"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Start automatically"
@@ -12453,11 +13772,11 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
-"translation translate languages foreign deepl libretranslate ai model ollama "
-"lm studio always never"
+"translation translate languages foreign deepl google microsoft azure "
+"libretranslate ai model ollama lm studio always never"
 msgstr ""
-"překlad překládat jazyky cizí deepl libretranslate ai model ollama lm studio "
-"vždy nikdy"
+"překlad překládat jazyky cizí deepl google microsoft azure libretranslate ai "
+"model ollama lm studio vždy nikdy"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12883,6 +14202,26 @@ msgstr ""
 "okně, takže Vaše pošta zůstává na dohled."
 
 #: ui/dialogs/settings-dialog.slint
+msgid "A field below the message takes a short reply and sends it."
+msgstr "Pole pod zprávou slouží k zadání krátké odpovědi a jejímu odeslání."
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"In replies and forwards, shows a button next to Send that also archives the "
+"conversation."
+msgstr ""
+"V odpovědích a přeposlaných zprávách zobrazuje vedle tlačítka Odeslat také "
+"tlačítko, které zároveň archivuje konverzaci."
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Turns marks such as **bold**, # Heading and [text](link) into formatting "
+"while you write."
+msgstr ""
+"Během psaní převádí značky, jako jsou **tučné písmo**, # nadpis a [text]"
+"(odkaz), na formátování."
+
+#: ui/dialogs/settings-dialog.slint
 msgid ""
 "Add a language in Windows Settings, under Time & language, to check spelling."
 msgstr ""
@@ -12984,6 +14323,14 @@ msgid ""
 msgstr ""
 "Zavřením okna se aplikace Flectar Mail skryje, zatímco synchronizace pošty "
 "pokračuje. Chcete-li okno znovu zobrazit, otevřete Flectar Mail."
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Removes Flectar Mail from the Dock and app switcher while its windows are "
+"closed. Requires the menu bar icon."
+msgstr ""
+"Odstraní aplikaci Flectar Mail z Docku a přepínače aplikací, dokud jsou její "
+"okna zavřená. Vyžaduje ikonu v panelu nabídek."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -13422,6 +14769,14 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
+"Old mail stays in Trash and Junk of {}: the mail server can't delete single "
+"messages."
+msgstr ""
+"Stará pošta zůstává v Koši a ve spamu u {}: poštovní server neumí mazat "
+"jednotlivé zprávy."
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
 "Manage connected mailboxes and add providers. Drag an account to change its "
 "order everywhere."
 msgstr ""
@@ -13461,16 +14816,16 @@ msgid "Delete profile"
 msgstr "Smazat profil"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "For Gmail with an app password, use Add mail account."
-msgstr "Pro Gmail s heslem aplikace použijte možnost Přidat e-mailový účet."
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Add mail account"
 msgstr "Přidat poštovní účet"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Cancel sign-in"
 msgstr "Zrušit přihlášení"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Mail synchronization error: {}"
+msgstr "Chyba synchronizace pošty: {}"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Couldn't check mail · Retrying automatically"
@@ -13544,10 +14899,6 @@ msgstr "Skrýt nastavení účtu"
 #: ui/dialogs/settings-dialog.slint
 msgid "Show account settings"
 msgstr "Zobrazit nastavení účtu"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Mail synchronization error: {}"
-msgstr "Chyba synchronizace pošty: {}"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Signatures"
@@ -13642,6 +14993,18 @@ msgstr "Vypnuto, když účet kontroluje jen na požádání."
 #: ui/dialogs/settings-dialog.slint
 msgid "The server tells Flectar Mail of new mail as soon as it arrives."
 msgstr "Server hlásí aplikaci Flectar Mail novou poštu hned, jak dorazí."
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"With this switch off, the account's mail still arrives but counts only in "
+"the sidebar."
+msgstr ""
+"Když je tento přepínač vypnutý, e-maily pro daný účet nadále přicházejí, ale "
+"započítávají se pouze v postranním panelu."
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Notifications are off for all accounts."
+msgstr "Oznámení jsou vypnutá pro všechny účty."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Server timeout"
@@ -13780,7 +15143,7 @@ msgstr "Kontakty Outlook"
 msgid "Google Contacts"
 msgstr "Kontakty Google"
 
-#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/views/files-view.slint
 msgid "Disconnect"
 msgstr "Odpojit"
 
@@ -13965,15 +15328,11 @@ msgstr[2] ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
-"Passwords and OAuth tokens stay in the system keyring. A restored device "
-"asks you to sign in securely."
+"The backup is unencrypted and includes signatures, sender addresses and "
+"email templates. Passwords and OAuth tokens stay in the system keyring."
 msgstr ""
-"Hesla a tokeny OAuth zůstávají v systémové klíčence. Obnovené zařízení Vás "
-"požádá o bezpečné přihlášení."
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Export"
-msgstr "Exportovat"
+"Záloha není šifrovaná a obsahuje podpisy, adresy odesílatelů a šablony e-"
+"mailů. Hesla a tokeny OAuth zůstávají v systémové klíčence."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Delete all local data"
@@ -14138,10 +15497,6 @@ msgid "It asks GitHub, without any account or mail details."
 msgstr "Dotazuje se GitHubu bez jakýchkoli údajů o účtu či poště."
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Check now"
-msgstr "Zkontrolovat nyní"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Credits"
 msgstr "Autoři"
 
@@ -14156,6 +15511,10 @@ msgstr "Flectar"
 #: ui/dialogs/settings-dialog.slint
 msgid "Company website"
 msgstr "Webové stránky společnosti"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Contact us"
+msgstr "Kontaktujte nás"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Open-source contributors"
@@ -14246,10 +15605,6 @@ msgstr ""
 "schránky, zadejte adresu přímo tohoto kalendáře."
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Username"
-msgstr "Uživatelské jméno"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Usually your email address"
 msgstr "Obvykle Vaše e-mailová adresa"
 
@@ -14311,11 +15666,6 @@ msgstr "E-mailová adresa nebo DOMAIN\\name"
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Password, app password, or API token"
 msgstr "Heslo, heslo aplikace nebo token API"
-
-#: ui/dialogs/settings-dialog.slint ui/network.slint
-#: ui/views/onboarding-view.slint
-msgid "Password"
-msgstr "Heslo"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Password or app password"
@@ -14435,30 +15785,6 @@ msgstr "Uložit profil"
 msgid "Could not save this profile. Check the name and try again."
 msgstr ""
 "Tento profil se nepodařilo uložit. Zkontrolujte název a zkuste to znovu."
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Choose a profile for {}"
-msgstr "Zvolte profil pro {}"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Folders of {}"
-msgstr "Složky účtu {}"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Shortcut for {}"
-msgstr "Zkratka pro {}"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Special folders of {}"
-msgstr "Speciální složky účtu {}"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Address books of {}"
-msgstr "Adresáře účtu {}"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Calendars of {}"
-msgstr "Kalendáře účtu {}"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Delete all local data?"
@@ -14583,6 +15909,14 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid "Messages on the mail server will not be deleted."
 msgstr "Zprávy na poštovním serveru nebudou smazány."
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Drafts that are only on this device and messages waiting to be sent will be "
+"deleted."
+msgstr ""
+"Koncepty, které jsou pouze v tomto zařízení, a zprávy čekající na odeslání "
+"budou smazány."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Remove account"
@@ -14710,15 +16044,6 @@ msgstr ""
 "Gmail potřebuje pro přihlášení v tomto zařízení Vaše klíče aplikace. Uložte "
 "je, abyste se mohli přihlásit."
 
-#: ui/dialogs/settings-dialog.slint
-msgid ""
-"Gmail can’t sign in with Google in this copy of the app. To use this account "
-"here, remove it and add it again with a Google app password."
-msgstr ""
-"V této verzi aplikace se nelze k Gmailu přihlásit pomocí účtu Google. Chcete-"
-"li tento účet v aplikaci používat, odeberte jej a znovu přidejte s použitím "
-"hesla aplikace Google."
-
 #: ui/dialogs/shortcut-editor.slint
 msgid "Remove {0}"
 msgstr "Odebrat {0}"
@@ -14746,6 +16071,10 @@ msgstr ""
 msgid "Text fields copy, cut, paste and select all with this key."
 msgstr ""
 "Textová pole touto klávesou kopírují, vyjímají, vkládají a vybírají vše."
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "This key already does something while you write a message."
+msgstr "Tato klávesa už při psaní zprávy vykonává určitou funkci."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid ""
@@ -14799,8 +16128,8 @@ msgid "The system uses this key."
 msgstr "Tuto klávesu používá systém."
 
 #: ui/dialogs/shortcut-editor.slint
-msgid "Keyboard shortcut"
-msgstr "Klávesová zkratka"
+msgid "Shortcut for {}"
+msgstr "Zkratka pro {}"
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Press the keys for {0}"
@@ -15687,16 +17016,20 @@ msgstr "Stornováno"
 
 #: ui/file-words.slint
 msgctxt ""
-"a change to stored files in the list of transfers: its number, what it is, "
-"the file, and where it stands"
-msgid "#{0} · {1} · {2} · {3}"
-msgstr "#{0} · {1} · {2} · {3}"
+"a change to stored files in the list of transfers: what it is, the folder, "
+"and where it stands"
+msgid "{0} · {1} · {2}"
+msgstr "{0} · {1} · {2}"
 
 #: ui/file-words.slint
 msgctxt ""
 "a change's line in the list of transfers, then how much of it was sent"
 msgid "{0} · {1}"
 msgstr "{0} – {1}"
+
+#: ui/folder-roles.slint
+msgid "Special folders of {}"
+msgstr "Speciální složky účtu {}"
 
 #: ui/folder-roles.slint
 msgid ""
@@ -15709,6 +17042,10 @@ msgstr ""
 #: ui/folder-roles.slint ui/folder-visibility.slint
 msgid "Reading the folders…"
 msgstr "Načítají se složky…"
+
+#: ui/folder-visibility.slint
+msgid "Folders of {}"
+msgstr "Složky účtu {}"
 
 #: ui/folder-visibility.slint
 msgid ""
@@ -15758,7 +17095,7 @@ msgstr "Zapnout {} ({})"
 msgid "Stop turning on {} ({})"
 msgstr "Přestat zapínat {} ({})"
 
-#: ui/link-services.slint
+#: ui/link-services.slint ui/views/files-view.slint
 msgid "Finish signing in in your browser."
 msgstr "Dokončete přihlášení ve svém prohlížeči."
 
@@ -15773,10 +17110,6 @@ msgstr "Adresa serveru, například cloud.example.com"
 #: ui/link-services.slint
 msgid "Name you sign in with"
 msgstr "Jméno, kterým se přihlašujete"
-
-#: ui/link-services.slint
-msgid "Sign in"
-msgstr "Přihlásit se"
 
 #: ui/link-services.slint
 msgid "Sign in in the browser"
@@ -15818,13 +17151,82 @@ msgstr ""
 "Každý odkaz Nextcloud nebo ownCloud získá vlastní heslo, které zpráva "
 "neobsahuje, abyste ho mohli předat jiným způsobem."
 
+#: ui/list-columns.slint ui/views/mail-list-pane.slint
+msgctxt "state of one message"
+msgid "Unread"
+msgstr "Nepřečtený"
+
+#: ui/list-columns.slint ui/mailbox-words.slint ui/views/mail-list-pane.slint
+msgid "Starred"
+msgstr "S hvězdičkou"
+
+#: ui/list-columns.slint ui/views/mail-list-pane.slint
+msgid "Has attachments"
+msgstr "S přílohami"
+
+#: ui/list-columns.slint
+msgctxt "a column and what it says"
+msgid "{}: {}"
+msgstr "{}: {}"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Star"
+msgstr "Hvězdička"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Importance"
+msgstr "Důležitost"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Attachments"
+msgstr "Přílohy"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Sender"
+msgstr "Odesílatel"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Recipient"
+msgstr "Příjemce"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Subject"
+msgstr "Předmět"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Date"
+msgstr "Datum"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Size"
+msgstr "Velikost"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Account"
+msgstr "Účet"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Folder"
+msgstr "Složka"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Labels"
+msgstr "Štítky"
+
 #: ui/mailbox-words.slint
 msgid "Inbox"
 msgstr "Doručená pošta"
-
-#: ui/mailbox-words.slint ui/views/mail-list-pane.slint
-msgid "Starred"
-msgstr "S hvězdičkou"
 
 #: ui/mailbox-words.slint
 msgctxt "mailbox"
@@ -15945,6 +17347,11 @@ msgstr "Otevřít v novém okně"
 msgid "Close window"
 msgstr "Zavřít okno"
 
+#: ui/menu-bar.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Save as .eml…"
+msgstr "Uložit jako .eml…"
+
 #: ui/menu-bar.slint
 msgid "Print…"
 msgstr "Vytisknout…"
@@ -15953,10 +17360,6 @@ msgstr "Vytisknout…"
 msgctxt "menu in a Mac's menu bar"
 msgid "Edit"
 msgstr "Úpravy"
-
-#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-reading-pane.slint
-msgid "Find in message"
-msgstr "Najít ve zprávě"
 
 #: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
 msgid "Search mail"
@@ -15997,6 +17400,14 @@ msgstr "Schránka"
 msgctxt "menu in a Mac's menu bar"
 msgid "Message"
 msgstr "Zpráva"
+
+#: ui/menu-bar.slint ui/quick-reply.slint ui/views/mail-reading-pane.slint
+msgid "Continue editing"
+msgstr "Pokračovat v úpravách"
+
+#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-reading-pane.slint
+msgid "Reply to list"
+msgstr "Odpovědět do seznamu"
 
 #: ui/menu-bar.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
@@ -16042,6 +17453,11 @@ msgstr "Převést vše do popředí"
 msgctxt "menu in a Mac's menu bar"
 msgid "Help"
 msgstr "Nápověda"
+
+#. {} is one or more email addresses, separated by commas.
+#: ui/models.slint ui/views/mail-reading-pane.slint
+msgid "Reply to {}"
+msgstr "Odpovědět na {}"
 
 #: ui/network.slint
 msgid "Kind of proxy"
@@ -16309,6 +17725,14 @@ msgstr ""
 "pro ně povolili. Spojení zůstávají šifrovaná, ale bez některých ochran "
 "současného šifrování."
 
+#: ui/quick-reply.slint
+msgid "Your reply"
+msgstr "Vaše odpověď"
+
+#: ui/quick-reply.slint
+msgid "Write a reply"
+msgstr "Napsat odpověď"
+
 #: ui/read-receipts.slint
 msgid "{} asked to be notified when you read this message."
 msgstr "{} požádal o oznámení, až si tuto zprávu přečtete."
@@ -16407,10 +17831,6 @@ msgid ""
 msgstr ""
 "Povolení odesílatelé platí ve všech vašich účtech a doména povoluje každou "
 "adresu na ní."
-
-#: ui/remote-images.slint ui/shared-mailboxes.slint
-msgid "Add"
-msgstr "Přidat"
 
 #: ui/remote-images.slint
 msgid ""
@@ -16517,6 +17937,14 @@ msgid "Check every account for new mail"
 msgstr "Zkontrolovat novou poštu ve všech účtech"
 
 #: ui/shortcuts.slint
+msgid "Add or remove label {}"
+msgstr "Přidat nebo odebrat štítek {}"
+
+#: ui/shortcuts.slint
+msgid "Remove all labels"
+msgstr "Odstraňte všechny štítky"
+
+#: ui/shortcuts.slint
 msgid "Previous message"
 msgstr "Předchozí zpráva"
 
@@ -16537,8 +17965,12 @@ msgid "Select message"
 msgstr "Vybrat zprávu"
 
 #: ui/shortcuts.slint
-msgid "Switch between list and message"
-msgstr "Přepínat mezi seznamem a zprávou"
+msgid "Go to next pane"
+msgstr "Přejít na další panel"
+
+#: ui/shortcuts.slint
+msgid "Go to previous pane"
+msgstr "Přejít na předchozí panel"
 
 #: ui/shortcuts.slint
 msgid "Reset zoom"
@@ -16581,6 +18013,10 @@ msgstr "Tato zpráva je příliš dlouhá na překlad."
 #: ui/translation.slint
 msgid "This message is already in {}."
 msgstr "Tato zpráva je již v jazyce {}."
+
+#: ui/translation.slint
+msgid "Parts of this message weren't translated."
+msgstr "Části této zprávy nebyly přeloženy."
 
 #: ui/translation.slint
 msgid "The text changed while it was being translated. Translate it again."
@@ -16636,13 +18072,13 @@ msgstr "Nastavení překladu…"
 
 #: ui/translation.slint
 msgid ""
-"Translate messages in other languages with a service you choose. Nothing is "
-"sent until you translate a message, or ask for a language to be translated "
-"always."
+"Translate messages in other languages with a service you choose. None of "
+"your mail is sent until you translate a message, or ask for a language to be "
+"translated always."
 msgstr ""
-"Překládejte zprávy v jiných jazycích pomocí služby, kterou si zvolíte. Nic "
-"se neodesílá, dokud zprávu nepřeložíte nebo dokud nepožádáte o trvalý "
-"překlad některého jazyka."
+"Překládejte zprávy v jiných jazycích pomocí služby, kterou si zvolíte. Žádná "
+"Vaše pošta není odeslána, dokud zprávu nepřeložíte nebo nepožádáte, aby byl "
+"některý jazyk překládán vždy."
 
 #: ui/translation.slint
 msgid "Service"
@@ -16666,6 +18102,25 @@ msgstr ""
 
 #: ui/translation.slint
 msgid ""
+"Microsoft Translator translates with your Azure Translator key and receives "
+"the text you translate. It doesn't store the text or use it for training."
+msgstr ""
+"Microsoft Translator provádí překlad pomocí vašeho klíče služby Azure "
+"Translator a přijímá text, který překládáte. Text neukládá ani jej nepoužívá "
+"k trénování."
+
+#: ui/translation.slint
+msgid ""
+"Google Translate works with your Cloud Translation API key and receives the "
+"text you translate. Google holds it in memory only while it translates, and "
+"doesn't share it or use it for training."
+msgstr ""
+"Překladač Google funguje s Vaším klíčem Cloud Translation API a přijímá "
+"text, který překládáte. Google ho uchovává v paměti pouze po dobu překladu a "
+"nesdílí ho ani ho nepoužívá k trénování."
+
+#: ui/translation.slint
+msgid ""
 "Your LibreTranslate server, or libretranslate.com with a key, receives the "
 "text you translate."
 msgstr ""
@@ -16685,12 +18140,16 @@ msgid "Messages aren't translated."
 msgstr "Zprávy se nepřekládají."
 
 #: ui/translation.slint
-msgid "None"
-msgstr "Žádná"
+msgid "Google Translate"
+msgstr "Překladač Google"
 
 #: ui/translation.slint
 msgid "AI model"
 msgstr "Model AI"
+
+#: ui/translation.slint
+msgid "Region, if your resource is regional"
+msgstr "Region, pokud je váš zdroj regionální"
 
 #: ui/translation.slint
 msgid "Translates with {} on {}."
@@ -16711,6 +18170,10 @@ msgstr "Kontroluje se služba…"
 #: ui/translation.slint
 msgid "The service is ready."
 msgstr "Služba je připravena."
+
+#: ui/translation.slint
+msgid "The translation service didn't accept the key or the region."
+msgstr "Překladatelská služba nepřijala klíč ani region."
 
 #: ui/translation.slint
 msgid "The language translations are written in."
@@ -16856,14 +18319,6 @@ msgid "Add to favorites"
 msgstr "Přidat do oblíbených"
 
 #: ui/views/contacts-view.slint
-msgid "Remove this suggestion?"
-msgstr "Odebrat tento návrh?"
-
-#: ui/views/contacts-view.slint
-msgid "Delete this contact?"
-msgstr "Smazat tento kontakt?"
-
-#: ui/views/contacts-view.slint
 msgid "Remove suggestion"
 msgstr "Odebrat návrh"
 
@@ -16918,12 +18373,42 @@ msgid "Keep server version"
 msgstr "Ponechat verzi serveru"
 
 #: ui/views/contacts-view.slint
+msgid "LAST NAME"
+msgstr "PŘÍJMENÍ"
+
+#: ui/views/contacts-view.slint
+msgid "FIRST NAME"
+msgstr "KŘESTNÍ JMÉNO"
+
+#: ui/views/contacts-view.slint
+msgid "MIDDLE NAME"
+msgstr "PROSTŘEDNÍ JMÉNO"
+
+#: ui/views/contacts-view.slint
+msgid "SECOND LAST NAME"
+msgstr "DRUHÉ PŘÍJMENÍ"
+
+#. What comes before a person's name, such as "Dr."
+#: ui/views/contacts-view.slint
+msgid "PREFIX"
+msgstr "TITUL PŘED"
+
+#. What comes after a person's name, such as "Jr."
+#: ui/views/contacts-view.slint
+msgid "SUFFIX"
+msgstr "TITUL ZA"
+
+#: ui/views/contacts-view.slint
 msgid "NAME"
 msgstr "JMÉNO"
 
 #: ui/views/contacts-view.slint
 msgid "Full name"
 msgstr "Celé jméno"
+
+#: ui/views/contacts-view.slint
+msgid "More name fields"
+msgstr "Další pole pro jméno"
 
 #: ui/views/contacts-view.slint
 msgid "Label"
@@ -17033,6 +18518,7 @@ msgstr "Přílohy e-mailů"
 msgid "Connect storage"
 msgstr "Připojit úložiště"
 
+#. A mailbox shared with the account has no OneDrive.
 #: ui/views/files-view.slint
 msgid "Server storage"
 msgstr "Úložiště serveru"
@@ -17094,8 +18580,16 @@ msgid "Upload a file or create a folder to get started."
 msgstr "Chcete-li začít, nahrajte soubor nebo vytvořte složku."
 
 #: ui/views/files-view.slint
+msgid "Connect OneDrive to browse and manage your files."
+msgstr "Připojte OneDrive, abyste mohli procházet své soubory a spravovat je."
+
+#: ui/views/files-view.slint
 msgid "Select an account and connect its storage."
 msgstr "Vyberte účet a připojte jeho úložiště."
+
+#: ui/views/files-view.slint
+msgid "Connect OneDrive"
+msgstr "Připojit OneDrive"
 
 #: ui/views/files-view.slint
 msgid "Upload or create a folder"
@@ -17109,7 +18603,7 @@ msgstr "Načíst další"
 msgid "File list width"
 msgstr "Šířka seznamu souborů"
 
-#: ui/views/files-view.slint
+#: ui/views/files-view.slint ui/views/transfers-page.slint
 msgid "Back to files"
 msgstr "Zpět na soubory"
 
@@ -17140,6 +18634,22 @@ msgstr "Zde se zobrazí obrázky a text. Ostatní formáty lze stáhnout."
 #: ui/views/files-view.slint
 msgid "Clear displayed activity"
 msgstr "Vymazat zobrazenou aktivitu"
+
+#: ui/views/files-view.slint
+msgid "This deletes the shortcut “{}”. What it leads to stays."
+msgstr "Tím se odstraní zástupce „{}“. To, na co odkazuje, zůstává zachováno."
+
+#: ui/views/files-view.slint
+msgid ""
+"This deletes “{}” from a folder shared with you. Only its owner may be able "
+"to restore it."
+msgstr ""
+"Tímto se ze složky, která s vámi byla sdílena, odstraní „{}“. Obnovit to "
+"možná bude moci pouze její vlastník."
+
+#: ui/views/files-view.slint
+msgid "“{}” moves to the OneDrive recycle bin."
+msgstr "„{}“ se přesouvá do koše služby OneDrive."
 
 #: ui/views/files-view.slint
 msgid ""
@@ -17252,6 +18762,15 @@ msgstr ""
 #: ui/views/files-view.slint
 msgid "Destination folder"
 msgstr "Cílová složka"
+
+#: ui/views/files-view.slint
+msgid ""
+"Enter an email address to invite someone. Without one, you get a link that "
+"anyone can open without signing in until you remove it."
+msgstr ""
+"Pro pozvání někoho zadejte e-mailovou adresu. Pokud ji nezadáte, získáte "
+"odkaz, který může kdokoli otevřít bez přihlášení – a to až do chvíle, než "
+"jej odstraníte."
 
 #: ui/views/files-view.slint
 msgid "Enter the recipient’s principal URL on this server."
@@ -17374,6 +18893,10 @@ msgid "Subscription changes are unavailable on this server version."
 msgstr "Změny předplatného nejsou v této verzi serveru k dispozici."
 
 #: ui/views/files-view.slint
+msgid "Create link"
+msgstr "Vytvořit odkaz"
+
+#: ui/views/files-view.slint
 msgid "Uses the selected account’s saved credentials."
 msgstr "Používá uložené přihlašovací údaje vybraného účtu."
 
@@ -17382,24 +18905,18 @@ msgid "Storage URL"
 msgstr "URL úložiště"
 
 #: ui/views/files-view.slint
-msgid "Transfers and operations"
-msgstr "Přenosy a operace"
+msgid "Disconnect OneDrive?"
+msgstr "Odpojit OneDrive?"
 
 #: ui/views/files-view.slint
-msgid ""
-"Interrupted changes need review before retrying. Refresh storage and inspect "
-"the destination first."
-msgstr ""
-"Přerušené změny je před dalším pokusem nutné zkontrolovat. Nejprve obnovte "
-"úložiště a zkontrolujte cíl."
-
-#: ui/views/files-view.slint
-msgid "Resume"
-msgstr "Pokračovat"
-
-#: ui/views/files-view.slint
-msgid "Reviewed as completed"
-msgstr "Zkontrolováno jako dokončené"
+msgid "One waiting change will be dropped. Nothing changes in OneDrive."
+msgid_plural "{} waiting changes will be dropped. Nothing changes in OneDrive."
+msgstr[0] ""
+"Jedna čekající změna bude zrušena. Ve službě OneDrive se nic nemění."
+msgstr[1] ""
+"Čekající změny ({}) budou zahozeny. Ve službě OneDrive se nic nemění."
+msgstr[2] ""
+"Čekající změny ({}) budou zahozeny. Ve službě OneDrive se nic nemění."
 
 #: ui/views/mail-list-pane.slint
 msgid "Copied verification code {}"
@@ -17498,10 +19015,6 @@ msgid "Unread"
 msgstr "Nepřečtené"
 
 #: ui/views/mail-list-pane.slint
-msgid "Has attachments"
-msgstr "S přílohami"
-
-#: ui/views/mail-list-pane.slint
 msgid "Show folders"
 msgstr "Zobrazit složky"
 
@@ -17512,6 +19025,18 @@ msgstr "Skrýt složky"
 #: ui/views/mail-list-pane.slint
 msgid "An account can't check mail"
 msgstr "Některý účet nemůže kontrolovat poštu"
+
+#: ui/views/mail-list-pane.slint
+msgid "Show as table"
+msgstr "Zobrazit jako tabulku"
+
+#: ui/views/mail-list-pane.slint
+msgid "Needs a wider window"
+msgstr "Vyžaduje širší okno"
+
+#: ui/views/mail-list-pane.slint
+msgid "Show every folder like this"
+msgstr "Zobrazit každou složku takto"
 
 #: ui/views/mail-list-pane.slint
 msgid "Filter and sort mail"
@@ -17550,11 +19075,13 @@ msgstr "Otevřít na nových kartách"
 msgid "Open in new tab"
 msgstr "Otevřít na nové kartě"
 
-#. Read out first for an unread message, as its dot comes first in the row.
-#: ui/views/mail-list-pane.slint
-msgctxt "state of one message"
-msgid "Unread"
-msgstr "Nepřečtený"
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Stop ignoring conversation"
+msgstr "Přestat ignorovat konverzaci"
+
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Ignore conversation"
+msgstr "Ignorovat konverzaci"
 
 #: ui/views/mail-list-pane.slint
 msgid "Profile: {}"
@@ -17575,6 +19102,11 @@ msgstr "Odpovězeno"
 #: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "No reply yet"
 msgstr "Zatím žádná odpověď"
+
+#: ui/views/mail-list-pane.slint
+msgctxt "conversation"
+msgid "Ignored"
+msgstr "Ignorováno"
 
 #: ui/views/mail-list-pane.slint
 msgid "{} messages in this conversation"
@@ -17612,6 +19144,18 @@ msgstr "Na tomto zařízení neodpovídá žádná pošta."
 msgid "Rendering message…"
 msgstr "Vykreslování zprávy…"
 
+#: ui/views/mail-reading-pane.slint
+msgid "Open in contacts"
+msgstr "Otevřít v kontaktech"
+
+#: ui/views/mail-reading-pane.slint
+msgid "Copy email address"
+msgstr "Zkopírovat e-mailovou adresu"
+
+#: ui/views/mail-reading-pane.slint
+msgid "Copy name and email address"
+msgstr "Zkopírovat jméno a e-mailovou adresu"
+
 #. A label: the addresses Reply sends an answer to.
 #: ui/views/mail-reading-pane.slint
 msgid "Reply to"
@@ -17624,6 +19168,11 @@ msgstr "Zpráva od {}"
 #: ui/views/mail-reading-pane.slint
 msgid "You"
 msgstr "Vy"
+
+#. On the card of a message that was written and not sent.
+#: ui/views/mail-reading-pane.slint
+msgid "Draft"
+msgstr "Koncept"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Show who it was sent to"
@@ -17658,34 +19207,16 @@ msgstr ""
 
 #. {} is one or more email addresses, separated by commas.
 #: ui/views/mail-reading-pane.slint
-msgid "Replies go to {}"
-msgstr "Odpovědi jdou na {}"
-
-#. {} is one or more email addresses, separated by commas.
-#: ui/views/mail-reading-pane.slint
 msgid "Replies go to another domain: {}"
 msgstr "Odpovědi jdou na jinou doménu: {}"
-
-#. {} is one or more email addresses, separated by commas.
-#: ui/views/mail-reading-pane.slint
-msgid "Reply to {}"
-msgstr "Odpovědět na {}"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Copy email address"
-msgstr "Zkopírovat e-mailovou adresu"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Copy name and email address"
-msgstr "Zkopírovat jméno a e-mailovou adresu"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Close message"
 msgstr "Zavřít zprávu"
 
 #: ui/views/mail-reading-pane.slint
-msgid "May have gone out. Check Sent first."
-msgstr "Možná to odešlo. Nejdřív zkontroluj složku Odeslané."
+msgid "May already have been sent"
+msgstr "Možná už to bylo odesláno"
 
 #. The send is tried again later. {} says why it hasn't gone out yet.
 #: ui/views/mail-reading-pane.slint
@@ -17703,10 +19234,6 @@ msgstr "Odesílá {}"
 #: ui/views/mail-reading-pane.slint
 msgid "Reminds you {}"
 msgstr "Připomíná vám {}"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Continue editing"
-msgstr "Pokračovat v úpravách"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Manage labels"
@@ -17741,6 +19268,14 @@ msgid "View plain text"
 msgstr "Zobrazit prostý text"
 
 #: ui/views/mail-reading-pane.slint
+msgid "Undo text encoding repair"
+msgstr "Zrušit opravu kódování textu"
+
+#: ui/views/mail-reading-pane.slint
+msgid "Repair text encoding"
+msgstr "Opravit kódování textu"
+
+#: ui/views/mail-reading-pane.slint
 msgid "Use message appearance"
 msgstr "Použít vzhled zprávy"
 
@@ -17765,8 +19300,20 @@ msgid "Create event…"
 msgstr "Vytvořit událost…"
 
 #: ui/views/mail-reading-pane.slint
+msgid "Save as template…"
+msgstr "Uložit jako šablonu…"
+
+#: ui/views/mail-reading-pane.slint
 msgid "Unsubscribe…"
 msgstr "Odhlásit odběr…"
+
+#: ui/views/mail-reading-pane.slint
+msgid "Open sender in contacts"
+msgstr "Otevřít odesílatele v kontaktech"
+
+#: ui/views/mail-reading-pane.slint
+msgid "Add sender to contacts"
+msgstr "Přidat odesílatele do kontaktů"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Unblock sender"
@@ -17775,6 +19322,10 @@ msgstr "Odblokovat odesílatele"
 #: ui/views/mail-reading-pane.slint
 msgid "Block sender…"
 msgstr "Blokovat odesílatele…"
+
+#: ui/views/mail-reading-pane.slint
+msgid "Ignore replies to this message"
+msgstr "Ignorujte odpovědi na tuto zprávu"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Create rule…"
@@ -17805,32 +19356,12 @@ msgid "Available labels"
 msgstr "Dostupné štítky"
 
 #: ui/views/mail-reading-pane.slint
-msgid "Smart category"
-msgstr "Chytrá kategorie"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Edit label"
-msgstr "Upravit štítek"
-
-#: ui/views/mail-reading-pane.slint
 msgid "No matching labels"
 msgstr "Žádné odpovídající štítky"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Create label…"
 msgstr "Vytvořit štítek…"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Previous match"
-msgstr "Předchozí shoda"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Next match"
-msgstr "Další shoda"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Close find"
-msgstr "Zavřít hledání"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Some images could not be loaded."
@@ -17841,18 +19372,12 @@ msgid "Retry images"
 msgstr "Zkusit znovu načíst obrázky"
 
 #: ui/views/mail-reading-pane.slint
+msgid "Some images can't be shown here because of their size or number."
+msgstr "Některé obrázky zde nelze zobrazit kvůli jejich velikosti nebo počtu."
+
+#: ui/views/mail-reading-pane.slint
 msgid "Reload message"
 msgstr "Znovu načíst zprávu"
-
-#: ui/views/mail-reading-pane.slint
-msgid ""
-"This message couldn't be downloaded. Check the connection and try again."
-msgstr ""
-"Tuto zprávu se nepodařilo stáhnout. Zkontrolujte připojení a zkuste to znovu."
-
-#: ui/views/mail-reading-pane.slint
-msgid "This message couldn't be downloaded."
-msgstr "Tuto zprávu se nepodařilo stáhnout."
 
 #: ui/views/mail-reading-pane.slint
 msgid "Remote images were blocked to protect your privacy."
@@ -17879,8 +19404,8 @@ msgid "Blocked image"
 msgstr "Blokovaný obrázek"
 
 #: ui/views/mail-reading-pane.slint
-msgid "Image exceeds limits"
-msgstr "Obrázek překračuje limity"
+msgid "Image can't be shown here"
+msgstr "Obrázek zde nelze zobrazit"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Image unavailable"
@@ -17915,7 +19440,7 @@ msgstr "Zpráva v podobě, v jaké dorazila"
 msgid "Save…"
 msgstr "Uložit…"
 
-#. A picture in the message, opened or saved like an attachment.
+#. A picture opens and saves like an attachment, or opens in the browser.
 #: ui/views/mail-reading-pane.slint
 msgid "Open image"
 msgstr "Otevřít obrázek"
@@ -18056,18 +19581,6 @@ msgid "Sync with another device"
 msgstr "Synchronizovat s jiným zařízením"
 
 #: ui/views/onboarding-view.slint
-msgid "Connect Gmail"
-msgstr "Připojit Gmail"
-
-#: ui/views/onboarding-view.slint
-msgid ""
-"Use an app password created in your Google Account. Keep your regular Google "
-"password private."
-msgstr ""
-"Použijte heslo aplikace vytvořené ve vašem účtu Google. Běžné heslo k účtu "
-"Google nikomu nesdělujte."
-
-#: ui/views/onboarding-view.slint
 msgid "Connect using JMAP for mail sync and sending."
 msgstr "Pro synchronizaci a odesílání pošty se připojte pomocí JMAP."
 
@@ -18089,16 +19602,8 @@ msgid "Enter your email address to look up IMAP and SMTP settings."
 msgstr "Zadejte svou e-mailovou adresu pro vyhledání nastavení IMAP a SMTP."
 
 #: ui/views/onboarding-view.slint
-msgid "How to get an app password"
-msgstr "Jak získat heslo aplikace"
-
-#: ui/views/onboarding-view.slint
 msgid "Username (defaults to email)"
 msgstr "Uživatelské jméno (výchozí nastavení je e-mail)"
-
-#: ui/views/onboarding-view.slint
-msgid "Google app password"
-msgstr "Heslo aplikace Google"
 
 #: ui/views/onboarding-view.slint
 msgid "Server address (optional)"
@@ -18116,9 +19621,89 @@ msgstr ""
 "Ponechte prázdné, chcete-li jej najít pomocí Autodiscover z vaší e-mailové "
 "domény."
 
+#: ui/views/transfers-page.slint
+msgid "Resume"
+msgstr "Pokračovat"
+
+#: ui/views/transfers-page.slint
+msgid "Reviewed as completed"
+msgstr "Zkontrolováno jako dokončené"
+
+#: ui/views/transfers-page.slint
+msgid "Transfers and operations"
+msgstr "Přenosy a operace"
+
+#: ui/views/transfers-page.slint
+msgid "No transfers yet"
+msgstr "Zatím žádné přenosy"
+
+#: ui/views/transfers-page.slint
+msgid ""
+"A change that needs review may have gone through. Look in your storage "
+"before you make it again."
+msgstr ""
+"Je možné, že změna, která vyžaduje posouzení, již proběhla. Než ji provedete "
+"znovu, podívejte se do svého úložiště."
+
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Obnovit"
+
+#~ msgid "Switch between list and message"
+#~ msgstr "Přepínat mezi seznamem a zprávou"
+
+#~ msgid "The settings file is too large."
+#~ msgstr "Soubor s nastavením je příliš velký."
+
+#~ msgid ""
+#~ "Passwords and OAuth tokens stay in the system keyring. A restored device "
+#~ "asks you to sign in securely."
+#~ msgstr ""
+#~ "Hesla a tokeny OAuth zůstávají v systémové klíčence. Obnovené zařízení "
+#~ "Vás požádá o bezpečné přihlášení."
+
+#~ msgid "Could not attach the original's files: {}"
+#~ msgstr "Soubory původní zprávy se nepodařilo přiložit: {}"
+
+#~ msgid "Could not attach a forwarded message: {}"
+#~ msgstr "Přeposílanou zprávu se nepodařilo přiložit: {}"
+
+#~ msgid "Remove {} to send the message."
+#~ msgstr "Chcete-li zprávu odeslat, odeberte {}."
+
+#~ msgid "Queued operation #{}. Reconnect and review it in Transfers."
+#~ msgstr ""
+#~ "Operace #{} zařazena do fronty. Znovu se připojte a zkontrolujte ji v "
+#~ "sekci Přenosy."
+
+#~ msgid "Filters only affect this agenda."
+#~ msgstr "Filtry ovlivňují jen tuto agendu."
+
+#~ msgid "For Gmail with an app password, use Add mail account."
+#~ msgstr "Pro Gmail s heslem aplikace použijte možnost Přidat e-mailový účet."
+
+#~ msgid ""
+#~ "Interrupted changes need review before retrying. Refresh storage and "
+#~ "inspect the destination first."
+#~ msgstr ""
+#~ "Přerušené změny je před dalším pokusem nutné zkontrolovat. Nejprve "
+#~ "obnovte úložiště a zkontrolujte cíl."
+
+#~ msgid ""
+#~ "Your message may have gone out, but the mail server didn't confirm it. "
+#~ "Check Sent before you send it again."
+#~ msgstr ""
+#~ "Vaše zpráva možná byla odeslána, ale poštovní server to nepotvrdil. Než "
+#~ "ji odešlete znovu, zkontrolujte Odeslanou poštu."
+
+#~ msgid "May have gone out. Check Sent first."
+#~ msgstr "Možná to odešlo. Nejdřív zkontroluj složku Odeslané."
+
+#~ msgid "Image exceeds limits"
+#~ msgstr "Obrázek překračuje limity"
+
+#~ msgid "Align"
+#~ msgstr "Zarovnat"
 
 #~ msgid "Bold · Ctrl+B"
 #~ msgstr "Tučně · Ctrl+B"
@@ -18312,9 +19897,6 @@ msgstr "Obnovit"
 
 #~ msgid "Connect a domain you already own"
 #~ msgstr "Připojit doménu, kterou už vlastníte"
-
-#~ msgid "Create and manage mailboxes for your team"
-#~ msgstr "Vytvářet a spravovat poštovní schránky pro Váš tým"
 
 #~ msgid "New mailboxes appear in Flectar Mail automatically"
 #~ msgstr ""
