@@ -1781,7 +1781,8 @@ msgstr ""
 
 #: ui/app.slint
 msgid ""
-"Contacts will be hidden next time you open the app. You have unsaved changes."
+"You have unsaved changes. Contacts will be hidden the next time Flectar Mail "
+"starts."
 msgstr ""
 
 #: ui/app.slint

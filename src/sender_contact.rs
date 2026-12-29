@@ -117,9 +117,8 @@ pub(super) fn attach(reader: &ReaderRef) {
     let ui = reader.global::<SenderContact>();
     let host = reader.host();
     ui.on_add(move |name, address| {
-        if let Some(controller) = controller()
-            && let Some(reader) = host.upgrade()
-            && reader.global::<SectionsUi>().get_contacts()
+        if host.upgrade().is_some()
+            && let Some(controller) = controller()
         {
             controller.add(&host, &name, &address);
         }

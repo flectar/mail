@@ -2381,6 +2381,8 @@ export component SettingsDialog inherits Rectangle {
                                             compact: root.compact;
                                             title: @tr("Show Contacts");
                                             description: @tr("Hiding Contacts closes its tabs. Address suggestions still work.");
+                                            private property <int> refocus: SectionsUi.focus-contacts;
+                                            changed refocus => { self.focus(); }
                                             checked <=> SectionsUi.contacts;
                                             title-color: root.body-text;
                                             description-color: root.faint-text;

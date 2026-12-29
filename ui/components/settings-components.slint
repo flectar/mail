@@ -115,6 +115,7 @@ export component SettingsCard inherits CardSurface {
 // the label, description, touch target, and spacing here prevents individual
 // settings cards from slowly drifting apart.
 export component SettingsSwitchRow inherits Rectangle {
+    forward-focus: control;
     in property <bool> compact: false;
     in property <length> compact-title-height: 17px;
     in property <length> compact-description-height: 34px;
@@ -171,7 +172,7 @@ export component SettingsSwitchRow inherits Rectangle {
             padding-top: SettingsMetrics.switch-drop > 0px && !root.compact && root.control-shift == 0px
                 ? SettingsMetrics.switch-drop : root.control-shift;
             alignment: start;
-            SettingsSwitch {
+            control := SettingsSwitch {
                 checked <=> root.checked;
                 enabled: root.enabled;
                 control-label: root.title;

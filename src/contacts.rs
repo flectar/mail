@@ -1358,9 +1358,14 @@ mod tests {
 
     #[test]
     fn hiding_contacts_waits_for_the_answer_about_unsaved_changes() {
-        use i_slint_core::{accessibility::AccessibilityAction, items::AccessibleRole};
+        use i_slint_core::{
+            accessibility::AccessibilityAction, input::FocusReason, items::AccessibleRole,
+            window::WindowInner,
+        };
 
         let (app, state, _stored, draw) = shown_contacts();
+        crate::form_focus::connect(&app);
+        let window = WindowInner::from_pub(app.window());
         let sections = app.global::<crate::SectionsUi>();
         let weak = app.as_weak();
         sections.on_save_contacts(move |contacts| {
@@ -1370,14 +1375,11 @@ mod tests {
             );
         });
         app.set_contact_notes("Met in Turin".into());
-        app.invoke_open_settings();
-        draw();
-        let toggle = || {
+        let switch = || {
             labelled(&app, "Show Contacts", |item| {
                 item.accessible_role() == AccessibleRole::Switch
             })
             .unwrap()
-            .accessible_action(&AccessibilityAction::Default);
         };
         // A backup may have finished while the user was editing.
         crate::settings_controller::apply_sections(
@@ -1386,16 +1388,29 @@ mod tests {
         );
         assert!(sections.get_contacts());
         for answer in ["Keep editing", "Discard changes"] {
-            toggle();
+            app.invoke_open_settings();
+            draw();
+            let opener = switch();
+            window.set_focus_item(&opener, true, FocusReason::Programmatic);
+            opener.accessible_action(&AccessibilityAction::Default);
             draw();
             assert!(sections.get_contacts());
             assert_eq!(app.get_contact_notes(), "Met in Turin");
+            assert!(shown(&app, "FIRST NAME").is_some(), "the form is shown");
             click(&app, answer);
             draw();
             assert_eq!(sections.get_contacts(), answer == "Keep editing");
+            if answer == "Keep editing" {
+                assert_eq!(app.get_active_view(), "contacts");
+                assert!(has_unsaved_edits(&app, &state.borrow()));
+            } else {
+                assert_eq!(app.get_active_view(), "settings");
+                assert!(app.global::<crate::FormFocus>().invoke_page_has_focus());
+                assert!(window.focus_item.borrow().upgrade() == Some(switch()));
+            }
         }
         assert!(!has_unsaved_edits(&app, &state.borrow()));
-        toggle();
+        switch().accessible_action(&AccessibilityAction::Default);
         assert!(sections.get_contacts());
     }
 

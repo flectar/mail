@@ -20,7 +20,7 @@ pub(crate) fn apply_sections(app: &AppWindow, sections: Sections) {
         undo::tell(
             app,
             UiMessage::plain(
-                "Contacts will be hidden next time you open the app. You have unsaved changes.",
+                "You have unsaved changes. Contacts will be hidden the next time Flectar Mail starts.",
             ),
         );
         return;

@@ -628,7 +628,7 @@ export global I18n {
         if (key == "Tabs preference saved.") { return @tr("Tabs preference saved."); }
         if (key == "Could not save tabs preference: {}") { return @tr("Could not save tabs preference: {}", argument); }
         if (key == "Could not save the section settings: {}") { return @tr("Could not save the section settings: {}", argument); }
-        if (key == "Contacts will be hidden next time you open the app. You have unsaved changes.") { return @tr("Contacts will be hidden next time you open the app. You have unsaved changes."); }
+        if (key == "You have unsaved changes. Contacts will be hidden the next time Flectar Mail starts.") { return @tr("You have unsaved changes. Contacts will be hidden the next time Flectar Mail starts."); }
         if (key == "Could not save spelling preference: {}") { return @tr("Could not save spelling preference: {}", argument); }
         if (key == "At most {} tabs can be open. Close a tab to open another.") { return @tr("At most {} tabs can be open. Close a tab to open another.", argument); }
         if (key == "Mail grouping is active for this session.") { return @tr("Mail grouping is active for this session."); }
@@ -1684,7 +1684,10 @@ export component AppWindow inherits Window {
     callback select-contact(int);
     // Contacts, on the saved contact `id` that has the address given, as the
     // sender menu of a message opens it.
-    callback show-contact(int, string);
+    public function show-contact(id: int, address: string) {
+        if SectionsUi.contacts { root.load-contact(id, address); }
+    }
+    callback load-contact(int, string);
     callback search-contacts(string);
     callback select-contact-scope(string);
     callback toggle-contact-section(string, bool);
@@ -2037,6 +2040,10 @@ export component AppWindow inherits Window {
     out property <string> mail-compact-page: "list";
     private property <bool> mail-folders-open: false;
     private property <bool> contacts-detail-visible: false;
+    // Keep Settings and the switch that opened the question in place, but
+    // show the edited contact behind it, including on a phone.
+    private property <bool> reviewing-contact: root.settings-open && UnsavedChanges.asking
+        && UnsavedChanges.form == UnsavedForm.contact && ContactEditor.exit == ContactExit.hide;
     public function show-contact-editor() { root.contacts-detail-visible = true; }
     // Leaves the contact in the form for contact `id`, a new one, the list
     // `scope`, or just the list on a phone. Unsaved changes ask first, with
@@ -2062,6 +2069,7 @@ export component AppWindow inherits Window {
         if form == UnsavedForm.contact {
             ContactEditor.discard();
             root.go-from-contact(ContactEditor.exit, ContactEditor.to-contact, ContactEditor.to-scope);
+            if ContactEditor.exit == ContactExit.hide { SectionsUi.focus-contacts += 1; }
         } else if form == UnsavedForm.profile {
             ProfileEditor.close();
         } else if form == UnsavedForm.rule {
@@ -3325,7 +3333,7 @@ export component AppWindow inherits Window {
         }
         }
 
-        if root.active_view == "contacts" && root.startup_ready : WorkspaceFrame {
+        if (root.active_view == "contacts" || root.reviewing-contact) && root.startup_ready : WorkspaceFrame {
             compact: root.compact-layout;
             available-width: parent.width;
             available-height: parent.height;
@@ -3336,7 +3344,7 @@ export component AppWindow inherits Window {
             navigation-height: root.compact-nav-room;
             navigation-cover: root.compact-nav-cover;
             detail-page-visible <=> root.contacts-detail-visible;
-            active: root.active_view == "contacts";
+            active: root.active_view == "contacts" || root.reviewing-contact;
             x: 0px;
             y: 0px;
             width: parent.width;
@@ -3501,6 +3509,7 @@ export component AppWindow inherits Window {
         }
 
         if root.settings-pages-shown : WorkspaceFrame {
+            visible: !root.reviewing-contact;
             compact: root.compact-layout;
             available-width: parent.width;
             available-height: parent.height;
@@ -4337,6 +4346,12 @@ export component AppWindow inherits Window {
         z: 16000;
         open <=> UnsavedChanges.asking;
         form: UnsavedChanges.form;
+        subject: root.reviewing-contact ? root.contact_name : "";
+        kept-editing => {
+            if self.form == UnsavedForm.contact && ContactEditor.exit == ContactExit.hide {
+                root.active_view = "contacts";
+            }
+        }
         confirmed => { root.discard-changes(self.form); }
     }
 

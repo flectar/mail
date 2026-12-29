@@ -374,11 +374,13 @@ fn restore_preferences(
     {
         settings.show_tabs = enabled;
     }
-    if let Some(sections) = preferences
+    // Older backups may know only some of the sections on this device.
+    if let Some(enabled) = preferences
         .get("sections")
-        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .and_then(|sections| sections.get("contacts"))
+        .and_then(|value| value.as_bool())
     {
-        settings.sections = sections;
+        settings.sections.contacts = enabled;
     }
     if let Some(enabled) = preferences
         .get("conversationView")
@@ -1837,17 +1839,26 @@ mod tests {
         let suggestions = settings.suggest_learned_contacts;
         for preferences in [
             serde_json::json!({"showTabs":false}),
+            serde_json::json!({"sections":{}}),
             serde_json::json!({"sections":{"future":false}}),
             serde_json::json!({"sections":{"contacts":"false"}}),
         ] {
-            restore_preferences(&mut settings, &preferences);
-            assert!(settings.sections.contacts);
+            for enabled in [false, true] {
+                settings.sections.contacts = enabled;
+                restore_preferences(&mut settings, &preferences);
+                assert_eq!(settings.sections.contacts, enabled);
+            }
         }
         restore_preferences(
             &mut settings,
             &serde_json::json!({"sections":{"contacts":false}}),
         );
         assert!(!settings.sections.contacts);
+        restore_preferences(
+            &mut settings,
+            &serde_json::json!({"sections":{"contacts":true,"future":false}}),
+        );
+        assert!(settings.sections.contacts);
         assert_eq!(settings.collect_outgoing_contacts, learning);
         assert_eq!(settings.suggest_learned_contacts, suggestions);
     }

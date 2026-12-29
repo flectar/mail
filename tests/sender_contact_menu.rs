@@ -200,6 +200,8 @@ fn the_sender_is_saved_and_then_opened_from_either_menu() {
     slint::platform::update_timers_and_animations();
     let window = ui.window();
 
+    // Saving a sender works in both menus even with Contacts hidden.
+    ui.global::<SectionsUi>().set_contacts(false);
     // The More menu offers it beside blocking the sender.
     open_more_menu(window);
     let entry = find(window, "Add sender to contacts").expect("the More menu offers it");
@@ -217,8 +219,21 @@ fn the_sender_is_saved_and_then_opened_from_either_menu() {
     click(window, &entry);
     assert_eq!(added.get(), 2);
 
-    // Once they are saved, both menus open their contact instead.
+    // Once saved, neither menu offers a way into the hidden section.
     sender.set_saved(true);
+    open_more_menu(window);
+    assert!(find(window, "Block sender…").is_some());
+    assert!(find(window, "Add sender to contacts").is_none());
+    assert!(find(window, "Open sender in contacts").is_none());
+    close_popups(window);
+    let name = find(window, "Actions for Ada Lovelace").unwrap();
+    click_at(window, &name, 4.0);
+    assert!(find(window, "Copy email address").is_some());
+    assert!(find(window, "Add to contacts").is_none());
+    assert!(find(window, "Open in contacts").is_none());
+
+    // With Contacts shown again, both menus open their contact.
+    ui.global::<SectionsUi>().set_contacts(true);
     open_more_menu(window);
     assert!(find(window, "Add sender to contacts").is_none());
     let entry = find(window, "Open sender in contacts").expect("the More menu opens it");

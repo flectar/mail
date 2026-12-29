@@ -3505,13 +3505,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let contact_load_tx_for_show = contact_load_tx.clone();
     let contact_load_generation_for_show = Rc::clone(&contact_load_generation);
     let contacts_loading_for_show = Rc::clone(&contacts_loading);
-    app.on_show_contact(move |id, address| {
-        if !app_weak
-            .upgrade()
-            .is_some_and(|app| app.global::<SectionsUi>().get_contacts())
-        {
-            return;
-        }
+    app.on_load_contact(move |id, address| {
         let Some(core) = inbox_for_contact_show.borrow().core.clone() else {
             return;
         };
