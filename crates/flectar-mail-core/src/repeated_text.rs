@@ -283,7 +283,7 @@ impl Shown {
 /// Whether something in a body could mark a quote. Most mail holds nothing
 /// of the kind, and costs no more than this.
 fn may_quote(text: Option<&str>, html: Option<&str>) -> bool {
-    const SIGNS: [&str; 9] = [
+    const SIGNS: [&str; 11] = [
         "<blockquote",
         "flectar-quote",
         "gmail_quote",
@@ -293,6 +293,8 @@ fn may_quote(text: Option<&str>, html: Option<&str>) -> bool {
         "OLK_SRC_BODY_SECTION",
         "mail-editor-reference-message",
         "border-top",
+        "border-left",
+        "----",
     ];
     html.is_some_and(|html| SIGNS.iter().any(|sign| html.contains(sign)))
         || text.is_some_and(|text| text.starts_with('>') || text.contains("\n>"))

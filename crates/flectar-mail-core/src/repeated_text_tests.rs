@@ -431,6 +431,74 @@ fn a_forward_by_its_own_element_or_title_is_no_quote() {
     }
 }
 
+/// What programs write above a quote that they mark by no element of its own.
+const HEADER: &str = "<div>From: Ben Hill &lt;ben@example.com&gt;</div><div>Date: Tue, Dec 1, 2026</div>\
+    <div>To: Ana</div><div>Subject: Tuesday</div><div><br></div>";
+
+fn below_a_title(title: &str, quoted: &str) -> String {
+    format!("<div>Tuesday!</div><div>{title}</div>{HEADER}{quoted}")
+}
+
+fn beside_a_line(top: &str, quoted: &str) -> String {
+    format!(
+        "<div><p>Tuesday!</p><div style=\"margin:10px; border-left:2px solid #C3D9E5\">\
+         <div>{top}</div><div>{quoted}</div></div></div>"
+    )
+}
+
+#[test]
+fn a_header_below_a_title_or_beside_a_line_begins_a_quote() {
+    for title in [
+        "-------- Original message --------",
+        "------------------&nbsp;Original&nbsp;------------------",
+        "------------------ 原始邮件 ------------------",
+        "---------- Ursprüngliche Nachricht ----------",
+    ] {
+        let shown = below_a_title(title, QUESTION);
+        assert_eq!(repeated(&shown, QUESTION), words(QUESTION), "{title}");
+        // The answer to that repeats it with its header.
+        let again = below_a_title(title, &shown);
+        assert_eq!(repeated(&again, &shown), words(&shown), "{title}");
+    }
+    for top in [
+        HEADER,
+        "Sent: Tuesday<br>From: Ben<br>To: Ana<br>Subject: Tuesday",
+    ] {
+        let shown = beside_a_line(top, QUESTION);
+        assert_eq!(repeated(&shown, QUESTION), words(QUESTION), "{top}");
+    }
+}
+
+#[test]
+fn a_title_or_a_line_alone_begins_no_quote() {
+    let title = "-------- Original message --------";
+    for shown in [
+        // No title, no header, a header of two lines, and other lines in it.
+        format!("<p>Tuesday!</p>{HEADER}{QUESTION}"),
+        format!("<p>Tuesday!</p><div>{title}</div>{QUESTION}"),
+        format!("<p>Tuesday!</p><div>{title}</div><p>From: Ben</p><p>To: Ana</p>{QUESTION}"),
+        format!(
+            "<p>Tuesday!</p><div>{title}</div><p>From: Ben</p><p>To: Ana</p><p>Yes</p>\
+             <p>Subject: Tuesday</p>{QUESTION}"
+        ),
+        beside_a_line("Hi", QUESTION),
+        // What stands below the block with the line isn't quoted.
+        format!("{}<p>See you</p>", beside_a_line(HEADER, QUESTION)),
+        beside_a_line(HEADER, "").replace("</div></div></div>", "</div></div>")
+            + QUESTION
+            + "</div>",
+        // A title in any other words can stand above a forward.
+        below_a_title("---------- Weitergeleitet ----------", QUESTION),
+        below_a_title("---------- Forwarded message ----------", QUESTION),
+        below_a_title("---------- Original an alle ----------", "")
+            + "<div>---------- Weitergeleitet ----------</div>"
+            + HEADER
+            + QUESTION,
+    ] {
+        assert_eq!(repeated(&shown, QUESTION), "", "{shown}");
+    }
+}
+
 #[test]
 fn only_what_is_marked_as_a_quote_is_repeated() {
     let earlier = "<p>Vielen Dank für Ihre Nachricht</p><p>Wir melden uns.</p>";

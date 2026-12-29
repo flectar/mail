@@ -1190,6 +1190,21 @@ fn a_box_that_cuts_off_keeps_the_message_whole() {
 }
 
 #[test]
+fn a_rule_of_any_width_keeps_no_message_whole() {
+    let message = |style: &str| {
+        format!("<p>We pay 100.</p><hr style=\"display:inline-block;{style}\"><p>Ben</p>")
+    };
+    for style in ["width:98%", "width:200px", "width:98%;height:1px"] {
+        let shown = message(style);
+        assert!(is_quote_of(&shown, &shown), "{style}");
+    }
+    assert!(!is_quote_of(
+        &message("width:98%"),
+        "<p>We pay 100.</p><p>Ben</p>"
+    ));
+}
+
+#[test]
 fn links_that_lead_elsewhere_are_new() {
     let message = |address: &str, text: &str| {
         format!("<p>Dear Ana,</p><p>See <a href=\"{address}\">{text}</a> today.</p>")

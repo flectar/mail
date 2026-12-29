@@ -159,6 +159,8 @@ enum Gap {
 pub struct Opened {
     line: bool,
     quote: bool,
+    /// A line stands at its left, as beside a quote.
+    beside: bool,
     header: bool,
     forward: Option<usize>,
 }
@@ -182,6 +184,15 @@ pub struct ComparedText {
     quote_opened: bool,
     /// Where the first line of the quote begins, while it is read.
     first_line: Option<usize>,
+    /// Where the line begins that is read.
+    line_from: usize,
+    /// How many lines of a header came one after the other, since a title or
+    /// the edge of a block that can hold a quote.
+    header_lines: Option<usize>,
+    /// The open blocks with a line at their left, and whether each is a quote.
+    beside: Vec<bool>,
+    /// One opened, and has no text yet.
+    beside_opened: bool,
     /// Where quotes begin, and where lines end.
     quote_starts: Vec<usize>,
     line_ends: Vec<usize>,
@@ -261,6 +272,10 @@ impl ComparedText {
             if let Some(first) = self.first_line.take() {
                 begins |= is_attribution(&self.text[first..]);
             }
+            begins |= self.ends_header();
+        }
+        if std::mem::take(&mut self.beside_opened) {
+            self.header_lines = Some(0);
         }
         if let Some(last) = self.last
             && self.gap != Gap::None
@@ -275,6 +290,9 @@ impl ComparedText {
         if opened {
             self.first_line = Some(at);
         }
+        if self.line_start {
+            self.line_from = at;
+        }
         self.text.push_str(written);
         self.last = Some(c);
         self.line_start = false;
@@ -283,6 +301,30 @@ impl ComparedText {
             self.unquoted_end = self.text.len();
         }
         at
+    }
+
+    /// A line ends. Whether it was the last one so far of a header that says
+    /// whom the text below is from: three lines or more such as "From: Ana",
+    /// in any language, below a title ruled off or at the top of a block with
+    /// a line at its left.
+    fn ends_header(&mut self) -> bool {
+        let line = &self.text[self.line_from..];
+        if is_title(line) {
+            self.header_lines = Some(0);
+            return false;
+        }
+        self.header_lines = self
+            .header_lines
+            .filter(|_| is_header_line(line))
+            .map(|lines| lines + 1);
+        if self.header_lines.is_none_or(|lines| lines < 3) {
+            return false;
+        }
+        match self.beside.last_mut() {
+            Some(quote) => self.quotes += usize::from(!std::mem::replace(quote, true)),
+            None => self.after_header |= self.quotes == 0,
+        }
+        true
     }
 
     /// An element begins. `attribute` gives its attributes, and `content` the
@@ -317,7 +359,8 @@ impl ComparedText {
                     "OLK_SRC_BODY_SECTION" | "mail-editor-reference-message-container"
                 ),
             header: matches!(id, "divRplyFwdMsg" | "appendonsend")
-                || (top_border(style) && content().matches([':', '：']).count() >= 3),
+                || (has_line(style, "border-top") && content().matches([':', '：']).count() >= 3),
+            beside: name != "blockquote" && has_line(style, "border-left"),
             forward: has_class(&["flectar-forward", "moz-forward-container"])
                 .then_some(self.text.len()),
         };
@@ -326,6 +369,10 @@ impl ComparedText {
         }
         self.quotes += usize::from(opened.quote);
         self.quote_opened |= opened.quote;
+        if opened.beside {
+            self.beside.push(false);
+            self.beside_opened = true;
+        }
         let picture = is_picture(name).then(|| self.push(PICTURE));
         (opened, picture)
     }
@@ -338,6 +385,11 @@ impl ComparedText {
             self.quotes -= 1;
             self.quote_opened = false;
             self.first_line = None;
+        }
+        if opened.beside {
+            self.quotes -= usize::from(self.beside.pop().unwrap_or_default());
+            self.beside_opened = false;
+            self.header_lines = None;
         }
         if opened.header {
             self.after_header = true;
@@ -419,26 +471,61 @@ pub fn is_embedded(classes: Option<&str>) -> bool {
     })
 }
 
-/// The line some programs draw above the header of what they quote.
-fn top_border(style: &str) -> bool {
+/// The title that some programs put above the header of what they quote, such
+/// as "---- Original message ----".
+fn is_title(line: &str) -> bool {
+    let title = line.trim_matches('-');
+    line.len() < 200
+        && line.starts_with("----")
+        && line.ends_with("----")
+        && title.contains(char::is_alphabetic)
+}
+
+/// A line of the header of what is quoted, in any language: a short name, a
+/// colon and the value.
+fn is_header_line(line: &str) -> bool {
+    line.split_once([':', '：']).is_some_and(|(name, _)| {
+        let name = name.trim();
+        !name.is_empty() && name.chars().count() <= 20 && name.split(' ').count() <= 2
+    })
+}
+
+/// The line some programs draw above the header of what they quote, or beside
+/// all of it.
+fn has_line(style: &str, side: &str) -> bool {
     style
         .split(';')
         .filter_map(|declaration| declaration.split_once(':'))
         .any(|(property, value)| {
-            property.trim().eq_ignore_ascii_case("border-top")
+            property.trim().eq_ignore_ascii_case(side)
                 && value.to_ascii_lowercase().contains("solid")
         })
 }
 
 /// Whether the text right before a quote says that it is a forwarded
 /// message. Programs rule off that title, in any language, with ten dashes,
-/// or begin a forward with it.
+/// or begin a forward with it. One that names the original message stands
+/// above answers, too.
 fn names_forward(before: &str) -> bool {
     const NEAR: usize = 1500;
+    /// In the languages that a program is known to write it in.
+    const ORIGINAL: [&str; 4] = ["original", "ursprüngliche", "oprindelig", "原始"];
     let mut from = before.len().saturating_sub(NEAR);
     while !before.is_char_boundary(from) {
         from += 1;
     }
     let near = &before[from..];
-    near.contains("----------") || near.to_lowercase().contains("forwarded message")
+    let mut rest = near;
+    while let Some(at) = rest.find("----------") {
+        let title = rest[at..].trim_start_matches('-').split_once("----");
+        let original = title.filter(|(title, _)| {
+            let title = title.to_lowercase();
+            title.len() < 100 && ORIGINAL.iter().any(|original| title.contains(original))
+        });
+        match original {
+            Some((_, after)) => rest = after.trim_start_matches('-'),
+            None => return true,
+        }
+    }
+    near.to_lowercase().contains("forwarded message")
 }

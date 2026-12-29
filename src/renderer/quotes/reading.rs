@@ -280,6 +280,8 @@ struct Unusual {
     room: [f32; 4],
     /// Text can't be compared under it.
     unknown: bool,
+    /// Nor under this, where it holds text ([`has_own_size`]).
+    own_size: bool,
 }
 
 /// An element that is open.
@@ -554,7 +556,9 @@ impl Visit for Reading<'_> {
         let values = self.unusual(&style);
         let inline = display.is_inline_flow();
         let page = matches!(name, "html" | "body");
+        // A rule holds no text that its size could cut off.
         let mut unknown = values.unknown
+            || values.own_size && name != "hr"
             || is_picture(name)
             || !(is_inline(name) || is_block(name) || page)
             // Of a group only one is open.
@@ -902,7 +906,7 @@ fn is_item(node: &Node, style: &ComputedValues) -> bool {
 impl Unusual {
     fn of(style: &ComputedValues, fonts: &mut Fonts) -> Self {
         let (mut inherited, mut own) = (String::new(), String::new());
-        let mut unknown = has_own_size(style);
+        let mut unknown = false;
         let mut value = String::new();
         for (property, usual) in &*USUAL {
             value.clear();
@@ -932,6 +936,7 @@ impl Unusual {
             inherited: inherited.into(),
             own: own.into(),
             unknown,
+            own_size: has_own_size(style),
         }
     }
 }
