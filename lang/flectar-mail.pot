@@ -8152,6 +8152,7 @@ msgid "Cut"
 msgstr ""
 
 #: ui/components/email-composer.slint
+#: ui/dialogs/oauth-setup-dialog.slint
 #: ui/menu-bar.slint
 msgid "Paste"
 msgstr ""
