@@ -15,9 +15,9 @@ fn read(
     // The flags and value are separate calls. If the profile was added or
     // removed between them, discard the value and try once from the start.
     for _ in 0..2 {
-        if !synchronize() {
-            return Err(Failure::Unreadable);
-        }
+        // Synchronizing also writes pending app preferences. A failed
+        // write tells us nothing about whether this key is managed.
+        let _ = synchronize();
         let managed = forced();
         let setting = managed.then(&mut value);
         if forced() == managed {
@@ -107,25 +107,28 @@ mod tests {
     use crate::managed_settings::Policy;
 
     #[test]
-    fn only_a_forced_value_overrides_the_saved_choice() {
-        let local = read(|| true, || false, || panic!("ordinary default"));
-        assert_eq!(source::policy(decision(local)), Policy::UserChoice);
-        for on in [false, true] {
-            let forced = read(|| true, || true, || Ok(on));
-            assert_eq!(source::policy(decision(forced)), Policy::Forced(on));
+    fn only_a_forced_value_overrides_the_saved_choice_even_if_sync_fails() {
+        for synced in [true, false] {
+            let local = read(|| synced, || false, || panic!("ordinary default"));
+            assert_eq!(source::policy(decision(local)), Policy::UserChoice);
+            for on in [false, true] {
+                let forced = read(|| synced, || true, || Ok(on));
+                assert_eq!(source::policy(decision(forced)), Policy::Forced(on));
+            }
         }
     }
 
     #[test]
-    fn a_failed_refresh_or_invalid_managed_value_stops_checks() {
-        let failed = read(|| false, || panic!("stale flags"), || panic!("stale value"));
-        assert_eq!(failed, Err(Failure::Unreadable));
-        assert_eq!(source::policy(decision(failed)), Policy::Unavailable);
-        for error in [Failure::Unreadable, Failure::Invalid] {
-            let failed = read(|| true, || true, || Err(error));
-            let policy = source::policy(decision(failed));
-            assert!(policy.locked());
-            assert!(!policy.enabled(true));
+    fn a_missing_or_invalid_forced_value_stops_checks() {
+        for synced in [true, false] {
+            for error in [Failure::Unreadable, Failure::Invalid] {
+                let failed = read(|| synced, || true, || Err(error));
+                assert_eq!(failed, Err(error));
+                let policy = source::policy(decision(failed));
+                assert_eq!(policy, Policy::Unavailable);
+                assert!(policy.locked());
+                assert!(!policy.enabled(true));
+            }
         }
     }
 
