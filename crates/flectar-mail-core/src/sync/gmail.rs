@@ -4040,19 +4040,24 @@ async fn store_hydrated_body(
             attachment_id,
         )
         .await?;
+        let writing = ctx.attachment_cache.writing().await;
         tokio::fs::create_dir_all(&dir).await?;
         let path = dir.join("gmail-inline-part");
         crate::file_io::write_atomic(&path, &bytes, "Gmail inline attachment cache").await?;
         let path = path.to_string_lossy().to_string();
-        ctx.db
+        let told = ctx
+            .db
             .write(move |conn| {
-                conn.execute(
+                Ok(conn.execute(
                     "UPDATE attachments SET file_path = ?2 WHERE id = ?1",
                     params![attachment_id, path],
-                )?;
-                Ok(())
+                )?)
             })
             .await?;
+        drop(writing);
+        if told == 0 {
+            ctx.attachment_cache.look_at(attachment_id);
+        }
     }
     Ok(thread_ids)
 }

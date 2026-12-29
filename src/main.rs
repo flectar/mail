@@ -286,6 +286,7 @@ use favicon::{
     physical_pixel_side,
 };
 use filed::Filed;
+use flectar_mail_core::attachment_cache::AttachmentHold;
 use flectar_mail_core::config::Paths;
 #[cfg(test)]
 use flectar_mail_core::models::{ContactRecord, ThreadCursor};
@@ -442,6 +443,9 @@ struct ComposeFile {
     /// clearing the composer releases it; drafts and sends stage the file in
     /// Core first.
     _import: Option<Rc<documents::ImportedDocument>>,
+    /// Keeps the app's copy of an attachment behind `path` until then, also
+    /// when its message is deleted.
+    _held: Option<Rc<AttachmentHold>>,
     /// A JPEG photo large enough to go out shrunk.
     shrinkable: bool,
     /// The photo this file is a shrunk copy of, which comes back when the message's photos

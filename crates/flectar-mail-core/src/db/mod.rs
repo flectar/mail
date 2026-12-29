@@ -20,6 +20,7 @@ use crate::{
 };
 use rusqlite::config::DbConfig;
 use rusqlite::functions::FunctionFlags;
+use rusqlite::hooks::Action;
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::path::{Path, PathBuf};
@@ -244,9 +245,60 @@ pub struct Db {
     /// Counts the writes, each once it is done, and the opening of a store
     /// that opens later.
     written: std::sync::Arc<tokio::sync::watch::Sender<u64>>,
+    /// The attachments whose rows the mail store's writer deleted.
+    deleted_attachments: std::sync::Arc<std::sync::Mutex<Option<DeletedRows>>>,
     /// How many jobs its threads were given.
     #[cfg(test)]
     jobs: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// The ids of deleted rows, those of one job at a time.
+type DeletedRows = mpsc::UnboundedReceiver<Vec<i64>>;
+
+/// Tells which attachments go as the mail store's writer works, also those
+/// that go with their message: SQLite reports each row it deletes, whatever
+/// has it deleted.
+struct DeletedAttachments {
+    /// Those of the job that runs. It may yet be rolled back, so whoever is
+    /// told looks for the rows first.
+    seen: std::sync::Arc<std::sync::Mutex<Vec<i64>>>,
+    tell: mpsc::UnboundedSender<Vec<i64>>,
+}
+
+impl DeletedAttachments {
+    fn new() -> (Self, DeletedRows) {
+        let (tell, told) = mpsc::unbounded_channel();
+        let seen = std::sync::Arc::default();
+        (Self { seen, tell }, told)
+    }
+
+    /// Called for each connection the writer opens.
+    fn watch(&self, conn: &mut Connection) -> Result<()> {
+        let seen = self.seen.clone();
+        conn.update_hook(Some(
+            move |action: Action, database: &str, table: &str, row: i64| {
+                if action == Action::SQLITE_DELETE && table == "attachments" && database == "main" {
+                    seen.lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(row);
+                }
+            },
+        ))?;
+        Ok(())
+    }
+
+    /// Called between the writer's jobs, where no transaction is open.
+    fn after_job(&self) {
+        let gone = std::mem::take(
+            &mut *self
+                .seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        if !gone.is_empty() {
+            let _ = self.tell.send(gone);
+        }
+    }
 }
 
 /// What a connection thread's connection does for its store.
@@ -391,15 +443,21 @@ fn spawn_conn_thread(
     name: &str,
     kind: StoreKind,
     mut role: Role,
+    deleted: Option<DeletedAttachments>,
 ) -> Result<mpsc::Sender<Command>> {
     let (tx, mut rx) = mpsc::channel::<Command>(JOB_QUEUE_CAPACITY);
     let query_only = matches!(role, Role::Reader);
+    let deleted = deleted.map(std::sync::Arc::new);
+    let watched = deleted.clone();
     let open = move |path: &Path| -> Result<Connection> {
-        let conn = open_connection(path, kind)?;
+        let mut conn = open_connection(path, kind)?;
         if query_only {
             configure_query_connection(&conn, kind)?;
         } else {
             configure_writer_connection(&conn, kind)?;
+        }
+        if let Some(deleted) = &watched {
+            deleted.watch(&mut conn)?;
         }
         Ok(conn)
     };
@@ -466,6 +524,9 @@ fn spawn_conn_thread(
                         job(result.map(|()| connection.as_mut().unwrap()));
                         if let (Role::Writer(statistics), Some(conn)) = (&mut role, &connection) {
                             statistics.after_job(conn);
+                        }
+                        if let Some(deleted) = &deleted {
+                            deleted.after_job();
                         }
                     }
                 }
@@ -805,6 +866,7 @@ impl Db {
             damage: Damage::new(kind),
             path: path.into(),
             written: std::sync::Arc::default(),
+            deleted_attachments: std::sync::Arc::default(),
             #[cfg(test)]
             jobs: std::sync::Arc::default(),
         }
@@ -1002,8 +1064,14 @@ impl Db {
         look_every: std::time::Duration,
         damage: &std::sync::Arc<Damage>,
     ) -> Result<Self> {
-        let read_tx =
-            spawn_conn_thread(path.to_path_buf(), "reader", StoreKind::Mail, Role::Reader)?;
+        let read_tx = spawn_conn_thread(
+            path.to_path_buf(),
+            "reader",
+            StoreKind::Mail,
+            Role::Reader,
+            None,
+        )?;
+        let (deleted, told) = DeletedAttachments::new();
         let write_tx = spawn_conn_thread(
             path.to_path_buf(),
             "writer",
@@ -1013,6 +1081,7 @@ impl Db {
                 look_every,
                 damage.clone(),
             )),
+            Some(deleted),
         )?;
         Ok(Db {
             write_tx: Some(write_tx),
@@ -1021,6 +1090,7 @@ impl Db {
             damage: damage.clone(),
             path: path.into(),
             written: std::sync::Arc::default(),
+            deleted_attachments: std::sync::Arc::new(std::sync::Mutex::new(Some(told))),
             #[cfg(test)]
             jobs: std::sync::Arc::default(),
         })
@@ -1045,6 +1115,7 @@ impl Db {
                 STATISTICS_LOOK_INTERVAL,
                 damage.clone(),
             )),
+            None,
         )?;
         Ok(Db {
             read_tx: Some(write_tx.clone()),
@@ -1053,6 +1124,7 @@ impl Db {
             damage: damage.clone(),
             path: path.into(),
             written: std::sync::Arc::default(),
+            deleted_attachments: std::sync::Arc::default(),
             #[cfg(test)]
             jobs: std::sync::Arc::default(),
         })
@@ -1068,6 +1140,7 @@ impl Db {
             "files-reader",
             StoreKind::Files,
             Role::Reader,
+            None,
         )?;
         let write_tx = spawn_conn_thread(
             path.to_path_buf(),
@@ -1078,6 +1151,7 @@ impl Db {
                 STATISTICS_LOOK_INTERVAL,
                 damage.clone(),
             )),
+            None,
         )?;
         Ok(Self {
             write_tx: Some(write_tx),
@@ -1086,9 +1160,20 @@ impl Db {
             damage: damage.clone(),
             path: path.into(),
             written: std::sync::Arc::default(),
+            deleted_attachments: std::sync::Arc::default(),
             #[cfg(test)]
             jobs: std::sync::Arc::default(),
         })
+    }
+
+    /// The attachments whose rows are deleted from now on, and those deleted
+    /// since the store opened. The rows of a job come once it is over, and
+    /// are there still if it was rolled back. Only the first caller gets them.
+    pub(crate) fn deleted_attachments(&self) -> Option<DeletedRows> {
+        self.deleted_attachments
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
     }
 
     /// SQLite's words for this store's file if it has called the file

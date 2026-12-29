@@ -1236,6 +1236,7 @@ mod tests {
             filename: name.to_owned(),
             size: 3 * 1024 * 1024 / 2,
             _import: None,
+            _held: None,
             shrinkable: false,
             original: None,
         };

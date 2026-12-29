@@ -2558,6 +2558,7 @@ impl Composers {
                     filename: attachment.filename.clone(),
                     size,
                     _import: None,
+                    _held: None,
                     original: None,
                 }
             })
@@ -5502,6 +5503,7 @@ impl ComposeSession {
                 filename,
                 size: metadata.len(),
                 _import: document.import.map(Rc::new),
+                _held: None,
                 original: None,
             };
             // A photo going out shrunk goes in at the size it'll have.

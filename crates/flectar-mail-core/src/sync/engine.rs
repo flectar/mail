@@ -740,6 +740,8 @@ pub struct SyncCtx {
     pub(crate) workers: Weak<RwLock<HashMap<i64, AccountHandle>>>,
     /// The drafts that a composer or an agent's call has open.
     pub(crate) open_drafts: Arc<crate::open_drafts::OpenDrafts>,
+    /// What writes or removes the files of attachments.
+    pub(crate) attachment_cache: Arc<crate::attachment_cache::AttachmentCache>,
     /// The sends that ended while a JMAP account's worker runs. Each worker
     /// starts with its own.
     pub(crate) jmap_sends: Arc<crate::jmap::sync::Sends>,
@@ -809,6 +811,7 @@ impl SyncCtx {
             sync_baseline: Arc::new(crate::agents::sync::SyncBaseline::new()),
             workers: Default::default(),
             open_drafts: Default::default(),
+            attachment_cache: Default::default(),
             jmap_sends: Default::default(),
             newest_mail: Default::default(),
         }
