@@ -1812,6 +1812,16 @@ unsafe extern "C" fn call_zero_arg(
     unsafe { call_with_args(env, js_callback, &[], "notice") };
 }
 
+/// `backPressed()` from the ArkTS page: ask the shared window to consume the
+/// system Back action. Returns true when the app stepped back or closed a
+/// popup/dialog; false lets the system finish the ability.
+pub(super) unsafe extern "C" fn back_pressed(
+    env: napi_env,
+    _info: ffi::napi_callback_info,
+) -> napi_value {
+    unsafe { boolean(env, slint_ohos_backend::request_back()) }
+}
+
 /// JS-thread half of [`withdraw_privacy_consent`].
 unsafe extern "C" fn call_withdraw_privacy(
     env: napi_env,

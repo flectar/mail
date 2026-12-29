@@ -107,3 +107,14 @@ pub unsafe fn register_xcomponent(component: *mut c_void) -> i32 {
 pub fn set_color_scheme(dark: bool) {
     xcomponent::send(BackendEvent::ColorScheme(dark));
 }
+
+/// Ask the shared window to handle the system Back action. Returns `true`
+/// when the app consumed it (closed a popup/dialog or stepped back), `false`
+/// when the ability should finish. Blocks briefly on the Slint thread.
+pub fn request_back() -> bool {
+    let (respond, handled) = std::sync::mpsc::sync_channel(1);
+    xcomponent::send(BackendEvent::Back(respond));
+    handled
+        .recv_timeout(std::time::Duration::from_millis(500))
+        .unwrap_or(false)
+}
