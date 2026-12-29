@@ -487,8 +487,9 @@ When Google sign-in isn't configured, **Use a Gmail app password** on the
 welcome screen and **Add Gmail** in Settings → Accounts ask for an app password
 instead. Google requires 2-Step Verification for
 [app passwords](https://support.google.com/accounts/answer/185833).
-Use the **Sign-in settings** cog to add your own Google or Microsoft app
-registration, or **Connect another provider** for IMAP, POP3 or JMAP.
+Use **Sign-in settings**, on the welcome screen or in Settings → Accounts, to
+add your own Google or Microsoft app registration, or **Connect another
+provider** for IMAP, POP3 or JMAP.
 On Android, Gmail sign-in through your own Google project needs a copy of
 the app signed with your own key, as the
 [installation guide](docs/install.md#using-your-own-google-cloud-project) describes.
