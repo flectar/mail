@@ -31,8 +31,8 @@ msgid ""
 "{0}'s mail goes to servers at {1}, so these are {1}'s settings. DNS answers "
 "can be forged, so check the server names before connecting."
 msgstr ""
-"يذهب بريد {0} إلى خوادم على {1}، لذا فهذه إعدادات {1}. يمكن تزوير إجابات DNS"
-"، لذا تحقق من أسماء الخوادم قبل الاتصال."
+"يذهب بريد {0} إلى خوادم على {1}، لذا فهذه إعدادات {1}. يمكن تزوير إجابات "
+"DNS، لذا تحقق من أسماء الخوادم قبل الاتصال."
 
 #: ui/account-discovery.slint
 msgid ""
@@ -86,8 +86,8 @@ msgid ""
 "{0}'s mail goes to servers at {1}, so this is {1}'s server. DNS answers can "
 "be forged, so check the address before connecting."
 msgstr ""
-"يذهب بريد {0} إلى خوادم على {1}، لذا فهذا هو خادم {1}. يمكن تزوير إجابات DNS"
-"، لذا تحقق من العنوان قبل الاتصال."
+"يذهب بريد {0} إلى خوادم على {1}، لذا فهذا هو خادم {1}. يمكن تزوير إجابات "
+"DNS، لذا تحقق من العنوان قبل الاتصال."
 
 #: ui/account-discovery.slint
 msgid ""
@@ -460,8 +460,8 @@ msgid ""
 msgstr ""
 "فقط ما تستخدم عليه ميزة ذكاء اصطناعي: المحادثة التي تلخصها، أو النص الذي "
 "تطلب منه العمل عليه. يتلقى النص الذي تعرضه الرسالة، وليس النص الذي أخفاه "
-"المرسل فيها، ولا بريدك الآخر أبدًا. قد يكون نص الذكاء الاصطناعي خاطئًا، لذا تضع "
-"عليه Flectar Mail علامة، ولا يُرسل شيء يكتبه حتى ترسله أنت."
+"المرسل فيها، ولا بريدك الآخر أبدًا. قد يكون نص الذكاء الاصطناعي خاطئًا، لذا "
+"تضع عليه Flectar Mail علامة، ولا يُرسل شيء يكتبه حتى ترسله أنت."
 
 #: ui/app-icon.slint ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Orange"
@@ -1361,7 +1361,8 @@ msgstr "أضف flectar-mail إلى mcpServers في ~/.cursor/mcp.json."
 
 #: ui/app.slint
 msgid "Add flectar-mail to the context_servers in Zed's settings.json."
-msgstr "أضف flectar-mail إلى context_servers في ملف settings.json الخاص بـ Zed."
+msgstr ""
+"أضف flectar-mail إلى context_servers في ملف settings.json الخاص بـ Zed."
 
 #: ui/app.slint
 msgid ""
@@ -1928,8 +1929,8 @@ msgid ""
 "Files from links are never attached for you. Attach them yourself if you "
 "trust them: {}"
 msgstr ""
-"لا يتم إرفاق الملفات من الروابط تلقائيًا لك أبدًا. أرفقها بنفسك إن كنت تثق بها: "
-"{}"
+"لا يتم إرفاق الملفات من الروابط تلقائيًا لك أبدًا. أرفقها بنفسك إن كنت تثق "
+"بها: {}"
 
 #: ui/app.slint
 msgid "Copied HTML source"
@@ -2140,7 +2141,8 @@ msgstr "تم حذف البريد على هذا الجهاز. ستُعاد محا
 
 #: ui/app.slint
 msgid "Mail on this device deleted; local cleanup needs a retry: {}"
-msgstr "تم حذف البريد على هذا الجهاز؛ يحتاج التنظيف المحلي إلى إعادة محاولة: {}"
+msgstr ""
+"تم حذف البريد على هذا الجهاز؛ يحتاج التنظيف المحلي إلى إعادة محاولة: {}"
 
 #: ui/app.slint
 msgid "Could not delete mail on this device: {}"
@@ -2464,7 +2466,8 @@ msgid ""
 "{} is already an account on this device. Remove it first to add it as a "
 "shared mailbox."
 msgstr ""
-"{} حساب موجود بالفعل على هذا الجهاز. أزله أولًا لإضافته بوصفه صندوق بريد مشتركًا."
+"{} حساب موجود بالفعل على هذا الجهاز. أزله أولًا لإضافته بوصفه صندوق بريد "
+"مشتركًا."
 
 #: ui/app.slint
 msgid ""
@@ -2697,7 +2700,7 @@ msgstr[5] "تعذّرت قراءة {n} حدث واستُبعد"
 msgid "No events found in this file."
 msgstr "لم يتم العثور على أحداث في هذا الملف."
 
-#: ui/app.slint
+#: ui/app.slint ui/dialogs/import-dialog.slint
 msgid "This file is larger than {} MB."
 msgstr "هذا الملف أكبر من {} ميغابايت."
 
@@ -2859,16 +2862,16 @@ msgid ""
 "The AI server can't be reached. Check its address in Settings and that it's "
 "running."
 msgstr ""
-"تعذر الوصول إلى خادم الذكاء الاصطناعي. تحقق من عنوانه في الإعدادات ومن أنه قيد "
-"التشغيل."
+"تعذر الوصول إلى خادم الذكاء الاصطناعي. تحقق من عنوانه في الإعدادات ومن أنه "
+"قيد التشغيل."
 
 #: ui/app.slint
 msgid ""
 "The AI server's address in Settings has to start with https://, or with "
 "http://localhost for a server on this computer."
 msgstr ""
-"يجب أن يبدأ عنوان خادم الذكاء الاصطناعي في الإعدادات بـ https://، أو بـ http://"
-"localhost لخادم على هذا الكمبيوتر."
+"يجب أن يبدأ عنوان خادم الذكاء الاصطناعي في الإعدادات بـ https://، أو بـ "
+"http://localhost لخادم على هذا الكمبيوتر."
 
 #: ui/app.slint
 msgid "The AI server didn't accept the key in Settings."
@@ -3236,8 +3239,8 @@ msgid ""
 "Trash wasn't emptied, because mail was moved there in the meantime. Empty "
 "Trash again to delete everything in it."
 msgstr ""
-"لم يتم إفراغ المهملات، لأن بريدًا نُقل إليها في الأثناء. أفرغ المهملات مرة أخرى "
-"لحذف كل ما فيها."
+"لم يتم إفراغ المهملات، لأن بريدًا نُقل إليها في الأثناء. أفرغ المهملات مرة "
+"أخرى لحذف كل ما فيها."
 
 #: ui/app.slint
 msgid "Message action failed: {}"
@@ -3957,6 +3960,14 @@ msgstr ""
 "المرفقات المضافة: {}، التي تم تخطيها: {} (مكررة، أو غير قابلة للقراءة، أو "
 "تتجاوز الحد الإجمالي البالغ 25 MB)."
 
+#: ui/app.slint ui/device-sync.slint
+msgid "Could not save the file: {}"
+msgstr "تعذّر حفظ الملف: {}"
+
+#: ui/app.slint ui/dialogs/import-dialog.slint
+msgid "The file could not be read: {}"
+msgstr "تعذّرت قراءة الملف: {}"
+
 #: ui/app.slint
 msgid "Attachment removed."
 msgstr "تمت إزالة المرفق."
@@ -3986,6 +3997,11 @@ msgstr[5] "جارٍ إرفاق {0} رسالة…"
 #: ui/app.slint
 msgid "{} isn't a PNG, JPEG, GIF or WebP image."
 msgstr "{} ليست صورة PNG أو JPEG أو GIF أو WebP."
+
+#. {} is one or more email addresses, separated by commas.
+#: ui/app.slint ui/dialogs/import-dialog.slint ui/views/mail-reading-pane.slint
+msgid "Replies go to {}"
+msgstr "تذهب الردود إلى {}"
 
 #: ui/app.slint
 msgid "Images and attachments can take up to 25 MB in all."
@@ -4084,6 +4100,14 @@ msgstr ""
 "لم يعد {} مشتركًا معك. الرسائل غير المرسلة التي كانت على هذا الجهاز فقط أصبحت "
 "الآن في المسودات. قد تكون إحداها قد أُرسلت بالفعل."
 
+#: ui/app.slint ui/refused-recipients.slint
+msgid "Not delivered to {}"
+msgstr ""
+
+#: ui/app.slint ui/refused-recipients.slint
+msgid "Not delivered to {}: {}"
+msgstr ""
+
 #: ui/app.slint
 msgid "Message was not sent: {} Your draft is preserved."
 msgstr "لم يتم إرسال الرسالة: {} تم الاحتفاظ بمسودتك."
@@ -4101,8 +4125,8 @@ msgid ""
 "“{}” may already have been sent. If you send it again, it may arrive twice. "
 "Your draft is kept."
 msgstr ""
-"قد يكون “{}” قد أُرسل بالفعل. إذا أرسلته مرة أخرى، فقد يصل مرتين. يتم الاحتفاظ "
-"بمسودتك."
+"قد يكون “{}” قد أُرسل بالفعل. إذا أرسلته مرة أخرى، فقد يصل مرتين. يتم "
+"الاحتفاظ بمسودتك."
 
 #: ui/app.slint
 msgid ""
@@ -4122,7 +4146,8 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Finish signing in to {} in your browser to send your queued mail."
-msgstr "أكمل تسجيل الدخول إلى {} في متصفحك لإرسال بريدك الذي في قائمة الانتظار."
+msgstr ""
+"أكمل تسجيل الدخول إلى {} في متصفحك لإرسال بريدك الذي في قائمة الانتظار."
 
 #: ui/app.slint
 msgid ""
@@ -4269,8 +4294,7 @@ msgid ""
 "letter, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp, .rtf, .zip"
 msgstr ""
 "مرفق, مرفقات, إرفاق, أرفقت, ملحق, مرفق طيه, السيرة الذاتية, سيرة ذاتية, خطاب "
-"التقديم, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp, "
-".rtf, .zip"
+"التقديم, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp, .rtf, .zip"
 
 #: ui/app.slint
 msgid "Email template inserted, but its usage could not be saved: {}"
@@ -4398,8 +4422,8 @@ msgid ""
 "POP3 accounts can't have automatic replies from Flectar Mail. Your "
 "provider's webmail may offer them."
 msgstr ""
-"لا يمكن لحسابات POP3 استخدام الردود التلقائية من Flectar Mail. قد يوفّرها بريد "
-"مزوّدك على الويب."
+"لا يمكن لحسابات POP3 استخدام الردود التلقائية من Flectar Mail. قد يوفّرها "
+"بريد مزوّدك على الويب."
 
 #: ui/app.slint
 msgid ""
@@ -4424,8 +4448,8 @@ msgid ""
 "Gmail answers each sender once, and again after four days. Mailing lists and "
 "spam get no reply."
 msgstr ""
-"يرد Gmail على كل مرسل مرة واحدة، ثم مرة أخرى بعد أربعة أيام. لا تتلقى القوائم "
-"البريدية والبريد المزعج أي رد."
+"يرد Gmail على كل مرسل مرة واحدة، ثم مرة أخرى بعد أربعة أيام. لا تتلقى "
+"القوائم البريدية والبريد المزعج أي رد."
 
 #: ui/app.slint
 msgid "Outlook answers each sender once while replies are on."
@@ -4443,8 +4467,8 @@ msgid ""
 "Your server answers each sender once, and again after four days. Mailing "
 "lists and spam get no reply."
 msgstr ""
-"يرد خادمك على كل مرسل مرة واحدة، ثم مرة أخرى بعد أربعة أيام. لا تتلقى القوائم "
-"البريدية والبريد المزعج أي رد."
+"يرد خادمك على كل مرسل مرة واحدة، ثم مرة أخرى بعد أربعة أيام. لا تتلقى "
+"القوائم البريدية والبريد المزعج أي رد."
 
 #: ui/app.slint
 msgid ""
@@ -4512,8 +4536,8 @@ msgid ""
 "Gmail can’t sign in with Google in this copy of the app. Add it with a "
 "Google app password instead."
 msgstr ""
-"لا يمكن لـ Gmail تسجيل الدخول عبر Google في نسخة التطبيق هذه. أضفه بدلًا من ذلك "
-"باستخدام كلمة مرور تطبيق Google."
+"لا يمكن لـ Gmail تسجيل الدخول عبر Google في نسخة التطبيق هذه. أضفه بدلًا من "
+"ذلك باستخدام كلمة مرور تطبيق Google."
 
 #: ui/app.slint ui/dialogs/settings-dialog.slint
 msgid ""
@@ -4747,8 +4771,8 @@ msgid ""
 "Files couldn't check what is in this folder now. Dismiss this and delete the "
 "folder while connected."
 msgstr ""
-"لم تتمكن الملفات من التحقق مما يحتويه هذا المجلد الآن. تجاهل هذا واحذف المجلد "
-"أثناء الاتصال."
+"لم تتمكن الملفات من التحقق مما يحتويه هذا المجلد الآن. تجاهل هذا واحذف "
+"المجلد أثناء الاتصال."
 
 #: ui/app.slint
 msgid "The app was closed before the server answered."
@@ -4970,7 +4994,8 @@ msgstr[0] ""
 msgstr[1] ""
 "تحتوي هذه المحادثة على {n} رسالة مجدولة. نقلها إلى المهملات يلغي إرسالها."
 msgstr[2] ""
-"تحتوي هذه المحادثة على {n} رسالتين مجدولتين. نقلها إلى المهملات يلغي إرسالهما."
+"تحتوي هذه المحادثة على {n} رسالتين مجدولتين. نقلها إلى المهملات يلغي "
+"إرسالهما."
 msgstr[3] ""
 "تحتوي هذه المحادثة على {n} رسائل مجدولة. نقلها إلى المهملات يلغي إرسالها."
 msgstr[4] ""
@@ -4990,7 +5015,8 @@ msgstr[0] ""
 msgstr[1] ""
 "يحتوي البريد المحدد على {n} رسالة مجدولة. نقله إلى المهملات يلغي إرسالها."
 msgstr[2] ""
-"يحتوي البريد المحدد على {n} رسالتين مجدولتين. نقله إلى المهملات يلغي إرسالهما."
+"يحتوي البريد المحدد على {n} رسالتين مجدولتين. نقله إلى المهملات يلغي "
+"إرسالهما."
 msgstr[3] ""
 "يحتوي البريد المحدد على {n} رسائل مجدولة. نقله إلى المهملات يلغي إرسالها."
 msgstr[4] ""
@@ -5328,9 +5354,9 @@ msgid ""
 "and this device has no room for it. Free up space on this device, then start "
 "over again."
 msgstr ""
-"يؤدي البدء من جديد إلى كتابة قاعدة بيانات بريد جديدة قبل استبدال التالفة، ولا "
-"توجد مساحة كافية لها على هذا الجهاز. حرّر مساحة على هذا الجهاز، ثم ابدأ من "
-"جديد مرة أخرى."
+"يؤدي البدء من جديد إلى كتابة قاعدة بيانات بريد جديدة قبل استبدال التالفة، "
+"ولا توجد مساحة كافية لها على هذا الجهاز. حرّر مساحة على هذا الجهاز، ثم ابدأ "
+"من جديد مرة أخرى."
 
 #: ui/app.slint
 msgid ""
@@ -5346,9 +5372,9 @@ msgid ""
 "it. Flectar Mail left the database as it is. Mail on your mail servers is "
 "not affected. Starting over makes a new database from what can still be read."
 msgstr ""
-"يتعذّر قراءة جزء من قاعدة بيانات البريد، وسيؤدي الإصلاح إلى فقدان ما فيها. ترك "
-"Flectar Mail قاعدة البيانات كما هي. البريد على خوادم بريدك غير متأثر. يؤدي "
-"البدء من جديد إلى إنشاء قاعدة بيانات جديدة مما لا يزال قابلًا للقراءة."
+"يتعذّر قراءة جزء من قاعدة بيانات البريد، وسيؤدي الإصلاح إلى فقدان ما فيها. "
+"ترك Flectar Mail قاعدة البيانات كما هي. البريد على خوادم بريدك غير متأثر. "
+"يؤدي البدء من جديد إلى إنشاء قاعدة بيانات جديدة مما لا يزال قابلًا للقراءة."
 
 #: ui/app.slint
 msgid ""
@@ -5366,9 +5392,9 @@ msgid ""
 "damaged one, and this device has no room for it. Free up space on this "
 "device, then repair again."
 msgstr ""
-"يؤدي الإصلاح إلى كتابة نسخة جديدة من قاعدة بيانات البريد قبل استبدال التالفة، "
-"ولا توجد مساحة كافية لها على هذا الجهاز. حرّر مساحة على هذا الجهاز، ثم أصلح "
-"مرة أخرى."
+"يؤدي الإصلاح إلى كتابة نسخة جديدة من قاعدة بيانات البريد قبل استبدال "
+"التالفة، ولا توجد مساحة كافية لها على هذا الجهاز. حرّر مساحة على هذا الجهاز، "
+"ثم أصلح مرة أخرى."
 
 #: ui/app.slint
 msgid ""
@@ -5755,8 +5781,8 @@ msgid ""
 "your provider confirms that its servers use it."
 msgstr ""
 "يعرض الخادم شهادة مختلفة عن التي وثقت بها، وهي غير صادرة لـ {}. ربما جدّدها "
-"مزوّدك، أو ربما ينتحل شخص ما شخصية الخادم لقراءة بريدك وكلمة مرورك. لا تثق بها "
-"إلا إذا أكّد مزوّدك أن خوادمه تستخدمها."
+"مزوّدك، أو ربما ينتحل شخص ما شخصية الخادم لقراءة بريدك وكلمة مرورك. لا تثق "
+"بها إلا إذا أكّد مزوّدك أن خوادمه تستخدمها."
 
 #: ui/certificate-trust.slint
 msgid ""
@@ -5765,9 +5791,9 @@ msgid ""
 "the server to read your mail and password. Trust it only if your provider "
 "confirms that its servers use this certificate."
 msgstr ""
-"الشهادة صالحة من حيث المبدأ، لكنها صادرة لأسماء أخرى. قد تعود إلى الشركة التي "
-"تستضيف بريدك، أو قد ينتحل شخص ما شخصية الخادم لقراءة بريدك وكلمة مرورك. لا "
-"تثق بها إلا إذا أكّد مزوّدك أن خوادمه تستخدم هذه الشهادة."
+"الشهادة صالحة من حيث المبدأ، لكنها صادرة لأسماء أخرى. قد تعود إلى الشركة "
+"التي تستضيف بريدك، أو قد ينتحل شخص ما شخصية الخادم لقراءة بريدك وكلمة مرورك. "
+"لا تثق بها إلا إذا أكّد مزوّدك أن خوادمه تستخدم هذه الشهادة."
 
 #: ui/certificate-trust.slint
 msgid "Issued for"
@@ -5980,6 +6006,16 @@ msgid "Server allows any address at this domain"
 msgstr "يسمح الخادم بأي عنوان في هذا النطاق"
 
 #: ui/components/account-mail-preferences.slint
+msgid ""
+"Restored from a backup. Replies will go to {}. Edit and save this address to "
+"use it."
+msgstr ""
+
+#: ui/components/account-mail-preferences.slint
+msgid "Restored from a backup. Edit and save this address to use it."
+msgstr ""
+
+#: ui/components/account-mail-preferences.slint
 msgid "Awaiting verification by the provider; cannot be selected yet"
 msgstr "بانتظار التحقق من المزوّد؛ لا يمكن اختياره بعد"
 
@@ -6091,8 +6127,8 @@ msgid ""
 "Recipients see this name next to your sign-in address. Leave it empty to "
 "send with the address alone."
 msgstr ""
-"يرى المستلمون هذا الاسم بجوار عنوان تسجيل الدخول الخاص بك. اتركه فارغًا للإرسال "
-"بالعنوان وحده."
+"يرى المستلمون هذا الاسم بجوار عنوان تسجيل الدخول الخاص بك. اتركه فارغًا "
+"للإرسال بالعنوان وحده."
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
@@ -6198,7 +6234,7 @@ msgstr "تعديل التوقيع"
 msgid "New signature"
 msgstr "توقيع جديد"
 
-#: ui/components/account-mail-preferences.slint
+#: ui/components/account-mail-preferences.slint ui/dialogs/import-dialog.slint
 msgid "New messages"
 msgstr "الرسائل الجديدة"
 
@@ -6206,7 +6242,7 @@ msgstr "الرسائل الجديدة"
 msgid "Signature inserted when you start a message."
 msgstr "يُدرج التوقيع عند بدء كتابة رسالة."
 
-#: ui/components/account-mail-preferences.slint
+#: ui/components/account-mail-preferences.slint ui/dialogs/import-dialog.slint
 msgid "Replies & forwards"
 msgstr "الردود وإعادة التوجيه"
 
@@ -6440,8 +6476,8 @@ msgid ""
 "Manage expiry, revocation and private-key backups in GnuPG. Only public keys "
 "are exported here."
 msgstr ""
-"أدر الانتهاء والإبطال والنسخ الاحتياطية للمفتاح الخاص في GnuPG. لا تُصدَّر هنا سوى "
-"المفاتيح العامة."
+"أدر الانتهاء والإبطال والنسخ الاحتياطية للمفتاح الخاص في GnuPG. لا تُصدَّر هنا "
+"سوى المفاتيح العامة."
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
@@ -6533,9 +6569,9 @@ msgid ""
 "read your mail through the Model Context Protocol (MCP). Flectar Mail runs "
 "no AI itself."
 msgstr ""
-"اسمح لتطبيقات الذكاء الاصطناعي على هذا الكمبيوتر، مثل مساعد سطح مكتب أو نموذج "
-"محلي، بقراءة بريدك عبر Model Context Protocol (MCP). لا يشغّل Flectar Mail أي "
-"ذكاء اصطناعي بنفسه."
+"اسمح لتطبيقات الذكاء الاصطناعي على هذا الكمبيوتر، مثل مساعد سطح مكتب أو "
+"نموذج محلي، بقراءة بريدك عبر Model Context Protocol (MCP). لا يشغّل Flectar "
+"Mail أي ذكاء اصطناعي بنفسه."
 
 #: ui/components/agent-access-page.slint
 msgid "Let AI agents read your mail"
@@ -6608,8 +6644,9 @@ msgid ""
 "computer. They never replace a file, and never save in hidden folders or in "
 "folders that start programs."
 msgstr ""
-"يمكن للوكلاء حفظ الملفات المرفقة بالرسائل كملفات جديدة على جهازك. ولا يستبدلون "
-"أي ملف أبدًا، ولا يحفظون أبدًا في مجلدات مخفية أو في مجلدات بدء تشغيل البرامج."
+"يمكن للوكلاء حفظ الملفات المرفقة بالرسائل كملفات جديدة على جهازك. ولا "
+"يستبدلون أي ملف أبدًا، ولا يحفظون أبدًا في مجلدات مخفية أو في مجلدات بدء تشغيل "
+"البرامج."
 
 #: ui/components/agent-access-page.slint
 msgid "Mark messages"
@@ -6628,8 +6665,8 @@ msgid ""
 "Agents can move messages to the archive, to Trash or to other folders. They "
 "can't delete anything for good."
 msgstr ""
-"يمكن للوكلاء نقل الرسائل إلى الأرشيف أو المهملات أو مجلدات أخرى. ولا يمكنهم حذف "
-"أي شيء نهائيًا."
+"يمكن للوكلاء نقل الرسائل إلى الأرشيف أو المهملات أو مجلدات أخرى. ولا يمكنهم "
+"حذف أي شيء نهائيًا."
 
 #: ui/components/agent-access-page.slint
 msgid "Label messages"
@@ -6648,7 +6685,8 @@ msgid ""
 "Agents can ask to send a draft. It opens for you to check, and only you can "
 "send it."
 msgstr ""
-"يمكن للوكلاء طلب إرسال مسودة. تُفتح لك لتتحقق منها، وأنت وحدك من يمكنه إرسالها."
+"يمكن للوكلاء طلب إرسال مسودة. تُفتح لك لتتحقق منها، وأنت وحدك من يمكنه "
+"إرسالها."
 
 #: ui/components/agent-access-page.slint
 msgid "Write rules"
@@ -6687,8 +6725,8 @@ msgid ""
 msgstr ""
 "استخدم هذا العنوان في تطبيق MCP على هذا الجهاز يدعم Streamable HTTP. أبقِ "
 "Flectar Mail مفتوحًا أثناء عمل الوكيل. يتغير العنوان في كل مرة يبدأ فيها "
-"Flectar Mail أو تُفعَّل وكلاء الذكاء الاصطناعي، ولا يمكن إلا لتطبيقات هذا الجهاز "
-"استخدامه."
+"Flectar Mail أو تُفعَّل وكلاء الذكاء الاصطناعي، ولا يمكن إلا لتطبيقات هذا "
+"الجهاز استخدامه."
 
 #: ui/components/agent-access-page.slint
 msgid ""
@@ -6737,8 +6775,8 @@ msgid ""
 "only what they need."
 msgstr ""
 "ما تقوله الرسالة مصدره مرسلها. يتعامل الوكيل حسن السلوك مع محتواها بوصفه "
-"بيانات، لكن لا يوجد وكيل محصّن ضد التعليمات المخفية في البريد، لذا امنح الوكلاء "
-"ما يحتاجون إليه فقط."
+"بيانات، لكن لا يوجد وكيل محصّن ضد التعليمات المخفية في البريد، لذا امنح "
+"الوكلاء ما يحتاجون إليه فقط."
 
 #: ui/components/app-icon-picker.slint ui/dialogs/settings-dialog.slint
 msgid "App icon"
@@ -6911,8 +6949,8 @@ msgid ""
 "Outlook supports up to 999 events, monthly dates up to 28, and first through "
 "fourth or last weekday patterns. Choose a supported pattern."
 msgstr ""
-"يدعم Outlook حتى 999 حدثًا، وتواريخ شهرية حتى 28، وأنماط أيام الأسبوع من الأول "
-"إلى الرابع أو الأخير. اختر نمطًا مدعومًا."
+"يدعم Outlook حتى 999 حدثًا، وتواريخ شهرية حتى 28، وأنماط أيام الأسبوع من "
+"الأول إلى الرابع أو الأخير. اختر نمطًا مدعومًا."
 
 #: ui/components/calendar-editor-extras.slint
 msgid ""
@@ -6975,7 +7013,8 @@ msgid ""
 "This series has separately changed events. Its existing repeating pattern is "
 "preserved."
 msgstr ""
-"تحتوي هذه السلسلة على أحداث عُدّلت بشكل منفصل. يتم الاحتفاظ بنمط تكرارها الحالي."
+"تحتوي هذه السلسلة على أحداث عُدّلت بشكل منفصل. يتم الاحتفاظ بنمط تكرارها "
+"الحالي."
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Repeat every"
@@ -7407,6 +7446,13 @@ msgid "Next period"
 msgstr "الفترة التالية"
 
 #: ui/components/calendar.slint
+#, fuzzy
+#| msgctxt "reminder amount unit"
+#| msgid "Days"
+msgid "Day"
+msgstr "أيام"
+
+#: ui/components/calendar.slint
 msgid "Week"
 msgstr "الأسبوع"
 
@@ -7806,6 +7852,34 @@ msgid "Remove link"
 msgstr "إزالة الرابط"
 
 #: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "Loading message…"
+msgid "Loading the original message…"
+msgstr "جارٍ تحميل الرسالة…"
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid ""
+#| "This message couldn't be downloaded. Check the connection and try again."
+msgid ""
+"The original message couldn't be downloaded. Check the connection and try "
+"again."
+msgstr "تعذر تنزيل هذه الرسالة. تحقق من الاتصال وحاول مرة أخرى."
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "One file couldn't be downloaded. Try again later."
+#| msgid_plural "{n} files couldn't be downloaded. Try again later."
+msgid "The original message couldn't be downloaded. Try again later."
+msgstr "تعذّر تنزيل {n} ملف. حاول مرة أخرى لاحقاً."
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "Message action failed: message is no longer available"
+msgid "The original message is no longer available."
+msgstr "فشل إجراء الرسالة: الرسالة لم تعد متاحة"
+
+#: ui/components/composer-actions.slint
 msgid "One file couldn't be downloaded. Check the connection and try again."
 msgid_plural ""
 "{n} files couldn't be downloaded. Check the connection and try again."
@@ -7883,9 +7957,16 @@ msgid "Sending…"
 msgstr "جارٍ الإرسال…"
 
 #: ui/components/composer-actions.slint ui/dialogs/calendar-event-dialog.slint
-#: ui/menu-bar.slint ui/quick-reply.slint
+#: ui/menu-bar.slint ui/quick-reply.slint ui/shortcuts.slint
 msgid "Send"
 msgstr "إرسال"
+
+#: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/quick-reply.slint ui/shortcuts.slint
+#, fuzzy
+#| msgid "Read and write"
+msgid "Send and archive"
+msgstr "للقراءة والكتابة"
 
 #: ui/components/composer-actions.slint ui/dialogs/when-dialog.slint
 #: ui/quick-reply.slint
@@ -7990,8 +8071,8 @@ msgid ""
 "Screen readers read it in place of the image. Leave it empty if the image is "
 "only decoration."
 msgstr ""
-"يقرأ قارئو الشاشة هذا النص بدلًا من الصورة. اتركه فارغًا إذا كانت الصورة للزينة "
-"فقط."
+"يقرأ قارئو الشاشة هذا النص بدلًا من الصورة. اتركه فارغًا إذا كانت الصورة "
+"للزينة فقط."
 
 #: ui/components/composer-actions.slint
 msgid "Describe the image"
@@ -8094,8 +8175,8 @@ msgstr "إعادة التوجيه"
 msgid "Edit draft"
 msgstr "تعديل المسودة"
 
-#: ui/components/composer-fields.slint ui/menu-bar.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/components/composer-fields.slint ui/components/notice-toast.slint
+#: ui/menu-bar.slint ui/views/mail-reading-pane.slint
 msgid "Edit as new"
 msgstr "تعديل كرسالة جديدة"
 
@@ -8382,6 +8463,14 @@ msgid "Add the quoted text back"
 msgstr "إعادة إضافة النص المقتبس"
 
 #: ui/components/email-composer.slint
+#, fuzzy
+#| msgid "Send without it"
+#| msgid_plural "Send without them"
+msgctxt "the original message"
+msgid "Send without it"
+msgstr "الإرسال بدونه"
+
+#: ui/components/email-composer.slint
 msgid "Send without it"
 msgid_plural "Send without them"
 msgstr[0] "الإرسال بدونه"
@@ -8402,6 +8491,13 @@ msgstr[4] "هل تريد الإرسال بدون هذه الملفات ({n})؟"
 msgstr[5] "هل تريد الإرسال بدون هذه الملفات ({n})؟"
 
 #: ui/components/email-composer.slint
+#, fuzzy
+#| msgid "Send without this file?"
+#| msgid_plural "Send without these {n} files?"
+msgid "Send without the original message?"
+msgstr "هل تريد الإرسال بدون هذا الملف؟"
+
+#: ui/components/email-composer.slint
 msgid "Send without a subject?"
 msgstr "هل تريد الإرسال دون موضوع؟"
 
@@ -8418,6 +8514,13 @@ msgstr[2] "تعذّرت إضافتهما إلى الرسالة."
 msgstr[3] "تعذّرت إضافتها إلى الرسالة."
 msgstr[4] "تعذّرت إضافتها إلى الرسالة."
 msgstr[5] "تعذّرت إضافتها إلى الرسالة."
+
+#: ui/components/email-composer.slint
+#, fuzzy
+#| msgid "It couldn't be added to the message."
+#| msgid_plural "They couldn't be added to the message."
+msgid "It couldn't be added to your message."
+msgstr "تعذّرت إضافته إلى الرسالة."
 
 #: ui/components/email-composer.slint
 msgid "People see the subject first, in their list of mail."
@@ -9065,8 +9168,8 @@ msgid ""
 "Without encryption, anyone on the network can read your password and mail. "
 "Use this only with a server on a network you trust."
 msgstr ""
-"بدون التشفير، يمكن لأي شخص على الشبكة قراءة كلمة مرورك وبريدك. استخدم هذا فقط "
-"مع خادم على شبكة تثق بها."
+"بدون التشفير، يمكن لأي شخص على الشبكة قراءة كلمة مرورك وبريدك. استخدم هذا "
+"فقط مع خادم على شبكة تثق بها."
 
 #: ui/components/mail-security-fields.slint
 msgid ""
@@ -9074,9 +9177,9 @@ msgid ""
 "here. Only trust certificates from your server administrator. Server names "
 "and expiry dates are still checked."
 msgstr ""
-"بالنسبة إلى Proton Bridge، صدّر شهادته من إعدادات Bridge واستوردها هنا. لا تثق "
-"إلا بشهادات مسؤول الخادم لديك. لا يزال يتم التحقق من أسماء الخوادم وتواريخ "
-"انتهاء الصلاحية."
+"بالنسبة إلى Proton Bridge، صدّر شهادته من إعدادات Bridge واستوردها هنا. لا "
+"تثق إلا بشهادات مسؤول الخادم لديك. لا يزال يتم التحقق من أسماء الخوادم "
+"وتواريخ انتهاء الصلاحية."
 
 #: ui/components/mail-security-fields.slint
 msgid "Advanced settings"
@@ -9593,16 +9696,15 @@ msgstr "يُشغَّل على الخادم، لذا يعمل حتى عندما �
 msgid ""
 "Runs on the server for some of its accounts, and while Flectar Mail is open "
 "for the others."
-msgstr ""
-"يُشغَّل على الخادم لبعض حساباته، وبينما يكون Flectar Mail مفتوحًا للآخرين."
+msgstr "يُشغَّل على الخادم لبعض حساباته، وبينما يكون Flectar Mail مفتوحًا للآخرين."
 
 #: ui/components/rule-editor.slint
 msgid ""
 "Runs while Flectar Mail is open, as the server can't look for patterns the "
 "way Flectar Mail does."
 msgstr ""
-"يُشغَّل بينما Flectar Mail مفتوح، لأن الخادم لا يستطيع البحث عن الأنماط بالطريقة "
-"التي يفعلها Flectar Mail."
+"يُشغَّل بينما Flectar Mail مفتوح، لأن الخادم لا يستطيع البحث عن الأنماط "
+"بالطريقة التي يفعلها Flectar Mail."
 
 #: ui/components/rule-editor.slint
 msgid ""
@@ -9632,18 +9734,17 @@ msgid ""
 "Runs while Flectar Mail is open, as the server can't file mail into one of "
 "its folders."
 msgstr ""
-"يُشغَّل بينما Flectar Mail مفتوح، لأن الخادم لا يستطيع وضع البريد في أحد مجلداته."
+"يُشغَّل بينما Flectar Mail مفتوح، لأن الخادم لا يستطيع وضع البريد في أحد "
+"مجلداته."
 
 #: ui/components/rule-editor.slint
 msgid ""
 "Runs while Flectar Mail is open, as the server can't keep one of its labels."
-msgstr ""
-"يُشغَّل بينما Flectar Mail مفتوح، لأن الخادم لا يستطيع حفظ إحدى تسمياته."
+msgstr "يُشغَّل بينما Flectar Mail مفتوح، لأن الخادم لا يستطيع حفظ إحدى تسمياته."
 
 #: ui/components/rule-editor.slint
 msgid "Runs while Flectar Mail is open, as the server can't do all it asks."
-msgstr ""
-"يُشغَّل بينما Flectar Mail مفتوح، لأن الخادم لا يستطيع تنفيذ كل ما يطلبه."
+msgstr "يُشغَّل بينما Flectar Mail مفتوح، لأن الخادم لا يستطيع تنفيذ كل ما يطلبه."
 
 #: ui/components/rule-editor.slint
 msgid ""
@@ -9666,8 +9767,8 @@ msgid ""
 "Runs while Flectar Mail is open, as the server only compares whole addresses "
 "in From, or in To or Cc."
 msgstr ""
-"يُشغَّل بينما Flectar Mail مفتوح، لأن الخادم يقارن العناوين الكاملة فقط في من أو "
-"في إلى أو نسخة إلى."
+"يُشغَّل بينما Flectar Mail مفتوح، لأن الخادم يقارن العناوين الكاملة فقط في من "
+"أو في إلى أو نسخة إلى."
 
 #: ui/components/rule-editor.slint
 msgid ""
@@ -9955,6 +10056,12 @@ msgstr "بحث عن مجلد أو تسمية"
 #: ui/components/sidebar.slint
 msgid "Clear folder filter"
 msgstr "مسح عامل تصفية المجلد"
+
+#: ui/components/sidebar.slint ui/dialogs/move-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/folder-visibility.slint
+#: ui/views/files-view.slint
+msgid "Folders"
+msgstr "المجلدات"
 
 #: ui/components/sidebar.slint
 msgctxt "favorite folders"
@@ -10430,10 +10537,10 @@ msgid ""
 "Everything is end-to-end encrypted, so not even Flectar Mail can read it. "
 "Your mail, contacts and calendars keep syncing with your mail provider."
 msgstr ""
-"أبقِ حساباتك وتفضيلاتك وقوالبك وتأجيلاتك وتذكيرات الرد متطابقة على جميع أجهزتك، "
-"ودع أيًّا منها يرسل رسائلك المجدولة. كل شيء مشفَّر من طرف إلى طرف، لذا لا يستطيع "
-"حتى Flectar Mail قراءته. وتستمر مزامنة بريدك وجهات اتصالك وتقاويمك مع مزوّد "
-"البريد لديك."
+"أبقِ حساباتك وتفضيلاتك وقوالبك وتأجيلاتك وتذكيرات الرد متطابقة على جميع "
+"أجهزتك، ودع أيًّا منها يرسل رسائلك المجدولة. كل شيء مشفَّر من طرف إلى طرف، لذا "
+"لا يستطيع حتى Flectar Mail قراءته. وتستمر مزامنة بريدك وجهات اتصالك وتقاويمك "
+"مع مزوّد البريد لديك."
 
 #: ui/device-sync.slint
 msgid ""
@@ -10540,8 +10647,8 @@ msgid ""
 "Show a QR code for your phone to scan, enter the code your other device "
 "shows, or use your recovery code."
 msgstr ""
-"اعرض رمز QR ليمسحه هاتفك، أو أدخل الرمز الذي يعرضه جهازك الآخر، أو استخدم رمز "
-"الاسترداد."
+"اعرض رمز QR ليمسحه هاتفك، أو أدخل الرمز الذي يعرضه جهازك الآخر، أو استخدم "
+"رمز الاسترداد."
 
 #: ui/device-sync.slint
 msgid "Enter the code your other device shows, or use your recovery code."
@@ -10721,7 +10828,8 @@ msgid ""
 "device above is yours."
 msgstr ""
 "تحتفظ الحسابات التي كانت على هذا الجهاز قبل توصيله بكلمات مرورها وتسجيلات "
-"دخولها هنا حتى تشاركها. لا تشاركها إلا إذا كانت جميع الأجهزة المذكورة أعلاه ملكك."
+"دخولها هنا حتى تشاركها. لا تشاركها إلا إذا كانت جميع الأجهزة المذكورة أعلاه "
+"ملكك."
 
 #: ui/device-sync.slint
 msgid ""
@@ -10754,8 +10862,8 @@ msgid ""
 "Turning off keeps this device's accounts and settings. Deleting also removes "
 "the encrypted copy from the server; each device keeps its own."
 msgstr ""
-"الإيقاف يحتفظ بحسابات هذا الجهاز وإعداداته. أما الحذف فيزيل النسخة المشفَّرة من "
-"الخادم أيضًا؛ ويحتفظ كل جهاز بنسخته."
+"الإيقاف يحتفظ بحسابات هذا الجهاز وإعداداته. أما الحذف فيزيل النسخة المشفَّرة "
+"من الخادم أيضًا؛ ويحتفظ كل جهاز بنسخته."
 
 #: ui/device-sync.slint
 msgid ""
@@ -10852,9 +10960,9 @@ msgid ""
 "Flectar Mail cannot show them again."
 msgstr ""
 "إذا فقدت جميع أجهزتك، فإن هذه الكلمات الـ 24 تعيد كل شيء، مع تسجيل الدخول. "
-"أي شخص يملكها يمكنه قراءة بريدك والإرسال باسمك، لذا دوّنها أو احفظها في مكان لا "
-"يمكن الوصول إليه إلا لك، مثل مدير كلمات المرور. لا يستطيع Flectar Mail عرضها "
-"مرة أخرى."
+"أي شخص يملكها يمكنه قراءة بريدك والإرسال باسمك، لذا دوّنها أو احفظها في مكان "
+"لا يمكن الوصول إليه إلا لك، مثل مدير كلمات المرور. لا يستطيع Flectar Mail "
+"عرضها مرة أخرى."
 
 #: ui/device-sync.slint
 msgid ""
@@ -10870,10 +10978,6 @@ msgstr ""
 #: ui/device-sync.slint
 msgid "Save as file"
 msgstr "حفظ كملف"
-
-#: ui/device-sync.slint
-msgid "Could not save the file: {}"
-msgstr "تعذّر حفظ الملف: {}"
 
 #: ui/device-sync.slint
 msgid "I saved it"
@@ -10903,8 +11007,8 @@ msgid ""
 "On your phone or other device, open Flectar Mail, go to Settings → Sync → "
 "Connect this device, and scan this code."
 msgstr ""
-"على هاتفك أو جهازك الآخر، افتح Flectar Mail، وانتقل إلى الإعدادات → المزامنة → "
-"توصيل هذا الجهاز، ثم امسح هذا الرمز."
+"على هاتفك أو جهازك الآخر، افتح Flectar Mail، وانتقل إلى الإعدادات → المزامنة "
+"→ توصيل هذا الجهاز، ثم امسح هذا الرمز."
 
 #: ui/device-sync.slint
 msgid "QR code for adding a device"
@@ -10986,8 +11090,8 @@ msgid ""
 "On your other device, go to Settings → Sync → Add a device. Enter the code "
 "it shows:"
 msgstr ""
-"على جهازك الآخر، انتقل إلى الإعدادات → المزامنة → إضافة جهاز. أدخل الرمز الذي "
-"يعرضه:"
+"على جهازك الآخر، انتقل إلى الإعدادات → المزامنة → إضافة جهاز. أدخل الرمز "
+"الذي يعرضه:"
 
 #: ui/device-sync.slint
 msgid ""
@@ -11827,8 +11931,8 @@ msgid ""
 "would send it in the clear. Turn on SSL/TLS or STARTTLS for this server "
 "first."
 msgstr ""
-"لا يمرّر {} كلمة مرورك عبر اتصاله غير المشفّر، لكن Flectar Mail سيرسلها مكشوفة. "
-"فعّل SSL/TLS أو STARTTLS لهذا الخادم أولًا."
+"لا يمرّر {} كلمة مرورك عبر اتصاله غير المشفّر، لكن Flectar Mail سيرسلها "
+"مكشوفة. فعّل SSL/TLS أو STARTTLS لهذا الخادم أولًا."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -11962,7 +12066,8 @@ msgstr[0] ""
 msgstr[1] ""
 "لم يتم استيراد {n} عنوان إرسال لأنه غير صالح أو يستخدم خادمًا صادرًا آخر."
 msgstr[2] ""
-"لم يتم استيراد {n} عنوانَي إرسال لأنهما غير صالحين أو يستخدمان خادمًا صادرًا آخر."
+"لم يتم استيراد {n} عنوانَي إرسال لأنهما غير صالحين أو يستخدمان خادمًا صادرًا "
+"آخر."
 msgstr[3] ""
 "لم يتم استيراد {n} عناوين إرسال لأنها غير صالحة أو تستخدم خادمًا صادرًا آخر."
 msgstr[4] ""
@@ -11971,20 +12076,18 @@ msgstr[5] ""
 "لم يتم استيراد {n} عنوان إرسال لأنه غير صالح أو يستخدم خادمًا صادرًا آخر."
 
 #: ui/dialogs/import-dialog.slint
+msgid "Replies will come to this address, not to {}."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
 msgid "A signature stored in a file outside the profile was not imported."
 msgstr "لم يتم استيراد توقيع مخزّن في ملف خارج الملف الشخصي."
 
 #: ui/dialogs/import-dialog.slint
-msgid "A signature larger than 32 KB was not imported."
+#, fuzzy
+#| msgid "A signature larger than 32 KB was not imported."
+msgid "A signature larger than {} KiB was not imported."
 msgstr "لم يتم استيراد توقيع أكبر من 32 KB."
-
-#: ui/dialogs/import-dialog.slint
-msgid "The file could not be read: {}"
-msgstr "تعذّرت قراءة الملف: {}"
-
-#: ui/dialogs/import-dialog.slint
-msgid "The settings file is too large."
-msgstr "ملف الإعدادات كبير جدًا."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -11992,9 +12095,9 @@ msgid ""
 "Thunderbird profile export or prefs.js, a Flectar Mail backup, or mail saved "
 "as .mbox, .eml or .msg files."
 msgstr ""
-"هذا ليس تصدير إعدادات مدعومًا ولا ملف بريد مدعومًا. اختر ملف .k9s، أو تصدير ملف "
-"شخصي لـ Thunderbird أو prefs.js، أو نسخة احتياطية من Flectar Mail، أو بريدًا "
-"محفوظًا بصيغة .mbox أو .eml أو .msg."
+"هذا ليس تصدير إعدادات مدعومًا ولا ملف بريد مدعومًا. اختر ملف .k9s، أو تصدير "
+"ملف شخصي لـ Thunderbird أو prefs.js، أو نسخة احتياطية من Flectar Mail، أو "
+"بريدًا محفوظًا بصيغة .mbox أو .eml أو .msg."
 
 #: ui/dialogs/import-dialog.slint
 msgid "The file is damaged: {}"
@@ -12037,6 +12140,12 @@ msgstr ""
 "الشخصي نفسه لاستيراده."
 
 #: ui/dialogs/import-dialog.slint
+msgid ""
+"Accounts, signatures and templates were restored, but not all preferences: "
+"{}. Restore the same backup again to add the rest."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
 msgid "The backup could not be restored: {}"
 msgstr "تعذّرت استعادة النسخة الاحتياطية: {}"
 
@@ -12045,12 +12154,16 @@ msgid ""
 "The import stopped: {}. The mail imported until then was kept, and importing "
 "the same mail again adds the rest."
 msgstr ""
-"توقف الاستيراد: {}. تم الاحتفاظ بالبريد المستورد حتى ذلك الحين، وإعادة استيراد "
-"البريد نفسه تضيف الباقي."
+"توقف الاستيراد: {}. تم الاحتفاظ بالبريد المستورد حتى ذلك الحين، وإعادة "
+"استيراد البريد نفسه تضيف الباقي."
 
 #: ui/dialogs/import-dialog.slint
 msgid "Import failed: {}"
 msgstr "فشل الاستيراد: {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Backup partly restored"
+msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "Could not import accounts"
@@ -12131,6 +12244,12 @@ msgid "Choose file…"
 msgstr "اختر ملفًا…"
 
 #: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Restore"
+msgid "Restore backup"
+msgstr "استعادة"
+
+#: ui/dialogs/import-dialog.slint
 msgid "Next"
 msgstr "التالي"
 
@@ -12157,12 +12276,22 @@ msgid "Choose accounts to import"
 msgstr "اختيار الحسابات المراد استيرادها"
 
 #: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Review email"
+msgid "Review outgoing mail"
+msgstr "مراجعة البريد الإلكتروني"
+
+#: ui/dialogs/import-dialog.slint
 msgid "Choose mail to import"
 msgstr "اختيار البريد المراد استيراده"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Import stopped"
 msgstr "توقف الاستيراد"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Backup restored"
+msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "Import complete"
@@ -12199,8 +12328,8 @@ msgid ""
 msgstr ""
 "المدعوم: إعدادات Thunderbird for Android وK-9 Mail (.k9s)، وتصديرات الملفات "
 "الشخصية لـ Thunderbird (.zip)، ومجلدات الملفات الشخصية وprefs.js، والنسخ "
-"الاحتياطية لـ Flectar Mail (.json)، والبريد المحفوظ بصيغة .mbox أو .eml أو "
-".msg، أو في مجلدات maildir، أو في أرشيفات ZIP منها."
+"الاحتياطية لـ Flectar Mail (.json)، والبريد المحفوظ بصيغة .mbox أو .eml "
+"أو .msg، أو في مجلدات maildir، أو في أرشيفات ZIP منها."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -12233,6 +12362,116 @@ msgstr[2] "{0} رسالتان · {1} من {2}"
 msgstr[3] "{0} رسائل · {1} من {2}"
 msgstr[4] "{0} رسالة · {1} من {2}"
 msgstr[5] "{0} رسالة · {1} من {2}"
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Review which sender addresses to import and where replies go. You can add "
+"others later in Settings → Accounts."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Choose what to add automatically to mail you send. Copies you leave "
+"unchecked aren't restored."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Choose what to add automatically to mail you send."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Send automatic replies"
+msgid "Send automatic copies from {}"
+msgstr "إرسال الردود التلقائية"
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Compose a new message"
+msgid "Copies of every message"
+msgstr "إنشاء رسالة جديدة"
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Copies of mail from {}"
+msgid "Copies when sending from {}"
+msgstr "نسخ البريد المرسل من {}"
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgctxt "forwarded message header"
+#| msgid "Cc: {}"
+msgid "Cc: {}"
+msgstr "نسخة إلى: {}"
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgctxt "forwarded message header"
+#| msgid "Cc: {}"
+msgid "Bcc: {}"
+msgstr "نسخة إلى: {}"
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Display language"
+msgid "Display name: {}"
+msgstr "لغة العرض"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Otherwise mail is sent from {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} as the default sender for {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Import {0} as a sender for {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Default reminder"
+msgid "Default sender: {}"
+msgstr "التذكير الافتراضي"
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Sends {}"
+msgid "Sender: {}"
+msgstr "يُرسل {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Signatures are saved even if you leave them off. Pictures and formatting "
+"don't show here."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} for all messages from {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Send new messages from"
+msgid "Use {0} for new messages from {1}"
+msgstr "إرسال الرسائل الجديدة من"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} for replies and forwards from {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "{} messages"
+msgid "All messages"
+msgstr "{} رسالة"
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"This signature is too long to show in full. It will be saved, and you can "
+"turn it on in Settings → Accounts → Signatures."
+msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -12282,8 +12521,8 @@ msgid ""
 "Imported mail is kept only on this device. Messages already here are "
 "skipped, so an import can be repeated."
 msgstr ""
-"يُحفظ البريد المستورد على هذا الجهاز فقط. يتم تخطي الرسائل الموجودة هنا بالفعل"
-"، لذا يمكن تكرار الاستيراد."
+"يُحفظ البريد المستورد على هذا الجهاز فقط. يتم تخطي الرسائل الموجودة هنا "
+"بالفعل، لذا يمكن تكرار الاستيراد."
 
 #: ui/dialogs/import-dialog.slint
 msgid "No folders chosen"
@@ -12312,6 +12551,18 @@ msgstr[5] "تم استيراد {n} حساب. سجّل الدخول إلى كل �
 #: ui/dialogs/import-dialog.slint
 msgid "No accounts were imported."
 msgstr "لم يتم استيراد أي حسابات."
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Hide account settings"
+msgid "One existing account kept its settings."
+msgid_plural "{n} existing accounts kept their settings."
+msgstr[0] "إخفاء إعدادات الحساب"
+msgstr[1] "إخفاء إعدادات الحساب"
+msgstr[2] "إخفاء إعدادات الحساب"
+msgstr[3] "إخفاء إعدادات الحساب"
+msgstr[4] "إخفاء إعدادات الحساب"
+msgstr[5] "إخفاء إعدادات الحساب"
 
 #: ui/dialogs/import-dialog.slint
 msgid "One account was already in Flectar Mail and was left unchanged."
@@ -12376,6 +12627,77 @@ msgstr[5] "رفض الخادم {0} رسالة: {1}"
 #: ui/dialogs/import-dialog.slint
 msgid "The import was stopped. Importing the same mail again adds the rest."
 msgstr "تم إيقاف الاستيراد. إعادة استيراد البريد نفسه تضيف الباقي."
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "No signature"
+msgid "Added one signature."
+msgid_plural "Added {n} signatures."
+msgstr[0] "لا يوجد توقيع"
+msgstr[1] "لا يوجد توقيع"
+msgstr[2] "لا يوجد توقيع"
+msgstr[3] "لا يوجد توقيع"
+msgstr[4] "لا يوجد توقيع"
+msgstr[5] "لا يوجد توقيع"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Check one restored sender address in Settings before using it."
+msgid_plural ""
+"Check {n} restored sender addresses in Settings before using them."
+msgstr[0] ""
+msgstr[1] ""
+msgstr[2] ""
+msgstr[3] ""
+msgstr[4] ""
+msgstr[5] ""
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "New email template"
+msgid "Added one email template."
+msgid_plural "Added {n} email templates."
+msgstr[0] "قالب بريد جديد"
+msgstr[1] "قالب بريد جديد"
+msgstr[2] "قالب بريد جديد"
+msgstr[3] "قالب بريد جديد"
+msgstr[4] "قالب بريد جديد"
+msgstr[5] "قالب بريد جديد"
+
+#: ui/dialogs/import-dialog.slint
+msgid "One signature wasn't added because its account has 20 already."
+msgid_plural ""
+"{n} signatures weren't added because their accounts have 20 already."
+msgstr[0] ""
+msgstr[1] ""
+msgstr[2] ""
+msgstr[3] ""
+msgstr[4] ""
+msgstr[5] ""
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid ""
+#| "One sending address was not imported because it is invalid or uses "
+#| "another outgoing server."
+#| msgid_plural ""
+#| "{n} sending addresses were not imported because they are invalid or use "
+#| "another outgoing server."
+msgid "One sender address wasn't added because its account has 1,000 already."
+msgid_plural ""
+"{n} sender addresses weren't added because their accounts have 1,000 already."
+msgstr[0] ""
+"لم يتم استيراد أي عنوان إرسال لأنه غير صالح أو يستخدم خادمًا صادرًا آخر."
+msgstr[1] ""
+"لم يتم استيراد {n} عنوان إرسال لأنه غير صالح أو يستخدم خادمًا صادرًا آخر."
+msgstr[2] ""
+"لم يتم استيراد {n} عنوانَي إرسال لأنهما غير صالحين أو يستخدمان خادمًا صادرًا "
+"آخر."
+msgstr[3] ""
+"لم يتم استيراد {n} عناوين إرسال لأنها غير صالحة أو تستخدم خادمًا صادرًا آخر."
+msgstr[4] ""
+"لم يتم استيراد {n} عنوان إرسال لأنه غير صالح أو يستخدم خادمًا صادرًا آخر."
+msgstr[5] ""
+"لم يتم استيراد {n} عنوان إرسال لأنه غير صالح أو يستخدم خادمًا صادرًا آخر."
 
 #: ui/dialogs/import-dialog.slint
 msgid "{} could not be imported: {}"
@@ -12477,11 +12799,6 @@ msgstr "البحث في المجلدات"
 msgid "No matching folders"
 msgstr "لا توجد مجلدات مطابقة"
 
-#: ui/dialogs/move-dialog.slint ui/dialogs/settings-dialog.slint
-#: ui/folder-visibility.slint ui/views/files-view.slint
-msgid "Folders"
-msgstr "المجلدات"
-
 #: ui/dialogs/oauth-setup-dialog.slint ui/views/onboarding-view.slint
 msgid "Sign-in settings"
 msgstr "إعدادات تسجيل الدخول"
@@ -12493,7 +12810,8 @@ msgstr "استخدم تسجيل تطبيق OAuth الخاص بك لـ Outlook أ
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid ""
 "Use your own OAuth app registration for Gmail, Outlook or Microsoft 365."
-msgstr "استخدم تسجيل تطبيق OAuth الخاص بك لـ Gmail أو Outlook أو Microsoft 365."
+msgstr ""
+"استخدم تسجيل تطبيق OAuth الخاص بك لـ Gmail أو Outlook أو Microsoft 365."
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid "Google"
@@ -12685,8 +13003,8 @@ msgid ""
 "With Flectar Mail Sync, the keys you save here go to your other devices of "
 "this kind too."
 msgstr ""
-"مع Flectar Mail Sync، تنتقل المفاتيح التي تحفظها هنا إلى أجهزتك الأخرى من هذا "
-"النوع أيضًا."
+"مع Flectar Mail Sync، تنتقل المفاتيح التي تحفظها هنا إلى أجهزتك الأخرى من "
+"هذا النوع أيضًا."
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid "Save settings"
@@ -12857,8 +13175,8 @@ msgid ""
 "Your mail stays with your mail provider. Flectar Mail Sync carries your "
 "setup and sign-ins, and a scheduled message until it goes out."
 msgstr ""
-"يبقى بريدك لدى مزوّد البريد الخاص بك. ينقل Flectar Mail Sync إعداداتك وتسجيلات "
-"دخولك، والرسالة المجدولة حتى إرسالها."
+"يبقى بريدك لدى مزوّد البريد الخاص بك. ينقل Flectar Mail Sync إعداداتك "
+"وتسجيلات دخولك، والرسالة المجدولة حتى إرسالها."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Set up"
@@ -13136,8 +13454,8 @@ msgid ""
 "macOS doesn't allow notifications from Flectar Mail where it is now. Move it "
 "to the Applications folder, then open it again."
 msgstr ""
-"لا يسمح macOS بإشعارات Flectar Mail في موقعه الحالي. انقله إلى مجلد التطبيقات "
-"ثم افتحه مجددًا."
+"لا يسمح macOS بإشعارات Flectar Mail في موقعه الحالي. انقله إلى مجلد "
+"التطبيقات ثم افتحه مجددًا."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -13178,8 +13496,8 @@ msgid ""
 "Android restricts Flectar Mail in the background, so new mail shows up only "
 "while the app is open."
 msgstr ""
-"يقيّد Android عمل Flectar Mail في الخلفية، لذا لا يظهر البريد الجديد إلا أثناء "
-"فتح التطبيق."
+"يقيّد Android عمل Flectar Mail في الخلفية، لذا لا يظهر البريد الجديد إلا "
+"أثناء فتح التطبيق."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -13405,6 +13723,10 @@ msgid "Reply under the open message"
 msgstr "الرد أسفل الرسالة المفتوحة"
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Format Markdown as you type"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "spelling spell check dictionary misspelled words"
 msgstr "إملاء تدقيق إملائي قاموس كلمات مكتوبة خطأ"
 
@@ -13497,8 +13819,8 @@ msgid ""
 "system integration tray icon notification area close window minimized start "
 "automatically default email app mailto links"
 msgstr ""
-"تكامل النظام أيقونة العلبة منطقة الإشعارات إغلاق النافذة مصغّر التشغيل التلقائي "
-"تطبيق البريد الافتراضي روابط mailto"
+"تكامل النظام أيقونة العلبة منطقة الإشعارات إغلاق النافذة مصغّر التشغيل "
+"التلقائي تطبيق البريد الافتراضي روابط mailto"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Sync and notifications"
@@ -13558,8 +13880,8 @@ msgid ""
 "setup server subscription billing trial plan price redeem passwords sign-ins"
 msgstr ""
 "المزامنة الأجهزة الهاتف الحاسوب الاقتران رمز QR رمز الاسترداد مشفّر النسخ "
-"الاحتياطي الإعداد الخادم الاشتراك الفوترة النسخة التجريبية الخطة السعر الاستبدال "
-"كلمات المرور تسجيلات الدخول"
+"الاحتياطي الإعداد الخادم الاشتراك الفوترة النسخة التجريبية الخطة السعر "
+"الاستبدال كلمات المرور تسجيلات الدخول"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -13590,8 +13912,8 @@ msgid ""
 "ai artificial intelligence assistant model server ollama lm studio openai "
 "summary summarize replies writing proofread prompts"
 msgstr ""
-"الذكاء الاصطناعي مساعد النموذج الخادم Ollama LM Studio OpenAI ملخص تلخيص ردود "
-"كتابة تدقيق الموجهات"
+"الذكاء الاصطناعي مساعد النموذج الخادم Ollama LM Studio OpenAI ملخص تلخيص "
+"ردود كتابة تدقيق الموجهات"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -13608,8 +13930,9 @@ msgid ""
 "shortcuts keyboard keys change customize rebind reset compose search archive "
 "spam junk trash delete navigation messages reading find zoom caret tabs"
 msgstr ""
-"الاختصارات لوحة المفاتيح المفاتيح تغيير تخصيص إعادة ربط إعادة تعيين إنشاء بحث "
-"أرشيف بريد مزعج مهملات حذف تنقل رسائل قراءة بحث تكبير المؤشر علامات التبويب"
+"الاختصارات لوحة المفاتيح المفاتيح تغيير تخصيص إعادة ربط إعادة تعيين إنشاء "
+"بحث أرشيف بريد مزعج مهملات حذف تنقل رسائل قراءة بحث تكبير المؤشر علامات "
+"التبويب"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -13632,16 +13955,16 @@ msgid ""
 "ai agents assistant local model llm mcp model context protocol automation "
 "connected apps access activity"
 msgstr ""
-"الذكاء الاصطناعي الوكلاء مساعد نموذج محلي LLM MCP Model Context Protocol أتمتة "
-"تطبيقات متصلة وصول نشاط"
+"الذكاء الاصطناعي الوكلاء مساعد نموذج محلي LLM MCP Model Context Protocol "
+"أتمتة تطبيقات متصلة وصول نشاط"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "services flectar base account sign in subscription paid sync devices "
 "business email custom domain mailbox"
 msgstr ""
-"الخدمات Flectar الأساس الحساب تسجيل الدخول الاشتراك مدفوع المزامنة الأجهزة بريد "
-"الأعمال نطاق مخصص صندوق البريد"
+"الخدمات Flectar الأساس الحساب تسجيل الدخول الاشتراك مدفوع المزامنة الأجهزة "
+"بريد الأعمال نطاق مخصص صندوق البريد"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "about version credits contributors license flectar"
@@ -13739,8 +14062,8 @@ msgid ""
 "Flectar Mail didn't finish starting in the {} look last time. Choose it "
 "again to retry."
 msgstr ""
-"لم يُكمل Flectar Mail بدء التشغيل بنمط {} في المرة الأخيرة. اختره مجددًا لإعادة "
-"المحاولة."
+"لم يُكمل Flectar Mail بدء التشغيل بنمط {} في المرة الأخيرة. اختره مجددًا "
+"لإعادة المحاولة."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Changes take effect after restarting Flectar Mail."
@@ -13923,8 +14246,8 @@ msgid ""
 "People you know are those you've emailed or saved as contacts, if Flectar "
 "Mail can confirm the sender. That isn't possible in every account."
 msgstr ""
-"الأشخاص الذين تعرفهم هم من راسلتهم بالبريد أو حفظتهم كجهات اتصال، إذا استطاعت "
-"Flectar Mail التحقق من المرسل. وهذا غير ممكن في كل حساب."
+"الأشخاص الذين تعرفهم هم من راسلتهم بالبريد أو حفظتهم كجهات اتصال، إذا "
+"استطاعت Flectar Mail التحقق من المرسل. وهذا غير ممكن في كل حساب."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "From everyone"
@@ -13968,8 +14291,8 @@ msgid ""
 "New messages, replies and forwards start in this font. Default names none, "
 "so each reader sees their own."
 msgstr ""
-"تبدأ الرسائل الجديدة والردود وإعادة التوجيه بهذا الخط. لا يحدد «الافتراضي» أي "
-"خط، فيرى كل قارئ خطه الخاص."
+"تبدأ الرسائل الجديدة والردود وإعادة التوجيه بهذا الخط. لا يحدد «الافتراضي» "
+"أي خط، فيرى كل قارئ خطه الخاص."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -13997,6 +14320,18 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid "A field below the message takes a short reply and sends it."
 msgstr "يتيح لك حقل أسفل الرسالة كتابة رد قصير وإرساله."
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"In replies and forwards, shows a button next to Send that also archives the "
+"conversation."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Turns marks such as **bold**, # Heading and [text](link) into formatting "
+"while you write."
+msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -14125,8 +14460,8 @@ msgid ""
 "To open email links from browsers and other apps here, choose Flectar Mail "
 "for email in your system's default apps."
 msgstr ""
-"لفتح روابط البريد الإلكتروني من المتصفحات والتطبيقات الأخرى هنا، اختر Flectar "
-"Mail للبريد الإلكتروني في التطبيقات الافتراضية في نظامك."
+"لفتح روابط البريد الإلكتروني من المتصفحات والتطبيقات الأخرى هنا، اختر "
+"Flectar Mail للبريد الإلكتروني في التطبيقات الافتراضية في نظامك."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -14143,7 +14478,8 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Opens Default apps in Windows Settings, where you choose Flectar Mail."
-msgstr "يفتح «التطبيقات الافتراضية» في إعدادات Windows، حيث تختار Flectar Mail."
+msgstr ""
+"يفتح «التطبيقات الافتراضية» في إعدادات Windows، حيث تختار Flectar Mail."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "macOS asks you to confirm the change."
@@ -14243,8 +14579,8 @@ msgid ""
 "Remember human senders from new mail. Automated, spam, trash, and existing "
 "mail are excluded."
 msgstr ""
-"تذكّر المرسلين البشريين من البريد الجديد. تُستثنى الرسائل الآلية والبريد المزعج "
-"والمهملات والبريد الموجود مسبقًا."
+"تذكّر المرسلين البشريين من البريد الجديد. تُستثنى الرسائل الآلية والبريد "
+"المزعج والمهملات والبريد الموجود مسبقًا."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Use suggestions from all accounts"
@@ -14321,8 +14657,8 @@ msgid ""
 "Mail is closed. Other rules run while Flectar Mail is open."
 msgstr ""
 "ترتب القواعد البريد الجديد فور وصوله إلى البريد الوارد، بتجربتها من الأعلى. "
-"وحيثما يستطيع الخادم تشغيل قاعدة فإنه يفعل، لتعمل القاعدة أثناء إغلاق Flectar "
-"Mail. أما القواعد الأخرى فتعمل أثناء فتح Flectar Mail."
+"وحيثما يستطيع الخادم تشغيل قاعدة فإنه يفعل، لتعمل القاعدة أثناء إغلاق "
+"Flectar Mail. أما القواعد الأخرى فتعمل أثناء فتح Flectar Mail."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -14366,8 +14702,8 @@ msgid ""
 "Outlook still runs inbox rules Flectar Mail put there for {}. Microsoft asks "
 "you to let Flectar Mail change Outlook settings again, so it can remove them."
 msgstr ""
-"لا يزال Outlook يشغّل قواعد البريد الوارد التي وضعتها Flectar Mail هناك لـ {}. "
-"تطلب منك Microsoft السماح لـ Flectar Mail بتغيير إعدادات Outlook مجددًا "
+"لا يزال Outlook يشغّل قواعد البريد الوارد التي وضعتها Flectar Mail هناك لـ "
+"{}. تطلب منك Microsoft السماح لـ Flectar Mail بتغيير إعدادات Outlook مجددًا "
 "لتتمكن من إزالتها."
 
 #: ui/dialogs/settings-dialog.slint
@@ -14385,8 +14721,8 @@ msgid ""
 "and see your folders first."
 msgstr ""
 "يستطيع Outlook تشغيل بعض هذه القواعد لـ {}، لتعمل أثناء إغلاق Flectar Mail. "
-"تطلب منك Microsoft أولًا السماح لـ Flectar Mail بتغيير إعدادات Outlook والاطلاع "
-"على مجلداتك."
+"تطلب منك Microsoft أولًا السماح لـ Flectar Mail بتغيير إعدادات Outlook "
+"والاطلاع على مجلداتك."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -14398,7 +14734,8 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "The rules Flectar Mail put on the server for {} were changed elsewhere."
-msgstr "تم تغيير القواعد التي وضعتها Flectar Mail على الخادم لـ {} في مكان آخر."
+msgstr ""
+"تم تغيير القواعد التي وضعتها Flectar Mail على الخادم لـ {} في مكان آخر."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -14491,7 +14828,8 @@ msgid ""
 "Deletes mail for good once it has been in Trash this long. Starred mail "
 "stays."
 msgstr ""
-"يحذف البريد نهائيًا بعد بقائه في المهملات لهذه المدة. يبقى البريد المميز بنجمة."
+"يحذف البريد نهائيًا بعد بقائه في المهملات لهذه المدة. يبقى البريد المميز "
+"بنجمة."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Empty Junk"
@@ -14511,6 +14849,12 @@ msgid ""
 msgstr ""
 "يفرغها Flectar Mail أثناء تشغيله، بالاحتساب من وقت دخول البريد إلى كل مجلد. "
 "ويفرغ Gmail وOutlook.com كليهما بعد 30 يومًا من تلقاء نفسيهما."
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Old mail stays in Trash and Junk of {}: the mail server can't delete single "
+"messages."
+msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -14656,7 +15000,8 @@ msgid ""
 "Shown instead of the address in the sidebar and lists. People you email "
 "don't see it."
 msgstr ""
-"يظهر بدلًا من العنوان في الشريط الجانبي والقوائم. لا يراه الأشخاص الذين تراسلهم."
+"يظهر بدلًا من العنوان في الشريط الجانبي والقوائم. لا يراه الأشخاص الذين "
+"تراسلهم."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Mail history"
@@ -14725,6 +15070,18 @@ msgid "The server tells Flectar Mail of new mail as soon as it arrives."
 msgstr "يُبلّغ الخادم Flectar Mail بالبريد الجديد فور وصوله."
 
 #: ui/dialogs/settings-dialog.slint
+msgid ""
+"With this switch off, the account's mail still arrives but counts only in "
+"the sidebar."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Custom certificate added for this account."
+msgid "Notifications are off for all accounts."
+msgstr "تمت إضافة شهادة مخصصة لهذا الحساب."
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Server timeout"
 msgstr "مهلة الخادم"
 
@@ -14740,7 +15097,8 @@ msgstr "نسخ البريد المرسل"
 msgid ""
 "Choose who saves sent mail. Use Flectar Mail if your server does not save a "
 "copy."
-msgstr "اختر من يحفظ البريد المرسل. استخدم Flectar Mail إذا لم يحفظ خادمك نسخة."
+msgstr ""
+"اختر من يحفظ البريد المرسل. استخدم Flectar Mail إذا لم يحفظ خادمك نسخة."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Provider default"
@@ -15001,8 +15359,7 @@ msgstr "لقطة قاعدة البيانات"
 msgid ""
 "Export verified copies of the mail and calendar databases with their schema "
 "versions."
-msgstr ""
-"تصدير نسخ مُتحقَّق منها لقاعدتي بيانات البريد والتقويم مع إصدارات مخططها."
+msgstr "تصدير نسخ مُتحقَّق منها لقاعدتي بيانات البريد والتقويم مع إصدارات مخططها."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -15048,11 +15405,9 @@ msgstr[5] ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
-"Passwords and OAuth tokens stay in the system keyring. A restored device "
-"asks you to sign in securely."
+"The backup is unencrypted and includes signatures, sender addresses and "
+"email templates. Passwords and OAuth tokens stay in the system keyring."
 msgstr ""
-"تبقى كلمات المرور ورموز OAuth في حلقة مفاتيح النظام. ويطلب منك الجهاز "
-"المستعاد تسجيل الدخول بشكل آمن."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Delete all local data"
@@ -15071,8 +15426,8 @@ msgid ""
 "Mail on this device and the mail of any POP3 account are stored only here. "
 "Nothing is deleted from Gmail, Outlook, or IMAP servers."
 msgstr ""
-"البريد الموجود على هذا الجهاز وبريد أي حساب POP3 مخزّن هنا فقط. لا يُحذف شيء من "
-"خوادم Gmail أو Outlook أو IMAP."
+"البريد الموجود على هذا الجهاز وبريد أي حساب POP3 مخزّن هنا فقط. لا يُحذف شيء "
+"من خوادم Gmail أو Outlook أو IMAP."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -15375,9 +15730,7 @@ msgstr "يستخدم خادمي IMAP وSMTP منفصلين لمزامنة الب
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Email address or DOMAIN\\name"
-msgstr ""
-"عنوان البريد الإلكتروني أو DOMAIN\\n"
-"ame"
+msgstr "عنوان البريد الإلكتروني أو DOMAIN\\name"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Password, app password, or API token"
@@ -15683,8 +16036,7 @@ msgstr "هل تريد حذف المزامنة لكل الأجهزة؟"
 msgid ""
 "Removes your encrypted setup from the sync server and turns sync off on all "
 "your devices."
-msgstr ""
-"يزيل إعداداتك المشفَّرة من خادم المزامنة ويوقف المزامنة على جميع أجهزتك."
+msgstr "يزيل إعداداتك المشفَّرة من خادم المزامنة ويوقف المزامنة على جميع أجهزتك."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -15711,8 +16063,8 @@ msgid ""
 "passwords, and remove Flectar Mail's access in each account's security "
 "settings."
 msgstr ""
-"قد يظل مسجَّل الدخول إلى {}. إذا كان مفقودًا أو ليس ملكك، فغيّر كلمات المرور تلك"
-"، وأزل وصول Flectar Mail في إعدادات الأمان لكل حساب."
+"قد يظل مسجَّل الدخول إلى {}. إذا كان مفقودًا أو ليس ملكك، فغيّر كلمات المرور "
+"تلك، وأزل وصول Flectar Mail في إعدادات الأمان لكل حساب."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Remove all allowed senders?"
@@ -15775,6 +16127,10 @@ msgstr "ينتقل هذا المفتاح عبر القوائم والنص. جر�
 #: ui/dialogs/shortcut-editor.slint
 msgid "Text fields copy, cut, paste and select all with this key."
 msgstr "تنسخ حقول النص وتقص وتلصق وتحدد الكل باستخدام هذا المفتاح."
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "This key already does something while you write a message."
+msgstr ""
 
 #: ui/dialogs/shortcut-editor.slint
 msgid ""
@@ -15980,8 +16336,8 @@ msgstr[1] ""
 "لن يرسل هذا الجهاز {n} رسالة كانت مجدولة أو بانتظار الإرسال. وقد تظل في "
 "مسوداتك."
 msgstr[2] ""
-"لن يرسل هذا الجهاز {n} رسالتين كانتا مجدولتين أو بانتظار الإرسال. وقد تظلان في "
-"مسوداتك."
+"لن يرسل هذا الجهاز {n} رسالتين كانتا مجدولتين أو بانتظار الإرسال. وقد تظلان "
+"في مسوداتك."
 msgstr[3] ""
 "لن يرسل هذا الجهاز {n} رسائل كانت مجدولة أو بانتظار الإرسال. وقد تظل في "
 "مسوداتك."
@@ -16115,8 +16471,8 @@ msgid ""
 "Starting over writes a new mail database before it replaces the damaged one, "
 "and this device has no room for it."
 msgstr ""
-"يؤدي البدء من جديد إلى كتابة قاعدة بيانات بريد جديدة قبل استبدال التالفة، ولا "
-"تتوفر مساحة لها على هذا الجهاز."
+"يؤدي البدء من جديد إلى كتابة قاعدة بيانات بريد جديدة قبل استبدال التالفة، "
+"ولا تتوفر مساحة لها على هذا الجهاز."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
@@ -16137,8 +16493,8 @@ msgid ""
 "A repair writes a new copy of the database before it replaces the damaged "
 "one, and this device has no room for it."
 msgstr ""
-"يكتب الإصلاح نسخة جديدة من قاعدة البيانات قبل استبدال التالفة، ولا تتوفر مساحة "
-"لها على هذا الجهاز."
+"يكتب الإصلاح نسخة جديدة من قاعدة البيانات قبل استبدال التالفة، ولا تتوفر "
+"مساحة لها على هذا الجهاز."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Something stopped the repair. Flectar Mail left the database as it is."
@@ -16149,8 +16505,8 @@ msgid ""
 "Part of the database cannot be read, and a repair would lose what is in it. "
 "Flectar Mail left the database as it is."
 msgstr ""
-"يتعذّر قراءة جزء من قاعدة البيانات، وسيؤدي الإصلاح إلى فقد ما فيها. ترك Flectar "
-"Mail قاعدة البيانات كما هي."
+"يتعذّر قراءة جزء من قاعدة البيانات، وسيؤدي الإصلاح إلى فقد ما فيها. ترك "
+"Flectar Mail قاعدة البيانات كما هي."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
@@ -16227,7 +16583,8 @@ msgid ""
 "Mail on your mail servers is not affected. A repair keeps everything the "
 "database holds."
 msgstr ""
-"البريد على خوادم البريد غير متأثر. يحتفظ الإصلاح بكل ما تحتويه قاعدة البيانات."
+"البريد على خوادم البريد غير متأثر. يحتفظ الإصلاح بكل ما تحتويه قاعدة "
+"البيانات."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
@@ -16813,8 +17170,8 @@ msgid ""
 msgstr ""
 "تُرفع الملفات الأكبر من أن تُرسل في رسالة، والملفات التي تشاركها عبر رابط، إلى "
 "التخزين السحابي، وتحمل الرسالة روابط إليها. تستخدم الرسالة Google Drive أو "
-"OneDrive الخاص بحسابها عند تفعيله، وخادم Nextcloud أو ownCloud الخاص بك بخلاف "
-"ذلك."
+"OneDrive الخاص بحسابها عند تفعيله، وخادم Nextcloud أو ownCloud الخاص بك "
+"بخلاف ذلك."
 
 #: ui/link-services.slint
 msgid "Remove {} ({})"
@@ -17312,8 +17669,8 @@ msgid ""
 "The proxy your system is set up with. Mail servers go through its SOCKS "
 "proxy only, as web proxies often refuse them."
 msgstr ""
-"البروكسي المهيّأ في نظامك. تمر خوادم البريد عبر بروكسي SOCKS الخاص به فقط، لأن "
-"بروكسيات الويب كثيرًا ما ترفضها."
+"البروكسي المهيّأ في نظامك. تمر خوادم البريد عبر بروكسي SOCKS الخاص به فقط، "
+"لأن بروكسيات الويب كثيرًا ما ترفضها."
 
 #: ui/network.slint
 msgid "Every connection goes straight to its server."
@@ -17450,8 +17807,8 @@ msgid ""
 "allowed for them. Connections stay encrypted, without some protections of "
 "current encryption."
 msgstr ""
-"تدعم هذه الخوادم التشفير الأقدم فقط (تبادل المفاتيح DHE)، وهو ما سمحت به لها. "
-"تبقى الاتصالات مشفرة، لكن دون بعض حمايات التشفير الحالي."
+"تدعم هذه الخوادم التشفير الأقدم فقط (تبادل المفاتيح DHE)، وهو ما سمحت به "
+"لها. تبقى الاتصالات مشفرة، لكن دون بعض حمايات التشفير الحالي."
 
 #: ui/quick-reply.slint
 msgid "Your reply"
@@ -17520,8 +17877,8 @@ msgid ""
 "Loading images can tell senders when you read their mail. Anyone can have an "
 "address at a shared domain."
 msgstr ""
-"قد يكشف تحميل الصور للمرسلين متى قرأت بريدهم. يمكن لأي شخص أن يملك عنوانًا على "
-"نطاق مشترك."
+"قد يكشف تحميل الصور للمرسلين متى قرأت بريدهم. يمكن لأي شخص أن يملك عنوانًا "
+"على نطاق مشترك."
 
 #: ui/remote-images.slint
 msgid "Only this address"
@@ -17569,7 +17926,8 @@ msgstr ""
 msgid ""
 "Allowed senders take effect when you turn off loading images from all "
 "senders."
-msgstr "تعمل قائمة المرسلين المسموح بهم عند إيقاف تحميل الصور من جميع المرسلين."
+msgstr ""
+"تعمل قائمة المرسلين المسموح بهم عند إيقاف تحميل الصور من جميع المرسلين."
 
 #: ui/remote-images.slint
 msgid ""
@@ -17577,8 +17935,9 @@ msgid ""
 "isn’t possible in every account. Mail in Spam and from blocked senders stays "
 "blocked."
 msgstr ""
-"لا تُحمّل الصور إلا عندما يستطيع Flectar Mail تأكيد من أرسل الرسالة، وهو أمر غير "
-"ممكن في كل حساب. يبقى البريد في البريد المزعج ومن المرسلين المحظورين محظورًا."
+"لا تُحمّل الصور إلا عندما يستطيع Flectar Mail تأكيد من أرسل الرسالة، وهو أمر "
+"غير ممكن في كل حساب. يبقى البريد في البريد المزعج ومن المرسلين المحظورين "
+"محظورًا."
 
 #: ui/remote-images.slint
 msgid ""
@@ -17626,8 +17985,8 @@ msgid ""
 "New permissions can take up to an hour to apply."
 msgstr ""
 "يحتاج هذا الحساب إلى الوصول الكامل (Full Access) إلى صندوق البريد، وإلى "
-"الإرسال باسم (Send As) للإرسال منه. قد يستغرق تطبيق الأذونات الجديدة ما يصل إلى "
-"ساعة."
+"الإرسال باسم (Send As) للإرسال منه. قد يستغرق تطبيق الأذونات الجديدة ما يصل "
+"إلى ساعة."
 
 #: ui/shared-mailboxes.slint
 msgid ""
@@ -17695,8 +18054,16 @@ msgid "Select message"
 msgstr "تحديد الرسالة"
 
 #: ui/shortcuts.slint
-msgid "Switch between list and message"
-msgstr "التبديل بين القائمة والرسالة"
+#, fuzzy
+#| msgid "Go to last tab"
+msgid "Go to next pane"
+msgstr "الانتقال إلى آخر تبويب"
+
+#: ui/shortcuts.slint
+#, fuzzy
+#| msgid "Previous page"
+msgid "Go to previous pane"
+msgstr "الصفحة السابقة"
 
 #: ui/shortcuts.slint
 msgid "Reset zoom"
@@ -18007,8 +18374,8 @@ msgid ""
 "No suggested people yet. People you email can appear here for faster "
 "addressing."
 msgstr ""
-"لا يوجد أشخاص مقترحون بعد. يمكن أن يظهر هنا الأشخاص الذين تراسلهم لتسريع كتابة "
-"العناوين."
+"لا يوجد أشخاص مقترحون بعد. يمكن أن يظهر هنا الأشخاص الذين تراسلهم لتسريع "
+"كتابة العناوين."
 
 #: ui/views/contacts-view.slint
 msgid "No contacts yet. Create one or connect an address book."
@@ -18938,11 +19305,6 @@ msgstr "تذهب الردود إلى نطاق آخر، والمرسل غير م�
 
 #. {} is one or more email addresses, separated by commas.
 #: ui/views/mail-reading-pane.slint
-msgid "Replies go to {}"
-msgstr "تذهب الردود إلى {}"
-
-#. {} is one or more email addresses, separated by commas.
-#: ui/views/mail-reading-pane.slint
 msgid "Replies go to another domain: {}"
 msgstr "تذهب الردود إلى نطاق آخر: {}"
 
@@ -19328,7 +19690,8 @@ msgstr "الاتصال بخادم Exchange Server الخاص بمؤسستك عب
 msgid ""
 "Connect using POP3 and SMTP. Mail is downloaded to this device and kept here."
 msgstr ""
-"الاتصال باستخدام POP3 وSMTP. يتم تنزيل البريد إلى هذا الجهاز والاحتفاظ به هنا."
+"الاتصال باستخدام POP3 وSMTP. يتم تنزيل البريد إلى هذا الجهاز والاحتفاظ به "
+"هنا."
 
 #: ui/views/onboarding-view.slint
 msgid "Enter your email address to look up IMAP and SMTP settings."
@@ -19377,3 +19740,16 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "استعادة"
+
+#~ msgid "Switch between list and message"
+#~ msgstr "التبديل بين القائمة والرسالة"
+
+#~ msgid "The settings file is too large."
+#~ msgstr "ملف الإعدادات كبير جدًا."
+
+#~ msgid ""
+#~ "Passwords and OAuth tokens stay in the system keyring. A restored device "
+#~ "asks you to sign in securely."
+#~ msgstr ""
+#~ "تبقى كلمات المرور ورموز OAuth في حلقة مفاتيح النظام. ويطلب منك الجهاز "
+#~ "المستعاد تسجيل الدخول بشكل آمن."

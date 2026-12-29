@@ -2637,7 +2637,7 @@ msgstr[0] "읽을 수 없어 제외한 일정 {n}개"
 msgid "No events found in this file."
 msgstr "이 파일에서 일정을 찾지 못했습니다."
 
-#: ui/app.slint
+#: ui/app.slint ui/dialogs/import-dialog.slint
 msgid "This file is larger than {} MB."
 msgstr "이 파일은 {} MB보다 큽니다."
 
@@ -3788,6 +3788,14 @@ msgid ""
 msgstr ""
 "첨부한 파일: {}개. 건너뛴 파일: {}개(중복, 읽기 오류 또는 총 25 MB 초과)."
 
+#: ui/app.slint ui/device-sync.slint
+msgid "Could not save the file: {}"
+msgstr "파일을 저장하지 못했습니다: {}"
+
+#: ui/app.slint ui/dialogs/import-dialog.slint
+msgid "The file could not be read: {}"
+msgstr "파일을 읽지 못했습니다: {}"
+
 #: ui/app.slint
 msgid "Attachment removed."
 msgstr "첨부 파일을 제거했습니다."
@@ -3813,6 +3821,11 @@ msgstr[0] "메일 {0}개 첨부 중…"
 msgid "{} isn't a PNG, JPEG, GIF or WebP image."
 msgstr ""
 "지원하지 않는 이미지 형식입니다: {}. PNG, JPEG, GIF 또는 WebP를 사용하십시오."
+
+#. {} is one or more email addresses, separated by commas.
+#: ui/app.slint ui/dialogs/import-dialog.slint ui/views/mail-reading-pane.slint
+msgid "Replies go to {}"
+msgstr "답장 대상: {}"
 
 #: ui/app.slint
 msgid "Images and attachments can take up to 25 MB in all."
@@ -3906,6 +3919,14 @@ msgstr ""
 "{}은(는) 더 이상 공유되지 않습니다. 이 기기에만 있던 보내지 않은 메시지는 이"
 "제 임시보관함에 있습니다. 그중 일부는 이미 전송되었을 수 있습니다."
 
+#: ui/app.slint ui/refused-recipients.slint
+msgid "Not delivered to {}"
+msgstr ""
+
+#: ui/app.slint ui/refused-recipients.slint
+msgid "Not delivered to {}: {}"
+msgstr ""
+
 #: ui/app.slint
 msgid "Message was not sent: {} Your draft is preserved."
 msgstr "메일을 보내지 못했습니다. {} 임시 메일은 그대로 보관합니다."
@@ -3996,8 +4017,8 @@ msgid ""
 "An encrypted message can't be saved as a template, as templates are stored "
 "unencrypted."
 msgstr ""
-"암호화된 메시지는 템플릿으로 저장할 수 없습니다. 템플릿은 암호화되지 않은 "
-"상태로 저장됩니다."
+"암호화된 메시지는 템플릿으로 저장할 수 없습니다. 템플릿은 암호화되지 않은 상"
+"태로 저장됩니다."
 
 #: ui/app.slint
 msgid "Email template saved."
@@ -5019,8 +5040,8 @@ msgid ""
 "A template keeps only text. The message's formatting, pictures and files "
 "aren't included."
 msgstr ""
-"템플릿에는 텍스트만 저장됩니다. 메시지의 서식, 그림 및 파일은 포함되지 "
-"않습니다."
+"템플릿에는 텍스트만 저장됩니다. 메시지의 서식, 그림 및 파일은 포함되지 않습니"
+"다."
 
 #: ui/app.slint
 msgid "Mailbox startup failed"
@@ -5313,8 +5334,8 @@ msgstr "이 주소는 캘린더로 연결되지 않습니다."
 msgid ""
 "This calendar is too large for Flectar Mail. Look for one with fewer events."
 msgstr ""
-"이 캘린더는 Flectar Mail에 비해 너무 큽니다. 일정이 더 적은 캘린더를 "
-"찾아보십시오."
+"이 캘린더는 Flectar Mail에 비해 너무 큽니다. 일정이 더 적은 캘린더를 찾아보십"
+"시오."
 
 #: ui/calendar-subscriptions.slint
 msgid "The file of this calendar isn't complete. Try again later."
@@ -5329,8 +5350,8 @@ msgid ""
 "This address leads into a local network. Subscribe in Settings with the "
 "server's own address."
 msgstr ""
-"이 주소는 로컬 네트워크로 연결됩니다. 설정에서 서버의 실제 주소로 "
-"구독하십시오."
+"이 주소는 로컬 네트워크로 연결됩니다. 설정에서 서버의 실제 주소로 구독하십시"
+"오."
 
 #: ui/calendar-subscriptions.slint
 msgid "This calendar can't be reached over a secure connection (https)."
@@ -5345,8 +5366,8 @@ msgid ""
 "The address of this calendar isn't on this device any more. Remove the "
 "calendar and subscribe again."
 msgstr ""
-"이 캘린더의 주소가 더 이상 이 기기에 없습니다. 캘린더를 제거하고 다시 "
-"구독하십시오."
+"이 캘린더의 주소가 더 이상 이 기기에 없습니다. 캘린더를 제거하고 다시 구독하"
+"십시오."
 
 #: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
 #: ui/dialogs/settings-dialog.slint
@@ -5377,8 +5398,8 @@ msgid ""
 "Calendars published on the web, such as a team's games. They're read-only "
 "and stay on this device."
 msgstr ""
-"팀 경기 일정처럼 웹에 게시된 캘린더입니다. 읽기 전용이며 이 기기에만 "
-"저장됩니다."
+"팀 경기 일정처럼 웹에 게시된 캘린더입니다. 읽기 전용이며 이 기기에만 저장됩니"
+"다."
 
 #: ui/calendar-subscriptions.slint ui/components/calendar.slint
 msgid "Subscribe to a calendar…"
@@ -5725,6 +5746,16 @@ msgid "Server allows any address at this domain"
 msgstr "서버가 이 도메인의 모든 주소에서 발송을 허용합니다"
 
 #: ui/components/account-mail-preferences.slint
+msgid ""
+"Restored from a backup. Replies will go to {}. Edit and save this address to "
+"use it."
+msgstr ""
+
+#: ui/components/account-mail-preferences.slint
+msgid "Restored from a backup. Edit and save this address to use it."
+msgstr ""
+
+#: ui/components/account-mail-preferences.slint
 msgid "Awaiting verification by the provider; cannot be selected yet"
 msgstr "메일 서비스가 주소를 확인해야 선택할 수 있습니다"
 
@@ -5944,7 +5975,7 @@ msgstr "서명 편집"
 msgid "New signature"
 msgstr "새 서명"
 
-#: ui/components/account-mail-preferences.slint
+#: ui/components/account-mail-preferences.slint ui/dialogs/import-dialog.slint
 msgid "New messages"
 msgstr "새 메일"
 
@@ -5952,7 +5983,7 @@ msgstr "새 메일"
 msgid "Signature inserted when you start a message."
 msgstr "새 메일을 쓸 때 넣을 서명입니다."
 
-#: ui/components/account-mail-preferences.slint
+#: ui/components/account-mail-preferences.slint ui/dialogs/import-dialog.slint
 msgid "Replies & forwards"
 msgstr "답장 및 전달"
 
@@ -7131,6 +7162,13 @@ msgid "Next period"
 msgstr "다음 기간"
 
 #: ui/components/calendar.slint
+#, fuzzy
+#| msgctxt "reminder amount unit"
+#| msgid "Days"
+msgid "Day"
+msgstr "일"
+
+#: ui/components/calendar.slint
 msgid "Week"
 msgstr "주"
 
@@ -7530,10 +7568,39 @@ msgid "Remove link"
 msgstr "링크 제거"
 
 #: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "Loading message…"
+msgid "Loading the original message…"
+msgstr "메일을 불러오는 중…"
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid ""
+#| "This message couldn't be downloaded. Check the connection and try again."
+msgid ""
+"The original message couldn't be downloaded. Check the connection and try "
+"again."
+msgstr "이 메일을 다운로드하지 못했습니다. 연결을 확인하고 다시 시도하십시오."
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "One file couldn't be downloaded. Try again later."
+#| msgid_plural "{n} files couldn't be downloaded. Try again later."
+msgid "The original message couldn't be downloaded. Try again later."
+msgstr "파일 {n}개를 다운로드하지 못했습니다. 나중에 다시 시도하십시오."
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "Message action failed: message is no longer available"
+msgid "The original message is no longer available."
+msgstr "메일을 더 이상 사용할 수 없어 작업을 마치지 못했습니다"
+
+#: ui/components/composer-actions.slint
 msgid "One file couldn't be downloaded. Check the connection and try again."
 msgid_plural ""
 "{n} files couldn't be downloaded. Check the connection and try again."
-msgstr[0] "파일 {n}개를 다운로드하지 못했습니다. 연결을 확인하고 다시 시도하십시오."
+msgstr[0] ""
+"파일 {n}개를 다운로드하지 못했습니다. 연결을 확인하고 다시 시도하십시오."
 
 #: ui/components/composer-actions.slint
 msgid "One file couldn't be downloaded. Try again later."
@@ -7577,9 +7644,16 @@ msgid "Sending…"
 msgstr "보내는 중…"
 
 #: ui/components/composer-actions.slint ui/dialogs/calendar-event-dialog.slint
-#: ui/menu-bar.slint ui/quick-reply.slint
+#: ui/menu-bar.slint ui/quick-reply.slint ui/shortcuts.slint
 msgid "Send"
 msgstr "보내기"
+
+#: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/quick-reply.slint ui/shortcuts.slint
+#, fuzzy
+#| msgid "Read and write"
+msgid "Send and archive"
+msgstr "읽기 및 쓰기"
 
 #: ui/components/composer-actions.slint ui/dialogs/when-dialog.slint
 #: ui/quick-reply.slint
@@ -7785,8 +7859,8 @@ msgstr "전달"
 msgid "Edit draft"
 msgstr "임시 메일 편집"
 
-#: ui/components/composer-fields.slint ui/menu-bar.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/components/composer-fields.slint ui/components/notice-toast.slint
+#: ui/menu-bar.slint ui/views/mail-reading-pane.slint
 msgid "Edit as new"
 msgstr "새 메일로 편집"
 
@@ -8068,6 +8142,14 @@ msgid "Add the quoted text back"
 msgstr "인용문 다시 추가"
 
 #: ui/components/email-composer.slint
+#, fuzzy
+#| msgid "Send without it"
+#| msgid_plural "Send without them"
+msgctxt "the original message"
+msgid "Send without it"
+msgstr "파일 없이 보내기"
+
+#: ui/components/email-composer.slint
 msgid "Send without it"
 msgid_plural "Send without them"
 msgstr[0] "파일 없이 보내기"
@@ -8076,6 +8158,13 @@ msgstr[0] "파일 없이 보내기"
 msgid "Send without this file?"
 msgid_plural "Send without these {n} files?"
 msgstr[0] "파일 {n}개 없이 보내시겠습니까?"
+
+#: ui/components/email-composer.slint
+#, fuzzy
+#| msgid "Send without this file?"
+#| msgid_plural "Send without these {n} files?"
+msgid "Send without the original message?"
+msgstr "파일 {n}개 없이 보내시겠습니까?"
 
 #: ui/components/email-composer.slint
 msgid "Send without a subject?"
@@ -8089,6 +8178,13 @@ msgstr "파일 첨부를 잊으셨습니까?"
 msgid "It couldn't be added to the message."
 msgid_plural "They couldn't be added to the message."
 msgstr[0] "메시지에 추가하지 못했습니다."
+
+#: ui/components/email-composer.slint
+#, fuzzy
+#| msgid "It couldn't be added to the message."
+#| msgid_plural "They couldn't be added to the message."
+msgid "It couldn't be added to your message."
+msgstr "메시지에 추가하지 못했습니다."
 
 #: ui/components/email-composer.slint
 msgid "People see the subject first, in their list of mail."
@@ -9610,6 +9706,12 @@ msgstr "폴더 또는 라벨 찾기"
 msgid "Clear folder filter"
 msgstr "폴더 필터 지우기"
 
+#: ui/components/sidebar.slint ui/dialogs/move-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/folder-visibility.slint
+#: ui/views/files-view.slint
+msgid "Folders"
+msgstr "폴더"
+
 #: ui/components/sidebar.slint
 msgctxt "favorite folders"
 msgid "Favorites"
@@ -10522,10 +10624,6 @@ msgstr ""
 #: ui/device-sync.slint
 msgid "Save as file"
 msgstr "파일로 저장"
-
-#: ui/device-sync.slint
-msgid "Could not save the file: {}"
-msgstr "파일을 저장하지 못했습니다: {}"
 
 #: ui/device-sync.slint
 msgid "I saved it"
@@ -11604,20 +11702,18 @@ msgstr[0] ""
 "않았습니다."
 
 #: ui/dialogs/import-dialog.slint
+msgid "Replies will come to this address, not to {}."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
 msgid "A signature stored in a file outside the profile was not imported."
 msgstr "프로필 외부의 파일에 저장한 서명은 가져오지 않았습니다."
 
 #: ui/dialogs/import-dialog.slint
-msgid "A signature larger than 32 KB was not imported."
+#, fuzzy
+#| msgid "A signature larger than 32 KB was not imported."
+msgid "A signature larger than {} KiB was not imported."
 msgstr "32KB를 초과하는 서명은 가져오지 않았습니다."
-
-#: ui/dialogs/import-dialog.slint
-msgid "The file could not be read: {}"
-msgstr "파일을 읽지 못했습니다: {}"
-
-#: ui/dialogs/import-dialog.slint
-msgid "The settings file is too large."
-msgstr "설정 파일이 너무 큽니다."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -11669,6 +11765,12 @@ msgstr ""
 "택하십시오."
 
 #: ui/dialogs/import-dialog.slint
+msgid ""
+"Accounts, signatures and templates were restored, but not all preferences: "
+"{}. Restore the same backup again to add the rest."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
 msgid "The backup could not be restored: {}"
 msgstr "백업을 복원하지 못했습니다: {}"
 
@@ -11683,6 +11785,10 @@ msgstr ""
 #: ui/dialogs/import-dialog.slint
 msgid "Import failed: {}"
 msgstr "가져오지 못했습니다: {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Backup partly restored"
+msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "Could not import accounts"
@@ -11763,6 +11869,12 @@ msgid "Choose file…"
 msgstr "파일 선택…"
 
 #: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Restore"
+msgid "Restore backup"
+msgstr "이전 크기로 복원"
+
+#: ui/dialogs/import-dialog.slint
 msgid "Next"
 msgstr "다음"
 
@@ -11784,12 +11896,22 @@ msgid "Choose accounts to import"
 msgstr "가져올 계정 선택"
 
 #: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Review email"
+msgid "Review outgoing mail"
+msgstr "요청 메일 검토"
+
+#: ui/dialogs/import-dialog.slint
 msgid "Choose mail to import"
 msgstr "가져올 메일 선택"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Import stopped"
 msgstr "가져오기 중지"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Backup restored"
+msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "Import complete"
@@ -11855,6 +11977,116 @@ msgstr "메일을 가져오는 중…"
 msgid "One message · {1} of {2}"
 msgid_plural "{0} messages · {1} of {2}"
 msgstr[0] "메일 {0}개 · 전체 {2} 중 {1}"
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Review which sender addresses to import and where replies go. You can add "
+"others later in Settings → Accounts."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Choose what to add automatically to mail you send. Copies you leave "
+"unchecked aren't restored."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Choose what to add automatically to mail you send."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Send automatic replies"
+msgid "Send automatic copies from {}"
+msgstr "자동 답장 보내기"
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Compose a new message"
+msgid "Copies of every message"
+msgstr "새 메일 쓰기"
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Copies of mail from {}"
+msgid "Copies when sending from {}"
+msgstr "{}에서 보낼 때 참조·숨은참조"
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgctxt "forwarded message header"
+#| msgid "Cc: {}"
+msgid "Cc: {}"
+msgstr "참조: {}"
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgctxt "forwarded message header"
+#| msgid "Cc: {}"
+msgid "Bcc: {}"
+msgstr "참조: {}"
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Display language"
+msgid "Display name: {}"
+msgstr "표시 언어"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Otherwise mail is sent from {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} as the default sender for {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Import {0} as a sender for {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Default reminder"
+msgid "Default sender: {}"
+msgstr "기본 알림"
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Sends {}"
+msgid "Sender: {}"
+msgstr "발송 예정: {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Signatures are saved even if you leave them off. Pictures and formatting "
+"don't show here."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} for all messages from {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Send new messages from"
+msgid "Use {0} for new messages from {1}"
+msgstr "새 메일을 보낼 계정"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} for replies and forwards from {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "{} messages"
+msgid "All messages"
+msgstr "메일 {}개"
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"This signature is too long to show in full. It will be saved, and you can "
+"turn it on in Settings → Accounts → Signatures."
+msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -11928,6 +12160,13 @@ msgid "No accounts were imported."
 msgstr "가져온 계정이 없습니다."
 
 #: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Hide account settings"
+msgid "One existing account kept its settings."
+msgid_plural "{n} existing accounts kept their settings."
+msgstr[0] "계정 설정 접기"
+
+#: ui/dialogs/import-dialog.slint
 msgid "One account was already in Flectar Mail and was left unchanged."
 msgid_plural ""
 "{n} accounts were already in Flectar Mail and were left unchanged."
@@ -11966,6 +12205,47 @@ msgstr[0] "서버가 메일 {0}개를 거부했습니다: {1}"
 msgid "The import was stopped. Importing the same mail again adds the rest."
 msgstr ""
 "가져오기를 중지했습니다. 같은 메일을 다시 가져오면 나머지만 추가합니다."
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "No signature"
+msgid "Added one signature."
+msgid_plural "Added {n} signatures."
+msgstr[0] "서명 없음"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Check one restored sender address in Settings before using it."
+msgid_plural ""
+"Check {n} restored sender addresses in Settings before using them."
+msgstr[0] ""
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "New email template"
+msgid "Added one email template."
+msgid_plural "Added {n} email templates."
+msgstr[0] "새 메일 서식"
+
+#: ui/dialogs/import-dialog.slint
+msgid "One signature wasn't added because its account has 20 already."
+msgid_plural ""
+"{n} signatures weren't added because their accounts have 20 already."
+msgstr[0] ""
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid ""
+#| "One sending address was not imported because it is invalid or uses "
+#| "another outgoing server."
+#| msgid_plural ""
+#| "{n} sending addresses were not imported because they are invalid or use "
+#| "another outgoing server."
+msgid "One sender address wasn't added because its account has 1,000 already."
+msgid_plural ""
+"{n} sender addresses weren't added because their accounts have 1,000 already."
+msgstr[0] ""
+"보내는 주소 {n}개는 유효하지 않거나 다른 보내는 메일 서버를 사용해 가져오지 "
+"않았습니다."
 
 #: ui/dialogs/import-dialog.slint
 msgid "{} could not be imported: {}"
@@ -12065,11 +12345,6 @@ msgstr "폴더 검색"
 #: ui/dialogs/move-dialog.slint ui/folder-visibility.slint
 msgid "No matching folders"
 msgstr "일치하는 폴더 없음"
-
-#: ui/dialogs/move-dialog.slint ui/dialogs/settings-dialog.slint
-#: ui/folder-visibility.slint ui/views/files-view.slint
-msgid "Folders"
-msgstr "폴더"
 
 #: ui/dialogs/oauth-setup-dialog.slint ui/views/onboarding-view.slint
 msgid "Sign-in settings"
@@ -12991,6 +13266,10 @@ msgid "Reply under the open message"
 msgstr "열린 메시지 아래에 답장"
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Format Markdown as you type"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "spelling spell check dictionary misspelled words"
 msgstr "맞춤법 검사 사전 오타"
 
@@ -13583,6 +13862,18 @@ msgstr "메시지 아래의 필드에 짧은 답장을 입력하면 전송됩니
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
+"In replies and forwards, shows a button next to Send that also archives the "
+"conversation."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Turns marks such as **bold**, # Heading and [text](link) into formatting "
+"while you write."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
 "Add a language in Windows Settings, under Time & language, to check spelling."
 msgstr "Windows 설정의 ‘시간 및 언어’에서 맞춤법을 검사할 언어를 추가하십시오."
 
@@ -13679,8 +13970,8 @@ msgid ""
 "Removes Flectar Mail from the Dock and app switcher while its windows are "
 "closed. Requires the menu bar icon."
 msgstr ""
-"창이 닫혀 있는 동안 Flectar Mail을 Dock 및 앱 전환기에서 제거합니다. 메뉴 "
-"막대 아이콘이 필요합니다."
+"창이 닫혀 있는 동안 Flectar Mail을 Dock 및 앱 전환기에서 제거합니다. 메뉴 막"
+"대 아이콘이 필요합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -14101,6 +14392,12 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
+"Old mail stays in Trash and Junk of {}: the mail server can't delete single "
+"messages."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
 "Manage connected mailboxes and add providers. Drag an account to change its "
 "order everywhere."
 msgstr ""
@@ -14319,6 +14616,18 @@ msgstr "새 메일을 직접 확인하도록 설정하면 실시간 업데이트
 #: ui/dialogs/settings-dialog.slint
 msgid "The server tells Flectar Mail of new mail as soon as it arrives."
 msgstr "새 메일이 도착하면 서버가 즉시 Flectar Mail에 알립니다."
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"With this switch off, the account's mail still arrives but counts only in "
+"the sidebar."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Custom certificate added for this account."
+msgid "Notifications are off for all accounts."
+msgstr "이 계정에 사용자 지정 인증서를 추가했습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Server timeout"
@@ -14627,11 +14936,9 @@ msgstr[0] ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
-"Passwords and OAuth tokens stay in the system keyring. A restored device "
-"asks you to sign in securely."
+"The backup is unencrypted and includes signatures, sender addresses and "
+"email templates. Passwords and OAuth tokens stay in the system keyring."
 msgstr ""
-"비밀번호와 OAuth 토큰은 시스템 키링에 보관합니다. 백업을 복원한 기기에서는 다"
-"시 로그인해야 합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Delete all local data"
@@ -15348,6 +15655,10 @@ msgstr ""
 #: ui/dialogs/shortcut-editor.slint
 msgid "Text fields copy, cut, paste and select all with this key."
 msgstr "텍스트 필드에서 이 키로 복사, 잘라내기, 붙여넣기, 모두 선택을 합니다."
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "This key already does something while you write a message."
+msgstr ""
 
 #: ui/dialogs/shortcut-editor.slint
 msgid ""
@@ -17178,8 +17489,16 @@ msgid "Select message"
 msgstr "메일 선택"
 
 #: ui/shortcuts.slint
-msgid "Switch between list and message"
-msgstr "메일 목록과 본문 사이 이동"
+#, fuzzy
+#| msgid "Go to last tab"
+msgid "Go to next pane"
+msgstr "마지막 탭으로 이동"
+
+#: ui/shortcuts.slint
+#, fuzzy
+#| msgid "Previous page"
+msgid "Go to previous pane"
+msgstr "이전 페이지"
 
 #: ui/shortcuts.slint
 msgid "Reset zoom"
@@ -17285,8 +17604,8 @@ msgid ""
 "your mail is sent until you translate a message, or ask for a language to be "
 "translated always."
 msgstr ""
-"선택한 서비스로 다른 언어의 메시지를 번역합니다. 메시지를 직접 번역하거나 "
-"특정 언어를 항상 번역하도록 요청하기 전까지는 어떤 메일도 전송되지 않습니다."
+"선택한 서비스로 다른 언어의 메시지를 번역합니다. 메시지를 직접 번역하거나 특"
+"정 언어를 항상 번역하도록 요청하기 전까지는 어떤 메일도 전송되지 않습니다."
 
 #: ui/translation.slint
 msgid "Service"
@@ -17321,9 +17640,9 @@ msgid ""
 "text you translate. Google holds it in memory only while it translates, and "
 "doesn't share it or use it for training."
 msgstr ""
-"Google Translate는 Cloud Translation API 키로 작동하며 번역할 텍스트를 "
-"전송받습니다. Google은 번역하는 동안에만 텍스트를 메모리에 보관하며, "
-"공유하거나 학습에 사용하지 않습니다."
+"Google Translate는 Cloud Translation API 키로 작동하며 번역할 텍스트를 전송받"
+"습니다. Google은 번역하는 동안에만 텍스트를 메모리에 보관하며, 공유하거나 학"
+"습에 사용하지 않습니다."
 
 #: ui/translation.slint
 msgid ""
@@ -18401,11 +18720,6 @@ msgstr ""
 
 #. {} is one or more email addresses, separated by commas.
 #: ui/views/mail-reading-pane.slint
-msgid "Replies go to {}"
-msgstr "답장 대상: {}"
-
-#. {} is one or more email addresses, separated by commas.
-#: ui/views/mail-reading-pane.slint
 msgid "Replies go to another domain: {}"
 msgstr "답장이 다른 도메인으로 전송됩니다: {}"
 
@@ -18839,6 +19153,19 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "이전 크기로 복원"
+
+#~ msgid "Switch between list and message"
+#~ msgstr "메일 목록과 본문 사이 이동"
+
+#~ msgid "The settings file is too large."
+#~ msgstr "설정 파일이 너무 큽니다."
+
+#~ msgid ""
+#~ "Passwords and OAuth tokens stay in the system keyring. A restored device "
+#~ "asks you to sign in securely."
+#~ msgstr ""
+#~ "비밀번호와 OAuth 토큰은 시스템 키링에 보관합니다. 백업을 복원한 기기에서"
+#~ "는 다시 로그인해야 합니다."
 
 #~ msgid "Could not attach the original's files: {}"
 #~ msgstr "원본 메일의 파일을 첨부하지 못했습니다. {}"

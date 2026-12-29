@@ -2594,7 +2594,7 @@ msgstr[0] "{n} 个活动无法读取，已跳过"
 msgid "No events found in this file."
 msgstr "此文件中未找到活动。"
 
-#: ui/app.slint
+#: ui/app.slint ui/dialogs/import-dialog.slint
 msgid "This file is larger than {} MB."
 msgstr "此文件大于 {} MB。"
 
@@ -3119,8 +3119,8 @@ msgid ""
 "Trash wasn't emptied, because mail was moved there in the meantime. Empty "
 "Trash again to delete everything in it."
 msgstr ""
-"回收站未清空，因为期间有邮件被移入其中。请再次清空回收站以删除其中的所有邮件"
-"。"
+"回收站未清空，因为期间有邮件被移入其中。请再次清空回收站以删除其中的所有邮"
+"件。"
 
 #: ui/app.slint
 msgid "Message action failed: {}"
@@ -3728,6 +3728,14 @@ msgid ""
 "total limit)."
 msgstr "已添加 {} 个附件，跳过 {} 个（重复、无法读取或超过 25 MB 总量上限）。"
 
+#: ui/app.slint ui/device-sync.slint
+msgid "Could not save the file: {}"
+msgstr "无法保存文件：{}"
+
+#: ui/app.slint ui/dialogs/import-dialog.slint
+msgid "The file could not be read: {}"
+msgstr "无法读取文件：{}"
+
 #: ui/app.slint
 msgid "Attachment removed."
 msgstr "附件已移除。"
@@ -3752,6 +3760,11 @@ msgstr[0] "正在添加 {0} 封邮件作为附件…"
 #: ui/app.slint
 msgid "{} isn't a PNG, JPEG, GIF or WebP image."
 msgstr "{} 不是 PNG、JPEG、GIF 或 WebP 图片。"
+
+#. {} is one or more email addresses, separated by commas.
+#: ui/app.slint ui/dialogs/import-dialog.slint ui/views/mail-reading-pane.slint
+msgid "Replies go to {}"
+msgstr "回复将发送至 {}"
 
 #: ui/app.slint
 msgid "Images and attachments can take up to 25 MB in all."
@@ -3843,6 +3856,14 @@ msgstr ""
 "{} 不再与您共享。仅存在于本设备的未发送邮件现在位于草稿箱中。其中一封可能已经"
 "发送。"
 
+#: ui/app.slint ui/refused-recipients.slint
+msgid "Not delivered to {}"
+msgstr ""
+
+#: ui/app.slint ui/refused-recipients.slint
+msgid "Not delivered to {}: {}"
+msgstr ""
+
 #: ui/app.slint
 msgid "Message was not sent: {} Your draft is preserved."
 msgstr "邮件未发送：{} 草稿已保留。"
@@ -3851,7 +3872,8 @@ msgstr "邮件未发送：{} 草稿已保留。"
 msgid ""
 "This message may already have been sent. If you send it again, it may arrive "
 "twice. Your draft is kept."
-msgstr "此邮件可能已经发送。如果您再次发送，它可能会被接收两次。您的草稿已保留。"
+msgstr ""
+"此邮件可能已经发送。如果您再次发送，它可能会被接收两次。您的草稿已保留。"
 
 #: ui/app.slint
 msgid ""
@@ -4444,7 +4466,8 @@ msgstr "在此期间存储已发生变化。请关闭此项并重新进行更改
 msgid ""
 "Files couldn't check what is in this folder now. Dismiss this and delete the "
 "folder while connected."
-msgstr "文件功能无法检查此文件夹当前的内容。请关闭此项，并在联网状态下删除该文件夹。"
+msgstr ""
+"文件功能无法检查此文件夹当前的内容。请关闭此项，并在联网状态下删除该文件夹。"
 
 #: ui/app.slint
 msgid "The app was closed before the server answered."
@@ -5255,7 +5278,8 @@ msgstr "日历订阅"
 msgid ""
 "Calendars published on the web, such as a team's games. They're read-only "
 "and stay on this device."
-msgstr "发布在网页上的日历，例如团队的比赛日程。它们是只读的，并且只保存在此设备上。"
+msgstr ""
+"发布在网页上的日历，例如团队的比赛日程。它们是只读的，并且只保存在此设备上。"
 
 #: ui/calendar-subscriptions.slint ui/components/calendar.slint
 msgid "Subscribe to a calendar…"
@@ -5595,6 +5619,16 @@ msgid "Server allows any address at this domain"
 msgstr "服务器允许此域名中的任何地址"
 
 #: ui/components/account-mail-preferences.slint
+msgid ""
+"Restored from a backup. Replies will go to {}. Edit and save this address to "
+"use it."
+msgstr ""
+
+#: ui/components/account-mail-preferences.slint
+msgid "Restored from a backup. Edit and save this address to use it."
+msgstr ""
+
+#: ui/components/account-mail-preferences.slint
 msgid "Awaiting verification by the provider; cannot be selected yet"
 msgstr "等待提供商验证；尚不能选择"
 
@@ -5806,7 +5840,7 @@ msgstr "编辑签名"
 msgid "New signature"
 msgstr "新建签名"
 
-#: ui/components/account-mail-preferences.slint
+#: ui/components/account-mail-preferences.slint ui/dialogs/import-dialog.slint
 msgid "New messages"
 msgstr "新邮件"
 
@@ -5814,7 +5848,7 @@ msgstr "新邮件"
 msgid "Signature inserted when you start a message."
 msgstr "开始撰写邮件时自动插入的签名。"
 
-#: ui/components/account-mail-preferences.slint
+#: ui/components/account-mail-preferences.slint ui/dialogs/import-dialog.slint
 msgid "Replies & forwards"
 msgstr "回复与转发"
 
@@ -6953,6 +6987,13 @@ msgid "Next period"
 msgstr "下一周期"
 
 #: ui/components/calendar.slint
+#, fuzzy
+#| msgctxt "reminder amount unit"
+#| msgid "Days"
+msgid "Day"
+msgstr "天"
+
+#: ui/components/calendar.slint
 msgid "Week"
 msgstr "周"
 
@@ -7352,6 +7393,34 @@ msgid "Remove link"
 msgstr "移除链接"
 
 #: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "Loading message…"
+msgid "Loading the original message…"
+msgstr "正在加载邮件…"
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid ""
+#| "This message couldn't be downloaded. Check the connection and try again."
+msgid ""
+"The original message couldn't be downloaded. Check the connection and try "
+"again."
+msgstr "无法下载此邮件。请检查连接后重试。"
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "One file couldn't be downloaded. Try again later."
+#| msgid_plural "{n} files couldn't be downloaded. Try again later."
+msgid "The original message couldn't be downloaded. Try again later."
+msgstr "{n} 个文件无法下载。请稍后重试。"
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "Message action failed: message is no longer available"
+msgid "The original message is no longer available."
+msgstr "邮件操作失败：邮件已不存在"
+
+#: ui/components/composer-actions.slint
 msgid "One file couldn't be downloaded. Check the connection and try again."
 msgid_plural ""
 "{n} files couldn't be downloaded. Check the connection and try again."
@@ -7399,9 +7468,16 @@ msgid "Sending…"
 msgstr "正在发送…"
 
 #: ui/components/composer-actions.slint ui/dialogs/calendar-event-dialog.slint
-#: ui/menu-bar.slint ui/quick-reply.slint
+#: ui/menu-bar.slint ui/quick-reply.slint ui/shortcuts.slint
 msgid "Send"
 msgstr "发送"
+
+#: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/quick-reply.slint ui/shortcuts.slint
+#, fuzzy
+#| msgid "Read and write"
+msgid "Send and archive"
+msgstr "可读写"
 
 #: ui/components/composer-actions.slint ui/dialogs/when-dialog.slint
 #: ui/quick-reply.slint
@@ -7603,8 +7679,8 @@ msgstr "转发"
 msgid "Edit draft"
 msgstr "编辑草稿"
 
-#: ui/components/composer-fields.slint ui/menu-bar.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/components/composer-fields.slint ui/components/notice-toast.slint
+#: ui/menu-bar.slint ui/views/mail-reading-pane.slint
 msgid "Edit as new"
 msgstr "作为新邮件编辑"
 
@@ -7886,6 +7962,14 @@ msgid "Add the quoted text back"
 msgstr "重新添加引用文本"
 
 #: ui/components/email-composer.slint
+#, fuzzy
+#| msgid "Send without it"
+#| msgid_plural "Send without them"
+msgctxt "the original message"
+msgid "Send without it"
+msgstr "不带附件发送"
+
+#: ui/components/email-composer.slint
 msgid "Send without it"
 msgid_plural "Send without them"
 msgstr[0] "不带附件发送"
@@ -7894,6 +7978,13 @@ msgstr[0] "不带附件发送"
 msgid "Send without this file?"
 msgid_plural "Send without these {n} files?"
 msgstr[0] "不带这 {n} 个文件发送？"
+
+#: ui/components/email-composer.slint
+#, fuzzy
+#| msgid "Send without this file?"
+#| msgid_plural "Send without these {n} files?"
+msgid "Send without the original message?"
+msgstr "不带这 {n} 个文件发送？"
 
 #: ui/components/email-composer.slint
 msgid "Send without a subject?"
@@ -7907,6 +7998,13 @@ msgstr "您是想添加附件吗？"
 msgid "It couldn't be added to the message."
 msgid_plural "They couldn't be added to the message."
 msgstr[0] "无法将其添加到邮件中。"
+
+#: ui/components/email-composer.slint
+#, fuzzy
+#| msgid "It couldn't be added to the message."
+#| msgid_plural "They couldn't be added to the message."
+msgid "It couldn't be added to your message."
+msgstr "无法将其添加到邮件中。"
 
 #: ui/components/email-composer.slint
 msgid "People see the subject first, in their list of mail."
@@ -9400,6 +9498,12 @@ msgstr "查找文件夹或标签"
 msgid "Clear folder filter"
 msgstr "清除文件夹筛选"
 
+#: ui/components/sidebar.slint ui/dialogs/move-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/folder-visibility.slint
+#: ui/views/files-view.slint
+msgid "Folders"
+msgstr "文件夹"
+
 #: ui/components/sidebar.slint
 msgctxt "favorite folders"
 msgid "Favorites"
@@ -10289,10 +10393,6 @@ msgid "Save as file"
 msgstr "保存为文件"
 
 #: ui/device-sync.slint
-msgid "Could not save the file: {}"
-msgstr "无法保存文件：{}"
-
-#: ui/device-sync.slint
 msgid "I saved it"
 msgstr "我已保存"
 
@@ -10777,8 +10877,8 @@ msgid ""
 "added it to about a year ahead. These are saved to an ICS file, with their "
 "guests and notes."
 msgstr ""
-"此设备上有某个 Outlook 日历的活动，时间范围从您添加它前约 3 个月到之后约一年"
-"。这些活动连同其参与者和备注会保存到 ICS 文件中。"
+"此设备上有某个 Outlook 日历的活动，时间范围从您添加它前约 3 个月到之后约一"
+"年。这些活动连同其参与者和备注会保存到 ICS 文件中。"
 
 #: ui/dialogs/calendar-files-dialog.slint
 msgid ""
@@ -11323,20 +11423,18 @@ msgid_plural ""
 msgstr[0] "有 {n} 个发件地址未导入，因为它们无效或使用了其他发件服务器。"
 
 #: ui/dialogs/import-dialog.slint
+msgid "Replies will come to this address, not to {}."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
 msgid "A signature stored in a file outside the profile was not imported."
 msgstr "存储在配置文件之外的签名文件未导入。"
 
 #: ui/dialogs/import-dialog.slint
-msgid "A signature larger than 32 KB was not imported."
+#, fuzzy
+#| msgid "A signature larger than 32 KB was not imported."
+msgid "A signature larger than {} KiB was not imported."
 msgstr "大于 32 KB 的签名未导入。"
-
-#: ui/dialogs/import-dialog.slint
-msgid "The file could not be read: {}"
-msgstr "无法读取文件：{}"
-
-#: ui/dialogs/import-dialog.slint
-msgid "The settings file is too large."
-msgstr "设置文件过大。"
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -11383,6 +11481,12 @@ msgstr ""
 "此 Thunderbird 配置文件位于网络位置。要导入它，请直接选择该配置文件夹。"
 
 #: ui/dialogs/import-dialog.slint
+msgid ""
+"Accounts, signatures and templates were restored, but not all preferences: "
+"{}. Restore the same backup again to add the rest."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
 msgid "The backup could not be restored: {}"
 msgstr "无法恢复备份：{}"
 
@@ -11396,6 +11500,10 @@ msgstr ""
 #: ui/dialogs/import-dialog.slint
 msgid "Import failed: {}"
 msgstr "导入失败：{}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Backup partly restored"
+msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "Could not import accounts"
@@ -11474,6 +11582,12 @@ msgid "Choose file…"
 msgstr "选择文件…"
 
 #: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Restore"
+msgid "Restore backup"
+msgstr "还原"
+
+#: ui/dialogs/import-dialog.slint
 msgid "Next"
 msgstr "下一步"
 
@@ -11495,12 +11609,22 @@ msgid "Choose accounts to import"
 msgstr "选择要导入的账户"
 
 #: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Review email"
+msgid "Review outgoing mail"
+msgstr "检查邮件"
+
+#: ui/dialogs/import-dialog.slint
 msgid "Choose mail to import"
 msgstr "选择要导入的邮件"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Import stopped"
 msgstr "导入已停止"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Backup restored"
+msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "Import complete"
@@ -11569,6 +11693,116 @@ msgstr[0] "{0} 封邮件 · 第 {1} 封，共 {2} 封"
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
+"Review which sender addresses to import and where replies go. You can add "
+"others later in Settings → Accounts."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Choose what to add automatically to mail you send. Copies you leave "
+"unchecked aren't restored."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Choose what to add automatically to mail you send."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Send automatic replies"
+msgid "Send automatic copies from {}"
+msgstr "发送自动回复"
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Compose a new message"
+msgid "Copies of every message"
+msgstr "撰写新邮件"
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Copies of mail from {}"
+msgid "Copies when sending from {}"
+msgstr "来自 {} 的邮件副本"
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgctxt "forwarded message header"
+#| msgid "Cc: {}"
+msgid "Cc: {}"
+msgstr "抄送：{}"
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgctxt "forwarded message header"
+#| msgid "Cc: {}"
+msgid "Bcc: {}"
+msgstr "抄送：{}"
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Display language"
+msgid "Display name: {}"
+msgstr "显示语言"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Otherwise mail is sent from {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} as the default sender for {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Import {0} as a sender for {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Default reminder"
+msgid "Default sender: {}"
+msgstr "默认提醒"
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Sends {}"
+msgid "Sender: {}"
+msgstr "将于 {} 发送"
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Signatures are saved even if you leave them off. Pictures and formatting "
+"don't show here."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} for all messages from {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Send new messages from"
+msgid "Use {0} for new messages from {1}"
+msgstr "新邮件发件地址"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} for replies and forwards from {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "{} messages"
+msgid "All messages"
+msgstr "{} 封邮件"
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"This signature is too long to show in full. It will be saved, and you can "
+"turn it on in Settings → Accounts → Signatures."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
 "From Thunderbird for Android or K-9 Mail. Existing accounts are never "
 "changed."
 msgstr "来自 Android 版 Thunderbird 或 K-9 Mail。现有账户不会被更改。"
@@ -11634,6 +11868,13 @@ msgid "No accounts were imported."
 msgstr "未导入任何账户。"
 
 #: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Hide account settings"
+msgid "One existing account kept its settings."
+msgid_plural "{n} existing accounts kept their settings."
+msgstr[0] "隐藏账户设置"
+
+#: ui/dialogs/import-dialog.slint
 msgid "One account was already in Flectar Mail and was left unchanged."
 msgid_plural ""
 "{n} accounts were already in Flectar Mail and were left unchanged."
@@ -11671,6 +11912,45 @@ msgstr[0] "服务器拒绝了 {0} 封邮件：{1}"
 #: ui/dialogs/import-dialog.slint
 msgid "The import was stopped. Importing the same mail again adds the rest."
 msgstr "导入已停止。再次导入同一批邮件时会导入剩余部分。"
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "No signature"
+msgid "Added one signature."
+msgid_plural "Added {n} signatures."
+msgstr[0] "无签名"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Check one restored sender address in Settings before using it."
+msgid_plural ""
+"Check {n} restored sender addresses in Settings before using them."
+msgstr[0] ""
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "New email template"
+msgid "Added one email template."
+msgid_plural "Added {n} email templates."
+msgstr[0] "新建邮件模板"
+
+#: ui/dialogs/import-dialog.slint
+msgid "One signature wasn't added because its account has 20 already."
+msgid_plural ""
+"{n} signatures weren't added because their accounts have 20 already."
+msgstr[0] ""
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid ""
+#| "One sending address was not imported because it is invalid or uses "
+#| "another outgoing server."
+#| msgid_plural ""
+#| "{n} sending addresses were not imported because they are invalid or use "
+#| "another outgoing server."
+msgid "One sender address wasn't added because its account has 1,000 already."
+msgid_plural ""
+"{n} sender addresses weren't added because their accounts have 1,000 already."
+msgstr[0] "有 {n} 个发件地址未导入，因为它们无效或使用了其他发件服务器。"
 
 #: ui/dialogs/import-dialog.slint
 msgid "{} could not be imported: {}"
@@ -11770,11 +12050,6 @@ msgstr "搜索文件夹"
 #: ui/dialogs/move-dialog.slint ui/folder-visibility.slint
 msgid "No matching folders"
 msgstr "没有匹配的文件夹"
-
-#: ui/dialogs/move-dialog.slint ui/dialogs/settings-dialog.slint
-#: ui/folder-visibility.slint ui/views/files-view.slint
-msgid "Folders"
-msgstr "文件夹"
 
 #: ui/dialogs/oauth-setup-dialog.slint ui/views/onboarding-view.slint
 msgid "Sign-in settings"
@@ -12676,6 +12951,10 @@ msgid "Reply under the open message"
 msgstr "在打开的邮件下方回复"
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Format Markdown as you type"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "spelling spell check dictionary misspelled words"
 msgstr "拼写 拼写检查 词典 拼错的词"
 
@@ -13240,6 +13519,18 @@ msgstr "邮件下方的输入框可接收简短回复并直接发送。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
+"In replies and forwards, shows a button next to Send that also archives the "
+"conversation."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Turns marks such as **bold**, # Heading and [text](link) into formatting "
+"while you write."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
 "Add a language in Windows Settings, under Time & language, to check spelling."
 msgstr "请在 Windows 设置的“时间和语言”下添加语言，以便进行拼写检查。"
 
@@ -13736,6 +14027,12 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
+"Old mail stays in Trash and Junk of {}: the mail server can't delete single "
+"messages."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
 "Manage connected mailboxes and add providers. Drag an account to change its "
 "order everywhere."
 msgstr "管理已连接的邮箱并添加服务商。拖动账户可在所有位置调整其顺序。"
@@ -13937,6 +14234,18 @@ msgstr "当账户仅按需检查时关闭。"
 #: ui/dialogs/settings-dialog.slint
 msgid "The server tells Flectar Mail of new mail as soon as it arrives."
 msgstr "新邮件一到，服务器就会通知 Flectar Mail。"
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"With this switch off, the account's mail still arrives but counts only in "
+"the sidebar."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Custom certificate added for this account."
+msgid "Notifications are off for all accounts."
+msgstr "已为此账户添加自定义证书。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Server timeout"
@@ -14230,10 +14539,9 @@ msgstr[0] ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
-"Passwords and OAuth tokens stay in the system keyring. A restored device "
-"asks you to sign in securely."
+"The backup is unencrypted and includes signatures, sender addresses and "
+"email templates. Passwords and OAuth tokens stay in the system keyring."
 msgstr ""
-"密码和 OAuth 令牌保存在系统密钥环中。在恢复的设备上，系统会要求您安全登录。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Delete all local data"
@@ -14915,6 +15223,10 @@ msgstr "此键用于在列表和文本中移动。请配合 Ctrl 或 Alt 使用�
 #: ui/dialogs/shortcut-editor.slint
 msgid "Text fields copy, cut, paste and select all with this key."
 msgstr "文本字段使用此键进行复制、剪切、粘贴和全选。"
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "This key already does something while you write a message."
+msgstr ""
 
 #: ui/dialogs/shortcut-editor.slint
 msgid ""
@@ -16674,8 +16986,16 @@ msgid "Select message"
 msgstr "选择邮件"
 
 #: ui/shortcuts.slint
-msgid "Switch between list and message"
-msgstr "在列表和邮件之间切换"
+#, fuzzy
+#| msgid "Go to last tab"
+msgid "Go to next pane"
+msgstr "转到最后一个标签页"
+
+#: ui/shortcuts.slint
+#, fuzzy
+#| msgid "Previous page"
+msgid "Go to previous pane"
+msgstr "上一页"
 
 #: ui/shortcuts.slint
 msgid "Reset zoom"
@@ -17877,11 +18197,6 @@ msgstr "回复会发送到其他域，且发件人未经验证。回复至 {}"
 
 #. {} is one or more email addresses, separated by commas.
 #: ui/views/mail-reading-pane.slint
-msgid "Replies go to {}"
-msgstr "回复将发送至 {}"
-
-#. {} is one or more email addresses, separated by commas.
-#: ui/views/mail-reading-pane.slint
 msgid "Replies go to another domain: {}"
 msgstr "回复将发送到其他域：{}"
 
@@ -18313,6 +18628,19 @@ msgstr "需要审核的更改可能已经生效。请先查看您的存储，再
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "还原"
+
+#~ msgid "Switch between list and message"
+#~ msgstr "在列表和邮件之间切换"
+
+#~ msgid "The settings file is too large."
+#~ msgstr "设置文件过大。"
+
+#~ msgid ""
+#~ "Passwords and OAuth tokens stay in the system keyring. A restored device "
+#~ "asks you to sign in securely."
+#~ msgstr ""
+#~ "密码和 OAuth 令牌保存在系统密钥环中。在恢复的设备上，系统会要求您安全登"
+#~ "录。"
 
 #~ msgid "Could not attach the original's files: {}"
 #~ msgstr "无法添加原邮件的附件：{}"

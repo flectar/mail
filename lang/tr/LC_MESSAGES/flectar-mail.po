@@ -2661,7 +2661,7 @@ msgstr[1] "{n} etkinlik okunamıyor ve atlanıyor"
 msgid "No events found in this file."
 msgstr "Bu dosyada etkinlik bulunamadı."
 
-#: ui/app.slint
+#: ui/app.slint ui/dialogs/import-dialog.slint
 msgid "This file is larger than {} MB."
 msgstr "Bu dosya {} MB'tan büyük."
 
@@ -3840,6 +3840,14 @@ msgstr ""
 "Eklenen ekler: {}. Atlananlar: {} (yinelenen, okunamayan veya toplam 25 MB "
 "sınırını aşan)."
 
+#: ui/app.slint ui/device-sync.slint
+msgid "Could not save the file: {}"
+msgstr "Dosya kaydedilemedi: {}"
+
+#: ui/app.slint ui/dialogs/import-dialog.slint
+msgid "The file could not be read: {}"
+msgstr "Dosya okunamadı: {}"
+
 #: ui/app.slint
 msgid "Attachment removed."
 msgstr "Ek kaldırıldı."
@@ -3865,6 +3873,11 @@ msgstr[1] "{0} ileti ekleniyor…"
 #: ui/app.slint
 msgid "{} isn't a PNG, JPEG, GIF or WebP image."
 msgstr "{} bir PNG, JPEG, GIF ya da WebP görseli değil."
+
+#. {} is one or more email addresses, separated by commas.
+#: ui/app.slint ui/dialogs/import-dialog.slint ui/views/mail-reading-pane.slint
+msgid "Replies go to {}"
+msgstr "Yanıtlar {} adresine gider"
 
 #: ui/app.slint
 msgid "Images and attachments can take up to 25 MB in all."
@@ -3958,6 +3971,14 @@ msgid ""
 msgstr ""
 "{} artık seninle paylaşılmıyor. Yalnızca bu cihazda olan gönderilmemiş "
 "iletiler artık Taslaklar'da. Bunlardan biri zaten gönderilmiş olabilir."
+
+#: ui/app.slint ui/refused-recipients.slint
+msgid "Not delivered to {}"
+msgstr ""
+
+#: ui/app.slint ui/refused-recipients.slint
+msgid "Not delivered to {}: {}"
+msgstr ""
 
 #: ui/app.slint
 msgid "Message was not sent: {} Your draft is preserved."
@@ -5806,6 +5827,16 @@ msgid "Server allows any address at this domain"
 msgstr "Sunucu bu etki alanındaki tüm adreslere izin veriyor"
 
 #: ui/components/account-mail-preferences.slint
+msgid ""
+"Restored from a backup. Replies will go to {}. Edit and save this address to "
+"use it."
+msgstr ""
+
+#: ui/components/account-mail-preferences.slint
+msgid "Restored from a backup. Edit and save this address to use it."
+msgstr ""
+
+#: ui/components/account-mail-preferences.slint
 msgid "Awaiting verification by the provider; cannot be selected yet"
 msgstr "Sağlayıcı doğrulaması bekleniyor; henüz seçilemez"
 
@@ -6027,7 +6058,7 @@ msgstr "İmzayı düzenle"
 msgid "New signature"
 msgstr "Yeni imza"
 
-#: ui/components/account-mail-preferences.slint
+#: ui/components/account-mail-preferences.slint ui/dialogs/import-dialog.slint
 msgid "New messages"
 msgstr "Yeni iletiler"
 
@@ -6035,7 +6066,7 @@ msgstr "Yeni iletiler"
 msgid "Signature inserted when you start a message."
 msgstr "İleti yazmaya başladığınızda imza eklenir."
 
-#: ui/components/account-mail-preferences.slint
+#: ui/components/account-mail-preferences.slint ui/dialogs/import-dialog.slint
 msgid "Replies & forwards"
 msgstr "Yanıtlar ve iletmeler"
 
@@ -7235,6 +7266,13 @@ msgid "Next period"
 msgstr "Sonraki dönem"
 
 #: ui/components/calendar.slint
+#, fuzzy
+#| msgctxt "reminder amount unit"
+#| msgid "Days"
+msgid "Day"
+msgstr "Gün"
+
+#: ui/components/calendar.slint
 msgid "Week"
 msgstr "Hafta"
 
@@ -7634,6 +7672,34 @@ msgid "Remove link"
 msgstr "Bağlantıyı kaldır"
 
 #: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "Loading message…"
+msgid "Loading the original message…"
+msgstr "İleti yükleniyor…"
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid ""
+#| "This message couldn't be downloaded. Check the connection and try again."
+msgid ""
+"The original message couldn't be downloaded. Check the connection and try "
+"again."
+msgstr "Bu ileti indirilemedi. Bağlantıyı denetle ve yeniden dene."
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "One file couldn't be downloaded. Try again later."
+#| msgid_plural "{n} files couldn't be downloaded. Try again later."
+msgid "The original message couldn't be downloaded. Try again later."
+msgstr "Bir dosya indirilemedi. Daha sonra yeniden dene."
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "Message action failed: message is no longer available"
+msgid "The original message is no longer available."
+msgstr "İleti işlemi başarısız: ileti artık mevcut değil"
+
+#: ui/components/composer-actions.slint
 msgid "One file couldn't be downloaded. Check the connection and try again."
 msgid_plural ""
 "{n} files couldn't be downloaded. Check the connection and try again."
@@ -7687,9 +7753,16 @@ msgid "Sending…"
 msgstr "Gönderiliyor…"
 
 #: ui/components/composer-actions.slint ui/dialogs/calendar-event-dialog.slint
-#: ui/menu-bar.slint ui/quick-reply.slint
+#: ui/menu-bar.slint ui/quick-reply.slint ui/shortcuts.slint
 msgid "Send"
 msgstr "Gönder"
+
+#: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/quick-reply.slint ui/shortcuts.slint
+#, fuzzy
+#| msgid "Read and write"
+msgid "Send and archive"
+msgstr "Okuma ve yazma"
 
 #: ui/components/composer-actions.slint ui/dialogs/when-dialog.slint
 #: ui/quick-reply.slint
@@ -7895,8 +7968,8 @@ msgstr "İlet"
 msgid "Edit draft"
 msgstr "Taslağı düzenle"
 
-#: ui/components/composer-fields.slint ui/menu-bar.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/components/composer-fields.slint ui/components/notice-toast.slint
+#: ui/menu-bar.slint ui/views/mail-reading-pane.slint
 msgid "Edit as new"
 msgstr "Yeni olarak düzenle"
 
@@ -8179,6 +8252,14 @@ msgid "Add the quoted text back"
 msgstr "Alıntılanan metni geri ekle"
 
 #: ui/components/email-composer.slint
+#, fuzzy
+#| msgid "Send without it"
+#| msgid_plural "Send without them"
+msgctxt "the original message"
+msgid "Send without it"
+msgstr "Dosya olmadan gönder"
+
+#: ui/components/email-composer.slint
 msgid "Send without it"
 msgid_plural "Send without them"
 msgstr[0] "Dosya olmadan gönder"
@@ -8189,6 +8270,13 @@ msgid "Send without this file?"
 msgid_plural "Send without these {n} files?"
 msgstr[0] "Bu dosya olmadan gönderilsin mi?"
 msgstr[1] "Bu {n} dosya olmadan gönderilsin mi?"
+
+#: ui/components/email-composer.slint
+#, fuzzy
+#| msgid "Send without this file?"
+#| msgid_plural "Send without these {n} files?"
+msgid "Send without the original message?"
+msgstr "Bu dosya olmadan gönderilsin mi?"
 
 #: ui/components/email-composer.slint
 msgid "Send without a subject?"
@@ -8203,6 +8291,13 @@ msgid "It couldn't be added to the message."
 msgid_plural "They couldn't be added to the message."
 msgstr[0] "İletiye eklenemedi."
 msgstr[1] "İletiye eklenemedi."
+
+#: ui/components/email-composer.slint
+#, fuzzy
+#| msgid "It couldn't be added to the message."
+#| msgid_plural "They couldn't be added to the message."
+msgid "It couldn't be added to your message."
+msgstr "İletiye eklenemedi."
 
 #: ui/components/email-composer.slint
 msgid "People see the subject first, in their list of mail."
@@ -9731,6 +9826,12 @@ msgstr "Klasör veya etiket bul"
 msgid "Clear folder filter"
 msgstr "Klasör filtresini temizle"
 
+#: ui/components/sidebar.slint ui/dialogs/move-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/folder-visibility.slint
+#: ui/views/files-view.slint
+msgid "Folders"
+msgstr "Klasörler"
+
 #: ui/components/sidebar.slint
 msgctxt "favorite folders"
 msgid "Favorites"
@@ -10650,10 +10751,6 @@ msgstr ""
 #: ui/device-sync.slint
 msgid "Save as file"
 msgstr "Dosya olarak kaydet"
-
-#: ui/device-sync.slint
-msgid "Could not save the file: {}"
-msgstr "Dosya kaydedilemedi: {}"
 
 #: ui/device-sync.slint
 msgid "I saved it"
@@ -11757,20 +11854,18 @@ msgstr[1] ""
 "kullandığı için içe aktarılmadı."
 
 #: ui/dialogs/import-dialog.slint
+msgid "Replies will come to this address, not to {}."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
 msgid "A signature stored in a file outside the profile was not imported."
 msgstr "Profil dışındaki bir dosyada saklanan imza içe aktarılmadı."
 
 #: ui/dialogs/import-dialog.slint
-msgid "A signature larger than 32 KB was not imported."
+#, fuzzy
+#| msgid "A signature larger than 32 KB was not imported."
+msgid "A signature larger than {} KiB was not imported."
 msgstr "32 KB'tan büyük bir imza içe aktarılmadı."
-
-#: ui/dialogs/import-dialog.slint
-msgid "The file could not be read: {}"
-msgstr "Dosya okunamadı: {}"
-
-#: ui/dialogs/import-dialog.slint
-msgid "The settings file is too large."
-msgstr "Ayar dosyası çok büyük."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -11823,6 +11918,12 @@ msgstr ""
 "klasörünü seçin."
 
 #: ui/dialogs/import-dialog.slint
+msgid ""
+"Accounts, signatures and templates were restored, but not all preferences: "
+"{}. Restore the same backup again to add the rest."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
 msgid "The backup could not be restored: {}"
 msgstr "Yedek geri yüklenemedi: {}"
 
@@ -11837,6 +11938,10 @@ msgstr ""
 #: ui/dialogs/import-dialog.slint
 msgid "Import failed: {}"
 msgstr "İçe aktarma başarısız oldu: {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Backup partly restored"
+msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "Could not import accounts"
@@ -11917,6 +12022,12 @@ msgid "Choose file…"
 msgstr "Dosya seç…"
 
 #: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Restore"
+msgid "Restore backup"
+msgstr "Önceki boyuta getir"
+
+#: ui/dialogs/import-dialog.slint
 msgid "Next"
 msgstr "İleri"
 
@@ -11939,12 +12050,22 @@ msgid "Choose accounts to import"
 msgstr "İçe aktarılacak hesapları seçin"
 
 #: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Review email"
+msgid "Review outgoing mail"
+msgstr "E-postayı incele"
+
+#: ui/dialogs/import-dialog.slint
 msgid "Choose mail to import"
 msgstr "İçe aktarılacak e-postayı seç"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Import stopped"
 msgstr "İçe aktarma durduruldu"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Backup restored"
+msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "Import complete"
@@ -12014,6 +12135,116 @@ msgid "One message · {1} of {2}"
 msgid_plural "{0} messages · {1} of {2}"
 msgstr[0] "Bir ileti · {2} iletiden {1}"
 msgstr[1] "{0} ileti · {2} iletiden {1}"
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Review which sender addresses to import and where replies go. You can add "
+"others later in Settings → Accounts."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Choose what to add automatically to mail you send. Copies you leave "
+"unchecked aren't restored."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Choose what to add automatically to mail you send."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Send automatic replies"
+msgid "Send automatic copies from {}"
+msgstr "Otomatik yanıt gönder"
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Compose a new message"
+msgid "Copies of every message"
+msgstr "Yeni ileti yaz"
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Copies of mail from {}"
+msgid "Copies when sending from {}"
+msgstr "{} adresinden gönderilen e-postaların kopyaları"
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgctxt "forwarded message header"
+#| msgid "Cc: {}"
+msgid "Cc: {}"
+msgstr "Cc: {}"
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgctxt "forwarded message header"
+#| msgid "Cc: {}"
+msgid "Bcc: {}"
+msgstr "Cc: {}"
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Display language"
+msgid "Display name: {}"
+msgstr "Görüntüleme dili"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Otherwise mail is sent from {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} as the default sender for {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Import {0} as a sender for {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Default reminder"
+msgid "Default sender: {}"
+msgstr "Varsayılan hatırlatıcı"
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Sends {}"
+msgid "Sender: {}"
+msgstr "{} gönderir"
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Signatures are saved even if you leave them off. Pictures and formatting "
+"don't show here."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} for all messages from {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Send new messages from"
+msgid "Use {0} for new messages from {1}"
+msgstr "Yeni iletileri şuradan gönder"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} for replies and forwards from {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "{} messages"
+msgid "All messages"
+msgstr "{} ileti"
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"This signature is too long to show in full. It will be saved, and you can "
+"turn it on in Settings → Accounts → Signatures."
+msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -12089,6 +12320,14 @@ msgid "No accounts were imported."
 msgstr "Hiçbir hesap içe aktarılmadı."
 
 #: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "Hide account settings"
+msgid "One existing account kept its settings."
+msgid_plural "{n} existing accounts kept their settings."
+msgstr[0] "Hesap ayarlarını gizle"
+msgstr[1] "Hesap ayarlarını gizle"
+
+#: ui/dialogs/import-dialog.slint
 msgid "One account was already in Flectar Mail and was left unchanged."
 msgid_plural ""
 "{n} accounts were already in Flectar Mail and were left unchanged."
@@ -12132,6 +12371,54 @@ msgstr[1] "Sunucu {0} iletiyi reddetti: {1}"
 msgid "The import was stopped. Importing the same mail again adds the rest."
 msgstr ""
 "İçe aktarma durduruldu. Aynı e-postayı yeniden içe aktarmak kalanı ekler."
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "No signature"
+msgid "Added one signature."
+msgid_plural "Added {n} signatures."
+msgstr[0] "İmza yok"
+msgstr[1] "İmza yok"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Check one restored sender address in Settings before using it."
+msgid_plural ""
+"Check {n} restored sender addresses in Settings before using them."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid "New email template"
+msgid "Added one email template."
+msgid_plural "Added {n} email templates."
+msgstr[0] "Yeni e-posta şablonu"
+msgstr[1] "Yeni e-posta şablonu"
+
+#: ui/dialogs/import-dialog.slint
+msgid "One signature wasn't added because its account has 20 already."
+msgid_plural ""
+"{n} signatures weren't added because their accounts have 20 already."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid ""
+#| "One sending address was not imported because it is invalid or uses "
+#| "another outgoing server."
+#| msgid_plural ""
+#| "{n} sending addresses were not imported because they are invalid or use "
+#| "another outgoing server."
+msgid "One sender address wasn't added because its account has 1,000 already."
+msgid_plural ""
+"{n} sender addresses weren't added because their accounts have 1,000 already."
+msgstr[0] ""
+"Bir gönderen adresi geçersiz olduğu veya başka bir giden posta sunucusu "
+"kullandığı için içe aktarılmadı."
+msgstr[1] ""
+"{n} gönderen adresi geçersiz olduğu veya başka bir giden posta sunucusu "
+"kullandığı için içe aktarılmadı."
 
 #: ui/dialogs/import-dialog.slint
 msgid "{} could not be imported: {}"
@@ -12233,11 +12520,6 @@ msgstr "Klasörlerde ara"
 #: ui/dialogs/move-dialog.slint ui/folder-visibility.slint
 msgid "No matching folders"
 msgstr "Eşleşen klasör yok"
-
-#: ui/dialogs/move-dialog.slint ui/dialogs/settings-dialog.slint
-#: ui/folder-visibility.slint ui/views/files-view.slint
-msgid "Folders"
-msgstr "Klasörler"
 
 #: ui/dialogs/oauth-setup-dialog.slint ui/views/onboarding-view.slint
 msgid "Sign-in settings"
@@ -13171,6 +13453,10 @@ msgid "Reply under the open message"
 msgstr "Açık iletinin altında yanıtla"
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Format Markdown as you type"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "spelling spell check dictionary misspelled words"
 msgstr "yazım denetimi sözlük yanlış yazılmış sözcükler"
 
@@ -13778,6 +14064,18 @@ msgstr "İletinin altındaki bir alan kısa bir yanıt alır ve gönderir."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
+"In replies and forwards, shows a button next to Send that also archives the "
+"conversation."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Turns marks such as **bold**, # Heading and [text](link) into formatting "
+"while you write."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
 "Add a language in Windows Settings, under Time & language, to check spelling."
 msgstr ""
 "Yazımı denetlemek için Windows Ayarları'nda, Saat ve dil altına bir dil ekle."
@@ -14316,6 +14614,12 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
+"Old mail stays in Trash and Junk of {}: the mail server can't delete single "
+"messages."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
 "Manage connected mailboxes and add providers. Drag an account to change its "
 "order everywhere."
 msgstr ""
@@ -14532,6 +14836,18 @@ msgstr "Hesap yalnızca sen istediğinde denetlediğinde kapalıdır."
 #: ui/dialogs/settings-dialog.slint
 msgid "The server tells Flectar Mail of new mail as soon as it arrives."
 msgstr "Sunucu, yeni e-postayı gelir gelmez Flectar Mail'e bildirir."
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"With this switch off, the account's mail still arrives but counts only in "
+"the sidebar."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Custom certificate added for this account."
+msgid "Notifications are off for all accounts."
+msgstr "Bu hesap için özel sertifika eklendi."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Server timeout"
@@ -14846,11 +15162,9 @@ msgstr[1] ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
-"Passwords and OAuth tokens stay in the system keyring. A restored device "
-"asks you to sign in securely."
+"The backup is unencrypted and includes signatures, sender addresses and "
+"email templates. Passwords and OAuth tokens stay in the system keyring."
 msgstr ""
-"Parolalar ve OAuth belirteçleri sistem anahtarlığında kalır. Geri yüklenen "
-"bir cihaz sizden güvenli oturum açmanızı ister."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Delete all local data"
@@ -15580,6 +15894,10 @@ msgstr "Bu tuş listelerde ve metinde gezinir. Ctrl veya Alt ile dene."
 #: ui/dialogs/shortcut-editor.slint
 msgid "Text fields copy, cut, paste and select all with this key."
 msgstr "Metin alanları bu tuşla kopyalar, keser, yapıştırır ve tümünü seçer."
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "This key already does something while you write a message."
+msgstr ""
 
 #: ui/dialogs/shortcut-editor.slint
 msgid ""
@@ -17445,8 +17763,16 @@ msgid "Select message"
 msgstr "İletiyi seç"
 
 #: ui/shortcuts.slint
-msgid "Switch between list and message"
-msgstr "Liste ile ileti arasında geçiş yap"
+#, fuzzy
+#| msgid "Go to last tab"
+msgid "Go to next pane"
+msgstr "Son sekmeye git"
+
+#: ui/shortcuts.slint
+#, fuzzy
+#| msgid "Previous page"
+msgid "Go to previous pane"
+msgstr "Önceki sayfa"
 
 #: ui/shortcuts.slint
 msgid "Reset zoom"
@@ -18387,7 +18713,8 @@ msgid "One waiting change will be dropped. Nothing changes in OneDrive."
 msgid_plural "{} waiting changes will be dropped. Nothing changes in OneDrive."
 msgstr[0] ""
 "Bekleyen bir değişiklik iptal edilecek. OneDrive'da hiçbir şey değişmez."
-msgstr[1] "Bekleyen {} değişiklik iptal edilecek. OneDrive'da hiçbir şey değişmez."
+msgstr[1] ""
+"Bekleyen {} değişiklik iptal edilecek. OneDrive'da hiçbir şey değişmez."
 
 #: ui/views/mail-list-pane.slint
 msgid "Copied verification code {}"
@@ -18674,11 +19001,6 @@ msgstr ""
 
 #. {} is one or more email addresses, separated by commas.
 #: ui/views/mail-reading-pane.slint
-msgid "Replies go to {}"
-msgstr "Yanıtlar {} adresine gider"
-
-#. {} is one or more email addresses, separated by commas.
-#: ui/views/mail-reading-pane.slint
 msgid "Replies go to another domain: {}"
 msgstr "Yanıtlar başka bir etki alanına gidiyor: {}"
 
@@ -18845,7 +19167,8 @@ msgstr "Görselleri yeniden dene"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Some images can't be shown here because of their size or number."
-msgstr "Bazı görseller boyutları veya sayıları nedeniyle burada gösterilemiyor."
+msgstr ""
+"Bazı görseller boyutları veya sayıları nedeniyle burada gösterilemiyor."
 
 #: ui/views/mail-reading-pane.slint
 msgid "Reload message"
@@ -19116,6 +19439,19 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Önceki boyuta getir"
+
+#~ msgid "Switch between list and message"
+#~ msgstr "Liste ile ileti arasında geçiş yap"
+
+#~ msgid "The settings file is too large."
+#~ msgstr "Ayar dosyası çok büyük."
+
+#~ msgid ""
+#~ "Passwords and OAuth tokens stay in the system keyring. A restored device "
+#~ "asks you to sign in securely."
+#~ msgstr ""
+#~ "Parolalar ve OAuth belirteçleri sistem anahtarlığında kalır. Geri "
+#~ "yüklenen bir cihaz sizden güvenli oturum açmanızı ister."
 
 #~ msgid "Could not attach the original's files: {}"
 #~ msgstr "Özgün iletinin dosyaları eklenemedi: {}"
