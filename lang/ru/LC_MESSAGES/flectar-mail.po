@@ -251,6 +251,7 @@ msgid "AI settings"
 msgstr "Настройки ИИ"
 
 #: ui/ai-summary.slint ui/components/account-status.slint
+#: ui/components/composer-actions.slint ui/components/email-composer.slint
 #: ui/dialogs/settings-dialog.slint ui/folder-refusals.slint
 #: ui/translation.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
@@ -432,8 +433,8 @@ msgstr "Что он просит сделать"
 msgid "Make it shorter, keeping what matters."
 msgstr "Сделать короче, сохранив главное."
 
-#: ui/ai.slint ui/app.slint ui/certificate-trust.slint
-#: ui/components/account-mail-preferences.slint
+#: ui/ai.slint ui/app.slint ui/calendar-subscriptions.slint
+#: ui/certificate-trust.slint ui/components/account-mail-preferences.slint
 #: ui/components/composer-actions.slint ui/components/composer-controls.slint
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 #: ui/dialogs/shortcut-editor.slint ui/link-services.slint
@@ -441,8 +442,9 @@ msgstr "Сделать короче, сохранив главное."
 msgid "Remove"
 msgstr "Убрать"
 
-#: ui/ai.slint ui/certificate-trust.slint ui/components/composer-controls.slint
-#: ui/older-encryption.slint ui/remote-images.slint ui/translation.slint
+#: ui/ai.slint ui/calendar-subscriptions.slint ui/certificate-trust.slint
+#: ui/components/composer-controls.slint ui/older-encryption.slint
+#: ui/remote-images.slint ui/translation.slint
 msgid "Remove {}"
 msgstr "Убрать {}"
 
@@ -475,8 +477,7 @@ msgstr ""
 "остальную почту. Текст ИИ может быть ошибочным, поэтому Flectar Mail "
 "помечает его, и ничего написанного им не уходит, пока вы не отправите."
 
-#: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
-#: ui/menu-bar.slint
+#: ui/app-icon.slint ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Orange"
 msgstr "Оранжевый"
 
@@ -489,18 +490,18 @@ msgstr "Графитовый"
 msgid "Light"
 msgstr "Светлая"
 
-#: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
-#: ui/menu-bar.slint ui/views/mail-reading-pane.slint
+#: ui/app-icon.slint ui/components/composer-actions.slint ui/menu-bar.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Blue"
 msgstr "Синий"
 
-#: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
+#: ui/app-icon.slint ui/components/composer-actions.slint
 #: ui/components/theme-editor.slint ui/menu-bar.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Green"
 msgstr "Зелёный"
 
-#: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
+#: ui/app-icon.slint ui/components/composer-actions.slint
 #: ui/components/theme-editor.slint ui/menu-bar.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Purple"
@@ -936,8 +937,8 @@ msgstr[2] "{n} взаимодействий"
 msgid "New message"
 msgstr "Новое сообщение"
 
-#: ui/app.slint ui/reader-window.slint ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/app.slint ui/list-columns.slint ui/reader-window.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "(No subject)"
 msgstr "(Без темы)"
 
@@ -1805,6 +1806,12 @@ msgstr "Не удалось сохранить настройку списка �
 
 #: ui/app.slint
 msgid "Could not save the order of this list: {}"
+msgstr "Не удалось сохранить порядок этого списка: {}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not save the order of this list: {}"
+msgid "Could not save the columns of this list: {}"
 msgstr "Не удалось сохранить порядок этого списка: {}"
 
 #: ui/app.slint
@@ -2685,6 +2692,7 @@ msgid "Loading contacts…"
 msgstr "Загрузка контактов…"
 
 #: ui/app.slint ui/components/calendar-agenda.slint
+#: ui/components/calendar.slint
 msgid "Local calendar"
 msgstr "Локальный календарь"
 
@@ -2775,8 +2783,8 @@ msgstr "Не удалось импортировать контакты: {}"
 msgid "Could not export the calendar: {}"
 msgstr "Не удалось создать календарь: {}"
 
-#: ui/app.slint ui/components/calendar.slint ui/components/tab-overview.slint
-#: ui/components/workspace-navigation.slint
+#: ui/app.slint ui/calendar-subscriptions.slint ui/components/calendar.slint
+#: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
 #: ui/dialogs/calendar-event-dialog.slint
 #: ui/dialogs/calendar-files-dialog.slint ui/dialogs/settings-dialog.slint
 #: ui/menu-bar.slint
@@ -3441,13 +3449,9 @@ msgstr "Текстовые файлы"
 msgid "No folder to copy this mail to."
 msgstr "Нет папки, в которую можно скопировать это письмо."
 
-#: ui/app.slint
+#: ui/app.slint ui/components/composer-actions.slint
 msgid "Attaching the original's files…"
 msgstr "Прикрепление файлов исходного письма…"
-
-#: ui/app.slint
-msgid "Could not attach the original's files: {}"
-msgstr "Не удалось прикрепить файлы исходного письма: {}"
 
 #: ui/app.slint
 msgid "Some of the original's files are over the 25 MB limit for attachments."
@@ -3869,6 +3873,7 @@ msgstr ""
 "Не удалось скачать это сообщение. Проверьте соединение и попробуйте снова."
 
 #: ui/app.slint ui/components/account-status.slint
+#: ui/components/composer-actions.slint
 msgid "Sign in again on this device to keep getting mail."
 msgstr "Войдите снова на этом устройстве, чтобы продолжать получать почту."
 
@@ -3949,7 +3954,7 @@ msgctxt "forwarded message header"
 msgid "Subject: {}"
 msgstr "Тема: {}"
 
-#: ui/app.slint
+#: ui/app.slint ui/list-columns.slint
 msgctxt "forwarded message header"
 msgid "To: {}"
 msgstr "Кому: {}"
@@ -4009,10 +4014,6 @@ msgid_plural "Attaching {0} messages…"
 msgstr[0] "Прикрепление {0} сообщения…"
 msgstr[1] "Прикрепление {0} сообщений…"
 msgstr[2] "Прикрепление {0} сообщений…"
-
-#: ui/app.slint
-msgid "Could not attach a forwarded message: {}"
-msgstr "Не удалось прикрепить пересылаемое сообщение: {}"
 
 #: ui/app.slint
 msgid "{} isn't a PNG, JPEG, GIF or WebP image."
@@ -4252,10 +4253,6 @@ msgstr "доступно до {}"
 #: ui/app.slint
 msgid "password protected"
 msgstr "защищено паролем"
-
-#: ui/app.slint
-msgid "Remove {} to send the message."
-msgstr "Удалите {}, чтобы отправить сообщение."
 
 #: ui/app.slint
 msgid "Files over the 25 MB limit go as links."
@@ -5426,6 +5423,136 @@ msgstr "Автоматические ответы включены"
 msgid "Turn off"
 msgstr "Выключить"
 
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Radicchio"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Cherry blossom"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Tomato"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Flamingo"
+msgstr ""
+
+#: ui/calendar-colors.slint
+#, fuzzy
+#| msgid "Change time"
+msgctxt "calendar color"
+msgid "Tangerine"
+msgstr "Изменить время"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Pumpkin"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Mango"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Banana"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Citron"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Avocado"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Pistachio"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Sage"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Basil"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Eucalyptus"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Peacock"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Cobalt"
+msgstr ""
+
+#: ui/calendar-colors.slint
+#, fuzzy
+#| msgid "Blue"
+msgctxt "calendar color"
+msgid "Blueberry"
+msgstr "Синий"
+
+#: ui/calendar-colors.slint
+#, fuzzy
+#| msgid "Renderer"
+msgctxt "calendar color"
+msgid "Lavender"
+msgstr "Движок отрисовки"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Wisteria"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Amethyst"
+msgstr ""
+
+#: ui/calendar-colors.slint
+#, fuzzy
+#| msgid "Graphite"
+msgctxt "calendar color"
+msgid "Grape"
+msgstr "Графитовый"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Cocoa"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Birch"
+msgstr ""
+
+#: ui/calendar-colors.slint
+#, fuzzy
+#| msgid "Graphite"
+msgctxt "calendar color"
+msgid "Graphite"
+msgstr "Графитовый"
+
 #: ui/calendars.slint
 msgid "Calendars of {}"
 msgstr "Календари {}"
@@ -5456,10 +5583,6 @@ msgstr ""
 "Календари на сервере этой учётной записи. Новые события попадают в календарь "
 "по умолчанию, а события, которые есть только в несинхронизируемых "
 "календарях, остаются на сервере."
-
-#: ui/calendars.slint
-msgid "Reading the calendars…"
-msgstr "Чтение календарей…"
 
 #: ui/calendars.slint
 msgid "No calendars"
@@ -5498,6 +5621,7 @@ msgstr "Выберите цвет, которым отображается «{}�
 #: ui/device-sync.slint ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/calendar-event-dialog.slint
 #: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
 #: ui/dialogs/company-directory-dialog.slint
 #: ui/dialogs/contact-import-dialog.slint ui/dialogs/folder-dialog.slint
 #: ui/dialogs/import-dialog.slint ui/dialogs/oauth-setup-dialog.slint
@@ -5688,21 +5812,10 @@ msgid "Paused"
 msgstr "Приостановлено"
 
 #: ui/components/account-calendars.slint ui/components/account-status.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "Sign-in required"
 msgstr "Требуется вход"
-
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
-msgid "The server did not accept the username or app password."
-msgstr "Сервер не принял имя пользователя или пароль приложения."
-
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
-msgid "Offline · retrying automatically"
-msgstr "Нет подключения · автоматический повтор"
-
-#: ui/components/account-calendars.slint
-msgid "Calendar sync error: {}"
-msgstr "Ошибка синхронизации календаря: {}"
 
 #: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
 msgid "Switch to JMAP"
@@ -6325,7 +6438,8 @@ msgstr "{} · Повтор автоматически"
 msgid "Account settings"
 msgstr "Настройки аккаунта"
 
-#: ui/components/account-status.slint ui/views/files-view.slint
+#: ui/components/account-status.slint ui/components/composer-actions.slint
+#: ui/views/files-view.slint
 msgid "Sign in again"
 msgstr "Войти снова"
 
@@ -6619,13 +6733,17 @@ msgid "Show calendars"
 msgstr "Показать календари"
 
 #: ui/components/calendar-agenda.slint ui/components/theme-editor.slint
-#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/calendar-details-dialog.slint ui/dialogs/settings-dialog.slint
 msgid "Reset"
 msgstr "Сбросить"
 
 #: ui/components/calendar-agenda.slint
 msgid "Hidden calendars still sync and remind you."
 msgstr ""
+
+#: ui/components/calendar-agenda.slint ui/components/calendar.slint
+msgid "View details for {}"
+msgstr "Просмотреть подробности для {}"
 
 #: ui/components/calendar-agenda.slint ui/components/calendar.slint
 #: ui/dialogs/calendar-files-dialog.slint
@@ -6638,10 +6756,6 @@ msgstr[2] "{n} событий"
 #: ui/components/calendar-agenda.slint ui/components/calendar.slint
 msgid "Cancelled"
 msgstr "Отменено"
-
-#: ui/components/calendar-agenda.slint ui/components/calendar.slint
-msgid "View details for {}"
-msgstr "Просмотреть подробности для {}"
 
 #: ui/components/calendar-agenda.slint
 msgid "Now · {}"
@@ -7087,7 +7201,7 @@ msgstr ""
 msgid "DESCRIPTION"
 msgstr "ОПИСАНИЕ"
 
-#: ui/components/calendar.slint
+#: ui/components/calendar.slint ui/components/email-composer.slint
 msgid "+{n} more"
 msgid_plural "+{n} more"
 msgstr[0] "ещё {n}"
@@ -7149,6 +7263,18 @@ msgstr "Выбрать {}"
 #: ui/components/calendar.slint
 msgid "MY CALENDARS"
 msgstr "МОИ КАЛЕНДАРИ"
+
+#: ui/components/calendar.slint
+#, fuzzy
+#| msgid "DESCRIPTION"
+msgid "SUBSCRIPTIONS"
+msgstr "ОПИСАНИЕ"
+
+#: ui/components/calendar.slint
+#, fuzzy
+#| msgid "Subscription"
+msgid "Subscriptions"
+msgstr "Подписка"
 
 #: ui/components/calendar.slint
 msgid "Hide {}"
@@ -7629,9 +7755,62 @@ msgstr "ФАЙЛ"
 msgid "Remove attachment"
 msgstr "Удалить вложение"
 
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "New version available"
+msgid "No longer available"
+msgstr "Доступна новая версия"
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "Until downloaded"
+msgid "Not downloaded"
+msgstr "До загрузки"
+
 #: ui/components/composer-actions.slint ui/views/files-view.slint
 msgid "Remove link"
 msgstr "Удалить ссылку"
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid ""
+#| "This message couldn't be downloaded. Check the connection and try again."
+msgid "One file couldn't be downloaded. Check the connection and try again."
+msgid_plural ""
+"{n} files couldn't be downloaded. Check the connection and try again."
+msgstr[0] ""
+"Не удалось скачать это сообщение. Проверьте соединение и попробуйте снова."
+msgstr[1] ""
+"Не удалось скачать это сообщение. Проверьте соединение и попробуйте снова."
+msgstr[2] ""
+"Не удалось скачать это сообщение. Проверьте соединение и попробуйте снова."
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "Storage usage could not be calculated. Try again."
+msgid "One file couldn't be downloaded. Try again later."
+msgid_plural "{n} files couldn't be downloaded. Try again later."
+msgstr[0] "Не удалось вычислить использование хранилища. Попробуйте ещё раз."
+msgstr[1] "Не удалось вычислить использование хранилища. Попробуйте ещё раз."
+msgstr[2] "Не удалось вычислить использование хранилища. Попробуйте ещё раз."
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "Email template is no longer available."
+msgid "One file is no longer available and can't be added."
+msgid_plural "{n} files are no longer available and can't be added."
+msgstr[0] "Шаблон письма больше недоступен."
+msgstr[1] "Шаблон письма больше недоступен."
+msgstr[2] "Шаблон письма больше недоступен."
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "The device was not added."
+msgid "One file was added."
+msgid_plural "{n} files were added."
+msgstr[0] "Устройство не добавлено."
+msgstr[1] "Устройство не добавлено."
+msgstr[2] "Устройство не добавлено."
 
 #: ui/components/composer-actions.slint
 msgid "Shrink photos"
@@ -7711,7 +7890,8 @@ msgstr "Напомнить, если нет ответа…"
 msgid "Request a read receipt"
 msgstr "Запросить уведомление о прочтении"
 
-#: ui/components/composer-actions.slint ui/views/mail-list-pane.slint
+#: ui/components/composer-actions.slint ui/list-columns.slint
+#: ui/views/mail-list-pane.slint
 msgid "High importance"
 msgstr "Высокая важность"
 
@@ -7948,15 +8128,17 @@ msgstr "Название подписи, например «Работа»"
 msgid "What is this email about?"
 msgstr "О чём это письмо?"
 
-#: ui/components/composer-find.slint
-#, fuzzy
-#| msgid "One accepted"
-#| msgid_plural "{n} accepted"
-msgid "One match replaced"
-msgid_plural "{n} matches replaced"
-msgstr[0] "{n} принял"
-msgstr[1] "{n} приняли"
-msgstr[2] "{n} приняли"
+#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
+msgid "Previous match"
+msgstr "Предыдущее совпадение"
+
+#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
+msgid "Next match"
+msgstr "Следующее совпадение"
+
+#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
+msgid "Close find"
+msgstr "Закрыть поиск"
 
 #: ui/components/composer-find.slint
 #, fuzzy
@@ -7970,22 +8152,20 @@ msgstr "Нет подходящих меток"
 msgid "Find and replace"
 msgstr "Найти в письме"
 
+#: ui/components/composer-find.slint
+#, fuzzy
+#| msgid "One accepted"
+#| msgid_plural "{n} accepted"
+msgid "One match replaced"
+msgid_plural "{n} matches replaced"
+msgstr[0] "{n} принял"
+msgstr[1] "{n} приняли"
+msgstr[2] "{n} приняли"
+
 #: ui/components/composer-find.slint ui/menu-bar.slint ui/shortcuts.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Find in message"
 msgstr "Найти в письме"
-
-#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
-msgid "Previous match"
-msgstr "Предыдущее совпадение"
-
-#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
-msgid "Next match"
-msgstr "Следующее совпадение"
-
-#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
-msgid "Close find"
-msgstr "Закрыть поиск"
 
 #: ui/components/composer-find.slint
 #, fuzzy
@@ -8169,12 +8349,40 @@ msgid "Add the quoted text back"
 msgstr "Вернуть цитируемый текст"
 
 #: ui/components/email-composer.slint
+#, fuzzy
+#| msgid "Send without subject"
+msgid "Send without it"
+msgid_plural "Send without them"
+msgstr[0] "Отправить без темы"
+msgstr[1] "Отправить без темы"
+msgstr[2] "Отправить без темы"
+
+#: ui/components/email-composer.slint
+#, fuzzy
+#| msgid "Send without subject"
+msgid "Send without this file?"
+msgid_plural "Send without these {n} files?"
+msgstr[0] "Отправить без темы"
+msgstr[1] "Отправить без темы"
+msgstr[2] "Отправить без темы"
+
+#: ui/components/email-composer.slint
 msgid "Send without a subject?"
 msgstr "Отправить без темы?"
 
 #: ui/components/email-composer.slint
 msgid "Did you mean to attach a file?"
 msgstr "Хотели прикрепить файл?"
+
+#: ui/components/email-composer.slint
+#, fuzzy
+#| msgid "Rule applied to one message."
+#| msgid_plural "Rule applied to {0} messages."
+msgid "It couldn't be added to the message."
+msgid_plural "They couldn't be added to the message."
+msgstr[0] "Правило применено к {0} сообщению."
+msgstr[1] "Правило применено к {0} сообщениям."
+msgstr[2] "Правило применено к {0} сообщениям."
 
 #: ui/components/email-composer.slint
 msgid "People see the subject first, in their list of mail."
@@ -8754,7 +8962,8 @@ msgstr "Умная категория"
 
 #. A screen reader hears which file it is for.
 #: ui/components/label-row.slint ui/components/settings-components.slint
-#: ui/views/mail-list-pane.slint ui/views/transfers-page.slint
+#: ui/components/sidebar.slint ui/views/mail-list-pane.slint
+#: ui/views/transfers-page.slint
 msgid "{}, {}"
 msgstr "{}, {}"
 
@@ -8883,6 +9092,41 @@ msgstr "Оставьте пустым, чтобы оставить текущи�
 #: ui/components/mail-security-fields.slint
 msgid "Leave blank to use the account's"
 msgstr "Оставьте пустым, чтобы использовать данные аккаунта"
+
+#: ui/components/mail-table.slint
+msgctxt "the head of a column in the mail list"
+msgid "{} column"
+msgstr ""
+
+#: ui/components/mail-table.slint ui/views/mail-list-pane.slint
+msgid "Columns"
+msgstr ""
+
+#: ui/components/mail-table.slint
+#, fuzzy
+#| msgid "Move to"
+msgid "Move left"
+msgstr "Переместить в"
+
+#: ui/components/mail-table.slint
+#, fuzzy
+#| msgid "Move to"
+msgid "Move right"
+msgstr "Переместить в"
+
+#: ui/components/mail-table.slint
+msgid "Wider"
+msgstr ""
+
+#: ui/components/mail-table.slint
+msgid "Narrower"
+msgstr ""
+
+#: ui/components/mail-table.slint
+#, fuzzy
+#| msgid "Hide calendars"
+msgid "Hide column"
+msgstr "Скрыть календари"
 
 #: ui/components/notice-toast.slint
 msgid "Open draft"
@@ -9545,6 +9789,26 @@ msgid "Mark all as read…"
 msgstr "Пометить все как прочитанные…"
 
 #: ui/components/sidebar-controls.slint
+#, fuzzy
+#| msgid "Add to favorites"
+msgid "Add to Favorites"
+msgstr "Добавить в избранное"
+
+#: ui/components/sidebar-controls.slint
+#, fuzzy
+#| msgid "Remove from favorites"
+msgid "Remove from Favorites"
+msgstr "Убрать из избранного"
+
+#: ui/components/sidebar-controls.slint
+msgid "Move up"
+msgstr "Переместить вверх"
+
+#: ui/components/sidebar-controls.slint
+msgid "Move down"
+msgstr "Переместить вниз"
+
+#: ui/components/sidebar-controls.slint
 msgid "New subfolder"
 msgstr "Новая вложенная папка"
 
@@ -9595,14 +9859,6 @@ msgstr "Удалить метку из {}"
 #: ui/components/sidebar-controls.slint
 msgid "Edit saved search…"
 msgstr "Изменить сохранённый поиск…"
-
-#: ui/components/sidebar-controls.slint
-msgid "Move up"
-msgstr "Переместить вверх"
-
-#: ui/components/sidebar-controls.slint
-msgid "Move down"
-msgstr "Переместить вниз"
 
 #: ui/components/sidebar-controls.slint
 msgid "Delete saved search…"
@@ -9678,6 +9934,13 @@ msgstr "Найти папку или метку"
 #: ui/components/sidebar.slint
 msgid "Clear folder filter"
 msgstr "Очистить фильтр папок"
+
+#: ui/components/sidebar.slint
+#, fuzzy
+#| msgid "Favorites"
+msgctxt "favorite folders"
+msgid "Favorites"
+msgstr "Избранное"
 
 #: ui/components/sidebar.slint ui/views/contacts-view.slint
 #: ui/views/files-view.slint
@@ -10085,11 +10348,12 @@ msgstr "Аккаунты, данные для входа, подписи, про
 msgid "End-to-end encrypted: not even Flectar Mail can read it"
 msgstr "Сквозное шифрование: даже Flectar Mail не может это прочитать"
 
-#: ui/device-sync.slint
+#: ui/device-sync.slint ui/dialogs/calendar-subscription-dialog.slint
 msgid "Subscribe"
 msgstr "Подписаться"
 
-#: ui/device-sync.slint ui/dialogs/settings-dialog.slint
+#: ui/device-sync.slint ui/dialogs/calendar-details-dialog.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Subscription"
 msgstr "Подписка"
 
@@ -10826,6 +11090,10 @@ msgstr "Заблокировать"
 msgid "Join meeting"
 msgstr "Присоединиться к встрече"
 
+#: ui/dialogs/calendar-details-dialog.slint
+msgid "COLOR"
+msgstr ""
+
 #: ui/dialogs/calendar-details-dialog.slint ui/views/contacts-view.slint
 msgid "EMAIL"
 msgstr "ЭЛЕКТРОННАЯ ПОЧТА"
@@ -11127,6 +11395,47 @@ msgid ""
 "The events of this calendar are saved to an ICS file, with their guests and "
 "notes."
 msgstr ""
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#, fuzzy
+#| msgid "Edit calendar"
+msgid "Subscribe to a calendar"
+msgstr "Изменить календарь"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Address, such as webcal://… or https://…"
+msgstr ""
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Public holidays in…"
+msgstr ""
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Public holidays come from Google."
+msgstr ""
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#, fuzzy
+#| msgid "Subject (optional)"
+msgid "Name (optional)"
+msgstr "Тема (необязательно)"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Username"
+msgstr "Имя пользователя"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/network.slint
+#: ui/views/onboarding-view.slint
+msgid "Password"
+msgstr "Пароль"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#, fuzzy
+#| msgid "Could not reach the company directory. Try again."
+msgid "Couldn't reach the calendar's server. Try again later."
+msgstr "Каталог компании недоступен. Попробуйте ещё раз."
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Copy the sign-in link and open it in your browser."
@@ -13077,6 +13386,10 @@ msgid "Add invitations to my calendar"
 msgstr "Добавлять приглашения в мой календарь"
 
 #: ui/dialogs/settings-dialog.slint
+msgid "subscribe calendar address webcal ics public holidays"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Remote images"
 msgstr "Внешние изображения"
 
@@ -14987,10 +15300,6 @@ msgstr ""
 "Запрос отправляется на GitHub, без каких-либо данных аккаунта или почты."
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Check now"
-msgstr "Проверить сейчас"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Credits"
 msgstr "Благодарности"
 
@@ -15101,10 +15410,6 @@ msgstr ""
 "ящика, введите его собственный адрес."
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Username"
-msgstr "Имя пользователя"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Usually your email address"
 msgstr "Обычно ваш адрес электронной почты"
 
@@ -15170,11 +15475,6 @@ msgstr "Адрес электронной почты или ДОМЕН\\имя"
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Password, app password, or API token"
 msgstr "Пароль, пароль приложения или токен API"
-
-#: ui/dialogs/settings-dialog.slint ui/network.slint
-#: ui/views/onboarding-view.slint
-msgid "Password"
-msgstr "Пароль"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Password or app password"
@@ -16677,13 +16977,108 @@ msgstr ""
 "Каждая ссылка Nextcloud или ownCloud получает собственный пароль, который не "
 "включается в сообщение — передайте его другим способом."
 
+#: ui/list-columns.slint ui/views/mail-list-pane.slint
+msgctxt "state of one message"
+msgid "Unread"
+msgstr "Непрочитанное"
+
+#: ui/list-columns.slint ui/mailbox-words.slint ui/views/mail-list-pane.slint
+msgid "Starred"
+msgstr "Со звёздочкой"
+
+#: ui/list-columns.slint ui/views/mail-list-pane.slint
+msgid "Has attachments"
+msgstr "С вложениями"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgctxt "forwarded message header"
+#| msgid "To: {}"
+msgctxt "a column and what it says"
+msgid "{}: {}"
+msgstr "Кому: {}"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Star"
+msgctxt "mail column"
+msgid "Star"
+msgstr "Поставить звёздочку"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Important"
+msgctxt "mail column"
+msgid "Importance"
+msgstr "Важное"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Attachments"
+msgctxt "mail column"
+msgid "Attachments"
+msgstr "Вложения"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Send"
+msgctxt "mail column"
+msgid "Sender"
+msgstr "Отправить"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Recipient"
+msgctxt "mail column"
+msgid "Recipient"
+msgstr "Получатель"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Subject"
+msgctxt "mail column"
+msgid "Subject"
+msgstr "Тема"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Date"
+msgctxt "mail column"
+msgid "Date"
+msgstr "Дата"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Size"
+msgctxt "mail column"
+msgid "Size"
+msgstr "Размер"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Account"
+msgctxt "mail column"
+msgid "Account"
+msgstr "Учётная запись"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgctxt "kind of file"
+#| msgid "Folder"
+msgctxt "mail column"
+msgid "Folder"
+msgstr "Папка"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Labels"
+msgctxt "mail column"
+msgid "Labels"
+msgstr "Метки"
+
 #: ui/mailbox-words.slint
 msgid "Inbox"
 msgstr "Входящие"
-
-#: ui/mailbox-words.slint ui/views/mail-list-pane.slint
-msgid "Starred"
-msgstr "Со звёздочкой"
 
 #: ui/mailbox-words.slint
 msgctxt "mailbox"
@@ -16859,6 +17254,10 @@ msgstr "Ящик"
 msgctxt "menu in a Mac's menu bar"
 msgid "Message"
 msgstr "Сообщение"
+
+#: ui/menu-bar.slint ui/quick-reply.slint ui/views/mail-reading-pane.slint
+msgid "Continue editing"
+msgstr "Продолжить редактирование"
 
 #: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-reading-pane.slint
 #, fuzzy
@@ -17191,10 +17590,6 @@ msgstr ""
 #| msgid "No reply"
 msgid "Your reply"
 msgstr "Нет ответа"
-
-#: ui/quick-reply.slint ui/views/mail-reading-pane.slint
-msgid "Continue editing"
-msgstr "Продолжить редактирование"
 
 #: ui/quick-reply.slint
 #, fuzzy
@@ -17544,10 +17939,15 @@ msgid "Translation settings…"
 msgstr "Настройки перевода…"
 
 #: ui/translation.slint
+#, fuzzy
+#| msgid ""
+#| "Translate messages in other languages with a service you choose. Nothing "
+#| "is sent until you translate a message, or ask for a language to be "
+#| "translated always."
 msgid ""
-"Translate messages in other languages with a service you choose. Nothing is "
-"sent until you translate a message, or ask for a language to be translated "
-"always."
+"Translate messages in other languages with a service you choose. None of "
+"your mail is sent until you translate a message, or ask for a language to be "
+"translated always."
 msgstr ""
 "Переводите сообщения на других языках через выбранную службу. Ничего не "
 "отправляется, пока вы не переведёте сообщение или не включите постоянный "
@@ -18482,10 +18882,6 @@ msgid "Unread"
 msgstr "Непрочитанные"
 
 #: ui/views/mail-list-pane.slint
-msgid "Has attachments"
-msgstr "С вложениями"
-
-#: ui/views/mail-list-pane.slint
 msgid "Show folders"
 msgstr "Показать папки"
 
@@ -18496,6 +18892,24 @@ msgstr "Скрыть папки"
 #: ui/views/mail-list-pane.slint
 msgid "An account can't check mail"
 msgstr "Аккаунт не может проверять почту"
+
+#: ui/views/mail-list-pane.slint
+#, fuzzy
+#| msgid "Show tabs"
+msgid "Show as table"
+msgstr "Показать вкладки"
+
+#: ui/views/mail-list-pane.slint
+#, fuzzy
+#| msgid "Open in a new window"
+msgid "Needs a wider window"
+msgstr "Открыть в новом окне"
+
+#: ui/views/mail-list-pane.slint
+#, fuzzy
+#| msgid "Show folders"
+msgid "Show every folder like this"
+msgstr "Показать папки"
 
 #: ui/views/mail-list-pane.slint
 msgid "Filter and sort mail"
@@ -18545,12 +18959,6 @@ msgstr "Обобщить переписку"
 #| msgid "Close conversation"
 msgid "Ignore conversation"
 msgstr "Закрыть переписку"
-
-#. Read out first for an unread message, as its dot comes first in the row.
-#: ui/views/mail-list-pane.slint
-msgctxt "state of one message"
-msgid "Unread"
-msgstr "Непрочитанное"
 
 #: ui/views/mail-list-pane.slint
 msgid "Profile: {}"
@@ -18641,6 +19049,13 @@ msgstr "Письмо от {}"
 #: ui/views/mail-reading-pane.slint
 msgid "You"
 msgstr "Вы"
+
+#. On the card of a message that was written and not sent.
+#: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Drafts"
+msgid "Draft"
+msgstr "Черновики"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Show who it was sent to"
@@ -19127,6 +19542,30 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Восстановить"
+
+#~ msgid "Reading the calendars…"
+#~ msgstr "Чтение календарей…"
+
+#~ msgid "The server did not accept the username or app password."
+#~ msgstr "Сервер не принял имя пользователя или пароль приложения."
+
+#~ msgid "Offline · retrying automatically"
+#~ msgstr "Нет подключения · автоматический повтор"
+
+#~ msgid "Calendar sync error: {}"
+#~ msgstr "Ошибка синхронизации календаря: {}"
+
+#~ msgid "Check now"
+#~ msgstr "Проверить сейчас"
+
+#~ msgid "Could not attach the original's files: {}"
+#~ msgstr "Не удалось прикрепить файлы исходного письма: {}"
+
+#~ msgid "Could not attach a forwarded message: {}"
+#~ msgstr "Не удалось прикрепить пересылаемое сообщение: {}"
+
+#~ msgid "Remove {} to send the message."
+#~ msgstr "Удалите {}, чтобы отправить сообщение."
 
 #~ msgid "Queued operation #{}. Reconnect and review it in Transfers."
 #~ msgstr ""

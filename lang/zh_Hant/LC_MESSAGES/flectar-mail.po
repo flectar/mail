@@ -234,6 +234,7 @@ msgid "AI settings"
 msgstr "AI 設定"
 
 #: ui/ai-summary.slint ui/components/account-status.slint
+#: ui/components/composer-actions.slint ui/components/email-composer.slint
 #: ui/dialogs/settings-dialog.slint ui/folder-refusals.slint
 #: ui/translation.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
@@ -412,8 +413,8 @@ msgstr "要求內容"
 msgid "Make it shorter, keeping what matters."
 msgstr "在保留重點的前提下縮短內容。"
 
-#: ui/ai.slint ui/app.slint ui/certificate-trust.slint
-#: ui/components/account-mail-preferences.slint
+#: ui/ai.slint ui/app.slint ui/calendar-subscriptions.slint
+#: ui/certificate-trust.slint ui/components/account-mail-preferences.slint
 #: ui/components/composer-actions.slint ui/components/composer-controls.slint
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 #: ui/dialogs/shortcut-editor.slint ui/link-services.slint
@@ -421,8 +422,9 @@ msgstr "在保留重點的前提下縮短內容。"
 msgid "Remove"
 msgstr "移除"
 
-#: ui/ai.slint ui/certificate-trust.slint ui/components/composer-controls.slint
-#: ui/older-encryption.slint ui/remote-images.slint ui/translation.slint
+#: ui/ai.slint ui/calendar-subscriptions.slint ui/certificate-trust.slint
+#: ui/components/composer-controls.slint ui/older-encryption.slint
+#: ui/remote-images.slint ui/translation.slint
 msgid "Remove {}"
 msgstr "移除 {}"
 
@@ -454,8 +456,7 @@ msgstr ""
 "文字可能有誤，因此 Flectar Mail 會加以標示，且未經您傳送前，AI 所寫的內容不會"
 "寄出。"
 
-#: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
-#: ui/menu-bar.slint
+#: ui/app-icon.slint ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Orange"
 msgstr "橘色"
 
@@ -468,18 +469,18 @@ msgstr "石墨色"
 msgid "Light"
 msgstr "淺色"
 
-#: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
-#: ui/menu-bar.slint ui/views/mail-reading-pane.slint
+#: ui/app-icon.slint ui/components/composer-actions.slint ui/menu-bar.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Blue"
 msgstr "藍色"
 
-#: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
+#: ui/app-icon.slint ui/components/composer-actions.slint
 #: ui/components/theme-editor.slint ui/menu-bar.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Green"
 msgstr "綠色"
 
-#: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
+#: ui/app-icon.slint ui/components/composer-actions.slint
 #: ui/components/theme-editor.slint ui/menu-bar.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Purple"
@@ -913,8 +914,8 @@ msgstr[0] "{n} 次互動"
 msgid "New message"
 msgstr "新郵件"
 
-#: ui/app.slint ui/reader-window.slint ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/app.slint ui/list-columns.slint ui/reader-window.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "(No subject)"
 msgstr "（無主旨）"
 
@@ -1749,6 +1750,12 @@ msgstr "無法儲存郵件清單偏好設定：{}"
 
 #: ui/app.slint
 msgid "Could not save the order of this list: {}"
+msgstr "無法儲存此清單的順序：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not save the order of this list: {}"
+msgid "Could not save the columns of this list: {}"
 msgstr "無法儲存此清單的順序：{}"
 
 #: ui/app.slint
@@ -2599,6 +2606,7 @@ msgid "Loading contacts…"
 msgstr "正在載入聯絡人…"
 
 #: ui/app.slint ui/components/calendar-agenda.slint
+#: ui/components/calendar.slint
 msgid "Local calendar"
 msgstr "本機行事曆"
 
@@ -2685,8 +2693,8 @@ msgstr "無法匯入聯絡人：{}"
 msgid "Could not export the calendar: {}"
 msgstr "無法建立行事曆：{}"
 
-#: ui/app.slint ui/components/calendar.slint ui/components/tab-overview.slint
-#: ui/components/workspace-navigation.slint
+#: ui/app.slint ui/calendar-subscriptions.slint ui/components/calendar.slint
+#: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
 #: ui/dialogs/calendar-event-dialog.slint
 #: ui/dialogs/calendar-files-dialog.slint ui/dialogs/settings-dialog.slint
 #: ui/menu-bar.slint
@@ -3330,13 +3338,9 @@ msgstr "文字檔"
 msgid "No folder to copy this mail to."
 msgstr "沒有可複製此郵件的資料夾。"
 
-#: ui/app.slint
+#: ui/app.slint ui/components/composer-actions.slint
 msgid "Attaching the original's files…"
 msgstr "正在附加原郵件的檔案…"
-
-#: ui/app.slint
-msgid "Could not attach the original's files: {}"
-msgstr "無法附加原郵件的檔案：{}"
 
 #: ui/app.slint
 msgid "Some of the original's files are over the 25 MB limit for attachments."
@@ -3711,6 +3715,7 @@ msgid ""
 msgstr "無法下載此郵件。請檢查連線後重試。"
 
 #: ui/app.slint ui/components/account-status.slint
+#: ui/components/composer-actions.slint
 msgid "Sign in again on this device to keep getting mail."
 msgstr "請在此裝置上重新登入以繼續接收郵件。"
 
@@ -3790,7 +3795,7 @@ msgctxt "forwarded message header"
 msgid "Subject: {}"
 msgstr "主旨：{}"
 
-#: ui/app.slint
+#: ui/app.slint ui/list-columns.slint
 msgctxt "forwarded message header"
 msgid "To: {}"
 msgstr "收件者：{}"
@@ -3846,10 +3851,6 @@ msgstr "無法新增圖片：{}"
 msgid "Attaching the message…"
 msgid_plural "Attaching {0} messages…"
 msgstr[0] "正在附加 {0} 封訊息…"
-
-#: ui/app.slint
-msgid "Could not attach a forwarded message: {}"
-msgstr "無法附加轉寄的訊息：{}"
 
 #: ui/app.slint
 msgid "{} isn't a PNG, JPEG, GIF or WebP image."
@@ -4078,10 +4079,6 @@ msgstr "可使用至 {}"
 #: ui/app.slint
 msgid "password protected"
 msgstr "受密碼保護"
-
-#: ui/app.slint
-msgid "Remove {} to send the message."
-msgstr "請移除 {} 以傳送郵件。"
 
 #: ui/app.slint
 msgid "Files over the 25 MB limit go as links."
@@ -5167,6 +5164,136 @@ msgstr "自動回覆已開啟"
 msgid "Turn off"
 msgstr "關閉"
 
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Radicchio"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Cherry blossom"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Tomato"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Flamingo"
+msgstr ""
+
+#: ui/calendar-colors.slint
+#, fuzzy
+#| msgid "Change time"
+msgctxt "calendar color"
+msgid "Tangerine"
+msgstr "變更時間"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Pumpkin"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Mango"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Banana"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Citron"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Avocado"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Pistachio"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Sage"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Basil"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Eucalyptus"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Peacock"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Cobalt"
+msgstr ""
+
+#: ui/calendar-colors.slint
+#, fuzzy
+#| msgid "Blue"
+msgctxt "calendar color"
+msgid "Blueberry"
+msgstr "藍色"
+
+#: ui/calendar-colors.slint
+#, fuzzy
+#| msgid "Renderer"
+msgctxt "calendar color"
+msgid "Lavender"
+msgstr "呈現引擎"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Wisteria"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Amethyst"
+msgstr ""
+
+#: ui/calendar-colors.slint
+#, fuzzy
+#| msgid "Graphite"
+msgctxt "calendar color"
+msgid "Grape"
+msgstr "石墨色"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Cocoa"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Birch"
+msgstr ""
+
+#: ui/calendar-colors.slint
+#, fuzzy
+#| msgid "Graphite"
+msgctxt "calendar color"
+msgid "Graphite"
+msgstr "石墨色"
+
 #: ui/calendars.slint
 msgid "Calendars of {}"
 msgstr "{} 的行事曆"
@@ -5195,10 +5322,6 @@ msgid ""
 msgstr ""
 "此帳號伺服器上的行事曆。新活動會新增到預設行事曆中，而僅存在於未同步行事曆中"
 "的活動會保留在伺服器上。"
-
-#: ui/calendars.slint
-msgid "Reading the calendars…"
-msgstr "正在讀取行事曆…"
 
 #: ui/calendars.slint
 msgid "No calendars"
@@ -5237,6 +5360,7 @@ msgstr "選擇「{}」的顯示顏色。"
 #: ui/device-sync.slint ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/calendar-event-dialog.slint
 #: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
 #: ui/dialogs/company-directory-dialog.slint
 #: ui/dialogs/contact-import-dialog.slint ui/dialogs/folder-dialog.slint
 #: ui/dialogs/import-dialog.slint ui/dialogs/oauth-setup-dialog.slint
@@ -5420,21 +5544,10 @@ msgid "Paused"
 msgstr "已暫停"
 
 #: ui/components/account-calendars.slint ui/components/account-status.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "Sign-in required"
 msgstr "需要登入"
-
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
-msgid "The server did not accept the username or app password."
-msgstr "伺服器不接受使用者名稱或應用程式密碼。"
-
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
-msgid "Offline · retrying automatically"
-msgstr "離線 · 正在自動重試"
-
-#: ui/components/account-calendars.slint
-msgid "Calendar sync error: {}"
-msgstr "行事曆同步錯誤：{}"
 
 #: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
 msgid "Switch to JMAP"
@@ -6027,7 +6140,8 @@ msgstr "{} · 正在自動重試"
 msgid "Account settings"
 msgstr "帳號設定"
 
-#: ui/components/account-status.slint ui/views/files-view.slint
+#: ui/components/account-status.slint ui/components/composer-actions.slint
+#: ui/views/files-view.slint
 msgid "Sign in again"
 msgstr "重新登入"
 
@@ -6300,13 +6414,17 @@ msgid "Show calendars"
 msgstr "顯示行事曆"
 
 #: ui/components/calendar-agenda.slint ui/components/theme-editor.slint
-#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/calendar-details-dialog.slint ui/dialogs/settings-dialog.slint
 msgid "Reset"
 msgstr "重設"
 
 #: ui/components/calendar-agenda.slint
 msgid "Hidden calendars still sync and remind you."
 msgstr ""
+
+#: ui/components/calendar-agenda.slint ui/components/calendar.slint
+msgid "View details for {}"
+msgstr "檢視 {} 的詳細資料"
 
 #: ui/components/calendar-agenda.slint ui/components/calendar.slint
 #: ui/dialogs/calendar-files-dialog.slint
@@ -6317,10 +6435,6 @@ msgstr[0] "{n} 個活動"
 #: ui/components/calendar-agenda.slint ui/components/calendar.slint
 msgid "Cancelled"
 msgstr "已取消"
-
-#: ui/components/calendar-agenda.slint ui/components/calendar.slint
-msgid "View details for {}"
-msgstr "檢視 {} 的詳細資料"
 
 #: ui/components/calendar-agenda.slint
 msgid "Now · {}"
@@ -6739,7 +6853,7 @@ msgstr "對於重複活動，提醒選項會套用至整個系列。"
 msgid "DESCRIPTION"
 msgstr "說明"
 
-#: ui/components/calendar.slint
+#: ui/components/calendar.slint ui/components/email-composer.slint
 msgid "+{n} more"
 msgid_plural "+{n} more"
 msgstr[0] "+{n} 個"
@@ -6799,6 +6913,18 @@ msgstr "選取 {}"
 #: ui/components/calendar.slint
 msgid "MY CALENDARS"
 msgstr "我的行事曆"
+
+#: ui/components/calendar.slint
+#, fuzzy
+#| msgid "DESCRIPTION"
+msgid "SUBSCRIPTIONS"
+msgstr "說明"
+
+#: ui/components/calendar.slint
+#, fuzzy
+#| msgid "Subscription"
+msgid "Subscriptions"
+msgstr "訂閱"
 
 #: ui/components/calendar.slint
 msgid "Hide {}"
@@ -7278,9 +7404,51 @@ msgstr "檔案"
 msgid "Remove attachment"
 msgstr "移除附件"
 
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "New version available"
+msgid "No longer available"
+msgstr "有新版本可用"
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "Until downloaded"
+msgid "Not downloaded"
+msgstr "直到下載"
+
 #: ui/components/composer-actions.slint ui/views/files-view.slint
 msgid "Remove link"
 msgstr "移除連結"
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid ""
+#| "This message couldn't be downloaded. Check the connection and try again."
+msgid "One file couldn't be downloaded. Check the connection and try again."
+msgid_plural ""
+"{n} files couldn't be downloaded. Check the connection and try again."
+msgstr[0] "無法下載此郵件。請檢查連線後重試。"
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "Storage usage could not be calculated. Try again."
+msgid "One file couldn't be downloaded. Try again later."
+msgid_plural "{n} files couldn't be downloaded. Try again later."
+msgstr[0] "無法計算儲存空間使用量。請再試一次。"
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "Email template is no longer available."
+msgid "One file is no longer available and can't be added."
+msgid_plural "{n} files are no longer available and can't be added."
+msgstr[0] "郵件範本已不存在。"
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "The device was not added."
+msgid "One file was added."
+msgid_plural "{n} files were added."
+msgstr[0] "未新增裝置。"
 
 #: ui/components/composer-actions.slint
 msgid "Shrink photos"
@@ -7354,7 +7522,8 @@ msgstr "若未回覆則提醒我…"
 msgid "Request a read receipt"
 msgstr "要求讀取回條"
 
-#: ui/components/composer-actions.slint ui/views/mail-list-pane.slint
+#: ui/components/composer-actions.slint ui/list-columns.slint
+#: ui/views/mail-list-pane.slint
 msgid "High importance"
 msgstr "高重要性"
 
@@ -7587,13 +7756,17 @@ msgstr "簽名名稱，例如：公務"
 msgid "What is this email about?"
 msgstr "這封郵件的主旨是什麼？"
 
-#: ui/components/composer-find.slint
-#, fuzzy
-#| msgid "One accepted"
-#| msgid_plural "{n} accepted"
-msgid "One match replaced"
-msgid_plural "{n} matches replaced"
-msgstr[0] "{n} 人接受"
+#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
+msgid "Previous match"
+msgstr "上一個相符項"
+
+#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
+msgid "Next match"
+msgstr "下一個相符項"
+
+#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
+msgid "Close find"
+msgstr "關閉尋找"
 
 #: ui/components/composer-find.slint
 #, fuzzy
@@ -7607,22 +7780,18 @@ msgstr "沒有相符的標籤"
 msgid "Find and replace"
 msgstr "在訊息中尋找"
 
+#: ui/components/composer-find.slint
+#, fuzzy
+#| msgid "One accepted"
+#| msgid_plural "{n} accepted"
+msgid "One match replaced"
+msgid_plural "{n} matches replaced"
+msgstr[0] "{n} 人接受"
+
 #: ui/components/composer-find.slint ui/menu-bar.slint ui/shortcuts.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Find in message"
 msgstr "在訊息中尋找"
-
-#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
-msgid "Previous match"
-msgstr "上一個相符項"
-
-#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
-msgid "Next match"
-msgstr "下一個相符項"
-
-#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
-msgid "Close find"
-msgstr "關閉尋找"
 
 #: ui/components/composer-find.slint
 #, fuzzy
@@ -7806,12 +7975,34 @@ msgid "Add the quoted text back"
 msgstr "重新加入引用的文字"
 
 #: ui/components/email-composer.slint
+#, fuzzy
+#| msgid "Send without subject"
+msgid "Send without it"
+msgid_plural "Send without them"
+msgstr[0] "沒有主旨仍傳送"
+
+#: ui/components/email-composer.slint
+#, fuzzy
+#| msgid "Send without subject"
+msgid "Send without this file?"
+msgid_plural "Send without these {n} files?"
+msgstr[0] "沒有主旨仍傳送"
+
+#: ui/components/email-composer.slint
 msgid "Send without a subject?"
 msgstr "要在沒有主旨的情況下傳送嗎？"
 
 #: ui/components/email-composer.slint
 msgid "Did you mean to attach a file?"
 msgstr "您是否忘記附加檔案？"
+
+#: ui/components/email-composer.slint
+#, fuzzy
+#| msgid "Rule applied to one message."
+#| msgid_plural "Rule applied to {0} messages."
+msgid "It couldn't be added to the message."
+msgid_plural "They couldn't be added to the message."
+msgstr[0] "規則已套用至 {0} 封郵件。"
 
 #: ui/components/email-composer.slint
 msgid "People see the subject first, in their list of mail."
@@ -8374,7 +8565,8 @@ msgstr "智慧分類"
 
 #. A screen reader hears which file it is for.
 #: ui/components/label-row.slint ui/components/settings-components.slint
-#: ui/views/mail-list-pane.slint ui/views/transfers-page.slint
+#: ui/components/sidebar.slint ui/views/mail-list-pane.slint
+#: ui/views/transfers-page.slint
 msgid "{}, {}"
 msgstr "{}, {}"
 
@@ -8500,6 +8692,41 @@ msgstr "留空以保留目前的密碼"
 #: ui/components/mail-security-fields.slint
 msgid "Leave blank to use the account's"
 msgstr "留空以使用帳號的密碼"
+
+#: ui/components/mail-table.slint
+msgctxt "the head of a column in the mail list"
+msgid "{} column"
+msgstr ""
+
+#: ui/components/mail-table.slint ui/views/mail-list-pane.slint
+msgid "Columns"
+msgstr ""
+
+#: ui/components/mail-table.slint
+#, fuzzy
+#| msgid "Move to"
+msgid "Move left"
+msgstr "移至"
+
+#: ui/components/mail-table.slint
+#, fuzzy
+#| msgid "Move to"
+msgid "Move right"
+msgstr "移至"
+
+#: ui/components/mail-table.slint
+msgid "Wider"
+msgstr ""
+
+#: ui/components/mail-table.slint
+msgid "Narrower"
+msgstr ""
+
+#: ui/components/mail-table.slint
+#, fuzzy
+#| msgid "Hide calendars"
+msgid "Hide column"
+msgstr "隱藏行事曆"
 
 #: ui/components/notice-toast.slint
 msgid "Open draft"
@@ -9139,6 +9366,26 @@ msgid "Mark all as read…"
 msgstr "全部標示為已讀…"
 
 #: ui/components/sidebar-controls.slint
+#, fuzzy
+#| msgid "Add to favorites"
+msgid "Add to Favorites"
+msgstr "加入我的最愛"
+
+#: ui/components/sidebar-controls.slint
+#, fuzzy
+#| msgid "Remove from favorites"
+msgid "Remove from Favorites"
+msgstr "從我的最愛移除"
+
+#: ui/components/sidebar-controls.slint
+msgid "Move up"
+msgstr "上移"
+
+#: ui/components/sidebar-controls.slint
+msgid "Move down"
+msgstr "下移"
+
+#: ui/components/sidebar-controls.slint
 msgid "New subfolder"
 msgstr "新增子資料夾"
 
@@ -9189,14 +9436,6 @@ msgstr "從 {} 刪除標籤"
 #: ui/components/sidebar-controls.slint
 msgid "Edit saved search…"
 msgstr "編輯儲存的搜尋…"
-
-#: ui/components/sidebar-controls.slint
-msgid "Move up"
-msgstr "上移"
-
-#: ui/components/sidebar-controls.slint
-msgid "Move down"
-msgstr "下移"
 
 #: ui/components/sidebar-controls.slint
 msgid "Delete saved search…"
@@ -9272,6 +9511,13 @@ msgstr "尋找資料夾或標籤"
 #: ui/components/sidebar.slint
 msgid "Clear folder filter"
 msgstr "清除資料夾篩選"
+
+#: ui/components/sidebar.slint
+#, fuzzy
+#| msgid "Favorites"
+msgctxt "favorite folders"
+msgid "Favorites"
+msgstr "我的最愛"
 
 #: ui/components/sidebar.slint ui/views/contacts-view.slint
 #: ui/views/files-view.slint
@@ -9672,11 +9918,12 @@ msgstr "帳號、登入、簽名、設定檔與偏好設定"
 msgid "End-to-end encrypted: not even Flectar Mail can read it"
 msgstr "端對端加密：連 Flectar Mail 也無法讀取"
 
-#: ui/device-sync.slint
+#: ui/device-sync.slint ui/dialogs/calendar-subscription-dialog.slint
 msgid "Subscribe"
 msgstr "訂閱"
 
-#: ui/device-sync.slint ui/dialogs/settings-dialog.slint
+#: ui/device-sync.slint ui/dialogs/calendar-details-dialog.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Subscription"
 msgstr "訂閱"
 
@@ -10365,6 +10612,10 @@ msgstr "封鎖"
 msgid "Join meeting"
 msgstr "加入會議"
 
+#: ui/dialogs/calendar-details-dialog.slint
+msgid "COLOR"
+msgstr ""
+
 #: ui/dialogs/calendar-details-dialog.slint ui/views/contacts-view.slint
 msgid "EMAIL"
 msgstr "電子郵件"
@@ -10657,6 +10908,47 @@ msgid ""
 "The events of this calendar are saved to an ICS file, with their guests and "
 "notes."
 msgstr ""
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#, fuzzy
+#| msgid "Edit calendar"
+msgid "Subscribe to a calendar"
+msgstr "編輯行事曆"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Address, such as webcal://… or https://…"
+msgstr ""
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Public holidays in…"
+msgstr ""
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Public holidays come from Google."
+msgstr ""
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#, fuzzy
+#| msgid "Subject (optional)"
+msgid "Name (optional)"
+msgstr "主旨（選填）"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Username"
+msgstr "使用者名稱"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/network.slint
+#: ui/views/onboarding-view.slint
+msgid "Password"
+msgstr "密碼"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#, fuzzy
+#| msgid "Could not reach the company directory. Try again."
+msgid "Couldn't reach the calendar's server. Try again later."
+msgstr "無法連線到公司目錄。請重試。"
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Copy the sign-in link and open it in your browser."
@@ -12478,6 +12770,10 @@ msgid "Add invitations to my calendar"
 msgstr "將邀請加入我的行事曆"
 
 #: ui/dialogs/settings-dialog.slint
+msgid "subscribe calendar address webcal ics public holidays"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Remote images"
 msgstr "遠端圖片"
 
@@ -14234,10 +14530,6 @@ msgid "It asks GitHub, without any account or mail details."
 msgstr "它會向 GitHub 查詢，不會傳送任何帳號或郵件詳細資料。"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Check now"
-msgstr "立即檢查"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Credits"
 msgstr "製作群"
 
@@ -14342,10 +14634,6 @@ msgid ""
 msgstr "若要同步單一行事曆（例如共用信箱的行事曆），請輸入該行事曆本身的地址。"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Username"
-msgstr "使用者名稱"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Usually your email address"
 msgstr "通常是您的電子郵件地址"
 
@@ -14405,11 +14693,6 @@ msgstr "電子郵件地址或 DOMAIN\\name"
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Password, app password, or API token"
 msgstr "密碼、應用程式密碼或 API 權杖"
-
-#: ui/dialogs/settings-dialog.slint ui/network.slint
-#: ui/views/onboarding-view.slint
-msgid "Password"
-msgstr "密碼"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Password or app password"
@@ -15762,13 +16045,108 @@ msgstr ""
 "每個 Nextcloud 或 ownCloud 連結都會有專屬密碼，郵件中不會包含密碼，請您以其他"
 "方式告知對方。"
 
+#: ui/list-columns.slint ui/views/mail-list-pane.slint
+msgctxt "state of one message"
+msgid "Unread"
+msgstr "未讀"
+
+#: ui/list-columns.slint ui/mailbox-words.slint ui/views/mail-list-pane.slint
+msgid "Starred"
+msgstr "已加星號"
+
+#: ui/list-columns.slint ui/views/mail-list-pane.slint
+msgid "Has attachments"
+msgstr "含有附件"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgctxt "forwarded message header"
+#| msgid "To: {}"
+msgctxt "a column and what it says"
+msgid "{}: {}"
+msgstr "收件者：{}"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Star"
+msgctxt "mail column"
+msgid "Star"
+msgstr "加星號"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Important"
+msgctxt "mail column"
+msgid "Importance"
+msgstr "重要"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Attachments"
+msgctxt "mail column"
+msgid "Attachments"
+msgstr "附件"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Send"
+msgctxt "mail column"
+msgid "Sender"
+msgstr "傳送"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Recipient"
+msgctxt "mail column"
+msgid "Recipient"
+msgstr "收件者"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Subject"
+msgctxt "mail column"
+msgid "Subject"
+msgstr "主旨"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Date"
+msgctxt "mail column"
+msgid "Date"
+msgstr "日期"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Size"
+msgctxt "mail column"
+msgid "Size"
+msgstr "大小"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Account"
+msgctxt "mail column"
+msgid "Account"
+msgstr "帳號"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgctxt "kind of file"
+#| msgid "Folder"
+msgctxt "mail column"
+msgid "Folder"
+msgstr "資料夾"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Labels"
+msgctxt "mail column"
+msgid "Labels"
+msgstr "標籤"
+
 #: ui/mailbox-words.slint
 msgid "Inbox"
 msgstr "收件匣"
-
-#: ui/mailbox-words.slint ui/views/mail-list-pane.slint
-msgid "Starred"
-msgstr "已加星號"
 
 #: ui/mailbox-words.slint
 msgctxt "mailbox"
@@ -15976,6 +16354,10 @@ msgstr "郵件"
 msgctxt "menu in a Mac's menu bar"
 msgid "Message"
 msgstr "訊息"
+
+#: ui/menu-bar.slint ui/quick-reply.slint ui/views/mail-reading-pane.slint
+msgid "Continue editing"
+msgstr "繼續編輯"
 
 #: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-reading-pane.slint
 #, fuzzy
@@ -16293,10 +16675,6 @@ msgstr ""
 #| msgid "No reply"
 msgid "Your reply"
 msgstr "未回覆"
-
-#: ui/quick-reply.slint ui/views/mail-reading-pane.slint
-msgid "Continue editing"
-msgstr "繼續編輯"
 
 #: ui/quick-reply.slint
 #, fuzzy
@@ -16635,10 +17013,15 @@ msgid "Translation settings…"
 msgstr "翻譯設定…"
 
 #: ui/translation.slint
+#, fuzzy
+#| msgid ""
+#| "Translate messages in other languages with a service you choose. Nothing "
+#| "is sent until you translate a message, or ask for a language to be "
+#| "translated always."
 msgid ""
-"Translate messages in other languages with a service you choose. Nothing is "
-"sent until you translate a message, or ask for a language to be translated "
-"always."
+"Translate messages in other languages with a service you choose. None of "
+"your mail is sent until you translate a message, or ask for a language to be "
+"translated always."
 msgstr ""
 "使用您選擇的服務翻譯其他語言的訊息。在您翻譯訊息或要求一律翻譯某種語言之前，"
 "不會傳送任何內容。"
@@ -17543,10 +17926,6 @@ msgid "Unread"
 msgstr "未讀"
 
 #: ui/views/mail-list-pane.slint
-msgid "Has attachments"
-msgstr "含有附件"
-
-#: ui/views/mail-list-pane.slint
 msgid "Show folders"
 msgstr "顯示資料夾"
 
@@ -17557,6 +17936,24 @@ msgstr "隱藏資料夾"
 #: ui/views/mail-list-pane.slint
 msgid "An account can't check mail"
 msgstr "有帳號無法檢查郵件"
+
+#: ui/views/mail-list-pane.slint
+#, fuzzy
+#| msgid "Show tabs"
+msgid "Show as table"
+msgstr "顯示分頁"
+
+#: ui/views/mail-list-pane.slint
+#, fuzzy
+#| msgid "Open in a new window"
+msgid "Needs a wider window"
+msgstr "在新視窗中開啟"
+
+#: ui/views/mail-list-pane.slint
+#, fuzzy
+#| msgid "Show folders"
+msgid "Show every folder like this"
+msgstr "顯示資料夾"
 
 #: ui/views/mail-list-pane.slint
 msgid "Filter and sort mail"
@@ -17604,12 +18001,6 @@ msgstr "摘要會話"
 #| msgid "Close conversation"
 msgid "Ignore conversation"
 msgstr "關閉會話"
-
-#. Read out first for an unread message, as its dot comes first in the row.
-#: ui/views/mail-list-pane.slint
-msgctxt "state of one message"
-msgid "Unread"
-msgstr "未讀"
 
 #: ui/views/mail-list-pane.slint
 msgid "Profile: {}"
@@ -17700,6 +18091,13 @@ msgstr "來自 {} 的訊息"
 #: ui/views/mail-reading-pane.slint
 msgid "You"
 msgstr "您"
+
+#. On the card of a message that was written and not sent.
+#: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Drafts"
+msgid "Draft"
+msgstr "草稿"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Show who it was sent to"
@@ -18177,6 +18575,30 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "還原"
+
+#~ msgid "Reading the calendars…"
+#~ msgstr "正在讀取行事曆…"
+
+#~ msgid "The server did not accept the username or app password."
+#~ msgstr "伺服器不接受使用者名稱或應用程式密碼。"
+
+#~ msgid "Offline · retrying automatically"
+#~ msgstr "離線 · 正在自動重試"
+
+#~ msgid "Calendar sync error: {}"
+#~ msgstr "行事曆同步錯誤：{}"
+
+#~ msgid "Check now"
+#~ msgstr "立即檢查"
+
+#~ msgid "Could not attach the original's files: {}"
+#~ msgstr "無法附加原郵件的檔案：{}"
+
+#~ msgid "Could not attach a forwarded message: {}"
+#~ msgstr "無法附加轉寄的訊息：{}"
+
+#~ msgid "Remove {} to send the message."
+#~ msgstr "請移除 {} 以傳送郵件。"
 
 #~ msgid "Queued operation #{}. Reconnect and review it in Transfers."
 #~ msgstr "操作 #{} 已排入佇列。請重新連線並在「傳輸」中檢視。"

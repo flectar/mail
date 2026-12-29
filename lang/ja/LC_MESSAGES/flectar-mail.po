@@ -240,6 +240,7 @@ msgid "AI settings"
 msgstr "AI 設定"
 
 #: ui/ai-summary.slint ui/components/account-status.slint
+#: ui/components/composer-actions.slint ui/components/email-composer.slint
 #: ui/dialogs/settings-dialog.slint ui/folder-refusals.slint
 #: ui/translation.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
@@ -424,8 +425,8 @@ msgstr "依頼内容"
 msgid "Make it shorter, keeping what matters."
 msgstr "大事な内容を保ちながら短くする。"
 
-#: ui/ai.slint ui/app.slint ui/certificate-trust.slint
-#: ui/components/account-mail-preferences.slint
+#: ui/ai.slint ui/app.slint ui/calendar-subscriptions.slint
+#: ui/certificate-trust.slint ui/components/account-mail-preferences.slint
 #: ui/components/composer-actions.slint ui/components/composer-controls.slint
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 #: ui/dialogs/shortcut-editor.slint ui/link-services.slint
@@ -433,8 +434,9 @@ msgstr "大事な内容を保ちながら短くする。"
 msgid "Remove"
 msgstr "削除"
 
-#: ui/ai.slint ui/certificate-trust.slint ui/components/composer-controls.slint
-#: ui/older-encryption.slint ui/remote-images.slint ui/translation.slint
+#: ui/ai.slint ui/calendar-subscriptions.slint ui/certificate-trust.slint
+#: ui/components/composer-controls.slint ui/older-encryption.slint
+#: ui/remote-images.slint ui/translation.slint
 msgid "Remove {}"
 msgstr "{} を削除"
 
@@ -467,8 +469,7 @@ msgstr ""
 "Mail は AI による文章であることを明示します。また、AI が作成した文章は、送信"
 "するまで外部へ送信されません。"
 
-#: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
-#: ui/menu-bar.slint
+#: ui/app-icon.slint ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Orange"
 msgstr "オレンジ"
 
@@ -481,18 +482,18 @@ msgstr "グラファイト"
 msgid "Light"
 msgstr "ライト"
 
-#: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
-#: ui/menu-bar.slint ui/views/mail-reading-pane.slint
+#: ui/app-icon.slint ui/components/composer-actions.slint ui/menu-bar.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Blue"
 msgstr "青"
 
-#: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
+#: ui/app-icon.slint ui/components/composer-actions.slint
 #: ui/components/theme-editor.slint ui/menu-bar.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Green"
 msgstr "緑"
 
-#: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
+#: ui/app-icon.slint ui/components/composer-actions.slint
 #: ui/components/theme-editor.slint ui/menu-bar.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Purple"
@@ -924,8 +925,8 @@ msgstr[0] "{n}件のやり取り"
 msgid "New message"
 msgstr "新しいメール"
 
-#: ui/app.slint ui/reader-window.slint ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/app.slint ui/list-columns.slint ui/reader-window.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "(No subject)"
 msgstr "（件名なし）"
 
@@ -1262,12 +1263,14 @@ msgstr "確認用のルール変更を作成しました"
 
 #: ui/app.slint
 msgid "{} wrote this rule. Check it, and save it only if it's right."
-msgstr "{} がこのルールを作成しました。内容を確認し、正しい場合のみ保存してください。"
+msgstr ""
+"{} がこのルールを作成しました。内容を確認し、正しい場合のみ保存してください。"
 
 #: ui/app.slint
 msgid ""
 "{} wrote changes to this rule. Check it, and save it only if it's right."
-msgstr "{} がこのルールを変更しました。内容を確認し、正しい場合のみ保存してください。"
+msgstr ""
+"{} がこのルールを変更しました。内容を確認し、正しい場合のみ保存してください。"
 
 #: ui/app.slint
 msgid ""
@@ -1762,6 +1765,12 @@ msgstr "メール一覧の設定を保存できませんでした：{}"
 
 #: ui/app.slint
 msgid "Could not save the order of this list: {}"
+msgstr "このリストの順序を保存できませんでした：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not save the order of this list: {}"
+msgid "Could not save the columns of this list: {}"
 msgstr "このリストの順序を保存できませんでした：{}"
 
 #: ui/app.slint
@@ -2616,14 +2625,15 @@ msgstr "ローカルの連絡先ストレージはまだ起動中です…"
 #: ui/app.slint
 msgid "This contact was deleted meanwhile. Save it to add it as a new contact."
 msgstr ""
-"この連絡先はその間に削除されました。保存すると新しい連絡先として追加されます"
-"。"
+"この連絡先はその間に削除されました。保存すると新しい連絡先として追加されま"
+"す。"
 
 #: ui/app.slint
 msgid "Loading contacts…"
 msgstr "連絡先を読み込んでいます…"
 
 #: ui/app.slint ui/components/calendar-agenda.slint
+#: ui/components/calendar.slint
 msgid "Local calendar"
 msgstr "ローカルカレンダー"
 
@@ -2681,8 +2691,8 @@ msgstr "予定をインポートできませんでした：{}"
 msgid "Could not export the calendar: {}"
 msgstr "カレンダーをエクスポートできませんでした：{}"
 
-#: ui/app.slint ui/components/calendar.slint ui/components/tab-overview.slint
-#: ui/components/workspace-navigation.slint
+#: ui/app.slint ui/calendar-subscriptions.slint ui/components/calendar.slint
+#: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
 #: ui/dialogs/calendar-event-dialog.slint
 #: ui/dialogs/calendar-files-dialog.slint ui/dialogs/settings-dialog.slint
 #: ui/menu-bar.slint
@@ -3218,8 +3228,8 @@ msgstr "一部のメールを変更する権限がありません。"
 msgid ""
 "{} has no archive folder. To archive mail, create a folder named “{}” there."
 msgstr ""
-"{} にはアーカイブフォルダーがありません。メールをアーカイブするには、そこに「"
-"{}」という名前のフォルダーを作成してください。"
+"{} にはアーカイブフォルダーがありません。メールをアーカイブするには、そこに"
+"「{}」という名前のフォルダーを作成してください。"
 
 #: ui/app.slint
 msgid "Label added."
@@ -3336,13 +3346,9 @@ msgstr "テキストファイル"
 msgid "No folder to copy this mail to."
 msgstr "このメールのコピー先となるフォルダーはありません。"
 
-#: ui/app.slint
+#: ui/app.slint ui/components/composer-actions.slint
 msgid "Attaching the original's files…"
 msgstr "元のメールのファイルを添付しています…"
-
-#: ui/app.slint
-msgid "Could not attach the original's files: {}"
-msgstr "元のメールのファイルを添付できませんでした：{}"
 
 #: ui/app.slint
 msgid "Some of the original's files are over the 25 MB limit for attachments."
@@ -3668,7 +3674,8 @@ msgstr "メールを印刷できませんでした：{}"
 
 #: ui/app.slint
 msgid "This message is still loading. Print it again in a moment."
-msgstr "このメッセージはまだ読み込み中です。少し待ってからもう一度印刷してください。"
+msgstr ""
+"このメッセージはまだ読み込み中です。少し待ってからもう一度印刷してください。"
 
 #: ui/app.slint ui/views/mail-reading-pane.slint
 msgid "This message couldn't be downloaded."
@@ -3706,6 +3713,7 @@ msgstr ""
 "さい。"
 
 #: ui/app.slint ui/components/account-status.slint
+#: ui/components/composer-actions.slint
 msgid "Sign in again on this device to keep getting mail."
 msgstr "メールの受信を続けるには、このデバイスで再度サインインしてください。"
 
@@ -3783,7 +3791,7 @@ msgctxt "forwarded message header"
 msgid "Subject: {}"
 msgstr "件名：{}"
 
-#: ui/app.slint
+#: ui/app.slint ui/list-columns.slint
 msgctxt "forwarded message header"
 msgid "To: {}"
 msgstr "宛先：{}"
@@ -3841,10 +3849,6 @@ msgstr "画像を追加できませんでした：{}"
 msgid "Attaching the message…"
 msgid_plural "Attaching {0} messages…"
 msgstr[0] "{0}件のメールを添付中…"
-
-#: ui/app.slint
-msgid "Could not attach a forwarded message: {}"
-msgstr "転送するメールを添付できませんでした：{}"
 
 #: ui/app.slint
 msgid "{} isn't a PNG, JPEG, GIF or WebP image."
@@ -4086,10 +4090,6 @@ msgstr "{} まで利用可能"
 #: ui/app.slint
 msgid "password protected"
 msgstr "パスワード保護"
-
-#: ui/app.slint
-msgid "Remove {} to send the message."
-msgstr "メールを送信するには {} を削除してください。"
 
 #: ui/app.slint
 msgid "Files over the 25 MB limit go as links."
@@ -4498,7 +4498,8 @@ msgstr[0] "{n} 件の項目"
 msgid ""
 "This change waits for a connection. Once you are online again, resume it in "
 "Transfers."
-msgstr "この変更は接続待ちです。オンラインに戻ったら、「転送」で再開してください。"
+msgstr ""
+"この変更は接続待ちです。オンラインに戻ったら、「転送」で再開してください。"
 
 #: ui/app.slint
 msgid ""
@@ -4589,7 +4590,8 @@ msgstr "サーバーが応答する前にキャンセルされました。"
 
 #: ui/app.slint
 msgid "The upload was interrupted before it was sent. Choose the file again."
-msgstr "送信される前にアップロードが中断されました。ファイルを選び直してください。"
+msgstr ""
+"送信される前にアップロードが中断されました。ファイルを選び直してください。"
 
 #: ui/app.slint
 msgid "Mail is still starting. Try again shortly."
@@ -5213,6 +5215,136 @@ msgstr "自動返信は有効です"
 msgid "Turn off"
 msgstr "オフにする"
 
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Radicchio"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Cherry blossom"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Tomato"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Flamingo"
+msgstr ""
+
+#: ui/calendar-colors.slint
+#, fuzzy
+#| msgid "Change time"
+msgctxt "calendar color"
+msgid "Tangerine"
+msgstr "時刻を変更"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Pumpkin"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Mango"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Banana"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Citron"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Avocado"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Pistachio"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Sage"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Basil"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Eucalyptus"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Peacock"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Cobalt"
+msgstr ""
+
+#: ui/calendar-colors.slint
+#, fuzzy
+#| msgid "Blue"
+msgctxt "calendar color"
+msgid "Blueberry"
+msgstr "青"
+
+#: ui/calendar-colors.slint
+#, fuzzy
+#| msgid "Renderer"
+msgctxt "calendar color"
+msgid "Lavender"
+msgstr "レンダラー"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Wisteria"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Amethyst"
+msgstr ""
+
+#: ui/calendar-colors.slint
+#, fuzzy
+#| msgid "Graphite"
+msgctxt "calendar color"
+msgid "Grape"
+msgstr "グラファイト"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Cocoa"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Birch"
+msgstr ""
+
+#: ui/calendar-colors.slint
+#, fuzzy
+#| msgid "Graphite"
+msgctxt "calendar color"
+msgid "Graphite"
+msgstr "グラファイト"
+
 #: ui/calendars.slint
 msgid "Calendars of {}"
 msgstr "{} のカレンダー"
@@ -5237,10 +5369,6 @@ msgid ""
 msgstr ""
 "このアカウントのサーバーにあるカレンダーです。新しい予定はデフォルトのカレン"
 "ダーに保存され、同期しないカレンダーにのみある予定はサーバーに残ります。"
-
-#: ui/calendars.slint
-msgid "Reading the calendars…"
-msgstr "カレンダーを読み込んでいます…"
 
 #: ui/calendars.slint
 msgid "No calendars"
@@ -5279,6 +5407,7 @@ msgstr "「{}」の表示色を選択してください。"
 #: ui/device-sync.slint ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/calendar-event-dialog.slint
 #: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
 #: ui/dialogs/company-directory-dialog.slint
 #: ui/dialogs/contact-import-dialog.slint ui/dialogs/folder-dialog.slint
 #: ui/dialogs/import-dialog.slint ui/dialogs/oauth-setup-dialog.slint
@@ -5466,21 +5595,10 @@ msgid "Paused"
 msgstr "一時停止中"
 
 #: ui/components/account-calendars.slint ui/components/account-status.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "Sign-in required"
 msgstr "サインインが必要"
-
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
-msgid "The server did not accept the username or app password."
-msgstr "サーバーがユーザー名またはアプリパスワードを受け付けませんでした。"
-
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
-msgid "Offline · retrying automatically"
-msgstr "オフライン・自動的に再試行中"
-
-#: ui/components/account-calendars.slint
-msgid "Calendar sync error: {}"
-msgstr "カレンダーの同期エラー：{}"
 
 #: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
 msgid "Switch to JMAP"
@@ -6102,7 +6220,8 @@ msgstr "{}・自動的に再試行中"
 msgid "Account settings"
 msgstr "アカウント設定"
 
-#: ui/components/account-status.slint ui/views/files-view.slint
+#: ui/components/account-status.slint ui/components/composer-actions.slint
+#: ui/views/files-view.slint
 msgid "Sign in again"
 msgstr "再度サインイン"
 
@@ -6139,9 +6258,9 @@ msgid ""
 "Agents can read the accounts and folders you choose, their rules, your "
 "contacts and your calendars, and nothing more unless you allow it below."
 msgstr ""
-"エージェントは、選択したアカウントとフォルダーとそのルール、連絡先、"
-"カレンダーを読み取ることができます。以下で許可しない限り、それ以上は読み取れ"
-"ません。"
+"エージェントは、選択したアカウントとフォルダーとそのルール、連絡先、カレン"
+"ダーを読み取ることができます。以下で許可しない限り、それ以上は読み取れませ"
+"ん。"
 
 #: ui/components/agent-access-page.slint
 msgid "What agents can read"
@@ -6386,13 +6505,17 @@ msgid "Show calendars"
 msgstr "カレンダーを表示"
 
 #: ui/components/calendar-agenda.slint ui/components/theme-editor.slint
-#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/calendar-details-dialog.slint ui/dialogs/settings-dialog.slint
 msgid "Reset"
 msgstr "リセット"
 
 #: ui/components/calendar-agenda.slint
 msgid "Hidden calendars still sync and remind you."
 msgstr "非表示のカレンダーも同期され、通知されます。"
+
+#: ui/components/calendar-agenda.slint ui/components/calendar.slint
+msgid "View details for {}"
+msgstr "{} の詳細を表示"
 
 #: ui/components/calendar-agenda.slint ui/components/calendar.slint
 #: ui/dialogs/calendar-files-dialog.slint
@@ -6403,10 +6526,6 @@ msgstr[0] "{n}個の予定"
 #: ui/components/calendar-agenda.slint ui/components/calendar.slint
 msgid "Cancelled"
 msgstr "中止"
-
-#: ui/components/calendar-agenda.slint ui/components/calendar.slint
-msgid "View details for {}"
-msgstr "{} の詳細を表示"
 
 #: ui/components/calendar-agenda.slint
 msgid "Now · {}"
@@ -6839,7 +6958,7 @@ msgstr "繰り返し予定の場合、リマインダーの選択はシリーズ
 msgid "DESCRIPTION"
 msgstr "説明"
 
-#: ui/components/calendar.slint
+#: ui/components/calendar.slint ui/components/email-composer.slint
 msgid "+{n} more"
 msgid_plural "+{n} more"
 msgstr[0] "他 {n}件"
@@ -6899,6 +7018,18 @@ msgstr "{} を選択"
 #: ui/components/calendar.slint
 msgid "MY CALENDARS"
 msgstr "マイカレンダー"
+
+#: ui/components/calendar.slint
+#, fuzzy
+#| msgid "DESCRIPTION"
+msgid "SUBSCRIPTIONS"
+msgstr "説明"
+
+#: ui/components/calendar.slint
+#, fuzzy
+#| msgid "Subscription"
+msgid "Subscriptions"
+msgstr "サブスクリプション"
 
 #: ui/components/calendar.slint
 msgid "Hide {}"
@@ -7364,9 +7495,53 @@ msgstr "ファイル"
 msgid "Remove attachment"
 msgstr "添付ファイルを削除"
 
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "New version available"
+msgid "No longer available"
+msgstr "新しいバージョンがあります"
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "Until downloaded"
+msgid "Not downloaded"
+msgstr "ダウンロードするまで"
+
 #: ui/components/composer-actions.slint ui/views/files-view.slint
 msgid "Remove link"
 msgstr "リンクを削除"
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid ""
+#| "This message couldn't be downloaded. Check the connection and try again."
+msgid "One file couldn't be downloaded. Check the connection and try again."
+msgid_plural ""
+"{n} files couldn't be downloaded. Check the connection and try again."
+msgstr[0] ""
+"このメールをダウンロードできませんでした。接続を確認して、もう一度お試しくだ"
+"さい。"
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "Storage usage could not be calculated. Try again."
+msgid "One file couldn't be downloaded. Try again later."
+msgid_plural "{n} files couldn't be downloaded. Try again later."
+msgstr[0] "ストレージの使用量を計算できませんでした。もう一度お試しください。"
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "Email template is no longer available."
+msgid "One file is no longer available and can't be added."
+msgid_plural "{n} files are no longer available and can't be added."
+msgstr[0] "そのメールテンプレートは利用できなくなりました。"
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "The device was not added."
+msgid "One file was added."
+msgid_plural "{n} files were added."
+msgstr[0] "デバイスは追加されませんでした。"
 
 #: ui/components/composer-actions.slint
 msgid "Shrink photos"
@@ -7438,7 +7613,8 @@ msgstr "検索と置換…"
 msgid "Request a read receipt"
 msgstr "開封確認をリクエスト"
 
-#: ui/components/composer-actions.slint ui/views/mail-list-pane.slint
+#: ui/components/composer-actions.slint ui/list-columns.slint
+#: ui/views/mail-list-pane.slint
 msgid "High importance"
 msgstr "重要度：高"
 
@@ -7675,24 +7851,6 @@ msgstr "署名の名前（例：仕事用）"
 msgid "What is this email about?"
 msgstr "件名を入力"
 
-#: ui/components/composer-find.slint
-msgid "One match replaced"
-msgid_plural "{n} matches replaced"
-msgstr[0] "{n} 件を置換しました"
-
-#: ui/components/composer-find.slint
-msgid "No matches"
-msgstr "一致するものはありません"
-
-#: ui/components/composer-find.slint
-msgid "Find and replace"
-msgstr "検索と置換"
-
-#: ui/components/composer-find.slint ui/menu-bar.slint ui/shortcuts.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Find in message"
-msgstr "メール内を検索"
-
 #: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
 msgid "Previous match"
 msgstr "前の一致"
@@ -7704,6 +7862,24 @@ msgstr "次の一致"
 #: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
 msgid "Close find"
 msgstr "検索を閉じる"
+
+#: ui/components/composer-find.slint
+msgid "No matches"
+msgstr "一致するものはありません"
+
+#: ui/components/composer-find.slint
+msgid "Find and replace"
+msgstr "検索と置換"
+
+#: ui/components/composer-find.slint
+msgid "One match replaced"
+msgid_plural "{n} matches replaced"
+msgstr[0] "{n} 件を置換しました"
+
+#: ui/components/composer-find.slint ui/menu-bar.slint ui/shortcuts.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Find in message"
+msgstr "メール内を検索"
 
 #: ui/components/composer-find.slint
 msgid "Replace with"
@@ -7880,12 +8056,33 @@ msgid "Add the quoted text back"
 msgstr "引用テキストを再び追加"
 
 #: ui/components/email-composer.slint
+#, fuzzy
+#| msgid "Send without subject"
+msgid "Send without it"
+msgid_plural "Send without them"
+msgstr[0] "件名なしで送信"
+
+#: ui/components/email-composer.slint
+#, fuzzy
+#| msgid "Send without subject"
+msgid "Send without this file?"
+msgid_plural "Send without these {n} files?"
+msgstr[0] "件名なしで送信"
+
+#: ui/components/email-composer.slint
 msgid "Send without a subject?"
 msgstr "件名なしで送信しますか？"
 
 #: ui/components/email-composer.slint
 msgid "Did you mean to attach a file?"
 msgstr "ファイルを添付し忘れていませんか？"
+
+#: ui/components/email-composer.slint
+#, fuzzy
+#| msgid "Nothing you shared could be added to this message."
+msgid "It couldn't be added to the message."
+msgid_plural "They couldn't be added to the message."
+msgstr[0] "共有したものはどれもこのメッセージに追加できませんでした。"
 
 #: ui/components/email-composer.slint
 msgid "People see the subject first, in their list of mail."
@@ -8451,7 +8648,8 @@ msgstr "スマートカテゴリ"
 
 #. A screen reader hears which file it is for.
 #: ui/components/label-row.slint ui/components/settings-components.slint
-#: ui/views/mail-list-pane.slint ui/views/transfers-page.slint
+#: ui/components/sidebar.slint ui/views/mail-list-pane.slint
+#: ui/views/transfers-page.slint
 msgid "{}, {}"
 msgstr "{}、{}"
 
@@ -8579,6 +8777,41 @@ msgstr "空欄にすると現在のものを維持します"
 #: ui/components/mail-security-fields.slint
 msgid "Leave blank to use the account's"
 msgstr "空欄にするとアカウントのものを使用します"
+
+#: ui/components/mail-table.slint
+msgctxt "the head of a column in the mail list"
+msgid "{} column"
+msgstr ""
+
+#: ui/components/mail-table.slint ui/views/mail-list-pane.slint
+msgid "Columns"
+msgstr ""
+
+#: ui/components/mail-table.slint
+#, fuzzy
+#| msgid "Move to"
+msgid "Move left"
+msgstr "移動先"
+
+#: ui/components/mail-table.slint
+#, fuzzy
+#| msgid "Move to"
+msgid "Move right"
+msgstr "移動先"
+
+#: ui/components/mail-table.slint
+msgid "Wider"
+msgstr ""
+
+#: ui/components/mail-table.slint
+msgid "Narrower"
+msgstr ""
+
+#: ui/components/mail-table.slint
+#, fuzzy
+#| msgid "Hide calendars"
+msgid "Hide column"
+msgstr "カレンダーを非表示"
 
 #: ui/components/notice-toast.slint
 msgid "Open draft"
@@ -9241,6 +9474,26 @@ msgid "Mark all as read…"
 msgstr "すべて既読にする…"
 
 #: ui/components/sidebar-controls.slint
+#, fuzzy
+#| msgid "Add to favorites"
+msgid "Add to Favorites"
+msgstr "お気に入りに追加"
+
+#: ui/components/sidebar-controls.slint
+#, fuzzy
+#| msgid "Remove from favorites"
+msgid "Remove from Favorites"
+msgstr "お気に入りから削除"
+
+#: ui/components/sidebar-controls.slint
+msgid "Move up"
+msgstr "上へ移動"
+
+#: ui/components/sidebar-controls.slint
+msgid "Move down"
+msgstr "下へ移動"
+
+#: ui/components/sidebar-controls.slint
 msgid "New subfolder"
 msgstr "新しいフォルダー"
 
@@ -9291,14 +9544,6 @@ msgstr "{} からラベルを削除"
 #: ui/components/sidebar-controls.slint
 msgid "Edit saved search…"
 msgstr "保存済み検索を編集…"
-
-#: ui/components/sidebar-controls.slint
-msgid "Move up"
-msgstr "上へ移動"
-
-#: ui/components/sidebar-controls.slint
-msgid "Move down"
-msgstr "下へ移動"
 
 #: ui/components/sidebar-controls.slint
 msgid "Delete saved search…"
@@ -9374,6 +9619,13 @@ msgstr "フォルダーやラベルを検索"
 #: ui/components/sidebar.slint
 msgid "Clear folder filter"
 msgstr "フォルダーフィルターをクリア"
+
+#: ui/components/sidebar.slint
+#, fuzzy
+#| msgid "Favorites"
+msgctxt "favorite folders"
+msgid "Favorites"
+msgstr "お気に入り"
 
 #: ui/components/sidebar.slint ui/views/contacts-view.slint
 #: ui/views/files-view.slint
@@ -9772,11 +10024,12 @@ msgstr "アカウント、サインイン、署名、プロファイル、設定
 msgid "End-to-end encrypted: not even Flectar Mail can read it"
 msgstr "エンドツーエンドで暗号化：Flectar Mail にも読めません"
 
-#: ui/device-sync.slint
+#: ui/device-sync.slint ui/dialogs/calendar-subscription-dialog.slint
 msgid "Subscribe"
 msgstr "登録する"
 
-#: ui/device-sync.slint ui/dialogs/settings-dialog.slint
+#: ui/device-sync.slint ui/dialogs/calendar-details-dialog.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Subscription"
 msgstr "サブスクリプション"
 
@@ -10505,6 +10758,10 @@ msgstr "ブロック"
 msgid "Join meeting"
 msgstr "会議に参加"
 
+#: ui/dialogs/calendar-details-dialog.slint
+msgid "COLOR"
+msgstr ""
+
 #: ui/dialogs/calendar-details-dialog.slint ui/views/contacts-view.slint
 msgid "EMAIL"
 msgstr "メール"
@@ -10785,8 +11042,8 @@ msgid ""
 "Events the calendar already has stay as they are. Guests aren't imported, so "
 "nobody gets an email."
 msgstr ""
-"カレンダーにすでにある予定はそのまま残ります。ゲストはインポートされないため"
-"、メールは送信されません。"
+"カレンダーにすでにある予定はそのまま残ります。ゲストはインポートされないた"
+"め、メールは送信されません。"
 
 #: ui/dialogs/calendar-files-dialog.slint
 msgid ""
@@ -10802,7 +11059,49 @@ msgstr ""
 msgid ""
 "The events of this calendar are saved to an ICS file, with their guests and "
 "notes."
-msgstr "このカレンダーの予定は、ゲストとメモとともに ICS ファイルに保存されます。"
+msgstr ""
+"このカレンダーの予定は、ゲストとメモとともに ICS ファイルに保存されます。"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#, fuzzy
+#| msgid "Export a calendar"
+msgid "Subscribe to a calendar"
+msgstr "カレンダーをエクスポート"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Address, such as webcal://… or https://…"
+msgstr ""
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Public holidays in…"
+msgstr ""
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Public holidays come from Google."
+msgstr ""
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#, fuzzy
+#| msgid "Subject (optional)"
+msgid "Name (optional)"
+msgstr "件名（省略可）"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Username"
+msgstr "ユーザー名"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/network.slint
+#: ui/views/onboarding-view.slint
+msgid "Password"
+msgstr "パスワード"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#, fuzzy
+#| msgid "Could not reach the company directory. Try again."
+msgid "Couldn't reach the calendar's server. Try again later."
+msgstr "会社のディレクトリに接続できませんでした。もう一度お試しください。"
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Copy the sign-in link and open it in your browser."
@@ -12703,6 +13002,10 @@ msgid "Add invitations to my calendar"
 msgstr "招待をカレンダーに追加"
 
 #: ui/dialogs/settings-dialog.slint
+msgid "subscribe calendar address webcal ics public holidays"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Remote images"
 msgstr "リモート画像"
 
@@ -14588,10 +14891,6 @@ msgid "It asks GitHub, without any account or mail details."
 msgstr "アカウントやメールの情報を一切送らずに GitHub に問い合わせます。"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Check now"
-msgstr "今すぐ確認"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Credits"
 msgstr "クレジット"
 
@@ -14700,10 +14999,6 @@ msgstr ""
 "レンダー自体のアドレスを入力してください。"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Username"
-msgstr "ユーザー名"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Usually your email address"
 msgstr "通常はメールアドレス"
 
@@ -14764,11 +15059,6 @@ msgstr "メールアドレスまたは DOMAIN\\name"
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Password, app password, or API token"
 msgstr "パスワード、アプリパスワード、または API トークン"
-
-#: ui/dialogs/settings-dialog.slint ui/network.slint
-#: ui/views/onboarding-view.slint
-msgid "Password"
-msgstr "パスワード"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Password or app password"
@@ -16206,13 +16496,108 @@ msgstr ""
 "Nextcloud または ownCloud の各リンクには固有のパスワードが設定されます。メー"
 "ルには含まれないため、別の方法で伝えてください。"
 
+#: ui/list-columns.slint ui/views/mail-list-pane.slint
+msgctxt "state of one message"
+msgid "Unread"
+msgstr "未読"
+
+#: ui/list-columns.slint ui/mailbox-words.slint ui/views/mail-list-pane.slint
+msgid "Starred"
+msgstr "スター付き"
+
+#: ui/list-columns.slint ui/views/mail-list-pane.slint
+msgid "Has attachments"
+msgstr "添付ファイルあり"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgctxt "forwarded message header"
+#| msgid "To: {}"
+msgctxt "a column and what it says"
+msgid "{}: {}"
+msgstr "宛先：{}"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Star"
+msgctxt "mail column"
+msgid "Star"
+msgstr "スターを付ける"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Important"
+msgctxt "mail column"
+msgid "Importance"
+msgstr "重要"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Attachments"
+msgctxt "mail column"
+msgid "Attachments"
+msgstr "添付ファイル"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Send"
+msgctxt "mail column"
+msgid "Sender"
+msgstr "送信"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Recipient"
+msgctxt "mail column"
+msgid "Recipient"
+msgstr "受信者"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Subject"
+msgctxt "mail column"
+msgid "Subject"
+msgstr "件名"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Date"
+msgctxt "mail column"
+msgid "Date"
+msgstr "日付"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Size"
+msgctxt "mail column"
+msgid "Size"
+msgstr "サイズ"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Account"
+msgctxt "mail column"
+msgid "Account"
+msgstr "アカウント"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgctxt "kind of file"
+#| msgid "Folder"
+msgctxt "mail column"
+msgid "Folder"
+msgstr "フォルダー"
+
+#: ui/list-columns.slint
+#, fuzzy
+#| msgid "Labels"
+msgctxt "mail column"
+msgid "Labels"
+msgstr "ラベル"
+
 #: ui/mailbox-words.slint
 msgid "Inbox"
 msgstr "受信トレイ"
-
-#: ui/mailbox-words.slint ui/views/mail-list-pane.slint
-msgid "Starred"
-msgstr "スター付き"
 
 #: ui/mailbox-words.slint
 msgctxt "mailbox"
@@ -16386,6 +16771,10 @@ msgstr "メールボックス"
 msgctxt "menu in a Mac's menu bar"
 msgid "Message"
 msgstr "メール"
+
+#: ui/menu-bar.slint ui/quick-reply.slint ui/views/mail-reading-pane.slint
+msgid "Continue editing"
+msgstr "編集を続ける"
 
 #: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-reading-pane.slint
 msgid "Reply to list"
@@ -16713,10 +17102,6 @@ msgstr ""
 #: ui/quick-reply.slint
 msgid "Your reply"
 msgstr "あなたの返信"
-
-#: ui/quick-reply.slint ui/views/mail-reading-pane.slint
-msgid "Continue editing"
-msgstr "編集を続ける"
 
 #: ui/quick-reply.slint
 msgid "Write a reply"
@@ -17054,10 +17439,15 @@ msgid "Translation settings…"
 msgstr "翻訳の設定…"
 
 #: ui/translation.slint
+#, fuzzy
+#| msgid ""
+#| "Translate messages in other languages with a service you choose. Nothing "
+#| "is sent until you translate a message, or ask for a language to be "
+#| "translated always."
 msgid ""
-"Translate messages in other languages with a service you choose. Nothing is "
-"sent until you translate a message, or ask for a language to be translated "
-"always."
+"Translate messages in other languages with a service you choose. None of "
+"your mail is sent until you translate a message, or ask for a language to be "
+"translated always."
 msgstr ""
 "選択したサービスで他の言語のメールを翻訳します。メールを翻訳するか、言語を常"
 "に翻訳するよう設定するまで、何も送信されません。"
@@ -17087,9 +17477,8 @@ msgid ""
 "Microsoft Translator translates with your Azure Translator key and receives "
 "the text you translate. It doesn't store the text or use it for training."
 msgstr ""
-"Microsoft Translator は Azure Translator のキーを使用して翻訳し、翻訳する"
-"テキストを受け取ります。テキストは保存されず、トレーニングにも使用されません"
-"。"
+"Microsoft Translator は Azure Translator のキーを使用して翻訳し、翻訳するテキ"
+"ストを受け取ります。テキストは保存されず、トレーニングにも使用されません。"
 
 #: ui/translation.slint
 msgid ""
@@ -17973,10 +18362,6 @@ msgid "Unread"
 msgstr "未読"
 
 #: ui/views/mail-list-pane.slint
-msgid "Has attachments"
-msgstr "添付ファイルあり"
-
-#: ui/views/mail-list-pane.slint
 msgid "Show folders"
 msgstr "フォルダーを表示"
 
@@ -17987,6 +18372,24 @@ msgstr "フォルダーを非表示"
 #: ui/views/mail-list-pane.slint
 msgid "An account can't check mail"
 msgstr "メールを確認できないアカウントがあります"
+
+#: ui/views/mail-list-pane.slint
+#, fuzzy
+#| msgid "Show tabs"
+msgid "Show as table"
+msgstr "タブを表示"
+
+#: ui/views/mail-list-pane.slint
+#, fuzzy
+#| msgid "Open in a new window"
+msgid "Needs a wider window"
+msgstr "新しいウィンドウで開く"
+
+#: ui/views/mail-list-pane.slint
+#, fuzzy
+#| msgid "Show folders"
+msgid "Show every folder like this"
+msgstr "フォルダーを表示"
 
 #: ui/views/mail-list-pane.slint
 msgid "Filter and sort mail"
@@ -18030,12 +18433,6 @@ msgstr "会話の無視を停止"
 #: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "Ignore conversation"
 msgstr "会話を無視"
-
-#. Read out first for an unread message, as its dot comes first in the row.
-#: ui/views/mail-list-pane.slint
-msgctxt "state of one message"
-msgid "Unread"
-msgstr "未読"
 
 #: ui/views/mail-list-pane.slint
 msgid "Profile: {}"
@@ -18122,6 +18519,13 @@ msgstr "{}からのメール"
 #: ui/views/mail-reading-pane.slint
 msgid "You"
 msgstr "自分"
+
+#. On the card of a message that was written and not sent.
+#: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Drafts"
+msgid "Draft"
+msgstr "下書き"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Show who it was sent to"
@@ -18587,12 +18991,36 @@ msgid ""
 "A change that needs review may have gone through. Look in your storage "
 "before you make it again."
 msgstr ""
-"確認が必要な変更がすでに適用された可能性があります。もう一度行う前に、"
-"ストレージを確認してください。"
+"確認が必要な変更がすでに適用された可能性があります。もう一度行う前に、スト"
+"レージを確認してください。"
 
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "元に戻す"
+
+#~ msgid "Reading the calendars…"
+#~ msgstr "カレンダーを読み込んでいます…"
+
+#~ msgid "The server did not accept the username or app password."
+#~ msgstr "サーバーがユーザー名またはアプリパスワードを受け付けませんでした。"
+
+#~ msgid "Offline · retrying automatically"
+#~ msgstr "オフライン・自動的に再試行中"
+
+#~ msgid "Calendar sync error: {}"
+#~ msgstr "カレンダーの同期エラー：{}"
+
+#~ msgid "Check now"
+#~ msgstr "今すぐ確認"
+
+#~ msgid "Could not attach the original's files: {}"
+#~ msgstr "元のメールのファイルを添付できませんでした：{}"
+
+#~ msgid "Could not attach a forwarded message: {}"
+#~ msgstr "転送するメールを添付できませんでした：{}"
+
+#~ msgid "Remove {} to send the message."
+#~ msgstr "メールを送信するには {} を削除してください。"
 
 #~ msgid "Queued operation #{}. Reconnect and review it in Transfers."
 #~ msgstr ""
