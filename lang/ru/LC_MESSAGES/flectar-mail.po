@@ -1177,6 +1177,12 @@ msgid "Link preference saved."
 msgstr "Настройка ссылок сохранена."
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Cleanup preference saved."
+msgid "Reply preference saved."
+msgstr "Настройка очистки сохранена."
+
+#: ui/app.slint
 msgid "Shortcut preference saved."
 msgstr "Настройка горячих клавиш сохранена."
 
@@ -1259,6 +1265,45 @@ msgstr "Изменены метки сообщений"
 #: ui/app.slint
 msgid "Asked to send a draft"
 msgstr "Запрошена отправка черновика"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Listed labels"
+msgid "Listed rules"
+msgstr "Просмотрен список меток"
+
+#: ui/app.slint
+msgid "Counted the mail a rule matches"
+msgstr ""
+
+#: ui/app.slint
+msgid "Wrote a rule for you to check"
+msgstr ""
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Create and manage mailboxes for your team"
+msgid "Wrote a change to a rule for you to check"
+msgstr "Создавайте почтовые ящики для команды и управляйте ими"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid ""
+#| "{} asked to send this message. Check it, and send it only if it's right."
+msgid "{} wrote this rule. Check it, and save it only if it's right."
+msgstr ""
+"{} запросил(а) отправку этого сообщения. Проверьте его и отправляйте, только "
+"если всё верно."
+
+#: ui/app.slint
+#, fuzzy
+#| msgid ""
+#| "{} asked to send this message. Check it, and send it only if it's right."
+msgid ""
+"{} wrote changes to this rule. Check it, and save it only if it's right."
+msgstr ""
+"{} запросил(а) отправку этого сообщения. Проверьте его и отправляйте, только "
+"если всё верно."
 
 #: ui/app.slint
 msgid ""
@@ -1429,6 +1474,12 @@ msgstr "Не удалось сохранить настройку обновле
 
 #: ui/app.slint
 msgid "Could not save the link preference: {}"
+msgstr "Не удалось сохранить настройку ссылок: {}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not save the link preference: {}"
+msgid "Could not save the reply preference: {}"
 msgstr "Не удалось сохранить настройку ссылок: {}"
 
 #: ui/app.slint
@@ -2904,6 +2955,13 @@ msgid "The AI server found nothing to change."
 msgstr "ИИ-сервер не нашёл, что изменить."
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Changed by AI. Check it before you send it. Undo restores your text."
+msgid ""
+"Translated into {}. Check it before you send it. Undo restores your text."
+msgstr "Изменено ИИ. Проверьте перед отправкой. Отмена вернёт ваш текст."
+
+#: ui/app.slint
 msgid "System language"
 msgstr "Системный язык"
 
@@ -2942,6 +3000,10 @@ msgid "Event saved on this device only. It will not sync to a calendar server."
 msgstr ""
 "Событие сохранено только на этом устройстве. Оно не будет синхронизироваться "
 "с сервером календаря."
+
+#: ui/app.slint
+msgid "Event saved in a calendar you've hidden."
+msgstr ""
 
 #: ui/app.slint
 msgid "Event saved. Changes are queued for its calendar server."
@@ -3767,6 +3829,16 @@ msgid "Could not print message: {}"
 msgstr "Не удалось напечатать сообщение: {}"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "This message is too long to translate."
+msgid "This message is still loading. Print it again in a moment."
+msgstr "Это сообщение слишком длинное для перевода."
+
+#: ui/app.slint ui/views/mail-reading-pane.slint
+msgid "This message couldn't be downloaded."
+msgstr "Не удалось скачать это сообщение."
+
+#: ui/app.slint
 msgid "Opened the message in your browser."
 msgstr "Сообщение открыто в браузере."
 
@@ -3789,10 +3861,6 @@ msgstr "Только черновики можно снова открыть д�
 #: ui/app.slint
 msgid "Could not open draft: {}"
 msgstr "Не удалось открыть черновик: {}"
-
-#: ui/app.slint ui/views/mail-reading-pane.slint
-msgid "This message couldn't be downloaded."
-msgstr "Не удалось скачать это сообщение."
 
 #: ui/app.slint ui/views/mail-reading-pane.slint
 msgid ""
@@ -4473,6 +4541,15 @@ msgstr ""
 "В этой копии приложения нельзя войти в Gmail через Google. Добавьте его с "
 "паролем приложения Google."
 
+#: ui/app.slint ui/dialogs/settings-dialog.slint
+msgid ""
+"Gmail can’t sign in with Google in this copy of the app. To use this account "
+"here, remove it and add it again with a Google app password."
+msgstr ""
+"В этой копии приложения нельзя войти в Gmail через Google. Чтобы "
+"использовать здесь эту учётную запись, удалите её и добавьте снова с паролем "
+"приложения Google."
+
 #: ui/app.slint
 msgid "Choose Gmail or Outlook OAuth."
 msgstr "Выберите OAuth Gmail или Outlook."
@@ -4599,10 +4676,10 @@ msgstr[1] "{n} элемента"
 msgstr[2] "{n} элементов"
 
 #: ui/app.slint
-msgid "Queued operation #{}. Reconnect and review it in Transfers."
+msgid ""
+"This change waits for a connection. Once you are online again, resume it in "
+"Transfers."
 msgstr ""
-"Операция #{} в очереди. Восстановите подключение и проверьте её в разделе "
-"«Передачи»."
 
 #: ui/app.slint
 msgid ""
@@ -4665,6 +4742,32 @@ msgid ""
 msgstr ""
 "Отменено. Обновите хранилище, прежде чем повторить попытку: изменение на "
 "сервере могло завершиться."
+
+#: ui/app.slint
+msgid ""
+"The storage has changed in the meantime. Dismiss this and make the change "
+"again."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Files couldn't check what is in this folder now. Dismiss this and delete the "
+"folder while connected."
+msgstr ""
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "The last day comes before the first."
+msgid "The app was closed before the server answered."
+msgstr "Последний день раньше первого."
+
+#: ui/app.slint
+msgid "Cancelled before the server answered."
+msgstr ""
+
+#: ui/app.slint
+msgid "The upload was interrupted before it was sent. Choose the file again."
+msgstr ""
 
 #: ui/app.slint
 msgid "Mail is still starting. Try again shortly."
@@ -5403,7 +5506,7 @@ msgstr "Выберите цвет, которым отображается «{}�
 #: ui/dialogs/unsubscribe-dialog.slint ui/link-services.slint ui/network.slint
 #: ui/older-encryption.slint ui/remote-images.slint ui/shared-mailboxes.slint
 #: ui/translation.slint ui/views/files-view.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/views/mail-reading-pane.slint ui/views/transfers-page.slint
 msgid "Cancel"
 msgstr "Отмена"
 
@@ -5637,7 +5740,8 @@ msgstr "Приглашения на созданные здесь события
 #: ui/dialogs/settings-dialog.slint ui/dialogs/shortcut-editor.slint
 #: ui/dialogs/store-damage-dialog.slint ui/dialogs/unsubscribe-dialog.slint
 #: ui/dialogs/when-dialog.slint ui/folder-roles.slint ui/shared-mailboxes.slint
-#: ui/views/files-view.slint ui/window-chrome.slint
+#: ui/views/files-view.slint ui/views/transfers-page.slint
+#: ui/window-chrome.slint
 msgid "Close"
 msgstr "Закрыть"
 
@@ -5819,9 +5923,9 @@ msgstr ""
 "принял ли он последнее сообщение."
 
 #: ui/components/account-mail-preferences.slint
-#: ui/dialogs/settings-dialog.slint ui/remote-images.slint
-#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
-#: ui/views/onboarding-view.slint
+#: ui/components/gmail-app-password.slint ui/dialogs/settings-dialog.slint
+#: ui/remote-images.slint ui/shared-mailboxes.slint
+#: ui/views/contacts-view.slint ui/views/onboarding-view.slint
 msgid "Email address"
 msgstr "Адрес электронной почты"
 
@@ -6254,9 +6358,13 @@ msgid "Let AI agents read your mail"
 msgstr "Разрешить ИИ-агентам читать вашу почту"
 
 #: ui/components/agent-access-page.slint
+#, fuzzy
+#| msgid ""
+#| "Agents can read the accounts and folders you choose, your contacts and "
+#| "your calendars, and nothing more unless you allow it below."
 msgid ""
-"Agents can read the accounts and folders you choose, your contacts and your "
-"calendars, and nothing more unless you allow it below."
+"Agents can read the accounts and folders you choose, their rules, your "
+"contacts and your calendars, and nothing more unless you allow it below."
 msgstr ""
 "Агенты могут читать выбранные вами аккаунты и папки, ваши контакты и "
 "календари, и ничего больше, если вы не разрешите больше ниже."
@@ -6363,6 +6471,24 @@ msgstr "Запрашивать отправку"
 msgid ""
 "Agents can ask to send a draft. It opens for you to check, and only you can "
 "send it."
+msgstr ""
+"Агенты могут запросить отправку черновика. Он откроется для вашей проверки, "
+"и отправить его можете только вы."
+
+#: ui/components/agent-access-page.slint
+#, fuzzy
+#| msgid "Edit rule"
+msgid "Write rules"
+msgstr "Изменить правило"
+
+#: ui/components/agent-access-page.slint
+#, fuzzy
+#| msgid ""
+#| "Agents can ask to send a draft. It opens for you to check, and only you "
+#| "can send it."
+msgid ""
+"Agents can write new rules and changes to your rules. Each one opens for you "
+"to check, and it runs only after you save it."
 msgstr ""
 "Агенты могут запросить отправку черновика. Он откроется для вашей проверки, "
 "и отправить его можете только вы."
@@ -6498,8 +6624,8 @@ msgid "Reset"
 msgstr "Сбросить"
 
 #: ui/components/calendar-agenda.slint
-msgid "Filters only affect this agenda."
-msgstr "Фильтры действуют только в этом расписании."
+msgid "Hidden calendars still sync and remind you."
+msgstr ""
 
 #: ui/components/calendar-agenda.slint ui/components/calendar.slint
 #: ui/dialogs/calendar-files-dialog.slint
@@ -6525,7 +6651,7 @@ msgstr "Сейчас · {}"
 msgid "Nothing else is scheduled this month."
 msgstr "В этом месяце больше ничего не запланировано."
 
-#: ui/components/calendar-agenda.slint
+#: ui/components/calendar-agenda.slint ui/components/calendar.slint
 msgid "No events match your filters"
 msgstr "Нет событий, соответствующих фильтрам"
 
@@ -7533,16 +7659,17 @@ msgstr[2] "{n} фотографий, {0}"
 msgid "Save signature"
 msgstr "Сохранить подпись"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/quick-reply.slint
 msgid "Sending…"
 msgstr "Отправка…"
 
 #: ui/components/composer-actions.slint ui/dialogs/calendar-event-dialog.slint
-#: ui/menu-bar.slint
+#: ui/menu-bar.slint ui/quick-reply.slint
 msgid "Send"
 msgstr "Отправить"
 
 #: ui/components/composer-actions.slint ui/dialogs/when-dialog.slint
+#: ui/quick-reply.slint
 msgid "Schedule send"
 msgstr "Отложенная отправка"
 
@@ -7572,6 +7699,12 @@ msgstr "Изменить напоминание…"
 
 #: ui/components/composer-actions.slint ui/views/mail-reading-pane.slint
 msgid "Remind me if no reply…"
+msgstr "Напомнить, если нет ответа…"
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "Remind me if no reply…"
+msgid "Find and replace…"
 msgstr "Напомнить, если нет ответа…"
 
 #: ui/components/composer-actions.slint
@@ -7718,13 +7851,13 @@ msgstr "Выбрать {} из каталога компании"
 msgid "Edit address"
 msgstr "Изменить адрес"
 
-#: ui/components/composer-fields.slint ui/menu-bar.slint ui/shortcuts.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint ui/quick-reply.slint
+#: ui/shortcuts.slint ui/views/mail-reading-pane.slint
 msgid "Reply"
 msgstr "Ответить"
 
-#: ui/components/composer-fields.slint ui/menu-bar.slint ui/shortcuts.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint ui/quick-reply.slint
+#: ui/shortcuts.slint ui/views/mail-reading-pane.slint
 msgid "Reply all"
 msgstr "Ответить всем"
 
@@ -7755,6 +7888,7 @@ msgid "Maximize"
 msgstr "Развернуть"
 
 #: ui/components/composer-fields.slint ui/dialogs/settings-dialog.slint
+#: ui/quick-reply.slint
 msgid "Open in a new window"
 msgstr "Открыть в новом окне"
 
@@ -7767,7 +7901,7 @@ msgid "Choose another address…"
 msgstr "Выбрать другой адрес…"
 
 #: ui/components/composer-fields.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/quick-reply.slint ui/views/mail-reading-pane.slint
 msgid "From"
 msgstr "От кого"
 
@@ -7784,7 +7918,7 @@ msgid "OpenPGP: digitally signed, not encrypted"
 msgstr "OpenPGP: подписано цифровой подписью, не зашифровано"
 
 #: ui/components/composer-fields.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/quick-reply.slint ui/views/mail-reading-pane.slint
 msgid "To"
 msgstr "Кому"
 
@@ -7813,6 +7947,64 @@ msgstr "Название подписи, например «Работа»"
 #: ui/components/composer-fields.slint
 msgid "What is this email about?"
 msgstr "О чём это письмо?"
+
+#: ui/components/composer-find.slint
+#, fuzzy
+#| msgid "One accepted"
+#| msgid_plural "{n} accepted"
+msgid "One match replaced"
+msgid_plural "{n} matches replaced"
+msgstr[0] "{n} принял"
+msgstr[1] "{n} приняли"
+msgstr[2] "{n} приняли"
+
+#: ui/components/composer-find.slint
+#, fuzzy
+#| msgid "No matching labels"
+msgid "No matches"
+msgstr "Нет подходящих меток"
+
+#: ui/components/composer-find.slint
+#, fuzzy
+#| msgid "Find in message"
+msgid "Find and replace"
+msgstr "Найти в письме"
+
+#: ui/components/composer-find.slint ui/menu-bar.slint ui/shortcuts.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Find in message"
+msgstr "Найти в письме"
+
+#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
+msgid "Previous match"
+msgstr "Предыдущее совпадение"
+
+#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
+msgid "Next match"
+msgstr "Следующее совпадение"
+
+#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
+msgid "Close find"
+msgstr "Закрыть поиск"
+
+#: ui/components/composer-find.slint
+#, fuzzy
+#| msgid "Replace them"
+msgid "Replace with"
+msgstr "Заменить их"
+
+#: ui/components/composer-find.slint
+#, fuzzy
+#| msgctxt "a change to stored files, in the list of transfers"
+#| msgid "Replace"
+msgid "Replace"
+msgstr "Замена"
+
+#: ui/components/composer-find.slint
+#, fuzzy
+#| msgid "Reply all"
+msgid "Replace all"
+msgstr "Ответить всем"
 
 #: ui/components/confirmation-dialog.slint
 msgid "Confirm"
@@ -8193,6 +8385,26 @@ msgstr "Поиск шрифтов"
 msgid "No matching fonts"
 msgstr "Нет подходящих шрифтов"
 
+#: ui/components/gmail-app-password.slint
+msgid "Connect Gmail"
+msgstr "Подключить Gmail"
+
+#: ui/components/gmail-app-password.slint
+msgid ""
+"Use an app password created in your Google Account. Keep your regular Google "
+"password private."
+msgstr ""
+"Используйте пароль приложения, созданный в вашем аккаунте Google. Никому не "
+"сообщайте свой обычный пароль Google."
+
+#: ui/components/gmail-app-password.slint
+msgid "How to get an app password"
+msgstr "Как получить пароль приложения"
+
+#: ui/components/gmail-app-password.slint
+msgid "Google app password"
+msgstr "Пароль приложения Google"
+
 #: ui/components/invitation-card.slint
 msgid "You sent this invitation"
 msgstr "Вы отправили это приглашение"
@@ -8540,8 +8752,9 @@ msgstr "Print Screen"
 msgid "Smart category"
 msgstr "Умная категория"
 
+#. A screen reader hears which file it is for.
 #: ui/components/label-row.slint ui/components/settings-components.slint
-#: ui/views/mail-list-pane.slint
+#: ui/views/mail-list-pane.slint ui/views/transfers-page.slint
 msgid "{}, {}"
 msgstr "{}, {}"
 
@@ -8679,6 +8892,11 @@ msgstr "Открыть черновик"
 #: ui/remote-images.slint
 msgid "Allow"
 msgstr "Разрешить"
+
+#: ui/components/notice-toast.slint ui/dialogs/import-dialog.slint
+#: ui/folder-visibility.slint
+msgid "Show"
+msgstr "Показать"
 
 #: ui/components/oauth-browser-help.slint
 msgid "Browser did not open — show sign-in help"
@@ -11184,6 +11402,13 @@ msgstr "Отменить изменения в этой подписи?"
 msgid "The event has not been saved."
 msgstr "Событие не сохранено."
 
+#. An AI agent wrote the rule, and it is stored nowhere yet.
+#: ui/dialogs/discard-question.slint
+#, fuzzy
+#| msgid "The event has not been saved."
+msgid "The rule has not been saved."
+msgstr "Событие не сохранено."
+
 #: ui/dialogs/discard-question.slint
 msgid "What you changed since it was last saved won't be kept."
 msgstr "Изменения, сделанные после последнего сохранения, не сохранятся."
@@ -11865,12 +12090,8 @@ msgstr "Не удалось прочитать часть почты в {}: {}"
 msgid "Importing mail… {}%"
 msgstr "Импорт почты… {}%"
 
-#: ui/dialogs/import-dialog.slint ui/folder-visibility.slint
-msgid "Show"
-msgstr "Показать"
-
-#: ui/dialogs/import-dialog.slint ui/views/files-view.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/dialogs/import-dialog.slint ui/views/mail-reading-pane.slint
+#: ui/views/transfers-page.slint
 msgid "Dismiss"
 msgstr "Убрать"
 
@@ -12892,6 +13113,12 @@ msgid "Write in a new window"
 msgstr "Писать в новом окне"
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Remove the quoted message"
+msgid "Reply under the open message"
+msgstr "Удалить цитируемое сообщение"
+
+#: ui/dialogs/settings-dialog.slint
 msgid "spelling spell check dictionary misspelled words"
 msgstr "орфография проверка орфографии словарь слова с ошибками"
 
@@ -13501,6 +13728,10 @@ msgstr ""
 "и ваша почта остаётся на виду."
 
 #: ui/dialogs/settings-dialog.slint
+msgid "A field below the message takes a short reply and sends it."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid ""
 "Add a language in Windows Settings, under Time & language, to check spelling."
 msgstr ""
@@ -14077,11 +14308,6 @@ msgstr "Редактировать профиль"
 #: ui/dialogs/settings-dialog.slint
 msgid "Delete profile"
 msgstr "Удалить профиль"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "For Gmail with an app password, use Add mail account."
-msgstr ""
-"Для Gmail с паролем приложения используйте «Добавить учётную запись почты»."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Add mail account"
@@ -14781,6 +15007,12 @@ msgid "Company website"
 msgstr "Сайт компании"
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Contacts"
+msgid "Contact us"
+msgstr "Контакты"
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Open-source contributors"
 msgstr "Участники разработки открытого исходного кода"
 
@@ -15319,15 +15551,6 @@ msgid ""
 msgstr ""
 "Gmail нужны ваши ключи приложения для входа на этом устройстве. Сохраните "
 "их, чтобы войти."
-
-#: ui/dialogs/settings-dialog.slint
-msgid ""
-"Gmail can’t sign in with Google in this copy of the app. To use this account "
-"here, remove it and add it again with a Google app password."
-msgstr ""
-"В этой копии приложения нельзя войти в Gmail через Google. Чтобы "
-"использовать здесь эту учётную запись, удалите её и добавьте снова с паролем "
-"приложения Google."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Remove {0}"
@@ -16308,10 +16531,15 @@ msgid "Cancelled"
 msgstr "Отменено"
 
 #: ui/file-words.slint
+#, fuzzy
+#| msgctxt ""
+#| "a change to stored files in the list of transfers: its number, what it "
+#| "is, the file, and where it stands"
+#| msgid "#{0} · {1} · {2} · {3}"
 msgctxt ""
-"a change to stored files in the list of transfers: its number, what it is, "
-"the file, and where it stands"
-msgid "#{0} · {1} · {2} · {3}"
+"a change to stored files in the list of transfers: what it is, the folder, "
+"and where it stands"
+msgid "{0} · {1} · {2}"
 msgstr "#{0} · {1} · {2} · {3}"
 
 #: ui/file-words.slint
@@ -16591,10 +16819,6 @@ msgstr "Напечатать…"
 msgctxt "menu in a Mac's menu bar"
 msgid "Edit"
 msgstr "Правка"
-
-#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-reading-pane.slint
-msgid "Find in message"
-msgstr "Найти в письме"
 
 #: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
 msgid "Search mail"
@@ -16961,6 +17185,22 @@ msgstr ""
 "Эти серверы поддерживают только устаревшее шифрование (обмен ключами DHE), "
 "которое вы для них разрешили. Соединения остаются зашифрованными, но без "
 "некоторых защит современного шифрования."
+
+#: ui/quick-reply.slint
+#, fuzzy
+#| msgid "No reply"
+msgid "Your reply"
+msgstr "Нет ответа"
+
+#: ui/quick-reply.slint ui/views/mail-reading-pane.slint
+msgid "Continue editing"
+msgstr "Продолжить редактирование"
+
+#: ui/quick-reply.slint
+#, fuzzy
+#| msgid "Write email"
+msgid "Write a reply"
+msgstr "Написать письмо"
 
 #: ui/read-receipts.slint
 msgid "{} asked to be notified when you read this message."
@@ -17829,7 +18069,7 @@ msgstr "Загрузить ещё"
 msgid "File list width"
 msgstr "Ширина списка файлов"
 
-#: ui/views/files-view.slint
+#: ui/views/files-view.slint ui/views/transfers-page.slint
 msgid "Back to files"
 msgstr "Вернуться к файлам"
 
@@ -18144,26 +18384,6 @@ msgid_plural "{} waiting changes will be dropped. Nothing changes in OneDrive."
 msgstr[0] ""
 msgstr[1] ""
 msgstr[2] ""
-
-#: ui/views/files-view.slint
-msgid "Transfers and operations"
-msgstr "Передачи и операции"
-
-#: ui/views/files-view.slint
-msgid ""
-"Interrupted changes need review before retrying. Refresh storage and inspect "
-"the destination first."
-msgstr ""
-"Прерванные изменения нужно проверить перед повторной попыткой. Сначала "
-"обновите хранилище и проверьте папку назначения."
-
-#: ui/views/files-view.slint
-msgid "Resume"
-msgstr "Продолжить"
-
-#: ui/views/files-view.slint
-msgid "Reviewed as completed"
-msgstr "Проверено: завершено"
 
 #: ui/views/mail-list-pane.slint
 msgid "Copied verification code {}"
@@ -18491,10 +18711,6 @@ msgid "Reminds you {}"
 msgstr "Напомнит {}"
 
 #: ui/views/mail-reading-pane.slint
-msgid "Continue editing"
-msgstr "Продолжить редактирование"
-
-#: ui/views/mail-reading-pane.slint
 msgid "Manage labels"
 msgstr "Управление метками"
 
@@ -18625,18 +18841,6 @@ msgstr "Нет подходящих меток"
 #: ui/views/mail-reading-pane.slint
 msgid "Create label…"
 msgstr "Создать метку…"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Previous match"
-msgstr "Предыдущее совпадение"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Next match"
-msgstr "Следующее совпадение"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Close find"
-msgstr "Закрыть поиск"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Some images could not be loaded."
@@ -18855,18 +19059,6 @@ msgid "Sync with another device"
 msgstr "Синхронизировать с другим устройством"
 
 #: ui/views/onboarding-view.slint
-msgid "Connect Gmail"
-msgstr "Подключить Gmail"
-
-#: ui/views/onboarding-view.slint
-msgid ""
-"Use an app password created in your Google Account. Keep your regular Google "
-"password private."
-msgstr ""
-"Используйте пароль приложения, созданный в вашем аккаунте Google. Никому не "
-"сообщайте свой обычный пароль Google."
-
-#: ui/views/onboarding-view.slint
 msgid "Connect using JMAP for mail sync and sending."
 msgstr "Подключайтесь по JMAP для синхронизации и отправки почты."
 
@@ -18889,16 +19081,8 @@ msgid "Enter your email address to look up IMAP and SMTP settings."
 msgstr "Введите адрес электронной почты, чтобы найти настройки IMAP и SMTP."
 
 #: ui/views/onboarding-view.slint
-msgid "How to get an app password"
-msgstr "Как получить пароль приложения"
-
-#: ui/views/onboarding-view.slint
 msgid "Username (defaults to email)"
 msgstr "Имя пользователя (по умолчанию — адрес электронной почты)"
-
-#: ui/views/onboarding-view.slint
-msgid "Google app password"
-msgstr "Пароль приложения Google"
 
 #: ui/views/onboarding-view.slint
 msgid "Server address (optional)"
@@ -18916,9 +19100,53 @@ msgstr ""
 "Оставьте пустым, чтобы найти его через Autodiscover по домену вашей "
 "электронной почты."
 
+#: ui/views/transfers-page.slint
+msgid "Resume"
+msgstr "Продолжить"
+
+#: ui/views/transfers-page.slint
+msgid "Reviewed as completed"
+msgstr "Проверено: завершено"
+
+#: ui/views/transfers-page.slint
+msgid "Transfers and operations"
+msgstr "Передачи и операции"
+
+#: ui/views/transfers-page.slint
+#, fuzzy
+#| msgid "Not answered yet"
+msgid "No transfers yet"
+msgstr "Ответа пока нет"
+
+#: ui/views/transfers-page.slint
+msgid ""
+"A change that needs review may have gone through. Look in your storage "
+"before you make it again."
+msgstr ""
+
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Восстановить"
+
+#~ msgid "Queued operation #{}. Reconnect and review it in Transfers."
+#~ msgstr ""
+#~ "Операция #{} в очереди. Восстановите подключение и проверьте её в разделе "
+#~ "«Передачи»."
+
+#~ msgid "Filters only affect this agenda."
+#~ msgstr "Фильтры действуют только в этом расписании."
+
+#~ msgid "For Gmail with an app password, use Add mail account."
+#~ msgstr ""
+#~ "Для Gmail с паролем приложения используйте «Добавить учётную запись "
+#~ "почты»."
+
+#~ msgid ""
+#~ "Interrupted changes need review before retrying. Refresh storage and "
+#~ "inspect the destination first."
+#~ msgstr ""
+#~ "Прерванные изменения нужно проверить перед повторной попыткой. Сначала "
+#~ "обновите хранилище и проверьте папку назначения."
 
 #~ msgid ""
 #~ "Your message may have gone out, but the mail server didn't confirm it. "
@@ -19135,9 +19363,6 @@ msgstr "Восстановить"
 
 #~ msgid "Connect a domain you already own"
 #~ msgstr "Подключите уже имеющийся домен"
-
-#~ msgid "Create and manage mailboxes for your team"
-#~ msgstr "Создавайте почтовые ящики для команды и управляйте ими"
 
 #~ msgid "New mailboxes appear in Flectar Mail automatically"
 #~ msgstr "Новые почтовые ящики автоматически появляются в Flectar Mail"

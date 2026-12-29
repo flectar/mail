@@ -1139,6 +1139,12 @@ msgid "Link preference saved."
 msgstr "链接偏好设置已保存。"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Cleanup preference saved."
+msgid "Reply preference saved."
+msgstr "清理偏好设置已保存。"
+
+#: ui/app.slint
 msgid "Shortcut preference saved."
 msgstr "快捷键偏好已保存。"
 
@@ -1221,6 +1227,41 @@ msgstr "添加了标签的邮件"
 #: ui/app.slint
 msgid "Asked to send a draft"
 msgstr "请求发送草稿"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Listed labels"
+msgid "Listed rules"
+msgstr "列出的标签"
+
+#: ui/app.slint
+msgid "Counted the mail a rule matches"
+msgstr ""
+
+#: ui/app.slint
+msgid "Wrote a rule for you to check"
+msgstr ""
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Create and manage mailboxes for your team"
+msgid "Wrote a change to a rule for you to check"
+msgstr "为您的团队创建和管理邮箱"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid ""
+#| "{} asked to send this message. Check it, and send it only if it's right."
+msgid "{} wrote this rule. Check it, and save it only if it's right."
+msgstr "{} 请求发送这封邮件。请检查内容，确认无误后再发送。"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid ""
+#| "{} asked to send this message. Check it, and send it only if it's right."
+msgid ""
+"{} wrote changes to this rule. Check it, and save it only if it's right."
+msgstr "{} 请求发送这封邮件。请检查内容，确认无误后再发送。"
 
 #: ui/app.slint
 msgid ""
@@ -1379,6 +1420,12 @@ msgstr "无法保存更新偏好设置：{}"
 
 #: ui/app.slint
 msgid "Could not save the link preference: {}"
+msgstr "无法保存链接偏好设置：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not save the link preference: {}"
+msgid "Could not save the reply preference: {}"
 msgstr "无法保存链接偏好设置：{}"
 
 #: ui/app.slint
@@ -2817,6 +2864,13 @@ msgid "The AI server found nothing to change."
 msgstr "AI 服务器未发现需要修改的内容。"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Changed by AI. Check it before you send it. Undo restores your text."
+msgid ""
+"Translated into {}. Check it before you send it. Undo restores your text."
+msgstr "内容由 AI 修改。发送前请检查。撤消可恢复您的原文。"
+
+#: ui/app.slint
 msgid "System language"
 msgstr "跟随系统"
 
@@ -2851,6 +2905,10 @@ msgstr "日程已保存，但刷新失败：{}"
 #: ui/app.slint
 msgid "Event saved on this device only. It will not sync to a calendar server."
 msgstr "活动仅保存在此设备上，不会同步到日历服务器。"
+
+#: ui/app.slint
+msgid "Event saved in a calendar you've hidden."
+msgstr ""
 
 #: ui/app.slint
 msgid "Event saved. Changes are queued for its calendar server."
@@ -3612,6 +3670,16 @@ msgid "Could not print message: {}"
 msgstr "无法打印邮件：{}"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "This message is too long to translate."
+msgid "This message is still loading. Print it again in a moment."
+msgstr "这封邮件太长，无法翻译。"
+
+#: ui/app.slint ui/views/mail-reading-pane.slint
+msgid "This message couldn't be downloaded."
+msgstr "无法下载此邮件。"
+
+#: ui/app.slint
 msgid "Opened the message in your browser."
 msgstr "已在浏览器中打开该邮件。"
 
@@ -3634,10 +3702,6 @@ msgstr "只有草稿箱中的邮件可以重新编辑。"
 #: ui/app.slint
 msgid "Could not open draft: {}"
 msgstr "无法打开草稿：{}"
-
-#: ui/app.slint ui/views/mail-reading-pane.slint
-msgid "This message couldn't be downloaded."
-msgstr "无法下载此邮件。"
 
 #: ui/app.slint ui/views/mail-reading-pane.slint
 msgid ""
@@ -4275,6 +4339,14 @@ msgid ""
 "Google app password instead."
 msgstr "此应用副本无法使用 Google 登录 Gmail。请改用 Google 应用密码添加。"
 
+#: ui/app.slint ui/dialogs/settings-dialog.slint
+msgid ""
+"Gmail can’t sign in with Google in this copy of the app. To use this account "
+"here, remove it and add it again with a Google app password."
+msgstr ""
+"此应用副本无法使用 Google 登录 Gmail。要在此处使用此账户，请将其移除，然后用 "
+"Google 应用密码重新添加。"
+
 #: ui/app.slint
 msgid "Choose Gmail or Outlook OAuth."
 msgstr "请选择 Gmail 或 Outlook OAuth。"
@@ -4395,8 +4467,10 @@ msgid_plural "{n} items"
 msgstr[0] "{n} 个项目"
 
 #: ui/app.slint
-msgid "Queued operation #{}. Reconnect and review it in Transfers."
-msgstr "操作 #{} 已排队。请重新连接并在“传输”中查看。"
+msgid ""
+"This change waits for a connection. Once you are online again, resume it in "
+"Transfers."
+msgstr ""
 
 #: ui/app.slint
 msgid ""
@@ -4451,6 +4525,32 @@ msgid ""
 "Cancelled. Refresh storage before retrying; a server change may have "
 "completed."
 msgstr "已取消。重试前请刷新存储；服务器上的更改可能已经完成。"
+
+#: ui/app.slint
+msgid ""
+"The storage has changed in the meantime. Dismiss this and make the change "
+"again."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Files couldn't check what is in this folder now. Dismiss this and delete the "
+"folder while connected."
+msgstr ""
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "The last day comes before the first."
+msgid "The app was closed before the server answered."
+msgstr "末日早于首日。"
+
+#: ui/app.slint
+msgid "Cancelled before the server answered."
+msgstr ""
+
+#: ui/app.slint
+msgid "The upload was interrupted before it was sent. Choose the file again."
+msgstr ""
 
 #: ui/app.slint
 msgid "Mail is still starting. Try again shortly."
@@ -5135,7 +5235,7 @@ msgstr "选择“{}”的显示颜色。"
 #: ui/dialogs/unsubscribe-dialog.slint ui/link-services.slint ui/network.slint
 #: ui/older-encryption.slint ui/remote-images.slint ui/shared-mailboxes.slint
 #: ui/translation.slint ui/views/files-view.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/views/mail-reading-pane.slint ui/views/transfers-page.slint
 msgid "Cancel"
 msgstr "取消"
 
@@ -5362,7 +5462,8 @@ msgstr "在此创建的活动的邀请将通过 {} 发送。"
 #: ui/dialogs/settings-dialog.slint ui/dialogs/shortcut-editor.slint
 #: ui/dialogs/store-damage-dialog.slint ui/dialogs/unsubscribe-dialog.slint
 #: ui/dialogs/when-dialog.slint ui/folder-roles.slint ui/shared-mailboxes.slint
-#: ui/views/files-view.slint ui/window-chrome.slint
+#: ui/views/files-view.slint ui/views/transfers-page.slint
+#: ui/window-chrome.slint
 msgid "Close"
 msgstr "关闭"
 
@@ -5535,9 +5636,9 @@ msgstr ""
 "Flectar Mail 会显示服务器是否接受了最近的邮件。"
 
 #: ui/components/account-mail-preferences.slint
-#: ui/dialogs/settings-dialog.slint ui/remote-images.slint
-#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
-#: ui/views/onboarding-view.slint
+#: ui/components/gmail-app-password.slint ui/dialogs/settings-dialog.slint
+#: ui/remote-images.slint ui/shared-mailboxes.slint
+#: ui/views/contacts-view.slint ui/views/onboarding-view.slint
 msgid "Email address"
 msgstr "电子邮件地址"
 
@@ -5945,9 +6046,13 @@ msgid "Let AI agents read your mail"
 msgstr "允许 AI 智能体读取您的邮件"
 
 #: ui/components/agent-access-page.slint
+#, fuzzy
+#| msgid ""
+#| "Agents can read the accounts and folders you choose, your contacts and "
+#| "your calendars, and nothing more unless you allow it below."
 msgid ""
-"Agents can read the accounts and folders you choose, your contacts and your "
-"calendars, and nothing more unless you allow it below."
+"Agents can read the accounts and folders you choose, their rules, your "
+"contacts and your calendars, and nothing more unless you allow it below."
 msgstr ""
 "智能体只能读取您选择的账户和文件夹、您的联系人和日历，除非您在下方另行允许，"
 "否则无法读取其他内容。"
@@ -6048,6 +6153,22 @@ msgstr "请求发送"
 msgid ""
 "Agents can ask to send a draft. It opens for you to check, and only you can "
 "send it."
+msgstr "智能体可以请求发送草稿。草稿会打开供您检查，且只有您能发送。"
+
+#: ui/components/agent-access-page.slint
+#, fuzzy
+#| msgid "Edit rule"
+msgid "Write rules"
+msgstr "编辑规则"
+
+#: ui/components/agent-access-page.slint
+#, fuzzy
+#| msgid ""
+#| "Agents can ask to send a draft. It opens for you to check, and only you "
+#| "can send it."
+msgid ""
+"Agents can write new rules and changes to your rules. Each one opens for you "
+"to check, and it runs only after you save it."
 msgstr "智能体可以请求发送草稿。草稿会打开供您检查，且只有您能发送。"
 
 #: ui/components/agent-access-page.slint
@@ -6174,8 +6295,8 @@ msgid "Reset"
 msgstr "重置"
 
 #: ui/components/calendar-agenda.slint
-msgid "Filters only affect this agenda."
-msgstr "筛选仅影响此日程视图。"
+msgid "Hidden calendars still sync and remind you."
+msgstr ""
 
 #: ui/components/calendar-agenda.slint ui/components/calendar.slint
 #: ui/dialogs/calendar-files-dialog.slint
@@ -6199,7 +6320,7 @@ msgstr "现在 · {}"
 msgid "Nothing else is scheduled this month."
 msgstr "本月没有其他已安排的活动。"
 
-#: ui/components/calendar-agenda.slint
+#: ui/components/calendar-agenda.slint ui/components/calendar.slint
 msgid "No events match your filters"
 msgstr "没有符合筛选条件的活动"
 
@@ -7171,16 +7292,17 @@ msgstr[0] "{n} 张照片，{0}"
 msgid "Save signature"
 msgstr "保存签名"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/quick-reply.slint
 msgid "Sending…"
 msgstr "正在发送…"
 
 #: ui/components/composer-actions.slint ui/dialogs/calendar-event-dialog.slint
-#: ui/menu-bar.slint
+#: ui/menu-bar.slint ui/quick-reply.slint
 msgid "Send"
 msgstr "发送"
 
 #: ui/components/composer-actions.slint ui/dialogs/when-dialog.slint
+#: ui/quick-reply.slint
 msgid "Schedule send"
 msgstr "定时发送"
 
@@ -7208,6 +7330,12 @@ msgstr "更改提醒…"
 
 #: ui/components/composer-actions.slint ui/views/mail-reading-pane.slint
 msgid "Remind me if no reply…"
+msgstr "无人回复时提醒我…"
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "Remind me if no reply…"
+msgid "Find and replace…"
 msgstr "无人回复时提醒我…"
 
 #: ui/components/composer-actions.slint
@@ -7350,13 +7478,13 @@ msgstr "从公司目录中选择 {}"
 msgid "Edit address"
 msgstr "编辑地址"
 
-#: ui/components/composer-fields.slint ui/menu-bar.slint ui/shortcuts.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint ui/quick-reply.slint
+#: ui/shortcuts.slint ui/views/mail-reading-pane.slint
 msgid "Reply"
 msgstr "回复"
 
-#: ui/components/composer-fields.slint ui/menu-bar.slint ui/shortcuts.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint ui/quick-reply.slint
+#: ui/shortcuts.slint ui/views/mail-reading-pane.slint
 msgid "Reply all"
 msgstr "全部回复"
 
@@ -7387,6 +7515,7 @@ msgid "Maximize"
 msgstr "最大化"
 
 #: ui/components/composer-fields.slint ui/dialogs/settings-dialog.slint
+#: ui/quick-reply.slint
 msgid "Open in a new window"
 msgstr "在新窗口中打开"
 
@@ -7399,7 +7528,7 @@ msgid "Choose another address…"
 msgstr "选择其他地址…"
 
 #: ui/components/composer-fields.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/quick-reply.slint ui/views/mail-reading-pane.slint
 msgid "From"
 msgstr "发件人"
 
@@ -7416,7 +7545,7 @@ msgid "OpenPGP: digitally signed, not encrypted"
 msgstr "OpenPGP：已数字签名，未加密"
 
 #: ui/components/composer-fields.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/quick-reply.slint ui/views/mail-reading-pane.slint
 msgid "To"
 msgstr "收件人"
 
@@ -7445,6 +7574,62 @@ msgstr "签名名称，例如“工作”"
 #: ui/components/composer-fields.slint
 msgid "What is this email about?"
 msgstr "这封邮件是关于什么的？"
+
+#: ui/components/composer-find.slint
+#, fuzzy
+#| msgid "One accepted"
+#| msgid_plural "{n} accepted"
+msgid "One match replaced"
+msgid_plural "{n} matches replaced"
+msgstr[0] "{n} 人已接受"
+
+#: ui/components/composer-find.slint
+#, fuzzy
+#| msgid "No matching labels"
+msgid "No matches"
+msgstr "没有匹配的标签"
+
+#: ui/components/composer-find.slint
+#, fuzzy
+#| msgid "Find in message"
+msgid "Find and replace"
+msgstr "在邮件中查找"
+
+#: ui/components/composer-find.slint ui/menu-bar.slint ui/shortcuts.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Find in message"
+msgstr "在邮件中查找"
+
+#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
+msgid "Previous match"
+msgstr "上一个匹配项"
+
+#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
+msgid "Next match"
+msgstr "下一个匹配项"
+
+#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
+msgid "Close find"
+msgstr "关闭查找"
+
+#: ui/components/composer-find.slint
+#, fuzzy
+#| msgid "Replace them"
+msgid "Replace with"
+msgstr "替换它们"
+
+#: ui/components/composer-find.slint
+#, fuzzy
+#| msgctxt "a change to stored files, in the list of transfers"
+#| msgid "Replace"
+msgid "Replace"
+msgstr "替换"
+
+#: ui/components/composer-find.slint
+#, fuzzy
+#| msgid "Reply all"
+msgid "Replace all"
+msgstr "全部回复"
 
 #: ui/components/confirmation-dialog.slint
 msgid "Confirm"
@@ -7825,6 +8010,24 @@ msgstr "搜索字体"
 msgid "No matching fonts"
 msgstr "没有匹配的字体"
 
+#: ui/components/gmail-app-password.slint
+msgid "Connect Gmail"
+msgstr "连接 Gmail"
+
+#: ui/components/gmail-app-password.slint
+msgid ""
+"Use an app password created in your Google Account. Keep your regular Google "
+"password private."
+msgstr "使用在您的 Google 账户中创建的应用密码。请勿泄露您常用的 Google 密码。"
+
+#: ui/components/gmail-app-password.slint
+msgid "How to get an app password"
+msgstr "如何获取应用密码"
+
+#: ui/components/gmail-app-password.slint
+msgid "Google app password"
+msgstr "Google 应用密码"
+
 #: ui/components/invitation-card.slint
 msgid "You sent this invitation"
 msgstr "您发出了此邀请"
@@ -8156,8 +8359,9 @@ msgstr "Print Screen"
 msgid "Smart category"
 msgstr "智能分类"
 
+#. A screen reader hears which file it is for.
 #: ui/components/label-row.slint ui/components/settings-components.slint
-#: ui/views/mail-list-pane.slint
+#: ui/views/mail-list-pane.slint ui/views/transfers-page.slint
 msgid "{}, {}"
 msgstr "{}，{}"
 
@@ -8292,6 +8496,11 @@ msgstr "打开草稿"
 #: ui/remote-images.slint
 msgid "Allow"
 msgstr "允许"
+
+#: ui/components/notice-toast.slint ui/dialogs/import-dialog.slint
+#: ui/folder-visibility.slint
+msgid "Show"
+msgstr "显示"
 
 #: ui/components/oauth-browser-help.slint
 msgid "Browser did not open — show sign-in help"
@@ -10691,6 +10900,13 @@ msgstr "放弃对此签名的更改？"
 msgid "The event has not been saved."
 msgstr "活动尚未保存。"
 
+#. An AI agent wrote the rule, and it is stored nowhere yet.
+#: ui/dialogs/discard-question.slint
+#, fuzzy
+#| msgid "The event has not been saved."
+msgid "The rule has not been saved."
+msgstr "活动尚未保存。"
+
 #: ui/dialogs/discard-question.slint
 msgid "What you changed since it was last saved won't be kept."
 msgstr "上次保存后所做的更改将不会保留。"
@@ -11292,12 +11508,8 @@ msgstr "{} 中的部分邮件无法读取：{}"
 msgid "Importing mail… {}%"
 msgstr "正在导入邮件… {}%"
 
-#: ui/dialogs/import-dialog.slint ui/folder-visibility.slint
-msgid "Show"
-msgstr "显示"
-
-#: ui/dialogs/import-dialog.slint ui/views/files-view.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/dialogs/import-dialog.slint ui/views/mail-reading-pane.slint
+#: ui/views/transfers-page.slint
 msgid "Dismiss"
 msgstr "忽略"
 
@@ -12280,6 +12492,12 @@ msgid "Write in a new window"
 msgstr "在新窗口中撰写"
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Remove the quoted message"
+msgid "Reply under the open message"
+msgstr "移除引用的邮件"
+
+#: ui/dialogs/settings-dialog.slint
 msgid "spelling spell check dictionary misspelled words"
 msgstr "拼写 拼写检查 词典 拼错的词"
 
@@ -12837,6 +13055,10 @@ msgid ""
 msgstr "新邮件、回复、转发和草稿会在各自的窗口中打开，让您的邮件始终保持可见。"
 
 #: ui/dialogs/settings-dialog.slint
+msgid "A field below the message takes a short reply and sends it."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid ""
 "Add a language in Windows Settings, under Time & language, to check spelling."
 msgstr "请在 Windows 设置的“时间和语言”下添加语言，以便进行拼写检查。"
@@ -13357,10 +13579,6 @@ msgstr "编辑分组"
 #: ui/dialogs/settings-dialog.slint
 msgid "Delete profile"
 msgstr "删除分组"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "For Gmail with an app password, use Add mail account."
-msgstr "对于使用应用密码的 Gmail，请使用“添加邮件账户”。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Add mail account"
@@ -14001,6 +14219,12 @@ msgid "Company website"
 msgstr "公司网站"
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Contacts"
+msgid "Contact us"
+msgstr "联系人"
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Open-source contributors"
 msgstr "开源贡献者"
 
@@ -14494,14 +14718,6 @@ msgstr "Outlook 需要您的应用密钥才能在此设备上登录。请保存�
 msgid ""
 "Gmail needs your app keys to sign in on this device. Save them to sign in."
 msgstr "Gmail 需要您的应用密钥才能在此设备上登录。请保存密钥后登录。"
-
-#: ui/dialogs/settings-dialog.slint
-msgid ""
-"Gmail can’t sign in with Google in this copy of the app. To use this account "
-"here, remove it and add it again with a Google app password."
-msgstr ""
-"此应用副本无法使用 Google 登录 Gmail。要在此处使用此账户，请将其移除，然后用 "
-"Google 应用密码重新添加。"
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Remove {0}"
@@ -15368,10 +15584,15 @@ msgid "Cancelled"
 msgstr "已取消"
 
 #: ui/file-words.slint
+#, fuzzy
+#| msgctxt ""
+#| "a change to stored files in the list of transfers: its number, what it "
+#| "is, the file, and where it stands"
+#| msgid "#{0} · {1} · {2} · {3}"
 msgctxt ""
-"a change to stored files in the list of transfers: its number, what it is, "
-"the file, and where it stands"
-msgid "#{0} · {1} · {2} · {3}"
+"a change to stored files in the list of transfers: what it is, the folder, "
+"and where it stands"
+msgid "{0} · {1} · {2}"
 msgstr "#{0} · {1} · {2} · {3}"
 
 #: ui/file-words.slint
@@ -15648,10 +15869,6 @@ msgstr "打印…"
 msgctxt "menu in a Mac's menu bar"
 msgid "Edit"
 msgstr "编辑"
-
-#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-reading-pane.slint
-msgid "Find in message"
-msgstr "在邮件中查找"
 
 #: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
 msgid "Search mail"
@@ -15998,6 +16215,22 @@ msgid ""
 msgstr ""
 "这些服务器仅支持较旧的加密（DHE 密钥交换），您已为它们允许此方式。连接仍会加"
 "密，但缺少现行加密的部分保护。"
+
+#: ui/quick-reply.slint
+#, fuzzy
+#| msgid "No reply"
+msgid "Your reply"
+msgstr "无回复"
+
+#: ui/quick-reply.slint ui/views/mail-reading-pane.slint
+msgid "Continue editing"
+msgstr "继续编辑"
+
+#: ui/quick-reply.slint
+#, fuzzy
+#| msgid "Write email"
+msgid "Write a reply"
+msgstr "写邮件"
 
 #: ui/read-receipts.slint
 msgid "{} asked to be notified when you read this message."
@@ -16835,7 +17068,7 @@ msgstr "加载更多"
 msgid "File list width"
 msgstr "文件列表宽度"
 
-#: ui/views/files-view.slint
+#: ui/views/files-view.slint ui/views/transfers-page.slint
 msgid "Back to files"
 msgstr "返回文件"
 
@@ -17141,24 +17374,6 @@ msgstr "连接其他服务商"
 msgid "One waiting change will be dropped. Nothing changes in OneDrive."
 msgid_plural "{} waiting changes will be dropped. Nothing changes in OneDrive."
 msgstr[0] ""
-
-#: ui/views/files-view.slint
-msgid "Transfers and operations"
-msgstr "传输与操作"
-
-#: ui/views/files-view.slint
-msgid ""
-"Interrupted changes need review before retrying. Refresh storage and inspect "
-"the destination first."
-msgstr "被中断的更改需要先复核才能重试。请先刷新存储并检查目标位置。"
-
-#: ui/views/files-view.slint
-msgid "Resume"
-msgstr "继续"
-
-#: ui/views/files-view.slint
-msgid "Reviewed as completed"
-msgstr "确认为已完成"
 
 #: ui/views/mail-list-pane.slint
 msgid "Copied verification code {}"
@@ -17475,10 +17690,6 @@ msgid "Reminds you {}"
 msgstr "将于 {} 提醒您"
 
 #: ui/views/mail-reading-pane.slint
-msgid "Continue editing"
-msgstr "继续编辑"
-
-#: ui/views/mail-reading-pane.slint
 msgid "Manage labels"
 msgstr "管理标签"
 
@@ -17609,18 +17820,6 @@ msgstr "没有匹配的标签"
 #: ui/views/mail-reading-pane.slint
 msgid "Create label…"
 msgstr "创建标签…"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Previous match"
-msgstr "上一个匹配项"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Next match"
-msgstr "下一个匹配项"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Close find"
-msgstr "关闭查找"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Some images could not be loaded."
@@ -17839,16 +18038,6 @@ msgid "Sync with another device"
 msgstr "与另一台设备同步"
 
 #: ui/views/onboarding-view.slint
-msgid "Connect Gmail"
-msgstr "连接 Gmail"
-
-#: ui/views/onboarding-view.slint
-msgid ""
-"Use an app password created in your Google Account. Keep your regular Google "
-"password private."
-msgstr "使用在您的 Google 账户中创建的应用密码。请勿泄露您常用的 Google 密码。"
-
-#: ui/views/onboarding-view.slint
 msgid "Connect using JMAP for mail sync and sending."
 msgstr "使用 JMAP 收发和同步邮件。"
 
@@ -17867,16 +18056,8 @@ msgid "Enter your email address to look up IMAP and SMTP settings."
 msgstr "输入您的电子邮件地址以查找 IMAP 和 SMTP 设置。"
 
 #: ui/views/onboarding-view.slint
-msgid "How to get an app password"
-msgstr "如何获取应用密码"
-
-#: ui/views/onboarding-view.slint
 msgid "Username (defaults to email)"
 msgstr "用户名（默认为电子邮件地址）"
-
-#: ui/views/onboarding-view.slint
-msgid "Google app password"
-msgstr "Google 应用密码"
 
 #: ui/views/onboarding-view.slint
 msgid "Server address (optional)"
@@ -17890,9 +18071,47 @@ msgstr "留空则从您的邮件域名自动发现 /.well-known/jmap。"
 msgid "Leave blank to find it with Autodiscover from your email domain."
 msgstr "留空以根据您的电子邮件域通过自动发现来查找。"
 
+#: ui/views/transfers-page.slint
+msgid "Resume"
+msgstr "继续"
+
+#: ui/views/transfers-page.slint
+msgid "Reviewed as completed"
+msgstr "确认为已完成"
+
+#: ui/views/transfers-page.slint
+msgid "Transfers and operations"
+msgstr "传输与操作"
+
+#: ui/views/transfers-page.slint
+#, fuzzy
+#| msgid "Not answered yet"
+msgid "No transfers yet"
+msgstr "尚未答复"
+
+#: ui/views/transfers-page.slint
+msgid ""
+"A change that needs review may have gone through. Look in your storage "
+"before you make it again."
+msgstr ""
+
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "还原"
+
+#~ msgid "Queued operation #{}. Reconnect and review it in Transfers."
+#~ msgstr "操作 #{} 已排队。请重新连接并在“传输”中查看。"
+
+#~ msgid "Filters only affect this agenda."
+#~ msgstr "筛选仅影响此日程视图。"
+
+#~ msgid "For Gmail with an app password, use Add mail account."
+#~ msgstr "对于使用应用密码的 Gmail，请使用“添加邮件账户”。"
+
+#~ msgid ""
+#~ "Interrupted changes need review before retrying. Refresh storage and "
+#~ "inspect the destination first."
+#~ msgstr "被中断的更改需要先复核才能重试。请先刷新存储并检查目标位置。"
 
 #~ msgid ""
 #~ "Your message may have gone out, but the mail server didn't confirm it. "
@@ -18091,9 +18310,6 @@ msgstr "还原"
 
 #~ msgid "Connect a domain you already own"
 #~ msgstr "连接您已拥有的域名"
-
-#~ msgid "Create and manage mailboxes for your team"
-#~ msgstr "为您的团队创建和管理邮箱"
 
 #~ msgid "New mailboxes appear in Flectar Mail automatically"
 #~ msgstr "新邮箱将自动出现在 Flectar Mail 中"

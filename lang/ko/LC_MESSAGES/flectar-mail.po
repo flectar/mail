@@ -1154,6 +1154,12 @@ msgid "Link preference saved."
 msgstr "링크 설정이 저장되었습니다."
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Cleanup preference saved."
+msgid "Reply preference saved."
+msgstr "자동 정리 설정을 저장했습니다."
+
+#: ui/app.slint
 msgid "Shortcut preference saved."
 msgstr "단축키 설정이 저장되었습니다."
 
@@ -1236,6 +1242,45 @@ msgstr "메일의 라벨을 변경했습니다."
 #: ui/app.slint
 msgid "Asked to send a draft"
 msgstr "초안 전송을 요청했습니다."
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Listed labels"
+msgid "Listed rules"
+msgstr "라벨 목록을 조회했습니다."
+
+#: ui/app.slint
+msgid "Counted the mail a rule matches"
+msgstr ""
+
+#: ui/app.slint
+msgid "Wrote a rule for you to check"
+msgstr ""
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Create and manage mailboxes for your team"
+msgid "Wrote a change to a rule for you to check"
+msgstr "팀 메일함 만들기 및 관리"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid ""
+#| "{} asked to send this message. Check it, and send it only if it's right."
+msgid "{} wrote this rule. Check it, and save it only if it's right."
+msgstr ""
+"{}에서 이 메일을 보내도록 요청했습니다. 내용을 확인하고 요청이 맞을 때만 보내"
+"십시오."
+
+#: ui/app.slint
+#, fuzzy
+#| msgid ""
+#| "{} asked to send this message. Check it, and send it only if it's right."
+msgid ""
+"{} wrote changes to this rule. Check it, and save it only if it's right."
+msgstr ""
+"{}에서 이 메일을 보내도록 요청했습니다. 내용을 확인하고 요청이 맞을 때만 보내"
+"십시오."
 
 #: ui/app.slint
 msgid ""
@@ -1397,6 +1442,12 @@ msgstr "업데이트 설정을 저장하지 못했습니다. {}"
 
 #: ui/app.slint
 msgid "Could not save the link preference: {}"
+msgstr "링크 설정을 저장하지 못했습니다: {}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not save the link preference: {}"
+msgid "Could not save the reply preference: {}"
 msgstr "링크 설정을 저장하지 못했습니다: {}"
 
 #: ui/app.slint
@@ -2859,6 +2910,15 @@ msgid "The AI server found nothing to change."
 msgstr "AI 서버가 수정할 부분을 찾지 못했습니다."
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Changed by AI. Check it before you send it. Undo restores your text."
+msgid ""
+"Translated into {}. Check it before you send it. Undo restores your text."
+msgstr ""
+"AI가 내용을 수정했습니다. 보내기 전에 확인하십시오. 실행 취소로 원문을 복원"
+"할 수 있습니다."
+
+#: ui/app.slint
 msgid "System language"
 msgstr "시스템 언어"
 
@@ -2893,6 +2953,10 @@ msgstr "일정을 저장했지만 화면을 새로 고치지 못했습니다: {}
 #: ui/app.slint
 msgid "Event saved on this device only. It will not sync to a calendar server."
 msgstr "이 기기에만 일정을 저장했습니다. 캘린더 서버와 동기화하지 않습니다."
+
+#: ui/app.slint
+msgid "Event saved in a calendar you've hidden."
+msgstr ""
 
 #: ui/app.slint
 msgid "Event saved. Changes are queued for its calendar server."
@@ -3660,6 +3724,16 @@ msgid "Could not print message: {}"
 msgstr "메일을 인쇄하지 못했습니다. {}"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "This message is too long to translate."
+msgid "This message is still loading. Print it again in a moment."
+msgstr "메일이 너무 길어 번역할 수 없습니다."
+
+#: ui/app.slint ui/views/mail-reading-pane.slint
+msgid "This message couldn't be downloaded."
+msgstr "이 메일을 다운로드하지 못했습니다."
+
+#: ui/app.slint
 msgid "Opened the message in your browser."
 msgstr "브라우저에서 메일을 열었습니다."
 
@@ -3682,10 +3756,6 @@ msgstr "임시보관함의 메일만 다시 열어 수정할 수 있습니다."
 #: ui/app.slint
 msgid "Could not open draft: {}"
 msgstr "임시 메일을 열지 못했습니다. {}"
-
-#: ui/app.slint ui/views/mail-reading-pane.slint
-msgid "This message couldn't be downloaded."
-msgstr "이 메일을 다운로드하지 못했습니다."
 
 #: ui/app.slint ui/views/mail-reading-pane.slint
 msgid ""
@@ -4341,6 +4411,14 @@ msgstr ""
 "이 앱에서는 Google 로그인으로 Gmail을 연결할 수 없습니다. Google 앱 비밀번호"
 "로 계정을 추가하세요."
 
+#: ui/app.slint ui/dialogs/settings-dialog.slint
+msgid ""
+"Gmail can’t sign in with Google in this copy of the app. To use this account "
+"here, remove it and add it again with a Google app password."
+msgstr ""
+"이 앱에서는 Google 로그인으로 Gmail을 연결할 수 없습니다. 이 계정을 삭제한 다"
+"음 Google 앱 비밀번호로 다시 추가하세요."
+
 #: ui/app.slint
 msgid "Choose Gmail or Outlook OAuth."
 msgstr "Gmail 또는 Outlook의 OAuth 로그인을 선택하세요."
@@ -4461,8 +4539,10 @@ msgid_plural "{n} items"
 msgstr[0] "항목 {n}개"
 
 #: ui/app.slint
-msgid "Queued operation #{}. Reconnect and review it in Transfers."
-msgstr "대기 중인 작업 #{}. 다시 연결한 후 전송 내역에서 확인하십시오."
+msgid ""
+"This change waits for a connection. Once you are online again, resume it in "
+"Transfers."
+msgstr ""
 
 #: ui/app.slint
 msgid ""
@@ -4519,6 +4599,32 @@ msgid ""
 msgstr ""
 "취소되었습니다. 다시 시도하기 전에 저장 공간을 새로 고치십시오. 서버의 변경"
 "이 이미 완료되었을 수 있습니다."
+
+#: ui/app.slint
+msgid ""
+"The storage has changed in the meantime. Dismiss this and make the change "
+"again."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Files couldn't check what is in this folder now. Dismiss this and delete the "
+"folder while connected."
+msgstr ""
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "The last day comes before the first."
+msgid "The app was closed before the server answered."
+msgstr "종료일이 시작일보다 빠릅니다."
+
+#: ui/app.slint
+msgid "Cancelled before the server answered."
+msgstr ""
+
+#: ui/app.slint
+msgid "The upload was interrupted before it was sent. Choose the file again."
+msgstr ""
 
 #: ui/app.slint
 msgid "Mail is still starting. Try again shortly."
@@ -5221,7 +5327,7 @@ msgstr "“{}”에 표시할 색상을 선택하십시오."
 #: ui/dialogs/unsubscribe-dialog.slint ui/link-services.slint ui/network.slint
 #: ui/older-encryption.slint ui/remote-images.slint ui/shared-mailboxes.slint
 #: ui/translation.slint ui/views/files-view.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/views/mail-reading-pane.slint ui/views/transfers-page.slint
 msgid "Cancel"
 msgstr "취소"
 
@@ -5453,7 +5559,8 @@ msgstr "여기서 만든 일정의 초대는 {} 주소로 보냅니다."
 #: ui/dialogs/settings-dialog.slint ui/dialogs/shortcut-editor.slint
 #: ui/dialogs/store-damage-dialog.slint ui/dialogs/unsubscribe-dialog.slint
 #: ui/dialogs/when-dialog.slint ui/folder-roles.slint ui/shared-mailboxes.slint
-#: ui/views/files-view.slint ui/window-chrome.slint
+#: ui/views/files-view.slint ui/views/transfers-page.slint
+#: ui/window-chrome.slint
 msgid "Close"
 msgstr "닫기"
 
@@ -5634,9 +5741,9 @@ msgstr ""
 "허용 여부를 결정하며, 여기서 마지막 메일의 수락 여부를 확인할 수 있습니다."
 
 #: ui/components/account-mail-preferences.slint
-#: ui/dialogs/settings-dialog.slint ui/remote-images.slint
-#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
-#: ui/views/onboarding-view.slint
+#: ui/components/gmail-app-password.slint ui/dialogs/settings-dialog.slint
+#: ui/remote-images.slint ui/shared-mailboxes.slint
+#: ui/views/contacts-view.slint ui/views/onboarding-view.slint
 msgid "Email address"
 msgstr "이메일 주소"
 
@@ -6061,9 +6168,13 @@ msgid "Let AI agents read your mail"
 msgstr "AI 에이전트에 메일 읽기 허용"
 
 #: ui/components/agent-access-page.slint
+#, fuzzy
+#| msgid ""
+#| "Agents can read the accounts and folders you choose, your contacts and "
+#| "your calendars, and nothing more unless you allow it below."
 msgid ""
-"Agents can read the accounts and folders you choose, your contacts and your "
-"calendars, and nothing more unless you allow it below."
+"Agents can read the accounts and folders you choose, their rules, your "
+"contacts and your calendars, and nothing more unless you allow it below."
 msgstr ""
 "에이전트는 선택한 계정과 폴더, 연락처, 캘린더를 읽을 수 있습니다. 다른 작업"
 "은 아래에서 허용해야 합니다."
@@ -6167,6 +6278,23 @@ msgstr "전송 요청"
 msgid ""
 "Agents can ask to send a draft. It opens for you to check, and only you can "
 "send it."
+msgstr ""
+"에이전트가 전송을 요청하면 검토할 초안이 열립니다. 사용자만 보낼 수 있습니다."
+
+#: ui/components/agent-access-page.slint
+#, fuzzy
+#| msgid "Edit rule"
+msgid "Write rules"
+msgstr "규칙 편집"
+
+#: ui/components/agent-access-page.slint
+#, fuzzy
+#| msgid ""
+#| "Agents can ask to send a draft. It opens for you to check, and only you "
+#| "can send it."
+msgid ""
+"Agents can write new rules and changes to your rules. Each one opens for you "
+"to check, and it runs only after you save it."
 msgstr ""
 "에이전트가 전송을 요청하면 검토할 초안이 열립니다. 사용자만 보낼 수 있습니다."
 
@@ -6297,8 +6425,8 @@ msgid "Reset"
 msgstr "초기화"
 
 #: ui/components/calendar-agenda.slint
-msgid "Filters only affect this agenda."
-msgstr "이 필터는 일정 목록에만 적용합니다."
+msgid "Hidden calendars still sync and remind you."
+msgstr ""
 
 #: ui/components/calendar-agenda.slint ui/components/calendar.slint
 #: ui/dialogs/calendar-files-dialog.slint
@@ -6322,7 +6450,7 @@ msgstr "현재 · {}"
 msgid "Nothing else is scheduled this month."
 msgstr "이번 달에 남은 일정이 없습니다."
 
-#: ui/components/calendar-agenda.slint
+#: ui/components/calendar-agenda.slint ui/components/calendar.slint
 msgid "No events match your filters"
 msgstr "필터 조건에 맞는 일정이 없습니다"
 
@@ -7310,16 +7438,17 @@ msgstr[0] "사진 {n}장, {0}"
 msgid "Save signature"
 msgstr "서명 저장"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/quick-reply.slint
 msgid "Sending…"
 msgstr "보내는 중…"
 
 #: ui/components/composer-actions.slint ui/dialogs/calendar-event-dialog.slint
-#: ui/menu-bar.slint
+#: ui/menu-bar.slint ui/quick-reply.slint
 msgid "Send"
 msgstr "보내기"
 
 #: ui/components/composer-actions.slint ui/dialogs/when-dialog.slint
+#: ui/quick-reply.slint
 msgid "Schedule send"
 msgstr "발송 예약"
 
@@ -7347,6 +7476,12 @@ msgstr "알림 변경…"
 
 #: ui/components/composer-actions.slint ui/views/mail-reading-pane.slint
 msgid "Remind me if no reply…"
+msgstr "답장이 없으면 알림…"
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "Remind me if no reply…"
+msgid "Find and replace…"
 msgstr "답장이 없으면 알림…"
 
 #: ui/components/composer-actions.slint
@@ -7493,13 +7628,13 @@ msgstr "회사 디렉터리에서 {} 선택"
 msgid "Edit address"
 msgstr "주소 편집"
 
-#: ui/components/composer-fields.slint ui/menu-bar.slint ui/shortcuts.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint ui/quick-reply.slint
+#: ui/shortcuts.slint ui/views/mail-reading-pane.slint
 msgid "Reply"
 msgstr "답장"
 
-#: ui/components/composer-fields.slint ui/menu-bar.slint ui/shortcuts.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint ui/quick-reply.slint
+#: ui/shortcuts.slint ui/views/mail-reading-pane.slint
 msgid "Reply all"
 msgstr "전체 답장"
 
@@ -7530,6 +7665,7 @@ msgid "Maximize"
 msgstr "최대화"
 
 #: ui/components/composer-fields.slint ui/dialogs/settings-dialog.slint
+#: ui/quick-reply.slint
 msgid "Open in a new window"
 msgstr "새 창에서 열기"
 
@@ -7542,7 +7678,7 @@ msgid "Choose another address…"
 msgstr "다른 주소 선택…"
 
 #: ui/components/composer-fields.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/quick-reply.slint ui/views/mail-reading-pane.slint
 msgid "From"
 msgstr "보낸 사람"
 
@@ -7559,7 +7695,7 @@ msgid "OpenPGP: digitally signed, not encrypted"
 msgstr "OpenPGP: 전자 서명만 적용"
 
 #: ui/components/composer-fields.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/quick-reply.slint ui/views/mail-reading-pane.slint
 msgid "To"
 msgstr "받는 사람"
 
@@ -7588,6 +7724,62 @@ msgstr "서명 이름(예: 업무용)"
 #: ui/components/composer-fields.slint
 msgid "What is this email about?"
 msgstr "메일 제목을 입력하십시오"
+
+#: ui/components/composer-find.slint
+#, fuzzy
+#| msgid "One accepted"
+#| msgid_plural "{n} accepted"
+msgid "One match replaced"
+msgid_plural "{n} matches replaced"
+msgstr[0] "{n}명 수락"
+
+#: ui/components/composer-find.slint
+#, fuzzy
+#| msgid "No matching labels"
+msgid "No matches"
+msgstr "일치하는 라벨 없음"
+
+#: ui/components/composer-find.slint
+#, fuzzy
+#| msgid "Find in message"
+msgid "Find and replace"
+msgstr "메일에서 찾기"
+
+#: ui/components/composer-find.slint ui/menu-bar.slint ui/shortcuts.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Find in message"
+msgstr "메일에서 찾기"
+
+#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
+msgid "Previous match"
+msgstr "이전 검색 결과"
+
+#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
+msgid "Next match"
+msgstr "다음 검색 결과"
+
+#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
+msgid "Close find"
+msgstr "찾기 닫기"
+
+#: ui/components/composer-find.slint
+#, fuzzy
+#| msgid "Replace them"
+msgid "Replace with"
+msgstr "서버 규칙 교체"
+
+#: ui/components/composer-find.slint
+#, fuzzy
+#| msgctxt "a change to stored files, in the list of transfers"
+#| msgid "Replace"
+msgid "Replace"
+msgstr "교체"
+
+#: ui/components/composer-find.slint
+#, fuzzy
+#| msgid "Reply all"
+msgid "Replace all"
+msgstr "전체 답장"
 
 #: ui/components/confirmation-dialog.slint
 msgid "Confirm"
@@ -7968,6 +8160,26 @@ msgstr "글꼴 검색"
 msgid "No matching fonts"
 msgstr "일치하는 글꼴 없음"
 
+#: ui/components/gmail-app-password.slint
+msgid "Connect Gmail"
+msgstr "Gmail 연결"
+
+#: ui/components/gmail-app-password.slint
+msgid ""
+"Use an app password created in your Google Account. Keep your regular Google "
+"password private."
+msgstr ""
+"Google 계정에서 만든 앱 비밀번호를 사용하십시오. 일반 Google 비밀번호는 비공"
+"개로 유지하십시오."
+
+#: ui/components/gmail-app-password.slint
+msgid "How to get an app password"
+msgstr "앱 비밀번호 받는 방법"
+
+#: ui/components/gmail-app-password.slint
+msgid "Google app password"
+msgstr "Google 앱 비밀번호"
+
 #: ui/components/invitation-card.slint
 msgid "You sent this invitation"
 msgstr "보낸 초대입니다"
@@ -8303,8 +8515,9 @@ msgstr "Print Screen"
 msgid "Smart category"
 msgstr "자동 분류"
 
+#. A screen reader hears which file it is for.
 #: ui/components/label-row.slint ui/components/settings-components.slint
-#: ui/views/mail-list-pane.slint
+#: ui/views/mail-list-pane.slint ui/views/transfers-page.slint
 msgid "{}, {}"
 msgstr "{}, {}"
 
@@ -8442,6 +8655,11 @@ msgstr "임시보관 메일 열기"
 #: ui/remote-images.slint
 msgid "Allow"
 msgstr "허용"
+
+#: ui/components/notice-toast.slint ui/dialogs/import-dialog.slint
+#: ui/folder-visibility.slint
+msgid "Show"
+msgstr "표시"
 
 #: ui/components/oauth-browser-help.slint
 msgid "Browser did not open — show sign-in help"
@@ -10914,6 +11132,13 @@ msgstr "서명 변경 사항을 버리시겠습니까?"
 msgid "The event has not been saved."
 msgstr "아직 일정을 저장하지 않았습니다."
 
+#. An AI agent wrote the rule, and it is stored nowhere yet.
+#: ui/dialogs/discard-question.slint
+#, fuzzy
+#| msgid "The event has not been saved."
+msgid "The rule has not been saved."
+msgstr "아직 일정을 저장하지 않았습니다."
+
 #: ui/dialogs/discard-question.slint
 msgid "What you changed since it was last saved won't be kept."
 msgstr "마지막 저장 이후에 수정한 내용을 잃게 됩니다."
@@ -11543,12 +11768,8 @@ msgstr "{}에서 일부 메일을 읽지 못했습니다: {}"
 msgid "Importing mail… {}%"
 msgstr "메일을 가져오는 중… {}%"
 
-#: ui/dialogs/import-dialog.slint ui/folder-visibility.slint
-msgid "Show"
-msgstr "표시"
-
-#: ui/dialogs/import-dialog.slint ui/views/files-view.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/dialogs/import-dialog.slint ui/views/mail-reading-pane.slint
+#: ui/views/transfers-page.slint
 msgid "Dismiss"
 msgstr "닫기"
 
@@ -12550,6 +12771,12 @@ msgid "Write in a new window"
 msgstr "새 창에서 작성"
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Remove the quoted message"
+msgid "Reply under the open message"
+msgstr "인용한 메일 제거"
+
+#: ui/dialogs/settings-dialog.slint
 msgid "spelling spell check dictionary misspelled words"
 msgstr "맞춤법 검사 사전 오타"
 
@@ -13137,6 +13364,10 @@ msgstr ""
 "일을 볼 수 있습니다."
 
 #: ui/dialogs/settings-dialog.slint
+msgid "A field below the message takes a short reply and sends it."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid ""
 "Add a language in Windows Settings, under Time & language, to check spelling."
 msgstr "Windows 설정의 ‘시간 및 언어’에서 맞춤법을 검사할 언어를 추가하십시오."
@@ -13685,10 +13916,6 @@ msgstr "프로필 편집"
 #: ui/dialogs/settings-dialog.slint
 msgid "Delete profile"
 msgstr "프로필 삭제"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "For Gmail with an app password, use Add mail account."
-msgstr "앱 비밀번호로 Gmail을 연결하려면 ‘메일 계정 추가’를 선택하세요."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Add mail account"
@@ -14364,6 +14591,12 @@ msgid "Company website"
 msgstr "회사 웹사이트"
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Contacts"
+msgid "Contact us"
+msgstr "연락처"
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Open-source contributors"
 msgstr "오픈 소스 기여자"
 
@@ -14880,14 +15113,6 @@ msgid ""
 msgstr ""
 "이 기기에서 Gmail에 로그인하려면 앱 키가 필요합니다. 앱 키를 저장한 뒤 로그인"
 "하세요."
-
-#: ui/dialogs/settings-dialog.slint
-msgid ""
-"Gmail can’t sign in with Google in this copy of the app. To use this account "
-"here, remove it and add it again with a Google app password."
-msgstr ""
-"이 앱에서는 Google 로그인으로 Gmail을 연결할 수 없습니다. 이 계정을 삭제한 다"
-"음 Google 앱 비밀번호로 다시 추가하세요."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Remove {0}"
@@ -15801,10 +16026,15 @@ msgid "Cancelled"
 msgstr "취소함"
 
 #: ui/file-words.slint
+#, fuzzy
+#| msgctxt ""
+#| "a change to stored files in the list of transfers: its number, what it "
+#| "is, the file, and where it stands"
+#| msgid "#{0} · {1} · {2} · {3}"
 msgctxt ""
-"a change to stored files in the list of transfers: its number, what it is, "
-"the file, and where it stands"
-msgid "#{0} · {1} · {2} · {3}"
+"a change to stored files in the list of transfers: what it is, the folder, "
+"and where it stands"
+msgid "{0} · {1} · {2}"
 msgstr "#{0} · {1} · {2} · {3}"
 
 #: ui/file-words.slint
@@ -16082,10 +16312,6 @@ msgstr "인쇄…"
 msgctxt "menu in a Mac's menu bar"
 msgid "Edit"
 msgstr "편집"
-
-#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-reading-pane.slint
-msgid "Find in message"
-msgstr "메일에서 찾기"
 
 #: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
 msgid "Search mail"
@@ -16448,6 +16674,22 @@ msgid ""
 msgstr ""
 "이 서버들은 사용자가 허용한 이전 암호화(DHE 키 교환)만 지원합니다. 연결은 암"
 "호화되지만 최신 암호화의 일부 보호 기능은 없습니다."
+
+#: ui/quick-reply.slint
+#, fuzzy
+#| msgid "No reply"
+msgid "Your reply"
+msgstr "답장 없음"
+
+#: ui/quick-reply.slint ui/views/mail-reading-pane.slint
+msgid "Continue editing"
+msgstr "계속 편집"
+
+#: ui/quick-reply.slint
+#, fuzzy
+#| msgid "Write email"
+msgid "Write a reply"
+msgstr "메일 작성"
 
 #: ui/read-receipts.slint
 msgid "{} asked to be notified when you read this message."
@@ -17304,7 +17546,7 @@ msgstr "더 불러오기"
 msgid "File list width"
 msgstr "파일 목록 너비"
 
-#: ui/views/files-view.slint
+#: ui/views/files-view.slint ui/views/transfers-page.slint
 msgid "Back to files"
 msgstr "파일 목록으로 돌아가기"
 
@@ -17617,26 +17859,6 @@ msgstr "다른 메일 서비스 연결"
 msgid "One waiting change will be dropped. Nothing changes in OneDrive."
 msgid_plural "{} waiting changes will be dropped. Nothing changes in OneDrive."
 msgstr[0] ""
-
-#: ui/views/files-view.slint
-msgid "Transfers and operations"
-msgstr "전송 및 작업 내역"
-
-#: ui/views/files-view.slint
-msgid ""
-"Interrupted changes need review before retrying. Refresh storage and inspect "
-"the destination first."
-msgstr ""
-"중단된 작업을 다시 시도하려면 먼저 저장소를 새로 고치고 대상 위치를 확인하십"
-"시오."
-
-#: ui/views/files-view.slint
-msgid "Resume"
-msgstr "재개"
-
-#: ui/views/files-view.slint
-msgid "Reviewed as completed"
-msgstr "완료로 확인"
 
 #: ui/views/mail-list-pane.slint
 msgid "Copied verification code {}"
@@ -17955,10 +18177,6 @@ msgid "Reminds you {}"
 msgstr "알림 예정: {}"
 
 #: ui/views/mail-reading-pane.slint
-msgid "Continue editing"
-msgstr "계속 편집"
-
-#: ui/views/mail-reading-pane.slint
 msgid "Manage labels"
 msgstr "라벨 관리"
 
@@ -18089,18 +18307,6 @@ msgstr "일치하는 라벨 없음"
 #: ui/views/mail-reading-pane.slint
 msgid "Create label…"
 msgstr "라벨 만들기…"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Previous match"
-msgstr "이전 검색 결과"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Next match"
-msgstr "다음 검색 결과"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Close find"
-msgstr "찾기 닫기"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Some images could not be loaded."
@@ -18319,18 +18525,6 @@ msgid "Sync with another device"
 msgstr "다른 기기와 동기화"
 
 #: ui/views/onboarding-view.slint
-msgid "Connect Gmail"
-msgstr "Gmail 연결"
-
-#: ui/views/onboarding-view.slint
-msgid ""
-"Use an app password created in your Google Account. Keep your regular Google "
-"password private."
-msgstr ""
-"Google 계정에서 만든 앱 비밀번호를 사용하십시오. 일반 Google 비밀번호는 비공"
-"개로 유지하십시오."
-
-#: ui/views/onboarding-view.slint
 msgid "Connect using JMAP for mail sync and sending."
 msgstr "JMAP으로 메일을 동기화하고 보냅니다."
 
@@ -18349,16 +18543,8 @@ msgid "Enter your email address to look up IMAP and SMTP settings."
 msgstr "IMAP 및 SMTP 설정을 조회하려면 이메일 주소를 입력하십시오."
 
 #: ui/views/onboarding-view.slint
-msgid "How to get an app password"
-msgstr "앱 비밀번호 받는 방법"
-
-#: ui/views/onboarding-view.slint
 msgid "Username (defaults to email)"
 msgstr "사용자 이름(기본값은 이메일 주소)"
-
-#: ui/views/onboarding-view.slint
-msgid "Google app password"
-msgstr "Google 앱 비밀번호"
 
 #: ui/views/onboarding-view.slint
 msgid "Server address (optional)"
@@ -18372,9 +18558,49 @@ msgstr "비워 두면 이메일 도메인의 /.well-known/jmap에서 서버 주�
 msgid "Leave blank to find it with Autodiscover from your email domain."
 msgstr "비워 두면 이메일 도메인에서 자동 검색으로 찾습니다."
 
+#: ui/views/transfers-page.slint
+msgid "Resume"
+msgstr "재개"
+
+#: ui/views/transfers-page.slint
+msgid "Reviewed as completed"
+msgstr "완료로 확인"
+
+#: ui/views/transfers-page.slint
+msgid "Transfers and operations"
+msgstr "전송 및 작업 내역"
+
+#: ui/views/transfers-page.slint
+#, fuzzy
+#| msgid "Not answered yet"
+msgid "No transfers yet"
+msgstr "아직 응답하지 않음"
+
+#: ui/views/transfers-page.slint
+msgid ""
+"A change that needs review may have gone through. Look in your storage "
+"before you make it again."
+msgstr ""
+
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "이전 크기로 복원"
+
+#~ msgid "Queued operation #{}. Reconnect and review it in Transfers."
+#~ msgstr "대기 중인 작업 #{}. 다시 연결한 후 전송 내역에서 확인하십시오."
+
+#~ msgid "Filters only affect this agenda."
+#~ msgstr "이 필터는 일정 목록에만 적용합니다."
+
+#~ msgid "For Gmail with an app password, use Add mail account."
+#~ msgstr "앱 비밀번호로 Gmail을 연결하려면 ‘메일 계정 추가’를 선택하세요."
+
+#~ msgid ""
+#~ "Interrupted changes need review before retrying. Refresh storage and "
+#~ "inspect the destination first."
+#~ msgstr ""
+#~ "중단된 작업을 다시 시도하려면 먼저 저장소를 새로 고치고 대상 위치를 확인하"
+#~ "십시오."
 
 #~ msgid ""
 #~ "Your message may have gone out, but the mail server didn't confirm it. "
@@ -18581,9 +18807,6 @@ msgstr "이전 크기로 복원"
 
 #~ msgid "Connect a domain you already own"
 #~ msgstr "보유한 도메인 연결"
-
-#~ msgid "Create and manage mailboxes for your team"
-#~ msgstr "팀 메일함 만들기 및 관리"
 
 #~ msgid "New mailboxes appear in Flectar Mail automatically"
 #~ msgstr "새 메일함을 Flectar Mail에 자동으로 표시"
