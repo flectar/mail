@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-22 08:00+0000\n"
+"PO-Revision-Date: 2026-12-27 15:43+0000\n"
 "Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Portuguese (Brazil) <https://translate.flectar.com/projects/"
 "flectar-mail/mail/pt_BR/>\n"
@@ -146,18 +146,13 @@ msgid "Address books"
 msgstr "Catálogos de endereços"
 
 #: ui/address-books.slint
-#, fuzzy
-#| msgid ""
-#| "The address books on this account's server. New contacts go to the "
-#| "default one, and contacts only in address books that don't sync stay on "
-#| "the server."
 msgid ""
 "The address books shared along with this mailbox. Contacts only in address "
 "books that don't sync stay on the server."
 msgstr ""
-"Os catálogos de endereços no servidor desta conta. Novos contatos vão para o "
-"padrão, e contatos que estão apenas em catálogos de endereços que não "
-"sincronizam permanecem no servidor."
+"Os catálogos de endereços compartilhados junto com esta caixa de correio. "
+"Contatos que estão apenas em catálogos de endereços que não sincronizam "
+"permanecem no servidor."
 
 #: ui/address-books.slint
 msgid ""
@@ -891,10 +886,8 @@ msgstr "(evento sem título)"
 
 #. Someone else's, of which only the time shows.
 #: ui/app.slint
-#, fuzzy
-#| msgid "Create event…"
 msgid "Private event"
-msgstr "Criar evento…"
+msgstr "Evento privado"
 
 #: ui/app.slint
 msgid "Recovered mail"
@@ -2685,6 +2678,8 @@ msgstr "O armazenamento de contatos locais ainda está sendo iniciado…"
 #: ui/app.slint
 msgid "This contact was deleted meanwhile. Save it to add it as a new contact."
 msgstr ""
+"Este contato foi excluído nesse meio-tempo. Salve-o para adicioná-lo como um "
+"novo contato."
 
 #: ui/app.slint
 msgid "Loading contacts…"
@@ -2844,10 +2839,8 @@ msgid "Removed from your calendar."
 msgstr "Removido do seu calendário."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Removed from your calendar."
 msgid "Removed from the shared calendar."
-msgstr "Removido do seu calendário."
+msgstr "Removido do calendário compartilhado."
 
 #: ui/app.slint
 msgid "Could not answer: {}"
@@ -3858,10 +3851,8 @@ msgid "Sign in again on this device to keep getting mail."
 msgstr "Entre novamente neste dispositivo para continuar recebendo e-mails."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Could not open draft: {}"
 msgid "Could not discard the draft: {}"
-msgstr "Não foi possível abrir o rascunho: {}"
+msgstr "Não foi possível descartar o rascunho: {}"
 
 #: ui/app.slint
 msgid "Could not open draft: invalid account identifier"
@@ -4705,6 +4696,8 @@ msgstr "Seleção de arquivo cancelada."
 msgid ""
 "The change was made, but the list couldn't be read again. Refresh to see it."
 msgstr ""
+"A alteração foi feita, mas não foi possível ler a lista novamente. Atualize "
+"para vê-la."
 
 #: ui/app.slint
 msgid "File copied to the selected storage space."
@@ -5404,17 +5397,12 @@ msgid "Calendars"
 msgstr "Calendários"
 
 #: ui/calendars.slint
-#, fuzzy
-#| msgid ""
-#| "The calendars on this account's server. New events go to the default one, "
-#| "and events only in calendars that don't sync stay on the server."
 msgid ""
 "The calendars shared along with this mailbox. Events only in calendars that "
 "don't sync stay on the server."
 msgstr ""
-"Os calendários no servidor desta conta. Novos eventos vão para o padrão, e "
-"eventos que estão apenas em calendários que não sincronizam permanecem no "
-"servidor."
+"Os calendários compartilhados junto com esta caixa de correio. Eventos que "
+"estão apenas em calendários que não sincronizam permanecem no servidor."
 
 #: ui/calendars.slint
 msgid ""
@@ -7247,10 +7235,8 @@ msgid "Delete only this event, or every event in the series?"
 msgstr "Excluir apenas este evento ou todos os eventos da série?"
 
 #: ui/components/calendar.slint
-#, fuzzy
-#| msgid "This event will be removed from your calendar."
 msgid "This event will be removed from the shared calendar."
-msgstr "Este evento será removido do seu calendário."
+msgstr "Este evento será removido do calendário compartilhado."
 
 #: ui/components/calendar.slint
 msgid "This event will be removed from your calendar."
@@ -7324,14 +7310,12 @@ msgstr "{0}, escuro {1}"
 #. Menu for the current paragraph in the message being written.
 #: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Alignment and direction"
-msgstr ""
+msgstr "Alinhamento e direção"
 
 #. Align the paragraph to the edge where its writing starts.
 #: ui/components/composer-actions.slint ui/menu-bar.slint
-#, fuzzy
-#| msgid "Automatic replies"
 msgid "Automatic alignment"
-msgstr "Respostas automáticas"
+msgstr "Alinhamento automático"
 
 #: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Align left"
@@ -7347,24 +7331,18 @@ msgstr "Alinhar à direita"
 
 #. Detect the writing direction from the paragraph's text.
 #: ui/components/composer-actions.slint ui/menu-bar.slint
-#, fuzzy
-#| msgid "Automatic replies"
 msgid "Automatic direction"
-msgstr "Respostas automáticas"
+msgstr "Direção automática"
 
 #. Set the paragraph's writing direction, as in English.
 #: ui/components/composer-actions.slint ui/menu-bar.slint
-#, fuzzy
-#| msgid "Close tabs to the right"
 msgid "Left to right"
-msgstr "Fechar abas à direita"
+msgstr "Da esquerda para a direita"
 
 #. Set the paragraph's writing direction, as in Arabic.
 #: ui/components/composer-actions.slint ui/menu-bar.slint
-#, fuzzy
-#| msgid "Reset to default"
 msgid "Right to left"
-msgstr "Redefinir para o padrão"
+msgstr "Da direita para a esquerda"
 
 #: ui/components/composer-actions.slint
 msgid "Improving the text…"
@@ -8558,13 +8536,10 @@ msgstr ""
 "contabilizar sua resposta."
 
 #: ui/components/invitation-card.slint
-#, fuzzy
-#| msgid ""
-#| "You aren't on the guest list, so the organizer may not count your answer."
 msgid "{} isn't on the guest list, so the organizer may not count the answer."
 msgstr ""
-"Você não está na lista de convidados, por isso o organizador pode não "
-"contabilizar sua resposta."
+"{} não está na lista de convidados, então o organizador pode não contar a "
+"resposta."
 
 #: ui/components/invitation-card.slint
 msgid "Not in your calendar yet. Answering adds it."
@@ -8581,10 +8556,8 @@ msgstr[0] "No mesmo horário que {} e mais um evento"
 msgstr[1] "No mesmo horário que {} e mais {n} eventos"
 
 #: ui/components/invitation-card.slint
-#, fuzzy
-#| msgid "You answered the invitation"
 msgid "You can't answer this invitation for {}."
-msgstr "Você respondeu ao convite"
+msgstr "Você não pode responder a este convite em nome de {}."
 
 #: ui/components/invitation-card.slint ui/dialogs/calendar-details-dialog.slint
 msgid "Accept"
@@ -10830,10 +10803,8 @@ msgid "All events"
 msgstr "Todos os eventos"
 
 #: ui/dialogs/calendar-details-dialog.slint
-#, fuzzy
-#| msgid "MY RESPONSE"
 msgid "RESPONSE"
-msgstr "MINHA RESPOSTA"
+msgstr "RESPOSTA"
 
 #: ui/dialogs/calendar-details-dialog.slint
 msgid "MY RESPONSE"
@@ -10972,10 +10943,8 @@ msgstr ""
 "você reativá-la nas Configurações."
 
 #: ui/dialogs/calendar-event-dialog.slint
-#, fuzzy
-#| msgid "You don't have permission to change some of this mail."
 msgid "You don't have permission to invite people in this calendar."
-msgstr "Você não tem permissão para alterar algumas destas mensagens."
+msgstr "Você não tem permissão para convidar pessoas neste calendário."
 
 #: ui/dialogs/calendar-event-dialog.slint
 msgid "FROM"
@@ -11336,28 +11305,20 @@ msgid "Discard event changes?"
 msgstr "Descartar alterações do evento?"
 
 #: ui/dialogs/discard-question.slint
-#, fuzzy
-#| msgid "Discard changes to this signature?"
 msgid "Discard changes to this contact?"
-msgstr "Descartar alterações nesta assinatura?"
+msgstr "Descartar alterações neste contato?"
 
 #: ui/dialogs/discard-question.slint
-#, fuzzy
-#| msgid "Discard changes to this signature?"
 msgid "Discard changes to this template?"
-msgstr "Descartar alterações nesta assinatura?"
+msgstr "Descartar alterações neste modelo?"
 
 #: ui/dialogs/discard-question.slint
-#, fuzzy
-#| msgid "Discard changes to this signature?"
 msgid "Discard changes to this profile?"
-msgstr "Descartar alterações nesta assinatura?"
+msgstr "Descartar alterações neste perfil?"
 
 #: ui/dialogs/discard-question.slint
-#, fuzzy
-#| msgid "Discard changes to this signature?"
 msgid "Discard changes to this rule?"
-msgstr "Descartar alterações nesta assinatura?"
+msgstr "Descartar alterações nesta regra?"
 
 #: ui/dialogs/discard-question.slint
 msgid "Discard changes to this signature?"
@@ -17765,32 +17726,30 @@ msgid "Keep server version"
 msgstr "Manter versão do servidor"
 
 #: ui/views/contacts-view.slint
-#, fuzzy
-#| msgid "NAME"
 msgid "LAST NAME"
-msgstr "NOME"
+msgstr "SOBRENOME"
 
 #: ui/views/contacts-view.slint
 msgid "FIRST NAME"
-msgstr ""
+msgstr "NOME"
 
 #: ui/views/contacts-view.slint
 msgid "MIDDLE NAME"
-msgstr ""
+msgstr "NOME DO MEIO"
 
 #: ui/views/contacts-view.slint
 msgid "SECOND LAST NAME"
-msgstr ""
+msgstr "SEGUNDO SOBRENOME"
 
 #. What comes before a person's name, such as "Dr."
 #: ui/views/contacts-view.slint
 msgid "PREFIX"
-msgstr ""
+msgstr "PREFIXO"
 
 #. What comes after a person's name, such as "Jr."
 #: ui/views/contacts-view.slint
 msgid "SUFFIX"
-msgstr ""
+msgstr "SUFIXO"
 
 #: ui/views/contacts-view.slint
 msgid "NAME"
@@ -17801,10 +17760,8 @@ msgid "Full name"
 msgstr "Nome completo"
 
 #: ui/views/contacts-view.slint
-#, fuzzy
-#| msgid "Rename folder"
 msgid "More name fields"
-msgstr "Renomear pasta"
+msgstr "Mais campos de nome"
 
 #: ui/views/contacts-view.slint
 msgid "Label"
@@ -17977,17 +17934,15 @@ msgstr "Envie um arquivo ou crie uma pasta para começar."
 
 #: ui/views/files-view.slint
 msgid "Connect OneDrive to browse and manage your files."
-msgstr ""
+msgstr "Conecte o OneDrive para navegar e gerenciar seus arquivos."
 
 #: ui/views/files-view.slint
 msgid "Select an account and connect its storage."
 msgstr "Selecione uma conta e conecte seu armazenamento."
 
 #: ui/views/files-view.slint
-#, fuzzy
-#| msgid "Connect another provider"
 msgid "Connect OneDrive"
-msgstr "Conectar outro provedor"
+msgstr "Conectar o OneDrive"
 
 #: ui/views/files-view.slint
 msgid "Upload or create a folder"
@@ -18036,7 +17991,7 @@ msgstr "Limpar atividade exibida"
 
 #: ui/views/files-view.slint
 msgid "This deletes the shortcut “{}”. What it leads to stays."
-msgstr ""
+msgstr "Isso exclui o atalho “{}”. O que ele aponta continua existindo."
 
 #: ui/views/files-view.slint
 msgid ""
