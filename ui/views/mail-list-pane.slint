@@ -1457,6 +1457,7 @@ export component MailListPane inherits FocusScope {
                                 }
                                 refresh => { root.sync_mail(); }
                                 save-search => { SavedSearchUi.start-save(); }
+                                address-inbox => { SavedSearchUi.start-address(); }
                                 search-tips => { search-tips-popup.show(); }
                                 // Moving the keyboard into the bars brings them back.
                                 keyboard-entered => { bars-scroll.show(); }

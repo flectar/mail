@@ -1,9 +1,18 @@
 //! Searches kept in the sidebar (#243). Opening one runs its query as a
-//! search of the accounts in view, so the list, its actions and Search on
-//! server work as for any search; its row in the sidebar stays selected while
-//! the list shows that search.
+//! search of the accounts in view. Its row in the sidebar stays selected
+//! while the list shows that search.
 
 use super::*;
+
+// An address inbox is a regular saved search, so it follows the current
+// profile and its unread count without creating a folder or a sending identity.
+const ADDRESS_INBOX: &str = "in:inbox recipient:";
+
+fn receiving_address(address: &str) -> bool {
+    // Keep the entire mailbox in one unquoted search token.
+    !address.contains(['"', '(', ')', ',', ';'])
+        && flectar_mail_core::carddav::vcard::usable_email(address)
+}
 
 pub(super) fn install(
     app: &AppWindow,
@@ -20,6 +29,8 @@ pub(super) fn install(
     ui.on_open(move |id| this.open(i64::from(id)));
     let this = Rc::clone(&controller);
     ui.on_start_save(move || this.start_save());
+    let this = Rc::clone(&controller);
+    ui.on_start_address(move || this.start_address());
     let this = Rc::clone(&controller);
     ui.on_start_edit(move |id| this.start_edit(i64::from(id)));
     let this = Rc::clone(&controller);
@@ -161,6 +172,19 @@ impl Controller {
         self.fill(&app, "save", -1, &name, &query, active.as_deref());
     }
 
+    fn start_address(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let active = self
+            .state
+            .borrow()
+            .account_presentation
+            .active_profile
+            .clone();
+        self.fill(&app, "address", -1, "", "", active.as_deref());
+    }
+
     fn start_edit(&self, id: i64) {
         let Some(app) = self.app.upgrade() else {
             return;
@@ -168,12 +192,16 @@ impl Controller {
         let Some(saved) = self.saved(id) else {
             return;
         };
+        let (stage, query) = match saved.query.strip_prefix(ADDRESS_INBOX) {
+            Some(address) if receiving_address(address) => ("address", address),
+            _ => ("edit", saved.query.as_str()),
+        };
         self.fill(
             &app,
-            "edit",
+            stage,
             id,
             &saved.name,
-            &saved.query,
+            query,
             saved.profile_id.as_deref(),
         );
     }
@@ -234,9 +262,20 @@ impl Controller {
             return;
         };
         let ui = app.global::<SavedSearchUi>();
-        let id = (ui.get_stage() == "edit").then(|| i64::from(ui.get_id()));
+        let id = (ui.get_id() != -1).then(|| i64::from(ui.get_id()));
         let name = ui.get_name().trim().to_owned();
-        let query = ui.get_query().to_string();
+        let input = ui.get_query();
+        let query = if ui.get_stage() == "address" {
+            let address = input.trim();
+            if !receiving_address(address) {
+                let message = UiMessage::detail("“{}” is not an email address.", address);
+                ui.set_error(translated(&app, &message));
+                return;
+            }
+            format!("{ADDRESS_INBOX}{address}")
+        } else {
+            input.to_string()
+        };
         let taken = self
             .state
             .borrow()

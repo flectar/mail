@@ -227,6 +227,40 @@ fn containing(text: &str) -> String {
     format!("%{escaped}%")
 }
 
+/// Compare complete mailboxes, keeping the local part byte for byte (including
+/// dots and +tags) and ignoring ASCII case only in the domain. The stored
+/// address lists can contain a name that itself looks like another address.
+fn recipient_clause(address: &str, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>>) -> String {
+    let Some((local, domain)) = address.split_once('@') else {
+        return "0".to_owned();
+    };
+    if local.is_empty() || domain.is_empty() {
+        return "0".to_owned();
+    }
+    bind.push(Box::new(address.to_owned()));
+    let whole = bind.len();
+    bind.push(Box::new(format!("{local}@")));
+    let prefix = bind.len();
+    // Most messages don't carry this address. Skip decoding their lists
+    // unless JSON escapes could hide the prefix.
+    let field = |column: &str| {
+        format!(
+            "(m.{column} <> '[]' AND (instr(m.{column}, ?{prefix}) OR instr(m.{column}, '\\'))
+              AND EXISTS (
+               SELECT 1 FROM json_each(CASE WHEN json_valid(m.{column}) THEN m.{column} END) r
+               WHERE CASE WHEN r.type = 'object' AND typeof(r.key) = 'integer' THEN
+                   json_extract(r.value, '$.email') = ?{whole} COLLATE NOCASE
+                   AND instr(json_extract(r.value, '$.email'), ?{prefix}) = 1 END))"
+        )
+    };
+    format!(
+        "({} OR {} OR {})",
+        field("to_json"),
+        field("cc_json"),
+        field("bcc_json")
+    )
+}
+
 /// One operator's predicate over the `m` alias, binding its value. Placeholders
 /// are `?n` keyed off the running `bind` length, so this composes with any
 /// binds already pushed by the caller. `in:anywhere` keeps every message.
@@ -243,6 +277,17 @@ fn filter_clause(filter: &Filter, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>
         Filter::To(to) => {
             bind.push(Box::new(containing(&to.to_lowercase())));
             format!("LOWER(m.to_json) LIKE ?{} ESCAPE '\\'", bind.len())
+        }
+        Filter::Recipient(address) => recipient_clause(address, bind),
+        Filter::In(roles::INBOX) => {
+            // A message may have an Inbox label alongside another folder.
+            // Trash and Spam take precedence over a retained Inbox label.
+            let inbox = format!("SELECT id FROM folders WHERE role = '{}'", roles::INBOX);
+            format!(
+                "({} AND {})",
+                super::threads::in_any(&inbox),
+                super::threads::not_in_trash_or_spam()
+            )
         }
         Filter::In(roles::ARCHIVE) => {
             format!("m.folder_id IN {}", super::folders::ARCHIVED)
@@ -373,7 +418,7 @@ fn match_clause(
     bind: &mut Vec<Box<dyn rusqlite::types::ToSql>>,
 ) -> Option<String> {
     let matching = (!matching.is_empty()).then(|| format!("({})", matching.join(" AND ")));
-    if q.found.is_empty() {
+    if q.found.is_empty() || q.local_only() {
         return matching;
     }
     let ids = q
@@ -1811,6 +1856,112 @@ mod tests {
         assert_eq!(set_ids(vec![2]), vec![99]);
         assert_eq!(set_ids(vec![1, 2]), vec![t1, 99]);
         assert_eq!(set_ids(Vec::new()), Vec::<i64>::new());
+    }
+
+    #[test]
+    fn recipient_matches_only_a_complete_address_in_the_message_headers() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let address = "Ana+shop_1%@example.test";
+        let (_, message) = testutil::seed_message(&c, address, address, false);
+        let query = crate::search::parse(&format!("in:inbox recipient:{address}"));
+        let matches = |to: &str, cc: &str, bcc: &str| {
+            c.execute(
+                "UPDATE messages SET to_json = ?1, cc_json = ?2, bcc_json = ?3 WHERE id = ?4",
+                params![to, cc, bcc, message],
+            )
+            .unwrap();
+            unread_matches(&c, &query, false).unwrap()
+        };
+        // The sender, subject and even a recipient's display name can say it.
+        let other = r#"[{"name":"Ana+shop_1%@example.test","email":"other@example.test"}]"#;
+        assert_eq!(matches(other, "[]", "[]"), 0);
+        for near in [
+            "Ana@example.test",
+            "ana+shop_1%@example.test",
+            "xAna+shop_1%@example.test",
+            "Ana+shop_1%@example.test.org",
+            "Ana+shopZ1@example.test",
+        ] {
+            assert_eq!(
+                matches(&format!(r#"[{{"email":"{near}"}}]"#), "[]", "[]"),
+                0,
+                "{near}"
+            );
+        }
+        let list = r#"[{"email":"other@example.test"},{"email":"Ana+shop_1%@EXAMPLE.test"}]"#;
+        assert_eq!(matches(list, "[]", "[]"), 1);
+        assert_eq!(matches(other, list, "[]"), 1);
+        assert_eq!(matches("[]", "[]", list), 1);
+        assert_eq!(matches(list, list, list), 1);
+        let escaped = r#"[{"email":"Ana\u002bshop_1%@example.test"}]"#;
+        assert_eq!(matches(escaped, "[]", "[]"), 1);
+        assert_eq!(
+            matches(
+                "broken Ana+shop_1%@",
+                r#"["Ana+shop_1%@example.test"]"#,
+                "null"
+            ),
+            0
+        );
+        // Even old server hits cannot bypass this check under a boolean operator.
+        let mut nested =
+            crate::search::parse(&format!("is:starred OR (recipient:{address} in:inbox)"));
+        nested.found.push(message);
+        assert_eq!(unread_matches(&c, &nested, false).unwrap(), 0);
+        assert_eq!(matches("[]", "[]", list), 1);
+        assert_eq!(unread_matches(&c, &nested, false).unwrap(), 1);
+    }
+
+    #[test]
+    fn an_address_inbox_sees_other_inbox_memberships_but_not_trash_or_spam() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        c.execute_batch(
+            "INSERT INTO folders (id, account_id, path, role)
+             VALUES (2,1,'Work',NULL), (3,1,'Trash','trash'), (4,1,'Spam','spam');",
+        )
+        .unwrap();
+        let (thread, message) = testutil::seed_message(&c, "a@one.dev", "Plans", false);
+        c.execute(
+            r#"UPDATE messages SET folder_id = 2, to_json = '[{"email":"team@example.test"}]'"#,
+            [],
+        )
+        .unwrap();
+        let q = crate::search::parse("in:inbox recipient:team@example.test");
+        let found = || lexical_thread_ids(&c, &q, 20).unwrap();
+        assert!(found().is_empty());
+        c.execute(
+            "INSERT INTO message_folders (message_id, folder_id) VALUES (?1, 1)",
+            [message],
+        )
+        .unwrap();
+        assert!(found().is_empty());
+        c.execute("UPDATE accounts SET mail_protocol = 'jmap'", [])
+            .unwrap();
+        assert_eq!(found(), [thread]);
+        assert_eq!(
+            chronological_message_page(&c, &q, None, 20)
+                .unwrap()
+                .messages[0]
+                .id,
+            message
+        );
+        c.execute(
+            "UPDATE accounts SET provider = 'gmail', mail_protocol = 'gmail'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(unread_matches(&c, &q, true).unwrap(), 1);
+        c.execute("UPDATE messages SET folder_id = 3", []).unwrap();
+        assert!(found().is_empty());
+        c.execute("UPDATE messages SET folder_id = 1", []).unwrap();
+        c.execute(
+            "INSERT INTO message_folders (message_id, folder_id) VALUES (?1, 4)",
+            [message],
+        )
+        .unwrap();
+        assert_eq!(unread_matches(&c, &q, true).unwrap(), 0);
     }
 
     #[test]

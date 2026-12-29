@@ -15,6 +15,7 @@ export component SearchTips inherits PopoverSurface {
     in property <length> room: 600px;
     private property <[SearchTip]> tips: [
         { syntax: "from:ana    to:ben", meaning: @tr("From or to a name or address") },
+        { syntax: "recipient:ana+shop@example.com", meaning: @tr("Exact address in To, Cc or Bcc on this device") },
         { syntax: "subject:plan    body:plan", meaning: @tr("A word in the subject or in the text") },
         { syntax: "\"next week\"", meaning: @tr("Words next to each other") },
         { syntax: "is:unread    is:starred", meaning: @tr("Unread or starred mail") },

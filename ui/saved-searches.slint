@@ -3,11 +3,12 @@
 export global SavedSearchUi {
     // The saved search the mail list shows, or -1.
     in property <int> selected-id: -1;
-    // The dialog: "" (closed), "save", "edit" or "delete".
+    // The dialog: "" (closed), "save", "edit", "address" or "delete".
     in property <string> stage;
     // The saved search being edited or deleted.
     in property <int> id: -1;
     in-out property <string> name;
+    // The receiving address alone while editing an address inbox.
     in-out property <string> query;
     // Where it shows: "All profiles" first, then each profile. Empty without
     // profiles, which hides the choice.
@@ -18,6 +19,7 @@ export global SavedSearchUi {
     callback open(int);
     // Save the search the list shows.
     callback start-save();
+    callback start-address();
     callback start-edit(int);
     callback start-delete(int);
     // Move a saved search one place up (-1) or down (1).

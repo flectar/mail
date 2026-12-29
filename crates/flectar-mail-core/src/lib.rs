@@ -16785,6 +16785,10 @@ impl Core {
             return Ok(page);
         };
         let limit = limit.clamp(1, 100);
+        if tree.local_only() {
+            page.unsearchable = account_ids;
+            return Ok(page);
+        }
         let accounts = self.db.read(|conn| repo::accounts::list(conn)).await?;
         let mut searches = Vec::new();
         {
