@@ -25,7 +25,7 @@ pub(crate) const TRAY_ARGUMENT: &str = "--in-tray";
 
 /// The only argument of the agent macOS runs at sign-in. That process opens
 /// the app with [`BACKGROUND_ARGUMENT`] and ends.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 const SIGN_IN_ARGUMENT: &str = "--sign-in";
 
 /// Run as macOS's sign-in agent when launched as one, and return its exit
@@ -42,7 +42,7 @@ pub(crate) fn run_agent_if_requested() -> Option<i32> {
     Some(match agent::open_app() {
         Ok(()) => 0,
         Err(error) => {
-            eprintln!("could not open Flectar Mail at sign-in: {error}");
+            agent::log(&format!("could not open Flectar Mail at sign-in: {error}"));
             1
         }
     })
@@ -115,8 +115,11 @@ pub(crate) fn set_enabled(enabled: bool) -> io::Result<Applied> {
 /// Re-point an enabled entry whose executable no longer exists, such as an
 /// AppImage replaced by a newer file name. An entry that still launches some
 /// existing installation is left alone, so running a second copy of the app
-/// never silently takes over the user's sign-in entry. On macOS, move the
-/// entry to the agent's present name.
+/// never silently takes over the user's sign-in entry.
+///
+/// On macOS, move the entry to the agent's present name instead. There the
+/// entry follows the copy that asks for it last, so a second copy in an
+/// ordinary folder can take it over. One in a disk image doesn't ask.
 pub(crate) fn repair() -> io::Result<()> {
     #[cfg(target_os = "macos")]
     imp::move_to_present_name()?;
@@ -147,18 +150,37 @@ fn launch_executable() -> io::Result<PathBuf> {
         return Ok(image);
     }
     let executable = std::env::current_exe()?;
-    // Gatekeeper runs quarantined apps from a randomized read-only copy that
-    // disappears after the app quits.
     #[cfg(target_os = "macos")]
-    if executable
-        .components()
-        .any(|component| component.as_os_str() == "AppTranslocation")
-    {
+    if runs_from_a_passing_place()? {
         return Err(io::Error::other(
             "move Flectar Mail to the Applications folder first",
         ));
     }
     Ok(executable)
+}
+
+/// Whether the app runs from where it won't stay: a disk image, or the
+/// randomized read-only copy Gatekeeper makes of a quarantined app, which
+/// disappears after the app quits.
+#[cfg(target_os = "macos")]
+fn runs_from_a_passing_place() -> io::Result<bool> {
+    use std::os::unix::ffi::OsStringExt;
+    let executable = std::env::current_exe()?;
+    if executable
+        .components()
+        .any(|component| component.as_os_str() == "AppTranslocation")
+    {
+        return Ok(true);
+    }
+    let path = std::ffi::CString::new(executable.into_os_string().into_vec())?;
+    let mut volume = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: the path ends in a NUL, and the buffer has the size of the type.
+    if unsafe { libc::statfs(path.as_ptr(), volume.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: statfs succeeded, so it filled the buffer.
+    let flags = unsafe { volume.assume_init() }.f_flags;
+    Ok(flags & libc::MNT_RDONLY as u32 != 0)
 }
 
 /// Desktop entries are UTF-8 text.
@@ -724,6 +746,14 @@ mod registry {
 mod names {
     use std::io;
 
+    /// The agent's label, and the name of its property list in the bundle's
+    /// Contents/Library/LaunchAgents directory. macOS reads that file when the
+    /// agent is registered, so a change to it needs a new registration.
+    pub(super) const PRESENT: &str = "com.flectar.mail.start";
+    /// The name up to beta 2. Its property list stays in the bundle, as macOS
+    /// neither reads nor removes an entry without one.
+    pub(super) const FORMER: &str = "com.flectar.mail.login";
+
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(super) enum Status {
         /// Never registered, or unregistered by the app.
@@ -809,6 +839,36 @@ mod names {
                 }
                 self.status.set(Off);
                 Ok(())
+            }
+        }
+
+        #[test]
+        fn the_property_lists_start_the_agent_under_its_names() {
+            for (name, file, list) in [
+                (
+                    PRESENT,
+                    "com.flectar.mail.start.plist",
+                    include_str!("../platform/macos/com.flectar.mail.start.plist"),
+                ),
+                (
+                    FORMER,
+                    "com.flectar.mail.login.plist",
+                    include_str!("../platform/macos/com.flectar.mail.login.plist"),
+                ),
+            ] {
+                assert_eq!(format!("{name}.plist"), file);
+                let list: String = list.split_whitespace().collect();
+                let argument = super::super::SIGN_IN_ARGUMENT;
+                for entry in [
+                    format!("<key>Label</key><string>{name}</string>"),
+                    "<key>BundleProgram</key><string>Contents/MacOS/flectar-mail</string>".into(),
+                    format!(
+                        "<key>ProgramArguments</key><array><string>flectar-mail</string>\
+                         <string>{argument}</string></array>"
+                    ),
+                ] {
+                    assert!(list.contains(&entry), "{file} has no {entry}");
+                }
             }
         }
 
@@ -899,6 +959,15 @@ mod agent {
     /// then, whatever became of the app.
     const PATIENCE: Duration = Duration::from_secs(60);
 
+    /// Nobody sees what the agent prints, so its reason goes to the system's
+    /// log.
+    pub(super) fn log(message: &str) {
+        if let Ok(message) = std::ffi::CString::new(message) {
+            // SAFETY: both strings end in a NUL, and the format takes one.
+            unsafe { libc::syslog(libc::LOG_ERR, c"%s".as_ptr(), message.as_ptr()) };
+        }
+    }
+
     /// Open the app this process belongs to as macOS opens any other. A
     /// running app stays as it is: registering the agent runs it at once,
     /// while the user has Settings open.
@@ -970,19 +1039,20 @@ mod login_item {
     use objc2_service_management::{SMAppService, SMAppServiceStatus};
     use std::{io, path::Path};
 
-    /// An agent by the name of its property list in the bundle's
-    /// Contents/Library/LaunchAgents directory.
+    /// An agent by its label.
     struct Bundled(&'static str);
 
-    const PRESENT: Bundled = Bundled("com.flectar.mail.start.plist");
-    /// The name up to beta 2. Its property list stays in the bundle, as macOS
-    /// neither reads nor removes an entry without one.
-    const FORMER: Bundled = Bundled("com.flectar.mail.login.plist");
+    const PRESENT: Bundled = Bundled(names::PRESENT);
+    const FORMER: Bundled = Bundled(names::FORMER);
 
     impl Bundled {
+        fn file(&self) -> String {
+            format!("{}.plist", self.0)
+        }
+
         fn service(&self) -> Retained<SMAppService> {
             // SAFETY: the name refers to a property list in the bundle.
-            unsafe { SMAppService::agentServiceWithPlistName(&NSString::from_str(self.0)) }
+            unsafe { SMAppService::agentServiceWithPlistName(&NSString::from_str(&self.file())) }
         }
     }
 
@@ -1020,7 +1090,7 @@ mod login_item {
             .is_some_and(|contents| {
                 contents
                     .join("Library/LaunchAgents")
-                    .join(PRESENT.0)
+                    .join(PRESENT.file())
                     .is_file()
             })
     }
@@ -1029,14 +1099,22 @@ mod login_item {
         // macOS ends the process of an agent that is unregistered. Up to beta
         // 2 that process was the app, so one started that way waits for the
         // next start. launchd names the agent in the environment.
-        let service = FORMER.0.trim_end_matches(".plist");
-        if std::env::var_os("XPC_SERVICE_NAME").is_some_and(|name| name == service) {
+        if std::env::var_os("XPC_SERVICE_NAME").is_some_and(|name| name == FORMER.0) {
+            return Ok(());
+        }
+        // The installed app moves the entry later.
+        if super::runs_from_a_passing_place()? {
             return Ok(());
         }
         names::move_entry(&FORMER, &PRESENT)
     }
 
     pub(super) fn read() -> io::Result<Option<Entry>> {
+        // Asking is enough for macOS to point the entry to the copy that asks,
+        // and nothing starts at sign-in once that copy is gone.
+        if super::runs_from_a_passing_place()? {
+            return Ok(None);
+        }
         // Approval pending means it will not run at the next sign-in yet.
         let enabled = [PRESENT, FORMER]
             .iter()
