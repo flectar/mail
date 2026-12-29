@@ -4,6 +4,7 @@ import { workScheduler } from '@kit.BackgroundTasksKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { keepMailtoLink } from '../common/MailtoLinks';
+import { keepSharedContent, SharedContent } from '../common/SharedContent';
 import { storedActionToken } from '../common/NotificationPublisher';
 
 const TAG = 'FlectarOhos';
@@ -15,6 +16,7 @@ export default class EntryAbility extends UIAbility {
       hilog.error(0x0000, TAG, 'notification payload failed: %{public}s', error.message);
     });
     this.deliverOAuth(want);
+    this.deliverShared(want);
   }
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
@@ -23,6 +25,7 @@ export default class EntryAbility extends UIAbility {
       hilog.error(0x0000, TAG, 'notification payload failed: %{public}s', error.message);
     });
     this.deliverOAuth(want);
+    this.deliverShared(want);
   }
 
   // The browser returns a Microsoft sign-in to the app's custom scheme. Keep
@@ -36,6 +39,97 @@ export default class EntryAbility extends UIAbility {
     }
     AppStorage.setOrCreate('flectarOAuthRedirect', uri);
     this.context.eventHub.emit('flectarOAuthRedirect', uri);
+  }
+
+  // Another app shared text, a link or files through the system share sheet.
+  // Copying the files and opening the composer happen in the page once its
+  // native module is ready; keep the URIs until then.
+  private deliverShared(want: Want): void {
+    const action = want.action;
+    if (action !== 'ohos.want.action.sendData'
+      && action !== 'ohos.want.action.sendMultipleData') {
+      return;
+    }
+    const json = this.readShared(want);
+    if (json.length === 0) {
+      return;
+    }
+    keepSharedContent(json);
+    this.context.eventHub.emit('flectarSharedContent', json);
+  }
+
+  // Read what the system share sheet put in the Want. Sources disagree on
+  // parameter names, so accept the documented Share Kit key and the common
+  // aliases, and fall back to a file URI in `want.uri`.
+  private readShared(want: Want): string {
+    let text = '';
+    let subject = '';
+    const uris: string[] = [];
+    const params = want.parameters;
+    if (params !== undefined) {
+      const textKeys: string[] = [
+        'ohos.extra.param.key.share_text',
+        'shareText',
+        'ohos.want.params.TEXT',
+        'ohos.extra.param.key.shareText',
+        'content',
+        'ability.params.text',
+      ];
+      for (const key of textKeys) {
+        const value = params[key];
+        if (typeof value === 'string' && value.trim().length > 0) {
+          text = value;
+          break;
+        }
+      }
+      const subjectKeys: string[] = [
+        'ohos.extra.param.key.contentTitle',
+        'shareTitle',
+        'subject',
+        'ohos.extra.param.key.shareAbstract',
+      ];
+      for (const key of subjectKeys) {
+        const value = params[key];
+        if (typeof value === 'string' && value.trim().length > 0) {
+          subject = value;
+          break;
+        }
+      }
+      const streamKeys: string[] = [
+        'ability.params.stream',
+        'ohos.extra.param.key.stream',
+        'ability.params.uri',
+        'ohos.extra.param.key.uri',
+      ];
+      for (const key of streamKeys) {
+        const stream = params[key];
+        if (Array.isArray(stream)) {
+          for (const item of stream as string[]) {
+            if (typeof item === 'string' && item.length > 0 && uris.indexOf(item) < 0) {
+              uris.push(item);
+            }
+          }
+        } else if (typeof stream === 'string' && stream.length > 0 && uris.indexOf(stream) < 0) {
+          uris.push(stream);
+        }
+      }
+    }
+    const uri = want.uri;
+    if (typeof uri === 'string' && uri.length > 0) {
+      if (uri.startsWith('file://') || uri.startsWith('datashare://')
+        || uri.startsWith('content://')) {
+        if (uris.indexOf(uri) < 0) {
+          uris.push(uri);
+        }
+      } else if (text.length === 0) {
+        text = uri;
+      }
+    }
+    if (text.length === 0 && subject.length === 0 && uris.length === 0) {
+      return '';
+    }
+    const content: SharedContent = { subject: subject, text: text, uris: uris };
+    return JSON.stringify(content);
   }
 
   // A mailto: link from another app or the system browser reaches the

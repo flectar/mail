@@ -45,6 +45,10 @@ const MODULE_NAME: &[u8] = b"flectar_mail_ohos\0";
 const APP_DATA_ROOT: &str = "/data/storage/el2/base/files";
 const APP_CACHE_ROOT: &str = "/data/storage/el2/base/cache";
 
+/// `UIAbilityContext.cacheDir` on HarmonyOS; ArkTS stages picked and shared
+/// files in `imports` here, separate from the native app cache above.
+const ABILITY_CACHE_ROOT: &str = "/data/storage/el2/base/haps/entry/cache";
+
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 /// The window and the WorkScheduler extension run in separate processes. A
@@ -305,6 +309,10 @@ unsafe fn register_module_functions(env: napi_env, exports: napi_value) {
             (
                 &b"suspendPreview\0"[..],
                 bridge::suspend_preview as ffi::napi_callback,
+            ),
+            (
+                &b"sharedReceived\0"[..],
+                bridge::shared_received as ffi::napi_callback,
             ),
             (
                 &b"memoryLevel\0"[..],

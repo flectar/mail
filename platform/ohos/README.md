@@ -289,6 +289,18 @@ hand packing necessary — they are handled (and asserted) in the script, do not
 - **Notification actions**: a button starts the app's `EntryAbility` with the
   action payload; OHOS has no public static-subscriber API to run it without
   the window, so the action is performed as the window opens.
+- **Share target**: `EntryAbility` accepts `ohos.want.action.sendData` and
+  `sendMultipleData` with text and/or file URIs (documented Share Kit
+  `ohos.extra.param.key.share_text`, `ability.params.stream` and common
+  aliases). The manifest declares file shares with `scheme: 'file'` and UTDs
+  such as `general.file`/`general.object`/`general.text`, separately from the
+  type-only skill, so the system share sheet lists the app on API 22. The page
+  stages file URIs into its UIAbility cache (`context.cacheDir/imports`) within
+  the same single-file/free-space limits as picked attachments, then sends the
+  payload to the native `sharedReceived` hook; `OhosDocuments::copy_shared`
+  accepts both that cache and the native app cache and hands the staged copies
+  to the shared composer flow. Files are deleted when the message no longer
+  needs them.
 - **System pickers**: the document picker opens in a window over the
   XComponent without hiding it, and frames presented into the covered surface
   leave the window unresponsive once the picker closes. Each pending picker

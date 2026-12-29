@@ -38,6 +38,48 @@
             actions: ['ohos.want.action.viewData'],
             uris: [{ scheme: 'msauth.com.flectar.mail', host: 'auth' }],
           },
+          // Another app shares text, links, pictures or files through the
+          // system share sheet; EntryAbility hands them to the composer.
+          // HarmonyOS's share sheet matches file shares by URI scheme and
+          // UTD and did not list a skill mixing those entries with type-only
+          // URIs on API 22, so file and type-only shares are separate skills.
+          {
+            actions: ['ohos.want.action.sendData'],
+            uris: [
+              { scheme: 'file', utd: 'general.object', maxFileSupported: 65535 },
+              { scheme: 'file', utd: 'general.file', maxFileSupported: 65535 },
+              { scheme: 'file', utd: 'general.entity', maxFileSupported: 65535 },
+              { scheme: 'file', utd: 'general.text', maxFileSupported: 65535 },
+              { scheme: 'file', utd: 'general.plain-text', maxFileSupported: 65535 },
+              { scheme: 'file', utd: 'general.image', maxFileSupported: 65535 },
+              { scheme: 'file', utd: 'general.audio', maxFileSupported: 65535 },
+              { scheme: 'file', utd: 'general.video', maxFileSupported: 65535 },
+            ],
+          },
+          {
+            actions: ['ohos.want.action.sendMultipleData'],
+            uris: [
+              { scheme: 'file', utd: 'general.object', maxFileSupported: 65535 },
+              { scheme: 'file', utd: 'general.file', maxFileSupported: 65535 },
+              { scheme: 'file', utd: 'general.entity', maxFileSupported: 65535 },
+              { scheme: 'file', utd: 'general.text', maxFileSupported: 65535 },
+              { scheme: 'file', utd: 'general.plain-text', maxFileSupported: 65535 },
+              { scheme: 'file', utd: 'general.image', maxFileSupported: 65535 },
+              { scheme: 'file', utd: 'general.audio', maxFileSupported: 65535 },
+              { scheme: 'file', utd: 'general.video', maxFileSupported: 65535 },
+            ],
+          },
+          {
+            actions: ['ohos.want.action.sendData'],
+            uris: [
+              { type: 'text/plain' },
+              { type: 'image/*' },
+              { type: 'audio/*' },
+              { type: 'video/*' },
+              { type: 'application/*' },
+              { type: '*/*' },
+            ],
+          },
         ],
       },
     ],
