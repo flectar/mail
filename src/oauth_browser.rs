@@ -193,6 +193,40 @@ mod tests {
     }
 
     #[test]
+    fn the_log_says_how_an_android_answer_went_astray() {
+        use flectar_mail_core::oauth::redirect::AppRedirects;
+        for in_full in [false, true] {
+            let folder = tempfile::tempdir().unwrap();
+            let (terminal, file) = crate::app_log::tests::logged(None, in_full, || {
+                let redirects = AppRedirects::new(folder.path().join("pending.json"));
+                let address = "msauth://com.flectar.mail/a%2Fb%3D";
+                let session = redirects.begin(address.into(), "s3cret").unwrap();
+                redirects
+                    .deliver("msauth://com.flectar.mail/else?code=c0de&state=s3cret")
+                    .unwrap();
+                let error = tokio::runtime::Builder::new_current_thread()
+                    .enable_time()
+                    .build()
+                    .unwrap()
+                    .block_on(session.wait(std::time::Duration::from_secs(5)))
+                    .unwrap_err();
+                tracing::warn!(%error, "signing in failed");
+            });
+            for log in [terminal, file] {
+                for said in [
+                    "same_scheme=true same_host=true path_bytes=5 expected_path_bytes=9",
+                    "came back to an unexpected address",
+                ] {
+                    assert!(log.contains(said), "{said}: {log}");
+                }
+                for held in ["c0de", "s3cret", "else", "msauth", "a%2F"] {
+                    assert!(!log.contains(held), "{held}: {log}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_failed_sign_in_goes_away_with_its_reason() {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Headless(window, Rc::default()))).unwrap();
