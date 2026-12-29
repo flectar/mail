@@ -920,8 +920,11 @@ pub(super) fn show_magnifier(visible: bool, x_px: f32, y_px: f32) -> Result<(), 
     if SHOW_MAGNIFIER.load(Ordering::SeqCst) == 0 {
         return Ok(());
     }
-    *MAGNIFIER_PENDING.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some(MagnifierCall { visible, x_px, y_px });
+    *MAGNIFIER_PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(MagnifierCall {
+        visible,
+        x_px,
+        y_px,
+    });
     if MAGNIFIER_SCHEDULED.swap(true, Ordering::SeqCst) {
         return Ok(());
     }
