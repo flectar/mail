@@ -109,17 +109,17 @@ pub(crate) fn page_size(c: &ConnectedClient) -> usize {
 }
 
 /// How many objects a sync gets in one call: [`page_size`] at first, and
-/// half as many each time the server refuses a get of them as too large
-/// to send at once (requestTooLarge, RFC 8620 section 5.1), down to one. A
-/// server may limit the bytes of an answer as well as the number of
-/// objects, and large objects then fit fewer to a call. The size that
-/// worked stays for the rest of the sync, which starts at the full size
-/// again next time, as objects may have become smaller.
+/// half as many each time the server answers a get of them with
+/// requestTooLarge, down to one. RFC 8620 section 5.1 has that error for
+/// more ids than the server is willing to process in one call. Some servers
+/// also answer so when the objects would make the answer larger than they
+/// send, whatever maxObjectsInGet says, and fewer objects help with both.
+/// The size that worked stays for the rest of the sync, which starts at the
+/// full size again next time, as objects may have become smaller.
 ///
-/// Only that method error makes it smaller: RFC 8620 has no request-level
-/// error for an answer too large, and the request-level limits (section
-/// 3.6.1) are of what the client sends, which a smaller page doesn't
-/// change.
+/// Only that method error makes it smaller. The request-level limits
+/// (section 3.6.1) are of what the client sends, which a smaller page
+/// doesn't change.
 pub(crate) struct Page(AtomicUsize);
 
 impl Page {
@@ -135,9 +135,8 @@ impl Page {
         self.0.load(Ordering::Relaxed)
     }
 
-    /// Makes the page smaller when one of the `answers` of gets refused
-    /// what it was asked for as too large: whether there is a smaller page
-    /// to ask for again. With one object to a page there is none, and the
+    /// Makes the page smaller when one of the `answers` of gets is
+    /// requestTooLarge: whether there is a smaller page to ask for again. With one object to a page there is none, and the
     /// refusal is the sync's error.
     pub fn smaller_after<'a>(&self, answers: impl IntoIterator<Item = &'a Answer>) -> bool {
         let refused = answers.into_iter().any(
@@ -242,14 +241,14 @@ pub(crate) fn list(mut response: Value) -> Vec<Value> {
     }
 }
 
-/// The error type of a method call that failed, from the message
-/// [`failure`] gives it: "{method} failed: {kind}", with ": {description}"
-/// after it when the server described it. None for any other message.
-pub(crate) fn failed_kind(message: &str) -> Option<&str> {
+/// The method that failed and its error type, from the message [`failure`]
+/// gives it: "{method} failed: {kind}", with ": {description}" after it when
+/// the server described it. None for any other message.
+pub(crate) fn failed_call(message: &str) -> Option<(&str, &str)> {
     let (method, error) = message.split_once(" failed: ")?;
     let kind = error.split_once(':').map_or(error, |(kind, _)| kind);
     let method_like = method.contains('/') && !method.contains(' ');
-    (method_like && !kind.is_empty() && !kind.contains(' ')).then_some(kind)
+    (method_like && !kind.is_empty() && !kind.contains(' ')).then_some((method, kind))
 }
 
 pub(crate) fn failure(method: &str, answer: Answer) -> CoreError {
