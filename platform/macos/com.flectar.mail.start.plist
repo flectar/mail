@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Sign-in agent registered through SMAppService (src/autostart.rs).
      It opens the app and ends.
+     macOS reads this file when the agent is registered, so a change to it
+     reaches an entry only after the app has registered it again.
      Installed at Contents/Library/LaunchAgents by scripts/package-macos.sh. -->
 <plist version="1.0">
 <dict>
