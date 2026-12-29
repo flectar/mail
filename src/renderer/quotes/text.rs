@@ -117,6 +117,11 @@ impl MessageText {
         self.text.as_str()
     }
 
+    /// The same as the core compares it.
+    pub(super) fn compared(&self) -> &ComparedText {
+        &self.text
+    }
+
     /// The places of these nodes and of all in them, in order.
     pub(super) fn places(&self, ids: &[NodeId]) -> Vec<Range<usize>> {
         let ids: HashSet<NodeId> = ids.iter().copied().collect();

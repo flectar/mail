@@ -20,7 +20,7 @@ fn plain(text: &str) -> Body {
 
 fn end_of(shown: &Body, earlier: &Body) -> RepeatedEnd {
     let mut shown = Shown::new(shown.clone());
-    shown.compare(1, earlier.clone());
+    shown.compare(1, earlier.number(), earlier.clone());
     let mut end = RepeatedEnd::default();
     for found in shown.found {
         *(if found.plain {
@@ -44,13 +44,13 @@ fn repeated(shown: &str, earlier: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Whether a reply that quotes `quoted` repeats all of `earlier`.
+/// Whether all of a reply's quote, `quoted`, repeats `earlier`.
 fn is_quote_of(quoted: &str, earlier: &str) -> bool {
     let end = repeated(
         &format!("<p>See my marks below</p><blockquote>{quoted}</blockquote>"),
         earlier,
     );
-    !end.is_empty() && end == words(earlier)
+    !end.is_empty() && end == words(quoted)
 }
 
 #[test]
@@ -175,23 +175,178 @@ fn new_words_are_never_repeated_ones() {
     }
 }
 
-/// A picture's content isn't compared, so its words don't stand for it.
+/// Its address tells a picture from another one, and the name of a file sent
+/// with the message doesn't.
 #[test]
-fn an_end_with_a_picture_is_no_repeated_one() {
-    let picture = "<img src=\"cid:a\" alt=\"Plan\">";
-    let other = "<img src=\"cid:b\" alt=\"Plan\">";
+fn a_picture_that_the_message_did_not_have_is_new() {
+    let picture = "<img src=\"https://example.com/plan.png\" alt=\"Plan\">";
     let earlier = format!("{QUESTION}{picture}<p>The plan is above.</p>");
     for quoted in [
         earlier.clone(),
-        earlier.replace(picture, other),
-        earlier.replace(" alt=\"Plan\"", ""),
+        earlier.replace(" alt=\"Plan\"", " width=\"40\""),
+        earlier.replace(picture, ""),
+    ] {
+        assert!(is_quote_of(&quoted, &earlier), "{quoted}");
+    }
+    for quoted in [
+        earlier.replace("plan.png", "other.png"),
+        earlier.replace(picture, "<img alt=\"Plan\">"),
         earlier.replace(picture, "<svg><path/></svg>"),
+        earlier.replace(picture, &format!("{picture}{picture}")),
+        format!("{picture}{}", earlier.replace(picture, "")),
     ] {
         assert!(!is_quote_of(&quoted, &earlier), "{quoted}");
     }
+    let named = earlier.replace("https://example.com/plan.png", "cid:a");
+    assert!(!is_quote_of(&named, &named));
     // One of the new text's own is no matter.
     let shown = format!("<p>Look {picture}</p><blockquote>{QUESTION}</blockquote>");
     assert_eq!(repeated(&shown, QUESTION), words(QUESTION));
+}
+
+#[test]
+fn the_data_of_a_picture_tells_it_from_others() {
+    let message =
+        |data: &str| format!("<p>A</p><img src=\"data:image/png;base64,{data}\"><p>B</p>");
+    let [one, same, other] =
+        ["aGVsbG8=", "aGVsbG8=", "aGVsbG9="].map(|data| without_picture_data(&message(data)));
+    assert_eq!(one, same);
+    assert_ne!(one, other);
+    assert!(
+        !one.contains("base64") && one.ends_with("\"><p>B</p>"),
+        "{one}"
+    );
+    assert!(is_quote_of(&one, &same) && !is_quote_of(&other, &one));
+    assert_eq!(without_picture_data(QUESTION), QUESTION);
+}
+
+/// What mailing lists put below each message.
+const FOOTER: &str = "<br>_______________________________________________<br>\
+    Tea-lovers mailing list -- <a href=\"mailto:tea-lovers@example.com\">tea-lovers@example.com</a>\
+    <br>To unsubscribe send an email to tea-lovers-leave@example.com<br>";
+
+#[test]
+fn the_footer_of_a_mailing_list_is_not_new() {
+    let older = FOOTER.replace("list --", "list<br>").replace(
+        "To unsubscribe send an email to tea-lovers-leave@example.com",
+        "https://example.com/mailman/listinfo/tea-lovers",
+    );
+    for footer in [FOOTER, &older] {
+        let with = format!("{QUESTION}{footer}");
+        assert!(
+            !repeated(
+                &format!("<p>Yes</p><blockquote>{with}</blockquote>"),
+                QUESTION
+            )
+            .is_empty()
+        );
+        assert!(is_quote_of(QUESTION, QUESTION));
+        // Within the quote, and where the earlier message has it.
+        let nested =
+            |footer: &str| format!("<p>Well?</p>{footer}<blockquote>{QUESTION}</blockquote>");
+        for (quoted, earlier) in [("", footer), (footer, ""), (footer, footer)] {
+            let shown = format!("<p>Yes</p><blockquote>{}</blockquote>", nested(quoted));
+            assert!(!repeated(&shown, &nested(earlier)).is_empty(), "{shown}");
+        }
+    }
+    // Some programs leave the signs of a quote in plain text in it.
+    let marked = |text: &str| format!("&gt; &gt; {}", text.replace("<br>", "<br>&gt; &gt; "));
+    let lines = "Hello Ana,<br>- Tuesday<br>- Wednesday";
+    let quote = format!(
+        "<blockquote>{}<br>{}</blockquote>",
+        marked(lines),
+        marked(FOOTER)
+    );
+    assert!(!repeated(&format!("<p>Yes</p>{quote}"), lines).is_empty());
+    // Any other words in it are new.
+    for (from, to) in [
+        ("Tea-lovers", "Coffee-lovers"),
+        ("Tea-lovers", "Tea-lovers who pay"),
+        ("mailing", "Thanks, mailing"),
+        ("To unsubscribe", "To pay"),
+        (
+            "tea-lovers-leave@example.com",
+            "tea-lovers-leave@example.org",
+        ),
+        ("tea-lovers-leave@example.com", "ben@example.com"),
+        (
+            "tea-lovers-leave@example.com",
+            "tea-lovers-leave@example.com now",
+        ),
+        ("_____________________________", "__"),
+    ] {
+        let footer = FOOTER.replace(from, to);
+        let shown = format!("<p>Yes</p><blockquote>{QUESTION}{footer}</blockquote>");
+        assert_eq!(repeated(&shown, QUESTION), "", "{footer}");
+    }
+}
+
+/// A quote can begin and end at any line of what it quotes.
+#[test]
+fn a_quote_of_some_lines_is_a_quote() {
+    let earlier = "<p>Hello Ana,</p><p>Tuesday or Wednesday?</p><p>We meet at nine.</p><p>Ben</p>";
+    for (quoted, is) in [
+        ("Tuesday or Wednesday?", true),
+        ("Tuesday or Wednesday?<br>We meet at nine.", true),
+        ("We meet at nine.<br>Ben", true),
+        ("or Wednesday?", false),
+        ("Tuesday or", false),
+        // Not one after the other.
+        ("Hello Ana,<br>We meet at nine.", false),
+        ("We meet at nine.<br>Tuesday or Wednesday?", false),
+    ] {
+        let shown = format!("<p>Yes</p><blockquote>{quoted}</blockquote>");
+        assert_eq!(!repeated(&shown, earlier).is_empty(), is, "{quoted}");
+    }
+}
+
+/// Programs make links of addresses, and write the address of a link behind
+/// its words.
+#[test]
+fn addresses_count_only_where_the_message_did_not_have_them() {
+    let link = "<a href=\"https://example.com/list/\">the list</a>";
+    let message = |value: &str| format!("<p>Dear Ana,</p><p>See {value} today.</p>");
+    for quoted in [
+        "the list",
+        "the list &lt;https://example.com/list&gt;",
+        "the list&lt;https://example.com/list/&gt;",
+        "the list &lt;https://urldefense.com/v3/__https://example.com/list__;!!a$&gt;",
+        "the list [https://example.com/list]",
+    ] {
+        assert!(is_quote_of(&message(quoted), &message(link)), "{quoted}");
+    }
+    for quoted in [
+        "the list &lt;https://example.org/list&gt;",
+        "the list &lt;ben@example.com&gt;",
+        "the list www.example.com",
+        "https://example.com/list",
+    ] {
+        assert!(!is_quote_of(&message(quoted), &message(link)), "{quoted}");
+    }
+    let (one, other) = (message("ben@example.com"), message("ana@example.com"));
+    assert!(is_quote_of(&one, &one) && !is_quote_of(&other, &one));
+    // Each has to stand where it stood.
+    let pay = |to: &str, not: &str| message(&format!("to {to} and not {not}"));
+    let named = |to: &str| format!("<a href=\"https://example.com/{to}\">{to}</a>");
+    let added = |to: &str, shown: &str| format!("{to} &lt;https://example.com/{shown}&gt;");
+    let earlier = pay(&named("a"), &named("b"));
+    assert!(is_quote_of(
+        &pay(&added("a", "a"), &added("b", "b")),
+        &earlier
+    ));
+    assert!(!is_quote_of(
+        &pay(&added("a", "b"), &added("b", "a")),
+        &earlier
+    ));
+    let earlier = pay("ana@example.com", "ben@example.com");
+    assert!(!is_quote_of(
+        &pay("ben@example.com", "ana@example.com"),
+        &earlier
+    ));
+    assert!(!is_quote_of(&message("to and not"), &earlier));
+    let written =
+        plain("Yes\n\n> Dear Ana,\n>\n> See the list <https://example.com/list/>\n> today.\n");
+    assert!(end_of(&written, &html(&message(link))).text.is_some());
 }
 
 #[test]
@@ -204,15 +359,19 @@ fn changed_numbers_and_signs_are_new() {
         ("5", "5‰"),
         ("Yes", "Yes‼"),
         ("Yes", "Yes⁉"),
-        ("Yes", "Yes…"),
-        ("Yes", "\"Yes\""),
-        // Low quotation marks look like commas.
-        ("Yes", "‚Yes"),
-        ("\"Yes\"", "„Yes\""),
+        ("Yes", "Yes 👍"),
+        ("Yes", "Yes ?"),
+        ("1.5", "15"),
+        ("10:30", "1030"),
+        ("5", "5%"),
+        ("5", "&lt;5"),
+        ("a+b", "ab"),
         ("a|b", "ab"),
         ("5", "&gt; 5"),
         ("1 23", "12 3"),
         ("1 000", "1000"),
+        ("x&lt;5", "x&gt;5"),
+        ("re-sent", "resent"),
         // Reads backwards from there on.
         ("12", "\u{202e}12"),
     ] {
@@ -245,6 +404,7 @@ fn changed_numbers_and_signs_are_new() {
 fn what_programs_change_in_a_quote_is_the_same() {
     for (before, after) in [
         ("It's \"fine\" - really...", "It’s “fine” – really…"),
+        ("It is *fine*, really", "It is „fine“, really"),
         ("one two three", "one\n   two&nbsp;three"),
         ("soft hyphens", "soft hy\u{ad}phens\u{200b}\u{feff}"),
         ("Yes", "<span style=\"background:white\">Yes</span>"),
@@ -264,6 +424,21 @@ fn what_programs_change_in_a_quote_is_the_same() {
     ] {
         let message = |value: &str| format!("<p>Dear Ana,</p><p>{value}</p><p>Ben</p>");
         assert!(is_quote_of(&message(after), &message(before)), "{after}");
+    }
+}
+
+#[test]
+fn signs_that_change_what_is_said_are_new() {
+    let message = |value: &str| format!("<p>Dear Ana,</p><p>{value}</p><p>Ben</p>");
+    for (before, after) in [
+        ("You agreed.", "You agreed?"),
+        ("You agreed", "You agreed!"),
+        ("We agree on it (not all).", "We agree on it, not all."),
+        ("Let's eat, Ana", "Let's eat Ana"),
+    ] {
+        for (one, other) in [(before, after), (after, before)] {
+            assert!(!is_quote_of(&message(one), &message(other)), "{one}");
+        }
     }
 }
 
@@ -361,7 +536,7 @@ fn every_element_and_attribute_that_is_let_through_is_decided_on() {
     const COMPARED: [&str; 10] = [
         "colspan", "rowspan", "span", "start", "reversed", "value", "type", "open", "name", "href",
     ];
-    // Of pictures, which are never folded.
+    // Of pictures, which their address tells apart.
     const PICTURES: [&str; 2] = ["src", "alt"];
     // They say something about the text, and don't show. The engine doesn't
     // read the last four.
@@ -566,35 +741,6 @@ fn a_message_shown_inside_another_is_no_quote() {
          <div class=\"{EMBEDDED_CLASS}\"><p>Attached mail</p></div>"
     );
     assert_eq!(repeated(&shown, QUESTION), words(QUESTION));
-}
-
-#[test]
-fn every_repeated_end_is_found() {
-    let naive = |text: &str, earlier: &str| -> Vec<usize> {
-        (1..=text.len().min(earlier.len()))
-            .rev()
-            .filter(|&length| text.as_bytes().ends_with(&earlier.as_bytes()[..length]))
-            .collect()
-    };
-    // Every pair of short texts of two letters, which overlap in all ways.
-    let texts: Vec<String> = (0..=6u32)
-        .flat_map(|length| {
-            (0..1u32 << length).map(move |bits| {
-                (0..length)
-                    .map(|bit| if bits >> bit & 1 == 0 { 'a' } else { 'b' })
-                    .collect()
-            })
-        })
-        .collect();
-    for text in &texts {
-        for earlier in &texts {
-            assert_eq!(
-                repeated_lengths(text, earlier).collect::<Vec<_>>(),
-                naive(text, earlier),
-                "{text} {earlier}"
-            );
-        }
-    }
 }
 
 /// A conversation: a message from Ben to the user, and one that quotes it.

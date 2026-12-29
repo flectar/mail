@@ -6,15 +6,14 @@
 //! message the same ones, people write between the lines of a quote, and a
 //! sender can put them around anything. So the end has to be one whole quote,
 //! from its first word on, and to repeat without a gap the words of a message
-//! that is stored on this device, from that one's first word to the end of a
-//! line of it.
+//! that is stored on this device, from the start of a line of it to the end of
+//! one ([`same`]).
 //!
 //! **This only finds candidates.** The words don't say how they look or
 //! whether they show, so what is found here never decides alone that an end
 //! may fold. That takes the app, which has its engine work out the styles of
 //! both messages and compares what they show (`renderer/quotes/reading.rs`).
 
-use crate::Core;
 use crate::db::repo;
 use crate::db::repo::sender_identities::OwnAddresses;
 use crate::error::Result;
@@ -22,14 +21,17 @@ use crate::mime::flowed::quote_marks;
 use crate::mime::{is_forward_subject, own_html};
 use crate::models::{Address, MessageDetail};
 use crate::translate::document::{Element, Node, parse};
+use crate::{Core, InlineImageLimits};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod same;
 mod words;
 
+pub use same::SameWords;
 pub use words::{
     ComparedText, EMBEDDED_CLASS, is_block, is_embedded, is_hidden, is_inline, is_picture,
 };
@@ -40,6 +42,8 @@ pub use words::{
 const EARLIER_MESSAGES: i64 = 50;
 const EARLIER_BODIES: usize = 10;
 const MOST_BYTES: usize = 512 * 1024;
+/// How many quotes in one another are compared, the outermost first.
+const MOST_QUOTES: usize = 32;
 /// No further body is compared after this long.
 const LONGEST_SEARCH: Duration = Duration::from_millis(100);
 
@@ -102,37 +106,6 @@ fn content(element: &Element) -> String {
     out
 }
 
-/// The lengths of the ends of `text` that `earlier` starts with, the longest
-/// first, in time linear in both (the prefix function of Knuth, Morris and
-/// Pratt).
-fn repeated_lengths(text: &str, earlier: &str) -> impl Iterator<Item = usize> + use<> {
-    let longest = text.len().min(earlier.len());
-    let (text, start) = (
-        &text.as_bytes()[text.len() - longest..],
-        &earlier.as_bytes()[..longest],
-    );
-    let mut back = vec![0u32; longest];
-    let mut matched = 0;
-    for index in 1..longest {
-        while matched > 0 && start[index] != start[matched] {
-            matched = back[matched - 1] as usize;
-        }
-        matched += usize::from(start[index] == start[matched]);
-        back[index] = matched as u32;
-    }
-    matched = 0;
-    for &byte in text {
-        while matched > 0 && (matched == longest || byte != start[matched]) {
-            matched = back[matched - 1] as usize;
-        }
-        matched += usize::from(longest > 0 && byte == start[matched]);
-    }
-    std::iter::successors(Some(matched), move |&length| {
-        length.checked_sub(1).map(|last| back[last] as usize)
-    })
-    .take_while(|&length| length > 0)
-}
-
 /// How a message ends where it repeats an earlier one, as
 /// [`ComparedText::as_str`] has it: the end of its HTML, and of its text.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -155,6 +128,37 @@ pub struct Quoted {
     pub body: u64,
     /// All of its words are repeated.
     pub whole: bool,
+}
+
+/// The words of `reply` from `start` on that `earlier` has too, one after the
+/// other. The core has compared their pictures by then.
+pub fn same_words(reply: &ComparedText, start: usize, earlier: &ComparedText) -> Option<SameWords> {
+    let (own, others) = (same::words(reply), same::words(earlier));
+    same::same_words(
+        &same::Words::new(reply, &own),
+        start,
+        &same::Words::new(earlier, &others),
+        &mut 0,
+        |_, _| true,
+    )
+}
+
+/// `html` with a short stand-in for the data of each picture in it, which
+/// only tells it from others.
+fn without_picture_data(html: &str) -> String {
+    let mut out = String::with_capacity(html.len().min(MOST_BYTES));
+    let mut rest = html;
+    while let Some(at) = rest.find("\"data:image/") {
+        let data = &rest[at + 1..];
+        let end = data.find('"').unwrap_or(data.len());
+        let mut hasher = DefaultHasher::new();
+        data[..end].hash(&mut hasher);
+        out.push_str(&rest[..=at]);
+        out.push_str(&format!("data:{:x}", hasher.finish()));
+        rest = &data[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// A stored body.
@@ -196,15 +200,15 @@ impl Written<'_> {
     }
 }
 
-/// A version of a message that ends with the words of an earlier one. Whether
-/// they show alike in both is for the app to find out.
+/// A version of a message that ends with words of an earlier one. Whether they
+/// show alike in both is for the app to find out.
 #[derive(Clone, Debug)]
 pub struct Candidate {
     /// The version is the plain text.
     pub plain: bool,
     /// The earlier message.
     pub message: Quoted,
-    /// The words that are the same, as [`ComparedText::as_str`] has them.
+    /// How the version ends, as [`ComparedText::as_str`] has it.
     pub end: Arc<str>,
     reply: Arc<Body>,
     earlier: Arc<Body>,
@@ -224,10 +228,17 @@ impl Candidate {
     }
 }
 
+/// One version of the message, with what is compared of it.
+struct Version {
+    plain: bool,
+    text: ComparedText,
+    words: Vec<same::Word>,
+}
+
 /// The message in the versions that are compared, and what was found for each.
 struct Shown {
     body: Arc<Body>,
-    versions: Vec<(bool, ComparedText)>,
+    versions: Vec<Version>,
     found: Vec<Candidate>,
 }
 
@@ -235,37 +246,53 @@ impl Shown {
     fn new(body: Body) -> Self {
         let html = own_html(body.html.as_deref(), body.text.as_deref()).and_then(words_of_html);
         let text = body.text.as_deref().map(words_of_text);
+        let version = |plain, text| Version {
+            plain,
+            words: same::words(&text),
+            text,
+        };
         Self {
             versions: html
-                .map(|words| (false, words))
+                .map(|text| version(false, text))
                 .into_iter()
-                .chain(text.map(|words| (true, words)))
+                .chain(text.map(|text| version(true, text)))
                 .collect(),
             body: Arc::new(body),
             found: Vec::new(),
         }
     }
 
-    fn compare(&mut self, id: i64, earlier: Body) {
-        let Some(words) = earlier.shown().and_then(Written::words) else {
+    fn compare(&mut self, id: i64, body: u64, earlier: Body) {
+        let Some(text) = earlier.shown().and_then(Written::words) else {
             return;
         };
-        let (body, earlier) = (earlier.number(), Arc::new(earlier));
-        for (plain, own) in &self.versions {
-            let (plain, len) = (*plain, own.text.len());
+        let words = same::words(&text);
+        let other = same::Words::new(&text, &words);
+        let earlier = Arc::new(earlier);
+        let mut steps = 0;
+        for version in &self.versions {
+            let (plain, own) = (version.plain, &version.text);
             if self.found.iter().any(|found| found.plain == plain) {
                 continue;
             }
-            let length = repeated_lengths(&own.text, &words.text)
-                .find(|&length| own.quotes_from(len - length, &words, length));
-            self.found.extend(length.map(|length| Candidate {
+            // Pictures that are only named here can be any.
+            let same_picture = |one, two| {
+                let (one, two) = (own.picture(one), text.picture(two));
+                one == two && !one.is_empty() && !one.starts_with("cid:")
+            };
+            let compared = same::Words::new(own, &version.words);
+            let found = own.quotes().take(MOST_QUOTES).find_map(|start| {
+                same::same_words(&compared, start, &other, &mut steps, same_picture)
+                    .map(|same| (start, same))
+            });
+            self.found.extend(found.map(|(start, same)| Candidate {
                 plain,
                 message: Quoted {
                     id,
                     body,
-                    whole: length == words.text.len(),
+                    whole: same.is_whole(),
                 },
-                end: Arc::from(&own.text[len - length..]),
+                end: Arc::from(&own.text[start..]),
                 reply: Arc::clone(&self.body),
                 earlier: Arc::clone(&earlier),
             }));
@@ -276,7 +303,7 @@ impl Shown {
     fn is_found(&self) -> bool {
         self.versions
             .first()
-            .is_none_or(|&(plain, _)| self.found.iter().any(|found| found.plain == plain))
+            .is_none_or(|first| self.found.iter().any(|found| found.plain == first.plain))
     }
 }
 
@@ -435,14 +462,14 @@ impl ReplyBody {
     /// `message`, unless it quotes nothing, forwards a message, or is too
     /// long to be compared while it opens.
     pub fn of(message: &MessageDetail) -> Option<Self> {
-        let within = |body: &Option<String>| {
-            body.as_ref()
-                .filter(|body| body.len() <= MOST_BYTES)
-                .cloned()
-        };
+        let within = |body: String| Some(body).filter(|body| body.len() <= MOST_BYTES);
         let body = Body {
-            text: within(&message.text_body),
-            html: within(&message.html_body),
+            text: message.text_body.clone().and_then(within),
+            html: message
+                .html_body
+                .as_deref()
+                .map(without_picture_data)
+                .and_then(within),
         };
         let quotes = !message.is_draft
             && message.body_state == "cached"
@@ -468,6 +495,14 @@ impl ReplyBody {
 }
 
 impl Core {
+    /// The HTML of message `id` with a stand-in for each of its pictures that
+    /// is on this device, as [`without_picture_data`] has it.
+    async fn with_pictures(&self, id: i64, html: Option<String>) -> Option<String> {
+        let limits = InlineImageLimits::READER;
+        let drawn = self.draw_cid_images(id, html?, limits, false).await;
+        Some(without_picture_data(&drawn.html))
+    }
+
     /// The messages of a conversation that others sent and that are unread.
     pub async fn unread_in_thread(&self, thread_id: i64) -> Result<Vec<i64>> {
         self.db
@@ -529,6 +564,11 @@ impl Core {
         if earlier.is_empty() {
             return Vec::new();
         }
+        // Its pictures stand in it, and a stored body only names them.
+        let draws = body
+            .html
+            .as_deref()
+            .is_some_and(|html| html.contains("\"data:"));
         let Ok(mut shown) = tokio::task::spawn_blocking(move || Shown::new(body)).await else {
             return Vec::new();
         };
@@ -536,12 +576,17 @@ impl Core {
             if compared > 0 && started.elapsed() > LONGEST_SEARCH {
                 break;
             }
-            let Ok(Some(earlier)) = self.db.read(move |conn| stored_body(conn, id)).await else {
+            let Ok(Some(mut earlier)) = self.db.read(move |conn| stored_body(conn, id)).await
+            else {
                 continue;
             };
+            let number = earlier.number();
+            if draws {
+                earlier.html = self.with_pictures(id, earlier.html).await;
+            }
             // The database has one reader, which needn't wait for this.
             let compared = tokio::task::spawn_blocking(move || {
-                shown.compare(id, earlier);
+                shown.compare(id, number, earlier);
                 shown
             });
             match compared.await {

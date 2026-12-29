@@ -4,12 +4,15 @@
 //! aren't in them. Never fold a quote because its words are the same. The app
 //! compares what its engine makes of both messages first (`renderer/quotes/`).
 
+use super::same::address;
+use std::ops::Range;
+
 /// The class of a message shown inside another's body
 /// ([`crate::mime::with_messages`]). It came as a file, so it is no quote.
 pub const EMBEDDED_CLASS: &str = "flectar-embedded-message";
 
 /// Stands for a picture among the words.
-const PICTURE: char = '\u{fffc}';
+pub(super) const PICTURE: char = '\u{fffc}';
 
 /// Elements whose text no message shows.
 pub fn is_hidden(name: &str) -> bool {
@@ -163,6 +166,8 @@ pub struct Opened {
     beside: bool,
     header: bool,
     forward: Option<usize>,
+    /// The number of a link.
+    link: Option<usize>,
 }
 
 /// The words of a message, and where its quotes begin. Any white space is one
@@ -195,13 +200,17 @@ pub struct ComparedText {
     beside_opened: bool,
     /// Where quotes begin, and where lines end.
     quote_starts: Vec<usize>,
-    line_ends: Vec<usize>,
+    pub(super) line_ends: Vec<usize>,
     /// A header that some programs put before what they quote was read.
     after_header: bool,
     /// Where the last character that no quote holds ends.
     unquoted_end: usize,
     /// Where each forward's own element begins and ends.
     forwards: Vec<(usize, usize)>,
+    /// Where each picture is, and the address it is loaded from.
+    pictures: Vec<(usize, Box<str>)>,
+    /// Where its links stand, and where they lead.
+    pub(super) links: Vec<(Range<usize>, Box<str>)>,
 }
 
 impl ComparedText {
@@ -363,6 +372,11 @@ impl ComparedText {
             beside: name != "blockquote" && has_line(style, "border-left"),
             forward: has_class(&["flectar-forward", "moz-forward-container"])
                 .then_some(self.text.len()),
+            link: attribute("href").map(|link| {
+                let at = self.text.len();
+                self.links.push((at..at, address(link).into_owned().into()));
+                self.links.len() - 1
+            }),
         };
         if opened.line {
             self.end_line();
@@ -373,7 +387,12 @@ impl ComparedText {
             self.beside.push(false);
             self.beside_opened = true;
         }
-        let picture = is_picture(name).then(|| self.push(PICTURE));
+        let picture = is_picture(name).then(|| {
+            let at = self.push(PICTURE);
+            let source = attribute("src").filter(|_| name == "img");
+            self.pictures.push((at, source.unwrap_or_default().into()));
+            at
+        });
         (opened, picture)
     }
 
@@ -398,16 +417,30 @@ impl ComparedText {
         if let Some(start) = opened.forward {
             self.forwards.push((start, self.text.len()));
         }
+        if let Some((place, _)) = opened.link.and_then(|link| self.links.get_mut(link)) {
+            place.end = self.text.len();
+        }
     }
 
-    /// Whether the words from `start` on are one quote of the first `length`
-    /// bytes of `earlier`. A forward isn't a quote, and what a picture shows
-    /// isn't compared.
-    pub(super) fn quotes_from(&self, start: usize, earlier: &Self, length: usize) -> bool {
-        self.quote_starts.binary_search(&start).is_ok()
-            && start >= self.unquoted_end
-            && (length == earlier.text.len() || earlier.line_ends.binary_search(&length).is_ok())
-            && !self.text[start..].contains(PICTURE)
+    /// Which of the pictures stands there.
+    pub(super) fn picture_at(&self, place: usize) -> usize {
+        self.pictures.partition_point(|&(at, _)| at < place)
+    }
+
+    /// Where a picture is loaded from. Nothing where it isn't known.
+    pub(super) fn picture(&self, index: usize) -> &str {
+        self.pictures.get(index).map_or("", |(_, source)| source)
+    }
+
+    /// The places from which on all of the message is one quote. A forward
+    /// isn't a quote.
+    pub(super) fn quotes(&self) -> impl Iterator<Item = usize> + '_ {
+        let starts = self.quote_starts.iter().copied();
+        starts.filter(|&start| self.is_quote(start))
+    }
+
+    fn is_quote(&self, start: usize) -> bool {
+        start >= self.unquoted_end
             && !self
                 .forwards
                 .iter()
