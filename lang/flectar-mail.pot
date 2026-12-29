@@ -14479,6 +14479,16 @@ msgid "The server tells Flectar Mail of new mail as soon as it arrives."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid ""
+"With this switch off, the account's mail still arrives but counts only in "
+"the sidebar."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Notifications are off for all accounts."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Server timeout"
 msgstr ""
 

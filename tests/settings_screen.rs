@@ -6,7 +6,8 @@ use flectar_mail::{
     AccountRow, AgentAccess, Ai, AppWindow, CalendarDescription, CalendarEditorCalendars,
     CalendarEditorForm, CalendarEditorTarget, CalendarSubscriptionRow, CalendarSubscriptions,
     ComposerUi, EmailRow, InstalledFonts, LocalizedMessage, MailListEntry, MailListNavigation,
-    MailNavigationTarget, MotionSettings, SearchChoice, SwipeSettings, TabRow, TabsUi,
+    MailNavigationTarget, MotionSettings, SearchChoice, SwipeSettings, SystemNotifications, TabRow,
+    TabsUi,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
@@ -1425,6 +1426,146 @@ fn about_writes_to_the_contact_address() {
     );
     contact.accessible_action(&AccessibilityAction::Default);
     assert_eq!(*opened.borrow(), ["mailto:hello@flectar.com"]);
+    app.hide().unwrap();
+}
+
+/// Every account's card has a switch for its notifications (#1926). It saves
+/// the choice, and is closed while it would change nothing.
+#[test]
+fn an_accounts_card_turns_its_notifications_off() {
+    const TITLE: &str = "New mail notifications";
+    const ALL_OFF: &str = "Notifications are off for all accounts.";
+    let has_switch = |app: &AppWindow| switch(app, TITLE).is_visible();
+    let open = |app: &AppWindow| {
+        switch(app, TITLE)
+            .accessible_string_property(AccessibleStringProperty::Enabled)
+            .as_deref()
+            == Some("true")
+    };
+
+    let (app, window) = window(1320, 2400);
+    let saved = Rc::new(RefCell::new(Vec::new()));
+    let log = saved.clone();
+    app.on_save_account_notifications(move |account, on| log.borrow_mut().push((account, on)));
+    let system = app.global::<SystemNotifications>();
+    system.set_availability("allowed".into());
+    system.set_badge_supported(true);
+    app.set_notifications_enabled(true);
+    app.set_unread_badge_enabled(true);
+    app.set_settings_tab("Accounts".into());
+    app.invoke_open_settings();
+    let draw = show(&window, &app);
+    let account = |protocol: &str, notifications: bool| {
+        app.set_connected_accounts(ModelRc::new(VecModel::from(vec![AccountRow {
+            id: 1,
+            email: "person@example.com".into(),
+            mail_protocol: protocol.into(),
+            notifications,
+            ..Default::default()
+        }])));
+        draw();
+    };
+
+    // POP3 has no instant updates, whose place the switch follows.
+    for protocol in ["imap", "pop3", "graph"] {
+        account(protocol, true);
+        assert!(checked(&switch(&app, TITLE)), "{protocol}");
+    }
+    assert!(!shown(&app, ALL_OFF));
+    switch(&app, TITLE).accessible_action(&AccessibilityAction::Default);
+    assert_eq!(*saved.borrow(), [(1, false)]);
+    account("imap", false);
+    assert!(!checked(&switch(&app, TITLE)));
+
+    // The app icon still counts, which the switch decides too.
+    app.set_notifications_enabled(false);
+    account("imap", true);
+    assert!(open(&app) && checked(&switch(&app, TITLE)));
+    app.set_unread_badge_enabled(false);
+    account("imap", true);
+    assert!(!open(&app) && !checked(&switch(&app, TITLE)));
+    assert!(shown(&app, ALL_OFF));
+
+    // The search keeps the page.
+    search_settings(&app, TITLE);
+    draw();
+    assert!(has_switch(&app));
+
+    // Nothing to choose where the app shows no notifications.
+    system.set_availability("".into());
+    draw();
+    assert!(!has_switch(&app));
+    app.hide().unwrap();
+}
+
+/// An account's card opens and closes by its header, on a phone too. A click
+/// elsewhere in it, or on a switch that is closed, leaves it open.
+#[test]
+fn only_its_header_folds_an_accounts_card() {
+    let (app, window) = window(1320, 3000);
+    app.global::<SystemNotifications>()
+        .set_availability("allowed".into());
+    app.set_notifications_enabled(false);
+    app.set_unread_badge_enabled(false);
+    let accounts = ["one@example.com", "two@example.com"];
+    app.set_connected_accounts(ModelRc::new(VecModel::from_iter((1..).zip(accounts).map(
+        |(id, email)| AccountRow {
+            id,
+            email: email.into(),
+            mail_protocol: "imap".into(),
+            ..Default::default()
+        },
+    ))));
+    app.set_settings_tab("Accounts".into());
+    app.invoke_open_settings();
+    let is_open = |app: &AppWindow| shown(app, "Hide account settings");
+
+    for width in [1320, 390] {
+        app.window().set_size(slint::PhysicalSize::new(width, 3000));
+        let draw = show(&window, &app);
+        draw();
+        assert!(!is_open(&app), "{width}");
+        // In the middle of the header, clear of its buttons.
+        let mut header = centre(&labelled(&app, "Show account settings"));
+        header.x = width as f32 / 2.0;
+        click(&app, header);
+        draw();
+        assert!(is_open(&app), "a click on the header opens at {width}");
+
+        // Down the card's edge, where it has no controls.
+        let inner = WindowInner::from_pub(app.window());
+        let card = ItemRc::new_root(inner.component())
+            .visit_descendants(|item| {
+                if item.accessible_role() == AccessibleRole::TabPanel && item.is_visible() {
+                    ControlFlow::Break(item.clone())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .expect("the open card");
+        let size = card.geometry();
+        let top = card.map_to_window(size.origin);
+        let below = (header.y - top.y) * 2.0 + 8.0;
+        assert!(size.height() > 600.0, "{width}: {size:?}");
+        for y in (below as i32..size.height() as i32).step_by(10) {
+            click(&app, LogicalPosition::new(top.x + 6.0, top.y + y as f32));
+            assert!(is_open(&app), "{width}: a click {y} px down folds the card");
+        }
+
+        let closed = switch(&app, "New mail notifications");
+        assert_eq!(
+            closed
+                .accessible_string_property(AccessibleStringProperty::Enabled)
+                .as_deref(),
+            Some("false")
+        );
+        click(&app, centre(&closed));
+        assert!(is_open(&app), "{width}: the closed switch folds the card");
+
+        click(&app, header);
+        draw();
+        assert!(!is_open(&app), "a click on the header folds at {width}");
+    }
     app.hide().unwrap();
 }
 

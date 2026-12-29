@@ -959,8 +959,9 @@ const EXIT_WITHDRAW_LIMIT: Duration = Duration::from_secs(2);
 /// Wakes the dispatcher when the notification settings change.
 static PREFERENCES: Notify = Notify::const_new();
 
-/// The notification settings changed: take every notification back when
-/// they were turned off, and ask for permission when they were turned on.
+/// The notification settings changed, the app's or an account's: take back
+/// what they no longer allow, count for the app icon again, and ask for
+/// permission when notifications were turned on.
 pub(crate) fn preferences_changed() {
     PREFERENCES.notify_one();
 }
@@ -1128,6 +1129,9 @@ fn dispatch_through(
                     let now_enabled = notifications_enabled(&core).await;
                     if enabled && !now_enabled {
                         withdraw(&core, host.as_deref(), Withdraw::All).await;
+                    } else {
+                        // Those of an account that was turned off.
+                        withdraw(&core, host.as_deref(), Withdraw::Stale).await;
                     }
                     if now_enabled
                         && !enabled
@@ -1811,6 +1815,7 @@ mod tests {
     /// A notification service that records what it was asked to show.
     struct FakeHost {
         shown: Mutex<Vec<Alert>>,
+        withdrawn: Mutex<Vec<AlertId>>,
         answer: Result<(), Failure>,
         availability: Availability,
         asked: std::sync::atomic::AtomicBool,
@@ -1821,6 +1826,7 @@ mod tests {
         fn new(answer: Result<(), Failure>) -> Self {
             Self {
                 shown: Mutex::new(Vec::new()),
+                withdrawn: Mutex::new(Vec::new()),
                 answer,
                 availability: Availability::Allowed,
                 asked: std::sync::atomic::AtomicBool::new(false),
@@ -1844,7 +1850,8 @@ mod tests {
             Box::pin(std::future::ready(answers))
         }
 
-        fn withdraw(&self, _ids: Vec<AlertId>) -> HostFuture<()> {
+        fn withdraw(&self, ids: Vec<AlertId>) -> HostFuture<()> {
+            self.withdrawn.lock().unwrap().extend(ids);
             Box::pin(std::future::ready(()))
         }
 
@@ -1923,6 +1930,7 @@ mod tests {
 
     /// What a phone's check in the background does when no server answers:
     /// the mail that came in after the last run caught up is still told of.
+    /// Once the account's notifications are turned off, it is taken back.
     #[cfg(desktop)]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_background_check_tells_of_mail_that_came_while_closed() {
@@ -1967,11 +1975,12 @@ mod tests {
         )
         .await
         .unwrap();
+        let core = Arc::new(core);
         let host = Arc::new(FakeHost::new(Ok(())));
         let shared: Arc<dyn NotificationHost> = host.clone();
         dispatch_through(
             &tokio::runtime::Handle::current(),
-            Arc::new(core),
+            Arc::clone(&core),
             Some(shared),
             FakeWindow(Some(BTreeSet::new())),
         );
@@ -1995,6 +2004,17 @@ mod tests {
             }
         );
         assert_eq!(shown[0].title, "Ana");
+
+        core.set_account_notifications(1, false).await.unwrap();
+        preferences_changed();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while host.withdrawn.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the notification was taken back");
+        assert_eq!(*host.withdrawn.lock().unwrap(), [shown[0].id]);
     }
 
     /// The device may have left its Wi-Fi since the app was in front.

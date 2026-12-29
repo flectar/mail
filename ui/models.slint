@@ -570,6 +570,8 @@ export struct AccountRow {
     // IMAP, JMAP, Gmail and Exchange: the server tells of new mail as it
     // arrives.
     push: bool,
+    // New mail in it shows notifications and counts on the app icon.
+    notifications: bool,
     // IMAP, POP3 and JMAP: how long to wait for the account's servers, in
     // seconds, as "30", "60", "120" or "300".
     server_timeout: string,

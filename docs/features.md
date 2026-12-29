@@ -857,6 +857,12 @@ turns notifications off. On a computer, mail that came in while Flectar Mail
 wasn't running waits quietly in the Inbox, and mail that reaches the inbox
 you're looking at simply appears in the list.
 
+An account or shared mailbox can stay quiet while the others notify you. Turn
+off **New mail notifications** in its card in Settings → Accounts. Its mail still
+arrives and counts in the sidebar, but not on the app icon. What it already
+showed goes away, and turning it on again doesn't bring back older mail. Each
+device keeps its own choice, and event reminders aren't affected.
+
 Click a notification to open its conversation, or use its buttons to mark the
 message as read or move it to the archive, or to the trash for accounts without
 an archive, without opening the window. On a computer, turn on **Open in a new
@@ -926,15 +932,15 @@ from a notification asks you to unlock the device first.
 
 The app icon shows how many unread messages are in the Inbox, counting the
 same mail as notifications: Important mail, or every message with **All new
-mail**. The number stays until the mail is read, here or on another device;
-turn it off with **Unread count on the app icon** in Settings → Notifications.
-macOS shows it on the Dock and iOS on the Home Screen icon when badges are
-allowed for Flectar Mail in its notification settings, Windows on the taskbar
-button, and Linux on docks that show counts, such as KDE Plasma's, Ubuntu Dock
-and Dash to Dock, elementary OS's and Plank. With **Show tray icon** on, the
-tray icon shows the count too on Windows and Linux, so it stays in sight while
-the window is closed. Pointing at the tray icon shows the number
-as well, except in GNOME, whose top bar has no tooltips.
+mail**, in the accounts that notify you. The number stays until the mail is
+read, here or on another device; turn it off with **Unread count on the app
+icon** in Settings → Notifications. macOS shows it on the Dock and iOS on the
+Home Screen icon when badges are allowed for Flectar Mail in its notification
+settings, Windows on the taskbar button, and Linux on docks that show counts,
+such as KDE Plasma's, Ubuntu Dock and Dash to Dock, elementary OS's and Plank.
+With **Show tray icon** on, the tray icon shows the count too on Windows and
+Linux, so it stays in sight while the window is closed. Pointing at the tray
+icon shows the number as well, except in GNOME, whose top bar has no tooltips.
 
 ## Event reminders
 
