@@ -1402,6 +1402,7 @@ mod tests {
             assert_eq!(sections.get_contacts(), answer == "Keep editing");
             if answer == "Keep editing" {
                 assert_eq!(app.get_active_view(), "contacts");
+                assert!(app.global::<crate::FormFocus>().invoke_page_has_focus());
                 assert!(has_unsaved_edits(&app, &state.borrow()));
             } else {
                 assert_eq!(app.get_active_view(), "settings");

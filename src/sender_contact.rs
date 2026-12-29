@@ -400,6 +400,35 @@ mod tests {
     use super::{Shown, next_lookup, offered, once_each, shows_loaded};
     use std::collections::HashMap;
 
+    #[cfg(desktop)]
+    #[test]
+    fn adding_a_sender_saves_the_contact_even_when_contacts_is_hidden() {
+        use crate::reader_window_tests::{inbox_with_events, list, show_in_main, until};
+        use crate::{ReaderRef, Scope, SectionsUi, SenderContact};
+        use slint::ComponentHandle;
+
+        let (inbox, events) = inbox_with_events();
+        let app = &inbox.app;
+        super::install(app, &inbox.state, inbox.runtime.handle());
+        app.global::<SectionsUi>().set_contacts(false);
+        let row = list(&inbox, Scope::UNIFIED_INBOX);
+        show_in_main(&inbox, &row, 1);
+        let reader = ReaderRef::main(app);
+        let address = reader.ui().get_selected_details().from.address;
+        assert_eq!(address, "sender@example.test");
+        let sender = app.global::<SenderContact>();
+        assert!(sender.get_available() && !sender.get_saved());
+        sender.invoke_add(reader.ui().get_selected_sender(), address.clone());
+        until(&inbox, &events, || sender.get_saved());
+        let lookup = inbox
+            .core
+            .saved_contacts_with(row.account_id, vec![address.to_string()]);
+        let saved = inbox.runtime.block_on(lookup).unwrap();
+        assert!(saved.contains_key(address.as_str()));
+        assert!(!app.global::<SectionsUi>().get_contacts());
+        assert_eq!(app.get_active_view(), "mail");
+    }
+
     #[test]
     fn someone_is_offered_unless_they_are_oneself_or_the_message_a_draft() {
         let own = vec!["me@home.example".to_owned()];
