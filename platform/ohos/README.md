@@ -286,9 +286,15 @@ hand packing necessary — they are handled (and asserted) in the script, do not
   its process ends, so while the app stays in the background the system's
   checks find the store taken and skip. Checks run only once the app's
   process has ended.
-- **Notification actions**: a button starts the app's `EntryAbility` with the
-  action payload; OHOS has no public static-subscriber API to run it without
-  the window, so the action is performed as the window opens.
+- **Notification actions**: a button starts `NotificationActionAbility` with
+  the action payload and the install's random action token. The exported
+  ability checks the token, imports the native module headless, runs the
+  action through `respond_in_background` when no window is open (or hands it
+  to the running window's core when there is one), and finishes without
+  loading the mail page. Tapping the notification still opens
+  `EntryAbility` as before. `NotificationActionAbility` has no page content;
+  the system may still create an empty window stage for the short time the
+  action saves.
 - **System pickers**: the document picker opens in a window over the
   XComponent without hiding it, and frames presented into the covered surface
   leave the window unresponsive once the picker closes. Each pending picker

@@ -40,6 +40,17 @@
           },
         ],
       },
+      {
+        name: 'NotificationActionAbility',
+        srcEntry: './ets/entryability/NotificationActionAbility.ets',
+        description: '$string:EntryAbility_desc',
+        icon: '$media:app_icon',
+        label: '$string:EntryAbility_label',
+        startWindowIcon: '$media:start_icon',
+        startWindowBackground: '$color:start_window_background',
+        exported: true,
+        launchType: 'singleton',
+      },
     ],
     // The periodic new-mail check the host schedules while the app is not
     // running. Only the system starts it.

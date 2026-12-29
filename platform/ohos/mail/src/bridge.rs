@@ -1900,7 +1900,7 @@ unsafe fn read_int64(env: napi_env, value: napi_value) -> Option<i64> {
     (rc == ffi::NAPI_OK).then_some(number)
 }
 
-unsafe fn read_string(env: napi_env, value: napi_value) -> Option<String> {
+pub(super) unsafe fn read_string(env: napi_env, value: napi_value) -> Option<String> {
     // SAFETY: NAPI two-step string read; the buffer matches the reported size.
     unsafe {
         let mut length: usize = 0;
