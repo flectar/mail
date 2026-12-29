@@ -1194,6 +1194,24 @@ pub(crate) async fn follow_mailbox_changes(
     Ok(())
 }
 
+/// A rename needs the original names of parents and children, which can
+/// contain the separator we use for display. Only the paths are cached.
+pub(crate) async fn mailbox_names(c: &ConnectedClient) -> Result<repo::folders::MailboxNames> {
+    let (state, mailboxes) = fetch_mailboxes(c).await?;
+    let mut names = HashMap::with_capacity(mailboxes.len());
+    for mailbox in mailboxes {
+        let (Some(id), Some(name)) = (mailbox.id(), mailbox.name()) else {
+            return Err(CoreError::Jmap(
+                "Mailbox/get omitted a mailbox id or name".into(),
+            ));
+        };
+        if names.insert(id.to_owned(), name.to_owned()).is_some() {
+            return Err(CoreError::Jmap("Mailbox/get repeated a mailbox id".into()));
+        }
+    }
+    Ok(repo::folders::MailboxNames { state, names })
+}
+
 /// Every mailbox of the account and the Mailbox state they share.
 ///
 /// Asked for without ids, Stalwart returns no more mailboxes than its get

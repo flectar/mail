@@ -1,6 +1,6 @@
 //! JMAP, Exchange and Graph give us the parent of each folder. The text
 //! between two displayed names can also occur in a single name. Never use
-//! that text to decide which mailboxes (or their mail) to remove.
+//! that text to decide which mailboxes a rename or deletion affects.
 
 use super::{Folder, TreeMessage};
 use crate::db::repo;
@@ -8,6 +8,14 @@ use crate::error::{CoreError, Result};
 use crate::models::MailProtocol;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
+
+mod rename;
+pub(crate) use rename::{MailboxNames, ServerRename};
+
+enum Change {
+    Delete,
+    Rename,
+}
 
 #[derive(PartialEq, Eq)]
 struct Member {
@@ -30,12 +38,34 @@ fn changed() -> CoreError {
     CoreError::Other("the folder list changed, sync the account and try again".into())
 }
 
+fn remote_id(conn: &Connection, folder: &Folder, protocol: MailProtocol) -> Result<String> {
+    match protocol {
+        MailProtocol::Jmap => folder.jmap_id.clone(),
+        MailProtocol::Exchange | MailProtocol::Graph => {
+            repo::ews::folder_ews_id(conn, folder.account_id, folder.id)?
+        }
+        _ => return Err(changed()),
+    }
+    .filter(|id| !id.is_empty())
+    .ok_or_else(changed)
+}
+
 impl ServerTree {
     pub(crate) fn load(
         conn: &Connection,
         account: i64,
         protocol: MailProtocol,
         root: i64,
+    ) -> Result<Self> {
+        Self::select(conn, account, protocol, root, Change::Delete)
+    }
+
+    fn select(
+        conn: &Connection,
+        account: i64,
+        protocol: MailProtocol,
+        root: i64,
+        change: Change,
     ) -> Result<Self> {
         if repo::accounts::protocol(conn, account)? != Some(protocol) {
             return Err(changed());
@@ -57,20 +87,20 @@ impl ServerTree {
             if parent == Some(folder.id) {
                 return Err(changed()); // A cycle through the root.
             }
-            if folder.role.is_some() || !folder.can_delete {
+            // A rename writes only the selected folder. Its children keep
+            // their names, even those the user may not rename or delete.
+            let protected = match change {
+                Change::Delete => folder.role.is_some() || !folder.can_delete,
+                Change::Rename => {
+                    folder.id == root && (folder.role.is_some() || !folder.can_rename)
+                }
+            };
+            if protected {
                 return Err(CoreError::Other(
                     "the folder contains a protected mailbox".into(),
                 ));
             }
-            let remote = match protocol {
-                MailProtocol::Jmap => folder.jmap_id,
-                MailProtocol::Exchange | MailProtocol::Graph => {
-                    repo::ews::folder_ews_id(conn, account, folder.id)?
-                }
-                _ => return Err(changed()),
-            }
-            .filter(|id| !id.is_empty())
-            .ok_or_else(changed)?;
+            let remote = remote_id(conn, &folder, protocol)?;
             members.push(Member {
                 id: folder.id,
                 remote,
@@ -184,6 +214,126 @@ mod tests {
 
     fn tree(conn: &Connection) -> Result<ServerTree> {
         ServerTree::load(conn, 1, MailProtocol::Jmap, 2)
+    }
+
+    fn for_rename() -> (Connection, Folder, MailboxNames) {
+        let conn = listed();
+        conn.execute_batch(
+            "INSERT INTO jmap_sync_state(account_id,mailbox_state) VALUES (1,'listed');
+             UPDATE folders SET can_rename=(id=2), can_delete=0;
+             UPDATE folders SET path='Work / Receipts [child]' WHERE id=3;",
+        )
+        .unwrap();
+        let listing = MailboxNames {
+            state: "listed".into(),
+            names: HashMap::from([
+                ("work".into(), "Work".into()),
+                ("child".into(), "Receipts".into()),
+                ("grandchild".into(), "April / May".into()),
+            ]),
+        };
+        let root = repo::folders::get(&conn, 2).unwrap().unwrap();
+        (conn, root, listing)
+    }
+
+    #[test]
+    fn renaming_follows_ids_for_raw_names_and_exact_preferences() {
+        let (mut conn, root, listing) = for_rename();
+        let mut settings = repo::accounts::get_config(&conn, 1)
+            .unwrap()
+            .unwrap()
+            .settings;
+        for path in ["Work / Receipts [child]", "Short", "Work / Notes"] {
+            settings.hidden_folders.insert(path.into());
+            settings.unsynced_folders.insert(path.into());
+            settings.favorite_folders.insert(path.into(), 1);
+        }
+        repo::accounts::set_settings(&conn, 1, &settings).unwrap();
+        let rename =
+            ServerRename::prepare(&conn, &root, MailProtocol::Jmap, "Team", Some(&listing))
+                .unwrap();
+        let tx = conn.transaction().unwrap();
+        rename
+            .apply(&tx, &root, "Team", Some((listing, "after".into())))
+            .unwrap();
+        tx.commit().unwrap();
+        let expected = [
+            "Team / Receipts",
+            "Team / Receipts / April / May",
+            "Work / Notes",
+        ];
+        for (id, path) in [3, 6, 4].into_iter().zip(expected) {
+            assert_eq!(repo::folders::get(&conn, id).unwrap().unwrap().path, path);
+        }
+        let kept = repo::accounts::get_config(&conn, 1)
+            .unwrap()
+            .unwrap()
+            .settings;
+        assert_eq!(kept.hidden_folders, expected.map(str::to_owned).into());
+        assert_eq!(kept.unsynced_folders, kept.hidden_folders);
+        assert_eq!(kept.favorite_folders.keys().collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn a_rename_checks_destinations_and_members_before_and_after_the_request() {
+        for (sql, can_start_again) in [
+            (
+                "UPDATE folders SET path='Team / Receipts', missing_on_server=1 WHERE id=4",
+                false,
+            ),
+            ("UPDATE folders SET can_rename=0 WHERE id=2", false),
+            ("UPDATE jmap_sync_state SET mailbox_state='newer'", false),
+            // A new request would affect only the root after this move.
+            ("UPDATE folders SET parent_id=4 WHERE id=3", true),
+        ] {
+            let (mut conn, root, listing) = for_rename();
+            let prepare =
+                || ServerRename::prepare(&conn, &root, MailProtocol::Jmap, "Team", Some(&listing));
+            let rename = prepare().unwrap();
+            conn.execute(sql, []).unwrap();
+            assert_eq!(prepare().is_ok(), can_start_again, "{sql}");
+            let tx = conn.transaction().unwrap();
+            assert!(
+                rename
+                    .apply(&tx, &root, "Team", Some((listing, "after".into())))
+                    .is_err(),
+                "{sql}"
+            );
+            assert_eq!(repo::folders::get(&tx, 2).unwrap().unwrap().path, "Work");
+        }
+    }
+
+    #[test]
+    fn graph_rename_uses_the_actual_ancestors_and_updates_the_cached_tree() {
+        let mut conn = listed();
+        conn.execute_batch(
+            "UPDATE accounts SET provider='microsoft', auth_kind='oauth2', mail_protocol='graph';
+             UPDATE folders SET ews_id=jmap_id, jmap_id=NULL, can_rename=1;
+             INSERT INTO ews_folders(account_id,ews_id,name,mail,hidden)
+                SELECT account_id,ews_id,path,1,0 FROM folders;
+             UPDATE folders SET path='Work / Notes [neighbor]' WHERE id=4;
+             UPDATE ews_folders SET name='March',parent_id='neighbor' WHERE ews_id='other-child';",
+        )
+        .unwrap();
+        let child = repo::folders::get(&conn, 5).unwrap().unwrap();
+        let rename =
+            ServerRename::prepare(&conn, &child, MailProtocol::Graph, "April", None).unwrap();
+        let tx = conn.transaction().unwrap();
+        rename.apply(&tx, &child, "April", None).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(
+            repo::folders::get(&conn, 5).unwrap().unwrap().path,
+            "Work / Notes / April"
+        );
+        assert_eq!(
+            repo::ews::tree(&conn, 1)
+                .unwrap()
+                .iter()
+                .find(|f| f.ews_id == "other-child")
+                .unwrap()
+                .name,
+            "April"
+        );
     }
 
     #[test]

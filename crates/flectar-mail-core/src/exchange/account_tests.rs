@@ -562,6 +562,43 @@ async fn deleting_an_exchange_folder_keeps_an_unrelated_folder_with_the_same_pat
 }
 
 #[tokio::test]
+async fn renaming_a_top_level_exchange_folder_with_a_slash_keeps_it_at_the_top() {
+    let mailbox = Mailbox::new();
+    mailbox.add_folder("work", super::test_mailbox::ROOT, "Work");
+    mailbox.add_folder("other", super::test_mailbox::ROOT, "Work / Notes");
+    mailbox.add_folder("child", "other", "Receipts");
+    let account = started(&mailbox).await;
+    let (core, id) = (&account.core, account.account_id);
+    let root = core
+        .db
+        .read(move |conn| Ok(repo::ews::by_ews_id(conn, id, "other")?.unwrap()))
+        .await
+        .unwrap();
+    core.rename_folder(root, "Team".into()).await.unwrap();
+    assert_eq!(mailbox.folder("other").unwrap().name, "Team");
+    let check = || async {
+        core.db
+            .read(move |conn| {
+                let folder = |remote| {
+                    let local = repo::ews::by_ews_id(conn, id, remote).unwrap().unwrap();
+                    repo::folders::get(conn, local).unwrap().unwrap()
+                };
+                assert_eq!(folder("work").path, "Work");
+                assert_eq!(folder("other").path, "Team");
+                assert_eq!(folder("other").parent_id, None);
+                assert_eq!(folder("child").path, "Team / Receipts");
+                assert_eq!(folder("child").parent_id, Some(root));
+                Ok(())
+            })
+            .await
+            .unwrap();
+    };
+    check().await;
+    account.sync().await;
+    check().await;
+}
+
+#[tokio::test]
 async fn its_folders_are_made_renamed_and_deleted_on_the_server() {
     let mailbox = Mailbox::new();
     let account = started(&mailbox).await;

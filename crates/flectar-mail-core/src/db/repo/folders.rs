@@ -1,5 +1,5 @@
 mod server_tree;
-pub(crate) use server_tree::ServerTree;
+pub(crate) use server_tree::{MailboxNames, ServerRename, ServerTree};
 
 use crate::error::Result;
 use crate::models::{FolderInfo, MailProtocol, MailRights, now_ms, roles};
@@ -232,11 +232,21 @@ pub fn rename_tree(
             )?;
         }
     }
+    rename_choices(conn, account_id, |path| {
+        renamed_path(path, old_prefix, new_prefix, delimiter)
+    })
+}
+
+fn rename_choices(
+    conn: &Connection,
+    account_id: i64,
+    rename: impl Fn(&str) -> Option<String>,
+) -> Result<()> {
     // A role chosen for a folder of the tree follows it (#252), and so does
     // hiding one (#253).
     update_chosen_roles(conn, account_id, |chosen| {
         for path in chosen.values_mut() {
-            if let Some(renamed) = renamed_path(path, old_prefix, new_prefix, delimiter) {
+            if let Some(renamed) = rename(path) {
                 *path = renamed;
             }
         }
@@ -244,15 +254,12 @@ pub fn rename_tree(
     update_folder_choices(conn, account_id, |paths| {
         *paths = std::mem::take(paths)
             .into_iter()
-            .map(|path| renamed_path(&path, old_prefix, new_prefix, delimiter).unwrap_or(path))
+            .map(|path| rename(&path).unwrap_or(path))
             .collect();
     })?;
     // So does a favorite.
     super::favorite_folders::rename(conn, account_id, |path| {
-        Some(
-            renamed_path(path, old_prefix, new_prefix, delimiter)
-                .unwrap_or_else(|| path.to_owned()),
-        )
+        Some(rename(path).unwrap_or_else(|| path.to_owned()))
     })
 }
 

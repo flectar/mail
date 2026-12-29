@@ -242,11 +242,30 @@ impl ConnectedClient {
         id: &str,
         name: impl Into<String>,
     ) -> jmap_client::Result<Option<Mailbox>> {
+        self.mailbox_rename_if(id, name, None)
+            .await
+            .map(|(updated, _)| updated)
+    }
+
+    pub(crate) async fn mailbox_rename_if(
+        &self,
+        id: &str,
+        name: impl Into<String>,
+        state: Option<&str>,
+    ) -> jmap_client::Result<(Option<Mailbox>, String)> {
         let mut request = self.request();
-        request.set_mailbox().update(id).name(name);
-        self.send_single::<MailboxSetResponse>(request)
-            .await?
-            .updated(id)
+        let set = request.set_mailbox();
+        if let Some(state) = state {
+            set.if_in_state(state);
+        }
+        set.update(id).name(name);
+        let mut response = self.send_single::<MailboxSetResponse>(request).await?;
+        let updated = response.updated(id)?;
+        let next = response.take_new_state();
+        if state.is_some() && next.is_empty() {
+            return Err(jmap_client::Error::Internal("missing mailbox state".into()));
+        }
+        Ok((updated, next))
     }
 
     pub async fn mailbox_destroy(&self, id: &str, delete_emails: bool) -> jmap_client::Result<()> {
@@ -1489,6 +1508,17 @@ fn limit(error: &jmap_client::Error) -> Option<CoreError> {
 /// notice can take.
 pub(crate) fn shown(error: &impl std::fmt::Display) -> String {
     crate::http_body::single_line_excerpt(&error.to_string(), 512)
+}
+
+pub(crate) fn mailbox_change_error(error: jmap_client::Error) -> CoreError {
+    match error {
+        jmap_client::Error::Method(error)
+            if error.p_type == jmap_client::core::error::MethodErrorType::StateMismatch =>
+        {
+            CoreError::Jmap("the folder list changed, sync the account and try again".into())
+        }
+        other => map_error(other),
+    }
 }
 
 pub fn map_error(error: jmap_client::Error) -> CoreError {

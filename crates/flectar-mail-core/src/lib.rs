@@ -8958,6 +8958,80 @@ impl Core {
                 "folder names cannot contain the hierarchy separator {delimiter:?}"
             )));
         }
+        match protocol {
+            MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph => {
+                self.rename_server_folder(folder, protocol, name).await?;
+            }
+            MailProtocol::Gmail | MailProtocol::Imap | MailProtocol::Pop3 | MailProtocol::Local => {
+                self.rename_folder_path(folder, protocol, delimiter, name)
+                    .await?;
+            }
+        }
+        self.bus.emit(CoreEvent::MailUpdated { thread_ids: vec![] });
+        // Rules that file into it name it anew on the server.
+        self.rules_changed(Some(account_id));
+        Ok(())
+    }
+
+    async fn rename_server_folder(
+        &self,
+        folder: repo::folders::Folder,
+        protocol: MailProtocol,
+        name: String,
+    ) -> Result<()> {
+        let config = self.folder_account_config(folder.account_id).await?;
+        let jmap = if protocol == MailProtocol::Jmap {
+            let client =
+                jmap::client::connect_signed_in(&self.db, &self.credentials, &config).await?;
+            let listing = jmap::sync::mailbox_names(&client).await?;
+            Some((client, listing))
+        } else {
+            None
+        };
+        let (rename, folder, name, jmap) = self
+            .db
+            .read(move |conn| {
+                let tx = conn.transaction()?;
+                let rename = repo::folders::ServerRename::prepare(
+                    &tx,
+                    &folder,
+                    protocol,
+                    &name,
+                    jmap.as_ref().map(|(_, names)| names),
+                )?;
+                tx.commit()?;
+                Ok((rename, folder, name, jmap))
+            })
+            .await?;
+        let jmap = if let Some((client, listing)) = jmap {
+            let (_, after) = client
+                .mailbox_rename_if(rename.root(), &name, Some(&listing.state))
+                .await
+                .map_err(jmap::client::mailbox_change_error)?;
+            Some((listing, after))
+        } else {
+            sync::exchange_actions::rename_folder(&self.sync_ctx(), &config, rename.root(), &name)
+                .await?;
+            None
+        };
+        self.db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                rename.apply(&tx, &folder, &name, jmap)?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await
+    }
+
+    async fn rename_folder_path(
+        &self,
+        folder: repo::folders::Folder,
+        protocol: MailProtocol,
+        delimiter: String,
+        name: String,
+    ) -> Result<()> {
+        let account_id = folder.account_id;
         let old_name = folder.path;
         let parent_prefix = if delimiter.is_empty() {
             None
@@ -8967,84 +9041,50 @@ impl Core {
         let leaf = if protocol == MailProtocol::Imap {
             imap::encode_mailbox_name(&name)
         } else {
-            name.clone()
+            name
         };
         let new_name = parent_prefix
             .map(|parent| format!("{parent}{delimiter}{leaf}"))
             .unwrap_or(leaf);
-        let mut exchange_id = None;
-        match protocol {
-            MailProtocol::Gmail => {
-                let config = self.folder_account_config(account_id).await?;
-                sync::gmail::rename_user_folder(&self.sync_ctx(), &config, folder_id, &new_name)
-                    .await?;
-            }
-            MailProtocol::Jmap => {
-                let config = self.folder_account_config(account_id).await?;
-                let connected =
-                    jmap::client::connect_signed_in(&self.db, &self.credentials, &config).await?;
-                let remote_id = folder
-                    .jmap_id
-                    .as_deref()
-                    .ok_or_else(|| CoreError::NotFound(format!("remote folder {folder_id}")))?;
-                connected
-                    .mailbox_rename(remote_id, &name)
-                    .await
-                    .map_err(jmap::client::map_error)?;
-            }
-            MailProtocol::Imap => {
-                let config = self.folder_account_config(account_id).await?;
-                // As long as the account's server timeout says (#252).
-                net::timeouts::scope(config.settings.connection.server_timeout(), async {
-                    let mut session = self.connect_folder_imap(&config).await?;
-                    let subscribed =
-                        subscriptions_in_tree(&mut session, &old_name, &delimiter).await;
-                    imap::rename_folder(&mut session, &old_name, &new_name).await?;
-                    move_subscriptions(&mut session, &subscribed, &old_name, &new_name).await;
-                    imap::logout(session).await;
-                    Ok::<_, CoreError>(())
-                })
-                .await?;
-            }
-            MailProtocol::Exchange | MailProtocol::Graph => {
-                let config = self.folder_account_config(account_id).await?;
-                let remote_id = self
-                    .db
-                    .read(move |conn| repo::ews::folder_ews_id(conn, account_id, folder_id))
-                    .await?
-                    .ok_or_else(|| CoreError::NotFound(format!("remote folder {folder_id}")))?;
-                sync::exchange_actions::rename_folder(&self.sync_ctx(), &config, &remote_id, &name)
-                    .await?;
-                exchange_id = Some(remote_id);
-            }
-            MailProtocol::Pop3 | MailProtocol::Local => {}
+        if protocol == MailProtocol::Gmail {
+            let config = self.folder_account_config(account_id).await?;
+            return sync::gmail::rename_user_folder(
+                &self.sync_ctx(),
+                &config,
+                folder.id,
+                &new_name,
+            )
+            .await;
         }
-        // Gmail refreshes its labels itself. For the other accounts keep
-        // the local paths, choices and favorites together even if a stale
+        if protocol == MailProtocol::Imap {
+            let config = self.folder_account_config(account_id).await?;
+            // As long as the account's server timeout says (#252).
+            net::timeouts::scope(config.settings.connection.server_timeout(), async {
+                let mut session = self.connect_folder_imap(&config).await?;
+                let subscribed = subscriptions_in_tree(&mut session, &old_name, &delimiter).await;
+                imap::rename_folder(&mut session, &old_name, &new_name).await?;
+                move_subscriptions(&mut session, &subscribed, &old_name, &new_name).await;
+                imap::logout(session).await;
+                Ok::<_, CoreError>(())
+            })
+            .await?;
+        }
+        // Keep the paths, choices and favorites together even if a stale
         // descendant at the destination prevents the last update.
-        if protocol != MailProtocol::Gmail {
-            self.db
-                .write(move |conn| {
-                    let tx = conn.transaction()?;
-                    if matches!(protocol, MailProtocol::Pop3 | MailProtocol::Local)
-                        && new_name != old_name
-                        && repo::folders::path_exists(&tx, account_id, &new_name)?
-                    {
-                        return Err(folder_exists());
-                    }
-                    if let Some(remote_id) = exchange_id {
-                        repo::ews::rename_in_tree(&tx, account_id, &remote_id, &name)?;
-                    }
-                    repo::folders::rename_tree(&tx, account_id, &old_name, &new_name, &delimiter)?;
-                    tx.commit()?;
-                    Ok(())
-                })
-                .await?;
-        }
-        self.bus.emit(CoreEvent::MailUpdated { thread_ids: vec![] });
-        // Rules that file into it name it anew on the server.
-        self.rules_changed(Some(account_id));
-        Ok(())
+        self.db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                if matches!(protocol, MailProtocol::Pop3 | MailProtocol::Local)
+                    && new_name != old_name
+                    && repo::folders::path_exists(&tx, account_id, &new_name)?
+                {
+                    return Err(folder_exists());
+                }
+                repo::folders::rename_tree(&tx, account_id, &old_name, &new_name, &delimiter)?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await
     }
 
     pub async fn delete_folder(&self, folder_id: i64) -> Result<()> {
@@ -9148,17 +9188,10 @@ impl Core {
                 // the listing or between two of our requests.
                 let mut state = before.clone();
                 for id in tree.children_first() {
-                    state = match connected.mailbox_destroy_if(id, true, Some(&state)).await {
-                        Err(jmap_client::Error::Method(error))
-                            if error.p_type
-                                == jmap_client::core::error::MethodErrorType::StateMismatch =>
-                        {
-                            return Err(CoreError::Jmap(
-                                "the folder list changed, sync the account and try again".into(),
-                            ));
-                        }
-                        result => result.map_err(jmap::client::map_error)?,
-                    };
+                    state = connected
+                        .mailbox_destroy_if(id, true, Some(&state))
+                        .await
+                        .map_err(jmap::client::mailbox_change_error)?;
                 }
                 Some(FolderTree::Jmap {
                     tree,
