@@ -15845,7 +15845,7 @@ impl Core {
                 for connection in &connections {
                     scheduled_for.insert(
                         connection.id,
-                        jmap::calendars::scheduled_for(conn, connection.id)?,
+                        jmap::calendars::scheduled_for(conn, connection.account_id, connection.id)?,
                     );
                 }
                 Ok((

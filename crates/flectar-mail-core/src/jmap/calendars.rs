@@ -410,8 +410,8 @@ pub(crate) fn logins(config: &AccountConfig) -> Vec<String> {
 /// Whether the CalDAV `connection` syncs the calendars that the JMAP
 /// server at `base_url` offers the account whose `logins` these are: a
 /// generic one on the server's site that signs in as the account does, or
-/// whose principal schedules for one of its addresses (see
-/// [`same_calendars`]). One signing in as someone else, such as a team's
+/// whose principal schedules for one of its addresses and that has the same
+/// events (see [`same_calendars`] and [`scheduled_for`]). One signing in as someone else, such as a team's
 /// account on the same server, syncs other calendars, and they sync beside
 /// it.
 pub(crate) fn syncs_the_same(
@@ -424,7 +424,7 @@ pub(crate) fn syncs_the_same(
         connection.kind,
         &connection.base_url,
         &connection.username,
-        &scheduled_for(conn, connection.id)?,
+        &scheduled_for(conn, connection.account_id, connection.id)?,
         base_url,
         logins,
     ))
@@ -433,10 +433,10 @@ pub(crate) fn syncs_the_same(
 /// [`syncs_the_same`], for a CalDAV connection of `kind` to `caldav_url`
 /// signing in as `username`, whose principal schedules for
 /// `scheduled_for` (its calendar-user-address-set, RFC 6638 section
-/// 2.4.1). A server that schedules for one of the account's addresses says
-/// the calendars are the account's, whatever name signs in to them, as
-/// Nextcloud does for a user who signs in with a user name other than
-/// their address.
+/// 2.4.1), as [`scheduled_for`] tells them. A server that schedules for one of
+/// the account's addresses says the calendars are the account's, whatever
+/// name signs in to them, as Nextcloud does for a user who signs in with a
+/// user name other than their address.
 pub(crate) fn same_calendars(
     kind: CalendarConnectionKind,
     caldav_url: &str,
@@ -454,13 +454,29 @@ pub(crate) fn same_calendars(
         && (is_login(username) || scheduled_for.iter().any(|address| is_login(address)))
 }
 
-/// The addresses the principal of the CalDAV connection schedules for, as
-/// its last sync found them: none before its first, or when its server
-/// doesn't schedule.
-pub(crate) fn scheduled_for(conn: &Connection, connection_id: i64) -> Result<Vec<String>> {
-    Ok(repo::caldav::scheduling(conn, connection_id)?
-        .map(|(scheduling, _)| scheduling.addresses)
-        .unwrap_or_default())
+/// The addresses the principal of the account's CalDAV connection schedules
+/// for, as its last sync found them, once its events show that it syncs the
+/// account's own calendars: a server may schedule for the user's address in
+/// other calendars too. Its events are compared while the account's JMAP
+/// calendars sync beside it (see [`repo::jmap_calendars::events_all_in`]).
+/// Those that gave way to it once stay so.
+pub(crate) fn scheduled_for(
+    conn: &Connection,
+    account_id: i64,
+    connection_id: i64,
+) -> Result<Vec<String>> {
+    let Some((scheduling, _)) = repo::caldav::scheduling(conn, connection_id)? else {
+        return Ok(Vec::new());
+    };
+    let same = match repo::jmap_calendars::of_account(conn, account_id)? {
+        Some(jmap) => repo::jmap_calendars::events_all_in(conn, &jmap, connection_id)?,
+        None => repo::jmap_calendars::offer_of(conn, account_id)?.is_some(),
+    };
+    Ok(if same {
+        scheduling.addresses
+    } else {
+        Vec::new()
+    })
 }
 
 /// A shared mailbox, to find its calendars and address books on the CalDAV
@@ -3275,7 +3291,57 @@ mod tests {
             addresses: vec!["jane.doe@example.com".to_owned()],
         };
         assert!(repo::caldav::set_scheduling(&conn, &connection, &scheduling, 1).unwrap());
-        assert!(give_way(&conn, &connection, &logins).unwrap());
+        // Nor does the address alone tell, but the events in both.
+        let jmap = repo::jmap_calendars::of_account(&conn, 1).unwrap().unwrap();
+        let sql = |sql: &str| conn.execute_batch(sql).unwrap();
+        sql(&format!(
+            "INSERT INTO calendars (id, account_id, connection_id, url)
+             VALUES (1, 1, {}, 'work'), (2, 1, {}, 'https://cloud.example.com/work/')",
+            jmap.id, connection.id
+        ));
+        let event = |calendar: i64, uid: &str| {
+            conn.execute(
+                "INSERT INTO calendar_events
+                     (account_id, ical_uid, starts_at, calendar_id, caldav_href)
+                 VALUES (1, ?2, 0, ?1, ?2)",
+                rusqlite::params![calendar, uid],
+            )
+            .unwrap();
+        };
+        let gives_way = || give_way(&conn, &connection, &logins).unwrap();
+        repo::jmap_calendars::set_event_state(&conn, jmap.id, Some("s1")).unwrap();
+        assert!(!gives_way(), "both empty");
+        for uid in ["e1", "e2", "e3", "e4"] {
+            event(1, uid);
+            event(2, uid);
+        }
+        assert!(!gives_way(), "too few to tell");
+        event(1, "e5");
+        assert!(!gives_way(), "one is on the JMAP server alone");
+        event(2, "e5");
+        event(2, "e6");
+        for (not_yet, then) in [
+            ("event_state = NULL", "event_state = 's1'"),
+            ("enabled = 0", "enabled = 1"),
+        ] {
+            let id = if not_yet.starts_with("event") {
+                jmap.id
+            } else {
+                connection.id
+            };
+            let set = |what| {
+                sql(&format!(
+                    "UPDATE calendar_connections SET {what} WHERE id = {id}"
+                ))
+            };
+            set(not_yet);
+            assert!(!gives_way(), "{not_yet}");
+            set(then);
+        }
+        sql("UPDATE calendars SET enabled = 0 WHERE id = 2");
+        assert!(!gives_way(), "the calendar with them doesn't show");
+        sql("UPDATE calendars SET enabled = 1 WHERE id = 2");
+        assert!(gives_way());
         assert!(
             repo::jmap_calendars::standing_by(&conn, 1, "https://jmap.example.com", "u1").unwrap()
         );

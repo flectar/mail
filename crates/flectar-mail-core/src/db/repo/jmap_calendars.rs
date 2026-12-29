@@ -436,6 +436,30 @@ pub fn withdraw(conn: &Connection, account_id: i64) -> Result<bool> {
     Ok(give_way(conn, account_id)? || offered)
 }
 
+/// Whether the CalDAV connection `caldav` holds what the account's JMAP
+/// connection `jmap` syncs: every event of it, by UID, in calendars that show
+/// while the connection syncs. Few events may be in both by chance, as
+/// invitations to the same meetings are, so they never tell, and neither does
+/// a JMAP connection whose events haven't all been listed yet.
+pub fn events_all_in(conn: &Connection, jmap: &JmapConnection, caldav: i64) -> Result<bool> {
+    const ENOUGH: i64 = 5;
+    if jmap.event_state.is_none() {
+        return Ok(false);
+    }
+    let (events, missing): (i64, i64) = conn.query_row(
+        "SELECT COUNT(*), COUNT(*) FILTER (WHERE e.ical_uid NOT IN (
+                  SELECT o.ical_uid FROM calendar_events o
+                  JOIN calendars k ON k.id = o.calendar_id AND k.enabled = 1
+                  JOIN calendar_connections n ON n.id = k.connection_id AND n.enabled = 1
+                  WHERE n.id = ?2 AND o.deleted = 0 AND o.caldav_href IS NOT NULL))
+         FROM calendar_events e JOIN calendars c ON c.id = e.calendar_id
+         WHERE c.connection_id = ?1 AND e.deleted = 0 AND e.caldav_href IS NOT NULL",
+        [jmap.id, caldav],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    Ok(events >= ENOUGH && missing == 0)
+}
+
 /// Stops syncing the account's JMAP calendars while a CalDAV server on
 /// their server's site syncs them for the same user, keeping the note of
 /// what the server offers: their events go, but for those
