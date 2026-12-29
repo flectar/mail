@@ -79,15 +79,16 @@ require 2-Step Verification and are unavailable on some accounts. Flectar
 only needs your email address and the app password. Keep your regular
 Google password private.
 
-Use the **Sign-in settings** cog on the welcome screen to save your own
-Google or Microsoft app registration. If Microsoft sign-in isn't configured,
-**Set up Outlook or Microsoft 365** opens the Microsoft settings directly. Custom
-keys are shared with Settings and take precedence over bundled keys. Clearing a
-custom client ID restores the defaults when available. Each provider enables
-separately once its configuration is saved. A Google app needs the Gmail API
-turned on in its Google Cloud project. Google Calendar also needs the CalDAV
-API and the Google Calendar API, Google Contacts the Google Contacts CardDAV
-API, and sending large files from Google Drive the Google Drive API.
+Use **Sign-in settings** to save your own Google or Microsoft app registration.
+They open from the cog on the welcome screen and are also in Settings →
+Accounts. If Microsoft sign-in isn't configured, **Set up Outlook or Microsoft
+365** opens the Microsoft settings directly. Custom keys take precedence over
+bundled keys. Clearing a custom client ID restores the defaults when available.
+Each provider enables separately once its configuration is saved. A Google app
+needs the Gmail API turned on in its Google Cloud project. Google Calendar also
+needs the CalDAV API and the Google Calendar API, Google Contacts the Google
+Contacts CardDAV API, and sending large files from Google Drive the Google Drive
+API.
 
 On Android, Google finds the Cloud project from the app's package name and
 signing certificate rather than from a client ID, and only one project can
