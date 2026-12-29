@@ -2559,7 +2559,11 @@ fn sanitized_document(html: &str) -> Option<String> {
         Some(section) => clean(section.content)?,
         None => String::new(),
     };
-    let body_content = clean(body.content)?;
+    // No end tag ends the body: a parser puts what comes after one into the
+    // body, too (HTML, 13.2.6.4.17 and 13.2.6.4.20). The one that cleans it
+    // tells such tags from the same words elsewhere, and leaves them out.
+    let body_start = html_tag_end(html, body.start)? + 1;
+    let body_content = clean(&html[body_start..])?;
     let body_attributes = sanitize_container_attributes(body.attributes, &BODY_SANITIZER);
     let html_attributes = html_document_section(html, "html")
         .map(|section| sanitize_container_attributes(section.attributes, &SANITIZER))
@@ -8090,6 +8094,102 @@ mod tests {
     }
 
     #[test]
+    fn what_comes_after_the_end_of_the_body_is_kept() {
+        let body = |html: &str| {
+            let cleaned = sanitize_html(html);
+            let content = cleaned.strip_suffix("</body></html>").unwrap();
+            let (_, content) = content.split_once("<body>").unwrap();
+            assert!(!content.contains("body"), "cleaned: {cleaned}");
+            content.to_owned()
+        };
+        for (html, expected) in [
+            // A footer that a server added.
+            (
+                "<html><body><p>Hello</p></body></html><p>Sent to the list</p>",
+                "<p>Hello</p><p>Sent to the list</p>",
+            ),
+            (
+                "<html><body><p>Hello</p></body>Sent to the list</html>",
+                "<p>Hello</p>Sent to the list",
+            ),
+            // A whole document quoted in the middle.
+            (
+                "<html><body><p>Yes</p><blockquote><html><head></head><body><p>Lunch?</p></body>\
+                 </html></blockquote><p>Ana</p></body></html>",
+                "<p>Yes</p><blockquote><p>Lunch?</p></blockquote><p>Ana</p>",
+            ),
+            // One after the end.
+            (
+                "<html><body><p>Yes</p></body></html><!DOCTYPE html><html><head><style>p{margin:0}\
+                 </style></head><BODY class=\"mail\"><p>Lunch?</p></BODY></html>",
+                "<p>Yes</p><style>p{margin:0}</style><p>Lunch?</p>",
+            ),
+            // The words where they are no tag.
+            (
+                "<html><body><!-- </body> --><p>One</p></body></html><p>Two</p>",
+                "<p>One</p><p>Two</p>",
+            ),
+            (
+                "<html><body><p onclick=\"'</body>'\">One</p><script>'</body>'</script><p>Two</p>\
+                 </body></html>",
+                "<p>One</p><p>Two</p>",
+            ),
+            ("<html><body><p>One</p><p>Two</p>", "<p>One</p><p>Two</p>"),
+        ] {
+            assert_eq!(body(html), expected, "{html}");
+        }
+        // In the text of an attribute, and in a text.
+        let cleaned = sanitize_html(
+            "<html><body><img alt=\"</body>\"><p>&lt;/body&gt;</p><p>Two</p></body></html>",
+        );
+        assert!(cleaned.contains("<p>&lt;/body&gt;</p><p>Two</p></body></html>"));
+        assert_eq!(cleaned.matches("<p>").count(), 2, "cleaned: {cleaned}");
+    }
+
+    #[test]
+    fn what_comes_after_the_end_of_the_body_is_cleaned() {
+        let cleaned = sanitize_html(
+            "<html><body><p>Hello</p></body></html><script>go()</script>\
+             <p onclick=\"go()\">Footer</p><a href=\"javascript:go()\">Link</a>\
+             <iframe src=\"https://example.com\"></iframe>",
+        );
+        assert!(cleaned.contains("<p>Footer</p>"), "cleaned: {cleaned}");
+        for left_out in ["go()", "script", "iframe"] {
+            assert!(!cleaned.contains(left_out), "cleaned: {cleaned}");
+        }
+    }
+
+    #[test]
+    fn a_message_reads_to_its_end_after_the_end_of_the_body() {
+        let raw = "Subject: Lunch\r\nMIME-Version: 1.0\r\n\
+            Content-Type: text/html; charset=utf-8\r\n\r\n\
+            <html><head><title>Mail</title></head><body>Yes</body></html>\
+            <html><head><title>Mail</title></head><body><p>Lunch?</p></body></html>";
+        let parsed = parse_message(raw.as_bytes()).unwrap();
+        assert_eq!(parsed.snippet, "Yes Lunch?");
+        let html = parsed.html.unwrap();
+        assert_eq!(make_html_snippet(&html), "Yes Lunch?");
+        // Cleaned once more, as a quote is, it stays the same.
+        assert_eq!(sanitize_html(&html), html);
+    }
+
+    #[test]
+    fn many_ends_of_a_body_take_no_longer_than_other_tags() {
+        let time = |html: &str| {
+            let started = std::time::Instant::now();
+            let cleaned = sanitize_html(html);
+            assert_eq!(cleaned.matches("line").count(), 40_000);
+            started.elapsed()
+        };
+        let long = |end: &str| {
+            let line = format!("<p>line</p>{end}");
+            format!("<html><body>{}", line.repeat(40_000))
+        };
+        let (other, ends) = (time(&long("</span></div>")), time(&long("</body></html>")));
+        assert!(ends < other * 8, "{ends:?} against {other:?}");
+    }
+
+    #[test]
     fn the_copy_of_a_body_a_head_left_open_held_is_found() {
         let html = "<html><head><title>Receipt</title><style>.total{font-weight:bold}</style>\n\
              <body class=\"mail\">\n<p class=\"total\">Total 12.00</p>\n</body>\n</html>\n";
@@ -8104,7 +8204,12 @@ mod tests {
         assert_eq!(kept.matches("Total 12.00").count(), 2, "{kept}");
         let mut repaired = kept.clone();
         repaired.replace_range(body_copied_into_head(&kept).unwrap(), "");
-        assert_eq!(repaired, sanitize_html(html));
+        // The line breaks after the end of the body are the body's as well now.
+        let without_end = |html: &str| {
+            let content = html.strip_suffix("</body></html>").unwrap();
+            content.trim_end().to_owned()
+        };
+        assert_eq!(without_end(&repaired), without_end(&sanitize_html(html)));
         // A head with its own content alone holds no copy.
         assert_eq!(body_copied_into_head(&repaired), None);
         assert_eq!(
