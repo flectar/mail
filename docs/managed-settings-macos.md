@@ -1,9 +1,9 @@
 # Managed settings on macOS
 
-Starting with 0.1.0-beta.4, administrators can control **Check for new
-versions** in Flectar Mail downloads for Mac. The switch stays visible
-under **Settings → About → Updates**. A profile can turn checks on or off.
-People still install updates themselves.
+Administrators can turn **Check for new versions** on or off in Flectar
+Mail downloads for Mac. Versions before 0.1.0-beta.4 ignore the policy.
+The switch stays visible under **Settings → About → Updates**. People
+still install updates themselves.
 
 For PCs, see [Managed settings on Windows](managed-settings.md).
 
@@ -25,7 +25,8 @@ uses the `com.flectar.mail` domain. Under `Forced`, set `CheckForUpdates` in
 
 If you change the sample, update its description and check the file with
 `plutil -lint FlectarMail.mobileconfig`. Deploy it through your device
-management service. For one user, use the user channel and set
+management service. Macs using User Enrollment can't receive this payload.
+For one user, use the user channel and set
 [`PayloadScope`](https://developer.apple.com/documentation/devicemanagement/toplevel)
 to `User`. Avoid assigning conflicting profiles to the same person.
 
@@ -49,8 +50,7 @@ discards the result if checks have been disabled.
 A one-time setting or an ordinary `defaults write` leaves the switch
 editable. If macOS marks the key as forced but returns a number, a string
 or no value, Flectar Mail stops checking and shows an error beside the
-switch. The same applies if the app can't refresh preferences. Correct the
-profile and reopen Settings.
+switch. Correct the profile and reopen Settings.
 
 Diagnostics show the last policy read by the app. Unknown forced names
 in the app's domain have no effect. To help find typos, diagnostics list
