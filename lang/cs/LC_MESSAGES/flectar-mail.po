@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-27 21:58+0000\n"
+"PO-Revision-Date: 2026-12-29 11:32+0000\n"
 "Last-Translator: Lukas Zlesak <lzlesak@gmail.com>\n"
 "Language-Team: Czech <https://translate.flectar.com/projects/flectar-mail/"
 "mail/cs/>\n"
@@ -4051,11 +4051,11 @@ msgstr ""
 
 #: ui/app.slint ui/refused-recipients.slint
 msgid "Not delivered to {}"
-msgstr ""
+msgstr "Nedoručeno na {}"
 
 #: ui/app.slint ui/refused-recipients.slint
 msgid "Not delivered to {}: {}"
-msgstr ""
+msgstr "Nedoručeno na {}: {}"
 
 #: ui/app.slint
 msgid "Message was not sent: {} Your draft is preserved."
@@ -5951,10 +5951,13 @@ msgid ""
 "Restored from a backup. Replies will go to {}. Edit and save this address to "
 "use it."
 msgstr ""
+"Obnoveno ze zálohy. Odpovědi budou směřovat na {}. Upravte a uložte tuto "
+"adresu, abyste ji mohli používat."
 
 #: ui/components/account-mail-preferences.slint
 msgid "Restored from a backup. Edit and save this address to use it."
 msgstr ""
+"Obnoveno ze zálohy. Upravte a uložte tuto adresu, abyste ji mohli používat."
 
 #: ui/components/account-mail-preferences.slint
 msgid "Awaiting verification by the provider; cannot be selected yet"
@@ -7393,11 +7396,8 @@ msgid "Next period"
 msgstr "Následující období"
 
 #: ui/components/calendar.slint
-#, fuzzy
-#| msgctxt "reminder amount unit"
-#| msgid "Days"
 msgid "Day"
-msgstr "Dny"
+msgstr "Den"
 
 #: ui/components/calendar.slint
 msgid "Week"
@@ -7799,33 +7799,24 @@ msgid "Remove link"
 msgstr "Odebrat odkaz"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "Loading message…"
 msgid "Loading the original message…"
-msgstr "Načítání zprávy…"
+msgstr "Načítání původní zprávy…"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid ""
-#| "This message couldn't be downloaded. Check the connection and try again."
 msgid ""
 "The original message couldn't be downloaded. Check the connection and try "
 "again."
 msgstr ""
-"Tuto zprávu se nepodařilo stáhnout. Zkontrolujte připojení a zkuste to znovu."
+"Původní zprávu se nepodařilo stáhnout. Zkontrolujte připojení a zkuste to "
+"znovu."
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "One file couldn't be downloaded. Try again later."
-#| msgid_plural "{n} files couldn't be downloaded. Try again later."
 msgid "The original message couldn't be downloaded. Try again later."
-msgstr "Jeden soubor se nepodařilo stáhnout. Zkuste to později."
+msgstr "Původní zprávu se nepodařilo stáhnout. Zkuste to znovu později."
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "Message action failed: message is no longer available"
 msgid "The original message is no longer available."
-msgstr "Akce se zprávou se nezdařila: zpráva už není dostupná"
+msgstr "Původní zpráva již není k dispozici."
 
 #: ui/components/composer-actions.slint
 msgid "One file couldn't be downloaded. Check the connection and try again."
@@ -7897,10 +7888,8 @@ msgstr "Odeslat"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
 #: ui/quick-reply.slint ui/shortcuts.slint
-#, fuzzy
-#| msgid "Read and write"
 msgid "Send and archive"
-msgstr "Čtení i zápis"
+msgstr "Odeslat a archivovat"
 
 #: ui/components/composer-actions.slint ui/dialogs/when-dialog.slint
 #: ui/quick-reply.slint
@@ -8393,12 +8382,9 @@ msgid "Add the quoted text back"
 msgstr "Znovu přidat citovaný text"
 
 #: ui/components/email-composer.slint
-#, fuzzy
-#| msgid "Send without it"
-#| msgid_plural "Send without them"
 msgctxt "the original message"
 msgid "Send without it"
-msgstr "Odeslat bez něj"
+msgstr "Odeslat bez toho"
 
 #: ui/components/email-composer.slint
 msgid "Send without it"
@@ -8415,11 +8401,8 @@ msgstr[1] "Odeslat bez těchto {n} souborů?"
 msgstr[2] "Odeslat bez těchto {n} souborů?"
 
 #: ui/components/email-composer.slint
-#, fuzzy
-#| msgid "Send without this file?"
-#| msgid_plural "Send without these {n} files?"
 msgid "Send without the original message?"
-msgstr "Odeslat bez tohoto souboru?"
+msgstr "Odeslat bez původní zprávy?"
 
 #: ui/components/email-composer.slint
 msgid "Send without a subject?"
@@ -8437,11 +8420,8 @@ msgstr[1] "Nepodařilo se je přidat ke zprávě."
 msgstr[2] "Nepodařilo se je přidat ke zprávě."
 
 #: ui/components/email-composer.slint
-#, fuzzy
-#| msgid "It couldn't be added to the message."
-#| msgid_plural "They couldn't be added to the message."
 msgid "It couldn't be added to your message."
-msgstr "Nepodařilo se jej přidat ke zprávě."
+msgstr "Do vaší zprávy to nebylo možné přidat."
 
 #: ui/components/email-composer.slint
 msgid "People see the subject first, in their list of mail."
@@ -12021,17 +12001,15 @@ msgstr[2] ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "Replies will come to this address, not to {}."
-msgstr ""
+msgstr "Odpovědi dorazí na tuto adresu, nikoli na {}."
 
 #: ui/dialogs/import-dialog.slint
 msgid "A signature stored in a file outside the profile was not imported."
 msgstr "Podpis uložený v souboru mimo profil nebyl importován."
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid "A signature larger than 32 KB was not imported."
 msgid "A signature larger than {} KiB was not imported."
-msgstr "Podpis větší než 32 KB nebyl importován."
+msgstr "Podpis větší než {} KiB nebyl importován."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -12087,6 +12065,8 @@ msgid ""
 "Accounts, signatures and templates were restored, but not all preferences: "
 "{}. Restore the same backup again to add the rest."
 msgstr ""
+"Účty, podpisy a šablony byly obnoveny, ale ne všechna nastavení: {}. Pro "
+"doplnění zbytku obnovte stejnou zálohu znovu."
 
 #: ui/dialogs/import-dialog.slint
 msgid "The backup could not be restored: {}"
@@ -12106,7 +12086,7 @@ msgstr "Import se nezdařil: {}"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Backup partly restored"
-msgstr ""
+msgstr "Záloha částečně obnovena"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Could not import accounts"
@@ -12187,10 +12167,8 @@ msgid "Choose file…"
 msgstr "Zvolit soubor…"
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid "Restore"
 msgid "Restore backup"
-msgstr "Obnovit"
+msgstr "Obnovit zálohu"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Next"
@@ -12216,10 +12194,8 @@ msgid "Choose accounts to import"
 msgstr "Zvolte účty k importu"
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid "Review email"
 msgid "Review outgoing mail"
-msgstr "Zkontrolovat e-mail"
+msgstr "Zkontrolovat odchozí poštu"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Choose mail to import"
@@ -12231,7 +12207,7 @@ msgstr "Import zastaven"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Backup restored"
-msgstr ""
+msgstr "Záloha obnovena"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Import complete"
@@ -12306,110 +12282,97 @@ msgid ""
 "Review which sender addresses to import and where replies go. You can add "
 "others later in Settings → Accounts."
 msgstr ""
+"Zkontrolujte, které adresy odesílatelů se mají importovat a kam mají "
+"směřovat odpovědi. Další adresy můžete později přidat v sekci Nastavení → "
+"Účty."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
 "Choose what to add automatically to mail you send. Copies you leave "
 "unchecked aren't restored."
 msgstr ""
+"Zvolte, co se má automaticky přidávat do e-mailů, které odesíláte. Kopie, "
+"které ponecháte nezaškrtnuté, nebudou obnoveny."
 
 #: ui/dialogs/import-dialog.slint
 msgid "Choose what to add automatically to mail you send."
-msgstr ""
+msgstr "Vyberte, co se má automaticky přidávat do e-mailů, které odesíláte."
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid "Send automatic replies"
 msgid "Send automatic copies from {}"
-msgstr "Odesílat automatické odpovědi"
+msgstr "Odesílat automatické kopie z {}"
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid "Compose a new message"
 msgid "Copies of every message"
-msgstr "Napsat novou zprávu"
+msgstr "Kopie každé zprávy"
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid "Copies of mail from {}"
 msgid "Copies when sending from {}"
-msgstr "Kopie pošty z {}"
+msgstr "Kopie při odesílání z {}"
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgctxt "forwarded message header"
-#| msgid "Cc: {}"
 msgid "Cc: {}"
 msgstr "Kopie: {}"
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgctxt "forwarded message header"
-#| msgid "Cc: {}"
 msgid "Bcc: {}"
-msgstr "Kopie: {}"
+msgstr "Skrytá kopie: {}"
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid "Display language"
 msgid "Display name: {}"
-msgstr "Jazyk rozhraní"
+msgstr "Zobrazované jméno: {}"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Otherwise mail is sent from {}"
-msgstr ""
+msgstr "Jinak je pošta odesílána z {}"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Use {0} as the default sender for {1}"
-msgstr ""
+msgstr "Použít {0} jako výchozího odesílatele pro {1}"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Import {0} as a sender for {1}"
-msgstr ""
+msgstr "Importovat {0} jako odesílatele pro {1}"
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid "Default reminder"
 msgid "Default sender: {}"
-msgstr "Výchozí připomínka"
+msgstr "Výchozí odesílatel: {}"
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid "Sends {}"
 msgid "Sender: {}"
-msgstr "Odesílá {}"
+msgstr "Odesílatel: {}"
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
 "Signatures are saved even if you leave them off. Pictures and formatting "
 "don't show here."
 msgstr ""
+"Podpisy se ukládají, i když je neuvedete. Obrázky a formátování se zde "
+"nezobrazují."
 
 #: ui/dialogs/import-dialog.slint
 msgid "Use {0} for all messages from {1}"
-msgstr ""
+msgstr "Pro všechny zprávy od {1} použijte {0}"
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid "Send new messages from"
 msgid "Use {0} for new messages from {1}"
-msgstr "Odesílat nové zprávy z"
+msgstr "Použijte {0} pro nové zprávy od {1}"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Use {0} for replies and forwards from {1}"
-msgstr ""
+msgstr "Pro odpovědi a přeposlané zprávy od {1} použijte {0}"
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid "{} messages"
 msgid "All messages"
-msgstr "{} zpráv"
+msgstr "Všechny zprávy"
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
 "This signature is too long to show in full. It will be saved, and you can "
 "turn it on in Settings → Accounts → Signatures."
 msgstr ""
+"Tento podpis je příliš dlouhý na to, aby se zobrazil celý. Bude uložen a "
+"můžete jej aktivovat v nabídce Nastavení → Účty → Podpisy."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -12489,13 +12452,11 @@ msgid "No accounts were imported."
 msgstr "Nebyly importovány žádné účty."
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid "Hide account settings"
 msgid "One existing account kept its settings."
 msgid_plural "{n} existing accounts kept their settings."
-msgstr[0] "Skrýt nastavení účtu"
-msgstr[1] "Skrýt nastavení účtu"
-msgstr[2] "Skrýt nastavení účtu"
+msgstr[0] "Jeden stávající účet si zachoval svá nastavení."
+msgstr[1] "{n} stávající účty si zachovaly svá nastavení."
+msgstr[2] "{n} stávajících účtů si zachovalo svá nastavení."
 
 #: ui/dialogs/import-dialog.slint
 msgid "One account was already in Flectar Mail and was left unchanged."
@@ -12547,59 +12508,49 @@ msgid "The import was stopped. Importing the same mail again adds the rest."
 msgstr "Import byl zastaven. Opakovaný import stejné pošty doplní zbytek."
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid "No signature"
 msgid "Added one signature."
 msgid_plural "Added {n} signatures."
-msgstr[0] "Bez podpisu"
-msgstr[1] "Bez podpisu"
-msgstr[2] "Bez podpisu"
+msgstr[0] "Přidán jeden podpis."
+msgstr[1] "Přidat {n} podpisy."
+msgstr[2] "Přidat {n} podpisů."
 
 #: ui/dialogs/import-dialog.slint
 msgid "Check one restored sender address in Settings before using it."
 msgid_plural ""
 "Check {n} restored sender addresses in Settings before using them."
 msgstr[0] ""
-msgstr[1] ""
+"Před použitím zkontrolujte v Nastavení jednu obnovenou adresu odesílatele."
+msgstr[1] "Před použitím zkontrolujte v Nastavení {n} obnovené adresy odesílatelů."
 msgstr[2] ""
+"Před použitím zkontrolujte v Nastavení {n} obnovených adres odesílatelů."
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid "New email template"
 msgid "Added one email template."
 msgid_plural "Added {n} email templates."
-msgstr[0] "Nová šablona e-mailu"
-msgstr[1] "Nová šablona e-mailu"
-msgstr[2] "Nová šablona e-mailu"
+msgstr[0] "Přidána jedna e-mailová šablona."
+msgstr[1] "Přidány {n} e-mailové šablony."
+msgstr[2] "Přidáno {n} e-mailových šablon."
 
 #: ui/dialogs/import-dialog.slint
 msgid "One signature wasn't added because its account has 20 already."
 msgid_plural ""
 "{n} signatures weren't added because their accounts have 20 already."
-msgstr[0] ""
-msgstr[1] ""
-msgstr[2] ""
+msgstr[0] "Jeden podpis nebyl přidán, protože daný účet jich má již 20."
+msgstr[1] "{n} podpisy nebyly přidány, protože jejich účty jich již mají 20."
+msgstr[2] "{n} podpisů nebylo přidáno, protože jejich účty jich již mají 20."
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid ""
-#| "One sending address was not imported because it is invalid or uses "
-#| "another outgoing server."
-#| msgid_plural ""
-#| "{n} sending addresses were not imported because they are invalid or use "
-#| "another outgoing server."
 msgid "One sender address wasn't added because its account has 1,000 already."
 msgid_plural ""
 "{n} sender addresses weren't added because their accounts have 1,000 already."
 msgstr[0] ""
-"Jedna odesílací adresa nebyla importována, protože je neplatná nebo používá "
-"jiný server odchozí pošty."
+"Jedna adresa odesílatele nebyla přidána, protože daný účet jich již má 1 000."
 msgstr[1] ""
-"{n} odesílací adresy nebyly importovány, protože jsou neplatné nebo "
-"používají jiný server odchozí pošty."
+"Adresy odesílatelů ({n}) nebyly přidány, protože jejich účty již obsahují 1 "
+"000 položek."
 msgstr[2] ""
-"{n} odesílacích adres nebylo importováno, protože jsou neplatné nebo "
-"používají jiný server odchozí pošty."
+"Adresy odesílatelů ({n}) nebyly přidány, protože jejich účty již obsahují 1 "
+"000 položek."
 
 #: ui/dialogs/import-dialog.slint
 msgid "{} could not be imported: {}"
@@ -13644,7 +13595,7 @@ msgstr "Odpovězte pod otevřenou zprávou"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Format Markdown as you type"
-msgstr ""
+msgstr "Formátujte Markdown během psaní"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "spelling spell check dictionary misspelled words"
@@ -14258,12 +14209,16 @@ msgid ""
 "In replies and forwards, shows a button next to Send that also archives the "
 "conversation."
 msgstr ""
+"V odpovědích a přeposlaných zprávách zobrazuje vedle tlačítka Odeslat také "
+"tlačítko, které zároveň archivuje konverzaci."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Turns marks such as **bold**, # Heading and [text](link) into formatting "
 "while you write."
 msgstr ""
+"Během psaní převádí značky, jako jsou **tučné písmo**, # nadpis a [text]"
+"(odkaz), na formátování."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -14816,6 +14771,8 @@ msgid ""
 "Old mail stays in Trash and Junk of {}: the mail server can't delete single "
 "messages."
 msgstr ""
+"Staré e-maily zůstávají ve složkách Koš a Nevyžádaná pošta v {}: poštovní "
+"server nedokáže mazat jednotlivé zprávy."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -15041,12 +14998,12 @@ msgid ""
 "With this switch off, the account's mail still arrives but counts only in "
 "the sidebar."
 msgstr ""
+"Když je tento přepínač vypnutý, e-maily pro daný účet nadále přicházejí, ale "
+"započítávají se pouze v postranním panelu."
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Custom certificate added for this account."
 msgid "Notifications are off for all accounts."
-msgstr "Pro tento účet byl přidán vlastní certifikát."
+msgstr "Upozornění jsou pro všechny účty vypnutá."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Server timeout"
@@ -15373,6 +15330,8 @@ msgid ""
 "The backup is unencrypted and includes signatures, sender addresses and "
 "email templates. Passwords and OAuth tokens stay in the system keyring."
 msgstr ""
+"Záloha není šifrovaná a obsahuje podpisy, adresy odesílatelů a šablony e-"
+"mailů. Hesla a tokeny OAuth zůstávají v systémové klíčence."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Delete all local data"
@@ -16114,7 +16073,7 @@ msgstr ""
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "This key already does something while you write a message."
-msgstr ""
+msgstr "Tato klávesa už při psaní zprávy vykonává určitou funkci."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid ""
@@ -18005,16 +17964,12 @@ msgid "Select message"
 msgstr "Vybrat zprávu"
 
 #: ui/shortcuts.slint
-#, fuzzy
-#| msgid "Go to last tab"
 msgid "Go to next pane"
-msgstr "Přejít na poslední kartu"
+msgstr "Přejít na další panel"
 
 #: ui/shortcuts.slint
-#, fuzzy
-#| msgid "Previous page"
 msgid "Go to previous pane"
-msgstr "Předchozí stránka"
+msgstr "Přejít na předchozí panel"
 
 #: ui/shortcuts.slint
 msgid "Reset zoom"
