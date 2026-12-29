@@ -84,6 +84,13 @@ the one `primaryAccounts` names for `urn:ietf:params:jmap:calendars`
   doesn't organize (`isOrigin` false), they may change only what is theirs
   alone, such as their reminders and their answer. An edit that changes more
   becomes a conflict copy.
+- A calendar may turn read-only while a change made here waits. An event takes
+  a change only when `myRights` allow it in each calendar it is in, so an edit
+  they don't allow becomes a conflict copy too, and a deleted event comes back.
+  Neither is sent, as the server would refuse it every time. A new event goes
+  to the account's default calendar when that takes events, and waits
+  otherwise. The sync that finds it out says so on the calendar row in
+  Settings.
 - An event deleted here that the server changed since stays, as the server has
   it, and one also in calendars that don't sync here only leaves those that
   do. An edit of an event the server deleted meanwhile goes up as a new one.
@@ -239,6 +246,10 @@ events along.
 - Name and color are the user's own, so they can change them in calendars
   others share with them too. In a team's calendar on Stalwart they are the
   same for all members. The colors offered are the 24 in `calendar_colors.rs`.
+  The draft has no right for either, so both are always offered, and the
+  window says why when the server refuses the change: in the server's words, or
+  that it doesn't allow it when it only answers `forbidden` or
+  `accountReadOnly`.
 - **Make default** sets `onSuccessSetIsDefault`. It shows where the server
   lists a default, for a calendar the user may write to that syncs here. In a
   shared mailbox it shows only where the user may create calendars too, as a

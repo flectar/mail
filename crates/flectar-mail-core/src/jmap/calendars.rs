@@ -1478,11 +1478,12 @@ enum Outcome {
     /// event next time, as when a pull tells of it.
     Lost(String),
     /// The event deleted here stays, as the server has it: the server
-    /// changed it since, or it is also in calendars this app can't take it
-    /// out of.
+    /// changed it since, it is also in calendars this app can't take it out
+    /// of, or its calendar turned read-only.
     Restored(i64),
-    /// The server changed what an edit here changes: its copy wins, and the
-    /// edit stays as an event of its own (see [`keep_conflict_copy`]).
+    /// The server changed what an edit here changes, or the user may not
+    /// change it there: the server's copy wins, and the edit stays as an
+    /// event of its own (see [`keep_conflict_copy`]).
     Conflict(PendingPush),
     /// The server refused the change, which goes again next time.
     Refused(PendingPush, String),
@@ -1566,8 +1567,10 @@ fn sending_of(
     events: RowEvents,
     waiting: &[QueuedOccurrence],
     self_email: &str,
+    known: &HashMap<String, Value>,
 ) -> Plan {
     let row = &push.row;
+    let home = std::slice::from_ref(&push.calendar.url);
     // The copy here holds the changes of occurrences still to go up, and so
     // may the server's copy an edit was made over (see
     // [`repo::calendar::set_series_copy`]). Written into the server's
@@ -1620,11 +1623,20 @@ fn sending_of(
         if destroy.is_empty() && leave.is_empty() {
             return Plan::Record(Outcome::Restored(row.event.id));
         }
-        let kind = SendKind::Delete { destroy, leave };
         let server = events
             .series
             .as_ref()
             .and_then(|(_, object, _)| serde_json::from_str::<Map<String, Value>>(object).ok());
+        // A calendar may have turned read-only since the deletion. The user
+        // can't take it back there, so the event comes back.
+        let ids = match &server {
+            Some(server) if leave.is_empty() => calendar_ids(server),
+            _ => home.to_vec(),
+        };
+        if !all_writable(&ids, known) {
+            return Plan::Record(Outcome::Restored(row.event.id));
+        }
+        let kind = SendKind::Delete { destroy, leave };
         return Plan::Send(Sending {
             schedule: schedules(row, &kind, server.as_ref()),
             kind,
@@ -1646,6 +1658,11 @@ fn sending_of(
         if !events.ids.is_empty() {
             let reason = "the server keeps only occurrences of the event";
             return Plan::Record(Outcome::Refused(push, reason.into()));
+        }
+        // One made here waits for the calendar to take events again, as only
+        // this device has it.
+        if !all_writable(home, known) {
+            return Plan::Record(Outcome::Refused(push, READ_ONLY.into()));
         }
         // The server doesn't have the event, or no longer: it goes up anew.
         return match changes::creation(&body, &row.ical_uid) {
@@ -1680,6 +1697,16 @@ fn sending_of(
             remote_id,
             body,
         }),
+        // An edit of a calendar that turned read-only since stays as a copy
+        // too: the server would refuse it every time, and the user couldn't
+        // take it back there.
+        Ok(Edit::Patch(patch)) if !rights_take(&server, &patch, known) => {
+            tracing::warn!(
+                event_id = row.event.id,
+                "the calendar of an edited event is read-only"
+            );
+            Plan::Record(Outcome::Conflict(push))
+        }
         Ok(Edit::Patch(patch)) if origin_takes(&server, &patch) => {
             let kind = SendKind::Update { remote_id, patch };
             Plan::Send(Sending {
@@ -1845,37 +1872,33 @@ fn adapted(kind: &SendKind, error: &Value) -> Option<SendKind> {
     Some(SendKind::Create(event))
 }
 
-/// Why a change the rights of its calendar don't allow stays here.
+/// Why a new event stays here while its calendar takes none.
 const READ_ONLY: &str = "the calendar is read-only";
 
-/// The members of an event that are each user's own (draft section 4,
-/// `mayUpdatePrivate`).
-const PER_USER: [&str; 5] = [
-    "keywords",
-    "color",
-    "freeBusyStatus",
-    "useDefaultAlerts",
-    "alerts",
-];
+/// Whether the user may write events in each of the calendars `ids`, as
+/// `known` has the server's calendars: a change of an event takes the right
+/// in all it is in (draft section 4). The server tells of one not known here.
+fn all_writable(ids: &[String], known: &HashMap<String, Value>) -> bool {
+    ids.iter()
+        .all(|id| known.get(id).is_none_or(repo::jmap_calendars::writable))
+}
 
-/// Whether `rights` let a change of `kind` go to the server. Where the user
-/// may not write events, only a patch of what is theirs alone, or of their
-/// answer to an invitation, may.
-fn allows(rights: repo::jmap_calendars::ChangeRights, kind: &SendKind) -> bool {
-    if rights.write {
-        return true;
-    }
-    let SendKind::Update { patch, .. } = kind else {
-        return false;
-    };
-    let allowed = |path: &str| {
-        let first = path.split('/').next().unwrap_or_default();
-        let answer = first == "participants"
-            && path.split('/').count() == 3
-            && (path.ends_with("/participationStatus") || path.ends_with("/participationComment"));
-        (rights.private && PER_USER.contains(&first)) || (rights.rsvp && answer)
-    };
-    !patch.is_empty() && patch.keys().all(|path| allowed(path))
+/// Whether the rights in the calendars of the server's event `server` let
+/// `patch` change it: where the user may not write events, only what is
+/// theirs alone may change, when `mayUpdatePrivate` allows that.
+fn rights_take(
+    server: &Map<String, Value>,
+    patch: &Map<String, Value>,
+    known: &HashMap<String, Value>,
+) -> bool {
+    let ids = calendar_ids(server);
+    all_writable(&ids, known)
+        || changes::per_user_only(patch, server)
+            && ids.iter().all(|id| {
+                known
+                    .get(id)
+                    .is_none_or(repo::jmap_calendars::may_update_private)
+            })
 }
 
 /// What became of a change the server refused with SetError `error`.
@@ -1998,15 +2021,11 @@ impl Source<'_> {
                 .map(|push| push.row.event.id)
                 .collect::<Vec<_>>();
             let connection = self.connection.clone();
-            let calendars = window
-                .iter()
-                .map(|push| push.calendar.clone())
-                .collect::<Vec<_>>();
             // The rows as they are now: an edit made meanwhile goes up as
             // well, and a pull may have linked a new event to the server's.
-            // And what the user may change in each calendar, as the server
-            // listed its rights last.
-            let (rows, occurrences, rights) = self
+            // The calendars come along for what the user may change in each,
+            // as the pull before this brought them.
+            let (rows, occurrences, known) = self
                 .db
                 .read(move |conn| {
                     let mut rows = Vec::new();
@@ -2015,12 +2034,8 @@ impl Source<'_> {
                     }
                     let occurrences =
                         repo::actions::waiting_occurrences(conn, connection.account_id)?;
-                    let mut rights = HashMap::new();
-                    for calendar in calendars {
-                        let changes = repo::jmap_calendars::change_rights(conn, &calendar)?;
-                        rights.insert(calendar.id, changes);
-                    }
-                    Ok((rows, occurrences, rights))
+                    let known = repo::jmap_calendars::calendars(conn, connection.id)?;
+                    Ok((rows, occurrences, known))
                 })
                 .await?;
             let occurrences = occurrences
@@ -2043,18 +2058,7 @@ impl Source<'_> {
                     row,
                     ..(*push).clone()
                 };
-                let allowed = rights
-                    .get(&push.calendar.id)
-                    .copied()
-                    .unwrap_or(repo::jmap_calendars::ChangeRights::ALL);
-                match sending_of(push, events, &waiting, self_email) {
-                    // A change the calendar's rights don't allow, as when it
-                    // turned read-only since: the server would refuse it
-                    // every time. It waits here, and goes up once the
-                    // calendar takes it.
-                    Plan::Send(item) if !allows(allowed, &item.kind) => {
-                        outcomes.push(Outcome::Refused(item.push, READ_ONLY.into()));
-                    }
+                match sending_of(push, events, &waiting, self_email, &known) {
                     Plan::Send(item) => sending.push(item),
                     Plan::Record(outcome) => outcomes.push(outcome),
                 }
@@ -2779,38 +2783,52 @@ mod tests {
     use super::*;
 
     #[test]
-    fn read_only_calendars_take_only_what_their_rights_allow() {
-        use repo::jmap_calendars::ChangeRights;
-        let update = |paths: &[&str]| SendKind::Update {
-            remote_id: "e1".into(),
-            patch: paths
+    fn read_only_calendars_take_only_what_is_the_users_own() {
+        let object = |value: Value| value.as_object().unwrap().clone();
+        let known = HashMap::from([
+            (
+                "own".to_owned(),
+                json!({"myRights": {"mayWriteOwn": true, "mayUpdatePrivate": true}}),
+            ),
+            (
+                "private".to_owned(),
+                json!({"myRights": {"mayReadItems": true, "mayUpdatePrivate": true}}),
+            ),
+            (
+                "read".to_owned(),
+                json!({"myRights": {"mayReadItems": true, "mayRSVP": true}}),
+            ),
+        ]);
+        let takes = |calendars: &[&str], patch: Value| {
+            let ids: Map<String, Value> = calendars
                 .iter()
-                .map(|path| ((*path).to_owned(), json!(true)))
-                .collect(),
+                .map(|id| ((*id).to_owned(), json!(true)))
+                .collect();
+            let server = object(json!({
+                "calendarIds": ids,
+                "recurrenceOverrides": {"2026-12-14T09:30:00": {"title": "Retro"}}
+            }));
+            rights_take(&server, &object(patch), &known)
         };
-        let none = ChangeRights {
-            write: false,
-            private: false,
-            rsvp: false,
-        };
-        let private = ChangeRights {
-            private: true,
-            ..none
-        };
-        let rsvp = ChangeRights { rsvp: true, ..none };
-        let answer = "participants/p1/participationStatus";
-        let create = SendKind::Create(Map::new());
-        assert!(allows(ChangeRights::ALL, &update(&["title"])));
-        assert!(allows(ChangeRights::ALL, &create));
-        assert!(!allows(none, &update(&["alerts"])));
-        assert!(allows(private, &update(&["alerts", "useDefaultAlerts"])));
-        assert!(!allows(private, &update(&["alerts", "title"])));
-        assert!(!allows(private, &update(&[answer])));
-        assert!(allows(rsvp, &update(&[answer])));
-        assert!(!allows(rsvp, &update(&["participants/p1"])));
-        assert!(!allows(rsvp, &update(&["participants/p1/roles"])));
-        assert!(!allows(rsvp, &update(&[])));
-        assert!(!allows(rsvp, &create));
+        let title = json!({"title": "Mine"});
+        let alerts = json!({"useDefaultAlerts": false, "alerts": null});
+        // The reminders of a single date are the user's own as well.
+        let one_date = json!({"recurrenceOverrides/2026-12-14T09:30:00/alerts": {}});
+        let both = json!({"alerts": null, "title": "Mine"});
+        for patch in [&title, &alerts, &one_date, &both] {
+            assert!(takes(&["own"], patch.clone()), "{patch}");
+            assert!(!takes(&["read"], patch.clone()), "{patch}");
+            // The server tells of a calendar this app doesn't know.
+            assert!(takes(&["elsewhere"], patch.clone()), "{patch}");
+        }
+        assert!(takes(&["private"], alerts.clone()));
+        assert!(takes(&["private"], one_date));
+        assert!(!takes(&["private"], title.clone()));
+        assert!(!takes(&["private"], both));
+        // An event in several calendars takes the right in each.
+        assert!(!takes(&["own", "private"], title));
+        assert!(takes(&["own", "private"], alerts.clone()));
+        assert!(!takes(&["own", "read"], alerts));
     }
 
     fn alert(offset: &str) -> Value {

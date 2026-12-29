@@ -11265,104 +11265,120 @@ async fn jmap_events_made_here_that_the_server_has_already_go_up_as_edits() {
 }
 
 #[tokio::test]
-async fn jmap_changes_to_a_calendar_turned_read_only_wait_without_going_up() {
+async fn jmap_changes_to_a_calendar_turned_read_only_give_way_to_the_servers() {
     let (_dir, ctx, _config) = fixture().await;
     let work = writable_calendar("work", "Work", 1);
     let (server, calendars) = calendars_server(
-        vec![work.clone()],
-        vec![calendar_event("e1", &["work"], "Standup")],
-    );
-    let mock = server.start().await;
-    let connection = calendars_offered(&ctx, &mock).await;
-    calendar_sync(&ctx, &mock, connection).await;
-    let id = retitle(&ctx, "Standup", "Daily standup").await;
-
-    // The calendar turns read-only on the server before the change goes:
-    // it is refused here, every time, without asking the server.
-    let mut read_only = work.clone();
-    read_only["myRights"] = json!({"mayReadItems": true});
-    calendars.lock().unwrap().put_calendar(read_only.clone());
-    for _ in 0..2 {
-        let synced = calendar_upload(&ctx, &mock, connection).await;
-        assert_eq!(
-            synced.calendar_error.as_deref(),
-            Some("Could not upload an event to Work (the calendar is read-only)")
-        );
-        assert!(waits_to_go_up(&ctx, id).await);
-    }
-    assert!(mock.calls("CalendarEvent/set").is_empty());
-
-    // Where the user may still answer invitations and change what is
-    // theirs alone, a new title is still more than that.
-    let mut answers = read_only;
-    answers["myRights"]["mayRSVP"] = json!(true);
-    answers["myRights"]["mayUpdatePrivate"] = json!(true);
-    calendars.lock().unwrap().put_calendar(answers);
-    let synced = calendar_upload(&ctx, &mock, connection).await;
-    assert_eq!(
-        synced.calendar_error.as_deref(),
-        Some("Could not upload an event to Work (the calendar is read-only)")
-    );
-    assert!(mock.calls("CalendarEvent/set").is_empty());
-
-    // Writable again, the change goes up.
-    calendars.lock().unwrap().put_calendar(work);
-    let synced = calendar_upload(&ctx, &mock, connection).await;
-    assert_eq!(synced.calendar_error, None);
-    assert!(!waits_to_go_up(&ctx, id).await);
-    assert_eq!(
-        calendars.lock().unwrap().events[0]["title"],
-        "Daily standup"
-    );
-    mock.task.abort();
-}
-
-#[tokio::test]
-async fn jmap_changes_held_for_a_read_only_calendar_still_take_the_servers() {
-    let (_dir, ctx, _config) = fixture().await;
-    let work = writable_calendar("work", "Work", 1);
-    let (server, calendars) = calendars_server(
-        vec![work.clone()],
+        vec![work.clone(), writable_calendar("home", "Home", 2)],
         vec![
             calendar_event("e1", &["work"], "Standup"),
-            calendar_event("e2", &["work"], "Review"),
+            calendar_event("e2", &["work"], "Lunch"),
+            calendar_event("e3", &["home"], "Dentist"),
         ],
     );
     let mock = server.start().await;
     let connection = calendars_offered(&ctx, &mock).await;
     calendar_sync(&ctx, &mock, connection).await;
-    let id = retitle(&ctx, "Standup", "Daily standup").await;
-    let review = event_id(&ctx, "Review").await;
-    delete_here(&ctx, review, false).await;
-    let mut read_only = work;
-    read_only["myRights"] = json!({"mayReadItems": true});
-    calendars.lock().unwrap().put_calendar(read_only);
-    calendar_upload(&ctx, &mock, connection).await;
-    assert!(waits_to_go_up(&ctx, id).await);
+    let mut events = ctx.bus.subscribe();
+    let standup = retitle(&ctx, "Standup", "Daily standup").await;
+    retitle(&ctx, "Dentist", "Dentist at nine").await;
+    let lunch = event_id(&ctx, "Lunch").await;
+    delete_here(&ctx, lunch, false).await;
 
-    // The server changes the edited event and takes the deleted one out:
-    // neither needs a write, so neither is held. The server's copy wins
-    // over the edit, and the deletion is done.
-    calendars
-        .lock()
-        .unwrap()
-        .put_event(calendar_event("e1", &["work"], "Standup moved"));
-    calendars.lock().unwrap().destroy_event("e2");
+    // The calendar turns read-only on the server before the changes go. The
+    // user can't take them back there, so the server's events return, and
+    // the edit stays as a copy.
+    let mut read_only = work;
+    read_only["myRights"] =
+        json!({"mayReadItems": true, "mayRSVP": true, "mayUpdatePrivate": true});
+    calendars.lock().unwrap().put_calendar(read_only);
+    let synced = calendar_upload(&ctx, &mock, connection).await;
+    assert!(synced.changed);
+    assert_eq!(synced.calendar_error, None);
+    assert_eq!(
+        events_here(&ctx).await,
+        [
+            ("Daily standup (conflict copy)".to_owned(), false, false),
+            ("Dentist at nine".to_owned(), true, false),
+            ("Lunch".to_owned(), true, false),
+            ("Standup".to_owned(), true, false),
+        ]
+    );
+    assert_eq!(
+        conflicts_told(&mut events),
+        [(standup, Some("Daily standup".to_owned()))]
+    );
+    // Only the change of the other calendar went to the server.
+    let sets = mock.calls("CalendarEvent/set");
+    assert_eq!(sets.len(), 1);
+    assert_eq!(
+        sets[0]["update"],
+        json!({"e3": {"title": "Dentist at nine"}})
+    );
+    assert_eq!(sets[0].get("destroy"), None);
+    // Nothing is left to go up.
     calendar_upload(&ctx, &mock, connection).await;
-    assert!(!waits_to_go_up(&ctx, id).await);
-    let left: i64 = ctx
+    assert_eq!(mock.calls("CalendarEvent/set").len(), 1);
+    assert_eq!(events_here(&ctx).await.len(), 4);
+    mock.task.abort();
+}
+
+#[tokio::test]
+async fn jmap_events_made_in_a_calendar_turned_read_only_wait_for_it() {
+    let (_dir, ctx, _config) = fixture().await;
+    let work = writable_calendar("work", "Work", 1);
+    let (server, calendars) = calendars_server(vec![work.clone()], Vec::new());
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    let id = ctx
         .calendar_db
-        .read(move |conn| {
-            Ok(conn.query_row(
-                "SELECT COUNT(*) FROM calendar_events WHERE id = ?1 AND deleted = 1",
-                [review],
-                |row| row.get(0),
-            )?)
+        .write(|conn| {
+            let work = repo::caldav::default_calendar(conn, 1)?.unwrap();
+            let id = repo::calendar::insert_local(
+                conn,
+                1,
+                Some(work.id),
+                "planning@this.device",
+                "Planning",
+                None,
+                None,
+                None,
+                None,
+                "me@test.dev",
+                &[],
+                1_797_840_000_000,
+                1_797_843_600_000,
+                false,
+            )?;
+            repo::calendar::mark_dirty(conn, id)?;
+            Ok(id)
         })
         .await
         .unwrap();
-    assert_eq!(left, 0, "the deletion no longer waits");
+    let mut read_only = work.clone();
+    read_only["myRights"] = json!({"mayReadItems": true});
+    calendars.lock().unwrap().put_calendar(read_only);
+    // The sync that brings the change finds it out, and the next ones know
+    // of no calendar that takes the event.
+    for error in [
+        Some("Could not upload an event to Work (the calendar is read-only)"),
+        None,
+    ] {
+        let synced = calendar_upload(&ctx, &mock, connection).await;
+        assert_eq!(synced.calendar_error.as_deref(), error);
+        assert!(waits_to_go_up(&ctx, id).await);
+    }
     assert!(mock.calls("CalendarEvent/set").is_empty());
+
+    // Writable again, the calendar takes it at the sync after the one that
+    // brings that, as an event is given its calendar before the sync.
+    calendars.lock().unwrap().put_calendar(work);
+    calendar_upload(&ctx, &mock, connection).await;
+    let synced = calendar_upload(&ctx, &mock, connection).await;
+    assert_eq!(synced.calendar_error, None);
+    assert!(!waits_to_go_up(&ctx, id).await);
+    assert_eq!(calendars.lock().unwrap().events[0]["title"], "Planning");
     mock.task.abort();
 }
 
