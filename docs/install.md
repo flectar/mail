@@ -109,7 +109,8 @@ than once. Enter your Mac's password and choose **Always Allow**.
 
 Install updates manually. On macOS, move Flectar Mail to the Applications
 folder and open it from there: macOS may not show notifications from a copy
-anywhere else, such as one in a temporary folder.
+anywhere else, such as one in a temporary folder. Administrators can
+[manage update checks on macOS](managed-settings-macos.md) with a configuration profile.
 
 On Windows, administrators can [manage update checks](managed-settings.md)
 for the setup and ZIP downloads. MSIX installations use their deployment

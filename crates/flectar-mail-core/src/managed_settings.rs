@@ -1,6 +1,14 @@
 //! Administrator settings are read separately from the person's preferences.
 //! Removing a policy must reveal the saved choice, even after a restart.
 
+#[cfg(any(target_os = "macos", test))]
+mod macos;
+#[cfg(any(windows, target_os = "macos", test))]
+mod source;
+
+#[cfg(target_os = "macos")]
+pub use macos::{MACOS_DOMAIN, UPDATE_KEY, diagnostics};
+
 /// The system's decision for a single setting. An unavailable source must
 /// never let a lower priority value take effect.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -32,7 +40,11 @@ pub fn check_for_updates() -> Policy<bool> {
     {
         registry::check_for_updates()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::check_for_updates()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         Policy::UserChoice
     }
@@ -75,14 +87,9 @@ pub use registry::diagnostics;
 #[cfg(any(windows, test))]
 mod registry {
     use super::Policy;
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum Failure {
-        Invalid,
-        Unreadable,
-    }
-
-    type Read = Result<Option<bool>, Failure>;
+    #[cfg(test)]
+    use super::source::policy;
+    use super::source::{self, Decision, Failure, Read, describe};
 
     fn boolean(value: u32, bytes: u32) -> Read {
         match (value, bytes) {
@@ -92,22 +99,12 @@ mod registry {
         }
     }
 
-    type Decision = Result<Option<(&'static str, bool)>, (&'static str, Failure)>;
-
     fn resolve(machine: Read, user: impl FnOnce() -> Read) -> Decision {
         match machine.map_err(|error| ("machine", error))? {
             Some(value) => Ok(Some(("machine", value))),
             None => Ok(user()
                 .map_err(|error| ("user", error))?
                 .map(|value| ("user", value))),
-        }
-    }
-
-    fn policy(decision: Decision) -> Policy<bool> {
-        match decision {
-            Ok(Some((_, value))) => Policy::Forced(value),
-            Ok(None) => Policy::UserChoice,
-            Err(_) => Policy::Unavailable,
         }
     }
 
@@ -151,55 +148,15 @@ mod registry {
 
     #[cfg(windows)]
     pub(super) fn check_for_updates() -> Policy<bool> {
-        use std::sync::{Mutex, PoisonError};
         use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
-        // Log a failure once until it changes or clears. Keep registry data
-        // and unrecognized names out of the log.
-        static LAST_FAILURE: Mutex<Option<(&str, Failure)>> = Mutex::new(None);
-        let result = resolve(read(HKEY_LOCAL_MACHINE), || read(HKEY_CURRENT_USER));
-        let mut last = LAST_FAILURE.lock().unwrap_or_else(PoisonError::into_inner);
-        if *last != result.err() {
-            *last = result.err();
-            drop(last);
-            if let Err((kind, failure)) = result {
-                match failure {
-                    Failure::Invalid => tracing::warn!(kind, "CheckForUpdates policy is invalid"),
-                    Failure::Unreadable => {
-                        tracing::warn!(kind, "CheckForUpdates policy could not be read")
-                    }
-                }
-            }
-        }
-        policy(result)
+        source::apply(resolve(read(HKEY_LOCAL_MACHINE), || {
+            read(HKEY_CURRENT_USER)
+        }))
     }
 
-    fn describe(result: Decision, offered: bool) -> String {
-        match result {
-            Ok(None) => String::new(),
-            Ok(Some((source, enabled))) => {
-                let state = if offered {
-                    if enabled { "on" } else { "off" }
-                } else {
-                    "not applicable"
-                };
-                format!("\nCheckForUpdates ({source}): {state}")
-            }
-            Err((source, error)) => format!("\nCheckForUpdates ({source}): {error:?}"),
-        }
-    }
-
-    // Only list plain policy names. Unknown values can contain arbitrary
-    // private data, so never read their contents, even for diagnostics.
     fn report_name(report: &mut String, scope: &str, name: &str) -> bool {
-        if name.eq_ignore_ascii_case("CheckForUpdates") {
-            return true;
-        }
-        if !(1..=64).contains(&name.len()) || !name.bytes().all(|c| c.is_ascii_alphanumeric()) {
-            return false;
-        }
-        report.push_str(&format!("\nUnknown policy ({scope}): {name}"));
-        true
+        name.eq_ignore_ascii_case("CheckForUpdates") || source::report_unknown(report, scope, name)
     }
 
     #[cfg(windows)]

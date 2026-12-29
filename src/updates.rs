@@ -22,6 +22,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
+#[cfg(target_os = "macos")]
+pub(crate) mod macos;
+
 /// How often the app asks.
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// A start's first check waits for its mail to sync first.
@@ -140,6 +143,8 @@ pub(crate) fn start(
         chosen => updates.set_enabled(chosen == 2),
     }
     if UPDATES.set(Arc::clone(&updates)).is_ok() {
+        #[cfg(target_os = "macos")]
+        macos::observe();
         runtime.spawn(updates.run());
     }
 }
@@ -152,10 +157,10 @@ pub(crate) fn set_enabled(enabled: bool) {
     }
 }
 
-/// Reuse the worker's settings notification. Windows can change a policy
-/// while the app is in the background, including while checks are off.
+/// Policy can change while the app is in the background, even while checks
+/// are off. Wake the worker without starting another timer.
 pub(crate) fn refresh_policy() {
-    if cfg!(windows)
+    if cfg!(any(windows, target_os = "macos"))
         && let Some(updates) = UPDATES.get()
     {
         updates.refresh_policy();
@@ -551,6 +556,54 @@ mod tests {
     use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering::SeqCst};
 
     type Views = Arc<Mutex<Vec<UpdateView>>>;
+
+    #[test]
+    fn macos_profile_forces_a_boolean_in_the_apps_domain() {
+        use roxmltree::{Document, Node, ParsingOptions};
+
+        fn plist(text: &str) -> Document<'_> {
+            Document::parse_with_options(
+                text,
+                ParsingOptions {
+                    allow_dtd: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        }
+        fn value<'a>(dict: Node<'a, 'a>, name: &str) -> Node<'a, 'a> {
+            assert!(dict.has_tag_name("dict"));
+            dict.children()
+                .find(|key| key.has_tag_name("key") && key.text() == Some(name))
+                .and_then(|key| key.next_sibling_element())
+                .unwrap_or_else(|| panic!("missing {name}"))
+        }
+        fn only_item<'a>(array: Node<'a, 'a>) -> Node<'a, 'a> {
+            assert!(array.has_tag_name("array"));
+            let item = array.first_element_child().unwrap();
+            assert!(item.next_sibling_element().is_none());
+            item
+        }
+
+        let bundle = plist(include_str!("../platform/macos/Info.plist.in"));
+        let info = bundle.root_element().first_element_child().unwrap();
+        let domain = value(info, "CFBundleIdentifier").text().unwrap();
+        assert_eq!(domain, "com.flectar.mail");
+        let sample = plist(include_str!(
+            "../platform/macos/policy/FlectarMail.mobileconfig"
+        ));
+        let profile = sample.root_element().first_element_child().unwrap();
+        assert_eq!(value(profile, "PayloadType").text(), Some("Configuration"));
+        let payload = only_item(value(profile, "PayloadContent"));
+        assert_eq!(
+            value(payload, "PayloadType").text(),
+            Some("com.apple.ManagedClient.preferences")
+        );
+        let preferences = value(value(payload, "PayloadContent"), domain);
+        let forced = only_item(value(preferences, "Forced"));
+        let settings = value(forced, "mcx_preference_settings");
+        assert!(value(settings, "CheckForUpdates").has_tag_name("false"));
+    }
 
     #[test]
     fn windows_template_defines_the_machine_and_user_switch() {

@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadType</key>
+  <string>Configuration</string>
+  <key>PayloadIdentifier</key>
+  <string>com.flectar.mail.managed.updates</string>
+  <key>PayloadUUID</key>
+  <string>23AB3D38-99EC-4AD3-9F0B-C745233291F1</string>
+  <key>PayloadVersion</key>
+  <integer>1</integer>
+  <key>PayloadDisplayName</key>
+  <string>Flectar Mail update checks</string>
+  <key>PayloadDescription</key>
+  <string>Turns off automatic and manual checks for new versions of Flectar Mail.</string>
+  <key>PayloadScope</key>
+  <string>System</string>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>PayloadType</key>
+      <string>com.apple.ManagedClient.preferences</string>
+      <key>PayloadIdentifier</key>
+      <string>com.flectar.mail.managed.updates.preferences</string>
+      <key>PayloadUUID</key>
+      <string>823D2DD6-CEDE-4AFC-A29A-94BC9BC26C78</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+      <key>PayloadDisplayName</key>
+      <string>Flectar Mail update checks</string>
+      <key>PayloadContent</key>
+      <dict>
+        <key>com.flectar.mail</key>
+        <dict>
+          <key>Forced</key>
+          <array>
+            <dict>
+              <key>mcx_preference_settings</key>
+              <dict>
+                <key>CheckForUpdates</key>
+                <false/>
+              </dict>
+            </dict>
+          </array>
+        </dict>
+      </dict>
+    </dict>
+  </array>
+</dict>
+</plist>
