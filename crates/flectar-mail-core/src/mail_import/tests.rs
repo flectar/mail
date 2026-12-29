@@ -634,6 +634,33 @@ async fn a_stopped_import_keeps_nothing_it_did_not_finish() {
 }
 
 #[tokio::test]
+async fn deleting_a_local_folder_preserves_mail_under_a_case_distinct_name() {
+    let (_directory, core) = core().await;
+    let folder = tempfile::tempdir().unwrap();
+    // Only one tree comes from the filesystem, which may ignore case.
+    write(
+        &folder.path().join("Work/Receipts.mbox"),
+        mbox(&[message("kept", "Keep this receipt", "")]),
+    );
+    let source = scan_folder(folder.path()).unwrap();
+    let account = import(&core, &source, Destination::Local).await.account_id;
+    let before = messages(&core, account).await;
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].0, "Work/Receipts");
+
+    let other = core.create_device_folder("work".into()).await.unwrap();
+    core.create_folder(account, Some(other), "Receipts".into())
+        .await
+        .unwrap();
+    core.delete_folder(other).await.unwrap();
+
+    assert_eq!(messages(&core, account).await, before);
+    let export = folder.path().join("export");
+    let exported = core.export_account_mail(account, export).await.unwrap();
+    assert_eq!((exported.messages, exported.missing), (1, 0));
+}
+
+#[tokio::test]
 async fn local_mail_folders_trash_export_and_removal_work_without_a_server() {
     let (_directory, core) = core().await;
     let folder = tempfile::tempdir().unwrap();
