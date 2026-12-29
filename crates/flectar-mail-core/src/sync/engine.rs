@@ -5370,6 +5370,9 @@ async fn store_headers(
                     )?,
                     None => None,
                 };
+                if let Some(stored) = existing {
+                    existing = repo::messages::in_sent_or_inbox(&tx, stored, folder_id)?;
+                }
                 // A stable client marker survives providers rewriting Message-ID.
                 // Never guess identity from a subject or a timestamp.
                 if existing.is_none()

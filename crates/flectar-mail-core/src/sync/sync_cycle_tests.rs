@@ -6097,6 +6097,7 @@ async fn older_mail_the_app_leaves_out_makes_no_difference_before_the_wait() {
 
 const TRASH: (&str, Option<&str>) = ("Trash", Some(roles::TRASH));
 const LISTS: (&str, Option<&str>) = ("Lists", None);
+const SENT: (&str, Option<&str>) = ("Sent", Some(roles::SENT));
 
 /// Mail that another device moved back to the Inbox shows there with the
 /// same check, as the server has it, and isn't announced.
@@ -6451,6 +6452,122 @@ async fn mail_in_two_folders_stays_put_until_one_lets_go() {
     account.server().remove("Lists", "both");
     account.check().await.unwrap();
     assert!(account.shown().await.is_empty());
+}
+
+/// Mail the user sent to themselves shows in Sent and in the Inbox, whichever
+/// comes first, and each copy goes by itself (#1945).
+#[tokio::test]
+async fn mail_sent_to_oneself_shows_in_sent_and_in_the_inbox() {
+    for folders in [["INBOX", "Sent"], ["Sent", "INBOX"]] {
+        let mut account = ShelvedAccount::new(&[SENT, TRASH]).await;
+        for path in folders {
+            account.server().put(path, "note", "\\Seen");
+            account.check().await.unwrap();
+            account.assert_in_step().await;
+        }
+        assert!(account.ledger().await.is_empty());
+        assert!(notified_messages(&account.ctx).await.is_empty());
+        // Neither is fetched again, by full checks either.
+        account.server().header_fetches();
+        for cycle in 3..12 {
+            account.cycle = cycle;
+            account.check().await.unwrap();
+        }
+        account.assert_in_step().await;
+        assert_eq!(account.server().header_fetches(), 0);
+
+        // Another device throws the Inbox's away and takes that back.
+        account.cycle = 1;
+        account.server().shift("note", "INBOX", "Trash");
+        account.server().shift("note", "Trash", "INBOX");
+        account.check().await.unwrap();
+        account.assert_in_step().await;
+
+        let [first, second] = folders;
+        account.server().remove(first, "note");
+        account.check().await.unwrap();
+        account.assert_in_step().await;
+        account.server().remove(second, "note");
+        account.check().await.unwrap();
+        assert!(account.shown().await.is_empty());
+    }
+}
+
+/// The Inbox's copy arrives before the app knows the UID of the one it filed
+/// in Sent, which stays there.
+#[tokio::test]
+async fn mail_sent_to_oneself_arrives_before_its_sent_copy_is_linked() {
+    let mut account = ShelvedAccount::new(&[SENT]).await;
+    account.server().put("Sent", "note", "\\Seen");
+    account.check().await.unwrap();
+    let sent = account.row("note").await.id;
+    account
+        .ctx
+        .db
+        .write(move |conn| {
+            conn.execute("UPDATE messages SET uid = NULL WHERE id = ?1", [sent])?;
+            conn.execute(
+                "UPDATE folders SET last_seen_uid = 0 WHERE role = 'sent'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    account.server().put("INBOX", "note", "\\Seen");
+    account.server().put("Sent", "another", "\\Seen");
+    account.check().await.unwrap();
+    account.assert_in_step().await;
+    let (path, uid) = account
+        .ctx
+        .db
+        .read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT f.path, m.uid FROM messages m JOIN folders f ON f.id = m.folder_id
+                 WHERE m.id = ?1",
+                [sent],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!((path.as_str(), uid), ("Sent", 1));
+}
+
+/// The Inbox's copy that an earlier version left out comes with the next full
+/// check, and a second one in the Inbox stays out.
+#[tokio::test]
+async fn mail_sent_to_oneself_that_was_left_out_comes_back() {
+    let mut account = ShelvedAccount::new(&[SENT]).await;
+    account.server().put("Sent", "note", "\\Seen");
+    account.server().put("INBOX", "note", "\\Seen");
+    account.check().await.unwrap();
+    account
+        .ctx
+        .db
+        .write(|conn| {
+            let inbox: i64 =
+                conn.query_row("SELECT id FROM folders WHERE role = 'inbox'", [], |row| {
+                    row.get(0)
+                })?;
+            conn.execute("DELETE FROM messages WHERE folder_id = ?1", [inbox])?;
+            repo::sync_failures::note_copy(conn, inbox, 1, "note@example.test")
+        })
+        .await
+        .unwrap();
+    account.cycle = 5;
+    account.check().await.unwrap();
+    account.assert_in_step().await;
+
+    account.server().put("INBOX", "note", "\\Seen");
+    account.check().await.unwrap();
+    assert_eq!(
+        account.shown().await,
+        [
+            ("INBOX".to_owned(), 1, "note".to_owned()),
+            ("Sent".to_owned(), 1, "note".to_owned()),
+        ]
+    );
 }
 
 /// Two messages with one Message-ID, as some programs send, each come as
