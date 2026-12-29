@@ -4791,6 +4791,56 @@ async fn an_imap_folder_list_must_give_an_unambiguous_root() {
     server.await.unwrap();
 }
 
+/// The server accepts the rename, but our cache still has a child at the
+/// destination. The next sync must find an intact local tree.
+#[tokio::test]
+async fn a_conflicting_child_rolls_back_the_local_folder_rename() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let commands = Arc::new(Mutex::new(Vec::new()));
+    let server = serve(listener, commands.clone(), |command, fields| {
+        let tag = fields[0];
+        match fields[1] {
+            "CAPABILITY" => format!("* CAPABILITY IMAP4rev1\r\n{tag} OK capability\r\n"),
+            "LOGIN" | "LSUB" | "RENAME" => format!("{tag} OK done\r\n"),
+            _ => panic!("unexpected command {command:?}"),
+        }
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let (core, account) = folder_account(temp.path(), port).await;
+    let folder = core
+        .db
+        .write(move |conn| {
+            let add = |path| repo::folders::upsert(conn, account, path, Some("/"), None);
+            let parent = add("Work")?;
+            add("Work/Receipts")?;
+            add("New/Receipts")?;
+            Ok(parent)
+        })
+        .await
+        .unwrap();
+    let paths = || async {
+        core.list_folders(Some(account))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.id, f.path))
+            .collect::<Vec<_>>()
+    };
+    let before = paths().await;
+    let error = core.rename_folder(folder, "New".into()).await.unwrap_err();
+    server.await.unwrap();
+    assert!(matches!(error, crate::CoreError::Db(_)), "{error}");
+    assert!(
+        commands
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|line| line.contains(" RENAME \"Work\" \"New\""))
+    );
+    assert_eq!(paths().await, before);
+}
+
 /// A NIL delimiter makes the slashes in both names ordinary characters.
 /// Changing one mailbox must leave the other and its subscription alone.
 #[tokio::test]

@@ -8958,19 +8958,25 @@ impl Core {
                 "folder names cannot contain the hierarchy separator {delimiter:?}"
             )));
         }
-        let old_name = folder.path.clone();
+        let old_name = folder.path;
         let parent_prefix = if delimiter.is_empty() {
             None
         } else {
             old_name.rsplit_once(&delimiter).map(|(parent, _)| parent)
         };
+        let leaf = if protocol == MailProtocol::Imap {
+            imap::encode_mailbox_name(&name)
+        } else {
+            name.clone()
+        };
+        let new_name = parent_prefix
+            .map(|parent| format!("{parent}{delimiter}{leaf}"))
+            .unwrap_or(leaf);
+        let mut exchange_id = None;
         match protocol {
             MailProtocol::Gmail => {
                 let config = self.folder_account_config(account_id).await?;
-                let full_name = parent_prefix
-                    .map(|parent| format!("{parent}{delimiter}{name}"))
-                    .unwrap_or(name);
-                sync::gmail::rename_user_folder(&self.sync_ctx(), &config, folder_id, &full_name)
+                sync::gmail::rename_user_folder(&self.sync_ctx(), &config, folder_id, &new_name)
                     .await?;
             }
             MailProtocol::Jmap => {
@@ -8985,23 +8991,9 @@ impl Core {
                     .mailbox_rename(remote_id, &name)
                     .await
                     .map_err(jmap::client::map_error)?;
-                let new_name = parent_prefix
-                    .map(|parent| format!("{parent}{delimiter}{name}"))
-                    .unwrap_or(name);
-                self.db
-                    .write(move |conn| {
-                        repo::folders::rename_tree(
-                            conn, account_id, &old_name, &new_name, &delimiter,
-                        )
-                    })
-                    .await?;
             }
             MailProtocol::Imap => {
                 let config = self.folder_account_config(account_id).await?;
-                let encoded = imap::encode_mailbox_name(&name);
-                let new_name = parent_prefix
-                    .map(|parent| format!("{parent}{delimiter}{encoded}"))
-                    .unwrap_or(encoded);
                 // As long as the account's server timeout says (#252).
                 net::timeouts::scope(config.settings.connection.server_timeout(), async {
                     let mut session = self.connect_folder_imap(&config).await?;
@@ -9013,13 +9005,6 @@ impl Core {
                     Ok::<_, CoreError>(())
                 })
                 .await?;
-                self.db
-                    .write(move |conn| {
-                        repo::folders::rename_tree(
-                            conn, account_id, &old_name, &new_name, &delimiter,
-                        )
-                    })
-                    .await?;
             }
             MailProtocol::Exchange | MailProtocol::Graph => {
                 let config = self.folder_account_config(account_id).await?;
@@ -9030,41 +9015,31 @@ impl Core {
                     .ok_or_else(|| CoreError::NotFound(format!("remote folder {folder_id}")))?;
                 sync::exchange_actions::rename_folder(&self.sync_ctx(), &config, &remote_id, &name)
                     .await?;
-                let new_name = parent_prefix
-                    .map(|parent| format!("{parent}{delimiter}{name}"))
-                    .unwrap_or_else(|| name.clone());
-                self.db
-                    .write(move |conn| {
-                        let tx = conn.transaction()?;
+                exchange_id = Some(remote_id);
+            }
+            MailProtocol::Pop3 | MailProtocol::Local => {}
+        }
+        // Gmail refreshes its labels itself. For the other accounts keep
+        // the local paths, choices and favorites together even if a stale
+        // descendant at the destination prevents the last update.
+        if protocol != MailProtocol::Gmail {
+            self.db
+                .write(move |conn| {
+                    let tx = conn.transaction()?;
+                    if matches!(protocol, MailProtocol::Pop3 | MailProtocol::Local)
+                        && new_name != old_name
+                        && repo::folders::path_exists(&tx, account_id, &new_name)?
+                    {
+                        return Err(folder_exists());
+                    }
+                    if let Some(remote_id) = exchange_id {
                         repo::ews::rename_in_tree(&tx, account_id, &remote_id, &name)?;
-                        repo::folders::rename_tree(
-                            &tx, account_id, &old_name, &new_name, &delimiter,
-                        )?;
-                        tx.commit()?;
-                        Ok(())
-                    })
-                    .await?;
-            }
-            MailProtocol::Pop3 | MailProtocol::Local => {
-                let new_name = parent_prefix
-                    .map(|parent| format!("{parent}{delimiter}{name}"))
-                    .unwrap_or(name);
-                self.db
-                    .write(move |conn| {
-                        let tx = conn.transaction()?;
-                        if new_name != old_name
-                            && repo::folders::path_exists(&tx, account_id, &new_name)?
-                        {
-                            return Err(folder_exists());
-                        }
-                        repo::folders::rename_tree(
-                            &tx, account_id, &old_name, &new_name, &delimiter,
-                        )?;
-                        tx.commit()?;
-                        Ok(())
-                    })
-                    .await?;
-            }
+                    }
+                    repo::folders::rename_tree(&tx, account_id, &old_name, &new_name, &delimiter)?;
+                    tx.commit()?;
+                    Ok(())
+                })
+                .await?;
         }
         self.bus.emit(CoreEvent::MailUpdated { thread_ids: vec![] });
         // Rules that file into it name it anew on the server.
