@@ -1,7 +1,7 @@
 use blitz_traits::node_id::NodeId;
 use std::{ops::Range, sync::Arc};
 
-use crate::layout::LayoutPassState;
+use crate::layout::{LayoutPassState, round::device_width};
 use atomic_refcell::AtomicRefCell;
 use markup5ever::local_name;
 use style::color::AbsoluteColor;
@@ -335,16 +335,17 @@ impl CollapsedEdge {
         color.resolve_to_absolute(&styles.clone_color())
     }
 
-    /// The part of the edge before (above or left of) its grid line. Odd
-    /// pixel widths put the extra pixel after the line, so a 1px border sits
-    /// on whole pixels instead of straddling two.
-    pub fn before(&self) -> f32 {
-        (self.width / 2.0).floor()
+    /// The part of the edge before (above or left of) its grid line, at
+    /// `scale` device pixels to the CSS pixel. Odd widths in device pixels put
+    /// the extra pixel after the line, so a border one pixel wide sits on
+    /// whole pixels instead of straddling two.
+    pub fn before(&self, scale: f32) -> f32 {
+        (device_width(self.width, scale) / 2.0).floor() / scale
     }
 
     /// The part of the edge after (below or right of) its grid line.
-    pub fn after(&self) -> f32 {
-        self.width - self.before()
+    pub fn after(&self, scale: f32) -> f32 {
+        (device_width(self.width, scale) / 2.0).ceil() / scale
     }
 }
 
@@ -360,9 +361,21 @@ pub struct CollapsedBorders {
     horizontal: Vec<Option<CollapsedEdge>>,
     /// `rows * (columns + 1)` edges: the line before each column, then the end.
     vertical: Vec<Option<CollapsedEdge>>,
+    /// The scale the edges were split at for the cells' borders.
+    scale: f32,
 }
 
 impl CollapsedBorders {
+    /// The room an edge takes before and after its grid line, in device pixels
+    /// at `scale`. It is that of the cells' borders, which stay as they are
+    /// when only the scale changes.
+    pub fn device_extent(&self, edge: &CollapsedEdge, scale: f32) -> (f32, f32) {
+        (
+            device_width(edge.before(self.scale), scale),
+            device_width(edge.after(self.scale), scale),
+        )
+    }
+
     /// The edge on horizontal line `line` (0..=rows) over `column`.
     pub fn horizontal(&self, line: usize, column: usize) -> Option<&CollapsedEdge> {
         self.horizontal.get(line * self.columns + column)?.as_ref()
@@ -721,6 +734,7 @@ pub(crate) fn build_table_context(
                 // own border survives conflict resolution.
                 style.border = taffy::Rect::ZERO.map(style_helpers::length);
             } else if slots <= MAX_COLLAPSED_SLOTS {
+                let scale = doc.viewport.scale();
                 let column_borders = column_border_candidates(doc, &columns);
                 let borders = resolve_collapsed_borders(
                     usize::from(row_count),
@@ -732,11 +746,17 @@ pub(crate) fn build_table_context(
                     &groups,
                     &column_borders,
                     &table_borders,
+                    scale,
                 );
                 // The table box holds the outer half of its edges.
                 let outer = |edges: &mut dyn Iterator<Item = Option<&CollapsedEdge>>,
-                             part: fn(&CollapsedEdge) -> f32| {
-                    style_helpers::length(edges.flatten().map(part).fold(0.0, f32::max))
+                             part: fn(&CollapsedEdge, f32) -> f32| {
+                    style_helpers::length(
+                        edges
+                            .flatten()
+                            .map(|edge| part(edge, scale))
+                            .fold(0.0, f32::max),
+                    )
                 };
                 let (rows_n, cols_n) = (borders.rows, borders.columns);
                 let start_border = outer(
@@ -1155,6 +1175,7 @@ fn resolve_collapsed_borders(
     groups: &[(u16, u16, [BorderCandidate; 4])],
     column_borders: &ColumnBorders,
     table_borders: &[BorderCandidate; 4],
+    scale: f32,
 ) -> CollapsedBorders {
     const EMPTY: u32 = u32::MAX;
     // The physical sides at the start and end of each row.
@@ -1281,6 +1302,7 @@ fn resolve_collapsed_borders(
         columns,
         horizontal,
         vertical,
+        scale,
     };
 
     for cell in cells.iter_mut() {
@@ -1288,8 +1310,11 @@ fn resolve_collapsed_borders(
         let last_row = first_row + usize::from(cell.rowspan);
         let last_column = first_column + usize::from(cell.colspan);
         let widest = |edges: &mut dyn Iterator<Item = Option<&CollapsedEdge>>,
-                      part: fn(&CollapsedEdge) -> f32| {
-            edges.flatten().map(part).fold(0.0, f32::max)
+                      part: fn(&CollapsedEdge, f32) -> f32| {
+            edges
+                .flatten()
+                .map(|edge| part(edge, scale))
+                .fold(0.0, f32::max)
         };
         let start_half = widest(
             &mut (first_row..last_row).map(|r| borders.vertical(r, first_column)),
@@ -2690,8 +2715,11 @@ mod tests {
             source: NodeId::from_u64(0),
             side: TOP as u8,
         };
-        assert_eq!((edge(1.0).before(), edge(1.0).after()), (0.0, 1.0));
-        assert_eq!((edge(2.0).before(), edge(2.0).after()), (1.0, 1.0));
-        assert_eq!((edge(3.0).before(), edge(3.0).after()), (1.0, 2.0));
+        let halves = |width, scale| (edge(width).before(scale), edge(width).after(scale));
+        assert_eq!(halves(1.0, 1.0), (0.0, 1.0));
+        assert_eq!(halves(2.0, 1.0), (1.0, 1.0));
+        assert_eq!(halves(3.0, 1.0), (1.0, 2.0));
+        // Three device pixels at 150%.
+        assert_eq!(halves(2.0, 1.5), (1.0 / 1.5, 2.0 / 1.5));
     }
 }

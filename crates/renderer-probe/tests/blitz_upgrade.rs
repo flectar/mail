@@ -646,6 +646,201 @@ fn collapsed_border_lines_land_on_whole_pixels() {
     assert_eq!((partial, solid), (0, 7));
 }
 
+/// The scale a message is loaded at and the one it is drawn at. It is loaded at
+/// that of the screen, or of the zoom the last one was left at, and zoomed or
+/// moved to another screen after that.
+const SCALES: [(f32, f32); 17] = [
+    (1.0, 1.0),
+    (1.25, 1.25),
+    (1.5, 1.5),
+    (1.54, 1.54),
+    (1.6, 1.6),
+    (1.75, 1.75),
+    (2.0, 2.0),
+    (1.0, 0.5),
+    (1.0, 0.77),
+    (1.0, 0.9),
+    (1.0, 1.25),
+    (1.0, 1.5),
+    (1.035, 2.595),
+    (1.0416666, 2.592),
+    (1.75, 0.875),
+    (2.0, 1.0),
+    (2.0, 1.54),
+];
+
+/// A border of `css` pixels as computed at the scale `loaded`, in device pixels
+/// there.
+fn computed_border(css: f32, loaded: f32) -> f32 {
+    (css * loaded + 0.001).floor().max(1.0)
+}
+
+/// What `css` pixels of a border take at `scale`.
+fn drawn_border(css: f32, scale: f32) -> usize {
+    match css > 0.0 {
+        true => (css * scale + 0.002).round().max(1.0) as usize,
+        false => 0,
+    }
+}
+
+/// A document of 80 by 60 CSS pixels, loaded at one scale and drawn on white at
+/// another, as opaque rows of pixels.
+fn drawn_at(html: &str, (loaded, scale): (f32, f32)) -> Vec<Vec<[u8; 3]>> {
+    let [width, height] = [80.0, 60.0].map(|side: f32| (side * scale).ceil() as u32);
+    let mut doc = HtmlDocument::from_html(
+        &format!("<style>html{{background:#fff}}body{{margin:0}}td{{padding:0}}</style>{html}"),
+        DocumentConfig {
+            viewport: Some(Viewport::new(width, height, loaded, ColorScheme::Light)),
+            ..Default::default()
+        },
+    );
+    doc.resolve(0.0);
+    if scale != loaded {
+        doc.set_viewport(Viewport::new(width, height, scale, ColorScheme::Light));
+        doc.resolve(0.0);
+    }
+    let pixels = render_to_buffer::<VelloCpuImageRenderer, _>(
+        |scene| blitz_paint::paint_scene(scene, &mut doc, scale.into(), width, height, 0, 0),
+        width,
+        height,
+    );
+    pixels.as_chunks::<4>().0[..]
+        .chunks(width as usize)
+        .map(|row| row.iter().map(|p| [p[0], p[1], p[2]]).collect())
+        .collect()
+}
+
+/// The colours along a line of pixels, with the length of each run.
+fn runs(line: impl IntoIterator<Item = [u8; 3]>) -> Vec<([u8; 3], usize)> {
+    let mut runs: Vec<([u8; 3], usize)> = Vec::new();
+    for color in line {
+        match runs.last_mut() {
+            Some((last, length)) if *last == color => *length += 1,
+            _ => runs.push((color, 1)),
+        }
+    }
+    runs
+}
+
+#[test]
+fn thin_borders_keep_all_four_edges_at_every_scale() {
+    // A computed border width is a whole number of device pixels and never
+    // less than one (css-values-4, "snap a length as a border width"). The
+    // child fills the box inside the border, so it covers an edge that takes
+    // no room. Colours in between would show an edge smeared over two pixels.
+    const WHITE: [u8; 3] = [255; 3];
+    const LINE: [u8; 3] = [0, 0, 255];
+    const FILL: [u8; 3] = [255, 255, 0];
+    let mut wrong = Vec::new();
+    for (loaded, scale) in SCALES {
+        for step in 0..24 {
+            let place = 10.0 + step as f32 / 8.0;
+            for (css, border) in [("1px", 1.0_f32), ("2px", 2.0), ("0.5px", 0.5)] {
+                let image = drawn_at(
+                    &format!(
+                        "<div style='position:absolute;left:{place}px;top:{place}px;width:60px;
+                         height:28px;border:{css} solid #00f'>
+                         <div style='height:100%;background:#ff0'></div></div>"
+                    ),
+                    (loaded, scale),
+                );
+                // The computed width is kept in 1/60ths of a CSS pixel.
+                let kept = (computed_border(border, loaded) / loaded * 60.0 + 0.001).floor();
+                let device = drawn_border(kept / 60.0, scale);
+                let middle = ((place + 15.0) * scale) as usize;
+                for (name, line) in [
+                    ("across", runs(image[middle].iter().copied())),
+                    ("down", runs(image.iter().map(|row| row[middle]))),
+                ] {
+                    let colors: Vec<_> = line.iter().map(|run| run.0).collect();
+                    if colors != [WHITE, LINE, FILL, LINE, WHITE]
+                        || (line[1].1, line[3].1) != (device, device)
+                    {
+                        wrong.push(format!(
+                            "{css} at {place}, {loaded} to {scale}, {name}: {line:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+#[test]
+fn collapsed_lines_touch_their_cells_at_every_scale() {
+    // The lines of a `border-collapse: collapse` table are drawn by the table,
+    // its cells' backgrounds and content by the cells. Neither a gap nor a
+    // smeared line may show between them, on either side of a cell, and an odd
+    // width is split unevenly between two cells. Content that is painted over
+    // the lines would cut into one that reached over the room for text.
+    const WHITE: [u8; 3] = [255; 3];
+    const LINE: [u8; 3] = [0, 0, 255];
+    const FILL: [u8; 3] = [255, 255, 0];
+    let mut wrong = Vec::new();
+    for (loaded, scale) in SCALES {
+        for step in 0..24 {
+            let place = 10.0 + step as f32 / 8.0;
+            for (border, frame) in [
+                (1.0_f32, 0),
+                (2.0, 0),
+                (3.0, 0),
+                (6.0, 0),
+                (1.0, 1),
+                (2.0, 1),
+            ] {
+                for (background, content) in [
+                    ("#ff0", ""),
+                    ("#f00", "background:#ff0"),
+                    ("#f00", "background:#ff0;position:relative;z-index:1"),
+                ] {
+                    let cell = format!(
+                        "<td style='background:{background};border:{border}px solid #00f'>
+                     <div style='width:20.3px;height:12.3px;{content}'></div></td>"
+                    );
+                    // Inside a frame the table starts where the frame's border ends.
+                    let image = drawn_at(
+                        &format!(
+                            "<div style='position:absolute;left:{place}px;top:{place}px;
+                         border:{frame}px solid #fff'><table style='border-collapse:collapse'>
+                         <tr>{cell}{cell}</tr><tr>{cell}{cell}</tr></table></div>"
+                        ),
+                        (loaded, scale),
+                    );
+                    let computed = computed_border(border, loaded);
+                    let device = drawn_border((computed / 2.0).floor() / loaded, scale)
+                        + drawn_border((computed / 2.0).ceil() / loaded, scale);
+                    let middle = ((place + 9.0) * scale) as usize;
+                    for (name, line) in [
+                        ("across", runs(image[middle].iter().copied())),
+                        ("down", runs(image.iter().map(|row| row[middle]))),
+                    ] {
+                        let colors: Vec<_> = line.iter().map(|run| run.0).collect();
+                        if colors != [WHITE, LINE, FILL, LINE, FILL, LINE, WHITE]
+                            || [line[1].1, line[3].1, line[5].1] != [device; 3]
+                        {
+                            wrong.push(format!(
+                            "{border}px in {frame}px at {place}, {loaded} to {scale}, {name}, {content}: {line:?}"
+                        ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
 #[test]
 fn floats_shrink_within_their_margins() {
     // CSS 2.1 §10.3.5: a shrink-to-fit float gets the containing block's

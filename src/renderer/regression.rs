@@ -3700,3 +3700,134 @@ fn a_tall_css_image_shows_all_of_it() {
     assert_eq!(seen.len(), 4500);
     assert_eq!(size_of(&r, "logo"), (300.0, 4500.0));
 }
+
+#[test]
+fn links_and_marks_lie_where_the_text_is_painted_at_fractional_scales() {
+    // Boxes end on device pixels, which at these scales are between the CSS
+    // pixels a link's area and the marks of a selection are given in.
+    const HTML: &str = "<body style='margin:0;background:#fff;color:#fff'>\
+        <div style='margin:9px;border:1px solid #999;padding:7.3px'>\
+        <div style='border:1px solid #999;padding:3px'>\
+        <a href='https://example.com' style='display:block;width:120.4px;height:31.2px;\
+        background:#00f;color:#00f;border:1px solid #0f0;text-decoration:none'>harbor</a>\
+        </div></div></body>";
+    for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+        for zoom in [1.0_f32, 0.77, 1.1] {
+            let mut r = renderer(HTML);
+            r.set_overlay_selection(true);
+            r.set_zoom(zoom);
+            r.render_cpu_if_needed(520, 400, scale).unwrap();
+            // The link with its border, and what is inside the border.
+            let mut painted = [None::<(usize, usize, usize, usize)>; 2];
+            for tile in r.tiles.values() {
+                let rgba = tile.image.to_rgba8().unwrap();
+                let top = (tile.y * r.layout_width * scale).round() as usize;
+                for (y, row) in rgba
+                    .as_slice()
+                    .chunks_exact(rgba.width() as usize)
+                    .enumerate()
+                {
+                    for (x, pixel) in row.iter().enumerate() {
+                        let inside = pixel.b > 200 && pixel.r < 60;
+                        let border = pixel.g > 200 && pixel.r < 60;
+                        let y = top + y;
+                        for (area, found) in painted.iter_mut().zip([inside || border, inside]) {
+                            if found {
+                                let p = area.unwrap_or((x, y, 0, 0));
+                                *area =
+                                    Some((p.0.min(x), p.1.min(y), p.2.max(x + 1), p.3.max(y + 1)));
+                            }
+                        }
+                    }
+                }
+            }
+            let [outer, inner] = painted.map(Option::unwrap);
+            let link = r.email.as_ref().unwrap().links[0].clone();
+            let device = r.layout_width * scale;
+            for (edge, pixel) in [
+                (link.x, outer.0),
+                (link.y, outer.1),
+                (link.x + link.width, outer.2),
+                (link.y + link.height, outer.3),
+            ] {
+                assert!(
+                    (edge * device - pixel as f32).abs() < 0.6,
+                    "{edge} is {} and {pixel} is painted, {scale} {zoom}",
+                    edge * device
+                );
+            }
+            assert_eq!(r.find("harbor", 0).1, 1);
+            let rects = r.selection_rects();
+            assert_eq!(rects.len(), 1);
+            let (left, top) = (rects[0].x * scale, rects[0].y * scale);
+            assert!(
+                (left - inner.0 as f32).abs() < 0.6 && (top - inner.1 as f32).abs() < 0.6,
+                "marked at {left}, {top}, painted in {inner:?}, {scale} {zoom}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_message_fitted_to_the_reader_keeps_its_thin_borders() {
+    // A message wider than the reader is laid out at 100% and zoomed out after
+    // that. Each card is filled up to its border.
+    let cards: String = (0..24)
+        .map(|n| {
+            format!(
+                "<div style='margin:0 0 7px {}px;width:90px;height:21px;border:1px solid #00f'>\
+                 <div style='height:21px;background:#ff0'></div></div>",
+                10 + n * 5
+            )
+        })
+        .collect();
+    let html = format!(
+        "<body style='margin:0;background:#fff'><div style='width:700px'>{cards}</div></body>"
+    );
+    for (width, scale) in [(520.0, 1.0_f32), (540.0, 1.0), (520.0, 2.0)] {
+        let mut r = renderer(&html);
+        r.set_auto_fit(true);
+        r.set_visible_region(0.0, 1000.0);
+        r.render_cpu(width, 900.0, scale, PaintExtent::Everything)
+            .unwrap();
+        assert!((r.zoom - width / 700.0).abs() < 0.01, "{}", r.zoom);
+        let mut rows = std::collections::BTreeMap::new();
+        for tile in r.tiles.values() {
+            let rgba = tile.image.to_rgba8().unwrap();
+            let top = (tile.y * r.layout_width * scale).round() as usize;
+            for (y, row) in rgba
+                .as_slice()
+                .chunks_exact(rgba.width() as usize)
+                .enumerate()
+            {
+                rows.insert(
+                    top + y,
+                    row.iter()
+                        .map(|pixel| match (pixel.r > 128, pixel.b > 128) {
+                            (true, true) => ' ',
+                            (false, true) => '|',
+                            _ => 'x',
+                        })
+                        .collect::<Vec<_>>(),
+                );
+            }
+        }
+        for n in 0..24 {
+            let at = |css: f32| (css * r.zoom * scale) as usize;
+            let (x, y) = (at((10 + n * 5) as f32 + 46.0), at(n as f32 * 30.0 + 11.5));
+            let across: String = rows[&y].iter().collect();
+            let down: String = (y - at(15.0).min(y)..y + at(15.0))
+                .filter_map(|y| rows.get(&y))
+                .map(|row| row[x])
+                .collect();
+            for line in [across, down] {
+                let card = line.trim();
+                assert!(
+                    card.starts_with('|') && card.ends_with('|') && card.contains('x'),
+                    "card {n} at {scale}, {}: {card}",
+                    r.zoom
+                );
+            }
+        }
+    }
+}
