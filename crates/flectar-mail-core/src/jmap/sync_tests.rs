@@ -1073,6 +1073,12 @@ impl MockJmap {
                 json!({"accountId": "mail-account", "state": self.mailbox_state, "list": list, "notFound": []})
             }
             "Mailbox/set" => {
+                if args["ifInState"]
+                    .as_str()
+                    .is_some_and(|s| s != self.mailbox_state)
+                {
+                    return Err(json!({"type": "stateMismatch"}));
+                }
                 let busy = &self.busy_mailboxes;
                 if busy.load(Ordering::SeqCst) > 0 {
                     busy.fetch_sub(1, Ordering::SeqCst);
@@ -12702,6 +12708,72 @@ mod refused_tests;
 mod rights_tests;
 #[path = "sends_tests.rs"]
 mod sends_tests;
+
+#[tokio::test]
+async fn profile_folder_uses_the_reviewed_mailbox_state_once_and_keeps_other_successes() {
+    use crate::profile_folder::{Availability, Outcome, tests::pair};
+    for (state, refused) in [
+        ("mailboxes-0", false),
+        ("mailboxes-0", true),
+        ("older", false),
+    ] {
+        let (_dir, core, ctx, config, mock, _) = sends_tests::core_with_mail(MockJmap {
+            refuse_mailboxes: refused,
+            ..MockJmap::default()
+        })
+        .await;
+        credentials::store_async(
+            ctx.credentials.clone(),
+            config.id,
+            Slot::Password,
+            "example-password".into(),
+        )
+        .await
+        .unwrap();
+        let profile = pair(&core).await;
+        ctx.db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE jmap_sync_state SET mailbox_state=?1 WHERE account_id=1",
+                    [state],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let mut rows = core
+            .plan_profile_folder(profile, "Orders".into())
+            .await
+            .unwrap();
+        assert_eq!(rows[0].availability(), Availability::Server);
+        assert_eq!(
+            core.create_profile_folder(rows.pop().unwrap())
+                .await
+                .unwrap(),
+            Outcome::Created
+        );
+        let result = core.create_profile_folder(rows.pop().unwrap()).await;
+        let calls = mock.calls("Mailbox/set");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["ifInState"], state);
+        assert_eq!(calls[0]["accountId"], "mail-account");
+        let expected = !refused && state == "mailboxes-0";
+        if expected {
+            assert_eq!(result.unwrap(), Outcome::Created);
+        } else {
+            assert!(result.is_err());
+        }
+        ctx.db
+            .read(move |conn| {
+                assert_eq!(repo::folders::path_exists(conn, 1, "Orders")?, expected);
+                assert!(repo::folders::path_exists(conn, 2, "Orders")?);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        mock.task.abort();
+    }
+}
 #[path = "shared_mailbox_tests.rs"]
 mod shared_mailbox_tests;
 #[path = "shares_tests.rs"]

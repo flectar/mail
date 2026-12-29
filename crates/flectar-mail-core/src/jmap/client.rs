@@ -223,9 +223,22 @@ impl ConnectedClient {
         parent_id: Option<impl Into<String>>,
         role: Role,
     ) -> jmap_client::Result<Mailbox> {
+        self.mailbox_create_if(name, parent_id, role, None).await
+    }
+
+    pub(crate) async fn mailbox_create_if(
+        &self,
+        name: impl Into<String>,
+        parent_id: Option<impl Into<String>>,
+        role: Role,
+        state: Option<&str>,
+    ) -> jmap_client::Result<Mailbox> {
         let mut request = self.request();
-        let id = request
-            .set_mailbox()
+        let set = request.set_mailbox();
+        if let Some(state) = state {
+            set.if_in_state(state);
+        }
+        let id = set
             .create()
             .name(name)
             .role(role)

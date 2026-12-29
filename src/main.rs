@@ -161,6 +161,7 @@ pub mod platform;
 mod popup_back;
 mod preview_controls;
 mod print_page;
+mod profile_folder;
 pub mod qr_scanner;
 pub use qr_scanner::{
     QrScannerHost, ScanError, ScanFuture, ScanResult, ScanTexts, is_pairing_code,
@@ -8587,6 +8588,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         platform.paths.temp_dir(),
     );
     saved_searches::install(&app, &state, &runtime);
+    profile_folder::install(&app, &state, &runtime);
     favorite_folders::install(&app, &state, &runtime);
     sidebar_views::install(&app, &state, &runtime);
     server_search::install(&app, &state, &runtime);

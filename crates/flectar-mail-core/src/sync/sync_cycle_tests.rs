@@ -4764,6 +4764,57 @@ async fn a_new_imap_folder_keeps_the_root_delimiter_from_list() {
 }
 
 #[tokio::test]
+async fn profile_folder_checks_the_encoded_name_against_the_live_imap_separator() {
+    use crate::profile_folder::{Outcome, tests::pair};
+    // The ampersand encodes as &-. Only the server with a dot accepts it.
+    for (separator, allowed) in [(".", true), ("-", false)] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let server = serve(listener, commands.clone(), move |command, fields| {
+            let tag = fields[0];
+            match fields[1] {
+                "CAPABILITY" => format!("* CAPABILITY IMAP4rev1\r\n{tag} OK capability\r\n"),
+                "LIST" => {
+                    format!("* LIST (\\Noselect) \"{separator}\" \"\"\r\n{tag} OK listed\r\n")
+                }
+                "LOGIN" | "CREATE" | "SUBSCRIBE" => format!("{tag} OK done\r\n"),
+                _ => panic!("unexpected command {command:?}"),
+            }
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let (core, account) = folder_account(temp.path(), port).await;
+        let profile = pair(&core).await;
+        let mut rows = core
+            .plan_profile_folder(profile, "R&D".into())
+            .await
+            .unwrap();
+        let result = core.create_profile_folder(rows.remove(0)).await;
+        server.await.unwrap();
+        if allowed {
+            assert_eq!(result.unwrap(), Outcome::Created);
+        } else {
+            assert!(result.is_err());
+        }
+        let created = commands
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|s| s.contains(" CREATE \"R&-D\""))
+            .count();
+        assert_eq!(created, usize::from(allowed));
+        assert_eq!(
+            core.list_folders(Some(account))
+                .await
+                .unwrap()
+                .iter()
+                .any(|f| f.path == "R&-D"),
+            allowed
+        );
+    }
+}
+
+#[tokio::test]
 async fn an_imap_folder_list_must_give_an_unambiguous_root() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();

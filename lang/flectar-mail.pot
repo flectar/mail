@@ -6391,6 +6391,7 @@ msgstr ""
 #: ui/components/agent-access-page.slint
 #: ui/components/profile-controls.slint
 #: ui/device-sync.slint
+#: ui/dialogs/profile-folder-dialog.slint
 #: ui/dialogs/shortcut-editor.slint
 msgid "Done"
 msgstr ""
@@ -9102,6 +9103,7 @@ msgstr ""
 #: ui/components/popup-menu.slint
 #: ui/components/tab-overview.slint
 #: ui/dialogs/import-dialog.slint
+#: ui/dialogs/profile-folder-dialog.slint
 #: ui/views/files-view.slint
 #: ui/views/onboarding-view.slint
 msgid "Back"
@@ -9191,6 +9193,10 @@ msgstr ""
 
 #: ui/components/profile-switcher.slint
 msgid "Edit profiles…"
+msgstr ""
+
+#: ui/components/profile-switcher.slint
+msgid "New folder in profile…"
 msgstr ""
 
 #: ui/components/provider-button.slint
@@ -11589,6 +11595,10 @@ msgid "Rename calendar"
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
+msgid "Name a top-level folder for “{}”. You'll choose the accounts next."
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
 msgid "Rename this label in “{}”."
 msgstr ""
 
@@ -11629,6 +11639,10 @@ msgid "Inside “{}”"
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
+msgid "Review accounts"
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Create label"
 msgstr ""
@@ -11642,6 +11656,7 @@ msgid "Create calendar"
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
+#: ui/dialogs/profile-folder-dialog.slint
 msgid "Create folder"
 msgstr ""
 
@@ -11945,6 +11960,7 @@ msgid "Choose folder…"
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
+#: ui/dialogs/profile-folder-dialog.slint
 msgid "Stopping…"
 msgstr ""
 
@@ -12578,6 +12594,104 @@ msgstr ""
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid "Save settings"
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "On the server"
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
+msgid "Only on this device"
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
+msgid "Folder already exists"
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
+msgid "This account uses labels"
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
+msgid "Open this shared mailbox separately"
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
+msgid "No permission to create folders"
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
+msgid "Account unavailable"
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
+msgid "Choose a different name for this account"
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
+msgid "Waiting"
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
+msgid "Creating folder…"
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
+msgid "Folder created"
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
+msgid "Settings changed. Review the accounts again."
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
+msgid "Couldn't confirm. Check the account before trying again."
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
+msgid "Stopped before creating the folder"
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
+msgid "Not selected"
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
+msgid "Choose accounts"
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
+msgid "Creating folders…"
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
+msgid "Folder results"
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
+msgid "Create “{}” at the top level of the selected accounts in “{}”."
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
+msgid "“{}” in “{}”"
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
+msgid "Select all available accounts"
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
+msgid "Stop after this account"
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
+msgid ""
+"Choose a name up to 255 characters long, other than Inbox or an archive name."
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
+msgid "Couldn't review the accounts. Reopen the profile and try again."
 msgstr ""
 
 #: ui/dialogs/rendering-info-dialog.slint
@@ -14220,10 +14334,6 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "{} · On this device"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "On the server"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

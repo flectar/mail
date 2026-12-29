@@ -1,0 +1,30 @@
+// Review a single folder name, then create it once per selected account.
+export enum ProfileFolderState {
+    server, on-device, existing, labels, shared, no-permission, unavailable, invalid-name,
+    waiting, creating, created, changed, unconfirmed, skipped, stopped
+}
+
+export struct ProfileFolderRow {
+    address: string,
+    selected: bool,
+    status: ProfileFolderState,
+}
+
+export global ProfileFolderUi {
+    // Closed (""), name, review, running or done.
+    in property <string> stage;
+    in property <string> profile;
+    in-out property <string> name;
+    in property <string> error;
+    in property <bool> preparing;
+    in property <bool> stopping;
+    in property <[ProfileFolderRow]> rows;
+    in property <int> available;
+    in property <int> selected;
+    callback start();
+    callback review();
+    callback choose(int, bool);
+    callback choose-all(bool);
+    callback create();
+    callback back();
+}

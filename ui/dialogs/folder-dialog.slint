@@ -18,6 +18,8 @@ export component FolderDialog inherits Rectangle {
     in property <string> mode: "create";
     in-out property <string> name: "";
     in property <string> parent-name: "";
+    // A profile asks for a name first, then which accounts to create it in.
+    in property <string> profile: "";
     // A new folder at the top of an account's can go on this device instead,
     // which starts the mail kept there (#590). `account-name` names the
     // account in the choice, and `on-device` is what was chosen, or where the
@@ -85,7 +87,8 @@ export component FolderDialog inherits Rectangle {
             y: folder-heading.y + folder-heading.height + 6px;
             width: parent.width - 44px;
             height: max(34px, self.preferred-height);
-            text: root.mode == "rename"
+            text: root.profile != "" ? @tr("Name a top-level folder for “{}”. You'll choose the accounts next.", root.profile)
+                : root.mode == "rename"
                 ? root.item-kind == "label"
                     ? @tr("Rename this label in “{}”.", root.parent-name)
                     : root.item-kind == "address-book"
@@ -125,6 +128,7 @@ export component FolderDialog inherits Rectangle {
                 + (root.offers-location ? LayoutMetrics.medium-control-height + 10px : 0px);
             width: parent.width - 44px;
             text <=> root.name;
+            read-only: root.busy;
             // What the empty field is for, as the Files view's New folder
             // says it, now that a location can come before it.
             placeholder-text: @tr("Name");
@@ -157,7 +161,8 @@ export component FolderDialog inherits Rectangle {
             grows: true;
             cancel-label: @tr("Cancel");
             can-cancel: !root.busy;
-            confirm-label: root.mode == "create" && root.item-kind == "label" ? @tr("Create label")
+            confirm-label: root.profile != "" ? @tr("Review accounts")
+                : root.mode == "create" && root.item-kind == "label" ? @tr("Create label")
                 : root.mode == "create" && root.item-kind == "address-book" ? @tr("Create address book")
                 : root.mode == "create" && root.item-kind == "calendar" ? @tr("Create calendar")
                 : root.mode == "create" ? @tr("Create folder")
