@@ -255,17 +255,16 @@ impl App {
                     .expect("a row has the cursor");
                 return self.rows.row_data(index).unwrap().key.into();
             }
+            // The list of messages, by its mailbox. It has to show its cursor.
+            if label == "Unified Inbox" && self.ui.get_list_focus_visible() {
+                return "the list".into();
+            }
             if !label.is_empty() {
                 return label.into();
             }
             item = here.parent_item(i_slint_core::item_tree::ParentItemTraversalMode::StopAtPopups);
         }
-        // The list of messages has no name of its own.
-        if self.ui.get_list_focus_visible() {
-            "the list".into()
-        } else {
-            String::new()
-        }
+        String::new()
     }
 
     fn done(&self) -> Vec<String> {

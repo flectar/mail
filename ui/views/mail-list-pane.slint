@@ -675,6 +675,15 @@ export component MailListPane inherits FocusScope {
             ScrollBehavior.instant);
     }
 
+    // The place of the cursor's message in the list, which counts no headers.
+    // Mail that came since can have moved its row.
+    pure function cursor-place() -> int {
+        // Without rows nothing below would ask again once they are back.
+        if root.list_entries.length == 0 { return -1; }
+        let target = MailListNavigation.target(root.list_entries, root.keyboard-email-id, "kept", 1);
+        return target.id >= 0 && target.id == root.keyboard-email-id ? root.list_entries[target.entry_index].email_index : -1;
+    }
+
     // Puts the cursor on a row. The list stays where it is.
     function place-cursor(movement: string, step: int) {
         let target = MailListNavigation.target(root.list_entries, root.keyboard-email-id, movement, step);
@@ -1691,7 +1700,14 @@ export component MailListPane inherits FocusScope {
                             height: parent.height;
                             focus-on-tab-navigation: true;
                             focus-on-click: false;
-                            accessible-role: none;
+                            // The list to screen readers. They are told the row with
+                            // the cursor by what has the focus, so it is this and not
+                            // the view inside it (#1453).
+                            accessible-role: list;
+                            accessible-orientation: vertical;
+                            accessible-label: root.scope_title;
+                            accessible-item-count: root.emails.length;
+                            accessible-delegate-focus: self.has-focus ? root.cursor-place() : -1;
                             // Tab goes to the cursor's row. Back from another window
                             // or a menu, the list stays where it was scrolled to.
                             changed has-focus => {
@@ -1779,9 +1795,7 @@ export component MailListPane inherits FocusScope {
                             height: parent.height;
                             horizontal-scrollbar-policy: always-off;
                             mouse-drag-pan-enabled: root.compact;
-                            accessible-label: root.scope_title;
-                            accessible-item-count: root.emails.length;
-                            accessible-delegate-focus: list-keyboard.has-focus ? root.keyboard-entry-index : -1;
+                            accessible-role: none;
                             // Its own would start behind the bars. The one
                             // below takes its place.
                             vertical-scrollbar-policy: root.bars-overlay ? always-off : as-needed;
