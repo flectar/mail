@@ -3,9 +3,9 @@
 //! The messenger window is an ArkTS XComponent page. Services that only exist
 //! as ArkTS APIs (opening the system browser through a Want, the system file
 //! picker) cannot be reached from native code directly. The page installs
-//! closures with `setBridge({ ... })` on the module object handed to its
-//! `onLoad` callback, and this module wraps each closure in a NAPI thread-safe
-//! function so any thread can invoke it.
+//! closures with `setBridge({ ... }, cacheDir)` on the module object handed to
+//! its `onLoad` callback, and this module wraps each closure in a NAPI
+//! thread-safe function so any thread can invoke it.
 //!
 //! Request/response calls (file pickers) additionally use
 //! `submitBridgeResult(requestId, path, error)`, which the page calls back into
@@ -15,6 +15,7 @@ use core::ffi::c_void;
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::fs;
+use std::path::{Component, Path as FsPath, PathBuf};
 use std::sync::atomic::{AtomicI32, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
@@ -50,6 +51,8 @@ static SHOW_MAGNIFIER: AtomicUsize = AtomicUsize::new(0);
 /// The last icon the shared app chose, replayed once the page installs its
 /// bridge: startup applies the saved icon before the page has loaded.
 static APP_ICON: Mutex<Option<String>> = Mutex::new(None);
+/// The UIAbility cache directory the ArkTS page reported to `setBridge`.
+static CACHE_ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// Request ids for the callback-based picker flows.
 static NEXT_REQUEST: AtomicI64 = AtomicI64::new(1);
@@ -109,17 +112,19 @@ impl Drop for PendingGuard {
     }
 }
 
-/// `setBridge(bridge)` implementation, exported on the module object for the
-/// ArkTS page (`XComponent` `onLoad` hands over the module's exports).
+/// `setBridge(bridge, cacheDir)` implementation, exported on the module object
+/// for the ArkTS page (`XComponent` `onLoad` hands over the module's exports).
+/// The optional `cacheDir` bounds the staged paths the native side accepts
+/// from the page.
 pub(super) unsafe extern "C" fn set_bridge(
     env: napi_env,
     info: ffi::napi_callback_info,
 ) -> napi_value {
     // SAFETY: the NAPI runtime provides a live `env`/`info` pair for this
-    // callback, and `argv` has room for the single `bridge` argument.
+    // callback, and `argv` has room for the bridge and optional cache path.
     unsafe {
-        let mut argc: usize = 1;
-        let mut argv: [napi_value; 1] = [core::ptr::null_mut()];
+        let mut argc: usize = 2;
+        let mut argv: [napi_value; 2] = [core::ptr::null_mut(), core::ptr::null_mut()];
         let rc = ffi::napi_get_cb_info(
             env,
             info,
@@ -131,6 +136,12 @@ pub(super) unsafe extern "C" fn set_bridge(
         if rc != ffi::NAPI_OK || argc < 1 || argv[0].is_null() {
             slint_ohos_backend::ohos_error!("mail: setBridge: missing bridge object (rc={rc})");
             return undefined(env);
+        }
+        if argc >= 2
+            && let Some(cache) = read_string(env, argv[1])
+            && !cache.is_empty()
+        {
+            *CACHE_ROOT.lock().unwrap_or_else(|e| e.into_inner()) = Some(PathBuf::from(cache));
         }
         install_property(env, argv[0], b"openUrl\0", &OPEN_URL, call_open_url);
         install_property(env, argv[0], b"pickOpen\0", &PICK_OPEN, call_pick_open);
@@ -764,6 +775,33 @@ pub(super) unsafe extern "C" fn drag_hover_napi(
     }
 }
 
+fn cache_root() -> PathBuf {
+    CACHE_ROOT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_else(|| PathBuf::from(super::APP_CACHE_ROOT))
+}
+
+/// Files the page staged for a drop live in `cache/imports/import-<id>`.
+fn valid_staged_path_in(root: &FsPath, path: &str) -> bool {
+    let path = FsPath::new(path);
+    let Ok(relative) = path.strip_prefix(root) else {
+        return false;
+    };
+    let components = relative.components().collect::<Vec<_>>();
+    matches!(
+        components.as_slice(),
+        [Component::Normal(imports), Component::Normal(file)]
+            if *imports == "imports"
+                && file.to_str().is_some_and(|name| name.starts_with("import-"))
+    ) && fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_file())
+}
+
+fn valid_staged_path(path: &str) -> bool {
+    valid_staged_path_in(&cache_root(), path)
+}
+
 /// `filesDropped(filesJson)` from the ArkTS page: copies of the files another
 /// app dropped on the XComponent, staged and serialized as the picker's are.
 pub(super) unsafe extern "C" fn files_dropped_napi(
@@ -789,13 +827,27 @@ pub(super) unsafe extern "C" fn files_dropped_napi(
             && !json.is_empty()
         {
             match staged_files(&json) {
-                Ok(files) if !files.is_empty() => flectar_mail::files_dropped(
-                    files
+                Ok(files) => {
+                    let parsed = files.len();
+                    let files = files
                         .into_iter()
-                        .map(super::documents::OhosDocuments::imported)
-                        .collect(),
-                ),
-                Ok(_) => {}
+                        .filter(|file| file.path.len() <= 1024 && valid_staged_path(&file.path))
+                        .take(64)
+                        .collect::<Vec<_>>();
+                    if files.len() < parsed {
+                        slint_ohos_backend::ohos_error!(
+                            "mail: filesDropped: ignored invalid or excess staged paths"
+                        );
+                    }
+                    if !files.is_empty() {
+                        flectar_mail::files_dropped(
+                            files
+                                .into_iter()
+                                .map(super::documents::OhosDocuments::imported)
+                                .collect(),
+                        );
+                    }
+                }
                 // The error itself can quote the list, which names files.
                 Err(error) => slint_ohos_backend::ohos_error!(
                     "mail: filesDropped: invalid file list ({:?})",
@@ -1955,6 +2007,28 @@ mod tests {
             Err(ScanError::NoCode)
         );
         assert!(!pending().lock().unwrap().contains_key(&id));
+    }
+
+    #[test]
+    fn dropped_paths_must_be_staged_imports() {
+        let root = std::env::temp_dir().join(format!("flectar-ohos-staged-{}", std::process::id()));
+        let imports = root.join("imports");
+        fs::create_dir_all(&imports).unwrap();
+        let good = imports.join("import-123.txt");
+        fs::write(&good, b"staged").unwrap();
+        assert!(valid_staged_path_in(&root, good.to_str().unwrap()));
+        assert!(!valid_staged_path_in(
+            &root,
+            imports.join("other.txt").to_str().unwrap()
+        ));
+        assert!(!valid_staged_path_in(
+            &root,
+            root.join("../escape").to_str().unwrap()
+        ));
+        let directory = imports.join("import-dir");
+        fs::create_dir_all(&directory).unwrap();
+        assert!(!valid_staged_path_in(&root, directory.to_str().unwrap()));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

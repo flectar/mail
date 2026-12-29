@@ -36,6 +36,9 @@ const SURFACE_ID = 'flectar_mail_surface';
 // below the reserve. The same limits apply on Android and iOS.
 const SINGLE_DOCUMENT_LIMIT = 512 * 1024 * 1024;
 const FREE_SPACE_RESERVE = 64 * 1024 * 1024;
+// Files another app drops are copied before the composer sees them.
+const DROP_MAX_FILES = 64;
+const DROP_TOTAL_LIMIT = SINGLE_DOCUMENT_LIMIT;
 // What other apps drag that holds no file to attach: text, links, HTML and
 // pictures without a file.
 const NOT_FILE_TYPES: string[] = [
@@ -112,7 +115,7 @@ interface DroppedFile {
 // The exports of the native XComponent module (`onLoad` hands them over).
 interface FlectarNativeModule {
   setSystemLanguages?: (languages: string) => void;
-  setBridge?: (bridge: FlectarBridge) => void;
+  setBridge?: (bridge: FlectarBridge, cacheDir: string) => void;
   submitBridgeResult?: (requestId: number, path: string, name: string, error: string) => boolean;
   pickerClosed?: (requestId: number) => void;
   imeCommit?: (text: string) => void;
@@ -238,6 +241,8 @@ struct Index {
   private wantedAppIcon: string = '';
   private switchingAppIcon: boolean = false;
   private dragHovering: boolean = false;
+  private dropBusy: boolean = false;
+  private cacheCleanup: Promise<void> = Promise.resolve();
   private magnifierBound: boolean = false;
   // Animation reduction in the accessibility settings, which apps can read
   // from API 23.
@@ -279,7 +284,7 @@ struct Index {
           (error as BusinessError).message);
       }
     }
-    this.cleanStagedPictures();
+    this.cacheCleanup = this.cleanStaleCache();
   }
 
   onColorModeChanged(): void {
@@ -804,6 +809,7 @@ struct Index {
       return;
     }
     this.nativeModule = nativeModule;
+    const cacheDir = (this.getUIContext().getHostContext() as common.UIAbilityContext).cacheDir;
     // The app waits for these before it builds its window.
     nativeModule.setSystemLanguages?.(systemLanguages());
     nativeModule.setBridge({
@@ -864,7 +870,7 @@ struct Index {
       showMagnifier: (visible: boolean, x: number, y: number): void => {
         this.applyMagnifier(visible, x, y);
       },
-    });
+    }, cacheDir);
     this.applySystemColorScheme(this.colorMode);
     this.applyReduceMotion();
     this.observeWindow();
@@ -927,6 +933,7 @@ struct Index {
   // the File records some apps send instead. Folders are left out.
   private droppedUris(event: DragEvent): string[] {
     const uris: string[] = [];
+    const seen = new Set<string>();
     let records: unifiedDataChannel.UnifiedRecord[] = [];
     try {
       records = event.getData().getRecords();
@@ -935,12 +942,33 @@ struct Index {
       return uris;
     }
     for (const record of records) {
+      if (uris.length > DROP_MAX_FILES) {
+        break;
+      }
       const uri = this.recordUri(record);
-      if (uri.length > 0 && uris.indexOf(uri) < 0) {
+      if (uri.length > 0 && !seen.has(uri)) {
+        seen.add(uri);
         uris.push(uri);
       }
     }
     return uris;
+  }
+
+  private stagedDropName(uri: string): string {
+    let name = this.pickerDisplayName(uri).trim();
+    if (name.length === 0) {
+      name = 'Dropped file';
+    }
+    name = name.replace(/[\/\\\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '_');
+    if (name === '.' || name === '..' || name.trim().length === 0) {
+      name = 'Dropped file';
+    }
+    if (name.length > 80) {
+      const dot = name.lastIndexOf('.');
+      const extension = dot > 0 && name.length - dot <= 16 ? name.substring(dot) : '';
+      name = name.substring(0, 80 - extension.length) + extension;
+    }
+    return name;
   }
 
   private recordUri(record: unifiedDataChannel.UnifiedRecord): string {
@@ -996,8 +1024,18 @@ struct Index {
   // lasts, so they're opened here, and copied into the app cache after.
   private receiveDrop(event: DragEvent): void {
     this.setDragHover(false);
+    if (this.dropBusy) {
+      hilog.info(0x0000, LOG_TAG, 'drop ignored while another drop is staging');
+      event.setResult(DragResult.DRAG_FAILED);
+      return;
+    }
     const uris = this.droppedUris(event);
     if (uris.length === 0) {
+      event.setResult(DragResult.DRAG_FAILED);
+      return;
+    }
+    if (uris.length > DROP_MAX_FILES) {
+      hilog.error(0x0000, LOG_TAG, 'drop carried too many files (%{public}d)', uris.length);
       event.setResult(DragResult.DRAG_FAILED);
       return;
     }
@@ -1005,7 +1043,7 @@ struct Index {
     try {
       for (const uri of uris) {
         const file = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
-        opened.push({ file: file, name: this.pickerDisplayName(uri) });
+        opened.push({ file: file, name: this.stagedDropName(uri) });
       }
     } catch (error) {
       this.closeDropped(opened);
@@ -1016,6 +1054,7 @@ struct Index {
       return;
     }
     // The files are copied, so the app they came from keeps them.
+    this.dropBusy = true;
     event.dragBehavior = DragBehavior.COPY;
     event.setResult(DragResult.DRAG_SUCCESSFUL);
     this.stageDroppedFiles(opened);
@@ -1032,7 +1071,7 @@ struct Index {
       for (const source of dropped) {
         total += (await fileIo.stat(source.file.fd)).size;
       }
-      let remaining = await this.checkRoom(context, total, Number.MAX_SAFE_INTEGER);
+      let remaining = await this.checkRoom(context, total, DROP_TOTAL_LIMIT);
       for (const source of dropped) {
         const file = await this.stageCopyOf(context, source.file.fd, source.name, remaining);
         staged.push(file);
@@ -1052,6 +1091,7 @@ struct Index {
         failure.message ?? String(error));
       this.nativeModule?.dropFailed?.(failure.message ?? String(error));
     } finally {
+      this.dropBusy = false;
       this.closeDropped(dropped);
     }
   }
@@ -1273,22 +1313,36 @@ struct Index {
     }
   }
 
-  // Remove staging files left by a paste that ended before the native side
-  // read it, such as when the app stopped between packing and the result, and
-  // photos of a QR code from a scan the app stopped in.
-  private async cleanStagedPictures(): Promise<void> {
+  // Remove staging files left by a previous process: paste images, QR scan
+  // copies, and picked or dropped documents, which no live request owns now.
+  private async cleanStaleCache(): Promise<void> {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const names = await fileIo.listFile(context.cacheDir, { recursion: false });
       for (const name of names) {
         if ((name.startsWith('clipboard-image-') && name.endsWith('.png')) ||
           name.startsWith(QR_PHOTO)) {
-          await fileIo.unlink(`${context.cacheDir}/${name}`);
+          try {
+            await fileIo.unlink(`${context.cacheDir}/${name}`);
+          } catch (error) {
+            hilog.info(0x0000, LOG_TAG, 'could not remove stale cache file %{public}s: %{public}s',
+              name, (error as BusinessError).message ?? String(error));
+          }
         }
       }
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'staged picture cleanup failed: %{public}s',
         (error as BusinessError).message);
+    }
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      await fileIo.rmdir(`${context.cacheDir}/imports`);
+    } catch (error) {
+      const failure = error as BusinessError;
+      if (failure.code !== 13900002) {
+        hilog.error(0x0000, LOG_TAG, 'stale import cleanup failed: %{public}s',
+          failure.message ?? String(error));
+      }
     }
   }
 
@@ -2222,6 +2276,7 @@ struct Index {
   // named `name`.
   private async stageCopyOf(
     context: common.UIAbilityContext, fd: number, name: string, maxBytes: number): Promise<StagedFile> {
+    await this.cacheCleanup;
     const directory = `${context.cacheDir}/imports`;
     try {
       await fileIo.mkdir(directory, true);
