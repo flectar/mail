@@ -426,16 +426,15 @@ async fn subscriptions_in_tree(
     path: &str,
     delimiter: &str,
 ) -> Vec<String> {
-    let prefix = format!("{path}{delimiter}");
+    let prefix = repo::folders::descendant_prefix(path, delimiter);
     let mut subscribed = Vec::new();
-    for pattern in [path.to_owned(), format!("{prefix}*")] {
+    let children = prefix.as_ref().map(|start| format!("{start}*"));
+    for pattern in std::iter::once(path.to_owned()).chain(children) {
         match imap::list_subscribed(session, &pattern).await {
             // Wildcards in the folder's own name match more than it.
-            Ok(names) => subscribed.extend(
-                names
-                    .into_iter()
-                    .filter(|name| name == path || name.starts_with(&prefix)),
-            ),
+            Ok(names) => subscribed.extend(names.into_iter().filter(|name| {
+                name == path || prefix.as_ref().is_some_and(|start| name.starts_with(start))
+            })),
             Err(error) => {
                 tracing::warn!(%error, "could not read the subscriptions of a folder");
                 return Vec::new();
@@ -826,9 +825,10 @@ fn restored_account(
 fn folder_path_delimiter(protocol: MailProtocol, folder: &repo::folders::Folder) -> String {
     match protocol {
         MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph => " / ".to_owned(),
-        MailProtocol::Gmail | MailProtocol::Imap => {
-            folder.delimiter.clone().unwrap_or_else(|| "/".into())
-        }
+        // A NIL delimiter in LIST means a flat name (RFC 9051, 7.3.1).
+        // A slash can be part of an unrelated folder's name.
+        MailProtocol::Imap => folder.delimiter.clone().unwrap_or_default(),
+        MailProtocol::Gmail => folder.delimiter.clone().unwrap_or_else(|| "/".into()),
         MailProtocol::Pop3 | MailProtocol::Local => repo::folders::DEVICE_DELIMITER.to_owned(),
     }
 }
@@ -8946,13 +8946,17 @@ impl Core {
         let account_id = folder.account_id;
         let protocol = self.account_protocol(account_id).await?;
         let delimiter = folder_path_delimiter(protocol, &folder);
-        if name.contains(&delimiter) {
+        if !delimiter.is_empty() && name.contains(&delimiter) {
             return Err(CoreError::Other(format!(
                 "folder names cannot contain the hierarchy separator {delimiter:?}"
             )));
         }
         let old_name = folder.path.clone();
-        let parent_prefix = old_name.rsplit_once(&delimiter).map(|(parent, _)| parent);
+        let parent_prefix = if delimiter.is_empty() {
+            None
+        } else {
+            old_name.rsplit_once(&delimiter).map(|(parent, _)| parent)
+        };
         match protocol {
             MailProtocol::Gmail => {
                 let config = self.folder_account_config(account_id).await?;
@@ -9079,14 +9083,17 @@ impl Core {
         let account_id = folder.account_id;
         let protocol = self.account_protocol(account_id).await?;
         let delimiter = folder_path_delimiter(protocol, &folder);
-        let prefix = format!("{}{delimiter}", folder.path);
+        let prefix = repo::folders::descendant_prefix(&folder.path, &delimiter);
         let mut tree = self
             .db
             .read(move |conn| {
                 Ok(repo::folders::list(conn, Some(account_id))?
                     .into_iter()
                     .filter(|candidate| {
-                        candidate.id == folder_id || candidate.path.starts_with(&prefix)
+                        candidate.id == folder_id
+                            || prefix
+                                .as_ref()
+                                .is_some_and(|start| candidate.path.starts_with(start))
                     })
                     .collect::<Vec<_>>())
             })

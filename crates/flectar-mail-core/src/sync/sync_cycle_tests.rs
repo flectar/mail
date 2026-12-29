@@ -4697,6 +4697,84 @@ async fn a_server_search_pages_through_the_folders_newest_first() {
     );
 }
 
+/// A NIL delimiter makes the slashes in both names ordinary characters.
+/// Changing one mailbox must leave the other and its subscription alone.
+#[tokio::test]
+async fn a_flat_imap_folder_has_no_descendants() {
+    for rename in [true, false] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let server = serve(listener, commands.clone(), |command, fields| {
+            let tag = fields[0];
+            match fields[1] {
+                "CAPABILITY" => format!("* CAPABILITY IMAP4rev1\r\n{tag} OK capability\r\n"),
+                "LSUB" => format!(
+                    "* LSUB () NIL \"Work/Q1\"\r\n* LSUB () NIL \"Work/Q1/Other\"\r\n{tag} OK listed\r\n"
+                ),
+                "LOGIN" | "RENAME" | "SUBSCRIBE" | "UNSUBSCRIBE" | "DELETE" => {
+                    format!("{tag} OK done\r\n")
+                }
+                _ => panic!("unexpected command {command:?}"),
+            }
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let core = crate::Core::start_mail_ui_with_credentials(
+            Paths::for_tests(temp.path()),
+            Arc::new(credentials::DevelopmentFileCredentialStore::new(
+                temp.path().join("credentials.json"),
+            )),
+        )
+        .await
+        .unwrap();
+        let (config, _) = account_with_inbox(&core.sync_ctx(), port).await;
+        let account = config.id;
+        let (folder, other) = core
+            .db
+            .write(move |conn| {
+                repo::accounts::set_settings(conn, account, &config.settings)?;
+                Ok((
+                    repo::folders::upsert(conn, account, "Work/Q1", None, None)?,
+                    repo::folders::upsert(conn, account, "Work/Q1/Other", None, None)?,
+                ))
+            })
+            .await
+            .unwrap();
+        if rename {
+            core.rename_folder(folder, "Trips/Q1".into()).await.unwrap();
+        } else {
+            core.delete_folder(folder).await.unwrap();
+        }
+        server.await.unwrap();
+        let listed = core.list_folders(Some(account)).await.unwrap();
+        let name = |id| listed.iter().find(|f| f.id == id).map(|f| f.path.as_str());
+        assert_eq!(name(folder), rename.then_some("Trips/Q1"));
+        assert_eq!(name(other), Some("Work/Q1/Other"));
+        let commands = commands.lock().unwrap();
+        let changes = commands
+            .iter()
+            .filter_map(|line| line.trim_end().split_once(' '))
+            .map(|(_, command)| command)
+            .filter(|command| {
+                !command.starts_with("LOGIN ") && !matches!(*command, "CAPABILITY" | "LOGOUT")
+            })
+            .collect::<Vec<_>>();
+        if rename {
+            assert_eq!(
+                changes,
+                [
+                    "LSUB \"\" \"Work/Q1\"",
+                    "RENAME \"Work/Q1\" \"Trips/Q1\"",
+                    "SUBSCRIBE \"Trips/Q1\"",
+                    "UNSUBSCRIBE \"Work/Q1\"",
+                ]
+            );
+        } else {
+            assert_eq!(changes, ["DELETE \"Work/Q1\"", "UNSUBSCRIBE \"Work/Q1\""]);
+        }
+    }
+}
+
 /// Issue #371: a server can list thousands of shared folders. With
 /// subscribed folders only, the account lists the folders the user
 /// subscribed to, the Inbox, a folder for each purpose mail is filed into,

@@ -198,7 +198,7 @@ pub fn list_info(conn: &Connection, account_id: Option<i64>) -> Result<Vec<Folde
 /// Compare the start of the path literally with SQLite's instr. LIKE folds
 /// ASCII case and treats wildcards in names as patterns. Without a hierarchy
 /// delimiter there are no descendants, so instr gets NULL.
-fn descendant_prefix(prefix: &str, delimiter: &str) -> Option<String> {
+pub(crate) fn descendant_prefix(prefix: &str, delimiter: &str) -> Option<String> {
     (!delimiter.is_empty()).then(|| format!("{prefix}{delimiter}"))
 }
 
@@ -1831,7 +1831,10 @@ mod tests {
         testutil::seed_account(&conn);
         let parent = upsert(&conn, 1, "Trips", None, None).unwrap();
         let other = upsert(&conn, 1, "Trips/2026", None, None).unwrap();
-        delete_tree(&conn, 1, "Trips", "").unwrap();
+        let folder = get(&conn, parent).unwrap().unwrap();
+        let delimiter = crate::folder_path_delimiter(MailProtocol::Imap, &folder);
+        assert!(descendant_prefix(&folder.path, &delimiter).is_none());
+        delete_tree(&conn, 1, &folder.path, &delimiter).unwrap();
         assert!(get(&conn, parent).unwrap().is_none());
         assert!(get(&conn, other).unwrap().is_some());
     }
