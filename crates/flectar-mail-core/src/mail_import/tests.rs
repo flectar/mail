@@ -399,6 +399,44 @@ async fn saved_mail_goes_into_local_mail_once() {
 }
 
 #[tokio::test]
+async fn different_originals_with_the_same_metadata_are_imported_once_each() {
+    let (_directory, core) = core().await;
+    let folder = tempfile::tempdir().unwrap();
+    let mut alerts = Vec::new();
+    for id in ["", "Message-ID: <same@alerts.example>\r\n"] {
+        for job in [1, 2, 1] {
+            alerts.push(format!(
+                "From: service@alerts.example\r\nSubject: Alert\r\n\
+                 Date: Fri, 05 Jan 2024 10:00:00 +0000\r\n{id}\r\nJob {job}.\r\n"
+            ));
+        }
+    }
+    write(&folder.path().join("Alerts"), mbox(&alerts));
+    let source = scan_folder(folder.path()).unwrap();
+    let first = import(&core, &source, Destination::Local).await;
+    assert_eq!((first.imported, first.already_present), (4, 2));
+    let again = import(&core, &source, Destination::Local).await;
+    assert_eq!((again.imported, again.already_present), (0, 6));
+    assert_eq!(core.local_mail().await.unwrap().unwrap().messages, 4);
+}
+
+#[tokio::test]
+async fn an_eml_without_a_date_or_message_id_is_imported_only_once() {
+    let (_directory, core) = core().await;
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("Alert.eml");
+    write(
+        &path,
+        "From: service@alerts.example\r\nSubject: Alert\r\n\r\nJob 1.\r\n",
+    );
+    let source = scan_files(&[ChosenFile::at(path)]).unwrap();
+    let first = import(&core, &source, Destination::Local).await;
+    assert_eq!((first.imported, first.already_present), (1, 0));
+    let again = import(&core, &source, Destination::Local).await;
+    assert_eq!((again.imported, again.already_present), (0, 1));
+}
+
+#[tokio::test]
 async fn pop3_accounts_get_their_mail_in_their_own_folders() {
     let (_directory, core) = core().await;
     let account_id = core

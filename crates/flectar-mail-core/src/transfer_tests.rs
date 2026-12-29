@@ -252,6 +252,150 @@ async fn a_move_to_another_account_keeps_the_message_and_its_state() {
 }
 
 #[tokio::test]
+async fn a_move_keeps_different_messages_with_the_same_date_sender_subject_and_size() {
+    let mut accounts = accounts(tempfile::tempdir().unwrap()).await;
+    for (folder, job, destination) in [
+        ("Inbox", 1, Destination::Account(accounts.pop3)),
+        ("Trips", 2, Destination::Local),
+    ] {
+        let files = tempfile::tempdir().unwrap();
+        let alert = format!(
+            "From - Fri Jan  5 10:00:00 2024\r\n\
+             From: service@alerts.example\r\nSubject: Alert\r\n\
+             Date: Fri, 05 Jan 2024 10:00:00 +0000\r\n\r\nJob {job}.\r\n\r\n"
+        );
+        std::fs::write(files.path().join(folder), alert).unwrap();
+        import(
+            &accounts.core,
+            &scan_folder(files.path()).unwrap(),
+            destination,
+        )
+        .await;
+    }
+    let source = accounts.message(accounts.pop3, "Alert").await.unwrap();
+    let target = accounts.message(accounts.local, "Alert").await.unwrap();
+    let trips = accounts.folder(accounts.local, "Trips").await;
+    accounts
+        .core
+        .transfer_mail(ActionTarget::Messages(vec![source]), trips, true)
+        .await
+        .unwrap();
+
+    let report = accounts.report().await;
+    assert_eq!((report.moved, report.failed), (0, 1));
+    assert!(report.error.is_some());
+    for (id, body) in [(source, "Job 1."), (target, "Job 2.")] {
+        let raw = accounts.core.message_original(id).await.unwrap();
+        assert!(String::from_utf8_lossy(&raw).contains(body));
+    }
+}
+
+#[tokio::test]
+async fn a_move_to_pop3_requires_an_identical_original_even_with_a_message_id() {
+    let mut accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let source = accounts
+        .message(accounts.local, "Older trip")
+        .await
+        .unwrap();
+    let inbox = accounts.folder(accounts.pop3, "Inbox").await;
+    let mail = ActionTarget::Messages(vec![source]);
+    accounts
+        .core
+        .transfer_mail(mail.clone(), inbox, false)
+        .await
+        .unwrap();
+    assert_eq!(accounts.report().await.copied, 1);
+    let target = accounts.message(accounts.pop3, "Older trip").await.unwrap();
+    let path = original_path(&accounts.core, target).await;
+    let raw = std::fs::read_to_string(&path).unwrap();
+
+    // Neither a different body nor a missing file is a confirmed copy.
+    std::fs::write(&path, raw.replace("Hello.", "Other.")).unwrap();
+    for missing in [false, true] {
+        if missing {
+            std::fs::remove_file(&path).unwrap();
+        }
+        accounts
+            .core
+            .transfer_mail(mail.clone(), inbox, true)
+            .await
+            .unwrap();
+        let report = accounts.report().await;
+        assert_eq!((report.moved, report.failed), (0, 1));
+        assert_eq!(
+            accounts.core.message_original(source).await.unwrap(),
+            raw.as_bytes()
+        );
+        assert_eq!(accounts.transfer_files(), 0);
+    }
+
+    std::fs::write(&path, raw).unwrap();
+    accounts
+        .core
+        .transfer_mail(mail, inbox, true)
+        .await
+        .unwrap();
+    assert_eq!(accounts.report().await.moved, 1);
+    assert_eq!(accounts.message(accounts.local, "Older trip").await, None);
+    assert_eq!(accounts.mail(accounts.pop3).await.len(), 3);
+}
+
+#[tokio::test]
+async fn a_move_checks_the_destination_again_at_the_remove_stage() {
+    let mut accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let receipt = accounts.message(accounts.pop3, "Receipt").await.unwrap();
+    let itinerary = accounts.message(accounts.pop3, "Itinerary").await.unwrap();
+    let trips = accounts.folder(accounts.local, "Trips").await;
+    // After upload but before removal, lose one reference and point the
+    // other at a different, readable original.
+    accounts
+        .core
+        .db
+        .write(|conn| {
+            conn.execute_batch(
+                "CREATE TEMP TRIGGER lose_copy AFTER UPDATE OF stage ON mail_transfers
+                 WHEN NEW.stage = 'remove' BEGIN
+                   UPDATE messages SET raw_path = CASE WHEN subject = 'Itinerary' THEN
+                     (SELECT raw_path FROM messages
+                      WHERE account_id = NEW.source_account_id AND subject = 'Receipt')
+                   END
+                   WHERE folder_id = NEW.target_folder_id AND message_id = NEW.rfc_message_id;
+                 END;",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    accounts
+        .core
+        .transfer_mail(
+            ActionTarget::Messages(vec![receipt, itinerary]),
+            trips,
+            true,
+        )
+        .await
+        .unwrap();
+
+    let report = accounts.report().await;
+    assert_eq!((report.moved, report.failed), (0, 2));
+    assert_eq!(
+        accounts.message(accounts.pop3, "Receipt").await,
+        Some(receipt)
+    );
+    assert_eq!(
+        accounts.message(accounts.pop3, "Itinerary").await,
+        Some(itinerary)
+    );
+    let changed = accounts.message(accounts.local, "Itinerary").await.unwrap();
+    assert_eq!(
+        accounts.core.message_original(changed).await.unwrap(),
+        accounts.core.message_original(receipt).await.unwrap()
+    );
+    assert_eq!(accounts.transfers().await, 0);
+    assert_eq!(accounts.transfer_files(), 0);
+}
+
+#[tokio::test]
 async fn mail_goes_to_another_account_only_as_both_folders_allow() {
     let mut accounts = accounts(tempfile::tempdir().unwrap()).await;
     let receipt = accounts.message(accounts.pop3, "Receipt").await.unwrap();

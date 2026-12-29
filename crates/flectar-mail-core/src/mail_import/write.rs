@@ -133,12 +133,11 @@ impl crate::Core {
         let account_id = folder.account_id;
         let parsed = ingest::parse_or_text(&raw);
         let key = Key::of(&parsed.headers, date_ms, raw.len());
-        let check = key.clone();
-        if self
-            .db
-            .read(move |conn| check.present(conn, account_id, folder_id))
+        if let Some(copy) = self
+            .matching_copy(account_id, folder_id, key.clone(), &raw)
             .await?
         {
+            self.db.read(move |conn| copy.check(conn)).await?;
             return Ok(false);
         }
         let originals = &*originals
@@ -157,8 +156,9 @@ impl crate::Core {
         let committed = self
             .db
             .write_durable(move |tx| {
-                if key.present(tx, account_id, folder_id)? {
-                    return Ok(None);
+                // A concurrent arrival hasn't had its original checked.
+                if !key.candidates(tx, account_id, folder_id)?.is_empty() {
+                    return Err(unconfirmed_copy());
                 }
                 repo::messages::note_copied_authentication_results(
                     tx,
@@ -195,23 +195,64 @@ impl crate::Core {
                 } else {
                     importer.finish_unrouted()
                 };
-                Ok(Some(thread_ids))
+                Ok(thread_ids)
             })
             .await;
         match committed {
-            Ok(Some(thread_ids)) => {
+            Ok(thread_ids) => {
                 self.bus.emit(CoreEvent::MailUpdated { thread_ids });
                 Ok(true)
-            }
-            Ok(None) => {
-                originals.discard(&path).await;
-                Ok(false)
             }
             Err(error) => {
                 originals.discard(&path).await;
                 Err(error)
             }
         }
+    }
+
+    /// A metadata match with a different or unavailable original must never
+    /// authorize removing the source of a transfer.
+    async fn matching_copy(
+        &self,
+        account_id: i64,
+        folder_id: i64,
+        key: Key,
+        raw: &[u8],
+    ) -> Result<Option<LocalCopy>> {
+        let copies = self
+            .db
+            .read(move |conn| key.candidates(conn, account_id, folder_id))
+            .await?;
+        if copies.is_empty() {
+            return Ok(None);
+        }
+        identical(&copies, raw)
+            .await
+            .map(Some)
+            .ok_or_else(unconfirmed_copy)
+    }
+
+    /// The remove stage can resume after a restart, even from a version that
+    /// only checked the headers. Require a copy of the staged bytes again.
+    pub(crate) async fn verified_local_copy(
+        &self,
+        account_id: i64,
+        folder_id: i64,
+        raw: &[u8],
+        date_ms: Option<i64>,
+    ) -> Result<LocalCopy> {
+        // Reading the subject and sender can depend on the body's encoding.
+        // Only a Message-ID can be used from the headers alone.
+        let key = match crate::mime::parse_header_block(raw)
+            .ok()
+            .and_then(|h| h.message_id)
+        {
+            Some(id) => Key::MessageId(id),
+            None => Key::of(&ingest::parse_or_text(raw).headers, date_ms, raw.len()),
+        };
+        self.matching_copy(account_id, folder_id, key, raw)
+            .await?
+            .ok_or_else(unconfirmed_copy)
     }
 
     /// Copy the chosen folders of a source into a destination's folders,
@@ -705,19 +746,60 @@ pub(super) fn incoming(
     })
 }
 
-/// How a folder recognizes a message it already has: by Message-ID, or
-/// without one by its date, sender, subject and size.
-#[derive(Debug, Clone)]
+fn unconfirmed_copy() -> CoreError {
+    CoreError::Other(
+        "Could not verify an identical message in the destination. Try another folder.".into(),
+    )
+}
+
+/// The row and original that must still be together after reading the file.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct LocalCopy {
+    id: i64,
+    account_id: i64,
+    folder_id: i64,
+    path: Option<String>,
+}
+
+impl LocalCopy {
+    pub(crate) fn check(&self, conn: &Connection) -> Result<()> {
+        let remains: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages
+             WHERE id = ?1 AND account_id = ?2 AND folder_id = ?3 AND raw_path = ?4)",
+            params![self.id, self.account_id, self.folder_id, self.path],
+            |row| row.get(0),
+        )?;
+        if !remains {
+            return Err(unconfirmed_copy());
+        }
+        Ok(())
+    }
+}
+
+/// Read one original at a time outside the database. A missing original
+/// doesn't rule out another, readable copy in the same folder.
+async fn identical(copies: &[LocalCopy], raw: &[u8]) -> Option<LocalCopy> {
+    for copy in copies {
+        if let Some(path) = &copy.path
+            && let Ok(bytes) = crate::file_io::read(path, raw.len(), "destination message").await
+            && bytes == raw
+        {
+            return Some(copy.clone());
+        }
+    }
+    None
+}
+
+/// How a folder finds possible copies of a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Key {
     MessageId(String),
     Fields {
-        date: i64,
+        date: Option<i64>,
         from: String,
         subject: String,
         size: i64,
     },
-    /// Nothing to recognize it by.
-    None,
 }
 
 impl Key {
@@ -725,43 +807,64 @@ impl Key {
         if let Some(message_id) = &headers.message_id {
             return Self::MessageId(message_id.clone());
         }
-        match headers.date_ms.or(stored_at) {
-            Some(date) => Self::Fields {
-                date,
-                from: headers
-                    .from
-                    .as_ref()
-                    .map(|from| from.email.clone())
-                    .unwrap_or_default(),
-                subject: headers.subject.clone(),
-                size: i64::try_from(size).unwrap_or(i64::MAX),
-            },
-            None => Self::None,
+        Self::Fields {
+            date: headers.date_ms.or(stored_at),
+            from: headers
+                .from
+                .as_ref()
+                .map(|from| from.email.clone())
+                .unwrap_or_default(),
+            subject: headers.subject.clone(),
+            size: i64::try_from(size).unwrap_or(i64::MAX),
         }
     }
 
-    fn present(&self, conn: &Connection, account_id: i64, folder_id: i64) -> Result<bool> {
-        Ok(match self {
-            Self::MessageId(message_id) => conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM messages
-                 WHERE account_id = ?1 AND message_id = ?2 AND folder_id = ?3)",
-                params![account_id, message_id, folder_id],
-                |row| row.get(0),
-            )?,
+    fn candidates(
+        &self,
+        conn: &Connection,
+        account_id: i64,
+        folder_id: i64,
+    ) -> Result<Vec<LocalCopy>> {
+        let copy = |row: &rusqlite::Row<'_>| {
+            Ok(LocalCopy {
+                id: row.get(0)?,
+                account_id,
+                folder_id,
+                path: row.get(1)?,
+            })
+        };
+        let rows = match self {
+            Self::MessageId(message_id) => conn
+                .prepare_cached(
+                    "SELECT id, raw_path FROM messages
+                     WHERE account_id = ?1 AND message_id = ?2 AND folder_id = ?3 ORDER BY id",
+                )?
+                .query_map(params![account_id, message_id, folder_id], copy)?
+                .collect::<rusqlite::Result<_>>()?,
             Self::Fields {
                 date,
                 from,
                 subject,
                 size,
-            } => conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM messages
-                 WHERE folder_id = ?1 AND message_id IS NULL AND date = ?2
-                   AND COALESCE(from_addr, '') = ?3 AND subject = ?4 AND size = ?5)",
-                params![folder_id, date, from, subject, size],
-                |row| row.get(0),
-            )?,
-            Self::None => false,
-        })
+            } => {
+                // Keep the account/date index usable for dated mail. Only
+                // originals without a known date need the full range.
+                let first = date.unwrap_or(i64::MIN);
+                let last = date.unwrap_or(i64::MAX);
+                conn.prepare_cached(
+                    "SELECT id, raw_path FROM messages
+                     WHERE account_id = ?1 AND folder_id = ?2 AND message_id IS NULL
+                       AND date BETWEEN ?3 AND ?4 AND COALESCE(from_addr, '') = ?5
+                       AND subject = ?6 AND size = ?7 ORDER BY date, id",
+                )?
+                .query_map(
+                    params![account_id, folder_id, first, last, from, subject, size],
+                    copy,
+                )?
+                .collect::<rusqlite::Result<_>>()?
+            }
+        };
+        Ok(rows)
     }
 }
 
@@ -782,7 +885,6 @@ struct Writer<'a> {
 struct Written {
     message: Incoming,
     target: Target,
-    key: Key,
     path: PathBuf,
 }
 
@@ -825,7 +927,7 @@ impl Writer<'_> {
         }
 
         // What the folders have is skipped before its original is written.
-        let mut candidates = Vec::new();
+        let mut candidates: Vec<(Incoming, Target, Key)> = Vec::new();
         for message in messages {
             let Some(target) = self.targets.get(&message.folder).cloned() else {
                 continue;
@@ -835,6 +937,15 @@ impl Writer<'_> {
                 message.stored_at,
                 message.raw.len(),
             );
+            // The folder lookup below can't see earlier mail in this batch.
+            if candidates.iter().any(|(other, folder, other_key)| {
+                folder.folder_id == target.folder_id
+                    && *other_key == key
+                    && other.raw == message.raw
+            }) {
+                self.report.already_present += 1;
+                continue;
+            }
             candidates.push((message, target, key));
         }
         let account_id = self.account_id;
@@ -842,27 +953,30 @@ impl Writer<'_> {
             .iter()
             .map(|(_, target, key)| (target.folder_id, key.clone()))
             .collect::<Vec<_>>();
-        let present = self
+        let copies = self
             .core
             .db
             .read(move |conn| {
                 checks
                     .iter()
-                    .map(|(folder_id, key)| key.present(conn, account_id, *folder_id))
+                    .map(|(folder_id, key)| key.candidates(conn, account_id, *folder_id))
                     .collect::<Result<Vec<_>>>()
             })
             .await?;
+        let mut checked = Vec::new();
         let mut new = Vec::new();
-        for (candidate, present) in candidates.into_iter().zip(present) {
+        for ((message, target, key), copies) in candidates.into_iter().zip(copies) {
+            let present = identical(&copies, &message.raw).await.is_some();
+            checked.push((target.folder_id, key, copies));
             if present {
                 self.report.already_present += 1;
             } else {
-                new.push(candidate);
+                new.push((message, target));
             }
         }
 
         let originals = &self.originals;
-        let written = futures::stream::iter(new.into_iter().map(|(message, target, key)| {
+        let written = futures::stream::iter(new.into_iter().map(|(message, target)| {
             let name = format!("{:032x}{ORIGINAL_SUFFIX}", rand::random::<u128>());
             async move {
                 let path = originals
@@ -871,7 +985,6 @@ impl Writer<'_> {
                 Ok::<_, CoreError>(Written {
                     message,
                     target,
-                    key,
                     path,
                 })
             }
@@ -906,21 +1019,24 @@ impl Writer<'_> {
             .core
             .db
             .write_durable(move |tx| {
+                // Recheck before any insert, so a concurrent import can't
+                // make us skip unseen bytes or store the same original twice.
+                for (folder_id, key, copies) in checked {
+                    if key.candidates(tx, account_id, folder_id)? != copies {
+                        return Err(CoreError::Other(
+                            "Mail changed in the destination folder. Please retry the import."
+                                .into(),
+                        ));
+                    }
+                }
                 let mut importer = Importer::with_own_addresses(tx, account_id, own)?;
                 let mut inserted = Vec::new();
-                let mut duplicates = Vec::new();
                 for Written {
                     message,
                     target,
-                    key,
                     path,
                 } in stored
                 {
-                    // Another import may have stored the same mail since.
-                    if key.present(tx, account_id, target.folder_id)? {
-                        duplicates.push(path);
-                        continue;
-                    }
                     let Incoming {
                         raw,
                         stored_at,
@@ -966,10 +1082,10 @@ impl Writer<'_> {
                 } else {
                     importer.finish_unrouted()
                 };
-                Ok((inserted, duplicates, thread_ids))
+                Ok((inserted, thread_ids))
             })
             .await;
-        let (inserted, duplicates, thread_ids) = match committed {
+        let (inserted, thread_ids) = match committed {
             Ok(committed) => committed,
             Err(error) => {
                 for path in &written {
@@ -978,10 +1094,6 @@ impl Writer<'_> {
                 return Err(error);
             }
         };
-        for path in &duplicates {
-            originals.discard(path).await;
-        }
-        self.report.already_present += duplicates.len() as u64;
         self.report.imported += inserted.len() as u64;
         if self.downloaded {
             for (message_id, calendars) in inserted {
