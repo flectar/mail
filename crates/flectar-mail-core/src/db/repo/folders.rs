@@ -1,3 +1,6 @@
+mod server_tree;
+pub(crate) use server_tree::ServerTree;
+
 use crate::error::Result;
 use crate::models::{FolderInfo, MailProtocol, MailRights, now_ms, roles};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
@@ -623,16 +626,20 @@ pub fn delete_tree(
          WHERE account_id = ?1 AND (path = ?2 OR instr(path, ?3) = 1)",
         params![account_id, prefix, children],
     )?;
+    forget_paths(conn, account_id, |path| in_tree(path, prefix, delimiter))
+}
+
+fn forget_paths(conn: &Connection, account_id: i64, deleted: impl Fn(&str) -> bool) -> Result<()> {
     // A role chosen for a deleted folder goes back to the server's
     // suggestion (#252), and a hidden one is forgotten (#253).
     update_chosen_roles(conn, account_id, |chosen| {
-        chosen.retain(|_, path| !in_tree(path, prefix, delimiter));
+        chosen.retain(|_, path| !deleted(path));
     })?;
     update_folder_choices(conn, account_id, |paths| {
-        paths.retain(|path| !in_tree(path, prefix, delimiter));
+        paths.retain(|path| !deleted(path));
     })?;
     super::favorite_folders::rename(conn, account_id, |path| {
-        (!in_tree(path, prefix, delimiter)).then(|| path.to_owned())
+        (!deleted(path)).then(|| path.to_owned())
     })
 }
 
