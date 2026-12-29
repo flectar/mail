@@ -18346,6 +18346,11 @@ msgstr ""
 msgid "No mail on this device matches."
 msgstr ""
 
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Find mail from this sender"
+msgstr ""
+
 #: ui/views/mail-reading-pane.slint
 msgid "Rendering message…"
 msgstr ""

@@ -55,6 +55,8 @@ export { AccountDiscovery, DavLookup } from "account-discovery.slint";
 export { NewSenderName } from "new-sender-name.slint";
 export { BlockSender } from "block-sender.slint";
 export { SenderContact } from "sender-contact.slint";
+import { SenderSearch } from "sender-search.slint";
+export { SenderSearch }
 export { IgnoreMail } from "ignored-mail.slint";
 export { TextEncoding } from "text-encoding.slint";
 export { RemoteImages, RemoteImageEntry } from "remote-images.slint";
@@ -3075,6 +3077,7 @@ export component AppWindow inherits Window {
                     // has them, whatever the last one noted.
                     self.note-keys();
                 }
+                if SenderSearch.filled { self.focus-search(); }
                 root.mail-at-rest = self.at-rest;
             }
             keys-place <=> root.mail-keys-place;

@@ -983,6 +983,7 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     crate::unsubscribe::attach(&host);
     crate::block_sender::attach(&host);
     crate::sender_contact::attach(&host);
+    crate::sender_search::attach(&host);
     crate::ignored_mail::attach(&host);
     crate::label_keys::attach(&host, &windows.state);
     crate::text_encoding::attach(&host);

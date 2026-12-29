@@ -323,6 +323,55 @@ fn right_click_at(window: &slint::Window, item: &ItemRc, dx: f32) {
     slint::platform::update_timers_and_animations();
 }
 
+/// Their name's menu and the details find a sender's mail by the address the
+/// message has. Nobody the message went to has the entry.
+#[test]
+fn a_senders_menu_finds_their_mail() {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let ui = SenderContactHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    let reader = ui.global::<ReaderUi>();
+    reader.set_selected_sender("Ada Lovelace".into());
+    reader.set_selected_address("ada@lovelace.example".into());
+    reader.set_selected_to("me@home.example".into());
+    let mut details = details();
+    details.from.address = "ada@raw.example".into();
+    reader.set_selected_details(details);
+    let found = Rc::new(RefCell::new(Vec::new()));
+    let list = Rc::clone(&found);
+    ui.global::<SenderSearch>()
+        .on_find(move |address| list.borrow_mut().push(address.to_string()));
+    ui.show().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(900, 1400));
+    slint::platform::update_timers_and_animations();
+    let window = ui.window();
+    const ENTRY: &str = "Find mail from this sender";
+
+    let name = find(window, "Actions for Ada Lovelace").unwrap();
+    click_at(window, &name, 4.0);
+    click(
+        window,
+        &find(window, ENTRY).expect("the name's menu has it"),
+    );
+    assert_eq!(found.take(), ["ada@raw.example"]);
+
+    open_details(window);
+    for other in [
+        "Actions for Me <me@home.example>",
+        "Actions for Grace Hopper <grace@hopper.example>",
+    ] {
+        click_at(window, &find(window, other).expect(other), 4.0);
+        assert!(find(window, "Copy email address").is_some(), "{other}");
+        assert!(find(window, ENTRY).is_none(), "{other}");
+        open_details(window);
+    }
+    let ada = "Actions for Ada Lovelace <ada@lovelace.example>";
+    click_at(window, &find(window, ada).expect(ada), 4.0);
+    click(window, &find(window, ENTRY).expect("the details have it"));
+    assert_eq!(found.take(), ["ada@raw.example"]);
+    assert!(find(window, "Cc").is_none(), "the details closed");
+}
+
 #[test]
 fn anyone_in_the_details_is_saved_and_then_opened_from_their_menu() {
     slint::platform::set_platform(Box::new(Headless)).unwrap();

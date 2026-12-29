@@ -1,0 +1,9 @@
+// "Find mail from this sender" in the menus of a list row and of a message's
+// sender (src/sender_search.rs).
+export global SenderSearch {
+    // Search the mail that `address` sent.
+    callback find(address: string);
+    // The search field was just filled in, so the cursor goes behind the
+    // text for more words, rather than selecting it.
+    in-out property <bool> filled;
+}

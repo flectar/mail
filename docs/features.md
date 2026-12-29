@@ -289,6 +289,10 @@ a phrase, an operator or a group leaves out what it matches, as in
 `-from:billing` or `-(draft OR old)`. **Search tips** in the menu beside the
 search field lists them.
 
+**Find mail from this sender** fills in `from:` with their address, so you can
+add more words. It is in the menu of a message in the list, and in the menu
+that a click on the sender's name opens above a message.
+
 At the end of the results, **Search on server** asks the servers of the
 accounts in view for mail this device doesn't have: mail older than it keeps,
 or in folders it doesn't download. Each account's server brings up to 25 such

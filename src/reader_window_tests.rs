@@ -1103,6 +1103,67 @@ fn show_in_window(inbox: &Inbox, id: i64) {
     reader_window::load_now(1, &inbox.runtime);
 }
 
+/// Finding a sender's mail fills in the main window's search as if typed, and
+/// what is typed next goes on behind it, whatever the window showed.
+#[test]
+fn a_senders_mail_is_found_in_the_main_window_with_the_cursor_behind_it() {
+    use slint::platform::WindowEvent;
+    let inbox = inbox();
+    let app = &inbox.app;
+    app.set_connected_accounts(ModelRc::new(VecModel::from(vec![AccountRow {
+        id: 1,
+        ..Default::default()
+    }])));
+    app.set_startup_hydrated(true);
+    app.window().set_size(slint::PhysicalSize::new(1200, 800));
+    app.show().unwrap();
+    crate::sender_search::attach(&ReaderRef::main(app));
+    let searched = Rc::new(RefCell::new(Vec::new()));
+    let list = Rc::clone(&searched);
+    app.on_search_changed(move |query| list.borrow_mut().push(query.to_string()));
+    let id = inbox.state.borrow().messages[0].id;
+    app.global::<ReaderWindows>().invoke_open(id);
+    let own = window(1);
+
+    let settle = || {
+        for _ in 0..3 {
+            slint::platform::update_timers_and_animations();
+            let position = slint::LogicalPosition::new(600.0, 1.0);
+            app.window()
+                .dispatch_event(WindowEvent::PointerMoved { position });
+        }
+    };
+    settle();
+    for view in ["mail", "calendar"] {
+        for from_its_window in [false, true] {
+            app.set_active_view(view.into());
+            app.set_search_query("plan".into());
+            settle();
+            let address = "sender@example.test".into();
+            if from_its_window {
+                own.global::<SenderSearch>().invoke_find(address);
+            } else {
+                app.global::<SenderSearch>().invoke_find(address);
+            }
+            settle();
+            let place = format!("over {view}, from its own window: {from_its_window}");
+            assert_eq!(app.get_active_view(), "mail", "{place}");
+            assert_eq!(searched.take(), ["from:sender@example.test"], "{place}");
+            for text in [" ", "x"] {
+                app.window()
+                    .dispatch_event(WindowEvent::KeyPressed { text: text.into() });
+            }
+            assert_eq!(
+                app.get_search_query(),
+                "from:sender@example.test x",
+                "{place}"
+            );
+            assert!(!app.global::<SenderSearch>().get_filled(), "{place}");
+            searched.take();
+        }
+    }
+}
+
 /// Images from all senders leave out the one message of a conversation that is
 /// in Spam, for as long as it is there.
 #[test]

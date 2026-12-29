@@ -42,6 +42,7 @@ import { GoogleTranslateBadge, Translation, TranslationBar } from "../translatio
 import { AiSummary, SummaryCard } from "../ai-summary.slint";
 import { BlockSender } from "../block-sender.slint";
 import { SenderContact } from "../sender-contact.slint";
+import { SenderSearch } from "../sender-search.slint";
 import { IgnoreMail } from "../ignored-mail.slint";
 import { RemoteImages } from "../remote-images.slint";
 import { MessageEvent } from "../message-event.slint";
@@ -276,14 +277,16 @@ component PersonMenu {
     // Whether it offers to save them, and whether a contact has them.
     in property <bool> offered;
     in property <bool> saved;
+    // They sent the message, rather than got it.
+    in property <bool> sender: true;
     // On a phone, where the entries take a finger's size.
     in property <bool> compact;
     // Where the popup it is in starts in the window.
     in property <length> popup-x: 0px;
     in property <length> popup-y: 0px;
     callback copy-text(string);
-    // Contacts shows their contact.
-    callback contact-opened();
+    // Contacts shows their contact, or the list their mail.
+    callback left();
 
     width: 0px;
     height: 0px;
@@ -303,6 +306,7 @@ component PersonMenu {
         popup-y: root.popup-y;
         entries: [
             { id: "contact", title: root.saved ? @tr("Open in contacts") : @tr("Add to contacts"), hidden: !root.offered },
+            { id: "find", title: @tr("Find mail from this sender"), hidden: !root.sender || root.contact-address == "" },
             { id: "address", title: @tr("Copy email address"), group: 1 },
             { id: "mailbox", title: @tr("Copy name and email address"), group: 1 },
         ];
@@ -310,10 +314,15 @@ component PersonMenu {
             if id == "contact" {
                 if root.saved {
                     SenderContact.open(root.contact-address);
-                    root.contact-opened();
+                    root.left();
                 } else {
                     SenderContact.add(root.name, root.contact-address);
                 }
+                return;
+            }
+            if id == "find" {
+                SenderSearch.find(root.contact-address);
+                root.left();
                 return;
             }
             root.copy-text(id == "address" ? root.contact-address : EmailReader.mailbox-text(root.name, root.contact-address));
@@ -750,12 +759,13 @@ component MessageDetailsPopup {
             address: root.menu-person.address;
             offered: root.menu-person.offered;
             saved: root.menu-person.saved;
+            sender: root.menu-row == 0;
             compact: root.compact;
             popup-x: card.window-x;
             popup-y: card.window-y;
             copy-text(text) => { root.copy-text(text); }
-            // Contacts takes the reader's place.
-            contact-opened => { popup.close(); }
+            // Contacts or the list takes the reader's place.
+            left => { popup.close(); }
         }
     }
 }

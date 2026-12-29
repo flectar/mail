@@ -323,7 +323,7 @@ export component MailView inherits FocusScope {
         }
     }
 
-    function focus-search() {
+    public function focus-search() {
         root.focus-when-shown = false;
         root.folders-open = false;
         if root.single-pane && root.compact-page != "list" {
