@@ -2715,8 +2715,9 @@ msgstr "Kon de agenda niet exporteren: {}"
 #: ui/app.slint ui/calendar-subscriptions.slint ui/components/calendar.slint
 #: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
 #: ui/dialogs/calendar-event-dialog.slint
-#: ui/dialogs/calendar-files-dialog.slint ui/dialogs/settings-dialog.slint
-#: ui/menu-bar.slint
+#: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint
 msgid "Calendar"
 msgstr "Agenda"
 
@@ -4094,6 +4095,18 @@ msgid "Add a subject or message to the template."
 msgstr "Voeg een onderwerp of bericht toe aan het sjabloon."
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Save or close the event you're editing first."
+msgid "Save or close the template you're editing first."
+msgstr "Sla de afspraak die je bewerkt eerst op of sluit hem."
+
+#: ui/app.slint
+msgid ""
+"An encrypted message can't be saved as a template, as templates are stored "
+"unencrypted."
+msgstr ""
+
+#: ui/app.slint
 msgid "Email template saved."
 msgstr "E-mailsjabloon opgeslagen."
 
@@ -5159,6 +5172,12 @@ msgid "Delete this contact?"
 msgstr "Dit contact verwijderen?"
 
 #: ui/app.slint
+msgid ""
+"A template keeps only text. The message's formatting, pictures and files "
+"aren't included."
+msgstr ""
+
+#: ui/app.slint
 msgid "Mailbox startup failed"
 msgstr "Opstarten van postbus mislukt"
 
@@ -5442,6 +5461,116 @@ msgstr ""
 msgctxt "calendar color"
 msgid "Graphite"
 msgstr "Grafiet"
+
+#: ui/calendar-subscriptions.slint
+msgid "Published on the web"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "The server did not accept the username or app password."
+msgstr ""
+"De server heeft de gebruikersnaam of het appwachtwoord niet geaccepteerd."
+
+#: ui/calendar-subscriptions.slint
+#, fuzzy
+#| msgid "This event will be removed from your calendar."
+msgid "This address doesn't lead to a calendar."
+msgstr "Deze afspraak wordt uit je agenda verwijderd."
+
+#: ui/calendar-subscriptions.slint
+#, fuzzy
+#| msgid "This file is too large for a list of allowed senders."
+msgid ""
+"This calendar is too large for Flectar Mail. Look for one with fewer events."
+msgstr "Dit bestand is te groot voor een lijst met toegestane afzenders."
+
+#: ui/calendar-subscriptions.slint
+#, fuzzy
+#| msgid "Storage usage could not be calculated. Try again."
+msgid "The file of this calendar isn't complete. Try again later."
+msgstr "Opslaggebruik kon niet worden berekend. Probeer het opnieuw."
+
+#: ui/calendar-subscriptions.slint
+#, fuzzy
+#| msgid ""
+#| "The mail server didn't answer, so the change may not have been made. Try "
+#| "again later."
+msgid "The calendar's server didn't send the calendar. Try again later."
+msgstr ""
+"De mailserver heeft niet geantwoord, dus de wijziging is mogelijk niet "
+"doorgevoerd. Probeer het later opnieuw."
+
+#: ui/calendar-subscriptions.slint
+msgid ""
+"This address leads into a local network. Subscribe in Settings with the "
+"server's own address."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "This calendar can't be reached over a secure connection (https)."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+#, fuzzy
+#| msgid "Export a calendar"
+msgid "You already subscribe to this calendar."
+msgstr "Een agenda exporteren"
+
+#: ui/calendar-subscriptions.slint
+msgid ""
+"The address of this calendar isn't on this device any more. Remove the "
+"calendar and subscribe again."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Offline · retrying automatically"
+msgstr "Offline · wordt automatisch opnieuw geprobeerd"
+
+#: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
+msgid "Calendar sync error: {}"
+msgstr "Fout bij agendasynchronisatie: {}"
+
+#: ui/calendar-subscriptions.slint ui/components/account-status.slint
+#: ui/components/composer-actions.slint
+#: ui/dialogs/calendar-subscription-dialog.slint ui/views/files-view.slint
+msgid "Sign in again"
+msgstr "Opnieuw aanmelden"
+
+#: ui/calendar-subscriptions.slint
+#, fuzzy
+#| msgid "Show in calendar"
+msgid "Show the reminders in this calendar"
+msgstr "In agenda tonen"
+
+#: ui/calendar-subscriptions.slint ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Subscription"
+msgid "Calendar subscriptions"
+msgstr "Abonnement"
+
+#: ui/calendar-subscriptions.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid ""
+"Calendars published on the web, such as a team's games. They're read-only "
+"and stay on this device."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint ui/components/calendar.slint
+#, fuzzy
+#| msgid "Export a calendar"
+msgid "Subscribe to a calendar…"
+msgstr "Een agenda exporteren"
+
+#: ui/calendar-subscriptions.slint ui/dialogs/settings-dialog.slint
+msgid "Check now"
+msgstr "Nu controleren"
+
+#: ui/calendar-subscriptions.slint ui/calendars.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Reading the calendars…"
+msgstr "Agenda's lezen…"
 
 #: ui/calendars.slint
 msgid "Calendars of {}"
@@ -6325,11 +6454,6 @@ msgstr "{} · Wordt automatisch opnieuw geprobeerd"
 #: ui/components/account-status.slint ui/components/sidebar-controls.slint
 msgid "Account settings"
 msgstr "Accountinstellingen"
-
-#: ui/components/account-status.slint ui/components/composer-actions.slint
-#: ui/views/files-view.slint
-msgid "Sign in again"
-msgstr "Opnieuw aanmelden"
 
 #: ui/components/account-status.slint
 msgid "Try now"
@@ -7874,6 +7998,13 @@ msgstr "Vertalen naar"
 #: ui/components/composer-actions.slint ui/translation.slint
 msgid "Translating…"
 msgstr "Vertalen…"
+
+#: ui/components/composer-actions.slint ui/translation.slint
+#: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Translate with"
+msgid "Translate with Google"
+msgstr "Vertalen met"
 
 #: ui/components/composer-contact-menu.slint
 msgid "Directory"
@@ -10177,12 +10308,11 @@ msgstr "Accounts, aanmeldingen, handtekeningen, profielen en voorkeuren"
 msgid "End-to-end encrypted: not even Flectar Mail can read it"
 msgstr "End-to-end versleuteld: zelfs Flectar Mail kan het niet lezen"
 
-#: ui/device-sync.slint ui/dialogs/calendar-subscription-dialog.slint
+#: ui/device-sync.slint
 msgid "Subscribe"
 msgstr "Abonneren"
 
-#: ui/device-sync.slint ui/dialogs/calendar-details-dialog.slint
-#: ui/dialogs/settings-dialog.slint
+#: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "Subscription"
 msgstr "Abonnement"
 
@@ -10996,6 +11126,13 @@ msgid "Local"
 msgstr "Lokaal"
 
 #: ui/dialogs/calendar-details-dialog.slint
+#, fuzzy
+#| msgid "Subscription"
+msgctxt "a calendar on the web"
+msgid "Subscription"
+msgstr "Abonnement"
+
+#: ui/dialogs/calendar-details-dialog.slint
 msgid "CalDAV"
 msgstr "CalDAV"
 
@@ -11270,6 +11407,17 @@ msgstr "Wachtwoord"
 #| msgid "Could not reach the company directory. Try again."
 msgid "Couldn't reach the calendar's server. Try again later."
 msgstr "Kon het bedrijfsadresboek niet bereiken. Probeer het opnieuw."
+
+#: ui/dialogs/calendar-subscription-dialog.slint ui/link-services.slint
+msgid "Sign in"
+msgstr "Aanmelden"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#, fuzzy
+#| msgid "Subscribe"
+msgctxt "a calendar on the web"
+msgid "Subscribe"
+msgstr "Abonneren"
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Copy the sign-in link and open it in your browser."
@@ -13317,6 +13465,12 @@ msgid "Quit Flectar Mail"
 msgstr "Flectar Mail afsluiten"
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Keep running in the background"
+msgid "Hide Dock icon in the background"
+msgstr "Doorgaan op de achtergrond"
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Start automatically"
 msgstr "Automatisch starten"
 
@@ -13417,9 +13571,13 @@ msgstr ""
 "voorwaarden acties"
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid ""
+#| "translation translate languages foreign deepl microsoft azure "
+#| "libretranslate ai model ollama lm studio always never"
 msgid ""
-"translation translate languages foreign deepl microsoft azure libretranslate "
-"ai model ollama lm studio always never"
+"translation translate languages foreign deepl google microsoft azure "
+"libretranslate ai model ollama lm studio always never"
 msgstr ""
 "vertaling vertalen talen buitenlands deepl microsoft azure libretranslate ai "
 "model ollama lm studio altijd nooit"
@@ -13959,6 +14117,12 @@ msgid ""
 msgstr ""
 "Het venster sluiten verbergt Flectar Mail terwijl e-mail blijft "
 "synchroniseren. Open Flectar Mail opnieuw om het venster terug te brengen."
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Removes Flectar Mail from the Dock and app switcher while its windows are "
+"closed. Requires the menu bar icon."
+msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -16709,10 +16873,6 @@ msgid "Name you sign in with"
 msgstr "Naam waarmee je inlogt"
 
 #: ui/link-services.slint
-msgid "Sign in"
-msgstr "Aanmelden"
-
-#: ui/link-services.slint
 msgid "Sign in in the browser"
 msgstr "Aanmelden in de browser"
 
@@ -17748,6 +17908,21 @@ msgstr ""
 "training."
 
 #: ui/translation.slint
+#, fuzzy
+#| msgid ""
+#| "Microsoft Translator translates with your Azure Translator key and "
+#| "receives the text you translate. It doesn't store the text or use it for "
+#| "training."
+msgid ""
+"Google Translate works with your Cloud Translation API key and receives the "
+"text you translate. Google holds it in memory only while it translates, and "
+"doesn't share it or use it for training."
+msgstr ""
+"Microsoft Translator vertaalt met je Azure Translator-sleutel en ontvangt de "
+"tekst die je vertaalt. De tekst wordt niet opgeslagen en niet gebruikt voor "
+"training."
+
+#: ui/translation.slint
 msgid ""
 "Your LibreTranslate server, or libretranslate.com with a key, receives the "
 "text you translate."
@@ -17766,6 +17941,12 @@ msgstr ""
 #: ui/translation.slint
 msgid "Messages aren't translated."
 msgstr "Berichten worden niet vertaald."
+
+#: ui/translation.slint
+#, fuzzy
+#| msgid "Translate"
+msgid "Google Translate"
+msgstr "Vertalen"
 
 #: ui/translation.slint
 msgid "AI model"
@@ -18942,6 +19123,12 @@ msgid "Create event…"
 msgstr "Afspraak maken…"
 
 #: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Save as .eml…"
+msgid "Save as template…"
+msgstr "Opslaan als .eml…"
+
+#: ui/views/mail-reading-pane.slint
 msgid "Unsubscribe…"
 msgstr "Afmelden…"
 
@@ -19284,22 +19471,6 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Herstellen"
-
-#~ msgid "Reading the calendars…"
-#~ msgstr "Agenda's lezen…"
-
-#~ msgid "The server did not accept the username or app password."
-#~ msgstr ""
-#~ "De server heeft de gebruikersnaam of het appwachtwoord niet geaccepteerd."
-
-#~ msgid "Offline · retrying automatically"
-#~ msgstr "Offline · wordt automatisch opnieuw geprobeerd"
-
-#~ msgid "Calendar sync error: {}"
-#~ msgstr "Fout bij agendasynchronisatie: {}"
-
-#~ msgid "Check now"
-#~ msgstr "Nu controleren"
 
 #~ msgid "Could not attach the original's files: {}"
 #~ msgstr "Kon bestanden van het origineel niet toevoegen: {}"

@@ -2730,8 +2730,9 @@ msgstr "Kalendář se nepodařilo exportovat: {}"
 #: ui/app.slint ui/calendar-subscriptions.slint ui/components/calendar.slint
 #: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
 #: ui/dialogs/calendar-event-dialog.slint
-#: ui/dialogs/calendar-files-dialog.slint ui/dialogs/settings-dialog.slint
-#: ui/menu-bar.slint
+#: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint
 msgid "Calendar"
 msgstr "Kalendář"
 
@@ -4123,6 +4124,18 @@ msgid "Add a subject or message to the template."
 msgstr "Přidejte do šablony předmět nebo text zprávy."
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Save or close the event you're editing first."
+msgid "Save or close the template you're editing first."
+msgstr "Nejprve uložte nebo zavřete událost, kterou právě upravujete."
+
+#: ui/app.slint
+msgid ""
+"An encrypted message can't be saved as a template, as templates are stored "
+"unencrypted."
+msgstr ""
+
+#: ui/app.slint
 msgid "Email template saved."
 msgstr "Šablona e-mailu byla uložena."
 
@@ -5199,6 +5212,12 @@ msgid "Delete this contact?"
 msgstr "Smazat tento kontakt?"
 
 #: ui/app.slint
+msgid ""
+"A template keeps only text. The message's formatting, pictures and files "
+"aren't included."
+msgstr ""
+
+#: ui/app.slint
 msgid "Mailbox startup failed"
 msgstr "Spuštění poštovní schránky se nezdařilo"
 
@@ -5482,6 +5501,115 @@ msgstr ""
 msgctxt "calendar color"
 msgid "Graphite"
 msgstr "Grafitová"
+
+#: ui/calendar-subscriptions.slint
+msgid "Published on the web"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "The server did not accept the username or app password."
+msgstr "Server nepřijal uživatelské jméno ani heslo aplikace."
+
+#: ui/calendar-subscriptions.slint
+#, fuzzy
+#| msgid "This event will be removed from your calendar."
+msgid "This address doesn't lead to a calendar."
+msgstr "Tato událost bude z vašeho kalendáře odebrána."
+
+#: ui/calendar-subscriptions.slint
+#, fuzzy
+#| msgid "This file is too large for a list of allowed senders."
+msgid ""
+"This calendar is too large for Flectar Mail. Look for one with fewer events."
+msgstr "Tento soubor je pro seznam povolených odesílatelů příliš velký."
+
+#: ui/calendar-subscriptions.slint
+#, fuzzy
+#| msgid "Storage usage could not be calculated. Try again."
+msgid "The file of this calendar isn't complete. Try again later."
+msgstr "Využití úložiště se nepodařilo vypočítat. Zkuste to znovu."
+
+#: ui/calendar-subscriptions.slint
+#, fuzzy
+#| msgid ""
+#| "The mail server didn't answer, so the change may not have been made. Try "
+#| "again later."
+msgid "The calendar's server didn't send the calendar. Try again later."
+msgstr ""
+"Poštovní server neodpověděl, takže změna možná nebyla provedena. Zkuste to "
+"znovu později."
+
+#: ui/calendar-subscriptions.slint
+msgid ""
+"This address leads into a local network. Subscribe in Settings with the "
+"server's own address."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "This calendar can't be reached over a secure connection (https)."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+#, fuzzy
+#| msgid "Export a calendar"
+msgid "You already subscribe to this calendar."
+msgstr "Exportovat kalendář"
+
+#: ui/calendar-subscriptions.slint
+msgid ""
+"The address of this calendar isn't on this device any more. Remove the "
+"calendar and subscribe again."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Offline · retrying automatically"
+msgstr "Offline · automatické opakování"
+
+#: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
+msgid "Calendar sync error: {}"
+msgstr "Chyba synchronizace kalendáře: {}"
+
+#: ui/calendar-subscriptions.slint ui/components/account-status.slint
+#: ui/components/composer-actions.slint
+#: ui/dialogs/calendar-subscription-dialog.slint ui/views/files-view.slint
+msgid "Sign in again"
+msgstr "Přihlásit se znovu"
+
+#: ui/calendar-subscriptions.slint
+#, fuzzy
+#| msgid "Show in calendar"
+msgid "Show the reminders in this calendar"
+msgstr "Zobrazit v kalendáři"
+
+#: ui/calendar-subscriptions.slint ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Subscription"
+msgid "Calendar subscriptions"
+msgstr "Předplatné"
+
+#: ui/calendar-subscriptions.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid ""
+"Calendars published on the web, such as a team's games. They're read-only "
+"and stay on this device."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint ui/components/calendar.slint
+#, fuzzy
+#| msgid "Export a calendar"
+msgid "Subscribe to a calendar…"
+msgstr "Exportovat kalendář"
+
+#: ui/calendar-subscriptions.slint ui/dialogs/settings-dialog.slint
+msgid "Check now"
+msgstr "Zkontrolovat nyní"
+
+#: ui/calendar-subscriptions.slint ui/calendars.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Reading the calendars…"
+msgstr "Načítají se kalendáře…"
 
 #: ui/calendars.slint
 msgid "Calendars of {}"
@@ -6360,11 +6488,6 @@ msgstr "{} · Automatické opakování"
 #: ui/components/account-status.slint ui/components/sidebar-controls.slint
 msgid "Account settings"
 msgstr "Nastavení účtu"
-
-#: ui/components/account-status.slint ui/components/composer-actions.slint
-#: ui/views/files-view.slint
-msgid "Sign in again"
-msgstr "Přihlásit se znovu"
 
 #: ui/components/account-status.slint
 msgid "Try now"
@@ -7912,6 +8035,13 @@ msgstr "Přeložit do"
 #: ui/components/composer-actions.slint ui/translation.slint
 msgid "Translating…"
 msgstr "Překládání…"
+
+#: ui/components/composer-actions.slint ui/translation.slint
+#: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Translate with"
+msgid "Translate with Google"
+msgstr "Překládat pomocí"
 
 #: ui/components/composer-contact-menu.slint
 msgid "Directory"
@@ -10214,12 +10344,11 @@ msgstr "Účty, přihlášení, podpisy, profily a předvolby"
 msgid "End-to-end encrypted: not even Flectar Mail can read it"
 msgstr "Šifrováno end-to-end: ani Flectar Mail to nepřečte"
 
-#: ui/device-sync.slint ui/dialogs/calendar-subscription-dialog.slint
+#: ui/device-sync.slint
 msgid "Subscribe"
 msgstr "Předplatit"
 
-#: ui/device-sync.slint ui/dialogs/calendar-details-dialog.slint
-#: ui/dialogs/settings-dialog.slint
+#: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "Subscription"
 msgstr "Předplatné"
 
@@ -11022,6 +11151,13 @@ msgid "Local"
 msgstr "Místní"
 
 #: ui/dialogs/calendar-details-dialog.slint
+#, fuzzy
+#| msgid "Subscription"
+msgctxt "a calendar on the web"
+msgid "Subscription"
+msgstr "Předplatné"
+
+#: ui/dialogs/calendar-details-dialog.slint
 msgid "CalDAV"
 msgstr "CalDAV"
 
@@ -11297,6 +11433,17 @@ msgstr "Heslo"
 #| msgid "Could not reach the company directory. Try again."
 msgid "Couldn't reach the calendar's server. Try again later."
 msgstr "Firemní adresář nebyl dostupný. Zkuste to znovu."
+
+#: ui/dialogs/calendar-subscription-dialog.slint ui/link-services.slint
+msgid "Sign in"
+msgstr "Přihlásit se"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#, fuzzy
+#| msgid "Subscribe"
+msgctxt "a calendar on the web"
+msgid "Subscribe"
+msgstr "Předplatit"
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Copy the sign-in link and open it in your browser."
@@ -13345,6 +13492,12 @@ msgid "Quit Flectar Mail"
 msgstr "Ukončit aplikaci Flectar Mail"
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Keep running in the background"
+msgid "Hide Dock icon in the background"
+msgstr "Ponechat běžet na pozadí"
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Start automatically"
 msgstr "Spouštět automaticky"
 
@@ -13441,9 +13594,13 @@ msgstr ""
 "štítek označit přečtené hvězdička archiv koš spam nevyžádaná podmínky akce"
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid ""
+#| "translation translate languages foreign deepl microsoft azure "
+#| "libretranslate ai model ollama lm studio always never"
 msgid ""
-"translation translate languages foreign deepl microsoft azure libretranslate "
-"ai model ollama lm studio always never"
+"translation translate languages foreign deepl google microsoft azure "
+"libretranslate ai model ollama lm studio always never"
 msgstr ""
 "překlad překládat jazyky cizí deepl microsoft azure libretranslate ai model "
 "ollama lm studio vždy nikdy"
@@ -13977,6 +14134,12 @@ msgid ""
 msgstr ""
 "Zavřením okna se aplikace Flectar Mail skryje, zatímco synchronizace pošty "
 "pokračuje. Chcete-li okno znovu zobrazit, otevřete Flectar Mail."
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Removes Flectar Mail from the Dock and app switcher while its windows are "
+"closed. Requires the menu bar icon."
+msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -16734,10 +16897,6 @@ msgid "Name you sign in with"
 msgstr "Jméno, kterým se přihlašujete"
 
 #: ui/link-services.slint
-msgid "Sign in"
-msgstr "Přihlásit se"
-
-#: ui/link-services.slint
 msgid "Sign in in the browser"
 msgstr "Přihlásit se v prohlížeči"
 
@@ -17763,6 +17922,21 @@ msgstr ""
 "k trénování."
 
 #: ui/translation.slint
+#, fuzzy
+#| msgid ""
+#| "Microsoft Translator translates with your Azure Translator key and "
+#| "receives the text you translate. It doesn't store the text or use it for "
+#| "training."
+msgid ""
+"Google Translate works with your Cloud Translation API key and receives the "
+"text you translate. Google holds it in memory only while it translates, and "
+"doesn't share it or use it for training."
+msgstr ""
+"Microsoft Translator provádí překlad pomocí vašeho klíče služby Azure "
+"Translator a přijímá text, který překládáte. Text neukládá ani jej nepoužívá "
+"k trénování."
+
+#: ui/translation.slint
 msgid ""
 "Your LibreTranslate server, or libretranslate.com with a key, receives the "
 "text you translate."
@@ -17781,6 +17955,12 @@ msgstr ""
 #: ui/translation.slint
 msgid "Messages aren't translated."
 msgstr "Zprávy se nepřekládají."
+
+#: ui/translation.slint
+#, fuzzy
+#| msgid "Translate"
+msgid "Google Translate"
+msgstr "Přeložit"
 
 #: ui/translation.slint
 msgid "AI model"
@@ -18952,6 +19132,12 @@ msgid "Create event…"
 msgstr "Vytvořit událost…"
 
 #: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Save as .eml…"
+msgid "Save as template…"
+msgstr "Uložit jako .eml…"
+
+#: ui/views/mail-reading-pane.slint
 msgid "Unsubscribe…"
 msgstr "Odhlásit odběr…"
 
@@ -19296,21 +19482,6 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Obnovit"
-
-#~ msgid "Reading the calendars…"
-#~ msgstr "Načítají se kalendáře…"
-
-#~ msgid "The server did not accept the username or app password."
-#~ msgstr "Server nepřijal uživatelské jméno ani heslo aplikace."
-
-#~ msgid "Offline · retrying automatically"
-#~ msgstr "Offline · automatické opakování"
-
-#~ msgid "Calendar sync error: {}"
-#~ msgstr "Chyba synchronizace kalendáře: {}"
-
-#~ msgid "Check now"
-#~ msgstr "Zkontrolovat nyní"
 
 #~ msgid "Could not attach the original's files: {}"
 #~ msgstr "Soubory původní zprávy se nepodařilo přiložit: {}"

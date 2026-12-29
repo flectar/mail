@@ -2696,8 +2696,9 @@ msgstr "无法创建日历：{}"
 #: ui/app.slint ui/calendar-subscriptions.slint ui/components/calendar.slint
 #: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
 #: ui/dialogs/calendar-event-dialog.slint
-#: ui/dialogs/calendar-files-dialog.slint ui/dialogs/settings-dialog.slint
-#: ui/menu-bar.slint
+#: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint
 msgid "Calendar"
 msgstr "日历"
 
@@ -4018,6 +4019,18 @@ msgid "Add a subject or message to the template."
 msgstr "请为模板添加主题或正文。"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Save or close the event you're editing first."
+msgid "Save or close the template you're editing first."
+msgstr "请先保存或关闭您正在编辑的活动。"
+
+#: ui/app.slint
+msgid ""
+"An encrypted message can't be saved as a template, as templates are stored "
+"unencrypted."
+msgstr ""
+
+#: ui/app.slint
 msgid "Email template saved."
 msgstr "邮件模板已保存。"
 
@@ -5008,6 +5021,12 @@ msgid "Delete this contact?"
 msgstr "删除此联系人？"
 
 #: ui/app.slint
+msgid ""
+"A template keeps only text. The message's formatting, pictures and files "
+"aren't included."
+msgstr ""
+
+#: ui/app.slint
 msgid "Mailbox startup failed"
 msgstr "邮箱启动失败"
 
@@ -5283,6 +5302,111 @@ msgstr ""
 msgctxt "calendar color"
 msgid "Graphite"
 msgstr "石墨色"
+
+#: ui/calendar-subscriptions.slint
+msgid "Published on the web"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "The server did not accept the username or app password."
+msgstr "服务器未接受用户名或应用密码。"
+
+#: ui/calendar-subscriptions.slint
+#, fuzzy
+#| msgid "This event will be removed from your calendar."
+msgid "This address doesn't lead to a calendar."
+msgstr "此日程将从您的日历中移除。"
+
+#: ui/calendar-subscriptions.slint
+#, fuzzy
+#| msgid "This file is too large for a list of allowed senders."
+msgid ""
+"This calendar is too large for Flectar Mail. Look for one with fewer events."
+msgstr "此文件对于允许的发件人列表来说过大。"
+
+#: ui/calendar-subscriptions.slint
+#, fuzzy
+#| msgid "Storage usage could not be calculated. Try again."
+msgid "The file of this calendar isn't complete. Try again later."
+msgstr "无法计算存储用量，请重试。"
+
+#: ui/calendar-subscriptions.slint
+#, fuzzy
+#| msgid "Could not reach the company directory. Try again."
+msgid "The calendar's server didn't send the calendar. Try again later."
+msgstr "无法访问公司目录。请重试。"
+
+#: ui/calendar-subscriptions.slint
+msgid ""
+"This address leads into a local network. Subscribe in Settings with the "
+"server's own address."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "This calendar can't be reached over a secure connection (https)."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+#, fuzzy
+#| msgid "Edit calendar"
+msgid "You already subscribe to this calendar."
+msgstr "编辑日历"
+
+#: ui/calendar-subscriptions.slint
+msgid ""
+"The address of this calendar isn't on this device any more. Remove the "
+"calendar and subscribe again."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Offline · retrying automatically"
+msgstr "离线 · 正在自动重试"
+
+#: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
+msgid "Calendar sync error: {}"
+msgstr "日历同步错误：{}"
+
+#: ui/calendar-subscriptions.slint ui/components/account-status.slint
+#: ui/components/composer-actions.slint
+#: ui/dialogs/calendar-subscription-dialog.slint ui/views/files-view.slint
+msgid "Sign in again"
+msgstr "重新登录"
+
+#: ui/calendar-subscriptions.slint
+#, fuzzy
+#| msgid "Show in calendar"
+msgid "Show the reminders in this calendar"
+msgstr "在日历中显示"
+
+#: ui/calendar-subscriptions.slint ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Subscription"
+msgid "Calendar subscriptions"
+msgstr "订阅"
+
+#: ui/calendar-subscriptions.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid ""
+"Calendars published on the web, such as a team's games. They're read-only "
+"and stay on this device."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint ui/components/calendar.slint
+#, fuzzy
+#| msgid "Edit calendar"
+msgid "Subscribe to a calendar…"
+msgstr "编辑日历"
+
+#: ui/calendar-subscriptions.slint ui/dialogs/settings-dialog.slint
+msgid "Check now"
+msgstr "立即检查"
+
+#: ui/calendar-subscriptions.slint ui/calendars.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Reading the calendars…"
+msgstr "正在读取日历…"
 
 #: ui/calendars.slint
 msgid "Calendars of {}"
@@ -6127,11 +6251,6 @@ msgstr "{} · 正在自动重试"
 #: ui/components/account-status.slint ui/components/sidebar-controls.slint
 msgid "Account settings"
 msgstr "账户设置"
-
-#: ui/components/account-status.slint ui/components/composer-actions.slint
-#: ui/views/files-view.slint
-msgid "Sign in again"
-msgstr "重新登录"
 
 #: ui/components/account-status.slint
 msgid "Try now"
@@ -7634,6 +7753,13 @@ msgstr "翻译为"
 #: ui/components/composer-actions.slint ui/translation.slint
 msgid "Translating…"
 msgstr "正在翻译…"
+
+#: ui/components/composer-actions.slint ui/translation.slint
+#: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Translate with"
+msgid "Translate with Google"
+msgstr "翻译服务"
 
 #: ui/components/composer-contact-menu.slint
 msgid "Directory"
@@ -9905,12 +10031,11 @@ msgstr "账户、登录凭据、签名、配置文件和偏好设置"
 msgid "End-to-end encrypted: not even Flectar Mail can read it"
 msgstr "端到端加密：连 Flectar Mail 也无法读取"
 
-#: ui/device-sync.slint ui/dialogs/calendar-subscription-dialog.slint
+#: ui/device-sync.slint
 msgid "Subscribe"
 msgstr "订阅"
 
-#: ui/device-sync.slint ui/dialogs/calendar-details-dialog.slint
-#: ui/dialogs/settings-dialog.slint
+#: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "Subscription"
 msgstr "订阅"
 
@@ -10669,6 +10794,13 @@ msgid "Local"
 msgstr "本地"
 
 #: ui/dialogs/calendar-details-dialog.slint
+#, fuzzy
+#| msgid "Subscription"
+msgctxt "a calendar on the web"
+msgid "Subscription"
+msgstr "订阅"
+
+#: ui/dialogs/calendar-details-dialog.slint
 msgid "CalDAV"
 msgstr "CalDAV"
 
@@ -10933,6 +11065,17 @@ msgstr "密码"
 #| msgid "Could not reach the company directory. Try again."
 msgid "Couldn't reach the calendar's server. Try again later."
 msgstr "无法访问公司目录。请重试。"
+
+#: ui/dialogs/calendar-subscription-dialog.slint ui/link-services.slint
+msgid "Sign in"
+msgstr "登录"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#, fuzzy
+#| msgid "Subscribe"
+msgctxt "a calendar on the web"
+msgid "Subscribe"
+msgstr "订阅"
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Copy the sign-in link and open it in your browser."
@@ -12863,6 +13006,12 @@ msgid "Quit Flectar Mail"
 msgstr "退出 Flectar Mail"
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Keep running in the background"
+msgid "Hide Dock icon in the background"
+msgstr "在后台保持运行"
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Start automatically"
 msgstr "自动启动"
 
@@ -12959,8 +13108,8 @@ msgstr ""
 #| "translation translate languages foreign deepl libretranslate ai model "
 #| "ollama lm studio always never"
 msgid ""
-"translation translate languages foreign deepl microsoft azure libretranslate "
-"ai model ollama lm studio always never"
+"translation translate languages foreign deepl google microsoft azure "
+"libretranslate ai model ollama lm studio always never"
 msgstr "翻译 语言 外语 deepl libretranslate ai 模型 ollama lm studio 始终 从不"
 
 #: ui/dialogs/settings-dialog.slint
@@ -13445,6 +13594,12 @@ msgid ""
 msgstr ""
 "关闭窗口会隐藏 Flectar Mail，同时邮件继续同步。再次打开 Flectar Mail 即可恢复"
 "其窗口。"
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Removes Flectar Mail from the Dock and app switcher while its windows are "
+"closed. Requires the menu bar icon."
+msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -15967,10 +16122,6 @@ msgid "Name you sign in with"
 msgstr "登录时使用的名称"
 
 #: ui/link-services.slint
-msgid "Sign in"
-msgstr "登录"
-
-#: ui/link-services.slint
 msgid "Sign in in the browser"
 msgstr "在浏览器中登录"
 
@@ -16974,6 +17125,13 @@ msgstr ""
 
 #: ui/translation.slint
 msgid ""
+"Google Translate works with your Cloud Translation API key and receives the "
+"text you translate. Google holds it in memory only while it translates, and "
+"doesn't share it or use it for training."
+msgstr ""
+
+#: ui/translation.slint
+msgid ""
 "Your LibreTranslate server, or libretranslate.com with a key, receives the "
 "text you translate."
 msgstr ""
@@ -16991,6 +17149,12 @@ msgstr ""
 #: ui/translation.slint
 msgid "Messages aren't translated."
 msgstr "不翻译邮件。"
+
+#: ui/translation.slint
+#, fuzzy
+#| msgid "Translate"
+msgid "Google Translate"
+msgstr "翻译"
 
 #: ui/translation.slint
 msgid "AI model"
@@ -18152,6 +18316,12 @@ msgid "Create event…"
 msgstr "创建活动…"
 
 #: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Save search…"
+msgid "Save as template…"
+msgstr "保存搜索…"
+
+#: ui/views/mail-reading-pane.slint
 msgid "Unsubscribe…"
 msgstr "取消订阅…"
 
@@ -18496,21 +18666,6 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "还原"
-
-#~ msgid "Reading the calendars…"
-#~ msgstr "正在读取日历…"
-
-#~ msgid "The server did not accept the username or app password."
-#~ msgstr "服务器未接受用户名或应用密码。"
-
-#~ msgid "Offline · retrying automatically"
-#~ msgstr "离线 · 正在自动重试"
-
-#~ msgid "Calendar sync error: {}"
-#~ msgstr "日历同步错误：{}"
-
-#~ msgid "Check now"
-#~ msgstr "立即检查"
 
 #~ msgid "Could not attach the original's files: {}"
 #~ msgstr "无法添加原邮件的附件：{}"

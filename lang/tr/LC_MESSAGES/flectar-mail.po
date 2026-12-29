@@ -2762,8 +2762,9 @@ msgstr "Takvim oluşturulamadı: {}"
 #: ui/app.slint ui/calendar-subscriptions.slint ui/components/calendar.slint
 #: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
 #: ui/dialogs/calendar-event-dialog.slint
-#: ui/dialogs/calendar-files-dialog.slint ui/dialogs/settings-dialog.slint
-#: ui/menu-bar.slint
+#: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint
 msgid "Calendar"
 msgstr "Takvim"
 
@@ -4130,6 +4131,18 @@ msgid "Add a subject or message to the template."
 msgstr "Şablona bir konu veya ileti ekleyin."
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Save or close the event you're editing first."
+msgid "Save or close the template you're editing first."
+msgstr "Önce düzenlediğiniz etkinliği kaydedin veya kapatın."
+
+#: ui/app.slint
+msgid ""
+"An encrypted message can't be saved as a template, as templates are stored "
+"unencrypted."
+msgstr ""
+
+#: ui/app.slint
 msgid "Email template saved."
 msgstr "E-posta şablonu kaydedildi."
 
@@ -5177,6 +5190,12 @@ msgid "Delete this contact?"
 msgstr "Bu kişi silinsin mi?"
 
 #: ui/app.slint
+msgid ""
+"A template keeps only text. The message's formatting, pictures and files "
+"aren't included."
+msgstr ""
+
+#: ui/app.slint
 msgid "Mailbox startup failed"
 msgstr "Posta kutusu başlatılamadı"
 
@@ -5459,6 +5478,111 @@ msgstr ""
 msgctxt "calendar color"
 msgid "Graphite"
 msgstr "Grafit"
+
+#: ui/calendar-subscriptions.slint
+msgid "Published on the web"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "The server did not accept the username or app password."
+msgstr "Sunucu, kullanıcı adını veya uygulama parolasını kabul etmedi."
+
+#: ui/calendar-subscriptions.slint
+#, fuzzy
+#| msgid "This event will be removed from your calendar."
+msgid "This address doesn't lead to a calendar."
+msgstr "Bu etkinlik takviminizden kaldırılacak."
+
+#: ui/calendar-subscriptions.slint
+#, fuzzy
+#| msgid "This file is too large for a list of allowed senders."
+msgid ""
+"This calendar is too large for Flectar Mail. Look for one with fewer events."
+msgstr "Bu dosya, izin verilen gönderenler listesi için çok büyük."
+
+#: ui/calendar-subscriptions.slint
+#, fuzzy
+#| msgid "Storage usage could not be calculated. Try again."
+msgid "The file of this calendar isn't complete. Try again later."
+msgstr "Depolama kullanımı hesaplanamadı. Tekrar deneyin."
+
+#: ui/calendar-subscriptions.slint
+#, fuzzy
+#| msgid "Could not reach the company directory. Try again."
+msgid "The calendar's server didn't send the calendar. Try again later."
+msgstr "Şirket dizinine ulaşılamadı. Yeniden dene."
+
+#: ui/calendar-subscriptions.slint
+msgid ""
+"This address leads into a local network. Subscribe in Settings with the "
+"server's own address."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "This calendar can't be reached over a secure connection (https)."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+#, fuzzy
+#| msgid "Edit calendar"
+msgid "You already subscribe to this calendar."
+msgstr "Takvimi düzenle"
+
+#: ui/calendar-subscriptions.slint
+msgid ""
+"The address of this calendar isn't on this device any more. Remove the "
+"calendar and subscribe again."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Offline · retrying automatically"
+msgstr "Çevrimdışı · otomatik yeniden deneniyor"
+
+#: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
+msgid "Calendar sync error: {}"
+msgstr "Takvim eşitleme hatası: {}"
+
+#: ui/calendar-subscriptions.slint ui/components/account-status.slint
+#: ui/components/composer-actions.slint
+#: ui/dialogs/calendar-subscription-dialog.slint ui/views/files-view.slint
+msgid "Sign in again"
+msgstr "Yeniden oturum aç"
+
+#: ui/calendar-subscriptions.slint
+#, fuzzy
+#| msgid "Show in calendar"
+msgid "Show the reminders in this calendar"
+msgstr "Takvimde göster"
+
+#: ui/calendar-subscriptions.slint ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Subscription"
+msgid "Calendar subscriptions"
+msgstr "Abonelik"
+
+#: ui/calendar-subscriptions.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid ""
+"Calendars published on the web, such as a team's games. They're read-only "
+"and stay on this device."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint ui/components/calendar.slint
+#, fuzzy
+#| msgid "Edit calendar"
+msgid "Subscribe to a calendar…"
+msgstr "Takvimi düzenle"
+
+#: ui/calendar-subscriptions.slint ui/dialogs/settings-dialog.slint
+msgid "Check now"
+msgstr "Şimdi denetle"
+
+#: ui/calendar-subscriptions.slint ui/calendars.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Reading the calendars…"
+msgstr "Takvimler okunuyor…"
 
 #: ui/calendars.slint
 msgid "Calendars of {}"
@@ -6341,11 +6465,6 @@ msgstr "{} · otomatik yeniden deneniyor"
 #: ui/components/account-status.slint ui/components/sidebar-controls.slint
 msgid "Account settings"
 msgstr "Hesap ayarları"
-
-#: ui/components/account-status.slint ui/components/composer-actions.slint
-#: ui/views/files-view.slint
-msgid "Sign in again"
-msgstr "Yeniden oturum aç"
 
 #: ui/components/account-status.slint
 msgid "Try now"
@@ -7900,6 +8019,13 @@ msgstr "Şuna çevir"
 #: ui/components/composer-actions.slint ui/translation.slint
 msgid "Translating…"
 msgstr "Çevriliyor…"
+
+#: ui/components/composer-actions.slint ui/translation.slint
+#: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Translate with"
+msgid "Translate with Google"
+msgstr "Şununla çevir"
 
 #: ui/components/composer-contact-menu.slint
 msgid "Directory"
@@ -10214,12 +10340,11 @@ msgstr "Hesaplar, oturumlar, imzalar, profiller ve tercihler"
 msgid "End-to-end encrypted: not even Flectar Mail can read it"
 msgstr "Uçtan uca şifreli: Flectar Mail bile okuyamaz"
 
-#: ui/device-sync.slint ui/dialogs/calendar-subscription-dialog.slint
+#: ui/device-sync.slint
 msgid "Subscribe"
 msgstr "Abone ol"
 
-#: ui/device-sync.slint ui/dialogs/calendar-details-dialog.slint
-#: ui/dialogs/settings-dialog.slint
+#: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "Subscription"
 msgstr "Abonelik"
 
@@ -11023,6 +11148,13 @@ msgid "Local"
 msgstr "Yerel"
 
 #: ui/dialogs/calendar-details-dialog.slint
+#, fuzzy
+#| msgid "Subscription"
+msgctxt "a calendar on the web"
+msgid "Subscription"
+msgstr "Abonelik"
+
+#: ui/dialogs/calendar-details-dialog.slint
 msgid "CalDAV"
 msgstr "CalDAV"
 
@@ -11293,6 +11425,17 @@ msgstr "Parola"
 #| msgid "Could not reach the company directory. Try again."
 msgid "Couldn't reach the calendar's server. Try again later."
 msgstr "Şirket dizinine ulaşılamadı. Yeniden dene."
+
+#: ui/dialogs/calendar-subscription-dialog.slint ui/link-services.slint
+msgid "Sign in"
+msgstr "Oturum aç"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#, fuzzy
+#| msgid "Subscribe"
+msgctxt "a calendar on the web"
+msgid "Subscribe"
+msgstr "Abone ol"
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Copy the sign-in link and open it in your browser."
@@ -13330,6 +13473,12 @@ msgid "Quit Flectar Mail"
 msgstr "Flectar Mail'den çık"
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Keep running in the background"
+msgid "Hide Dock icon in the background"
+msgstr "Arka planda çalışmayı sürdür"
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Start automatically"
 msgstr "Otomatik başlat"
 
@@ -13433,8 +13582,8 @@ msgstr ""
 #| "translation translate languages foreign deepl libretranslate ai model "
 #| "ollama lm studio always never"
 msgid ""
-"translation translate languages foreign deepl microsoft azure libretranslate "
-"ai model ollama lm studio always never"
+"translation translate languages foreign deepl google microsoft azure "
+"libretranslate ai model ollama lm studio always never"
 msgstr ""
 "çeviri çevir diller yabancı deepl libretranslate ai model ollama lm studio "
 "her zaman asla"
@@ -13962,6 +14111,12 @@ msgid ""
 msgstr ""
 "Pencereyi kapatmak, posta eşitlenmeye devam ederken Flectar Mail'i gizler. "
 "Pencereyi geri getirmek için Flectar Mail'i yeniden açın."
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Removes Flectar Mail from the Dock and app switcher while its windows are "
+"closed. Requires the menu bar icon."
+msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -16673,10 +16828,6 @@ msgid "Name you sign in with"
 msgstr "Oturum açarken kullandığın ad"
 
 #: ui/link-services.slint
-msgid "Sign in"
-msgstr "Oturum aç"
-
-#: ui/link-services.slint
 msgid "Sign in in the browser"
 msgstr "Tarayıcıda oturum aç"
 
@@ -17717,6 +17868,13 @@ msgstr ""
 
 #: ui/translation.slint
 msgid ""
+"Google Translate works with your Cloud Translation API key and receives the "
+"text you translate. Google holds it in memory only while it translates, and "
+"doesn't share it or use it for training."
+msgstr ""
+
+#: ui/translation.slint
+msgid ""
 "Your LibreTranslate server, or libretranslate.com with a key, receives the "
 "text you translate."
 msgstr ""
@@ -17734,6 +17892,12 @@ msgstr ""
 #: ui/translation.slint
 msgid "Messages aren't translated."
 msgstr "İletiler çevrilmiyor."
+
+#: ui/translation.slint
+#, fuzzy
+#| msgid "Translate"
+msgid "Google Translate"
+msgstr "Çevir"
 
 #: ui/translation.slint
 msgid "AI model"
@@ -18914,6 +19078,12 @@ msgid "Create event…"
 msgstr "Etkinlik oluştur…"
 
 #: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Save search…"
+msgid "Save as template…"
+msgstr "Aramayı kaydet…"
+
+#: ui/views/mail-reading-pane.slint
 msgid "Unsubscribe…"
 msgstr "Abonelikten çık…"
 
@@ -19262,21 +19432,6 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Önceki boyuta getir"
-
-#~ msgid "Reading the calendars…"
-#~ msgstr "Takvimler okunuyor…"
-
-#~ msgid "The server did not accept the username or app password."
-#~ msgstr "Sunucu, kullanıcı adını veya uygulama parolasını kabul etmedi."
-
-#~ msgid "Offline · retrying automatically"
-#~ msgstr "Çevrimdışı · otomatik yeniden deneniyor"
-
-#~ msgid "Calendar sync error: {}"
-#~ msgstr "Takvim eşitleme hatası: {}"
-
-#~ msgid "Check now"
-#~ msgstr "Şimdi denetle"
 
 #~ msgid "Could not attach the original's files: {}"
 #~ msgstr "Özgün iletinin dosyaları eklenemedi: {}"
