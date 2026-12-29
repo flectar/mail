@@ -68,6 +68,13 @@ jobs:
       - name: Check the OHOS workspace formatting
         run: cargo fmt --manifest-path platform/ohos/Cargo.toml --all -- --check
 
+      - name: Check OHOS helper scripts
+        run: |
+          sh -n platform/ohos/scripts/build-hap.sh
+          sh -n platform/ohos/scripts/device-smoke.sh
+          python3 -m py_compile platform/ohos/scripts/profile-info.py platform/ohos/scripts/check-app.py platform/ohos/scripts/test_profile_info.py
+          python3 platform/ohos/scripts/test_profile_info.py
+
       - name: Clippy the OHOS workspace
         run: >-
           RUSTFLAGS="-D warnings" cargo clippy

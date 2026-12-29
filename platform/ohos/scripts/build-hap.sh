@@ -27,6 +27,14 @@
 #                   passwords) and applied by hap-sign-tool directly.
 #   SKIP_SIGN=1     Stop at the unsigned hap (build-only CI and pull-request
 #                   checks, which must never touch signing material).
+#   OHOS_MIN_API=60000022
+#                   Manifest min/target API override for testing older devices
+#                   (default 60100023, HarmonyOS 6.1.0(23)).
+#   OHOS_OMIT_PASTEBOARD=1
+#                   Omit READ_PASTEBOARD from a test build signed with a profile
+#                   whose ACLs don't grant it (install would otherwise fail).
+#   SKIP_RUST=1     Skip cargo and reuse the existing cdylib (ArkTS-only check;
+#                   do not install such a package on a device).
 #   SIGN_ONLY=1     Sign the package an earlier run with SKIP_SIGN=1 left in
 #                   build/, and build nothing. The workflow for AppGallery
 #                   signs in a job of its own this way, where no code of a
@@ -194,6 +202,12 @@ DEBUG_KEY_ALIAS="${DEBUG_KEY_ALIAS:-releasekey}"
 DEBUG_KEY_PWD="${DEBUG_KEY_PWD:-}"
 DEBUG_STORE_PWD="${DEBUG_STORE_PWD:-}"
 DEBUG_PWD_FILE="${DEBUG_PWD_FILE:-}"
+OHOS_MIN_API="${OHOS_MIN_API:-60100023}"
+case "$OHOS_MIN_API" in
+    ''|*[!0-9]*) die "OHOS_MIN_API must be an 8-digit HarmonyOS API value (got: $OHOS_MIN_API)" ;;
+esac
+[ "${#OHOS_MIN_API}" -eq 8 ] \
+    || die "OHOS_MIN_API must be an 8-digit HarmonyOS API value (got: $OHOS_MIN_API)"
 HVIGOR_LOG="$BUILD_DIR/hvigor.log"
 
 sign_tool() {
@@ -228,6 +242,8 @@ validity = profile.get("validity") or {}
 print(bundle_info.get("bundle-name") or profile.get("bundle-name", ""))
 print(profile.get("type", ""))
 print(validity.get("not-after", 0))
+print(",".join((profile.get("acls") or {}).get("allowed-acls") or []))
+print(",".join(profile.get("app-privilege-capabilities") or []))
 PY
     then
         PROFILE_STATUS=0
@@ -247,6 +263,8 @@ validate_profile() {
     CHECK_BUNDLE="$(printf '%s\n' "$CHECK_FIELDS" | sed -n '1p')"
     CHECK_PROFILE_TYPE="$(printf '%s\n' "$CHECK_FIELDS" | sed -n '2p')"
     CHECK_NOT_AFTER="$(printf '%s\n' "$CHECK_FIELDS" | sed -n '3p')"
+    SIGNING_PROFILE_ACLS="$(printf '%s\n' "$CHECK_FIELDS" | sed -n '4p')"
+    SIGNING_PROFILE_CAPS="$(printf '%s\n' "$CHECK_FIELDS" | sed -n '5p')"
     [ "$CHECK_BUNDLE" = "$BUNDLE" ] \
         || die "profile $CHECK_PROFILE is for '$CHECK_BUNDLE', not '$BUNDLE'"
     [ "$CHECK_PROFILE_TYPE" = "$CHECK_TYPE" ] \
@@ -344,6 +362,33 @@ if [ "${SKIP_SIGN:-0}" != "1" ]; then
     fi
 fi
 
+if [ "${SKIP_SIGN:-0}" != "1" ]; then
+    case ",${SIGNING_PROFILE_ACLS:-}," in
+        *,ohos.permission.READ_PASTEBOARD,*) ;;
+        *)
+            if [ "${RELEASE_SIGN:-0}" = "1" ]; then
+                die "release profile lacks ohos.permission.READ_PASTEBOARD in acls.allowed-acls; ask Huawei for the ACL again and regenerate the profile"
+            elif [ "${OHOS_OMIT_PASTEBOARD:-0}" = "1" ]; then
+                log "profile lacks READ_PASTEBOARD ACL; omitting it from this test build"
+            else
+                log "WARNING: profile lacks READ_PASTEBOARD ACL; install will fail unless OHOS_OMIT_PASTEBOARD=1 is set for a test build"
+            fi
+            ;;
+    esac
+    case ",${SIGNING_PROFILE_CAPS:-}," in
+        *,reminder_capability,*) ;;
+        *)
+            if grep -q 'PUBLISH_AGENT_REMINDER' "$PLATFORM_DIR/shell/entry/src/main/module.json5" 2>/dev/null; then
+                if [ "${RELEASE_SIGN:-0}" = "1" ]; then
+                    die "release profile lacks reminder_capability in app-privilege-capabilities; request Huawei's agent reminder capability and regenerate the profile"
+                else
+                    log "WARNING: module declares PUBLISH_AGENT_REMINDER but profile lacks reminder_capability; system event reminders will fail with 1700002"
+                fi
+            fi
+            ;;
+    esac
+fi
+
 if [ "${SIGN_ONLY:-0}" = 1 ]; then
     [ "${SKIP_SIGN:-0}" != 1 ] || die "SIGN_ONLY=1 and SKIP_SIGN=1 leave nothing to do"
     [ -f "$UNSIGNED" ] || die "SIGN_ONLY=1 found no package to sign: $UNSIGNED"
@@ -426,9 +471,13 @@ else
     export AR_aarch64_unknown_linux_ohos="$LLVM_BIN/llvm-ar"
     export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER="$CC_aarch64_unknown_linux_ohos"
 fi
-log "cargo build $PROFILE -p $CRATE $CARGO_TARGET_ARG $FEATURE_ARGS"
-( cd "$PLATFORM_DIR" && CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}" \
-    cargo build $CARGO_PROFILE_ARG $CARGO_TARGET_ARG -p "$CRATE" $FEATURE_ARGS )
+if [ "${SKIP_RUST:-0}" = "1" ]; then
+    log "SKIP_RUST=1: reusing the existing cdylib (ArkTS check only)"
+else
+    log "cargo build $PROFILE -p $CRATE $CARGO_TARGET_ARG $FEATURE_ARGS"
+    ( cd "$PLATFORM_DIR" && CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}" \
+        cargo build $CARGO_PROFILE_ARG $CARGO_TARGET_ARG -p "$CRATE" $FEATURE_ARGS )
+fi
 SO="$REPO_DIR/target/$SO_DIR/lib$LIB.so"
 [ -f "$SO" ] || die "cdylib not found: $SO"
 
@@ -603,9 +652,10 @@ else
     rm -rf "$RES_OUT"
     mkdir -p "$RES_OUT"
     python3 - "$RES_CFG" "$RES_OUT" <<'PY'
-import json, sys
+import json, os, sys
 config = json.load(open(sys.argv[1]))
 out = sys.argv[2]
+min_api = int(os.environ.get("OHOS_MIN_API", "60100023"))
 config.pop("compression", None)
 config["output"] = out
 config["ResourceTable"] = [f"{out}/ResourceTable.h", f"{out}/ResourceTable.ts"]
@@ -616,8 +666,8 @@ manifest = json.load(open(config["configPath"]))
 app = manifest["app"]
 app["compileSdkVersion"] = "6.1.0.105"
 app["compileSdkType"] = "HarmonyOS"
-app["targetAPIVersion"] = 60100023
-app["minAPIVersion"] = 60100023
+app["targetAPIVersion"] = min_api
+app["minAPIVersion"] = min_api
 app["apiReleaseType"] = "Release"
 with open(f"{out}/module.json", "w") as f:
     json.dump(manifest, f)
@@ -668,8 +718,9 @@ stage_notices "$STAGE/resources/rawfile"
 IDS_JSON="$(find "$SHELL_DIR/entry/build" -path '*ids_map/id_defined.json' 2>/dev/null | head -1)"
 [ -n "$IDS_JSON" ] || die "id_defined.json not found under the hvigor build output"
 python3 - "$STAGE/module.json" "$IDS_JSON" "$BUNDLE" <<'PY'
-import json, sys
+import json, os, sys
 path, ids_path, bundle_name = sys.argv[1], sys.argv[2], sys.argv[3]
+min_api = int(os.environ.get("OHOS_MIN_API", "60100023"))
 with open(ids_path) as f:
     records = json.load(f)["record"]
 ids = {f"{record['type']}:{record['name']}": int(record["id"], 16) for record in records}
@@ -681,6 +732,11 @@ module["virtualMachine"] = "ark13.0.1.0"
 module["deviceTypes"] = ["2in1", "tablet", "phone"]
 module.setdefault("libIsolation", True)
 permissions = module.setdefault("requestPermissions", [])
+if os.environ.get("OHOS_OMIT_PASTEBOARD") == "1":
+    permissions[:] = [
+        entry for entry in permissions
+        if entry.get("name") != "ohos.permission.READ_PASTEBOARD"
+    ]
 if not any(entry.get("name") == "ohos.permission.INTERNET" for entry in permissions):
     permissions.append({"name": "ohos.permission.INTERNET"})
 # The packing tool resolves `$string:` reasons through the resource table; the
@@ -695,8 +751,8 @@ app = manifest["app"]
 app["bundleName"] = bundle_name
 app["compileSdkVersion"] = "6.1.0.105"
 app["compileSdkType"] = "HarmonyOS"
-app["targetAPIVersion"] = 60100023
-app["minAPIVersion"] = 60100023
+app["targetAPIVersion"] = min_api
+app["minAPIVersion"] = min_api
 app["apiReleaseType"] = "Release"
 
 def put(target, field, key):

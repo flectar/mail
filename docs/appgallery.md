@@ -64,6 +64,10 @@ file outside the checkout. The pages are in
    carries only what was granted before it. Under **Profile**, choose **添加**,
    Flectar Mail, the type **发布** and the certificate, tick
    **受限ACL权限（HarmonyOS API9及以上）**, and download the `.p7b`.
+   Check the downloaded file with
+   `python3 platform/ohos/scripts/profile-info.py <profile.p7b> --require-pasteboard`;
+   `build-hap.sh` also refuses a release build whose profile lacks
+   `ohos.permission.READ_PASTEBOARD`.
 
 5. **Store Huawei's tools where the workflow can read them.** Huawei gives the
    Command Line Tools only to signed-in developers, and they may not be passed
