@@ -126,6 +126,8 @@ slint::slint! {
         callback searched(string);
         callback checked-mail();
         callback checked-all-mail();
+        callback open_message_in_browser();
+        in property <bool> browser-supported: true;
         init => {
             Palette.color-scheme = ColorScheme.light;
             ReaderUi.selected_sender = "Navigation sender";
@@ -172,6 +174,8 @@ slint::slint! {
             search_changed(query) => { root.searched(query); }
             check_mail_in_view => { root.checked-mail(); }
             sync_mail => { root.checked-all-mail(); }
+            browser_supported: root.browser-supported;
+            open_message_in_browser => { root.open_message_in_browser(); }
         }
     }
 
@@ -1480,6 +1484,53 @@ fn changed_keys_act_in_place_of_the_defaults() {
     assert_eq!(searched.borrow().as_str(), "e");
     chord(ui.window(), Key::Alt, "e");
     assert!(take().is_empty());
+}
+
+#[test]
+fn a_key_given_to_open_in_browser_is_for_the_open_message() {
+    use slint::platform::Key;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailViewKeyboardHarness::new().unwrap();
+    ui.global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(1200, 600));
+    ui.set_emails(ModelRc::new(VecModel::from(vec![message(1).email])));
+    ui.set_entries(ModelRc::new(VecModel::from(vec![message(1)])));
+    let browsed = Rc::new(Cell::new(0));
+    let count = browsed.clone();
+    ui.on_open_message_in_browser(move || count.set(count.get() + 1));
+    ui.show().unwrap();
+    ui.invoke_focus_list();
+    let press = || {
+        chord(ui.window(), Key::Alt, "b");
+        browsed.take()
+    };
+
+    // It comes without a key.
+    let shortcuts = ui.global::<Shortcuts>();
+    assert_eq!(shortcuts.get_open_in_browser().row_count(), 0);
+    assert_eq!(press(), 0);
+
+    shortcuts.set_open_in_browser(ModelRc::new(VecModel::from(vec![Shortcut {
+        keys: slint::Keys::from_parts(["Alt", "b"]).unwrap(),
+        character: false,
+    }])));
+    for place in ["the list", "the message"] {
+        assert_eq!(press(), 1, "from {place}");
+        // A draft has no such command, and neither does a phone.
+        ui.set_draft(true);
+        assert_eq!(press(), 0, "a draft, from {place}");
+        ui.set_draft(false);
+        ui.set_browser_supported(false);
+        assert_eq!(press(), 0, "on a phone, from {place}");
+        ui.set_browser_supported(true);
+        key(ui.window(), Key::Return);
+    }
+    ui.invoke_focus_list();
+    ui.set_reader_empty(true);
+    assert_eq!(press(), 0, "with no message open");
 }
 
 #[test]

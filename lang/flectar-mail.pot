@@ -16706,6 +16706,12 @@ msgid "Copy to…"
 msgstr ""
 
 #: ui/menu-bar.slint
+#: ui/shortcuts.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Open in browser"
+msgstr ""
+
+#: ui/menu-bar.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Show message source"
 msgstr ""
@@ -18442,10 +18448,6 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Print message"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "Open in browser"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint

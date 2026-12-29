@@ -669,6 +669,8 @@ export component MailView inherits FocusScope {
                 }
                 bulk_message_action(action) => { root.bulk_message_action(action); }
                 compose_message_action(action) => { root.compose_message_action(action); }
+                can-open-in-browser: root.browser_supported && root.has_selected && !ReaderUi.selected_is_draft;
+                open_message_in_browser => { root.open_message_in_browser(); }
                 toggle_mail_group(key) => { root.toggle_mail_group(key); }
                 open-mail-history => {
                     root.open-settings("Accounts");

@@ -47,6 +47,7 @@ actions! {
     "forward" => get_forward set_forward,
     "edit-as-new" => get_edit_as_new set_edit_as_new,
     "message-source" => get_message_source set_message_source,
+    "open-in-browser" => get_open_in_browser set_open_in_browser,
     "undo" => get_undo set_undo,
     "send-and-archive" => get_send_and_archive set_send_and_archive,
     "check-mail" => get_check_mail set_check_mail,
@@ -112,7 +113,7 @@ const SEND_AND_ARCHIVE: &str = "send-and-archive";
 const MOST_KEYS: usize = 4;
 
 /// Whether this build has the action: Quit is a Linux desktop's key, and
-/// tabs and message windows are a computer's.
+/// tabs, message windows and opening mail in a browser are a computer's.
 fn available(action: &str) -> bool {
     if action == "quit" {
         return cfg!(linux_desktop);
@@ -126,6 +127,7 @@ fn available(action: &str) -> bool {
                 | "next-tab"
                 | "previous-tab"
                 | "open-message-in-window"
+                | "open-in-browser"
         )
 }
 

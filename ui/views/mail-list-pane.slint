@@ -562,6 +562,9 @@ export component MailListPane inherits FocusScope {
     callback bulk_message_action(string);
     // Replies to, forwards or edits as new the open message.
     callback compose_message_action(string);
+    // The open message can show in a browser.
+    in property <bool> can-open-in-browser;
+    callback open_message_in_browser();
     callback toggle_mail_group(string);
     // Settings where an account's mail history is chosen.
     callback open-mail-history();
@@ -980,6 +983,11 @@ export component MailListPane inherits FocusScope {
                 MessageSource.show();
             }
         }
+    }
+    for shortcut in Shortcuts.open-in-browser : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.can-open-in-browser && root.mail-key(shortcut);
+        activated => { root.open_message_in_browser(); }
     }
 
     // Move to and Copy to open for what the other shortcuts act on.
