@@ -4536,6 +4536,17 @@ impl Core {
         self.files_db.release_cache_memory().await
     }
 
+    /// Give the space that deleted mail, events and files left in the stores
+    /// back to the disk for a moment, and say whether there is more. For when
+    /// no work is under way; it stops for anything to write.
+    pub async fn give_space_back(&self) -> Result<bool> {
+        let mut more = false;
+        for db in [&self.db, &self.calendar_db, &self.files_db] {
+            more |= db.give_space_back(foreground::watch()).await?;
+        }
+        Ok(more)
+    }
+
     /// Finish the rollback for an account whose process stopped after
     /// reserving its database id but before committing credentials. These rows
     /// are excluded from account lists and actor startup.

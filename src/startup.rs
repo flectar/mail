@@ -930,6 +930,30 @@ pub(crate) async fn load_startup_calendar_snapshot(
 /// caches and the allocator's free pages go back to the operating system.
 const IDLE_RELEASE_DELAY: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// The break between two goes at giving space back to the disk.
+const SPACE_BREAK: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Give the space that deleted mail left in the stores back to the disk, a
+/// little at a time. The core may close between two goes.
+async fn give_space_back(stores: &std::sync::Weak<flectar_mail_core::Core>) {
+    let mut gave = false;
+    while let Some(core) = stores.upgrade() {
+        match core.give_space_back().await {
+            Ok(true) => gave = true,
+            Ok(false) => break,
+            Err(error) => {
+                tracing::debug!(%error, "could not give a store's free space back");
+                break;
+            }
+        }
+        drop(core);
+        tokio::time::sleep(SPACE_BREAK).await;
+    }
+    if gave {
+        crate::memory::release_free_heap();
+    }
+}
+
 /// How the memory that work of the core freed goes back to the system.
 #[derive(Debug, PartialEq, Eq)]
 enum Release {
@@ -1084,6 +1108,7 @@ pub(crate) fn spawn_core_event_listener(
         // The launch filled them too.
         let mut release_at = Some(tokio::time::Instant::now() + IDLE_RELEASE_DELAY);
         let mut checks = Checks::default();
+        let mut giving_space = None;
         loop {
             let event = tokio::select! {
                 event = events.recv() => event,
@@ -1093,12 +1118,21 @@ pub(crate) fn spawn_core_event_listener(
                     // On its own task: the release waits behind any job
                     // still queued on a database thread.
                     let stores = stores.clone();
-                    tokio::spawn(async move {
+                    let gives_space = !giving_space
+                        .as_ref()
+                        .is_some_and(|giving: &tokio::task::JoinHandle<()>| !giving.is_finished());
+                    let released = tokio::spawn(async move {
                         if let Some(core) = stores.upgrade() {
                             let _ = core.release_cache_memory().await;
                         }
                         crate::memory::release_free_heap();
+                        if gives_space {
+                            give_space_back(&stores).await;
+                        }
                     });
+                    if gives_space {
+                        giving_space = Some(released);
+                    }
                     continue;
                 }
             };

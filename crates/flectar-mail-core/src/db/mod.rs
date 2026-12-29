@@ -9,6 +9,7 @@ pub mod migrations;
 pub mod repair;
 pub mod repo;
 pub mod snapshot;
+mod space;
 pub mod start_over;
 
 use crate::{
@@ -667,6 +668,12 @@ fn configured(mut conn: Connection, kind: StoreKind) -> Result<Connection> {
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
     add_search_text(&conn)?;
+    // A new store's file can shrink again (`space`). SQLite settles that with
+    // the first page it writes, which is the one that says there is a log.
+    let pages: i64 = conn.pragma_query_value(None, "page_count", |row| row.get(0))?;
+    if pages == 0 {
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+    }
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
