@@ -35,7 +35,7 @@ pub(crate) use layout_block::{LayoutPicture, paint_layout_block};
 use parley::layout::PositionedLayoutItem;
 pub(crate) use quotes::{
     Repeated, forget_messages as forget_opened_quotes, is_opened as quote_is_opened,
-    set_name as set_quote_name, set_opened as set_quote_opened, shows_alike,
+    set_names as set_quote_names, set_opened as set_quote_opened, shows_alike,
 };
 use semantics::*;
 #[cfg(feature = "gpu-renderer")]
@@ -125,6 +125,24 @@ const EMAIL_USER_AGENT_STYLE: &str = r#"
     width: 36px !important; height: 18px !important;
     margin: 12px 0 !important; border-radius: 9px !important;
     background-color: #dfe2e9 !important; cursor: pointer !important;
+  }
+  /* Other quotes say what they are. */
+  details[data-repeated] > summary:first-of-type > b {
+    all: unset !important;
+    display: block !important; box-sizing: border-box !important;
+    max-width: 100% !important; padding: 5px 12px !important;
+    border-radius: 14px !important;
+    background-color: #dfe2e9 !important; color: #4a5064 !important;
+    font: normal 13px/18px sans-serif !important;
+    letter-spacing: normal !important; word-spacing: normal !important;
+    text-transform: none !important; text-indent: 0 !important;
+    text-align: start !important; white-space: normal !important;
+    unicode-bidi: plaintext !important; cursor: pointer !important;
+  }
+  details[data-repeated="changed"] > summary:first-of-type,
+  details[data-repeated="missing"] > summary:first-of-type {
+    justify-content: flex-start !important; width: auto !important;
+    height: auto !important; background-color: transparent !important;
   }
   details[data-repeated] > summary:first-of-type > i {
     width: 4px !important; height: 4px !important; margin: 0 2px !important;
@@ -1116,9 +1134,11 @@ impl GpuEmailRenderer {
     }
 
     pub fn selected_text(&self) -> Option<String> {
-        self.email
-            .as_ref()
-            .and_then(|email| email.document.get_selected_text())
+        self.email.as_ref().and_then(|email| {
+            // The words of the button there are the interface's.
+            let button = quotes::words_of_button(&email.document);
+            email.document.get_selected_text_without(button)
+        })
     }
 
     pub fn has_selection(&self) -> bool {

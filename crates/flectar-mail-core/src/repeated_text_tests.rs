@@ -27,7 +27,10 @@ fn end_of(shown: &Body, earlier: &Body) -> RepeatedEnd {
             &mut end.text
         } else {
             &mut end.html
-        }) = Some(found.end);
+        }) = Some(QuotedEnd {
+            words: found.end,
+            quotes: Quotes::Same,
+        });
     }
     end
 }
@@ -40,7 +43,7 @@ fn words(text: &str) -> String {
 fn repeated(shown: &str, earlier: &str) -> String {
     end_of(&html(shown), &html(earlier))
         .html
-        .map(|end| end.to_string())
+        .map(|end| end.words.to_string())
         .unwrap_or_default()
 }
 
@@ -707,7 +710,10 @@ fn plain_text_repeats_through_its_quote_marks() {
     );
     let earlier = plain("Passt dir Dienstag?\n\n> Wann sehen wir uns?\n");
     assert_eq!(
-        end_of(&shown, &earlier).text.as_deref(),
+        end_of(&shown, &earlier)
+            .text
+            .map(|end| end.words)
+            .as_deref(),
         Some("Passt dir Dienstag? Wann sehen wir uns?")
     );
 }
@@ -741,6 +747,152 @@ fn a_message_shown_inside_another_is_no_quote() {
          <div class=\"{EMBEDDED_CLASS}\"><p>Attached mail</p></div>"
     );
     assert_eq!(repeated(&shown, QUESTION), words(QUESTION));
+}
+
+/// What the quote that all of `shown` ends with is to these messages, if it
+/// can fold and doesn't just repeat one.
+fn quotes(shown: &Body, earlier: &[&str]) -> Option<(String, Quotes)> {
+    let mut shown = Shown::new(shown.clone());
+    for (id, message) in (1..).zip(earlier) {
+        shown.compare(id, 0, html(message));
+    }
+    let before = MessagesBefore {
+        thread_id: 1,
+        date: 1,
+        number: 1,
+    };
+    let quoted = shown.finish(Some(before));
+    let (_, end) = quoted.others.into_iter().next()?;
+    assert_eq!(quoted.missing_in.is_some(), end.quotes == Quotes::NotHere);
+    Some((end.words.to_string(), end.quotes))
+}
+
+const ATTRIBUTION: &str = "<div>On Wed, Dec 23, 2026 at 10:05, Ben wrote:</div>";
+const OTHER: &str = "<p>The garden needs water every second evening in July.</p><p>Mia</p>";
+
+fn quoting(quoted: &str) -> Body {
+    html(&format!(
+        "<p>See my marks below</p><div class=\"gmail_quote\">{ATTRIBUTION}\
+         <blockquote>{quoted}</blockquote></div>"
+    ))
+}
+
+#[test]
+fn a_quote_with_changes_is_known() {
+    for changed in [
+        QUESTION.replace("Wednesday", "Thursday"),
+        QUESTION.replace("the station", "station"),
+        QUESTION.replace("walk", "walk (or run)"),
+        QUESTION.replace("Hello Ana,", "Hello Ana 👋,"),
+        format!("<p>Caution, this mail came from outside.</p>{QUESTION}"),
+        QUESTION.replace(
+            "the station",
+            "<a href=\"https://example.com\">https://example.com</a>",
+        ),
+    ] {
+        assert_eq!(
+            quotes(&quoting(&changed), &[OTHER, QUESTION]),
+            Some((words(&changed), Quotes::Changed)),
+            "{changed}"
+        );
+    }
+    // Above the message in the same mark, it stays on the screen.
+    let headed = html(&format!(
+        "<p>Yes</p><blockquote>{ATTRIBUTION}{QUESTION}</blockquote>"
+    ));
+    assert_eq!(quotes(&headed, &[QUESTION]), None);
+    assert_eq!(
+        end_of(&headed, &html(QUESTION))
+            .html
+            .unwrap()
+            .words
+            .as_ref(),
+        words(QUESTION)
+    );
+    // One that repeats a message is no other.
+    assert_eq!(quotes(&quoting(QUESTION), &[QUESTION]), None);
+    let changed = QUESTION.replace("Wednesday", "Thursday");
+    assert_eq!(quotes(&quoting(QUESTION), &[&changed, QUESTION]), None);
+}
+
+/// Someone can have written them.
+#[test]
+fn new_lines_in_a_quote_keep_it_open() {
+    let last = "<p>Ben</p>";
+    for changed in [
+        QUESTION.replace(last, "<p>Yes, Tuesday.</p><p>Ben</p>"),
+        QUESTION.replace(last, "<p>Ben</p><p>Fine</p>"),
+        QUESTION.replace(last, "<p>Ben</p><p>?</p>"),
+        QUESTION.replace(last, "<p>Ben</p><p><img src=\"cid:a\"></p>"),
+        QUESTION.replace("suit you?", "suit you? I can come on Tuesday only"),
+        QUESTION.replace(last, "<p>Ben</p><p>https://example.com/a</p>"),
+        // Most of it is new, and the question is here.
+        QUESTION.replace(
+            last,
+            &format!("{last}{}", "<p>We talked about this.</p>".repeat(20)),
+        ),
+    ] {
+        assert_eq!(quotes(&quoting(&changed), &[QUESTION]), None, "{changed}");
+    }
+}
+
+#[test]
+fn a_quote_of_no_message_here_is_known() {
+    let missing = Some((words(QUESTION), Quotes::NotHere));
+    for earlier in [&[][..], &[OTHER], &[OTHER, "<p>Yes, Tuesday.</p>"]] {
+        assert_eq!(quotes(&quoting(QUESTION), earlier), missing);
+    }
+    let text = plain("Yes\n\nAm 23.12.2026 um 10:05 schrieb Ben:\n> Passt dir Dienstag?\n> Ben\n");
+    let missing = Some(("Passt dir Dienstag? Ben".to_owned(), Quotes::NotHere));
+    assert_eq!(quotes(&text, &[OTHER]), missing);
+    // Nothing says that it is an answer, or it can be passed on.
+    let quote = |above: &str, quoted: &str| {
+        html(&format!(
+            "<p>Hi</p>{above}<blockquote>{quoted}</blockquote>"
+        ))
+    };
+    assert_eq!(quotes(&quote("", QUESTION), &[OTHER]), None);
+    let headed = format!("{HEADER}{QUESTION}");
+    assert_eq!(quotes(&quote(ATTRIBUTION, &headed), &[OTHER]), None);
+    let title = "<p>---------- Weitergeleitet ----------:</p>";
+    assert_eq!(quotes(&quote(title, QUESTION), &[OTHER]), None);
+    // The answer can stand in it.
+    let answered = format!("{QUESTION}<p>Yes, Tuesday.</p>");
+    for shown in [
+        format!("{ATTRIBUTION}<blockquote>{answered}</blockquote>"),
+        format!("<blockquote>{ATTRIBUTION}{answered}</blockquote>"),
+        format!(
+            "<p>Hi</p><div id=\"mail-editor-reference-message-container\">\
+             {ATTRIBUTION}{answered}</div>"
+        ),
+    ] {
+        assert_eq!(quotes(&html(&shown), &[OTHER]), None, "{shown}");
+        assert_eq!(quotes(&html(&shown), &[QUESTION]), None, "{shown}");
+    }
+}
+
+#[test]
+fn a_quote_with_text_beside_it_stays_open() {
+    let changed = QUESTION.replace("Wednesday", "Thursday");
+    for shown in [
+        format!("<p>Yes</p>{ATTRIBUTION}<blockquote>{changed}</blockquote><p>See you</p>"),
+        format!(
+            "<p>Yes</p><div class=\"gmail_quote\">{ATTRIBUTION}<blockquote>{changed}</blockquote>\
+             <p>See you</p></div>"
+        ),
+        format!(
+            "<p>Yes</p>{ATTRIBUTION}<blockquote><p>Hello</p></blockquote><p>Hi</p>\
+             <blockquote>{changed}</blockquote>"
+        ),
+        // Only a header stands above it, and no mark holds it.
+        format!("<p>Yes</p><div id=\"divRplyFwdMsg\">From: Ben</div>{changed}"),
+        format!(
+            "<p>Yes</p><div class=\"moz-forward-container\"><blockquote>{changed}</blockquote></div>"
+        ),
+    ] {
+        assert_eq!(quotes(&html(&shown), &[QUESTION]), None, "{shown}");
+        assert_eq!(quotes(&html(&shown), &[OTHER]), None, "{shown}");
+    }
 }
 
 /// A conversation: a message from Ben to the user, and one that quotes it.
@@ -822,10 +974,14 @@ impl Conversation {
         id
     }
 
-    /// The bodies compared with the second message's, the first one first.
-    fn compared(&self) -> Vec<i64> {
+    fn earlier(&self) -> EarlierMessages {
         let reply = self.reply();
         earlier_messages(&self.conn, reply.0, reply.1, &reply.2).unwrap()
+    }
+
+    /// The bodies compared with the second message's, the first one first.
+    fn compared(&self) -> Vec<i64> {
+        self.earlier().quoted
     }
 
     fn reply(&self) -> (i64, i64, HashSet<String>) {
@@ -1010,6 +1166,33 @@ fn little_is_read() {
     assert!(compared.contains(&half));
     assert!(!compared.contains(&other));
     assert!(compared.contains(&conversation.first));
+}
+
+/// Only then can a quote be told to be of none of them.
+#[test]
+fn a_conversation_is_known_where_all_of_it_is_here() {
+    let conversation = Conversation::new();
+    let first = conversation.earlier().all;
+    assert!(first.is_some() && first == conversation.earlier().all);
+    // One that nobody could answer with this counts, too.
+    conversation.set(conversation.first, "to_json", "[]");
+    conversation.set(conversation.first, "from_addr", "mia@example.com");
+    let earlier = conversation.earlier();
+    assert!(earlier.quoted.is_empty());
+    assert_eq!(earlier.others, [conversation.first]);
+    assert_eq!(earlier.all, first);
+    // Another one comes, and its body is still on the server at first.
+    let more = conversation.add(1500, "mia@example.com", OTHER);
+    let known = conversation.earlier().all;
+    assert!(known.is_some() && known != first);
+    conversation.set(more, "body_state", "none");
+    assert_eq!(conversation.earlier().all, None);
+    // It is after the reply.
+    conversation.set(more, "date", "3000");
+    assert_eq!(conversation.earlier().all, first);
+    let long = "x".repeat(MOST_BYTES + 1);
+    conversation.add(1501, "mia@example.com", &long);
+    assert_eq!(conversation.earlier().all, None);
 }
 
 fn reply(subject: &str, html: Option<&str>, text: Option<&str>) -> MessageDetail {

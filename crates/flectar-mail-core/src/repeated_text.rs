@@ -9,6 +9,11 @@
 //! that is stored on this device, from the start of a line of it to the end of
 //! one ([`same`]).
 //!
+//! A quote that repeats none, because it has changes or its message isn't
+//! here, can fold behind words that say so ([`changed`]), but only one that a
+//! mark holds which programs put around nothing else, and where nobody can
+//! have written between its lines or below it.
+//!
 //! **This only finds candidates.** The words don't say how they look or
 //! whether they show, so what is found here never decides alone that an end
 //! may fold. That takes the app, which has its engine work out the styles of
@@ -18,16 +23,18 @@ use crate::db::repo;
 use crate::db::repo::sender_identities::OwnAddresses;
 use crate::error::Result;
 use crate::mime::flowed::quote_marks;
-use crate::mime::{is_forward_subject, own_html};
+use crate::mime::{has_reply_prefix, is_forward_subject, own_html};
 use crate::models::{Address, MessageDetail};
 use crate::translate::document::{Element, Node, parse};
 use crate::{Core, InlineImageLimits};
+use changed::{Likeness, likeness};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod changed;
 mod same;
 mod words;
 
@@ -106,18 +113,54 @@ fn content(element: &Element) -> String {
     out
 }
 
-/// How a message ends where it repeats an earlier one, as
-/// [`ComparedText::as_str`] has it: the end of its HTML, and of its text.
+/// What a quote at the end of a message is to the messages before it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Quotes {
+    /// It repeats one of them.
+    #[default]
+    Same,
+    /// It has one of them with changes.
+    Changed,
+    /// It has none of them.
+    NotHere,
+}
+
+/// The quote that a message ends with.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct QuotedEnd {
+    /// As [`ComparedText::as_str`] has it.
+    pub words: Arc<str>,
+    pub quotes: Quotes,
+}
+
+/// How a message ends where it quotes: the end of its HTML, and of its text.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RepeatedEnd {
-    pub html: Option<Arc<str>>,
-    pub text: Option<Arc<str>>,
-    /// The messages it repeats.
+    pub html: Option<QuotedEnd>,
+    pub text: Option<QuotedEnd>,
+    /// The messages it quotes.
     pub messages: Vec<Quoted>,
+    /// The conversation in which there is no such message.
+    pub missing_in: Option<MessagesBefore>,
     /// The look that the app compared both in, in its own terms.
     pub look: u64,
     /// The body that ends so, as the app shows it, in its own terms.
     pub shown: u64,
+}
+
+impl RepeatedEnd {
+    pub fn is_none(&self) -> bool {
+        self.html.is_none() && self.text.is_none()
+    }
+}
+
+/// The messages of a conversation before one of them, as they were.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MessagesBefore {
+    thread_id: i64,
+    date: i64,
+    /// Tells its messages from others.
+    number: u64,
 }
 
 /// A message that another repeats.
@@ -210,6 +253,9 @@ pub struct Candidate {
     pub message: Quoted,
     /// How the version ends, as [`ComparedText::as_str`] has it.
     pub end: Arc<str>,
+    /// The quote that this is, or is a part of, where nobody wrote anything
+    /// beside it. That has changes if this shows in another way.
+    pub changed: Option<Arc<str>>,
     reply: Arc<Body>,
     earlier: Arc<Body>,
 }
@@ -228,11 +274,42 @@ impl Candidate {
     }
 }
 
+/// What the earlier messages tell of how a message ends.
+#[derive(Clone, Debug, Default)]
+pub struct QuotedMessages {
+    pub candidates: Vec<Candidate>,
+    /// The ends that repeat no message as it is, and whether each is the plain
+    /// text's. A candidate for the same text is only a part of it.
+    pub others: Vec<(bool, QuotedEnd)>,
+    /// The messages that these have with changes.
+    pub changed: Vec<Quoted>,
+    pub missing_in: Option<MessagesBefore>,
+}
+
 /// One version of the message, with what is compared of it.
 struct Version {
     plain: bool,
     text: ComparedText,
     words: Vec<same::Word>,
+    /// Where all of it is one quote and nobody wrote beside it.
+    clear: Option<usize>,
+    /// The message that this has with changes.
+    changed: Option<Quoted>,
+    /// None of the messages has anything to do with it so far.
+    missing: bool,
+}
+
+impl Version {
+    /// The quote says whom it is from, and it looks neither like something
+    /// passed on nor as if the answer could stand in it. Only then can one be
+    /// told that its message isn't here.
+    fn is_of_a_message(&self) -> bool {
+        self.clear.is_some_and(|start| {
+            self.text.has_attribution(start)
+                && !self.text.begins_with_header(start)
+                && !self.text.can_hold_answers(start)
+        })
+    }
 }
 
 /// The message in the versions that are compared, and what was found for each.
@@ -249,7 +326,10 @@ impl Shown {
         let version = |plain, text| Version {
             plain,
             words: same::words(&text),
+            clear: text.clear_quote(),
             text,
+            changed: None,
+            missing: true,
         };
         Self {
             versions: html
@@ -262,6 +342,21 @@ impl Shown {
         }
     }
 
+    /// Only looks whether the message has to do with a quote here.
+    fn compare_other(&mut self, earlier: &Body) {
+        let Some(text) = earlier.shown().and_then(Written::words) else {
+            return;
+        };
+        let words = same::words(&text);
+        let other = same::Words::new(&text, &words);
+        for version in self.versions.iter_mut().filter(|version| version.missing) {
+            let own = same::Words::new(&version.text, &version.words);
+            version.missing = version
+                .clear
+                .is_some_and(|start| likeness(&own, start, &other) == Likeness::Unlike);
+        }
+    }
+
     fn compare(&mut self, id: i64, body: u64, earlier: Body) {
         let Some(text) = earlier.shown().and_then(Written::words) else {
             return;
@@ -270,7 +365,7 @@ impl Shown {
         let other = same::Words::new(&text, &words);
         let earlier = Arc::new(earlier);
         let mut steps = 0;
-        for version in &self.versions {
+        for version in &mut self.versions {
             let (plain, own) = (version.plain, &version.text);
             if self.found.iter().any(|found| found.plain == plain) {
                 continue;
@@ -285,6 +380,25 @@ impl Shown {
                 same::same_words(&compared, start, &other, &mut steps, same_picture)
                     .map(|same| (start, same))
             });
+            if let Some(clear) = version.clear {
+                let is_same = found.as_ref().is_some_and(|&(start, _)| start == clear);
+                let like = if is_same {
+                    version.changed = None;
+                    Likeness::Mixed
+                } else if version.changed.is_none() || version.missing {
+                    likeness(&compared, clear, &other)
+                } else {
+                    Likeness::Mixed
+                };
+                version.missing &= like == Likeness::Unlike;
+                if like == Likeness::Changed && version.changed.is_none() {
+                    version.changed = Some(Quoted {
+                        id,
+                        body,
+                        whole: false,
+                    });
+                }
+            }
             self.found.extend(found.map(|(start, same)| Candidate {
                 plain,
                 message: Quoted {
@@ -293,10 +407,62 @@ impl Shown {
                     whole: same.is_whole(),
                 },
                 end: Arc::from(&own.text[start..]),
+                changed: None,
                 reply: Arc::clone(&self.body),
                 earlier: Arc::clone(&earlier),
             }));
         }
+    }
+
+    /// What was found, with what none of the messages `before` has, where all
+    /// of them were compared.
+    fn finish(mut self, before: Option<MessagesBefore>) -> QuotedMessages {
+        let mut quoted = QuotedMessages::default();
+        for version in &self.versions {
+            let candidate = self
+                .found
+                .iter_mut()
+                .find(|found| found.plain == version.plain);
+            let words = version.clear.map(|start| &version.text.as_str()[start..]);
+            // With only the line above it in the same mark, or something else
+            // that stays on the screen.
+            let same_message = candidate.filter(|candidate| {
+                words == Some(&*candidate.end)
+                    || version
+                        .changed
+                        .is_some_and(|changed| changed.id == candidate.message.id)
+            });
+            if let Some(candidate) = same_message {
+                candidate.changed = words.map(Arc::from);
+                continue;
+            }
+            let candidate = self.found.iter().find(|found| found.plain == version.plain);
+            let quotes = if let Some(changed) = version.changed {
+                quoted.changed.push(changed);
+                Quotes::Changed
+            } else if candidate.is_none()
+                && version.missing
+                && version.is_of_a_message()
+                && before.is_some()
+            {
+                quoted.missing_in = before;
+                Quotes::NotHere
+            } else {
+                continue;
+            };
+            let words = Arc::from(words.unwrap_or_default());
+            quoted
+                .others
+                .push((version.plain, QuotedEnd { words, quotes }));
+        }
+        quoted.candidates = self.found;
+        quoted
+    }
+
+    fn can_be_missing(&self) -> bool {
+        self.versions
+            .iter()
+            .any(|version| version.missing && version.is_of_a_message())
     }
 
     /// Whether the quoted message was found, in the HTML where there is one.
@@ -371,15 +537,49 @@ fn lower(email: &str) -> String {
     email.trim().to_lowercase()
 }
 
-/// The earlier messages of the conversation that `recipients` may be sent the
-/// quote of, the newest first, and no more than may be read. It reads how long
-/// their bodies are, and not the bodies.
+/// The messages of a conversation before another one.
+struct EarlierMessages {
+    /// Those that may be quoted, the newest first, and no more than may be
+    /// read.
+    quoted: Vec<i64>,
+    others: Vec<i64>,
+    /// All of them, where each is on this device and can be read.
+    all: Option<MessagesBefore>,
+}
+
+/// The number of the messages in a conversation before `date`, and what tells
+/// them from others. Another one can come later, or its body.
+fn messages_before(
+    conn: &Connection,
+    thread_id: i64,
+    date: i64,
+) -> Result<(usize, MessagesBefore)> {
+    let messages = conn
+        .prepare_cached(
+            "SELECT id, body_state = 'cached' FROM messages
+             WHERE thread_id = ?1 AND date < ?2 AND is_draft = 0 ORDER BY id",
+        )?
+        .query_map([thread_id, date], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(i64, bool)>>>()?;
+    let mut hasher = DefaultHasher::new();
+    messages.hash(&mut hasher);
+    let before = MessagesBefore {
+        thread_id,
+        date,
+        number: hasher.finish(),
+    };
+    Ok((messages.len(), before))
+}
+
+/// The earlier messages of the conversation, and which of them `recipients`
+/// may be sent the quote of. It reads how long their bodies are, and not the
+/// bodies.
 fn earlier_messages(
     conn: &Connection,
     thread_id: i64,
     date: i64,
     recipients: &HashSet<String>,
-) -> Result<Vec<i64>> {
+) -> Result<EarlierMessages> {
     let addresses = |json: Option<String>| -> HashSet<String> {
         json.and_then(|json| serde_json::from_str::<Vec<Address>>(&json).ok())
             .unwrap_or_default()
@@ -412,8 +612,13 @@ fn earlier_messages(
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let (count, all) = messages_before(conn, thread_id, date)?;
     if earlier.is_empty() {
-        return Ok(Vec::new());
+        return Ok(EarlierMessages {
+            quoted: Vec::new(),
+            others: Vec::new(),
+            all: (count == 0).then_some(all),
+        });
     }
     let writers: HashSet<String> = earlier
         .iter()
@@ -421,7 +626,7 @@ fn earlier_messages(
         .collect();
     let own = repo::sender_identities::own_addresses_of_all(conn)?;
     let mut left = MOST_BYTES;
-    Ok(earlier
+    let quoted: Vec<i64> = earlier
         .iter()
         .filter(|message| message.is_answered_by(recipients, &writers, &own))
         .filter(|message| {
@@ -431,7 +636,16 @@ fn earlier_messages(
         })
         .take(EARLIER_BODIES)
         .map(|message| message.id)
-        .collect())
+        .collect();
+    let bytes = earlier
+        .iter()
+        .fold(0_usize, |all, message| all.saturating_add(message.bytes));
+    let others = earlier.iter().map(|message| message.id);
+    Ok(EarlierMessages {
+        others: others.filter(|id| !quoted.contains(id)).collect(),
+        all: (count == earlier.len() && bytes <= MOST_BYTES).then_some(all),
+        quoted,
+    })
 }
 
 fn stored_body(conn: &Connection, message_id: i64) -> Result<Option<Body>> {
@@ -455,6 +669,8 @@ pub struct ReplyBody {
     thread_id: i64,
     date: i64,
     recipients: HashSet<String>,
+    /// Its subject says that it answers a message.
+    answers: bool,
     body: Body,
 }
 
@@ -478,6 +694,7 @@ impl ReplyBody {
         quotes.then(|| Self {
             thread_id: message.thread_id,
             date: message.date,
+            answers: has_reply_prefix(&message.subject),
             recipients: message
                 .to
                 .iter()
@@ -541,28 +758,43 @@ impl Core {
             .unwrap_or(false)
     }
 
+    /// Whether the conversation still has the messages that it had.
+    pub async fn is_as_before(&self, before: MessagesBefore) -> bool {
+        let now = self
+            .db
+            .read(move |conn| messages_before(conn, before.thread_id, before.date))
+            .await;
+        now.is_ok_and(|(_, now)| now == before)
+    }
+
     /// The earlier messages of its conversation, stored on this device, whose
     /// words a message ends with: at most one for each version of it. They are
-    /// candidates only, see the top of this file. It reads one body after the
-    /// other until it finds the quoted one, so nothing else that asks the
-    /// database waits long.
+    /// candidates only, see the top of this file. Where a quote repeats none of
+    /// them, it tells whether one of them has it otherwise. It reads one body
+    /// after the other until it finds the quoted one, so nothing else that
+    /// asks the database waits long.
     ///
     /// Nobody may have seen the messages yet ([`Core::are_read`]).
-    pub async fn quoted_messages(&self, reply: ReplyBody) -> Vec<Candidate> {
+    pub async fn quoted_messages(&self, reply: ReplyBody) -> QuotedMessages {
         let started = Instant::now();
         let ReplyBody {
             thread_id,
             date,
             recipients,
+            answers,
             body,
         } = reply;
         let earlier = self
             .db
             .read(move |conn| earlier_messages(conn, thread_id, date, &recipients))
-            .await
-            .unwrap_or_default();
-        if earlier.is_empty() {
-            return Vec::new();
+            .await;
+        let Ok(earlier) = earlier else {
+            return QuotedMessages::default();
+        };
+        // One that isn't on this device yet can be the one quoted.
+        let mut before = earlier.all.filter(|_| answers);
+        if earlier.quoted.is_empty() && before.is_none() {
+            return QuotedMessages::default();
         }
         // Its pictures stand in it, and a stored body only names them.
         let draws = body
@@ -570,14 +802,16 @@ impl Core {
             .as_deref()
             .is_some_and(|html| html.contains("\"data:"));
         let Ok(mut shown) = tokio::task::spawn_blocking(move || Shown::new(body)).await else {
-            return Vec::new();
+            return QuotedMessages::default();
         };
-        for (compared, id) in earlier.into_iter().enumerate() {
+        for (compared, id) in earlier.quoted.into_iter().enumerate() {
             if compared > 0 && started.elapsed() > LONGEST_SEARCH {
+                before = None;
                 break;
             }
             let Ok(Some(mut earlier)) = self.db.read(move |conn| stored_body(conn, id)).await
             else {
+                before = None;
                 continue;
             };
             let number = earlier.number();
@@ -591,13 +825,31 @@ impl Core {
             });
             match compared.await {
                 Ok(compared) => shown = compared,
-                Err(_) => return Vec::new(),
+                Err(_) => return QuotedMessages::default(),
             }
             if shown.is_found() {
                 break;
             }
         }
-        shown.found
+        for id in earlier.others {
+            if before.is_none() || !shown.can_be_missing() {
+                break;
+            }
+            let body = self.db.read(move |conn| stored_body(conn, id)).await;
+            let (Ok(Some(earlier)), true) = (body, started.elapsed() < LONGEST_SEARCH) else {
+                before = None;
+                break;
+            };
+            let compared = tokio::task::spawn_blocking(move || {
+                shown.compare_other(&earlier);
+                shown
+            });
+            match compared.await {
+                Ok(compared) => shown = compared,
+                Err(_) => return QuotedMessages::default(),
+            }
+        }
+        shown.finish(before)
     }
 }
 

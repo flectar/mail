@@ -102,6 +102,7 @@ fn text_under(
         };
         if metadata(node)
             || without == Some(id)
+            || quotes::is_words_of_button(document, node)
             // Text right inside a section has no box of its own to be hidden.
             || (!closed_sections && details::hidden_by_closed_section(document, id))
             || (!visible(node)
@@ -228,7 +229,7 @@ impl GpuEmailRenderer {
                 }
                 items.push(crate::ReaderItem {
                     name: if repeated {
-                        (&*quotes::name()).into()
+                        (&*quotes::name(&email.document, section)).into()
                     } else {
                         subtree_text(&email.document, id).into()
                     },

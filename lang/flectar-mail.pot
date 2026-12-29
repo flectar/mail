@@ -925,6 +925,16 @@ msgid "Details"
 msgstr ""
 
 #: ui/app.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Quoted text with changes"
+msgstr ""
+
+#: ui/app.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Quoted text that isn't in this conversation"
+msgstr ""
+
+#: ui/app.slint
 #: ui/components/email-composer.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Quoted text"

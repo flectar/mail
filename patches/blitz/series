@@ -59,4 +59,5 @@
 0060-text-without-spare-room.patch
 0067-boxes-on-device-pixels.patch
 0070-borders-that-touch-and-collapse.patch
+0071-selected-text-without-a-control.patch
 0090-svg-images-load-nothing.patch

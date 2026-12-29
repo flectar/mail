@@ -88,8 +88,7 @@ fn button(window: &slint::Window) -> Option<ItemRc> {
     ItemRc::new_root(inner.component()).visit_descendants(|item| {
         let named = item
             .accessible_string_property(AccessibleStringProperty::Label)
-            .as_deref()
-            == Some(NAME);
+            .is_some_and(|name| name.starts_with(NAME));
         if named && item.is_visible() {
             ControlFlow::Break(item.clone())
         } else {
@@ -153,6 +152,7 @@ fn the_button_has_a_name_a_state_the_keyboard_and_room_for_a_finger() {
         let quote = ReaderQuote {
             shown: true,
             open: false,
+            kind: 0,
             section: 3,
             x: 32.0,
             y: 60.0,
@@ -227,5 +227,21 @@ fn the_button_has_a_name_a_state_the_keyboard_and_room_for_a_finger() {
         );
         item.accessible_action(&AccessibilityAction::Expand);
         assert!(toggled.take().is_empty(), "it is open already");
+
+        // One that doesn't just repeat a message is called what it is.
+        for (kind, name) in [
+            (1, "Quoted text with changes"),
+            (2, "Quoted text that isn't in this conversation"),
+        ] {
+            reader.set_quote(ReaderQuote {
+                kind,
+                ..reader.get_quote()
+            });
+            settle();
+            assert_eq!(
+                state(AccessibleStringProperty::Label).as_deref(),
+                Some(name)
+            );
+        }
     }
 }

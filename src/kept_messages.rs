@@ -8,7 +8,7 @@ use crate::email_document::ScannedHtml;
 use crate::message_appearance::EmailAppearance;
 use crate::open_messages::{KeptOpenRow, OpenMessageSet, kept_open_rows};
 use crate::renderer::{PaintBackend, PaintExtent};
-use flectar_mail_core::repeated_text::RepeatedEnd;
+use flectar_mail_core::repeated_text::{QuotedEnd, RepeatedEnd};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// The space under a kept message's body inside its card.
@@ -209,9 +209,8 @@ pub(super) fn shown_end(
     message: &MailMessage,
     end: &RepeatedEnd,
     look: EmailAppearance,
-) -> Option<Arc<str>> {
+) -> Option<QuotedEnd> {
     if end.look != look.number()
-        || end.messages.is_empty()
         || end.shown != body_number(message.html.as_deref(), message.text.as_deref())
         || crate::translation::shown_html(i64::from(message.id)).is_some()
     {

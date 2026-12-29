@@ -481,7 +481,7 @@ pub(super) fn apply_email(
         .filter(|(id, _)| *id == email.id)
         .map(|(_, end)| end)
         .filter(|end| {
-            let compared = end.messages.is_empty() || end.look == look.number();
+            let compared = end.is_none() || end.look == look.number();
             if !compared {
                 // Other colors open what is folded, as in a message that shows.
                 renderer::set_quote_opened(email.id, true);

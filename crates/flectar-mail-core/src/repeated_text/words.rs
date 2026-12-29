@@ -162,6 +162,7 @@ enum Gap {
 pub struct Opened {
     line: bool,
     quote: bool,
+    clear: bool,
     /// A line stands at its left, as beside a quote.
     beside: bool,
     header: bool,
@@ -198,6 +199,18 @@ pub struct ComparedText {
     beside: Vec<bool>,
     /// One opened, and has no text yet.
     beside_opened: bool,
+    /// Where the text of the last one of them begins.
+    beside_from: usize,
+    /// How many of the open quotes have marks that programs put around nothing
+    /// but the message quoted.
+    clear: usize,
+    /// Where the first text in such a mark begins, and whether more stands
+    /// below the mark.
+    clear_from: Option<usize>,
+    clear_goes_on: bool,
+    /// It has the mark of a program in which people often answer within what
+    /// they quote.
+    can_hold_answers: bool,
     /// Where quotes begin, and where lines end.
     quote_starts: Vec<usize>,
     pub(super) line_ends: Vec<usize>,
@@ -256,6 +269,7 @@ impl ComparedText {
         if depth != self.quotes {
             self.quote_opened = depth > self.quotes;
             self.quotes = depth;
+            self.clear = depth;
         }
         self.push_text(line);
     }
@@ -283,7 +297,8 @@ impl ComparedText {
             }
             begins |= self.ends_header();
         }
-        if std::mem::take(&mut self.beside_opened) {
+        let beside_opened = std::mem::take(&mut self.beside_opened);
+        if beside_opened {
             self.header_lines = Some(0);
         }
         if let Some(last) = self.last
@@ -301,6 +316,14 @@ impl ComparedText {
         }
         if self.line_start {
             self.line_from = at;
+        }
+        if beside_opened {
+            self.beside_from = at;
+        }
+        if self.clear > 0 {
+            self.clear_from.get_or_insert(at);
+        } else {
+            self.clear_goes_on |= self.clear_from.is_some();
         }
         self.text.push_str(written);
         self.last = Some(c);
@@ -330,7 +353,13 @@ impl ComparedText {
             return false;
         }
         match self.beside.last_mut() {
-            Some(quote) => self.quotes += usize::from(!std::mem::replace(quote, true)),
+            Some(quote) if !*quote => {
+                *quote = true;
+                self.quotes += 1;
+                self.clear += 1;
+                self.clear_from.get_or_insert(self.beside_from);
+            }
+            Some(_) => {}
             None => self.after_header |= self.quotes == 0,
         }
         true
@@ -354,19 +383,16 @@ impl ComparedText {
         };
         let id = unprefixed(attribute("id").unwrap_or_default());
         let style = attribute("style").unwrap_or_default();
+        let can_hold_answers = matches!(
+            id,
+            "OLK_SRC_BODY_SECTION" | "mail-editor-reference-message-container"
+        );
+        self.can_hold_answers |= can_hold_answers;
+        let clear = name == "blockquote" || has_class(&["yahoo_quoted"]) || can_hold_answers;
         let opened = Opened {
             line: !is_inline(name),
-            quote: name == "blockquote"
-                || has_class(&[
-                    "flectar-quote",
-                    "gmail_quote",
-                    "gmail_quote_container",
-                    "yahoo_quoted",
-                ])
-                || matches!(
-                    id,
-                    "OLK_SRC_BODY_SECTION" | "mail-editor-reference-message-container"
-                ),
+            clear,
+            quote: clear || has_class(&["flectar-quote", "gmail_quote", "gmail_quote_container"]),
             header: matches!(id, "divRplyFwdMsg" | "appendonsend")
                 || (has_line(style, "border-top") && content().matches([':', '：']).count() >= 3),
             beside: name != "blockquote" && has_line(style, "border-left"),
@@ -383,6 +409,7 @@ impl ComparedText {
         }
         self.quotes += usize::from(opened.quote);
         self.quote_opened |= opened.quote;
+        self.clear += usize::from(opened.clear);
         if opened.beside {
             self.beside.push(false);
             self.beside_opened = true;
@@ -402,11 +429,14 @@ impl ComparedText {
         }
         if opened.quote {
             self.quotes -= 1;
+            self.clear -= usize::from(opened.clear);
             self.quote_opened = false;
             self.first_line = None;
         }
         if opened.beside {
-            self.quotes -= usize::from(self.beside.pop().unwrap_or_default());
+            let quote = usize::from(self.beside.pop().unwrap_or_default());
+            self.quotes -= quote;
+            self.clear -= quote;
             self.beside_opened = false;
             self.header_lines = None;
         }
@@ -437,6 +467,56 @@ impl ComparedText {
     pub(super) fn quotes(&self) -> impl Iterator<Item = usize> + '_ {
         let starts = self.quote_starts.iter().copied();
         starts.filter(|&start| self.is_quote(start))
+    }
+
+    /// The place from which on all of the message is a quote, and nobody wrote
+    /// anything beside it: a mark holds it that programs put around nothing
+    /// else, and no other text stands between two of them or below.
+    pub(super) fn clear_quote(&self) -> Option<usize> {
+        self.clear_from
+            .filter(|&start| !self.clear_goes_on && self.is_quote(start))
+    }
+
+    /// The lines from `start` on.
+    fn lines_from(&self, start: usize) -> impl Iterator<Item = &str> {
+        let ends = self.line_ends.iter().copied();
+        let ends = ends.filter(move |&end| end > start);
+        ends.chain([self.text.len()]).scan(start, |from, end| {
+            let line = self.text[*from..end].trim();
+            *from = end;
+            Some(line)
+        })
+    }
+
+    /// Whether the line right above the quote at `start`, or its first one,
+    /// says whom it is from, as programs write it above an answer.
+    pub(super) fn has_attribution(&self, start: usize) -> bool {
+        self.line_above(start).1.ends_with([':', '：'])
+            || self.lines_from(start).next().is_some_and(is_attribution)
+    }
+
+    /// The line right above the quote at `start`, and what stands above that.
+    fn line_above(&self, start: usize) -> (&str, &str) {
+        let above = self.text[..start].trim_end();
+        let from = self.line_ends.iter().rev().find(|&&end| end < above.len());
+        let (above, line) = above.split_at(from.copied().unwrap_or_default());
+        (above, line.trim())
+    }
+
+    /// Whether the quote at `start` can hold the answer to it. People who write
+    /// nothing above a quote answer in it, and the message is needed to tell
+    /// what they wrote.
+    pub(super) fn can_hold_answers(&self, start: usize) -> bool {
+        let (above, line) = self.line_above(start);
+        let says = |text: &str| text.contains(char::is_alphanumeric);
+        self.can_hold_answers || !says(above) && (!says(line) || line.ends_with([':', '：']))
+    }
+
+    /// Whether the quote at `start` begins with a header, as answers have it
+    /// and forwards, too.
+    pub(super) fn begins_with_header(&self, start: usize) -> bool {
+        let mut lines = self.lines_from(start).filter(|line| !is_title(line));
+        (0..3).all(|_| lines.next().is_some_and(is_header_line))
     }
 
     fn is_quote(&self, start: usize) -> bool {

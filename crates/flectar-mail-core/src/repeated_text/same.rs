@@ -16,7 +16,7 @@ const MOST_STARTS: usize = 64;
 const MOST_STEPS: usize = 1_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     /// Letters and numbers, with the signs that belong to a number.
     Letters,
     /// Signs that stand alone.
@@ -189,18 +189,31 @@ impl<'a> Words<'a> {
         Self { text, all }
     }
 
-    fn at(&self, index: usize) -> &'a str {
+    pub(super) fn len(&self) -> usize {
+        self.all.len()
+    }
+
+    /// The number of the first word from this place on.
+    pub(super) fn from(&self, start: usize) -> usize {
+        self.all.partition_point(|word| word.place.start < start)
+    }
+
+    pub(super) fn begins_line(&self, index: usize) -> bool {
+        self.all.get(index).is_some_and(|word| word.begins_line)
+    }
+
+    pub(super) fn at(&self, index: usize) -> &'a str {
         self.all
             .get(index)
             .map_or("", |word| &self.text.text[word.place.clone()])
     }
 
-    fn is(&self, index: usize, kind: Kind) -> bool {
+    pub(super) fn is(&self, index: usize, kind: Kind) -> bool {
         self.all.get(index).is_some_and(|word| word.kind == kind)
     }
 
     /// Whether this address stands in the message or behind its words.
-    fn knows(&self, sought: &str) -> bool {
+    pub(super) fn knows(&self, sought: &str) -> bool {
         let sought = address(sought);
         self.text.links.iter().any(|(_, link)| **link == *sought)
             || (0..self.all.len())
@@ -226,14 +239,14 @@ impl<'a> Words<'a> {
     }
 
     /// Whether signs begin a line there that mark it as quoted.
-    fn is_quote_mark(&self, index: usize) -> bool {
+    pub(super) fn is_quote_mark(&self, index: usize) -> bool {
         self.is(index, Kind::Signs)
             && self.all[index].begins_line
             && self.at(index).chars().all(|c| c == '>')
     }
 
     /// Whether a sign begins a line there as it does before an item.
-    fn is_bullet(&self, index: usize) -> bool {
+    pub(super) fn is_bullet(&self, index: usize) -> bool {
         self.is(index, Kind::Signs)
             && self.all[index].begins_line
             && self.at(index).chars().all(|c| "-*•·".contains(c))
@@ -254,7 +267,7 @@ impl<'a> Words<'a> {
     /// templates have it (`list:member:generic:footer` and `msg_footer`). It
     /// counts as one only with the list's own name in all of its places, so
     /// nothing else can stand in it.
-    fn after_footer(&self, index: usize) -> Option<usize> {
+    pub(super) fn after_footer(&self, index: usize) -> Option<usize> {
         let is_rule = |index| {
             let rule = self.at(index);
             rule.len() >= 40 && rule.bytes().all(|byte| byte == b'_')
@@ -352,7 +365,7 @@ pub(super) fn same_words(
     steps: &mut usize,
     same_picture: impl Fn(usize, usize) -> bool,
 ) -> Option<SameWords> {
-    let first = own.all.partition_point(|word| word.place.start < start);
+    let first = own.from(start);
     let begin = (first..own.all.len()).find(|&index| own.is(index, Kind::Letters))?;
     let sought = own.at(begin);
     // The last lines of what is quoted most often are those that repeat.

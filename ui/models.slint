@@ -947,9 +947,10 @@ export struct ReaderItem { name: string, url: string, kind: string, y: float, se
 export struct ReaderImage { x: float, y: float, width: float, height: float, alt: string, state: string }
 export struct ReaderCaret { x: float, y: float, height: float, valid: bool }
 export struct ReaderRect { x: float, y: float, width: float, height: float }
-// The button that opens the end of a message that repeats an earlier one, in
-// the body's coordinates. The body draws it, the interface makes it a button.
-export struct ReaderQuote { shown: bool, open: bool, section: int, x: float, y: float, width: float, height: float }
+// The button that opens the quote that a message ends with, in the body's
+// coordinates. The body draws it, the interface makes it a button. The kinds
+// are those of I18n.quoted-text().
+export struct ReaderQuote { shown: bool, open: bool, kind: int, section: int, x: float, y: float, width: float, height: float }
 export global EmailReader {
     in-out property <bool> available: false;
     in-out property <bool> body-pending: false;
