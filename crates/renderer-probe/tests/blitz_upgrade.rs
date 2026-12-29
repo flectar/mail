@@ -2415,6 +2415,27 @@ fn captions_sit_above_the_grid_outside_the_table_border() {
 }
 
 #[test]
+fn hidden_parts_of_a_cell_do_not_keep_it_wide() {
+    // CSS Display 3 §2.5: `display: none` leaves no boxes for the element and
+    // all below it, so the long word is all the cell holds, and breaks.
+    let word = "letters".repeat(40);
+    for hidden in [
+        "<div style='display:none'><b>more</b></div>",
+        "<table style='display:none'><tr><td>more</td></tr></table>",
+        "<div style='display:none;width:700px'>more</div>",
+        "<img style='display:none' width=700 height=10>",
+    ] {
+        let doc = document(&format!(
+            "<table style='border-spacing:0;max-width:100%;overflow-wrap:break-word'>
+             <tr><td id='a'>{word}{hidden}</td></tr></table>"
+        ));
+        let cell = node(&doc, "#a").final_layout().size;
+        close(cell.width, 400.0);
+        assert!(cell.height > 40.0, "the word takes several lines");
+    }
+}
+
+#[test]
 fn table_parts_outside_a_table_get_an_anonymous_table() {
     // CSS 2.1 §17.2.1: the rows of a table made `display: block` stack in an
     // anonymous table, and cells without a table share an anonymous row.
