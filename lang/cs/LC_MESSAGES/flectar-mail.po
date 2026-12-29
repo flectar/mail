@@ -881,7 +881,7 @@ msgstr "(událost bez názvu)"
 #. Someone else's, of which only the time shows.
 #: ui/app.slint
 msgid "Private event"
-msgstr "Soukromá akce"
+msgstr "Soukromá událost"
 
 #: ui/app.slint
 msgid "Recovered mail"
@@ -1264,7 +1264,7 @@ msgstr "Požádán o zaslání konceptu"
 
 #: ui/app.slint
 msgid "Listed rules"
-msgstr "Uvedená pravidla"
+msgstr "Vypsaná pravidla"
 
 #: ui/app.slint
 msgid "Counted the mail a rule matches"
@@ -1272,11 +1272,11 @@ msgstr "Spočítal počet e-mailů, které odpovídají pravidlu"
 
 #: ui/app.slint
 msgid "Wrote a rule for you to check"
-msgstr "Napsal jsem ti pravidlo ke kontrole"
+msgstr "Napsal pravidlo ke kontrole"
 
 #: ui/app.slint
 msgid "Wrote a change to a rule for you to check"
-msgstr "Napsal jsem změnu pravidla, kterou si můžete zkontrolovat"
+msgstr "Napsal změnu pravidla ke kontrole"
 
 #: ui/app.slint
 msgid "{} wrote this rule. Check it, and save it only if it's right."
@@ -1883,7 +1883,7 @@ msgstr "Nepodařilo se otevřít odkaz: {}"
 
 #: ui/app.slint
 msgid "This email link is too long to open."
-msgstr "Tento odkaz v e-mailu je příliš dlouhý na to, aby šel otevřít."
+msgstr "Tento e-mailový odkaz je příliš dlouhý na to, aby šel otevřít."
 
 #: ui/app.slint
 msgid "Too many email links are waiting to open."
@@ -1891,13 +1891,12 @@ msgstr "Příliš mnoho e-mailových odkazů čeká na otevření."
 
 #: ui/app.slint
 msgid "The email link will open when you close this."
-msgstr "Odkaz v e-mailu se otevře, jakmile toto zavřete."
+msgstr "E-mailový odkaz se otevře, jakmile toto zavřete."
 
 #: ui/app.slint
 msgid "The email link will open once this message's files are in."
 msgstr ""
-"Odkaz v e-mailu se zpřístupní, jakmile budou soubory z této zprávy k "
-"dispozici."
+"E-mailový odkaz se otevře, jakmile budou soubory z této zprávy načteny."
 
 #: ui/app.slint
 msgid "What you shared will open when you close this."
@@ -1910,7 +1909,7 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Attaching what you shared…"
-msgstr "Přikládám to, co jste sdílel…"
+msgstr "Přikládání toho, co jste sdíleli…"
 
 #: ui/app.slint
 msgid "Nothing you shared could be added to this message."
@@ -2405,14 +2404,14 @@ msgstr "Ukládání…"
 #: ui/app.slint
 msgid "{0} message saved."
 msgid_plural "{0} messages saved."
-msgstr[0] "Zpráva {0} uložena."
-msgstr[1] "Zprávy {0} uloženy."
-msgstr[2] "Zpráv {0} uloženo."
+msgstr[0] "{0} zpráva uložena."
+msgstr[1] "{0} zprávy uloženy."
+msgstr[2] "{0} zpráv uloženo."
 
 #: ui/app.slint
 msgid "{0} message could not be fetched: {1}"
 msgid_plural "{0} messages could not be fetched: {1}"
-msgstr[0] "Zprávu {0} se nepodařilo načíst: {1}"
+msgstr[0] "{0} zprávu se nepodařilo načíst: {1}"
 msgstr[1] "Nepodařilo se načíst {0} zprávy: {1}"
 msgstr[2] "Nepodařilo se načíst {0} zpráv: {1}"
 
@@ -2687,15 +2686,15 @@ msgstr "Žádné nové události k importu."
 msgid "Imported one event."
 msgid_plural "Imported {0} events."
 msgstr[0] "Byla importována jedna událost."
-msgstr[1] "Importovány {0} událostí."
+msgstr[1] "Importovány {0} události."
 msgstr[2] "Importováno {0} událostí."
 
 #: ui/app.slint ui/dialogs/calendar-files-dialog.slint
 msgid "{n} event can't be read and is left out"
 msgid_plural "{n} events can't be read and are left out"
-msgstr[0] "Událost {n} nelze přečíst, a proto je vynechána"
-msgstr[1] "Události {n} nelze načíst, a proto jsou vynechány"
-msgstr[2] "{n} událostí nelze přečíst a jsou vynechány"
+msgstr[0] "{n} událost nelze přečíst, a proto je vynechána"
+msgstr[1] "{n} události nelze načíst, a proto jsou vynechány"
+msgstr[2] "{n} událostí nelze přečíst, a proto je vynecháno"
 
 #: ui/app.slint
 msgid "No events found in this file."
@@ -2901,8 +2900,8 @@ msgstr ""
 #: ui/app.slint
 msgid "Changed by AI. Check it before you send it. Undo restores your text."
 msgstr ""
-"Upraveno pomocí umělé inteligence. Před odesláním zkontrolujte. Funkce Zpět "
-"obnoví váš text."
+"Upraveno pomocí umělé inteligence. Před odesláním zkontrolujte. Funkce "
+"Vrátit zpět obnoví váš text."
 
 #: ui/app.slint
 msgid "The AI server found nothing to change."
@@ -2912,7 +2911,8 @@ msgstr "Server s umělou inteligencí nenašel nic, co by bylo třeba změnit."
 msgid ""
 "Translated into {}. Check it before you send it. Undo restores your text."
 msgstr ""
-"Přeloženo do {}. Před odesláním to zkontrolujte. Funkce Zpět obnoví váš text."
+"Přeloženo do jazyka {}. Před odesláním zkontrolujte. Funkce Vrátit zpět "
+"obnoví váš text."
 
 #: ui/app.slint
 msgid "System language"
@@ -4038,7 +4038,7 @@ msgid ""
 "device are now in Drafts."
 msgstr ""
 "{} s vámi již není sdíleno. Neodeslané zprávy, které byly pouze v tomto "
-"zařízení, se nyní nacházejí v sekci Rozepsané."
+"zařízení, se nyní nacházejí v Konceptech."
 
 #: ui/app.slint
 msgid ""
@@ -4046,8 +4046,8 @@ msgid ""
 "device are now in Drafts. One of them may have been sent already."
 msgstr ""
 "Položka {} s vámi již není sdílena. Neodeslané zprávy, které byly uloženy "
-"pouze v tomto zařízení, se nyní nacházejí v sekci Rozepsané. Je možné, že "
-"jedna z nich již byla odeslána."
+"pouze v tomto zařízení, se nyní nacházejí v Konceptech. Je možné, že jedna z "
+"nich již byla odeslána."
 
 #: ui/app.slint ui/refused-recipients.slint
 msgid "Not delivered to {}"
@@ -4640,7 +4640,7 @@ msgid ""
 "This change waits for a connection. Once you are online again, resume it in "
 "Transfers."
 msgstr ""
-"Tato změna čeká na připojení. Jakmile budete znovu online, obnovte ji v "
+"Tato změna čeká na připojení. Jakmile budete znovu online, pokračujte v ní v "
 "sekci Přenosy."
 
 #: ui/app.slint
@@ -4715,15 +4715,16 @@ msgstr ""
 msgid ""
 "The storage has changed in the meantime. Dismiss this and make the change "
 "again."
-msgstr "Úložiště se mezitím změnilo. Odmítněte to a proveďte změnu znovu."
+msgstr ""
+"Úložiště se mezitím změnilo. Zavřete tuto položku a proveďte změnu znovu."
 
 #: ui/app.slint
 msgid ""
 "Files couldn't check what is in this folder now. Dismiss this and delete the "
 "folder while connected."
 msgstr ""
-"Aplikace Soubory momentálně nemůže zkontrolovat obsah této složky. Zavřete "
-"toto upozornění a složku smažte, zatímco jste připojeni."
+"Sekce Soubory nemohla zkontrolovat, co v této složce nyní je. Zavřete tuto "
+"položku a složku smažte, až budete připojeni."
 
 #: ui/app.slint
 msgid "The app was closed before the server answered."
@@ -6645,7 +6646,7 @@ msgstr ""
 
 #: ui/components/agent-access-page.slint
 msgid "Write rules"
-msgstr "Napište pravidla"
+msgstr "Psát pravidla"
 
 #: ui/components/agent-access-page.slint
 msgid ""
@@ -7313,11 +7314,11 @@ msgstr "MOJE KALENDÁŘE"
 
 #: ui/components/calendar.slint
 msgid "SUBSCRIPTIONS"
-msgstr "PŘEDPLATNÁ"
+msgstr "ODBĚRY"
 
 #: ui/components/calendar.slint
 msgid "Subscriptions"
-msgstr "Předplatné"
+msgstr "Odběry"
 
 #: ui/components/calendar.slint
 msgid "Hide {}"
@@ -8064,7 +8065,7 @@ msgstr "Překládání…"
 #: ui/components/composer-actions.slint ui/translation.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Translate with Google"
-msgstr "Překládat pomocí Google"
+msgstr "Přeložit pomocí Google"
 
 #: ui/components/composer-contact-menu.slint
 msgid "Directory"
@@ -11380,9 +11381,9 @@ msgstr "Exportovat"
 msgid "{n} event can't go to Outlook and stays on this device"
 msgid_plural "{n} events can't go to Outlook and stay on this device"
 msgstr[0] ""
-"Událost {n} se nemůže přenést do Outlooku a zůstává v tomto zařízení"
-msgstr[1] "Události {n} nelze přenést do Outlooku; zůstanou v tomto zařízení"
-msgstr[2] "Událostí {n} nelze přenést do Outlooku; zůstanou v tomto zařízení"
+"{n} událost se nemůže přenést do Outlooku a zůstává v tomto zařízení"
+msgstr[1] "{n} události nelze přenést do Outlooku; zůstanou v tomto zařízení"
+msgstr[2] "{n} událostí nelze přenést do Outlooku; zůstanou v tomto zařízení"
 
 #: ui/dialogs/calendar-files-dialog.slint
 msgid ""
@@ -11399,8 +11400,8 @@ msgid ""
 "guests and notes."
 msgstr ""
 "Toto zařízení obsahuje události z kalendáře Outlook, a to v rozmezí od "
-"přibližně 3 měsíců před okamžikem přidání zařízení až po zhruba jeden rok "
-"dopředu. Tyto události jsou uloženy v souboru ICS, včetně informací o "
+"přibližně 3 měsíců před okamžikem přidání kalendáře až po zhruba jeden rok "
+"dopředu. Tyto události se ukládají do souboru ICS, včetně informací o "
 "hostech a poznámkách."
 
 #: ui/dialogs/calendar-files-dialog.slint
@@ -11417,7 +11418,7 @@ msgstr "Přihlásit se k odběru kalendáře"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
 msgid "Address, such as webcal://… or https://…"
-msgstr "Adresa, například webcal://… nebo https://…"
+msgstr "Adresa, např. webcal://… nebo https://…"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
 msgid "Public holidays in…"
@@ -12347,20 +12348,20 @@ msgid ""
 "Signatures are saved even if you leave them off. Pictures and formatting "
 "don't show here."
 msgstr ""
-"Podpisy se ukládají, i když je neuvedete. Obrázky a formátování se zde "
+"Podpisy se uloží, i když je nezaškrtnete. Obrázky a formátování se zde "
 "nezobrazují."
 
 #: ui/dialogs/import-dialog.slint
 msgid "Use {0} for all messages from {1}"
-msgstr "Pro všechny zprávy od {1} použijte {0}"
+msgstr "Použít podpis {0} pro všechny zprávy z {1}"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Use {0} for new messages from {1}"
-msgstr "Použijte {0} pro nové zprávy od {1}"
+msgstr "Použít podpis {0} pro nové zprávy z {1}"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Use {0} for replies and forwards from {1}"
-msgstr "Pro odpovědi a přeposlané zprávy od {1} použijte {0}"
+msgstr "Použít podpis {0} pro odpovědi a přeposlání z {1}"
 
 #: ui/dialogs/import-dialog.slint
 msgid "All messages"
@@ -12511,8 +12512,8 @@ msgstr "Import byl zastaven. Opakovaný import stejné pošty doplní zbytek."
 msgid "Added one signature."
 msgid_plural "Added {n} signatures."
 msgstr[0] "Přidán jeden podpis."
-msgstr[1] "Přidat {n} podpisy."
-msgstr[2] "Přidat {n} podpisů."
+msgstr[1] "Přidány {n} podpisy."
+msgstr[2] "Přidáno {n} podpisů."
 
 #: ui/dialogs/import-dialog.slint
 msgid "Check one restored sender address in Settings before using it."
@@ -13595,7 +13596,7 @@ msgstr "Odpovězte pod otevřenou zprávou"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Format Markdown as you type"
-msgstr "Formátujte Markdown během psaní"
+msgstr "Formátovat Markdown při psaní"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "spelling spell check dictionary misspelled words"
@@ -14771,8 +14772,8 @@ msgid ""
 "Old mail stays in Trash and Junk of {}: the mail server can't delete single "
 "messages."
 msgstr ""
-"Staré e-maily zůstávají ve složkách Koš a Nevyžádaná pošta v {}: poštovní "
-"server nedokáže mazat jednotlivé zprávy."
+"Stará pošta zůstává v Koši a ve spamu u {}: poštovní server neumí mazat "
+"jednotlivé zprávy."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -15003,7 +15004,7 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Notifications are off for all accounts."
-msgstr "Upozornění jsou pro všechny účty vypnutá."
+msgstr "Oznámení jsou vypnutá pro všechny účty."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Server timeout"
@@ -18643,8 +18644,8 @@ msgid ""
 "This deletes “{}” from a folder shared with you. Only its owner may be able "
 "to restore it."
 msgstr ""
-"Tímto se ze složky, která s vámi byla sdílena, odstraní „{}“. Obnovit ji "
-"může pouze její vlastník."
+"Tímto se ze složky, která s vámi byla sdílena, odstraní „{}“. Obnovit to "
+"možná bude moci pouze její vlastník."
 
 #: ui/views/files-view.slint
 msgid "“{}” moves to the OneDrive recycle bin."

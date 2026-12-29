@@ -4041,11 +4041,11 @@ msgstr ""
 
 #: ui/app.slint ui/refused-recipients.slint
 msgid "Not delivered to {}"
-msgstr ""
+msgstr "Non recapitato a {}"
 
 #: ui/app.slint ui/refused-recipients.slint
 msgid "Not delivered to {}: {}"
-msgstr ""
+msgstr "Non recapitato a {}: {}"
 
 #: ui/app.slint
 msgid "Message was not sent: {} Your draft is preserved."
@@ -5928,10 +5928,13 @@ msgid ""
 "Restored from a backup. Replies will go to {}. Edit and save this address to "
 "use it."
 msgstr ""
+"Ripristinato da un backup. Le risposte andranno a {}. Modifica e salva "
+"questo indirizzo per usarlo."
 
 #: ui/components/account-mail-preferences.slint
 msgid "Restored from a backup. Edit and save this address to use it."
 msgstr ""
+"Ripristinato da un backup. Modifica e salva questo indirizzo per usarlo."
 
 #: ui/components/account-mail-preferences.slint
 msgid "Awaiting verification by the provider; cannot be selected yet"
@@ -7382,11 +7385,8 @@ msgid "Next period"
 msgstr "Periodo successivo"
 
 #: ui/components/calendar.slint
-#, fuzzy
-#| msgctxt "reminder amount unit"
-#| msgid "Days"
 msgid "Day"
-msgstr "Giorni"
+msgstr "Giorno"
 
 #: ui/components/calendar.slint
 msgid "Week"
@@ -7788,33 +7788,24 @@ msgid "Remove link"
 msgstr "Rimuovi link"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "Loading message…"
 msgid "Loading the original message…"
-msgstr "Caricamento del messaggio…"
+msgstr "Caricamento del messaggio originale…"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid ""
-#| "This message couldn't be downloaded. Check the connection and try again."
 msgid ""
 "The original message couldn't be downloaded. Check the connection and try "
 "again."
 msgstr ""
-"Impossibile scaricare questo messaggio. Controlla la connessione e riprova."
+"Impossibile scaricare il messaggio originale. Controlla la connessione e "
+"riprova."
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "One file couldn't be downloaded. Try again later."
-#| msgid_plural "{n} files couldn't be downloaded. Try again later."
 msgid "The original message couldn't be downloaded. Try again later."
-msgstr "Impossibile scaricare un file. Riprova più tardi."
+msgstr "Impossibile scaricare il messaggio originale. Riprova più tardi."
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "Message action failed: message is no longer available"
 msgid "The original message is no longer available."
-msgstr "Azione sul messaggio non riuscita: il messaggio non è più disponibile"
+msgstr "Il messaggio originale non è più disponibile."
 
 #: ui/components/composer-actions.slint
 msgid "One file couldn't be downloaded. Check the connection and try again."
@@ -7876,10 +7867,8 @@ msgstr "Invia"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
 #: ui/quick-reply.slint ui/shortcuts.slint
-#, fuzzy
-#| msgid "Read and write"
 msgid "Send and archive"
-msgstr "Lettura e scrittura"
+msgstr "Invia e archivia"
 
 #: ui/components/composer-actions.slint ui/dialogs/when-dialog.slint
 #: ui/quick-reply.slint
@@ -8181,7 +8170,7 @@ msgstr "Chiudi ricerca"
 
 #: ui/components/composer-find.slint
 msgid "No matches"
-msgstr "Nessuna corrispondenza"
+msgstr "Nessun risultato"
 
 #: ui/components/composer-find.slint
 msgid "Find and replace"
@@ -8373,12 +8362,9 @@ msgid "Add the quoted text back"
 msgstr "Reinserisci il testo citato"
 
 #: ui/components/email-composer.slint
-#, fuzzy
-#| msgid "Send without it"
-#| msgid_plural "Send without them"
 msgctxt "the original message"
 msgid "Send without it"
-msgstr "Invia senza"
+msgstr "Invia senza l'originale"
 
 #: ui/components/email-composer.slint
 msgid "Send without it"
@@ -8393,11 +8379,8 @@ msgstr[0] "Invia senza questo file?"
 msgstr[1] "Invia senza questi {n} file?"
 
 #: ui/components/email-composer.slint
-#, fuzzy
-#| msgid "Send without this file?"
-#| msgid_plural "Send without these {n} files?"
 msgid "Send without the original message?"
-msgstr "Invia senza questo file?"
+msgstr "Inviare senza il messaggio originale?"
 
 #: ui/components/email-composer.slint
 msgid "Send without a subject?"
@@ -8414,11 +8397,8 @@ msgstr[0] "Non è stato possibile aggiungerlo al messaggio."
 msgstr[1] "Non è stato possibile aggiungerli al messaggio."
 
 #: ui/components/email-composer.slint
-#, fuzzy
-#| msgid "It couldn't be added to the message."
-#| msgid_plural "They couldn't be added to the message."
 msgid "It couldn't be added to your message."
-msgstr "Non è stato possibile aggiungerlo al messaggio."
+msgstr "Non è stato possibile aggiungerlo al tuo messaggio."
 
 #: ui/components/email-composer.slint
 msgid "People see the subject first, in their list of mail."
@@ -11435,7 +11415,7 @@ msgstr "Abbonati a un calendario"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
 msgid "Address, such as webcal://… or https://…"
-msgstr "Indirizzo, ad esempio webcal://… o https://…"
+msgstr "Indirizzo, ad es. webcal://… o https://…"
 
 #: ui/dialogs/calendar-subscription-dialog.slint
 msgid "Public holidays in…"
@@ -12019,7 +11999,7 @@ msgstr[1] ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "Replies will come to this address, not to {}."
-msgstr ""
+msgstr "Le risposte arriveranno a questo indirizzo, non a {}."
 
 #: ui/dialogs/import-dialog.slint
 msgid "A signature stored in a file outside the profile was not imported."
@@ -12027,10 +12007,8 @@ msgstr ""
 "Una firma memorizzata in un file fuori dal profilo non è stata importata."
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid "A signature larger than 32 KB was not imported."
 msgid "A signature larger than {} KiB was not imported."
-msgstr "Una firma più grande di 32 KB non è stata importata."
+msgstr "Una firma più grande di {} KiB non è stata importata."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -12087,6 +12065,8 @@ msgid ""
 "Accounts, signatures and templates were restored, but not all preferences: "
 "{}. Restore the same backup again to add the rest."
 msgstr ""
+"Account, firme e modelli sono stati ripristinati, ma non tutte le "
+"preferenze: {}. Ripristina di nuovo lo stesso backup per aggiungere il resto."
 
 #: ui/dialogs/import-dialog.slint
 msgid "The backup could not be restored: {}"
@@ -12106,7 +12086,7 @@ msgstr "Importazione non riuscita: {}"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Backup partly restored"
-msgstr ""
+msgstr "Backup ripristinato in parte"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Could not import accounts"
@@ -12188,10 +12168,8 @@ msgid "Choose file…"
 msgstr "Scegli file…"
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid "Restore"
 msgid "Restore backup"
-msgstr "Ripristina"
+msgstr "Ripristina backup"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Next"
@@ -12216,10 +12194,8 @@ msgid "Choose accounts to import"
 msgstr "Scegli gli account da importare"
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid "Review email"
 msgid "Review outgoing mail"
-msgstr "Controlla e-mail"
+msgstr "Controlla le e-mail che invii"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Choose mail to import"
@@ -12231,7 +12207,7 @@ msgstr "Importazione interrotta"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Backup restored"
-msgstr ""
+msgstr "Backup ripristinato"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Import complete"
@@ -12306,110 +12282,96 @@ msgid ""
 "Review which sender addresses to import and where replies go. You can add "
 "others later in Settings → Accounts."
 msgstr ""
+"Controlla quali indirizzi mittente importare e dove vanno le risposte. Puoi "
+"aggiungerne altri in seguito in Impostazioni → Account."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
 "Choose what to add automatically to mail you send. Copies you leave "
 "unchecked aren't restored."
 msgstr ""
+"Scegli cosa aggiungere automaticamente alle e-mail che invii. Le copie che "
+"non selezioni non vengono ripristinate."
 
 #: ui/dialogs/import-dialog.slint
 msgid "Choose what to add automatically to mail you send."
-msgstr ""
+msgstr "Scegli cosa aggiungere automaticamente alle e-mail che invii."
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid "Send automatic replies"
 msgid "Send automatic copies from {}"
-msgstr "Invia risposte automatiche"
+msgstr "Invia copie automatiche delle e-mail da {}"
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid "Compose a new message"
 msgid "Copies of every message"
-msgstr "Scrivi un nuovo messaggio"
+msgstr "Copie di ogni messaggio"
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid "Copies of mail from {}"
 msgid "Copies when sending from {}"
-msgstr "Copie delle e-mail da {}"
+msgstr "Copie quando invii da {}"
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgctxt "forwarded message header"
-#| msgid "Cc: {}"
 msgid "Cc: {}"
 msgstr "Cc: {}"
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgctxt "forwarded message header"
-#| msgid "Cc: {}"
 msgid "Bcc: {}"
-msgstr "Cc: {}"
+msgstr "Ccn: {}"
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid "Display language"
 msgid "Display name: {}"
-msgstr "Lingua dell'interfaccia"
+msgstr "Nome visualizzato: {}"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Otherwise mail is sent from {}"
-msgstr ""
+msgstr "Altrimenti le e-mail vengono inviate da {}"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Use {0} as the default sender for {1}"
-msgstr ""
+msgstr "Usa {0} come mittente predefinito per {1}"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Import {0} as a sender for {1}"
-msgstr ""
+msgstr "Importa {0} come mittente per {1}"
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid "Default reminder"
 msgid "Default sender: {}"
-msgstr "Promemoria predefinito"
+msgstr "Mittente predefinito: {}"
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid "Sends {}"
 msgid "Sender: {}"
-msgstr "Invia {}"
+msgstr "Mittente: {}"
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
 "Signatures are saved even if you leave them off. Pictures and formatting "
 "don't show here."
 msgstr ""
+"Le firme vengono salvate anche se non le selezioni. Immagini e formattazione "
+"non vengono mostrate qui."
 
 #: ui/dialogs/import-dialog.slint
 msgid "Use {0} for all messages from {1}"
-msgstr ""
+msgstr "Usa la firma {0} per tutti i messaggi da {1}"
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid "Send new messages from"
 msgid "Use {0} for new messages from {1}"
-msgstr "Invia nuovi messaggi da"
+msgstr "Usa la firma {0} per i nuovi messaggi da {1}"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Use {0} for replies and forwards from {1}"
-msgstr ""
+msgstr "Usa la firma {0} per risposte e inoltri da {1}"
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid "{} messages"
 msgid "All messages"
-msgstr "{} messaggi"
+msgstr "Tutti i messaggi"
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
 "This signature is too long to show in full. It will be saved, and you can "
 "turn it on in Settings → Accounts → Signatures."
 msgstr ""
+"Questa firma è troppo lunga per essere mostrata per intero. Verrà salvata e "
+"potrai attivarla in Impostazioni → Account → Firme."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -12486,12 +12448,10 @@ msgid "No accounts were imported."
 msgstr "Nessun account è stato importato."
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid "Hide account settings"
 msgid "One existing account kept its settings."
 msgid_plural "{n} existing accounts kept their settings."
-msgstr[0] "Nascondi impostazioni account"
-msgstr[1] "Nascondi impostazioni account"
+msgstr[0] "Un account esistente ha mantenuto le sue impostazioni."
+msgstr[1] "{n} account esistenti hanno mantenuto le loro impostazioni."
 
 #: ui/dialogs/import-dialog.slint
 msgid "One account was already in Flectar Mail and was left unchanged."
@@ -12541,52 +12501,47 @@ msgstr ""
 "aggiunge il resto."
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid "No signature"
 msgid "Added one signature."
 msgid_plural "Added {n} signatures."
-msgstr[0] "Nessuna firma"
-msgstr[1] "Nessuna firma"
+msgstr[0] "Aggiunta una firma."
+msgstr[1] "Aggiunte {n} firme."
 
 #: ui/dialogs/import-dialog.slint
 msgid "Check one restored sender address in Settings before using it."
 msgid_plural ""
 "Check {n} restored sender addresses in Settings before using them."
 msgstr[0] ""
+"Controlla un indirizzo mittente ripristinato nelle Impostazioni prima di "
+"usarlo."
 msgstr[1] ""
+"Controlla {n} indirizzi mittente ripristinati nelle Impostazioni prima di "
+"usarli."
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid "New email template"
 msgid "Added one email template."
 msgid_plural "Added {n} email templates."
-msgstr[0] "Nuovo modello di e-mail"
-msgstr[1] "Nuovo modello di e-mail"
+msgstr[0] "Aggiunto un modello di e-mail."
+msgstr[1] "Aggiunti {n} modelli di e-mail."
 
 #: ui/dialogs/import-dialog.slint
 msgid "One signature wasn't added because its account has 20 already."
 msgid_plural ""
 "{n} signatures weren't added because their accounts have 20 already."
-msgstr[0] ""
+msgstr[0] "Una firma non è stata aggiunta perché il suo account ne ha già 20."
 msgstr[1] ""
+"{n} firme non sono state aggiunte perché i loro account ne hanno già 20 "
+"ciascuno."
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid ""
-#| "One sending address was not imported because it is invalid or uses "
-#| "another outgoing server."
-#| msgid_plural ""
-#| "{n} sending addresses were not imported because they are invalid or use "
-#| "another outgoing server."
 msgid "One sender address wasn't added because its account has 1,000 already."
 msgid_plural ""
 "{n} sender addresses weren't added because their accounts have 1,000 already."
 msgstr[0] ""
-"Un indirizzo di invio non è stato importato perché non è valido o usa un "
-"altro server in uscita."
+"Un indirizzo mittente non è stato aggiunto perché il suo account ne ha già "
+"1000."
 msgstr[1] ""
-"{n} indirizzi di invio non sono stati importati perché non sono validi o "
-"usano un altro server in uscita."
+"{n} indirizzi mittente non sono stati aggiunti perché i loro account ne "
+"hanno già 1000 ciascuno."
 
 #: ui/dialogs/import-dialog.slint
 msgid "{} could not be imported: {}"
@@ -13622,7 +13577,7 @@ msgstr "Rispondi sotto il messaggio aperto"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Format Markdown as you type"
-msgstr ""
+msgstr "Formatta Markdown durante la scrittura"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "spelling spell check dictionary misspelled words"
@@ -14253,12 +14208,16 @@ msgid ""
 "In replies and forwards, shows a button next to Send that also archives the "
 "conversation."
 msgstr ""
+"Nelle risposte e negli inoltri, mostra accanto a Invia un pulsante che "
+"archivia anche la conversazione."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Turns marks such as **bold**, # Heading and [text](link) into formatting "
 "while you write."
 msgstr ""
+"Trasforma i segni come **grassetto**, # Titolo e [testo](link) in "
+"formattazione mentre scrivi."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -14790,14 +14749,14 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Empty Junk"
-msgstr "Svuota Indesiderata"
+msgstr "Svuota Spam"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Deletes mail for good once it has been in Junk this long. Starred mail stays."
 msgstr ""
-"Elimina la posta in modo definitivo dopo che è rimasta in Indesiderata per "
-"questo tempo. La posta con stellina resta."
+"Elimina la posta in modo definitivo dopo che è rimasta in Spam per questo "
+"tempo. La posta con stellina resta."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -14813,6 +14772,8 @@ msgid ""
 "Old mail stays in Trash and Junk of {}: the mail server can't delete single "
 "messages."
 msgstr ""
+"La vecchia posta resta nel Cestino e in Spam di {}: il server di posta non "
+"può eliminare singoli messaggi."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -15041,12 +15002,12 @@ msgid ""
 "With this switch off, the account's mail still arrives but counts only in "
 "the sidebar."
 msgstr ""
+"Se disattivi questa opzione, la posta dell'account continua ad arrivare, ma "
+"il conteggio dei non letti appare solo nella barra laterale."
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Custom certificate added for this account."
 msgid "Notifications are off for all accounts."
-msgstr "Certificato personalizzato aggiunto per questo account."
+msgstr "Le notifiche sono disattivate per tutti gli account."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Server timeout"
@@ -15366,6 +15327,8 @@ msgid ""
 "The backup is unencrypted and includes signatures, sender addresses and "
 "email templates. Passwords and OAuth tokens stay in the system keyring."
 msgstr ""
+"Il backup non è crittografato e include firme, indirizzi mittente e modelli "
+"di e-mail. Le password e i token OAuth restano nel portachiavi di sistema."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Delete all local data"
@@ -16115,7 +16078,7 @@ msgstr ""
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "This key already does something while you write a message."
-msgstr ""
+msgstr "Questo tasto ha già una funzione mentre scrivi un messaggio."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid ""
@@ -18009,16 +17972,12 @@ msgid "Select message"
 msgstr "Seleziona messaggio"
 
 #: ui/shortcuts.slint
-#, fuzzy
-#| msgid "Go to last tab"
 msgid "Go to next pane"
-msgstr "Vai all'ultima scheda"
+msgstr "Vai al riquadro successivo"
 
 #: ui/shortcuts.slint
-#, fuzzy
-#| msgid "Previous page"
 msgid "Go to previous pane"
-msgstr "Pagina precedente"
+msgstr "Vai al riquadro precedente"
 
 #: ui/shortcuts.slint
 msgid "Reset zoom"
