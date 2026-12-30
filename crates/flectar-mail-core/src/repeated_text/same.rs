@@ -185,9 +185,18 @@ pub(super) fn ends_sentence(word: &str) -> Option<bool> {
     (!word.is_empty()).then(|| end.ends_with(is_sentence_end))
 }
 
-/// Those that no space follows, as in Chinese and Japanese.
-fn ends_sentence_without_space(c: char) -> bool {
-    matches!(c, '。' | '！' | '？' | '｡')
+/// Whether a sentence ends with the sign at `at` and another one begins right
+/// behind it, as in Chinese and Japanese or where someone left out the space.
+/// Full stops stand in numbers, names of files and abbreviations too.
+fn ends_sentence_without_space(piece: &[char], at: usize) -> bool {
+    let Some(next) = piece.get(at + 1) else {
+        return false;
+    };
+    match piece[at] {
+        '.' => next.is_uppercase() && at > 0 && piece[at - 1].is_lowercase(),
+        '\u{ff0e}' => false,
+        c => is_sentence_end(c) && next.is_alphanumeric(),
+    }
 }
 
 fn is_address(piece: &str) -> bool {
@@ -320,8 +329,7 @@ fn add(
         let at = place.start + at;
         if c != PICTURE && counts(&signs, index, put.contains(&at), steps) {
             let from = *start.get_or_insert(at);
-            let next = signs.get(index + 1);
-            if ends_sentence_without_space(c) && next.is_some_and(|c| c.is_alphanumeric()) {
+            if ends_sentence_without_space(&signs, index) {
                 push(Kind::Letters, from..at + c.len_utf8());
                 start = None;
             }

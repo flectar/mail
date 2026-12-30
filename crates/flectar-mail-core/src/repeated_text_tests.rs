@@ -515,7 +515,7 @@ fn a_short_answer_in_a_paragraph_keeps_the_quote_open() {
         let text = format!("See below\n\nAm 23.12.2026 um 10:05 schrieb Ben:\n> {quoted}\n");
         [quoting(&format!("<p>{quoted}</p>")), plain(&text)]
     };
-    let cases: [(&str, &[&str], &[&str]); 7] = [
+    let cases: [(&str, &[&str], &[&str]); 9] = [
         (
             "Can you come at five? We meet at the station.",
             &[
@@ -580,6 +580,23 @@ fn a_short_answer_in_a_paragraph_keeps_the_quote_open() {
             &["Can you come at five? - yes We meet at the station."],
             &["Can you come at five? - They meet at the station."],
         ),
+        // Someone left out the space.
+        (
+            "We meet at the station. Can you come at five?",
+            &[
+                "We meet at the station. Can you come at five?Yes",
+                "We meet at the station.Fine Can you come at five?",
+            ],
+            &["We meet at the station.Could you come at five?"],
+        ),
+        (
+            "How many chairs do we need? We meet at the station.",
+            &[
+                "How many chairs do we need?3 We meet at the station.",
+                "How many chairs do we need?yes We meet at the station.",
+            ],
+            &["How many chairs do we need?They meet at the station."],
+        ),
         // Without a space behind a sentence.
         (
             "你五点能来吗？我们在车站见面。然后一起走。",
@@ -612,6 +629,35 @@ fn a_short_answer_in_a_paragraph_keeps_the_quote_open() {
         for shown in shown(earlier) {
             assert_eq!(quotes(&shown, &[&message]), None);
         }
+    }
+}
+
+/// Where a sign without a space behind it ends no sentence, both sides have it
+/// alike, and another word there is a change.
+#[test]
+fn signs_within_a_word_are_the_same_on_both_sides() {
+    let message = |word: &str| format!("<p>We agreed on this: {word} is fine for all.</p>");
+    for (word, other) in [
+        ("example.com/list?page=2", "example.com/list?page=3"),
+        (
+            "https://example.com/list?page=2",
+            "https://example.com/list?page=3",
+        ),
+        (
+            "https://example.com/Plan.Final",
+            "https://example.com/Plan.Draft",
+        ),
+        ("plan.Final.pdf", "plan.Draft.pdf"),
+        ("e.V.", "a.V."),
+        ("z.B.", "z.T."),
+        ("3.5", "3.6"),
+        ("v1.2", "v1.3"),
+        ("Node.Js", "Next.Js"),
+    ] {
+        assert!(is_quote_of(&message(word), &message(word)), "{word}");
+        assert!(!is_quote_of(&message(other), &message(word)), "{word}");
+        let kind = quotes(&quoting(&message(other)), &[&message(word)]);
+        assert_eq!(kind.map(|(_, kind)| kind), Some(Quotes::Changed), "{word}");
     }
 }
 
@@ -1168,6 +1214,7 @@ fn new_lines_in_a_quote_keep_it_open() {
     );
     for answered in [
         quoted.replace("Tuesday?\n", "Tuesday?\n> Yes\n"),
+        quoted.replace(" on Tuesday", "\n> Yes\n> on Tuesday"),
         quoted.replace("Tuesday?\n", "Tuesday? Yes\n"),
         quoted.replace("station.\n", "station. Fine\n"),
         quoted.replace("> Can", "> Yes. Can"),
