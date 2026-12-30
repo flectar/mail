@@ -468,6 +468,8 @@ pub fn has_due_sends(conn: &Connection, account_id: i64, now: i64) -> Result<boo
     )?)
 }
 
+/// cal_put and cal_delete only wake the task. They can stay queued after
+/// the write if another connection failed. route::pending checks the events.
 /// Deferred and unassigned actions still wait. Skip those on a disabled
 /// connection. An answer can name the calendar of the series instead of the
 /// event's own calendar, as in caldav::task::Cycle::answer.
@@ -479,7 +481,8 @@ pub(crate) fn calendar_actions_waiting(conn: &Connection, account_id: i64) -> Re
                 AND c.account_id = a.account_id
             LEFT JOIN calendar_connections k ON k.id = c.connection_id
             WHERE a.account_id = ?1 AND a.state IN ('pending', 'inflight')
-              AND a.kind LIKE 'cal!_%' ESCAPE '!' AND COALESCE(k.enabled, 1) = 1)",
+              AND a.kind LIKE 'cal!_%' ESCAPE '!' AND a.kind NOT IN ('cal_put', 'cal_delete')
+              AND COALESCE(k.enabled, 1) = 1)",
         [account_id],
         |row| row.get(0),
     )?)

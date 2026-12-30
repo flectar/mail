@@ -2555,7 +2555,21 @@ mod tests {
 
     #[tokio::test]
     async fn hiding_calendar_warns_when_the_server_refuses_an_edit() {
-        use crate::caldav::listing::tests::{Server, serve};
+        hide_with_one_server_away("cal_put", true).await;
+    }
+
+    #[tokio::test]
+    async fn a_sent_edit_does_not_warn_when_another_calendar_server_is_away() {
+        hide_with_one_server_away("cal_put", false).await;
+    }
+
+    #[tokio::test]
+    async fn a_sent_deletion_does_not_warn_when_another_calendar_server_is_away() {
+        hide_with_one_server_away("cal_delete", false).await;
+    }
+
+    async fn hide_with_one_server_away(kind: &'static str, refused: bool) {
+        use crate::caldav::listing::tests::{Server, connected, serve};
         let dir = tempfile::tempdir().unwrap();
         let server = Arc::new(Server::with(&["work"]));
         let tasks = paused_tasks(dir.path(), &serve(server.clone()).await).await;
@@ -2566,44 +2580,78 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        // The second connection has no changes. Its failure still leaves
+        // the first connection's wake-up pending, even after a successful write.
+        let (port, _reserved) = crate::net::closed_loopback_port();
+        let away = format!("http://127.0.0.1:{port}");
+        connected(&tasks.db, &away).await;
         tasks
+            .credentials
+            .store(1, Slot::CaldavPassword(2), "secret")
+            .unwrap();
+        let deleting = kind == "cal_delete";
+        let action = tasks
             .db
-            .write(|conn| {
-                assert_eq!(
-                    conn.execute(
-                        "UPDATE calendar_events SET summary = 'Mine', dirty = 1, edited_fields = 1
-                         WHERE ical_uid = 'work@server'",
-                        [],
-                    )?,
-                    1
-                );
-                Ok(())
+            .write(move |conn| {
+                // Give the offline connection a known calendar to check.
+                let connection = repo::caldav::get_connection(conn, 2)?.unwrap();
+                let url = format!("{away}/home/family/");
+                repo::caldav::upsert_calendar(conn, &connection, &url, Some("family"), None, false)?;
+                let update = if deleting {
+                    "UPDATE calendar_events SET deleted = 1 WHERE ical_uid = 'work@server' RETURNING id"
+                } else {
+                    "UPDATE calendar_events SET summary = 'Mine', dirty = 1, edited_fields = 1
+                     WHERE ical_uid = 'work@server' RETURNING id"
+                };
+                let event: i64 = conn.query_row(update, [], |row| row.get(0))?;
+                let payload = serde_json::json!({"eventId": event});
+                repo::actions::enqueue(conn, 1, kind, None, None, &payload, None)
             })
             .await
             .unwrap();
+        assert!(changes_waiting(&tasks.db, 1).await);
         let mut events = tasks.bus.subscribe();
-        *server.refuses.lock().unwrap() = Some((403, ""));
+        if refused {
+            *server.refuses.lock().unwrap() = Some((403, ""));
+        }
         tasks.set_enabled(false);
         tokio::time::timeout(limit, cycles.wait_for(|c| c.finished == 2))
             .await
             .unwrap()
             .unwrap();
+        let method = if deleting { "DELETE " } else { "PUT " };
         assert_eq!(
             server
                 .seen()
                 .iter()
-                .filter(|r| r.starts_with("PUT "))
+                .filter(|r| r.starts_with(method))
                 .count(),
             1
         );
-        assert!(changes_waiting(&tasks.db, 1).await);
+        tasks
+            .db
+            .read(move |conn| {
+                let other = repo::caldav::get_connection(conn, 2)?.unwrap();
+                assert!(other.last_error.is_some());
+                let state: String = conn.query_row(
+                    "SELECT state FROM pending_actions WHERE id = ?1",
+                    [action],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(state, "pending");
+                assert!(!repo::actions::calendar_actions_waiting(conn, 1)?);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(changes_waiting(&tasks.db, 1).await, refused);
         let mut warnings = 0;
         while let Ok(event) = events.try_recv() {
             if matches!(event, CoreEvent::CalendarChangesWaiting) {
                 warnings += 1;
             }
         }
-        assert_eq!(warnings, 1);
+        assert_eq!(warnings, usize::from(refused));
         tasks.stop(1).await;
     }
 
@@ -2623,7 +2671,13 @@ mod tests {
             .unwrap()
             .unwrap();
         db.write(|conn| {
-            repo::actions::enqueue(conn, 1, "cal_put", None, None, &serde_json::json!({}), None)?;
+            let event: i64 = conn.query_row(
+                "SELECT id FROM calendar_events WHERE ical_uid = 'work@server'",
+                [],
+                |row| row.get(0),
+            )?;
+            let payload = serde_json::json!({"eventId": event});
+            repo::actions::enqueue(conn, 1, REMINDERS_KIND, None, None, &payload, None)?;
             Ok(())
         })
         .await
