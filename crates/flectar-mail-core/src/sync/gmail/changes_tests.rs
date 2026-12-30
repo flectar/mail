@@ -676,3 +676,69 @@ async fn undo_reaches_gmail_after_a_lost_answer() {
         account.assert_filed_as_on_gmail().await;
     }
 }
+
+/// Gmail refuses a move, and the user takes the one after it back while that
+/// waits. The mail is under the labels that Gmail has it under.
+#[tokio::test]
+async fn undo_after_a_refused_move_shows_the_mail_as_gmail_has_it() {
+    let account = Account::with(&[("m0001", "m0001", INBOX)]).await;
+    let (work, home) = (account.folder("Work").await, account.folder("Home").await);
+    account
+        .gmail
+        .lock()
+        .unwrap()
+        .refusing
+        .insert("m0001".into());
+    let to_work = move_to(work);
+    let first = account.act(ActionKind::Move, &["m0001"], to_work).await;
+    let to_home = move_to(home);
+    let second = account.act(ActionKind::Move, &["m0001"], to_home).await;
+    let held = second[0];
+    account
+        .write(move |conn| repo::actions::bump_attempt(conn, held, now_ms() + 60_000, "busy"))
+        .await;
+    account.go_out().await;
+    assert_eq!(account.states(first).await, ["failed"]);
+    account.undo(second).await;
+    assert_eq!(account.labels_here("m0001").await, INBOX);
+    account.check().await;
+    assert_eq!(account.labels("m0001"), INBOX);
+    account.assert_filed_as_on_gmail().await;
+}
+
+/// Gmail refuses a move out of Trash and then the one after it. An Empty Trash
+/// that was asked for between the two waits, and ends with the second.
+#[tokio::test]
+async fn empty_trash_ends_with_the_last_of_several_refused_moves() {
+    let account = Account::with(&[("m0001", "m0001", &["TRASH"])]).await;
+    let (work, home) = (account.folder("Work").await, account.folder("Home").await);
+    let trash = account.folder("TRASH").await;
+    account
+        .gmail
+        .lock()
+        .unwrap()
+        .refusing
+        .insert("m0001".into());
+    let to_work = move_to(work);
+    let first = account.act(ActionKind::Move, &["m0001"], to_work).await;
+    let to_home = move_to(home);
+    let second = account.act(ActionKind::Move, &["m0001"], to_home).await;
+    let held = second[0];
+    account
+        .write(move |conn| repo::actions::bump_attempt(conn, held, now_ms() + 60_000, "busy"))
+        .await;
+    account.go_out().await;
+    assert_eq!(account.states(first).await, ["failed"]);
+    let emptied = account
+        .write(move |conn| repo::actions::enqueue_empty_trash(conn, 1, trash))
+        .await;
+    let claimed = account
+        .write(move |conn| repo::actions::try_claim(conn, emptied))
+        .await;
+    assert!(!claimed);
+    try_again_at(&account, 0).await;
+    account.go_out().await;
+    assert_eq!(account.states(second).await, ["failed"]);
+    assert_eq!(account.states(vec![emptied]).await, ["failed"]);
+    assert_eq!(account.labels("m0001"), ["TRASH"]);
+}

@@ -3301,11 +3301,8 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    pub async fn delete_folder(&self, folder_id: i64) -> Result<(), String> {
-        self.core
-            .delete_folder(folder_id)
-            .await
-            .map_err(|error| error.to_string())
+    pub async fn delete_folder(&self, folder_id: i64) -> Result<(), CoreError> {
+        self.core.delete_folder(folder_id).await
     }
 
     pub async fn load_account_configs(&self) -> Result<Vec<AccountConfig>, String> {

@@ -1434,6 +1434,65 @@ async fn empty_trash_waits_for_a_transfer_out_of_trash() {
     assert_eq!(outcome(&accounts.core, emptied).await.0, "done");
 }
 
+/// The same goes for a folder that is deleted while mail in it is on its way to
+/// another account.
+#[tokio::test]
+async fn a_folder_stays_until_its_mail_is_in_the_other_account() {
+    let mut accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let message = accounts
+        .message(accounts.local, "Older trip")
+        .await
+        .unwrap();
+    let inbox = accounts.folder(accounts.pop3, "Inbox").await;
+    let trips = accounts.folder(accounts.local, "Trips").await;
+    let transfer = NewTransfer {
+        source_message_id: message,
+        source_account_id: accounts.local,
+        target_folder_id: inbox,
+        is_move: false,
+        rfc_message_id: Some("z@example.org".into()),
+        seen: true,
+        flagged: false,
+        received_at: Some(DATE),
+    };
+    accounts
+        .core
+        .db
+        .write(move |conn| {
+            let id = repo::transfers::insert(conn, &transfer, now_ms())?.unwrap();
+            repo::transfers::retry_at(conn, id, now_ms() + 3_600_000, "offline")
+        })
+        .await
+        .unwrap();
+    let refused = accounts.core.delete_folder(trips).await;
+    assert!(
+        matches!(refused, Err(CoreError::MailIsLeaving)),
+        "{refused:?}"
+    );
+    assert!(
+        accounts
+            .message(accounts.local, "Older trip")
+            .await
+            .is_some()
+    );
+
+    retry_transfers(&accounts.core).await;
+    assert_eq!(accounts.report().await.copied, 1);
+    accounts.core.delete_folder(trips).await.unwrap();
+    assert!(
+        accounts
+            .message(accounts.local, "Older trip")
+            .await
+            .is_none()
+    );
+    assert!(
+        accounts
+            .message(accounts.pop3, "Older trip")
+            .await
+            .is_some()
+    );
+}
+
 /// A transfer out of Trash that fails for good leaves the message in Trash,
 /// so the Empty Trash that waited for it fails for the same reason.
 #[tokio::test]

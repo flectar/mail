@@ -5366,6 +5366,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let failed = result.is_err();
             let message = match result {
                 Ok(()) => UiMessage::plain("Folder deleted."),
+                Err(flectar_mail_core::error::CoreError::MailIsLeaving) => UiMessage::plain(
+                    "Mail is still being moved out of this folder. Try again later.",
+                ),
                 Err(error) => UiMessage::detail("Could not delete folder: {}", error),
             };
             let _ = updates
