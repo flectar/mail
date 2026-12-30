@@ -1978,7 +1978,14 @@ mod tests {
         )
         .unwrap();
         let q = crate::search::parse("in:inbox recipient:team@example.test");
-        let found = || lexical_thread_ids(&c, &q, 20).unwrap();
+        // A saved inbox search without a recipient follows the same
+        // memberships, even when the Inbox is a second label.
+        let inbox = crate::search::parse("in:inbox");
+        let found = || {
+            let ids = lexical_thread_ids(&c, &q, 20).unwrap();
+            assert_eq!(lexical_thread_ids(&c, &inbox, 20).unwrap(), ids);
+            ids
+        };
         assert!(found().is_empty());
         c.execute(
             "INSERT INTO message_folders (message_id, folder_id) VALUES (?1, 1)",
