@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # ci-swap.sh on [GIB] | off
 #
-# A release build of the app crate peaks near 25 GiB, the debug build for the
-# Android tests near 16, and a hosted Linux runner has 16 for everything, so
-# without swap the kernel kills rustc. Swap gives it room, and
+# A release build of the app crate peaks near 25 GiB, a debug build for the
+# tests near 16, and a hosted Linux runner has 16 for everything, so without
+# swap the kernel kills rustc. Swap gives it room, and
 # scripts/ci-build-scope.sh keeps the build from swapping out the runner's
 # agent. "on" adds a swap file of GIB gibibytes (8 by default) when the disk
 # can spare it with plenty left for the build. Where the kernel has zram, it

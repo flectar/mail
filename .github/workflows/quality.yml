@@ -274,9 +274,17 @@ jobs:
           # Checksum-verified release binary, never built from source.
           tool: cargo-nextest@0.9.152
           fallback: none
+      - name: Make room for the build of the app's tests
+        # They need about as much memory as a hosted runner has; see
+        # scripts/ci-swap.sh.
+        run: ./scripts/ci-swap.sh on
       - name: Build the app, the core and their own tests
-        # One at a time, because each can need 12 GB.
-        run: cargo test --workspace --lib --bins --locked --no-run
+        # One at a time, because the app's tests alone need 16 GB.
+        run: ./scripts/ci-build-scope.sh cargo test --workspace --lib --bins --locked --no-run
+      # Nothing after this compiles the app again, and the tests run on the
+      # machine as it was.
+      - name: Take the build's swap away again
+        run: ./scripts/ci-swap.sh off
       - name: Run the default test suite
         # The programs in tests/ need less than 6 GB each, so two of them
         # compile side by side.
