@@ -770,7 +770,12 @@ impl GpuEmailRenderer {
         };
         let doc = &email.document;
         let mut html = String::new();
+        // The words of the button there are the interface's.
+        let button = quotes::words_of_button(doc);
         for (root, start, end) in doc.get_text_selection_ranges() {
+            if button == Some(root) {
+                continue;
+            }
             let Some(inline) = text::inline(doc, root) else {
                 continue;
             };

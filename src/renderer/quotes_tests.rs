@@ -86,6 +86,9 @@ fn a_quote_that_is_no_repeat_folds_behind_words() {
         let all = renderer.selected_text().unwrap();
         assert!(all.starts_with("Tuesday!") && all.ends_with("station."));
         assert!(!all.contains("Quoted"), "{all}");
+        let formatted = renderer.selected_html();
+        assert!(formatted.contains("Tuesday!") && formatted.contains("station."));
+        assert!(!formatted.contains("Quoted"), "{formatted}");
         assert!(!renderer.plain_text().contains("Quoted"));
     }
 }
