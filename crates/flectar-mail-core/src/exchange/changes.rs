@@ -602,13 +602,17 @@ impl Client {
         let answer = self.call(&operation, CHANGES_LIMIT).await?;
         let messages = self.response_messages(&answer, 1)?;
         let message = &messages[0];
-        Ok(super::mail::outcome(message).and_then(|()| {
-            message
-                .child("Folders")
-                .and_then(|folders| folders.children.first())
-                .and_then(|folder| super::mail::id_of(folder, "FolderId"))
-                .ok_or_else(|| Problem::malformed("a new folder without an id"))
-        }))
+        if let Err(problem) = super::mail::outcome(message) {
+            return Ok(Err(problem));
+        }
+        // A successful CreateFolder without an id is an incomplete reply.
+        // Only a failure reported by the server can be treated as a refusal.
+        let id = message
+            .child("Folders")
+            .and_then(|folders| folders.children.first())
+            .and_then(|folder| super::mail::id_of(folder, "FolderId"))
+            .ok_or_else(|| self.error(Problem::malformed("a new folder without an id")))?;
+        Ok(Ok(id))
     }
 
     /// Renames the folder `id` to `name`. UpdateFolder needs the folder's

@@ -300,9 +300,33 @@ pub struct AccountHandle {
     tasks: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
 }
 
-/// Folders an IMAP, JMAP or Exchange account's worker checks in its next
-/// pass (#253).
-pub(crate) type FolderChecks = Arc<std::sync::Mutex<HashSet<i64>>>;
+/// Requests for the next sync, kept even when several wake-ups coalesce.
+#[derive(Clone, Default)]
+pub(crate) struct FolderChecks(Arc<std::sync::Mutex<FolderRequests>>);
+
+#[derive(Default)]
+struct FolderRequests {
+    /// Folders left out of the regular sync that the user opened (#253).
+    opened: HashSet<i64>,
+    /// IMAP caches the list itself between checks.
+    list: bool,
+}
+
+impl FolderChecks {
+    fn requests(&self) -> std::sync::MutexGuard<'_, FolderRequests> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn take_opened(&self) -> HashSet<i64> {
+        std::mem::take(&mut self.requests().opened)
+    }
+
+    pub(crate) fn retry(&self, folders: impl IntoIterator<Item = i64>) {
+        self.requests().opened.extend(folders);
+    }
+}
 
 /// A request to download a stored message's original file again after it
 /// went missing from this device. Answered with the file's new path.
@@ -450,11 +474,17 @@ impl AccountHandle {
         let Some(checks) = &self.folder_checks else {
             return false;
         };
-        checks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(folder_id);
+        checks.requests().opened.insert(folder_id);
         self.send(SyncCmd::SyncNow { complete: None })
+    }
+
+    /// The server may have created a folder without confirming it. Read
+    /// its list even if the previous check was only moments ago.
+    pub(crate) fn refresh_folders(&self) {
+        if let Some(checks) = &self.folder_checks {
+            checks.requests().list = true;
+        }
+        self.send(SyncCmd::SyncNow { complete: None });
     }
 
     pub fn sync_now(&self) -> oneshot::Receiver<std::result::Result<(), String>> {
@@ -1840,17 +1870,18 @@ async fn run_actor(
         let started = now_ms();
         let (settings, start) = begin_cycle(&ctx, account_id, &mut settings_rx).await;
         listing.subscribed_only(settings.subscribed_folders_only);
+        if std::mem::take(&mut folder_checks.requests().list) {
+            // A request can arrive between two slices of a long sync.
+            listing.listed_at = None;
+            immediate_follow_up = false;
+        }
         let foreground_only = !sync_waiters.is_empty();
         // Folders opened since the last cycle; a foreground pass leaves them
         // to the full one right after it.
         let checks = if foreground_only {
             HashSet::new()
         } else {
-            std::mem::take(
-                &mut *folder_checks
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-            )
+            folder_checks.take_opened()
         };
         let mut cycle_result = large_step(run_cycle(
             &ctx,
@@ -1876,10 +1907,7 @@ async fn run_actor(
         .await;
         // A cycle that failed checks them in the next one.
         if cycle_result.is_err() {
-            folder_checks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .extend(checks);
+            folder_checks.retry(checks);
         }
         tracing::debug!(
             account_id,

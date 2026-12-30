@@ -1,0 +1,212 @@
+import { ProfileFolderUi, ProfileFolderRow, ProfileFolderState } from "../profile-folder.slint";
+import { DialogBack } from "../dialog-back.slint";
+import { FormCard } from "../components/form-card.slint";
+import { InputShield } from "../components/input-shield.slint";
+import { LineEdit, SelectionCheckBox } from "../components/controls.slint";
+import { AppTheme } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+import { FormTitle } from "../look.slint";
+import { FormAnswers } from "../look-parts.slint";
+
+component AccountRow inherits Rectangle {
+    in property <ProfileFolderRow> entry;
+    in property <int> position;
+    in property <bool> reviewing;
+    private property <bool> selectable: root.reviewing && (root.entry.status == ProfileFolderState.server
+        || root.entry.status == ProfileFolderState.on-device);
+    private property <string> detail: root.entry.status == ProfileFolderState.server ? @tr("On the server")
+        : root.entry.status == ProfileFolderState.on-device ? @tr("Only on this device")
+        : root.entry.status == ProfileFolderState.existing ? @tr("Folder already exists")
+        : root.entry.status == ProfileFolderState.labels ? @tr("Add a label in this account instead")
+        : root.entry.status == ProfileFolderState.shared ? @tr("Open this shared mailbox separately")
+        : root.entry.status == ProfileFolderState.no-permission ? @tr("No permission to create folders")
+        : root.entry.status == ProfileFolderState.unavailable ? @tr("Account unavailable")
+        : root.entry.status == ProfileFolderState.invalid-name ? @tr("Choose a different name for this account")
+        : root.entry.status == ProfileFolderState.waiting ? @tr("Waiting")
+        : root.entry.status == ProfileFolderState.creating ? @tr("Creating folder…")
+        : root.entry.status == ProfileFolderState.created ? @tr("Folder created")
+        : root.entry.status == ProfileFolderState.failed ? @tr("Not created. {}", root.entry.detail)
+        : root.entry.status == ProfileFolderState.changed ? @tr("Settings changed. Review the accounts again.")
+        : root.entry.status == ProfileFolderState.unconfirmed ? @tr("Couldn't confirm. Check the account before trying again.")
+        : root.entry.status == ProfileFolderState.stopped ? @tr("Stopped before creating the folder")
+        : @tr("Not selected");
+
+    private property <string> similar: root.reviewing && root.entry.detail != ""
+        ? @tr("“{}” already exists", root.entry.detail) : "";
+    private property <string> warning: root.reviewing && root.entry.unconfirmed
+        ? @tr("Couldn't confirm before. Check this account first.") : "";
+    private property <string> description: root.similar != "" ? @tr("{}, {}", root.detail, root.similar) : root.detail;
+    private property <bool> named: root.entry.label != "" && root.entry.label != root.entry.address;
+    height: max(44px, labels.preferred-height + 6px);
+    if root.reviewing : SelectionCheckBox {
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        enabled: root.selectable;
+        checked: root.entry.selected;
+        accessible-label: root.named ? @tr("{}, {}", root.entry.label, root.entry.address) : root.entry.address;
+        accessible-description: root.warning != "" ? @tr("{}, {}", root.description, root.warning) : root.description;
+        toggled(checked) => { ProfileFolderUi.choose(root.position, checked); }
+    }
+
+    labels := VerticalLayout {
+        x: root.reviewing ? 40px : 0px;
+        width: parent.width - self.x;
+        height: parent.height;
+        alignment: center;
+        spacing: 2px;
+        Text {
+            text: root.named ? root.entry.label : root.entry.address;
+            font-size: TypeScale.body;
+            color: AppTheme.title;
+            wrap: word-wrap;
+        }
+        if root.named : Text {
+            text: root.entry.address;
+            font-size: TypeScale.secondary;
+            color: AppTheme.secondary;
+            wrap: word-wrap;
+        }
+        if root.similar != "" : Text {
+            text: root.similar;
+            font-size: TypeScale.secondary;
+            color: AppTheme.secondary;
+            wrap: word-wrap;
+        }
+        if root.warning != "" : Text {
+            text: root.warning;
+            font-size: TypeScale.secondary;
+            color: AppTheme.destructive-text;
+            wrap: word-wrap;
+        }
+        Text {
+            text: root.detail;
+            font-size: TypeScale.secondary;
+            color: root.entry.status == ProfileFolderState.unconfirmed || root.entry.status == ProfileFolderState.failed
+                ? AppTheme.destructive-text : AppTheme.secondary;
+            wrap: word-wrap;
+        }
+    }
+    TouchArea {
+        x: labels.x;
+        width: labels.width;
+        enabled: root.selectable;
+        clicked => { ProfileFolderUi.choose(root.position, !root.entry.selected); }
+    }
+}
+
+component Review inherits FormCard {
+    private property <string> stage: ProfileFolderUi.stage;
+    private property <bool> reviewing: root.stage == "review";
+    private property <bool> running: root.stage == "running";
+    changed stage => { root.start(); }
+    typing: root.reviewing;
+    name: heading.text;
+    enter => { root.enter-first(); }
+    leave => { ProfileFolderUi.back(); }
+    form-height: card.preferred-height;
+    form-foot: answers.foot;
+    flat: true;
+
+    card := VerticalLayout {
+        padding: 22px;
+        padding-top: 20px;
+        spacing: 10px;
+        heading := FormTitle {
+            text: root.reviewing ? @tr("New folder in profile") : root.running ? @tr("Creating folders…") : @tr("Results");
+            color: AppTheme.title;
+            wrap: word-wrap;
+        }
+        Text {
+            text: root.reviewing ? @tr("Create at the top level in “{}”.", ProfileFolderUi.profile)
+                : root.running ? @tr("“{}” in “{}”", ProfileFolderUi.name, ProfileFolderUi.profile)
+                : @tr("Created “{}” in {} of {} accounts.", ProfileFolderUi.name, ProfileFolderUi.created, ProfileFolderUi.selected);
+            accessible-live-region: polite;
+            color: AppTheme.secondary;
+            font-size: TypeScale.body;
+            wrap: word-wrap;
+        }
+        if root.reviewing : LineEdit {
+            text <=> ProfileFolderUi.name;
+            placeholder-text: @tr("Name");
+            input-label: @tr("Name");
+            edited => { ProfileFolderUi.review(); }
+            accepted => { ProfileFolderUi.review(); }
+        }
+        if root.reviewing && ProfileFolderUi.error != "" : Text {
+            text: ProfileFolderUi.error == "name" ? @tr("Choose a name up to 255 characters long, other than Inbox or an archive name.")
+                : @tr("Couldn't review the accounts. Reopen the profile and try again.");
+            color: AppTheme.destructive-text;
+            font-size: TypeScale.secondary;
+            wrap: word-wrap;
+            accessible-live-region: polite;
+        }
+        if root.reviewing && ProfileFolderUi.available > 1 : Rectangle {
+            height: max(44px, all.preferred-height);
+            SelectionCheckBox {
+                x: 0px;
+                y: (parent.height - self.height) / 2;
+                checked: ProfileFolderUi.bulk-selected == ProfileFolderUi.available;
+                indeterminate: ProfileFolderUi.bulk-selected > 0 && !self.checked;
+                accessible-label: all.text;
+                toggled(checked) => { ProfileFolderUi.choose-all(checked); }
+            }
+            all := Text {
+                x: 40px;
+                width: parent.width - self.x;
+                height: parent.height;
+                vertical-alignment: center;
+                text: @tr("Select all available accounts");
+                font-size: TypeScale.body;
+                color: AppTheme.title;
+                wrap: word-wrap;
+            }
+            TouchArea {
+                x: all.x;
+                width: all.width;
+                clicked => { ProfileFolderUi.choose-all(ProfileFolderUi.bulk-selected != ProfileFolderUi.available); }
+            }
+        }
+        Rectangle { height: 1px; background: AppTheme.border-subtle; }
+        for entry[index] in ProfileFolderUi.rows : AccountRow {
+            entry: entry;
+            position: index;
+            reviewing: root.reviewing;
+        }
+        answers := FormAnswers {
+            above: 12px;
+            lead: 8px;
+            below: 22px;
+            grows: true;
+            even: true;
+            cancel-label: root.reviewing ? @tr("Cancel")
+                : root.running ? (ProfileFolderUi.stopping ? @tr("Stopping…") : @tr("Stop after this account"))
+                : ProfileFolderUi.can-retry ? @tr("Try again") : "";
+            can-cancel: !ProfileFolderUi.stopping && !ProfileFolderUi.preparing;
+            confirm-label: root.reviewing ? @tr("Create folder") : root.running ? "" : @tr("Done");
+            can-confirm: root.reviewing ? ProfileFolderUi.selected > 0 && ProfileFolderUi.name != ""
+                && ProfileFolderUi.error == "" && !ProfileFolderUi.preparing : !root.running;
+            cancelled => {
+                if root.stage == "done" { ProfileFolderUi.retry(); }
+                else { ProfileFolderUi.back(); }
+            }
+            confirmed => {
+                if root.reviewing { ProfileFolderUi.create(); }
+                else { ProfileFolderUi.back(); }
+            }
+        }
+    }
+}
+
+export component ProfileFolderDialog inherits Rectangle {
+    private property <int> back-presses: DialogBack.presses;
+    changed back-presses => { ProfileFolderUi.back(); }
+    background: AppTheme.scrim;
+    InputShield { }
+
+    Review {
+        width: min(460px, parent.width - 32px);
+        height: min(self.form-height, parent.height - 16px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+}

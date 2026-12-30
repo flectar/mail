@@ -153,6 +153,8 @@ export { FindInText } from "components/composer-find.slint";
 import { DeleteQuestion } from "dialogs/delete-question.slint";
 import { FolderDialog } from "dialogs/folder-dialog.slint";
 import { SavedSearchDialog } from "dialogs/saved-search-dialog.slint";
+import { ProfileFolderDialog } from "dialogs/profile-folder-dialog.slint";
+import { ProfileFolderUi } from "profile-folder.slint";
 import { FavoriteKey, FavoritesUi } from "favorites.slint";
 import { SavedSearchUi } from "saved-searches.slint";
 import { MailboxWords } from "mailbox-words.slint";
@@ -172,6 +174,7 @@ export { MailLimits, MailLimitsUi } from "mail-limits.slint";
 export { SyncUi, SyncDeviceRow } from "device-sync.slint";
 export { FavoriteKey, FavoritesUi } from "favorites.slint";
 export { SavedSearchUi } from "saved-searches.slint";
+export { ProfileFolderUi, ProfileFolderRow, ProfileFolderState } from "profile-folder.slint";
 export { SidebarViewsUi } from "sidebar-views.slint";
 export { ServerSearchUi } from "server-search.slint";
 export { Numbers } from "numbers.slint";
@@ -1957,6 +1960,7 @@ export component AppWindow inherits Window {
     // focus goes back to the control that opened them. Settings takes it where
     // that is gone. The question before a folder is deleted does so itself.
     private property <bool> shared-form-open: AccountImport.open || CompanyDirectory.account-id > 0 || TemplateForm.from-message
+        || ProfileFolderUi.stage != ""
         || (root.folder-dialog-open && root.folder-dialog-mode != "delete");
     private property <int> forms-closed-over-settings: 0;
     changed shared-form-open => {
@@ -2409,6 +2413,7 @@ export component AppWindow inherits Window {
         || MovePickerUi.open
         || WhenUi.open
         || (SavedSearchUi.stage != "" && SavedSearchUi.stage != "delete")
+        || ProfileFolderUi.stage != ""
         || (root.folder-dialog-open && root.folder-dialog-mode != "delete")
         || root.welcome-join-shown;
     private property <bool> form-open: root.other-form-open || TemplateForm.from-message;
@@ -4386,6 +4391,14 @@ export component AppWindow inherits Window {
         height: root.content-height;
         z: 15000;
         compact: root.compact-layout;
+    }
+
+    if ProfileFolderUi.stage != "" : ProfileFolderDialog {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 15000;
     }
 
     if SavedSearchUi.stage != "" && SavedSearchUi.stage != "delete" : SavedSearchDialog {

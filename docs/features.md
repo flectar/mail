@@ -1023,6 +1023,19 @@ in **Account name** under the account in Settings → Accounts. The sidebar, the
 unified inbox and every list of accounts then show it instead of the address,
 and it never appears on the mail you send.
 
+To make a top-level folder in several accounts, choose a profile with at
+least two accounts, then **New folder in profile…** in the profile menu.
+Enter a name and check the accounts where you want the folder. Accounts
+that store the folder on a server start checked. For POP3 the folder stays
+on this device, so select those accounts yourself. Existing folders are
+left alone. Manage shared mailboxes and labels separately.
+
+**Create folder** works through the selected accounts one at a time.
+Stopping leaves completed folders in place. **Try again** keeps the name
+and selects accounts where creation failed or stopped before it began.
+**Select all available accounts** skips accounts where the server didn't
+confirm the change. Check those accounts before selecting them yourself.
+
 You can also override an individual account's color and show the effective
 color along the left edge of every message. The markers make accounts easy to
 tell apart while working in the unified inbox; the example below uses purple

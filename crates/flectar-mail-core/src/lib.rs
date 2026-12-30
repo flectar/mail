@@ -74,6 +74,7 @@ mod open_drafts;
 pub mod open_messages;
 pub mod pop3;
 mod prefetch;
+pub mod profile_folder;
 pub mod queue;
 mod read_receipts;
 pub mod remote_images;
@@ -1005,8 +1006,10 @@ fn record_pop3_probe(
     )
 }
 
+const FOLDER_EXISTS: &str = "a folder with this name already exists";
+
 fn folder_exists() -> CoreError {
-    CoreError::Other("a folder with this name already exists".into())
+    CoreError::Other(FOLDER_EXISTS.into())
 }
 
 /// Files a new folder of mail kept only on this device, local mail's or a
@@ -8677,6 +8680,39 @@ impl Core {
             Some(folder_id) => Some(self.folder_for_child(account_id, folder_id).await?),
             None => None,
         };
+        if matches!(protocol, MailProtocol::Pop3 | MailProtocol::Local) {
+            let folder_id = self
+                .db
+                .write(move |conn| {
+                    let tx = conn.transaction()?;
+                    let parent = parent
+                        .as_ref()
+                        .map(|folder| (folder.id, folder.path.as_str()));
+                    let folder_id = insert_device_folder(&tx, account_id, parent, &name)?;
+                    tx.commit()?;
+                    Ok(folder_id)
+                })
+                .await?;
+            self.bus.emit(CoreEvent::MailUpdated { thread_ids: vec![] });
+            return Ok(folder_id);
+        }
+        let config = self.folder_account_config(account_id).await?;
+        self.create_remote_folder(config, parent, name, &mut profile_folder::Progress::Ready)
+            .await
+    }
+
+    /// The account that was checked is the one the request goes to.
+    /// Track whether a failed request could already have made the folder.
+    async fn create_remote_folder(
+        &self,
+        config: AccountConfig,
+        parent: Option<repo::folders::Folder>,
+        name: String,
+        progress: &mut profile_folder::Progress,
+    ) -> Result<i64> {
+        use profile_folder::Progress;
+        let account_id = config.id;
+        let protocol = config.mail_protocol;
         // A folder named for it is the archive at once, as the account's next
         // sync would have it.
         let archives = parent.is_none()
@@ -8690,7 +8726,6 @@ impl Core {
             );
         let folder_id = match protocol {
             MailProtocol::Gmail => {
-                let config = self.folder_account_config(account_id).await?;
                 if name.contains('/') {
                     return Err(CoreError::Other(
                         "folder names cannot contain the hierarchy separator \"/\"".into(),
@@ -8712,7 +8747,6 @@ impl Core {
                     .await?
             }
             MailProtocol::Jmap => {
-                let config = self.folder_account_config(account_id).await?;
                 let connected =
                     jmap::client::connect_signed_in(&self.db, &self.credentials, &config).await?;
                 if parent.is_none() && !connected.may_create_top_level_mailbox {
@@ -8722,30 +8756,33 @@ impl Core {
                 }
                 let parent_remote = parent.as_ref().and_then(|folder| folder.jmap_id.clone());
                 let parent_local_id = parent.as_ref().map(|folder| folder.id);
+                *progress = Progress::Sent;
                 let mailbox = connected
                     .mailbox_create(&name, parent_remote, jmap_client::mailbox::Role::None)
                     .await
-                    .map_err(jmap::client::map_error)?;
+                    .map_err(jmap::client::mailbox_create_error)?;
+                *progress = Progress::Created;
                 let display_path = parent
                     .as_ref()
                     .map(|parent| format!("{} / {name}", parent.path))
                     .unwrap_or(name);
                 self.db
                     .write(move |conn| {
+                        let tx = conn.transaction()?;
                         let folder_id = jmap::sync::keep_mailbox(
-                            conn,
+                            &tx,
                             account_id,
                             &mailbox,
                             &display_path,
                             None,
                         )?;
-                        repo::folders::set_parent(conn, folder_id, parent_local_id)?;
+                        repo::folders::set_parent(&tx, folder_id, parent_local_id)?;
+                        tx.commit()?;
                         Ok(folder_id)
                     })
                     .await?
             }
             MailProtocol::Imap => {
-                let config = self.folder_account_config(account_id).await?;
                 let leaf = imap::encode_mailbox_name(&name);
                 let parent_local_id = parent.as_ref().map(|folder| folder.id);
                 let (remote_name, parent_delimiter) = match &parent {
@@ -8756,7 +8793,7 @@ impl Core {
                             Some(separator.to_owned()),
                         )
                     }
-                    None => (leaf, None),
+                    None => (leaf.clone(), None),
                 };
                 // As long as the account's server timeout says (#252).
                 let delimiter = net::timeouts::scope(config.settings.connection.server_timeout(), async {
@@ -8774,14 +8811,19 @@ impl Core {
                             }).await?),
                         },
                     };
+                    // A character absent from the display name can be part
+                    // of its modified UTF-7 form on the wire.
                     if let Some(separator) = &delimiter
-                        && name.contains(separator)
+                        && (name.contains(separator) || leaf.contains(separator))
                     {
+                        imap::logout(session).await;
                         return Err(CoreError::Other(format!(
                             "folder names cannot contain the hierarchy separator {separator:?}"
                         )));
                     }
+                    *progress = Progress::Sent;
                     imap::create_folder(&mut session, &remote_name).await?;
+                    *progress = Progress::Created;
                     // Clients that show only subscribed folders, this one
                     // among them, list it then.
                     if let Err(error) = imap::subscribe(&mut session, &remote_name).await {
@@ -8813,7 +8855,6 @@ impl Core {
                     .await?
             }
             MailProtocol::Exchange | MailProtocol::Graph => {
-                let config = self.folder_account_config(account_id).await?;
                 if name.contains(repo::ews::DELIMITER) {
                     return Err(CoreError::Other(format!(
                         "folder names cannot contain the hierarchy separator {:?}",
@@ -8837,6 +8878,7 @@ impl Core {
                     &config,
                     parent_remote.as_deref(),
                     &name,
+                    progress,
                 )
                 .await?;
                 let path = parent
@@ -8858,19 +8900,7 @@ impl Core {
                     })
                     .await?
             }
-            MailProtocol::Pop3 | MailProtocol::Local => {
-                self.db
-                    .write(move |conn| {
-                        let tx = conn.transaction()?;
-                        let parent = parent
-                            .as_ref()
-                            .map(|folder| (folder.id, folder.path.as_str()));
-                        let folder_id = insert_device_folder(&tx, account_id, parent, &name)?;
-                        tx.commit()?;
-                        Ok(folder_id)
-                    })
-                    .await?
-            }
+            MailProtocol::Pop3 | MailProtocol::Local => return Err(local_mail_has_no_server()),
         };
         if archives {
             self.db

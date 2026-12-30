@@ -1474,6 +1474,31 @@ pub(crate) fn shown(error: &impl std::fmt::Display) -> String {
     crate::http_body::single_line_excerpt(&error.to_string(), 512)
 }
 
+pub(crate) fn mailbox_create_error(error: jmap_client::Error) -> CoreError {
+    use jmap_client::core::error::ProblemType;
+    match &error {
+        jmap_client::Error::Transport(source) if source.is_connect() => {
+            CoreError::NotConnected(Box::new(map_error(error)))
+        }
+        jmap_client::Error::Set(error) if matches!(error.type_, SetErrorType::AlreadyExists) => {
+            crate::folder_exists()
+        }
+        // An explicit notCreated is conclusive even for a temporary failure.
+        jmap_client::Error::Set(_) => CoreError::JmapRefused(error.to_string()),
+        // RFC 8620 §3.6.1–2. A rejected request or method made no changes,
+        // except that serverPartialFail requires resynchronization.
+        jmap_client::Error::Method(method)
+            if method.p_type != MethodErrorType::ServerPartialFail =>
+        {
+            CoreError::JmapRefused(method.to_string())
+        }
+        jmap_client::Error::Problem(problem) if matches!(problem.error(), ProblemType::JMAP(_)) => {
+            limit(&error).unwrap_or_else(|| CoreError::JmapRefused(shown(problem)))
+        }
+        _ => map_error(error),
+    }
+}
+
 pub fn map_error(error: jmap_client::Error) -> CoreError {
     if let Some(limited) = limit(&error) {
         return limited;

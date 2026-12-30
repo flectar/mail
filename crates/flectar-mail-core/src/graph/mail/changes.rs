@@ -98,9 +98,31 @@ impl Mail {
             Some(id) => self.endpoint(&["mailFolders", id, "childFolders"])?,
             None => self.endpoint(&["mailFolders"])?,
         };
+        let body = super::Payload::Json(json!({"displayName":name}));
         let response = self
-            .request(Method::POST, url, Some(json!({"displayName":name})))
-            .await?;
+            .response(Method::POST, url, Some(body), None)
+            .await
+            .map_err(|error| match error {
+                // A timeout waiting for the POST response is ambiguous.
+                // A failed connection has its own NotConnected error.
+                CoreError::Offline => CoreError::Network("No reply to the folder request".into()),
+                other => other,
+            })?;
+        let status = response.status();
+        if matches!(status, StatusCode::CONFLICT | StatusCode::BAD_REQUEST) {
+            // A conflict alone doesn't tell us that a folder exists.
+            if let Ok(body) = decode::<Value>(response).await
+                && body["error"]["code"] == "ErrorFolderExists"
+            {
+                return Err(crate::folder_exists());
+            }
+            return Err(CoreError::ExchangeRefused(format!(
+                "Microsoft Graph refused the folder ({status})"
+            )));
+        }
+        if !status.is_success() {
+            return Err(refused(status));
+        }
         folder(&decode(response).await?)
     }
 

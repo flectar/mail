@@ -4,6 +4,7 @@ import { ProfilePalette } from "profile-controls.slint";
 import { Icons } from "../look.slint";
 import { MenuButton } from "menu-button.slint";
 import { PopupMenuEntry } from "popup-menu.slint";
+import { ProfileFolderUi } from "../profile-folder.slint";
 
 // The profiles as the profile menu lists them. Slint can't make a list of
 // entries out of a list of profiles, so the Rust code builds it, with `entry`
@@ -73,6 +74,8 @@ export component ProfileSwitcher inherits Rectangle {
         trailing: [
             { id: "new-profile", title: @tr("New profile…"), icon: Icons.plus, group: 1 },
             { id: "edit-profiles", title: @tr("Edit profiles…"), icon: Icons.pencil, group: 1 },
+            { id: "new-profile-folder", title: @tr("New folder in profile…"), icon: Icons.file-directory-filled,
+                group: 2, hidden: root.all || root.active.account_count < 2 },
         ];
         // The profiles come from the model, which is what gives an entry an
         // index, so a profile's id can be anything.
@@ -85,6 +88,8 @@ export component ProfileSwitcher inherits Rectangle {
                 root.create-profile();
             } else if id == "edit-profiles" {
                 root.manage-profiles();
+            } else if id == "new-profile-folder" {
+                ProfileFolderUi.start();
             }
         }
     }

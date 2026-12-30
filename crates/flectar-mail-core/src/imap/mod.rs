@@ -252,7 +252,7 @@ fn leading_response_code(text: &str) -> Option<String> {
 }
 
 /// The response code of a refusal, as [`CoreError::ImapRefused`] quotes it.
-fn refusal_code(reply: &str) -> Option<String> {
+pub(crate) fn refusal_code(reply: &str) -> Option<String> {
     leading_response_code(reply.split_once(' ')?.1)
 }
 

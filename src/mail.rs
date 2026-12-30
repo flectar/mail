@@ -1263,6 +1263,10 @@ impl CoreMailSource {
         Arc::clone(&self.core)
     }
 
+    pub(crate) fn profile_folder_core(&self) -> Arc<Core> {
+        Arc::clone(&self.core)
+    }
+
     pub(crate) fn file_core(&self) -> Arc<Core> {
         Arc::clone(&self.core)
     }

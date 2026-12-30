@@ -1892,11 +1892,7 @@ async fn check_folders(
                 .collect::<Vec<_>>())
         })
         .await?;
-    let asked = std::mem::take(
-        &mut *opened
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-    );
+    let asked = opened.take_opened();
     let checks = asked
         .iter()
         .chain(&resynced)
@@ -1906,10 +1902,7 @@ async fn check_folders(
         return Ok(());
     }
     if let Err(error) = check_left_out(ctx, config, c, &checks).await {
-        opened
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend(asked);
+        opened.retry(asked);
         return Err(error);
     }
     if resynced.is_empty() {

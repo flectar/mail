@@ -495,11 +495,7 @@ async fn actor(
             counted.clear();
         }
         let reused = session.take();
-        let checks = std::mem::take(
-            &mut *folder_checks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        let checks = folder_checks.take_opened();
         let outcome = large_step(async {
             let mut session = match reused {
                 Some(session) => session,
@@ -576,10 +572,7 @@ async fn actor(
                 }
                 // Folders checked that have more to read go on in the next
                 // pass, which comes at once while any folder has more.
-                folder_checks
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .extend(pass.unfinished_checks);
+                folder_checks.retry(pass.unfinished_checks);
                 if this == Scope::Everything {
                     due = interval
                         .map(|interval| tokio::time::Instant::now() + pacing::varied(interval));
@@ -613,10 +606,7 @@ async fn actor(
             }
             Err(error) => {
                 // A failed pass checks the folders in the next.
-                folder_checks
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .extend(checks);
+                folder_checks.retry(checks);
                 match error {
                     error @ (CoreError::Auth(_) | CoreError::NeedsReauth) => {
                         set_state(&ctx, config.id, "needs_reauth").await;

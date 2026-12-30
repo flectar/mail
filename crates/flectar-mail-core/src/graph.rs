@@ -1746,7 +1746,13 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(throttled(509, None, body).is_some());
-        assert!(throttled(503, Some(std::time::Duration::from_secs(5)), body).is_some());
+        assert!(matches!(
+            throttled(503, Some(std::time::Duration::from_secs(5)), body),
+            Some(CoreError::RateLimited {
+                kind: crate::error::LimitKind::Busy,
+                ..
+            })
+        ));
         assert!(throttled(503, None, body).is_none());
         assert!(throttled(500, Some(std::time::Duration::from_secs(5)), body).is_none());
         assert!(throttled(200, None, "{}").is_none());

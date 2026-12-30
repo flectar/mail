@@ -1073,6 +1073,12 @@ impl MockJmap {
                 json!({"accountId": "mail-account", "state": self.mailbox_state, "list": list, "notFound": []})
             }
             "Mailbox/set" => {
+                if args["ifInState"]
+                    .as_str()
+                    .is_some_and(|s| s != self.mailbox_state)
+                {
+                    return Err(json!({"type": "stateMismatch"}));
+                }
                 let busy = &self.busy_mailboxes;
                 if busy.load(Ordering::SeqCst) > 0 {
                     busy.fetch_sub(1, Ordering::SeqCst);
@@ -12702,6 +12708,84 @@ mod refused_tests;
 mod rights_tests;
 #[path = "sends_tests.rs"]
 mod sends_tests;
+
+#[tokio::test]
+async fn profile_folder_creation_ignores_mail_changes_and_keeps_other_successes() {
+    use crate::profile_folder::{
+        Availability, Outcome,
+        tests::{pair, review},
+    };
+    for (state, refused) in [
+        ("mailboxes-0", false),
+        ("mailboxes-0", true),
+        ("older", false),
+    ] {
+        let (_dir, core, ctx, config, mock, _) = sends_tests::core_with_mail(MockJmap {
+            refuse_mailboxes: refused,
+            ..MockJmap::default()
+        })
+        .await;
+        credentials::store_async(
+            ctx.credentials.clone(),
+            config.id,
+            Slot::Password,
+            "example-password".into(),
+        )
+        .await
+        .unwrap();
+        let profile = pair(&core).await;
+        let mut rows = review(&core, &profile, "Orders").await;
+        // A read mark while this dialog is open can change the stored
+        // state, and the server's state can be ahead of it too.
+        ctx.db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE jmap_sync_state SET mailbox_state=?1 WHERE account_id=1",
+                    [state],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(rows[0].availability(), Availability::Server);
+        assert_eq!(
+            core.create_profile_folder(rows.pop().unwrap()).await,
+            Outcome::Created
+        );
+        let (commands, mut refresh) = mpsc::channel(2);
+        core.handles.write().await.insert(
+            config.id,
+            crate::sync::engine::AccountHandle::for_test(config.id, commands),
+        );
+        let result = core.create_profile_folder(rows.pop().unwrap()).await;
+        if refused {
+            assert!(matches!(
+                refresh.try_recv(),
+                Ok(SyncCmd::SyncNow { complete: None })
+            ));
+        }
+        assert!(refresh.try_recv().is_err());
+        let calls = mock.calls("Mailbox/set");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].get("ifInState").is_none());
+        assert_eq!(calls[0]["accountId"], "mail-account");
+        let expected = !refused;
+        if expected {
+            assert_eq!(result, Outcome::Created);
+        } else {
+            assert!(matches!(result, Outcome::NotCreated(reason) if reason.contains("No more")));
+        }
+        ctx.db
+            .read(move |conn| {
+                assert_eq!(repo::folders::path_exists(conn, 1, "Orders")?, expected);
+                assert!(repo::folders::path_exists(conn, 2, "Orders")?);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        mock.task.abort();
+    }
+}
 #[path = "shared_mailbox_tests.rs"]
 mod shared_mailbox_tests;
 #[path = "shares_tests.rs"]
