@@ -5,7 +5,7 @@ import { TypeScale } from "../typography.slint";
 import { ActionButtons } from "action-buttons.slint";
 import { Button } from "button.slint";
 import { LineEdit, TextEdit } from "controls.slint";
-import { SettingsPickerRow, SettingsSelectRow, SettingsSwitchRow } from "settings-components.slint";
+import { SettingsPickerRow, SettingsRowRoom, SettingsSelectRow, SettingsSwitchRow } from "settings-components.slint";
 import { SearchChoice } from "search-picker.slint";
 import { InputShield } from "input-shield.slint";
 import { WindowChrome, WindowDragArea } from "../window-chrome.slint";
@@ -197,10 +197,11 @@ component CopiesFields inherits GridLayout {
 }
 
 // Plain content in an account's card, lined up with the switch rows around
-// it, which pad their texts by 16px.
+// it.
 component Inset inherits HorizontalLayout {
-    padding-left: 16px;
-    padding-right: 8px;
+    in property <bool> compact;
+    padding-left: root.compact ? 16px : SettingsRowRoom.start;
+    padding-right: root.compact ? 8px : SettingsRowRoom.end;
     padding-top: 6px;
 }
 
@@ -281,6 +282,7 @@ export component AccountMailSection inherits VerticalLayout {
     }
 
     if root.section != "" && !root.loaded : Inset {
+        compact: root.compact;
         Text { text: @tr("Working…"); color: root.description-color; font-size: TypeScale.caption; }
     }
     if root.loaded && root.section == "signatures" : VerticalLayout {
@@ -311,6 +313,7 @@ export component AccountMailSection inherits VerticalLayout {
             }
         }
         Inset {
+            compact: root.compact;
             VerticalLayout {
                 spacing: 10px;
                 ActionButtons {
@@ -435,6 +438,7 @@ export component AccountMailSection inherits VerticalLayout {
             }
         }
         Inset {
+            compact: root.compact;
             VerticalLayout {
                 spacing: 10px;
                 if AccountMailPreferences.editing-id != "" : Rectangle {
@@ -490,6 +494,7 @@ export component AccountMailSection inherits VerticalLayout {
             }
         }
         Inset {
+            compact: root.compact;
             ActionButton { compact: root.compact; text: @tr("Save signature defaults"); enabled: !AccountMailPreferences.busy; clicked => { AccountMailPreferences.save-defaults(); } }
         }
         SettingsSwitchRow {
@@ -540,6 +545,7 @@ export component AccountMailSection inherits VerticalLayout {
         }
     }
     if root.loaded && root.section == "replies" && !AccountMailPreferences.auto-reply-supported : Inset {
+        compact: root.compact;
         Text {
             min-height: self.preferred-height; vertical-stretch: 0;
             text: AccountMailPreferences.auto-reply-unsupported-text;
@@ -555,6 +561,7 @@ export component AccountMailSection inherits VerticalLayout {
             title-color: root.title-color; description-color: root.description-color;
         }
         Inset {
+            compact: root.compact;
             VerticalLayout {
                 spacing: 10px;
                 // Under one another on a phone.
@@ -605,6 +612,7 @@ export component AccountMailSection inherits VerticalLayout {
             title-color: root.title-color; description-color: root.description-color;
         }
         Inset {
+            compact: root.compact;
             HorizontalLayout {
                 spacing: 12px;
                 Text {
@@ -627,6 +635,7 @@ export component AccountMailSection inherits VerticalLayout {
     if root.loaded && root.section == "openpgp" : VerticalLayout {
         spacing: 10px;
         Inset {
+            compact: root.compact;
             VerticalLayout {
                 spacing: 10px;
                 Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("OpenPGP protects message bodies and attachments. Digital signatures let recipients check who signed a message."); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
@@ -647,6 +656,7 @@ export component AccountMailSection inherits VerticalLayout {
             title-color: root.title-color; description-color: root.description-color;
         }
         Inset {
+            compact: root.compact;
             VerticalLayout {
                 spacing: 10px;
                 Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Verified recipient keys"); color: root.title-color; font-weight: 600; }
@@ -678,6 +688,7 @@ export component AccountMailSection inherits VerticalLayout {
         }
     }
     if root.loaded && root.section != "" && (AccountMailPreferences.busy || AccountMailPreferences.status != "") : Inset {
+        compact: root.compact;
         Text {
             min-height: self.preferred-height; vertical-stretch: 0;
             text: AccountMailPreferences.busy ? @tr("Working…") : AccountMailPreferences.status;

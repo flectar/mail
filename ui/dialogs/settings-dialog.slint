@@ -4153,6 +4153,11 @@ export component SettingsDialog inherits Rectangle {
                                 // from the card's right edge.
                                 private property <length> content-x: root.compact ? 16px : 40px;
                                 private property <length> text-x: self.content-x + 56px;
+                                // How far select and switch rows start left of their texts,
+                                // and how far they go on after their controls.
+                                private property <length> select-start: root.compact ? 8px : SettingsRowRoom.start;
+                                private property <length> switch-start: root.compact ? 16px : SettingsRowRoom.start;
+                                private property <length> row-end: root.compact ? 8px : SettingsRowRoom.end;
                                 // Between the texts or controls of one setting and the next.
                                 private property <length> gap: root.compact ? 24px : 26px;
                                 // How far a row's texts sit below its top, and how far its
@@ -4395,9 +4400,9 @@ export component SettingsDialog inherits Rectangle {
                                             visible: root.account-tab > 0;
                                             accessible-role: tab-panel;
                                             accessible-label: account-tabs.labels[root.account-tab];
-                                            x: drop-target.content-x - 16px;
+                                            x: drop-target.content-x - drop-target.switch-start;
                                             y: drop-target.tabs-end + (root.compact ? 10px : 12px);
-                                            width: parent.width - self.x - 8px;
+                                            width: parent.width - self.x - 16px + drop-target.row-end;
                                             height: self.preferred-height;
                                             section: !drop-target.mail-settings-shown ? ""
                                                 : root.account-tab == 1 ? "signatures"
@@ -4418,14 +4423,12 @@ export component SettingsDialog inherits Rectangle {
                                             visible: root.account-tab == 0;
                                             accessible-role: tab-panel;
                                             accessible-label: account-tabs.labels[0];
-                                            // Select rows pad their texts by `select-top` and 8px on
-                                            // a phone, 16px on a desktop; switch rows by 16px. Each
-                                            // row is placed so its texts start at `content-x` and its
+                                            // Each row is placed so its texts start at `content-x` and its
                                             // control ends 16px from the card's edge.
                                             name-row := SettingsTextRow {
-                                                x: drop-target.content-x - (root.compact ? 8px : 16px);
+                                                x: drop-target.content-x - drop-target.select-start;
                                                 y: drop-target.tabs-end + (root.compact ? 18px : 22px) - drop-target.select-top;
-                                                width: parent.width - self.x - 8px;
+                                                width: parent.width - self.x - 16px + drop-target.row-end;
                                                 compact: root.compact;
                                                 compact-description-height: 51px;
                                                 title: @tr("Account name");
@@ -4493,9 +4496,9 @@ export component SettingsDialog inherits Rectangle {
                                             }
                                             push-row := SettingsSwitchRow {
                                                 visible: drop-target.has-push;
-                                                x: drop-target.content-x - 16px;
+                                                x: drop-target.content-x - drop-target.switch-start;
                                                 y: drop-target.check-end + drop-target.gap - 16px;
-                                                width: parent.width - self.x - 8px;
+                                                width: parent.width - self.x - 16px + drop-target.row-end;
                                                 compact: root.compact;
                                                 title: @tr("Instant updates");
                                                 control-shift: drop-target.switch-shift;

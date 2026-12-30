@@ -2,7 +2,7 @@
 //! them, in a look whose rows bring room at their sides and in one whose rows
 //! leave it to the card.
 
-use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::items::AccessibleRole;
 use i_slint_core::window::WindowInner;
@@ -10,7 +10,7 @@ use slint::platform::{
     Platform, WindowAdapter,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use slint::{ComponentHandle, Rgb8Pixel};
+use slint::{ComponentHandle, ModelRc, Rgb8Pixel, VecModel};
 use std::{ops::ControlFlow, rc::Rc};
 
 /// Settings as one look has it.
@@ -21,17 +21,23 @@ macro_rules! look {
             slint::slint! {
                 #[edition = "1.19"]
                 #[library_path(look) = $folder]
+                import { AccountMailPreferences } from "../ui/components/account-mail-preferences.slint";
                 import { SettingsDialog } from "../ui/dialogs/settings-dialog.slint";
+                import { MotionSettings } from "../ui/design-system.slint";
+                import { AccountRow } from "../ui/models.slint";
+                export { AccountMailPreferences, MotionSettings }
 
                 export component Page inherits Window {
                     in property <bool> compact;
                     in property <string> tab;
+                    in property <[AccountRow]> accounts;
 
                     SettingsDialog {
                         width: parent.width;
                         height: parent.height;
                         compact: root.compact;
                         settings_tab: root.tab;
+                        connected_accounts: root.accounts;
                     }
                 }
             }
@@ -128,6 +134,75 @@ fn clean_up_rows_are_in_line_with_the_card_above() {
                     let look = stringify!($look);
                     assert_in_line(row, above, &format!("{label}, {look}, {width}x{height},"));
                 }
+            }
+            ui.hide().unwrap();
+        };
+    }
+    check!(windows);
+    check!(flectar);
+}
+
+#[test]
+fn account_rows_are_in_line_with_the_account_and_its_buttons() {
+    let window = headless();
+    macro_rules! check {
+        ($look:ident) => {
+            let ui = $look::Page::new().unwrap();
+            ui.set_tab("Accounts".into());
+            ui.set_accounts(ModelRc::new(VecModel::from(vec![$look::AccountRow {
+                id: 1,
+                name: "Ana".into(),
+                email: "ana@example.com".into(),
+                mail_protocol: "imap".into(),
+                ..Default::default()
+            }])));
+            // Else a card still grows to the height of the tab that opens.
+            ui.global::<$look::MotionSettings>().set_enabled(false);
+            // The other tabs show their settings once they are loaded.
+            ui.global::<$look::AccountMailPreferences>()
+                .set_account_id(1);
+            ui.show().unwrap();
+            for (width, height, compact) in [(1320, 1700, false), (390, 3000, true)] {
+                ui.set_compact(compact);
+                let open = |tab: &str| {
+                    draw(&window, width, height);
+                    shown(&ui, AccessibleRole::Tab, tab)
+                        .accessible_action(&AccessibilityAction::Default);
+                    draw(&window, width, height);
+                };
+                let row = |title: &str, control: AccessibleRole| {
+                    (
+                        sides(&ui, AccessibleRole::Text, title).0,
+                        sides(&ui, control, title).1,
+                    )
+                };
+                let case = |title: &str| {
+                    let look = stringify!($look);
+                    format!("{title}, {look}, {width}x{height},")
+                };
+                open("General");
+                // The tabs start where the account's picture does, and this
+                // row, which places its text and button itself, ends where
+                // the line under the account does.
+                let start = sides(&ui, AccessibleRole::TabList, "Ana").0;
+                let end = sides(&ui, AccessibleRole::Button, "Choose…").1;
+                for (title, control) in [
+                    ("Mail history", AccessibleRole::Combobox),
+                    ("Instant updates", AccessibleRole::Switch),
+                ] {
+                    assert_in_line(row(title, control), (start, end), &case(title));
+                }
+                open("Composing");
+                for (title, control) in [
+                    ("Message format", AccessibleRole::Combobox),
+                    ("Request read receipts", AccessibleRole::Switch),
+                ] {
+                    assert_in_line(row(title, control), (start, end), &case(title));
+                }
+                open("Signatures");
+                let title = "Automatic Cc and Bcc";
+                let text = sides(&ui, AccessibleRole::Text, title);
+                assert_in_line(text, (start, end), &case(title));
             }
             ui.hide().unwrap();
         };
