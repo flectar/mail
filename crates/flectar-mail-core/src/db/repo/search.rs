@@ -227,6 +227,12 @@ fn containing(text: &str) -> String {
     format!("%{escaped}%")
 }
 
+/// Match the bound substring in one address field. Only the column
+/// expression goes into the SQL. The search term stays in the binding.
+fn address_contains(field: &str, n: usize) -> String {
+    format!("LOWER({field}) LIKE ?{n} ESCAPE '\\'")
+}
+
 /// One operator's predicate over the `m` alias, binding its value. Placeholders
 /// are `?n` keyed off the running `bind` length, so this composes with any
 /// binds already pushed by the caller. `in:anywhere` keeps every message.
@@ -234,15 +240,13 @@ fn filter_clause(filter: &Filter, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>
     match filter {
         Filter::From(from) => {
             bind.push(Box::new(containing(&from.to_lowercase())));
-            format!(
-                "(LOWER(COALESCE(m.from_addr,'')) LIKE ?{n} ESCAPE '\\'
-                  OR LOWER(COALESCE(m.from_name,'')) LIKE ?{n} ESCAPE '\\')",
-                n = bind.len()
-            )
+            let address = address_contains("COALESCE(m.from_addr,'')", bind.len());
+            let name = address_contains("COALESCE(m.from_name,'')", bind.len());
+            format!("({address} OR {name})")
         }
         Filter::To(to) => {
             bind.push(Box::new(containing(&to.to_lowercase())));
-            format!("LOWER(m.to_json) LIKE ?{} ESCAPE '\\'", bind.len())
+            address_contains("m.to_json", bind.len())
         }
         Filter::In(roles::ARCHIVE) => {
             format!("m.folder_id IN {}", super::folders::ARCHIVED)
