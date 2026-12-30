@@ -19,7 +19,13 @@ struct Checked {
 
 impl Checked {
     /// The account showed `state` before, and the check takes `millis`.
+    ///
+    /// The runtime's timers go off at whole milliseconds since it started. So
+    /// the check begins at one, or each timer would be up to one late.
     async fn start(state: &'static str, millis: u64) -> Self {
+        let whole = Instant::now();
+        // The store needs its time.
+        tokio::time::resume();
         let (dir, ctx, config, _) = deleted_mail_context(1).await;
         let account_id = config.id;
         ctx.db
@@ -28,6 +34,8 @@ impl Checked {
             .unwrap();
         let events = ctx.bus.subscribe();
         tokio::time::pause();
+        let past = whole.elapsed().subsec_nanos() % 1_000_000;
+        tokio::time::advance(Duration::from_nanos(u64::from(1_000_000 - past))).await;
         let began = Instant::now();
         let check = Duration::from_millis(millis);
         let sync = ctx.clone();
@@ -100,7 +108,7 @@ impl Drop for Checked {
 
 const NOTHING: [&str; 0] = [];
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_account_at_rest_shows_no_check_that_is_over_soon() {
     for takes in [200, 300] {
         let mut account = Checked::start("idle", takes).await;
@@ -113,7 +121,7 @@ async fn an_account_at_rest_shows_no_check_that_is_over_soon() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_account_at_rest_shows_a_long_check_after_a_moment() {
     let mut account = Checked::start("idle", 500).await;
     assert_eq!(account.told_by(299).await, NOTHING);
@@ -123,7 +131,7 @@ async fn an_account_at_rest_shows_a_long_check_after_a_moment() {
     assert_eq!(account.told_by(2000).await, NOTHING);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_account_that_is_not_at_rest_shows_a_check_at_once() {
     for state in ["offline", "needs_reauth", "throttled"] {
         let mut account = Checked::start(state, 200).await;
@@ -134,7 +142,7 @@ async fn an_account_that_is_not_at_rest_shows_a_check_at_once() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_worker_that_was_stopped_shows_no_check() {
     let mut account = Checked::start("idle", 500).await;
     assert_eq!(account.told_by(200).await, NOTHING);
