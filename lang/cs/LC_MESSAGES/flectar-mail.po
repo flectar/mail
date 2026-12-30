@@ -3716,6 +3716,12 @@ msgid "Could not rename folder: {}"
 msgstr "Složku se nepodařilo přejmenovat: {}"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Microsoft is limiting requests. Try again later."
+msgid "Mail is still being moved out of this folder. Try again later."
+msgstr "Microsoft omezuje požadavky. Zkuste to znovu později."
+
+#: ui/app.slint
 msgid "Could not delete folder: {}"
 msgstr "Složku se nepodařilo smazat: {}"
 
@@ -6333,9 +6339,13 @@ msgstr ""
 "ověřit, kdo zprávu podepsal."
 
 #: ui/components/account-mail-preferences.slint
+#, fuzzy
+#| msgid ""
+#| "Uses installed GnuPG 2.x and its secure key storage. Passphrases are "
+#| "entered in GnuPG's unlock dialog."
 msgid ""
-"Uses installed GnuPG 2.x and its secure key storage. Passphrases are entered "
-"in GnuPG's unlock dialog."
+"Uses installed GnuPG 2.x and its secure key storage. GnuPG asks for a key's "
+"passphrase when the key is first used, not when you import it."
 msgstr ""
 "Používá nainstalovaný GnuPG 2.x a jeho zabezpečené úložiště klíčů. "
 "Přihlašovací fráze se zadávají v dialogu pro odemčení GnuPG."

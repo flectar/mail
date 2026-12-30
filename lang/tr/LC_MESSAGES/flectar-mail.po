@@ -3643,6 +3643,12 @@ msgid "Could not rename folder: {}"
 msgstr "Klasör yeniden adlandırılamadı: {}"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Microsoft is limiting requests. Try again later."
+msgid "Mail is still being moved out of this folder. Try again later."
+msgstr "Microsoft istekleri sınırlıyor. Daha sonra yeniden dene."
+
+#: ui/app.slint
 msgid "Could not delete folder: {}"
 msgstr "Klasör silinemedi: {}"
 
@@ -6216,9 +6222,13 @@ msgstr ""
 "iletiyi kimin imzaladığını denetlemesini sağlar."
 
 #: ui/components/account-mail-preferences.slint
+#, fuzzy
+#| msgid ""
+#| "Uses installed GnuPG 2.x and its secure key storage. Passphrases are "
+#| "entered in GnuPG's unlock dialog."
 msgid ""
-"Uses installed GnuPG 2.x and its secure key storage. Passphrases are entered "
-"in GnuPG's unlock dialog."
+"Uses installed GnuPG 2.x and its secure key storage. GnuPG asks for a key's "
+"passphrase when the key is first used, not when you import it."
 msgstr ""
 "Yüklü GnuPG 2.x'i ve onun güvenli anahtar deposunu kullanır. Parolalar "
 "GnuPG'nin kilit açma penceresinde girilir."

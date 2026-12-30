@@ -3536,6 +3536,12 @@ msgid "Could not rename folder: {}"
 msgstr "無法重新命名資料夾：{}"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Microsoft is limiting requests. Try again later."
+msgid "Mail is still being moved out of this folder. Try again later."
+msgstr "Microsoft 正在限制要求。請稍後再試。"
+
+#: ui/app.slint
 msgid "Could not delete folder: {}"
 msgstr "無法刪除資料夾：{}"
 
@@ -5995,9 +6001,13 @@ msgid ""
 msgstr "OpenPGP 可保護郵件內文與附件。數位簽章可讓收件者確認郵件由誰簽署。"
 
 #: ui/components/account-mail-preferences.slint
+#, fuzzy
+#| msgid ""
+#| "Uses installed GnuPG 2.x and its secure key storage. Passphrases are "
+#| "entered in GnuPG's unlock dialog."
 msgid ""
-"Uses installed GnuPG 2.x and its secure key storage. Passphrases are entered "
-"in GnuPG's unlock dialog."
+"Uses installed GnuPG 2.x and its secure key storage. GnuPG asks for a key's "
+"passphrase when the key is first used, not when you import it."
 msgstr ""
 "使用已安裝的 GnuPG 2.x 及其安全金鑰儲存區。密碼詞會在 GnuPG 的解鎖對話框中輸"
 "入。"

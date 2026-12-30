@@ -3702,6 +3702,12 @@ msgid "Could not rename folder: {}"
 msgstr "Impossibile rinominare la cartella: {}"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Microsoft is limiting requests. Try again later."
+msgid "Mail is still being moved out of this folder. Try again later."
+msgstr "Microsoft sta limitando le richieste. Riprova più tardi."
+
+#: ui/app.slint
 msgid "Could not delete folder: {}"
 msgstr "Impossibile eliminare la cartella: {}"
 
@@ -6314,9 +6320,13 @@ msgstr ""
 "consentono ai destinatari di verificare chi ha firmato un messaggio."
 
 #: ui/components/account-mail-preferences.slint
+#, fuzzy
+#| msgid ""
+#| "Uses installed GnuPG 2.x and its secure key storage. Passphrases are "
+#| "entered in GnuPG's unlock dialog."
 msgid ""
-"Uses installed GnuPG 2.x and its secure key storage. Passphrases are entered "
-"in GnuPG's unlock dialog."
+"Uses installed GnuPG 2.x and its secure key storage. GnuPG asks for a key's "
+"passphrase when the key is first used, not when you import it."
 msgstr ""
 "Utilizza GnuPG 2.x installato e la sua archiviazione sicura delle chiavi. Le "
 "passphrase vengono inserite nella finestra di sblocco di GnuPG."

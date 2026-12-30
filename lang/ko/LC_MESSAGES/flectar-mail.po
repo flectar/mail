@@ -3592,6 +3592,12 @@ msgid "Could not rename folder: {}"
 msgstr "폴더 이름을 변경하지 못했습니다. {}"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Microsoft is limiting requests. Try again later."
+msgid "Mail is still being moved out of this folder. Try again later."
+msgstr "Microsoft가 요청을 제한하고 있습니다. 나중에 다시 시도하십시오."
+
+#: ui/app.slint
 msgid "Could not delete folder: {}"
 msgstr "폴더를 삭제하지 못했습니다. {}"
 
@@ -6127,9 +6133,13 @@ msgstr ""
 "명자를 확인할 수 있습니다."
 
 #: ui/components/account-mail-preferences.slint
+#, fuzzy
+#| msgid ""
+#| "Uses installed GnuPG 2.x and its secure key storage. Passphrases are "
+#| "entered in GnuPG's unlock dialog."
 msgid ""
-"Uses installed GnuPG 2.x and its secure key storage. Passphrases are entered "
-"in GnuPG's unlock dialog."
+"Uses installed GnuPG 2.x and its secure key storage. GnuPG asks for a key's "
+"passphrase when the key is first used, not when you import it."
 msgstr ""
 "설치된 GnuPG 2.x와 보안 키 저장소를 사용합니다. 암호문구는 GnuPG 잠금 해제 창"
 "에 입력하십시오."

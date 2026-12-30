@@ -3627,6 +3627,14 @@ msgid "Could not rename folder: {}"
 msgstr "フォルダー名を変更できませんでした：{}"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Microsoft is limiting requests. Try again later."
+msgid "Mail is still being moved out of this folder. Try again later."
+msgstr ""
+"Microsoft がリクエストを制限しています。しばらくしてからもう一度お試しくださ"
+"い。"
+
+#: ui/app.slint
 msgid "Could not delete folder: {}"
 msgstr "フォルダーを削除できませんでした：{}"
 
@@ -6195,9 +6203,13 @@ msgstr ""
 "メールに署名したのが誰かを確認できます。"
 
 #: ui/components/account-mail-preferences.slint
+#, fuzzy
+#| msgid ""
+#| "Uses installed GnuPG 2.x and its secure key storage. Passphrases are "
+#| "entered in GnuPG's unlock dialog."
 msgid ""
-"Uses installed GnuPG 2.x and its secure key storage. Passphrases are entered "
-"in GnuPG's unlock dialog."
+"Uses installed GnuPG 2.x and its secure key storage. GnuPG asks for a key's "
+"passphrase when the key is first used, not when you import it."
 msgstr ""
 "インストール済みの GnuPG 2.x とその安全な鍵の保存を使用します。パスフレーズ"
 "は GnuPG のロック解除ダイアログで入力します。"
