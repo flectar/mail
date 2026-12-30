@@ -108,6 +108,8 @@ pub(crate) enum Part {
     Mbox(Location),
     /// One message, such as an `.eml` file or a file of a maildir.
     Message(Location),
+    /// A Maildir delivery in `new`, unread unless the message says otherwise.
+    NewDelivery(Location),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

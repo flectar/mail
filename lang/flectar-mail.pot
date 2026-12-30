@@ -3664,6 +3664,10 @@ msgid "Could not rename folder: {}"
 msgstr ""
 
 #: ui/app.slint
+msgid "Mail is still being moved out of this folder. Try again later."
+msgstr ""
+
+#: ui/app.slint
 msgid "Could not delete folder: {}"
 msgstr ""
 
@@ -6195,8 +6199,8 @@ msgstr ""
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
-"Uses installed GnuPG 2.x and its secure key storage. Passphrases are entered "
-"in GnuPG's unlock dialog."
+"Uses installed GnuPG 2.x and its secure key storage. GnuPG asks for a key's "
+"passphrase when the key is first used, not when you import it."
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint

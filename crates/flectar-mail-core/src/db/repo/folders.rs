@@ -1,3 +1,6 @@
+mod server_tree;
+pub(crate) use server_tree::ServerTree;
+
 use crate::error::Result;
 use crate::models::{FolderInfo, MailProtocol, MailRights, now_ms, roles};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
@@ -195,21 +198,11 @@ pub fn list_info(conn: &Connection, account_id: Option<i64>) -> Result<Vec<Folde
         .collect())
 }
 
-fn subtree_pattern(prefix: &str, delimiter: &str) -> String {
-    let extra = prefix
-        .bytes()
-        .chain(delimiter.bytes())
-        .filter(|byte| matches!(byte, b'\\' | b'%' | b'_'))
-        .count();
-    let mut pattern = String::with_capacity(prefix.len() + delimiter.len() + extra + 1);
-    for character in prefix.chars().chain(delimiter.chars()) {
-        if matches!(character, '\\' | '%' | '_') {
-            pattern.push('\\');
-        }
-        pattern.push(character);
-    }
-    pattern.push('%');
-    pattern
+/// Compare the start of the path literally with SQLite's instr. LIKE folds
+/// ASCII case and treats wildcards in names as patterns. Without a hierarchy
+/// delimiter there are no descendants, so instr gets NULL.
+pub(crate) fn descendant_prefix(prefix: &str, delimiter: &str) -> Option<String> {
+    (!delimiter.is_empty()).then(|| format!("{prefix}{delimiter}"))
 }
 
 pub fn rename_tree(
@@ -221,22 +214,23 @@ pub fn rename_tree(
 ) -> Result<()> {
     let mut stmt = conn.prepare(
         "SELECT id, path FROM folders
-         WHERE account_id = ?1 AND (path = ?2 OR path LIKE ?3 ESCAPE '\\')
+         WHERE account_id = ?1 AND (path = ?2 OR instr(path, ?3) = 1)
          ORDER BY LENGTH(path)",
     )?;
-    let pattern = subtree_pattern(old_prefix, delimiter);
+    let children = descendant_prefix(old_prefix, delimiter);
     let rows = stmt
-        .query_map(params![account_id, old_prefix, pattern], |row| {
+        .query_map(params![account_id, old_prefix, children], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop(stmt);
     for (id, old_name) in rows {
-        let suffix = old_name.strip_prefix(old_prefix).unwrap_or_default();
-        conn.execute(
-            "UPDATE folders SET path = ?2 WHERE id = ?1",
-            params![id, format!("{new_prefix}{suffix}")],
-        )?;
+        if let Some(path) = renamed_path(&old_name, old_prefix, new_prefix, delimiter) {
+            conn.execute(
+                "UPDATE folders SET path = ?2 WHERE id = ?1",
+                params![id, path],
+            )?;
+        }
     }
     // A role chosen for a folder of the tree follows it (#252), and so does
     // hiding one (#253).
@@ -532,14 +526,14 @@ pub fn messages_in_tree(
     prefix: &str,
     delimiter: &str,
 ) -> Result<Vec<TreeMessage>> {
-    let pattern = subtree_pattern(prefix, delimiter);
+    let children = descendant_prefix(prefix, delimiter);
     let mut stmt = conn.prepare(
         "SELECT m.id, m.thread_id, m.raw_path
          FROM messages m JOIN folders f ON f.id = m.folder_id
-         WHERE f.account_id = ?1 AND (f.path = ?2 OR f.path LIKE ?3 ESCAPE '\\')",
+         WHERE f.account_id = ?1 AND (f.path = ?2 OR instr(f.path, ?3) = 1)",
     )?;
     Ok(stmt
-        .query_map(params![account_id, prefix, pattern], |row| {
+        .query_map(params![account_id, prefix, children], |row| {
             Ok(TreeMessage {
                 id: row.get(0)?,
                 thread_id: row.get(1)?,
@@ -626,22 +620,26 @@ pub fn delete_tree(
     prefix: &str,
     delimiter: &str,
 ) -> Result<()> {
-    let pattern = subtree_pattern(prefix, delimiter);
+    let children = descendant_prefix(prefix, delimiter);
     conn.execute(
         "DELETE FROM folders
-         WHERE account_id = ?1 AND (path = ?2 OR path LIKE ?3 ESCAPE '\\')",
-        params![account_id, prefix, pattern],
+         WHERE account_id = ?1 AND (path = ?2 OR instr(path, ?3) = 1)",
+        params![account_id, prefix, children],
     )?;
+    forget_paths(conn, account_id, |path| in_tree(path, prefix, delimiter))
+}
+
+fn forget_paths(conn: &Connection, account_id: i64, deleted: impl Fn(&str) -> bool) -> Result<()> {
     // A role chosen for a deleted folder goes back to the server's
     // suggestion (#252), and a hidden one is forgotten (#253).
     update_chosen_roles(conn, account_id, |chosen| {
-        chosen.retain(|_, path| !in_tree(path, prefix, delimiter));
+        chosen.retain(|_, path| !deleted(path));
     })?;
     update_folder_choices(conn, account_id, |paths| {
-        paths.retain(|path| !in_tree(path, prefix, delimiter));
+        paths.retain(|path| !deleted(path));
     })?;
     super::favorite_folders::rename(conn, account_id, |path| {
-        (!in_tree(path, prefix, delimiter)).then(|| path.to_owned())
+        (!deleted(path)).then(|| path.to_owned())
     })
 }
 
@@ -670,6 +668,15 @@ pub fn get(conn: &Connection, id: i64) -> Result<Option<Folder>> {
          FROM folders WHERE id = ?1",
     )?;
     Ok(stmt.query_row(params![id], from_row).optional()?)
+}
+
+/// Whether the folder is here and, as far as known, on the server too.
+pub fn is_listed(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM folders WHERE id = ?1 AND missing_on_server = 0)",
+        params![id],
+        |row| row.get(0),
+    )?)
 }
 
 /// Give an account's folders the roles its server suggests, and then the
@@ -1094,12 +1101,14 @@ pub fn takes_uids_of(conn: &Connection, id: i64, uid_validity: Option<i64>) -> R
 /// Message-ID with a copy elsewhere on the server, such as under the folder's
 /// new name. Actions queued for it can no longer run, except sending and
 /// filing what was sent, which don't need the folder, and headers that failed
-/// in it can't be fetched again.
+/// in it can't be fetched again. Mail that was still to go there is put back
+/// first (see [`crate::queue::take_back_moves_into`]), and its conversations
+/// are returned.
 pub fn mark_missing_on_server(
     conn: &Connection,
     account_id: i64,
     listed: &HashSet<String>,
-) -> Result<()> {
+) -> Result<Vec<i64>> {
     let mut stmt = conn.prepare(
         "SELECT id, path FROM folders
          WHERE account_id = ?1 AND jmap_id IS NULL AND missing_on_server = 0",
@@ -1114,8 +1123,9 @@ pub fn mark_missing_on_server(
         .map(|(id, _)| id)
         .collect::<Vec<_>>();
     drop(stmt);
+    let mut threads = Vec::new();
     for folder_id in missing {
-        super::actions::end_empty_trash_for_lost_folder(conn, folder_id)?;
+        threads.extend(crate::queue::take_back_moves_into(conn, folder_id)?);
         conn.execute(
             "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2,
                last_error = 'the folder is no longer on the server'
@@ -1137,7 +1147,7 @@ pub fn mark_missing_on_server(
             params![folder_id],
         )?;
     }
-    Ok(())
+    Ok(threads)
 }
 
 pub fn set_last_seen_uid(conn: &Connection, id: i64, uid: i64) -> Result<()> {
@@ -1688,6 +1698,45 @@ mod tests {
         assert!(get(&conn, 1).unwrap().unwrap().jmap_id.is_none());
     }
 
+    /// Each kind of account separates the names in a path its own way, and a
+    /// name can hold what another kind separates them with.
+    #[test]
+    fn a_path_has_the_names_of_its_folders() {
+        let gmail = "mail_protocol = 'gmail', provider = 'gmail'";
+        let jmap = "mail_protocol = 'jmap'";
+        let exchange = "mail_protocol = 'exchange', ews_url = 'https://test.dev/ews'";
+        let graph = "mail_protocol = 'graph', provider = 'microsoft', auth_kind = 'oauth2'";
+        let imap = "mail_protocol = 'imap'";
+        for (account, delimiter, path, expected) in [
+            (imap, ".", "Projects.Clients", "Projects|Clients"),
+            (imap, ".", "Projects.In/Out", "Projects|In/Out"),
+            (imap, "/", "Projects/v1.2", "Projects|v1.2"),
+            (imap, ".", "INBOX.Projects", "INBOX|Projects"),
+            (imap, ".", "Projects.Entw&APw-rfe", "Projects|Entwürfe"),
+            // The server says that its folders hold no others.
+            (imap, "", "Projects.Clients", "Projects.Clients"),
+            (gmail, "/", "Projects/Clients", "Projects|Clients"),
+            (jmap, "", "Projects / In/Out", "Projects|In/Out"),
+            (exchange, " / ", "Projects / In/Out", "Projects|In/Out"),
+            (graph, " / ", "Projects / In/Out", "Projects|In/Out"),
+        ] {
+            let conn = testutil::conn();
+            testutil::seed_account(&conn);
+            conn.execute(&format!("UPDATE accounts SET {account}"), [])
+                .unwrap();
+            let id = if account == jmap {
+                upsert_jmap(&conn, 1, "m1", path, None)
+            } else {
+                let delimiter = Some(delimiter).filter(|delimiter| !delimiter.is_empty());
+                upsert(&conn, 1, path, delimiter, None)
+            }
+            .unwrap();
+            let listed = list_info(&conn, Some(1)).unwrap();
+            let folder = listed.iter().find(|folder| folder.id == id).unwrap();
+            assert_eq!(folder.names().join("|"), expected, "{account} {path}");
+        }
+    }
+
     #[test]
     fn hierarchy_containers_are_listed_but_not_role_destinations() {
         let conn = testutil::conn();
@@ -1800,6 +1849,52 @@ mod tests {
                 .display_name,
             "A&-B"
         );
+    }
+
+    #[test]
+    fn only_a_literal_folder_path_and_its_own_children_change() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let add = |path| upsert(&conn, 1, path, Some(" / "), None).unwrap();
+        let parent = add("Work");
+        let child = add("Work / Receipts");
+        let sibling = add("work / Receipts");
+        let note = add("Notes / Work / Receipts");
+
+        rename_tree(&conn, 1, "Work", "Travel_%", " / ").unwrap();
+        assert_eq!(get(&conn, parent).unwrap().unwrap().path, "Travel_%");
+        assert_eq!(
+            get(&conn, child).unwrap().unwrap().path,
+            "Travel_% / Receipts"
+        );
+        assert_eq!(
+            get(&conn, sibling).unwrap().unwrap().path,
+            "work / Receipts"
+        );
+
+        let similar = add("TravelXY / Receipts");
+        let other_case = add("travel_% / Receipts");
+        delete_tree(&conn, 1, "Travel_%", " / ").unwrap();
+        for gone in [parent, child] {
+            assert!(get(&conn, gone).unwrap().is_none());
+        }
+        for kept in [sibling, note, similar, other_case] {
+            assert!(get(&conn, kept).unwrap().is_some());
+        }
+    }
+
+    #[test]
+    fn without_a_delimiter_a_folder_has_no_children() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let parent = upsert(&conn, 1, "Trips", None, None).unwrap();
+        let other = upsert(&conn, 1, "Trips/2026", None, None).unwrap();
+        let folder = get(&conn, parent).unwrap().unwrap();
+        let delimiter = crate::folder_path_delimiter(MailProtocol::Imap, &folder);
+        assert!(descendant_prefix(&folder.path, &delimiter).is_none());
+        delete_tree(&conn, 1, &folder.path, &delimiter).unwrap();
+        assert!(get(&conn, parent).unwrap().is_none());
+        assert!(get(&conn, other).unwrap().is_some());
     }
 
     #[test]

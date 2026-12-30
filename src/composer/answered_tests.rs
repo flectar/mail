@@ -233,7 +233,10 @@ fn a_conversation_back_for_want_of_a_reply_goes_once_the_message_is_out() {
     let reading = offered();
     windows::write(
         &reading.inbox,
-        "INSERT INTO reply_reminders (sync_id,account_id,message_id,remind_at,due_at,thread_id)
+        // The scheduler ends the reminder of a message that isn't there.
+        "INSERT INTO messages (id,account_id,thread_id,folder_id,uid,message_id,subject,from_addr,date,is_read,is_outgoing,body_state)
+         VALUES (50,1,1,7,50,'sent-before','Quarterly plan','fixture@example.test',2,1,1,'cached');
+         INSERT INTO reply_reminders (sync_id,account_id,message_id,remind_at,due_at,thread_id)
          VALUES (lower(hex(randomblob(16))),1,'sent-before',1,1,1);",
     );
     reading.type_in("Did you see this?");

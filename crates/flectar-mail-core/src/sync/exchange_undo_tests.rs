@@ -52,6 +52,15 @@ impl Fixture {
         due.await.unwrap();
     }
 
+    /// The action of this kind waits for its next try.
+    async fn later(&self, kind: &'static str) {
+        let later = self.ctx.db.write(move |conn| {
+            let sql = "UPDATE pending_actions SET not_before = ?1 WHERE kind = ?2";
+            Ok(conn.execute(sql, rusqlite::params![now_ms() + 60_000, kind])?)
+        });
+        assert_eq!(later.await.unwrap(), 1);
+    }
+
     async fn empty_trash(&self) {
         let trash = self.folder_id("Deleted Items").await;
         let account_id = self.config.id;
@@ -462,4 +471,114 @@ async fn undo_asks_nothing_of_a_server_that_was_never_reached() {
         "502".into()
     )));
     assert!(crate::queue::may_have_run(&CoreError::Offline));
+}
+
+/// The server refuses a move out of Trash, and the one after it is still to
+/// go. Emptying Trash waits for that one, and then leaves the message alone.
+#[tokio::test]
+async fn emptying_trash_waits_for_the_move_after_a_refused_one() {
+    let mailbox = Mailbox::new();
+    mailbox.add_folder("f-archive", ROOT, "Archive");
+    mailbox.add_item(Mail::message("m-1", "f-deleted", "Plan", &ago(1)));
+    mailbox.add_item(Mail::message("m-2", "f-deleted", "Old offer", &ago(1)));
+    let mut fixture = fixture(&mailbox).await;
+    let id = fixture.first().await;
+    let inbox = fixture.folder_id("Inbox").await;
+    fixture.act(id, ActionKind::Move, Some(inbox)).await;
+    fixture.act(id, ActionKind::Archive, None).await;
+    fixture.later("archive").await;
+    mailbox.refuse_item("m-1", "ErrorAccessDenied");
+    fixture.actions().await;
+    assert_eq!(fixture.failed().await, 1);
+    fixture.empty_trash().await;
+    fixture.actions().await;
+    assert_eq!(mailbox.items_in("f-deleted").len(), 2);
+
+    fixture.settle().await;
+    fixture.settle().await;
+    assert_eq!(fixture.failed().await, 1);
+    assert_eq!(mailbox.items_in("f-archive").len(), 1);
+    assert!(mailbox.items_in("f-deleted").is_empty());
+    assert_eq!(
+        fixture.messages().await,
+        [kept("Archive", "Plan", false, false)]
+    );
+}
+
+/// Another device deletes the folder that a message is on its way to. The
+/// server still has the message where it was, so it is shown there again with
+/// its star, and goes only with that folder.
+#[tokio::test]
+async fn mail_on_its_way_to_a_folder_that_goes_is_back_where_it_was() {
+    let mailbox = Mailbox::new();
+    mailbox.add_folder("f-archive", ROOT, "Archive");
+    mailbox.add_folder("f-trips", ROOT, "Trips");
+    mailbox.add_item(Mail::message("m-1", "f-trips", "Plan", &ago(1)));
+    let mut fixture = fixture(&mailbox).await;
+    let id = fixture.first().await;
+    let archive = fixture.folder_id("Archive").await;
+    fixture.act(id, ActionKind::Move, Some(archive)).await;
+    fixture.act(id, ActionKind::Star, None).await;
+    fixture.later("move").await;
+    mailbox.delete_folder("f-archive");
+    fixture.pass().await;
+    assert_eq!(
+        fixture.messages().await,
+        [kept("Trips", "Plan", false, true)]
+    );
+    fixture.settle().await;
+    let [item] = &mailbox.items_in("f-trips")[..] else {
+        panic!("one item");
+    };
+    assert!(item.flagged);
+    assert_eq!(fixture.message_id("m-1").await, Some(id));
+
+    // Who deletes the folder now sees what is in it.
+    let trips = fixture.folder_id("Trips").await;
+    let account_id = fixture.config.id;
+    let tree = fixture.ctx.db.read(move |conn| {
+        let protocol = crate::models::MailProtocol::Exchange;
+        repo::folders::ServerTree::load(conn, account_id, protocol, trips)
+    });
+    let tree = tree.await.unwrap();
+    crate::sync::exchange_actions::delete_folder(&fixture.ctx, &fixture.config, &tree)
+        .await
+        .unwrap();
+    crate::sync::delete_folder_tree(&fixture.ctx, crate::sync::FolderTree::Server(tree))
+        .await
+        .unwrap();
+    assert!(mailbox.items_in("f-trips").is_empty());
+    assert!(fixture.messages().await.is_empty());
+}
+
+/// The move there got no answer. The server made it, so the message went with
+/// the folder, or never got to it.
+#[tokio::test]
+async fn mail_that_may_have_gone_with_a_folder_is_looked_for() {
+    for went in [true, false] {
+        let mailbox = one();
+        let mut fixture = fixture(&mailbox).await;
+        let id = fixture.first().await;
+        fixture.act(id, ActionKind::Archive, None).await;
+        fixture.act(id, ActionKind::Star, None).await;
+        if went {
+            mailbox.lose_answer_to("MoveItem");
+            fixture.broken_off().await;
+        } else {
+            let unsure = fixture.ctx.db.write(|conn| {
+                let sql = "SELECT id FROM pending_actions WHERE kind = 'archive'";
+                let moved = conn.query_row(sql, [], |row| row.get(0))?;
+                repo::actions::note_may_have_run(conn, moved)
+            });
+            unsure.await.unwrap();
+        }
+        mailbox.delete_folder("f-archive");
+        fixture.pass().await;
+        fixture.settle().await;
+        let there: &[_] = match went {
+            true => &[],
+            false => &[kept("Inbox", "Plan", false, true)],
+        };
+        assert_eq!(fixture.messages().await, there, "went: {went}");
+    }
 }

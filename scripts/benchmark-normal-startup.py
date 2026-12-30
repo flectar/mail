@@ -273,8 +273,6 @@ def main() -> None:
     parser.add_argument("--include-thread-stacks", action="store_true")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
-    if sys.platform != "linux":
-        parser.error("this benchmark requires Linux /proc")
     if args.rounds < 1 or not math.isfinite(args.sample_seconds) or args.sample_seconds <= 0:
         parser.error("rounds and sample seconds must be positive and finite")
     if args.sample_interval is not None and (not math.isfinite(args.sample_interval) or args.sample_interval <= 0 or args.sample_interval > args.sample_seconds or args.sample_seconds / args.sample_interval > 10_000):
@@ -282,6 +280,8 @@ def main() -> None:
     geometry = (args.window_width, args.window_height, args.scale)
     if any(value is not None for value in geometry) and (any(value is None for value in geometry) or args.window_width <= 0 or args.window_height <= 0 or not math.isfinite(args.scale) or args.scale <= 0):
         parser.error("supply positive width, height and finite scale together")
+    if sys.platform != "linux":
+        parser.error("this benchmark requires Linux /proc")
     if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
         parser.error("a display is required")
     binary = args.binary.resolve()

@@ -580,8 +580,10 @@ pub(crate) fn tell_uncertain(ctx: &SyncCtx, send: i64) {
 
 /// Mark an exhausted action failed and undo its optimistic move when it is
 /// still the newest intent for that message. A later queued move owns the
-/// visible location and must not be overwritten by an older failure. So it is
-/// with a mark on Exchange (see [`put_mark_back`]).
+/// visible location and must not be overwritten by an older failure. Should
+/// that one fail too, the message goes back to where the first of them took
+/// it from (see [`not_moved_from`]). A later mark on Exchange stays as well
+/// (see [`put_mark_back`]).
 pub(crate) async fn fail_action(
     ctx: &SyncCtx,
     action: &repo::actions::PendingAction,
@@ -707,12 +709,28 @@ fn mark_failed_and_rollback(
         |row| row.get::<_, Option<i64>>(0),
     )?;
     let source_uid = noted.or(failed.payload["srcUid"].as_i64());
-    repo::messages::set_uid_and_folder(&tx, message_id, home, source_uid)?;
     let protocol: crate::models::MailProtocol = tx.query_row(
         "SELECT mail_protocol FROM accounts WHERE id=?1",
         rusqlite::params![failed.account_id],
         |row| row.get(0),
     )?;
+    let mut place = (home, source_uid);
+    // JMAP and Gmail are asked where the mail is after a failure.
+    if !protocol.has_multi_mailbox_messages()
+        && let Some(first) = not_moved_from(&tx, message_id, failed.id, place)?
+    {
+        place = (first.folder, first.uid);
+    }
+    let (home, uid) = place;
+    // The folder can be gone by now, here or only on the server. The next
+    // sync tells where the mail is.
+    if !repo::folders::is_listed(&tx, home)? {
+        tx.commit()?;
+        return Ok(None);
+    }
+    let listed = repo::messages::uid_is_anothers(&tx, message_id, home, uid)?;
+    let uid = uid.filter(|_| !listed);
+    repo::messages::set_uid_and_folder(&tx, message_id, home, uid)?;
     if protocol.has_multi_mailbox_messages() {
         repo::gmail::set_message_folders(&tx, message_id, &before)?;
     }
@@ -721,6 +739,135 @@ fn mark_failed_and_rollback(
     }
     tx.commit()?;
     Ok(failed.thread_id)
+}
+
+/// Where the server still has a message (see [`not_moved_from`]).
+pub(crate) struct NotMoved {
+    pub folder: i64,
+    /// Its UID there.
+    pub uid: Option<i64>,
+    /// The payloads of the moves that failed, the last one first.
+    pub moves: Vec<serde_json::Value>,
+}
+
+/// Where the server still has a message whose move `ended`, which failed or
+/// is taken back, was to take it from `place`, a folder and its UID there:
+/// where the first of the moves before took it from, if those failed while
+/// the next one waited, and so never brought it to `place`. None when they
+/// did, when that folder is gone, or when a sync has the message there
+/// already as another one.
+pub(crate) fn not_moved_from(
+    conn: &rusqlite::Connection,
+    message_id: i64,
+    ended: i64,
+    place: (i64, Option<i64>),
+) -> Result<Option<NotMoved>> {
+    let (mut later, mut first) = (ended, place);
+    let mut moves = Vec::new();
+    // A UID says that the server has it there.
+    while first.1.is_none()
+        && let Some((id, payload)) =
+            repo::actions::failed_move_before(conn, message_id, later, first.0)?
+        && let Some(folder) = payload["srcFolderId"].as_i64()
+    {
+        (later, first) = (id, (folder, payload["srcUid"].as_i64()));
+        moves.push(payload);
+    }
+    if moves.is_empty()
+        || !repo::folders::is_listed(conn, first.0)?
+        || repo::messages::uid_is_anothers(conn, message_id, first.0, first.1)?
+    {
+        return Ok(None);
+    }
+    let (folder, uid) = first;
+    Ok(Some(NotMoved { folder, uid, moves }))
+}
+
+/// The folder `gone` is no longer on the server, so the moves that wait to
+/// put mail there can't go through. What of that mail is shown there goes
+/// back to where the server has it (see [`not_moved_from`]) with its marks,
+/// and a later move takes the rest from there. An Empty Trash that waited for
+/// one of them ends. Returns the conversations of the mail that went back.
+///
+/// The server can have made a move that was tried, and then the mail went
+/// with the folder. So the next sync looks where that mail is, and drops it if
+/// it is nowhere.
+pub(crate) fn take_back_moves_into(conn: &rusqlite::Connection, gone: i64) -> Result<Vec<i64>> {
+    let mut threads = Vec::new();
+    for message_id in repo::actions::messages_moving_into(conn, gone)? {
+        let Some(row) = repo::messages::get_row(conn, message_id)? else {
+            continue;
+        };
+        let moves = repo::actions::waiting_on(conn, message_id)?;
+        let mut moves = moves
+            .into_iter()
+            .filter(|action| is_move_kind(&action.kind))
+            .collect::<Vec<_>>();
+        let into = |action: &repo::actions::PendingAction| {
+            action.payload["targetFolderId"].as_i64() == Some(gone)
+        };
+        let Some(last) = moves.iter().rposition(into) else {
+            continue;
+        };
+        let later = moves.split_off(last + 1);
+        let mut from_trash = false;
+        for action in &moves {
+            from_trash |= repo::actions::began_in_trash(conn, action)?;
+        }
+        if from_trash {
+            repo::actions::end_empty_trash_for_arrival(conn, row.account_id, None)?;
+        }
+        let first = &moves[0];
+        let Some(source) = first.payload["srcFolderId"].as_i64() else {
+            continue;
+        };
+        let mut place = (source, first.payload["srcUid"].as_i64());
+        let mut tried = moves.iter().any(|action| {
+            let noted = |mark: &str| action.payload[mark].as_bool() == Some(true);
+            action.state == "inflight" || noted("serverMoved") || noted("lookFirst")
+        });
+        let mut sides = moves
+            .iter()
+            .flat_map(|action| repo::actions::move_sides(&action.payload))
+            .flatten()
+            .collect::<std::collections::BTreeSet<_>>();
+        match not_moved_from(conn, message_id, first.id, place)? {
+            Some(first) => place = (first.folder, first.uid),
+            // The folder that a failed move left it in is gone too.
+            None => {
+                tried |= place.1.is_none()
+                    && repo::actions::failed_move_before(conn, message_id, first.id, source)?
+                        .is_some();
+            }
+        }
+        if place.0 == gone
+            || !repo::folders::is_listed(conn, place.0)?
+            || repo::messages::uid_is_anothers(conn, message_id, place.0, place.1)?
+        {
+            continue;
+        }
+        repo::actions::cancel_for_lost_folder(conn, message_id, moves[last].id)?;
+        if row.folder_id == Some(gone) {
+            repo::messages::set_uid_and_folder(conn, message_id, place.0, place.1)?;
+            if let Some(thread_id) = row.thread_id {
+                repo::threads::recompute(conn, thread_id)?;
+                threads.push(thread_id);
+            }
+            if tried || place.1.is_none() {
+                repo::messages::await_relink_of(conn, message_id)?;
+            }
+        } else if let Some(next) = later.first() {
+            let uid = place.1.filter(|_| !tried);
+            repo::actions::take_from(conn, next.id, place.0, uid)?;
+        }
+        if tried {
+            sides.insert(place.0);
+            for folder in sides {
+                repo::ews::list_again(conn, folder)?;
+            }
+        }
+    }
+    Ok(threads)
 }
 
 /// Puts the mark that `failed` gave a message on Exchange back to what the
@@ -2823,6 +2970,57 @@ mod tests {
             repo::actions::get(&conn, action.id).unwrap().unwrap().state,
             "failed"
         );
+    }
+
+    /// Three moves in a row fail, each while the next one waits. The mail is
+    /// still where the first took it from, if that folder is here.
+    #[test]
+    fn moves_that_failed_in_a_row_go_back_to_the_first() {
+        // The folders that are gone by then, whether the first two failed
+        // while the next one waited, and where the mail is shown.
+        for (gone, waited, shown) in [
+            ("0", true, (1, Some(1))),
+            ("1", true, (3, None)),
+            ("3", true, (1, Some(1))),
+            ("1, 3", true, (4, None)),
+            ("0", false, (3, None)),
+        ] {
+            let mut conn = crate::db::testutil::conn();
+            crate::db::testutil::seed_account(&conn);
+            conn.execute_batch(
+                "INSERT INTO folders (id, account_id, path)
+                   VALUES (2, 1, 'Trips'), (3, 1, 'Projects'), (4, 1, 'Later');",
+            )
+            .unwrap();
+            let (thread, message) =
+                crate::db::testutil::seed_message(&conn, "sender@test.dev", "Plans", false);
+            let moves = [(1, 2), (2, 3), (3, 4)].map(|(from, to)| {
+                let row = repo::messages::get_row(&conn, message).unwrap().unwrap();
+                let payload = serde_json::json!({
+                    "srcFolderId": from, "srcUid": row.uid, "targetFolderId": to,
+                });
+                repo::messages::set_uid_and_folder(&conn, message, to, None).unwrap();
+                let (message, thread) = (Some(message), Some(thread));
+                repo::actions::enqueue(&conn, 1, "move", message, thread, &payload, None).unwrap()
+            });
+            conn.execute_batch(&format!("DELETE FROM folders WHERE id IN ({gone})"))
+                .unwrap();
+            for id in moves {
+                let action = repo::actions::get(&conn, id).unwrap().unwrap();
+                mark_failed_and_rollback(&mut conn, &action, "refused").unwrap();
+                if !waited {
+                    conn.execute("UPDATE pending_actions SET finished_at = 0", [])
+                        .unwrap();
+                }
+            }
+            let row = repo::messages::get_row(&conn, message).unwrap().unwrap();
+            let (folder, uid) = shown;
+            assert_eq!(
+                (row.folder_id, row.uid),
+                (Some(folder), uid),
+                "without {gone}"
+            );
+        }
     }
 
     #[test]

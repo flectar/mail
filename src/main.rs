@@ -2452,6 +2452,13 @@ pub unsafe fn take_launch_activation_token() {
     unsafe { window_chrome::take_launch_activation_token() };
 }
 
+/// Run as macOS's sign-in agent when launched as one, and return its exit
+/// code.
+#[cfg(target_os = "macos")]
+pub fn run_sign_in_agent_if_requested() -> Option<i32> {
+    autostart::run_agent_if_requested()
+}
+
 /// Slint installs one backend per process. Retry failed GPU startup in a fresh
 /// CPU process, releasing the failed device and keeping the saved choice intact.
 /// A graphics device lost later, while the window is shown, gets the same
@@ -3083,10 +3090,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             );
                         }
                         Err(cpu_error) => {
-                            app.global::<EmailReader>()
-                                .set_notice(cpu_error.clone().into());
                             clear_reader_projection(&ReaderRef::main(&app));
-                            app.global::<ReaderUi>().set_text_mode(true);
+                            show_as_text(
+                                &ReaderRef::main(&app),
+                                &email_renderer_for_notifier,
+                                cpu_error.clone(),
+                            );
                             app.set_render_status(UiMessage::detail(
                                 "Software email render failed: {}",
                                 cpu_error,
@@ -3140,10 +3149,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                                 );
                             }
                             Err(cpu_error) => {
-                                app.global::<EmailReader>()
-                                    .set_notice(cpu_error.clone().into());
                                 clear_reader_projection(&ReaderRef::main(&app));
-                                app.global::<ReaderUi>().set_text_mode(true);
+                                show_as_text(
+                                    &ReaderRef::main(&app),
+                                    &email_renderer_for_notifier,
+                                    cpu_error.clone(),
+                                );
                                 app.set_render_status(UiMessage::arguments(
                                     "Blitz render failed (GPU: {}; software: {})",
                                     gpu_error,
@@ -5011,8 +5022,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 return;
             };
             if !use_wgpu && let Err(error) = paint_reader(&ReaderRef::main(&app), &renderer) {
-                app.global::<EmailReader>().set_notice(error.clone().into());
-                app.global::<ReaderUi>().set_text_mode(true);
+                show_as_text(&ReaderRef::main(&app), &renderer, error.clone());
                 app.set_render_status(UiMessage::detail("Email resource render failed: {}", error));
             }
             sync_reader_metadata(&ReaderRef::main(&app), &renderer);
@@ -5356,6 +5366,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let failed = result.is_err();
             let message = match result {
                 Ok(()) => UiMessage::plain("Folder deleted."),
+                Err(flectar_mail_core::error::CoreError::MailIsLeaving) => UiMessage::plain(
+                    "Mail is still being moved out of this folder. Try again later.",
+                ),
                 Err(error) => UiMessage::detail("Could not delete folder: {}", error),
             };
             let _ = updates
@@ -7895,6 +7908,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 "Could not load message images: {}",
                 error,
             ));
+        }
+    });
+
+    let shown_app = app.as_weak();
+    let shown_state = Rc::clone(&state);
+    let shown_runtime = runtime.clone();
+    app.global::<EmailReader>().on_show_again(move || {
+        if let Some(app) = shown_app.upgrade() {
+            reader_host::show_again(&ReaderRef::main(&app), &shown_state, &shown_runtime);
         }
     });
 
