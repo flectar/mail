@@ -160,6 +160,14 @@ const MIGRATIONS: &[Migration] = &[
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
+/// What the steps up to [`NEW_STORE_VERSION`] leave. A new store starts from
+/// this: SQLite reads the whole schema again after each step that changes a
+/// table. Later steps follow as in any store, so a new step leaves both alone.
+/// Now and then the version can be set to the latest and the file written
+/// again, which the test `a_new_store_is_the_one_its_steps_make` does.
+const NEW_STORE: &str = include_str!("migrations/new_store.sql");
+const NEW_STORE_VERSION: i64 = 128;
+
 /// Data conversions SQL cannot express, run after a migration's SQL in the
 /// same transaction.
 fn convert(conn: &Connection, version: i64) -> Result<()> {
@@ -505,6 +513,27 @@ fn upgrade_to(conn: &mut Connection, latest: i64) -> Result<()> {
     // gets it with the schema whose triggers call it.
     super::add_search_text(conn)?;
 
+    if version == 0 && latest >= NEW_STORE_VERSION && is_empty(conn)? {
+        let tx = conn.transaction()?;
+        tx.execute_batch(NEW_STORE)?;
+        tx.pragma_update(None, "user_version", NEW_STORE_VERSION)?;
+        tx.commit()?;
+        tracing::info!(version = NEW_STORE_VERSION, "made a new mail db");
+        return apply_steps(conn, NEW_STORE_VERSION, latest);
+    }
+    apply_steps(conn, version, latest)
+}
+
+fn is_empty(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM sqlite_master)",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+/// The steps after `version` up to `latest`.
+fn apply_steps(conn: &mut Connection, version: i64, latest: i64) -> Result<()> {
     for (index, migration) in MIGRATIONS
         .iter()
         .enumerate()
@@ -602,6 +631,174 @@ mod tests {
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
         upgrade_to(&mut conn, version).unwrap();
         conn
+    }
+
+    /// A store made by every step up to `version`, as an older build made it.
+    fn by_steps(version: i64) -> Connection {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        crate::db::add_search_text(&conn).unwrap();
+        apply_steps(&mut conn, 0, version).unwrap();
+        conn
+    }
+
+    type Row = Vec<rusqlite::types::Value>;
+
+    fn rows(conn: &Connection, sql: &str) -> rusqlite::Result<Vec<Row>> {
+        let mut statement = conn.prepare(sql)?;
+        let columns = statement.column_count();
+        statement
+            .query_map([], |row| (0..columns).map(|at| row.get(at)).collect())?
+            .collect()
+    }
+
+    /// The schema in its order, as type, name, table and SQL.
+    fn schema(conn: &Connection) -> Vec<Row> {
+        rows(
+            conn,
+            "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY rowid",
+        )
+        .unwrap()
+    }
+
+    fn table_names(conn: &Connection) -> Vec<String> {
+        conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY rowid")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    /// What [`NEW_STORE`] has to hold for `made`, a store at
+    /// [`NEW_STORE_VERSION`]: its statements in their order, without what
+    /// SQLite and the search tables make by themselves, and then its rows.
+    fn new_store_file(made: &Connection) -> String {
+        let objects: Vec<(String, String, Option<String>)> = made
+            .prepare("SELECT type, name, sql FROM sqlite_master ORDER BY rowid")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let is_virtual = |sql: &str| sql.starts_with("CREATE VIRTUAL TABLE");
+        let search: Vec<&str> = objects
+            .iter()
+            .filter(|(_, _, sql)| sql.as_deref().is_some_and(is_virtual))
+            .map(|(_, name, _)| name.as_str())
+            .collect();
+        let own: Vec<_> = objects
+            .iter()
+            .filter_map(|(kind, name, sql)| Some((kind.as_str(), name.as_str(), sql.as_deref()?)))
+            .filter(|(kind, name, _)| {
+                let of_search = search.iter().any(|table| {
+                    name.strip_prefix(table)
+                        .is_some_and(|rest| rest.starts_with('_'))
+                });
+                !name.starts_with("sqlite_") && !(*kind == "table" && of_search)
+            })
+            .collect();
+        let mut file = format!(
+            "-- The mail store as its first {NEW_STORE_VERSION} steps leave it, for a new store to start from.\n\
+             -- Written by the test a_new_store_is_the_one_its_steps_make in migrations.rs.\n"
+        );
+        for (_, _, sql) in &own {
+            file.push_str(sql);
+            file.push_str(";\n");
+        }
+        for (_, table, _) in own
+            .iter()
+            .filter(|(kind, _, sql)| *kind == "table" && !is_virtual(sql))
+        {
+            let columns: Vec<String> = made
+                .prepare(&format!("SELECT * FROM \"{table}\""))
+                .unwrap()
+                .column_names()
+                .map(str::to_owned)
+                .collect();
+            let quoted: Vec<_> = columns
+                .iter()
+                .map(|name| format!("quote({name})"))
+                .collect();
+            let values = quoted.join(" || ', ' || ");
+            let values: Vec<String> = made
+                .prepare(&format!("SELECT {values} FROM \"{table}\""))
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            for values in values {
+                let columns = columns.join(", ");
+                file.push_str(&format!(
+                    "INSERT INTO {table} ({columns}) VALUES ({values});\n"
+                ));
+            }
+        }
+        file
+    }
+
+    /// If this fails, a step up to [`NEW_STORE_VERSION`] was changed, or that
+    /// version was, or a new SQLite writes its schema another way. With
+    /// FLECTAR_WRITE_NEW_STORE=1 the test writes the file again. The next run
+    /// then compares it.
+    #[test]
+    fn a_new_store_is_the_one_its_steps_make() {
+        let stepped = by_steps(NEW_STORE_VERSION);
+        if std::env::var_os("FLECTAR_WRITE_NEW_STORE").is_some() {
+            let path = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/db/migrations/new_store.sql"
+            );
+            std::fs::write(path, new_store_file(&stepped)).unwrap();
+            return;
+        }
+        let hint = "run this test with FLECTAR_WRITE_NEW_STORE=1 to write new_store.sql again";
+        // The steps after the file have to leave the same store on both.
+        for to in BTreeSet::from([NEW_STORE_VERSION, LATEST_VERSION]) {
+            let (stepped, new) = (by_steps(to), staged(to));
+            let (steps, file) = (schema(&stepped), schema(&new));
+            for (steps, file) in steps.iter().zip(&file) {
+                assert_eq!(steps, file, "the schema differs: {hint}");
+            }
+            assert_eq!(steps.len(), file.len(), "the schema differs: {hint}");
+            for table in table_names(&stepped) {
+                // A search table without its text can't be read as a whole, in
+                // neither store. Its own tables are compared by themselves.
+                let read = |conn| {
+                    rows(conn, &format!("SELECT * FROM \"{table}\""))
+                        .map_err(|error| error.to_string())
+                };
+                assert_eq!(read(&stepped), read(&new), "{table} differs: {hint}");
+            }
+            for conn in [&stepped, &new] {
+                let version: i64 = conn
+                    .pragma_query_value(None, "user_version", |row| row.get(0))
+                    .unwrap();
+                assert_eq!(version, to);
+            }
+        }
+        assert_eq!(new_store_file(&stepped), NEW_STORE, "{hint}");
+    }
+
+    #[test]
+    fn only_an_empty_store_without_a_version_starts_from_the_file() {
+        // One with something in it goes through the steps, and here the
+        // first can't make its table.
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE accounts (own TEXT)")
+            .unwrap();
+        assert!(run(&mut conn).is_err());
+        assert_eq!(table_names(&conn), ["accounts"]);
+
+        // One an older build made is not made anew.
+        let mut conn = staged(NEW_STORE_VERSION - 1);
+        conn.execute("DELETE FROM labels", []).unwrap();
+        run(&mut conn).unwrap();
+        let labels: i64 = conn
+            .query_row("SELECT COUNT(*) FROM labels", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(labels, 0);
     }
 
     #[test]

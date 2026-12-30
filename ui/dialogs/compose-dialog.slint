@@ -114,28 +114,35 @@ export component ComposeDialog inherits Rectangle {
         enabled: false;
     }
 
-    composer := BoundComposer {
-        x: root.compact ? 0px : (root.width - self.width) / 2;
-        // Minimized, it sinks below the window's edge.
-        y: root.compact ? 0px
-            : root.minimized ? root.height + 24px
-            : root.controls-inset + (root.room-height - self.height) / 2;
-        width: root.compact ? root.width : root.panel-width;
-        height: root.compact ? root.height : root.panel-height;
-        opacity: root.minimized ? 0 : 1;
-        // On a phone it keeps up with the keyboard and with the turning screen instead.
-        animate x, width, height { duration: 320ms; easing: spring(0); enabled: MotionSettings.movement && !root.compact; }
-        animate y { duration: 360ms; easing: spring(0); enabled: MotionSettings.movement && !root.compact; }
-        animate opacity { duration: 200ms; easing: ease-out; enabled: MotionSettings.enabled; }
-        compact: root.compact;
-        compact-height: root.height;
-        attachment-picker-supported: root.attachment-picker-supported;
-        notice: root.notice;
-        covered: root.covered;
-        can-resize: !root.compact;
-        maximized: root.maximized;
-        minimize => { ComposerUi.minimized = true; }
-        toggle-maximize => { ComposerUi.maximized = !ComposerUi.maximized; }
+    // Send's keys work from every field and button of the message.
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => { composer.takes-send-key(event) ? accept : reject }
+
+        composer := BoundComposer {
+            x: root.compact ? 0px : (root.width - self.width) / 2;
+            // Minimized, it sinks below the window's edge.
+            y: root.compact ? 0px
+                : root.minimized ? root.height + 24px
+                : root.controls-inset + (root.room-height - self.height) / 2;
+            width: root.compact ? root.width : root.panel-width;
+            height: root.compact ? root.height : root.panel-height;
+            opacity: root.minimized ? 0 : 1;
+            // On a phone it keeps up with the keyboard and with the turning screen instead.
+            animate x, width, height { duration: 320ms; easing: spring(0); enabled: MotionSettings.movement && !root.compact; }
+            animate y { duration: 360ms; easing: spring(0); enabled: MotionSettings.movement && !root.compact; }
+            animate opacity { duration: 200ms; easing: ease-out; enabled: MotionSettings.enabled; }
+            compact: root.compact;
+            compact-height: root.height;
+            attachment-picker-supported: root.attachment-picker-supported;
+            notice: root.notice;
+            covered: root.covered;
+            can-resize: !root.compact;
+            maximized: root.maximized;
+            minimize => { ComposerUi.minimized = true; }
+            toggle-maximize => { ComposerUi.maximized = !ComposerUi.maximized; }
+        }
     }
 
     end := FocusScope {

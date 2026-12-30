@@ -1431,12 +1431,19 @@ export component ComposerWindow inherits Window {
             : ColorScheme.unknown;
     }
 
-    composer := BoundComposer {
-        width: parent.width;
-        height: parent.height;
-        windowed: true;
-        attachment-picker-supported: root.attachment-picker-supported;
-        notice: I18n.ui-message(ComposerUi.message.key, ComposerUi.message.argument, ComposerUi.message.second_argument, ComposerUi.message.third_argument);
+    // Send's keys work from every field and button of the message.
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => { composer.takes-send-key(event) ? accept : reject }
+
+        composer := BoundComposer {
+            width: parent.width;
+            height: parent.height;
+            windowed: true;
+            attachment-picker-supported: root.attachment-picker-supported;
+            notice: I18n.ui-message(ComposerUi.message.key, ComposerUi.message.argument, ComposerUi.message.second_argument, ComposerUi.message.third_argument);
+        }
     }
 
     // Schedule send and the reply reminder ask over the message they are for.

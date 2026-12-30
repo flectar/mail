@@ -3536,6 +3536,12 @@ msgid "Could not rename folder: {}"
 msgstr "無法重新命名資料夾：{}"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Microsoft is limiting requests. Try again later."
+msgid "Mail is still being moved out of this folder. Try again later."
+msgstr "Microsoft 正在限制要求。請稍後再試。"
+
+#: ui/app.slint
 msgid "Could not delete folder: {}"
 msgstr "無法刪除資料夾：{}"
 
@@ -5995,9 +6001,13 @@ msgid ""
 msgstr "OpenPGP 可保護郵件內文與附件。數位簽章可讓收件者確認郵件由誰簽署。"
 
 #: ui/components/account-mail-preferences.slint
+#, fuzzy
+#| msgid ""
+#| "Uses installed GnuPG 2.x and its secure key storage. Passphrases are "
+#| "entered in GnuPG's unlock dialog."
 msgid ""
-"Uses installed GnuPG 2.x and its secure key storage. Passphrases are entered "
-"in GnuPG's unlock dialog."
+"Uses installed GnuPG 2.x and its secure key storage. GnuPG asks for a key's "
+"passphrase when the key is first used, not when you import it."
 msgstr ""
 "使用已安裝的 GnuPG 2.x 及其安全金鑰儲存區。密碼詞會在 GnuPG 的解鎖對話框中輸"
 "入。"
@@ -12067,7 +12077,8 @@ msgstr "搜尋資料夾"
 msgid "No matching folders"
 msgstr "沒有相符的資料夾"
 
-#: ui/dialogs/oauth-setup-dialog.slint ui/views/onboarding-view.slint
+#: ui/dialogs/oauth-setup-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
 msgid "Sign-in settings"
 msgstr "登入設定"
 
@@ -14452,10 +14463,6 @@ msgid "Uses a generated account color"
 msgstr "使用自動產生的帳號顏色"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "OAuth app credentials"
-msgstr "OAuth 應用程式認證資訊"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Your own app keys are set up on this device."
 msgstr "此裝置已設定您自己的應用程式金鑰。"
 
@@ -14467,10 +14474,6 @@ msgstr "進階：在此裝置上使用您自己的 Gmail 或 Microsoft 應用程
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Microsoft app registration."
 msgstr "進階：使用您自己的 Microsoft 應用程式註冊。"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Custom desktop app credentials are configured."
-msgstr "已設定自訂的桌面應用程式認證資訊。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
@@ -18658,6 +18661,12 @@ msgstr "需要審查的變更可能已經完成。再次進行變更前，請先
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "還原"
+
+#~ msgid "OAuth app credentials"
+#~ msgstr "OAuth 應用程式認證資訊"
+
+#~ msgid "Custom desktop app credentials are configured."
+#~ msgstr "已設定自訂的桌面應用程式認證資訊。"
 
 #~ msgid "Switch between list and message"
 #~ msgstr "在清單與訊息之間切換"

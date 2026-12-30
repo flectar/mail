@@ -94,6 +94,8 @@ pub enum SourceError {
     /// mail in it.
     #[error("no saved mail was found")]
     NoMail,
+    #[error("no mail was found in the part that could be looked through")]
+    NoMailInReach,
 }
 
 pub fn detect(bytes: &[u8]) -> Option<DetectedFormat> {
