@@ -30,8 +30,11 @@ pub(crate) mod mail;
 pub(crate) mod notifications;
 mod ntlm;
 pub mod oauth;
+// Not used by an account yet.
 #[cfg(test)]
 mod oauth_tests;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod owa;
 mod soap;
 #[cfg(test)]
 mod test_adfs;
