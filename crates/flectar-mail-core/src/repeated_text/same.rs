@@ -60,33 +60,39 @@ fn is_bullet(c: char) -> bool {
     matches!(c, '•' | '·')
 }
 
+/// More quotation marks than this in a row are none that a program put there.
+const MOST_MARKS: usize = 8;
+
 /// Whether the sign at `at` can change what is said, so that a quote without
 /// it says something else. Only where programs put one doesn't it: a quotation
-/// mark around letters, a pair of stars or lines around words (`emphasis`),
-/// and the sign before an item. In doubt it counts.
-fn counts(piece: &[char], at: usize, emphasis: bool) -> bool {
+/// mark around letters, and the signs that [`put_by_programs`] finds (`is_put`).
+/// In doubt it counts. `steps` grows with each character that is looked at.
+fn counts(piece: &[char], at: usize, is_put: bool, steps: &mut usize) -> bool {
     let sign = piece[at];
     let (before, after) = (&piece[..at], &piece[at + 1..]);
     let is_letter = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric());
     if !is_loose(sign) || is_letter(before.last()) && is_letter(after.first()) {
         return true;
     }
-    if is_emphasis(sign) {
-        return !emphasis;
-    }
-    if is_bullet(sign) {
-        return !before.is_empty() || !after.first().is_some_and(|c| c.is_alphabetic());
-    }
     if !is_quotation_mark(sign) {
+        return !is_put;
+    }
+    let mut is_mark = |c: &&char| {
+        *steps += 1;
+        is_quotation_mark(**c) || is_emphasis(**c)
+    };
+    let left = before.iter().rev().take(MOST_MARKS);
+    let left = left.take_while(&mut is_mark).count();
+    let right = after.iter().take(MOST_MARKS);
+    let right = right.take_while(&mut is_mark).count();
+    if left + right >= MOST_MARKS {
         return true;
     }
-    let is_mark = |c: &&char| is_quotation_mark(**c) || is_emphasis(**c);
-    let last = before.iter().rev().find(|c| !is_mark(c));
-    let next = after.iter().find(|c| !is_mark(c));
+    let (before, after) = (&before[..before.len() - left], &after[right..]);
+    let (last, next) = (before.last(), after.first());
+    let is_single = is_letter(last) && !is_letter(before.iter().rev().nth(1));
     // Feet, inches and minutes, or a name with a mark of its own.
-    let mut word = before.iter().rev().skip_while(is_mark);
-    let letters = word.by_ref().take_while(|c| c.is_alphanumeric()).count();
-    if last.is_some_and(|c| c.is_numeric()) || letters == 1 {
+    if last.is_some_and(|c| c.is_numeric()) || is_single {
         let opens = |c: &char| {
             *c == sign
                 || matches!(
@@ -94,8 +100,9 @@ fn counts(piece: &[char], at: usize, emphasis: bool) -> bool {
                     ('„', '"') | ('‚', '\'') | ('«', '»') | ('»', '«') | ('‹', '›') | ('›', '‹')
                 )
         };
-        return !before
-            .iter()
+        let opening = piece[..at].iter().take(MOST_MARKS);
+        return !opening
+            .inspect(|_| *steps += 1)
             .take_while(|c| !c.is_alphanumeric())
             .any(opens);
     }
@@ -103,16 +110,30 @@ fn counts(piece: &[char], at: usize, emphasis: bool) -> bool {
     [last, next].into_iter().flatten().any(|c| !is_plain(c))
 }
 
-/// Where the signs stand that open and close bold or underlined words, both in
-/// the same line or the second in the next one, as programs break lines.
-fn emphasis(text: &ComparedText) -> HashSet<usize> {
-    let mut paired = HashSet::new();
+/// Where the signs stand that programs put there: the pairs around bold or
+/// underlined words, both in the same line or the second in the next one, as
+/// programs break lines, and the sign before an item at the start of a line.
+fn put_by_programs(text: &ComparedText) -> HashSet<usize> {
+    let mut put = HashSet::new();
     let mut opened = [const { (0, Vec::new()) }; 2];
     let mut ends = text.line_ends.iter().copied().peekable();
+    let mut written = text.written_lines.iter().copied().peekable();
     let (mut from, mut line) = (0, 0);
     for piece in text.text.split(' ') {
+        let mut begins_line = from == 0;
         while ends.next_if(|&end| end <= from).is_some() {
             line += 1;
+            begins_line = true;
+        }
+        while let Some(start) = written.next_if(|&start| start <= from) {
+            begins_line |= start == from;
+        }
+        let mut signs = piece.chars();
+        if begins_line
+            && signs.next().is_some_and(is_bullet)
+            && signs.next().is_some_and(char::is_alphabetic)
+        {
+            put.insert(from);
         }
         let is_letter = |c: char| c.is_alphanumeric();
         if let (Some(first), Some(last)) = (piece.find(is_letter), piece.rfind(is_letter)) {
@@ -129,14 +150,14 @@ fn emphasis(text: &ComparedText) -> HashSet<usize> {
                 if !closes.is_empty() {
                     let open = std::mem::take(open);
                     if open.len() == closes.len() && line <= *opened_in + 1 {
-                        paired.extend(open.into_iter().chain(closes));
+                        put.extend(open.into_iter().chain(closes));
                     }
                 }
             }
         }
         from += piece.len() + 1;
     }
-    paired
+    put
 }
 
 fn is_address(piece: &str) -> bool {
@@ -165,31 +186,41 @@ pub(super) fn address(written: &str) -> Cow<'_, str> {
 
 /// The words of a message, in order.
 pub(super) fn words(text: &ComparedText) -> Vec<Word> {
+    words_in(text, &mut 0)
+}
+
+/// The same, with the number of the `steps` that the signs in it take.
+pub(super) fn words_in(text: &ComparedText, steps: &mut usize) -> Vec<Word> {
     let written = text.text.as_str();
-    let paired = emphasis(text);
+    let put = put_by_programs(text);
     let mut all = Vec::new();
     let mut from = 0;
     for piece in written.split(' ') {
         let place = from..from + piece.len();
         from = place.end + 1;
         if !is_address(piece) {
-            add(&mut all, written, &paired, place);
+            add(&mut all, written, &put, place, steps);
             continue;
         }
         // Some programs write it right behind the words of its link.
         let edge = |c: char| matches!(c, '<' | '>' | '[' | ']' | '"');
         let mut at = place.start;
         let mut other = at;
+        let is_mark = |c: char| is_quotation_mark(c) && c != '\'';
         for part in piece.split_inclusive(edge) {
             let inner = part.trim_end_matches(edge);
             let start = at + inner.len() - inner.trim_start_matches(is_loose).len();
-            let end = at + inner.trim_end_matches(is_loose).len();
+            // Its own last sign is no program's.
+            let mut end = at + inner.trim_end_matches(is_mark).len();
+            while written[..end].ends_with(is_emphasis) && put.contains(&(end - 1)) {
+                end -= 1;
+            }
             at += part.len();
             if is_address(inner) && start < end {
                 // Without the sign that opens the address.
                 let words = written[other..start].strip_suffix(edge);
                 let words = words.unwrap_or(&written[other..start]);
-                add_beside(&mut all, written, &paired, other..other + words.len());
+                add_beside(&mut all, written, &put, other..other + words.len(), steps);
                 all.push(Word {
                     kind: Kind::Address,
                     place: start..end,
@@ -199,7 +230,7 @@ pub(super) fn words(text: &ComparedText) -> Vec<Word> {
                 other = at;
             }
         }
-        add_beside(&mut all, written, &paired, other..place.end);
+        add_beside(&mut all, written, &put, other..place.end, steps);
     }
     let mut ends = text.line_ends.iter().copied().peekable();
     let mut before = 0;
@@ -220,14 +251,26 @@ pub(super) fn words(text: &ComparedText) -> Vec<Word> {
 }
 
 /// The words beside an address in the same piece.
-fn add_beside(all: &mut Vec<Word>, text: &str, paired: &HashSet<usize>, place: Range<usize>) {
+fn add_beside(
+    all: &mut Vec<Word>,
+    text: &str,
+    put: &HashSet<usize>,
+    place: Range<usize>,
+    steps: &mut usize,
+) {
     if !text[place.clone()].chars().all(is_loose) {
-        add(all, text, paired, place);
+        add(all, text, put, place, steps);
     }
 }
 
 /// The words in a piece without white space or an address.
-fn add(all: &mut Vec<Word>, text: &str, paired: &HashSet<usize>, place: Range<usize>) {
+fn add(
+    all: &mut Vec<Word>,
+    text: &str,
+    put: &HashSet<usize>,
+    place: Range<usize>,
+    steps: &mut usize,
+) {
     let piece = &text[place.clone()];
     let mut push = |kind, place| {
         all.push(Word {
@@ -245,7 +288,7 @@ fn add(all: &mut Vec<Word>, text: &str, paired: &HashSet<usize>, place: Range<us
     let signs: Vec<char> = piece.chars().collect();
     for (index, (at, c)) in piece.char_indices().enumerate() {
         let at = place.start + at;
-        if c != PICTURE && counts(&signs, index, paired.contains(&at)) {
+        if c != PICTURE && counts(&signs, index, put.contains(&at), steps) {
             start.get_or_insert(at);
         } else if let Some(start) = start.take() {
             push(Kind::Letters, start..at);
@@ -490,15 +533,20 @@ pub(super) fn same_words(
     let first = own.from(start);
     let begin = (first..own.all.len()).find(|&index| own.is(index, Kind::Letters))?;
     let sought = own.at(begin);
+    // Something else can stand before the first word of a line.
+    let mut firsts = Vec::with_capacity(earlier.all.len());
+    let mut first_word = "";
+    for index in (0..earlier.all.len()).rev() {
+        if earlier.is(index, Kind::Letters) {
+            first_word = earlier.at(index);
+        }
+        firsts.push(first_word);
+    }
     // The last lines of what is quoted most often are those that repeat.
     (0..earlier.all.len())
-        .filter(|&index| earlier.all[index].begins_line)
-        .filter(|&index| {
-            // Something else can stand before its first word.
-            (index..earlier.all.len())
-                .find(|&index| earlier.is(index, Kind::Letters))
-                .is_some_and(|index| earlier.at(index) == sought)
-        })
+        .zip(firsts.into_iter().rev())
+        .filter(|&(index, word)| earlier.all[index].begins_line && word == sought)
+        .map(|(index, _)| index)
         .take(MOST_STARTS)
         .find_map(|index| follow(own, first, earlier, index, steps, &same_picture))
 }

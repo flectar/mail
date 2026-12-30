@@ -344,6 +344,23 @@ fn addresses_count_only_where_the_message_did_not_have_them() {
     ] {
         assert!(!is_quote_of(&message(quoted), &message(link)), "{quoted}");
     }
+    // The last sign of one is its own.
+    let page = "https://example.com/list";
+    for sign in ["_", "-", "*", "|"] {
+        let (one, other) = (message(page), message(&format!("{page}{sign}")));
+        assert!(is_quote_of(&other, &other), "{sign}");
+        assert!(!is_quote_of(&one, &other), "{sign}");
+        assert!(!is_quote_of(&other, &one), "{sign}");
+    }
+    for written in [
+        "*https://example.com/list*",
+        "_https://example.com/list_",
+        "„https://example.com/list“",
+    ] {
+        assert!(is_quote_of(&message(written), &message(page)), "{written}");
+    }
+    let ends = |sign: &str| message(&format!("*{page}{sign}*"));
+    assert!(is_quote_of(&ends("_"), &message(&format!("{page}_"))));
     let (one, other) = (message("ben@example.com"), message("ana@example.com"));
     assert!(is_quote_of(&one, &one) && !is_quote_of(&other, &one));
     // Each has to stand where it stood.
@@ -478,10 +495,51 @@ fn what_programs_change_in_a_quote_is_the_same() {
 #[test]
 fn a_sign_before_an_item_is_not_new_and_a_minus_is() {
     let message = |line: &str| format!("<p>The balance</p><p>{line}</p>");
+    // Written together, it is one at the start of a line only.
+    for (line, is) in [("•rent", true), ("the ·rent", false), ("•500", false)] {
+        let without = line.replace(['•', '·'], "");
+        for (one, other) in [(line, &*without), (&*without, line)] {
+            assert_eq!(is_quote_of(&message(one), &message(other)), is, "{one}");
+        }
+    }
     for (line, without, is) in [("- rent", "rent", true), ("- 500", "500", false)] {
         assert_eq!(is_quote_of(&message(without), &message(line)), is, "{line}");
         assert!(!is_quote_of(&message(line), &message(without)), "{line}");
     }
+}
+
+/// However many signs stand in a row or in front of a word, each is looked at
+/// a few times only.
+#[test]
+fn long_rows_of_signs_take_few_steps() {
+    const MANY: usize = 5_000;
+    for (text, count) in [
+        (format!("We {}may", "\"".repeat(MANY)), MANY),
+        (format!("We may{}not", "\"".repeat(MANY)), MANY),
+        (format!("We 5{}", "\"".repeat(MANY)), MANY),
+        (
+            format!("We {}5{}", "\"*".repeat(MANY), "'_".repeat(MANY)),
+            4 * MANY,
+        ),
+        (
+            format!("We {}{}", ",".repeat(MANY), "5\",".repeat(MANY)),
+            4 * MANY,
+        ),
+    ] {
+        let mut steps = 0;
+        let read = words_of_text(&text);
+        let words = same::words_in(&read, &mut steps);
+        assert!(steps <= 40 * count, "{steps} steps for {count} signs");
+        // All of a long row counts.
+        assert!(!words.is_empty());
+    }
+    let row = "\"".repeat(9);
+    let message = |value: &str| format!("<p>We agreed on this: {value} is fine.</p>");
+    assert!(!is_quote_of(
+        &message(&format!("{row}may")),
+        &message("may")
+    ));
+    assert!(is_quote_of(&message("\"\"may\"\""), &message("may")));
 }
 
 /// Every pair of short texts of these words, signs and addresses is the same

@@ -527,6 +527,8 @@ impl ComparedText {
     /// Whether the line at `place` is one that programs put above a message:
     /// a title, the line that says whom it is from, or a line of a header.
     pub(super) fn is_above_message(&self, place: usize) -> bool {
+        /// So many lines are a header, as in [`Self::ends_header`].
+        const LINES: usize = 3;
         let line = |starts: &[usize], index: usize| {
             let from = index.checked_sub(1).map_or(0, |before| starts[before]);
             let to = starts.get(index).copied().unwrap_or(self.text.len());
@@ -544,10 +546,12 @@ impl ComparedText {
         };
         let index = number(starts);
         let is_header = |index: &usize| is_header_line(line(starts, *index));
-        let header = (0..=index).rev().take_while(is_header).count()
-            + (index + 1..=starts.len()).take_while(is_header).count();
+        let above = (0..=index).rev().take(LINES).take_while(is_header);
+        let below = (index + 1..=starts.len()).take(LINES).take_while(is_header);
         let own = line(starts, index);
-        is_title(own) || is_attribution(own) || is_header_line(own) && header >= 3
+        is_title(own)
+            || is_attribution(own)
+            || is_header_line(own) && above.count() + below.count() >= LINES
     }
 
     /// The places from which on all of the message is one quote. A forward
@@ -620,11 +624,12 @@ impl ComparedText {
 /// The line that programs write above a quote, with the date and the name or
 /// address of whom they quote.
 fn is_attribution(line: &str) -> bool {
-    let numbers = line
-        .split(|c: char| !c.is_numeric())
-        .filter(|number| !number.is_empty())
-        .count();
-    line.len() < 500 && line.ends_with([':', '：']) && (numbers >= 3 || line.contains('@'))
+    let numbers = || {
+        line.split(|c: char| !c.is_numeric())
+            .filter(|number| !number.is_empty())
+            .count()
+    };
+    line.len() < 500 && line.ends_with([':', '：']) && (line.contains('@') || numbers() >= 3)
 }
 
 /// Characters that nobody sees or types: the soft hyphen, places to break or
