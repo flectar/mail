@@ -1231,17 +1231,22 @@ async fn deletion_state(
 }
 
 /// Mailbox/set refuses a parent with children (RFC 8621 section 2.5).
-/// Only stateMismatch guarantees no changes and allows a retry.
+/// Only stateMismatch guarantees no changes and allows a retry. Mail can start
+/// to leave the folders between two requests, which stops at the next one.
 pub(crate) async fn delete_mailboxes(
+    db: &crate::db::Db,
     c: &ConnectedClient,
     tree: &repo::folders::ServerTree,
     deleted: &mut usize,
 ) -> Result<()> {
+    let account = tree.account();
+    let ids = std::sync::Arc::new(tree.ids());
     let mut remaining = tree.jmap_parents()?;
     let mut state = deletion_state(c, &remaining).await?;
     for id in tree.children_first() {
         let mut retries = 0;
         loop {
+            crate::sync::no_mail_is_leaving(db, account, &ids).await?;
             match c.mailbox_destroy_if(id, true, Some(&state)).await {
                 Err(jmap_client::Error::Method(error))
                     if error.p_type == MethodErrorType::StateMismatch =>

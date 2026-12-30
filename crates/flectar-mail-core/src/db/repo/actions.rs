@@ -50,6 +50,9 @@ const JMAP_ACCOUNTS: &str = "(SELECT id FROM accounts WHERE mail_protocol = 'jma
 /// SQL for the accounts whose folders are labels.
 const GMAIL_ACCOUNTS: &str = "(SELECT id FROM accounts WHERE mail_protocol = 'gmail')";
 
+/// SQL for the accounts whose folders and their mail are on this device alone.
+const DEVICE_ACCOUNTS: &str = "(SELECT id FROM accounts WHERE mail_protocol IN ('pop3', 'local'))";
+
 /// What an Undo doesn't find when its message isn't where the change had put
 /// it any more.
 pub const MOVED_ON: &str = "the message to move back";
@@ -87,6 +90,63 @@ fn leaving_trash_sql(account: &str, moves: &str) -> String {
           OR EXISTS (SELECT 1 FROM mail_transfers t JOIN messages m ON m.id = t.source_message_id
                      WHERE t.source_account_id = {account} AND {COPYING_FROM_TRASH})))"
     )
+}
+
+/// Whether mail is still on its way out of the folders `tree` of an account, to
+/// another folder or another account. The server has it in there until then,
+/// and deletes it for good with the folder, though it left the folder here.
+/// Gmail only takes the label off, but the move names that label and would
+/// fail without it.
+///
+/// A move that failed while a later one of the same message waited isn't taken
+/// back here, so the server still has the mail where that move was to take it
+/// from. It counts until the later one is settled.
+///
+/// A move from one of the folders to another doesn't count, as that mail goes
+/// with them either way. Nor does one of mail that is only on this device,
+/// which is in its new folder already. A copy counts as the server makes it
+/// from the mail in the folder, and a transfer until its copy is in the other
+/// account.
+pub fn mail_is_leaving(conn: &Connection, account_id: i64, tree: &HashSet<i64>) -> Result<bool> {
+    let mut changes = conn.prepare(&format!(
+        "SELECT kind, message_id, payload FROM pending_actions
+         WHERE account_id = ?1 AND state IN ('pending', 'inflight', 'failed') AND {FILES_MAIL}
+           AND account_id NOT IN {DEVICE_ACCOUNTS}
+           AND (state != 'failed' OR (kind != 'copy' AND EXISTS (
+                 SELECT 1 FROM pending_actions later
+                 WHERE later.message_id = pending_actions.message_id
+                   AND later.id > pending_actions.id
+                   AND later.state IN ('pending', 'inflight')
+                   AND later.{FILES_MAIL} AND later.kind != 'copy')))"
+    ))?;
+    let mut changes = changes.query(params![account_id])?;
+    while let Some(change) = changes.next()? {
+        let payload = parse_json_column(&change.get::<_, String>(2)?, 2)?;
+        let [mut from, to] = move_sides(&payload);
+        // A copy names only where it goes.
+        if change.get::<_, String>(0)? == "copy"
+            && let Some(message_id) = change.get(1)?
+        {
+            let filed = super::messages::filed_in(conn, message_id)?;
+            from = filed.into_iter().map(|(id, _)| id).collect();
+        }
+        if from.iter().any(|id| tree.contains(id) && !to.contains(id)) && !to.is_subset(tree) {
+            return Ok(true);
+        }
+    }
+    let mut transfers = conn.prepare(
+        "SELECT t.source_message_id FROM mail_transfers t
+         WHERE t.source_account_id = ?1 AND t.stage IN ('fetch', 'upload')
+           AND t.source_message_id IS NOT NULL",
+    )?;
+    let mut transfers = transfers.query(params![account_id])?;
+    while let Some(transfer) = transfers.next()? {
+        let filed = super::messages::filed_in(conn, transfer.get(0)?)?;
+        if filed.iter().any(|(id, _)| tree.contains(id)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// SQL over `pending_actions` of `account` (an SQL expression): the action
@@ -3493,6 +3553,129 @@ mod tests {
         // The calendar's changes never counted.
         queue("cal_put", None);
         assert!(!busy());
+    }
+
+    /// Mail is leaving a folder tree from the time it is moved, copied or sent
+    /// to another account until that is done or has failed.
+    #[test]
+    fn mail_leaves_a_folder_until_its_move_is_settled() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute_batch(
+            "INSERT INTO folders (id, account_id, path)
+               VALUES (2, 1, 'Trips'), (3, 1, 'Trips/2026'), (4, 1, 'Projects');",
+        )
+        .unwrap();
+        let (_, plans) = testutil::seed_message(&conn, "alice@test.dev", "Plans", false);
+        conn.execute("UPDATE messages SET folder_id = 3 WHERE id = ?1", [plans])
+            .unwrap();
+        let leaving = || mail_is_leaving(&conn, 1, &HashSet::from([2, 3])).unwrap();
+        let queue = |kind: &str, payload: serde_json::Value| {
+            enqueue(&conn, 1, kind, Some(plans), None, &payload, None).unwrap()
+        };
+        let sides =
+            |from: i64, to: i64| serde_json::json!({ "srcFolderId": from, "targetFolderId": to });
+        assert!(!leaving());
+        // Into the tree, within it, elsewhere, or no move at all.
+        for (kind, from, to) in [
+            ("move", 1, 3),
+            ("move", 2, 3),
+            ("archive", 1, 4),
+            ("mark_read", 3, 4),
+        ] {
+            let id = queue(kind, sides(from, to));
+            assert!(!leaving(), "{kind} from {from} to {to}");
+            set_state(&conn, id, "done", None).unwrap();
+        }
+        for kind in ["archive", "unarchive", "trash", "spam", "not_spam", "move"] {
+            for ended in ["done", "failed", "cancelled"] {
+                let id = queue(kind, sides(3, 4));
+                assert!(leaving(), "{kind}");
+                bump_attempt(&conn, id, now_ms() + 60_000, "busy").unwrap();
+                assert!(leaving(), "{kind} waiting");
+                set_state(&conn, id, "inflight", None).unwrap();
+                assert!(leaving(), "{kind} in flight");
+                assert!(!mail_is_leaving(&conn, 1, &HashSet::from([2])).unwrap());
+                assert!(!mail_is_leaving(&conn, 2, &HashSet::from([3])).unwrap());
+                set_state(&conn, id, ended, None).unwrap();
+                assert!(!leaving(), "{kind} {ended}");
+                set_state(&conn, id, "done", None).unwrap();
+            }
+        }
+
+        // JMAP names every mailbox of the message. One it stays in, it
+        // doesn't leave.
+        let in_both = serde_json::json!({ "srcFolderIds": [1, 3], "targetFolderIds": [3, 4] });
+        let id = queue("archive", in_both);
+        assert!(!leaving());
+        set_state(&conn, id, "done", None).unwrap();
+        let out = serde_json::json!({ "srcFolderIds": [1, 3], "targetFolderIds": [1, 4] });
+        let id = queue("move", out);
+        assert!(leaving());
+        set_state(&conn, id, "done", None).unwrap();
+        let copied = queue("copy", serde_json::json!({ "targetFolderId": 4 }));
+        assert!(leaving());
+        set_state(&conn, copied, "done", None).unwrap();
+
+        // One that failed is not taken back while a later one waits.
+        for ended in ["done", "failed", "cancelled"] {
+            let first = queue("move", sides(3, 4));
+            let copied = queue("copy", serde_json::json!({ "targetFolderId": 1 }));
+            conn.execute("UPDATE messages SET folder_id = 4 WHERE id = ?1", [plans])
+                .unwrap();
+            let second = queue("move", sides(4, 1));
+            set_state(&conn, first, "failed", Some("refused")).unwrap();
+            assert!(leaving());
+            set_state(&conn, second, "inflight", None).unwrap();
+            assert!(leaving());
+            set_state(&conn, second, ended, None).unwrap();
+            assert!(!leaving(), "{ended}");
+            set_state(&conn, copied, "done", None).unwrap();
+            conn.execute("UPDATE messages SET folder_id = 3 WHERE id = ?1", [plans])
+                .unwrap();
+        }
+
+        for is_move in [true, false] {
+            let transfer = super::super::transfers::NewTransfer {
+                source_message_id: plans,
+                source_account_id: 1,
+                target_folder_id: 4,
+                is_move,
+                rfc_message_id: None,
+                seen: false,
+                flagged: false,
+                received_at: None,
+            };
+            let id = super::super::transfers::insert(&conn, &transfer, 0)
+                .unwrap()
+                .unwrap();
+            for (stage, waits) in [("fetch", true), ("upload", true), ("remove", false)] {
+                conn.execute("UPDATE mail_transfers SET stage = ?1", [stage])
+                    .unwrap();
+                assert_eq!(leaving(), waits, "{stage}");
+            }
+            super::super::transfers::finish(&conn, id).unwrap();
+        }
+        assert!(!leaving());
+
+        // Mail that is only on this device is in its new folder already.
+        queue("move", sides(3, 4));
+        for (protocol, provider, auth, ews_url, waits) in [
+            ("imap", "generic", "password", "", true),
+            ("jmap", "generic", "password", "", true),
+            ("gmail", "gmail", "oauth2", "", true),
+            ("exchange", "generic", "password", "https://ews.test", true),
+            ("graph", "microsoft", "oauth2", "", true),
+            ("pop3", "generic", "password", "", false),
+        ] {
+            conn.execute(
+                "UPDATE accounts SET mail_protocol = ?1, provider = ?2, auth_kind = ?3,
+                        ews_url = ?4",
+                [protocol, provider, auth, ews_url],
+            )
+            .unwrap();
+            assert_eq!(leaving(), waits, "{protocol}");
+        }
     }
 
     /// Empty Trash waits for each kind of move out of Trash until it is

@@ -3664,6 +3664,10 @@ msgid "Could not rename folder: {}"
 msgstr ""
 
 #: ui/app.slint
+msgid "Mail is still being moved out of this folder. Try again later."
+msgstr ""
+
+#: ui/app.slint
 msgid "Could not delete folder: {}"
 msgstr ""
 

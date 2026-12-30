@@ -621,6 +621,63 @@ async fn its_folders_are_made_renamed_and_deleted_on_the_server() {
     assert_eq!(folder("Work").await, None);
 }
 
+/// A folder isn't deleted while the server still has mail in it that was moved
+/// out of it here.
+#[tokio::test]
+async fn a_folder_is_not_deleted_while_mail_is_leaving_it() {
+    let mailbox = Mailbox::new();
+    let account = started(&mailbox).await;
+    let (core, account_id) = (&account.core, account.account_id);
+    core.create_folder(account_id, None, "Projects".into())
+        .await
+        .unwrap();
+    let [made] = <[_; 1]>::try_from(mailbox.folders_named("Projects")).unwrap();
+    mailbox.add_item(Mail::message("p-1", &made.id, "Kept", &ago(2)));
+    account.sync().await;
+    let (kept, _) = ids(core, account_id, "Kept").await;
+    let [projects, inbox] = core
+        .db
+        .read(move |conn| {
+            let folders = repo::folders::list(conn, Some(account_id))?;
+            let id = |path: &str| {
+                folders
+                    .iter()
+                    .find(|folder| folder.path == path)
+                    .unwrap()
+                    .id
+            };
+            let inbox = repo::folders::by_role(conn, account_id, "inbox")?.unwrap();
+            Ok([id("Projects"), inbox.id])
+        })
+        .await
+        .unwrap();
+
+    mailbox.refuse("MoveItem", "ErrorInsufficientResources");
+    core.perform_action(PerformActionArgs {
+        kind: ActionKind::Move,
+        target: ActionTarget::Messages(vec![kept]),
+        params: Some(crate::models::ActionParams {
+            target_folder_id: Some(inbox),
+            ..Default::default()
+        }),
+    })
+    .await
+    .unwrap();
+    let refused = core.delete_folder(projects).await;
+    assert!(
+        matches!(refused, Err(CoreError::MailIsLeaving)),
+        "{refused:?}"
+    );
+    assert!(mailbox.folder(&made.id).is_some());
+    let deadline = now_ms() + 30_000;
+    while !account.unfinished().await.is_empty() && now_ms() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    core.delete_folder(projects).await.unwrap();
+    assert!(mailbox.folder(&made.id).is_none());
+    assert_eq!(subjects(mailbox.items_in("f-inbox")), ["Kept"]);
+}
+
 /// A message taken out of Deleted Items stays there on the server while its
 /// move waits for the next try. Emptying the folder waits for it, and then
 /// goes by itself (#1336).

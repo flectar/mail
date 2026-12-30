@@ -9058,6 +9058,9 @@ impl Core {
         Ok(())
     }
 
+    /// Deletes a folder with the folders and mail in it. While mail is still on
+    /// its way out of there, nothing is deleted (see
+    /// [`CoreError::MailIsLeaving`]).
     pub async fn delete_folder(&self, folder_id: i64) -> Result<()> {
         use repo::folders::ServerTree;
         use sync::FolderTree;
@@ -9066,13 +9069,14 @@ impl Core {
             Jmap(Box<AccountConfig>, ServerTree),
             Exchange(Box<AccountConfig>, ServerTree),
             Gmail(Box<AccountConfig>, Vec<i64>),
-            Imap(Box<AccountConfig>, Vec<String>, FolderTree),
+            /// The paths, each after those in it, and the delimiter.
+            Imap(Box<AccountConfig>, Vec<String>, String),
             Device(FolderTree),
         }
 
         // Bind the account, root and children to one listing.
         self.credentials.ask_again();
-        let (account_id, delete) = self
+        let (account_id, folders, delete) = self
             .db
             .read(move |conn| {
                 let tx = conn.transaction()?;
@@ -9093,17 +9097,21 @@ impl Core {
                     repo::accounts::get_config(&tx, account_id)?
                         .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))
                 };
-                let delete = match protocol {
+                let (ids, delete) = match protocol {
                     MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph => {
                         let tree = ServerTree::load(&tx, account_id, protocol, folder_id)?;
                         let account = Box::new(config()?);
+                        let ids = tree.ids();
                         if protocol == MailProtocol::Jmap {
-                            Delete::Jmap(account, tree)
+                            (ids, Delete::Jmap(account, tree))
                         } else {
-                            Delete::Exchange(account, tree)
+                            (ids, Delete::Exchange(account, tree))
                         }
                     }
-                    MailProtocol::Gmail | MailProtocol::Imap => {
+                    MailProtocol::Gmail
+                    | MailProtocol::Imap
+                    | MailProtocol::Pop3
+                    | MailProtocol::Local => {
                         let delimiter = folder_path_delimiter(protocol, &folder);
                         let prefix = repo::folders::descendant_prefix(&folder.path, &delimiter);
                         let mut tree = repo::folders::list(&tx, Some(account_id))?
@@ -9116,36 +9124,37 @@ impl Core {
                             })
                             .collect::<Vec<_>>();
                         tree.sort_by_key(|candidate| std::cmp::Reverse(candidate.path.len()));
-                        if protocol == MailProtocol::Gmail {
-                            Delete::Gmail(
+                        let ids = tree.iter().map(|f| f.id).collect();
+                        let delete = match protocol {
+                            MailProtocol::Gmail => Delete::Gmail(
                                 Box::new(config()?),
                                 tree.into_iter().map(|f| f.id).collect(),
-                            )
-                        } else {
-                            Delete::Imap(
+                            ),
+                            MailProtocol::Imap => Delete::Imap(
                                 Box::new(config()?),
                                 tree.into_iter().map(|f| f.path).collect(),
-                                FolderTree::Path {
-                                    account_id,
-                                    path: folder.path,
-                                    delimiter,
-                                },
-                            )
-                        }
+                                delimiter,
+                            ),
+                            _ => Delete::Device(FolderTree::Path {
+                                account_id,
+                                path: folder.path,
+                                delimiter,
+                            }),
+                        };
+                        (ids, delete)
                     }
-                    MailProtocol::Pop3 | MailProtocol::Local => Delete::Device(FolderTree::Path {
-                        account_id,
-                        path: folder.path,
-                        delimiter: repo::folders::DEVICE_DELIMITER.into(),
-                    }),
                 };
+                if repo::actions::mail_is_leaving(&tx, account_id, &ids)? {
+                    return Err(CoreError::MailIsLeaving);
+                }
                 tx.commit()?;
-                Ok((account_id, delete))
+                Ok((account_id, Arc::new(ids), delete))
             })
             .await?;
         let local = match delete {
             Delete::Gmail(config, ids) => {
                 for id in ids {
+                    sync::no_mail_is_leaving(&self.db, account_id, &folders).await?;
                     sync::gmail::delete_user_folder(&self.sync_ctx(), &config, id).await?;
                 }
                 None // The account refreshes its own labels.
@@ -9155,7 +9164,7 @@ impl Core {
                     jmap::client::connect_signed_in(&self.db, &self.credentials, &config).await?;
                 let mut deleted = 0;
                 if let Err(error) =
-                    jmap::sync::delete_mailboxes(&connected, &tree, &mut deleted).await
+                    jmap::sync::delete_mailboxes(&self.db, &connected, &tree, &mut deleted).await
                 {
                     if deleted == 0 {
                         return Err(error);
@@ -9169,28 +9178,46 @@ impl Core {
                 }
                 Some(FolderTree::Server(tree))
             }
-            Delete::Imap(config, paths, local) => {
-                net::timeouts::scope(config.settings.connection.server_timeout(), async {
-                    let mut session = self.connect_folder_imap(&config).await?;
-                    for path in &paths {
-                        imap::delete_folder(&mut session, path).await?;
-                        // A server keeps the subscription of a deleted
-                        // folder, which would list a folder made later under
-                        // its name.
-                        if let Err(error) = imap::unsubscribe(&mut session, path).await {
-                            tracing::debug!(%error, "deleted folder kept its subscription");
+            Delete::Imap(config, paths, delimiter) => {
+                let mut deleted = 0;
+                let done =
+                    net::timeouts::scope(config.settings.connection.server_timeout(), async {
+                        let mut session = self.connect_folder_imap(&config).await?;
+                        for path in &paths {
+                            sync::no_mail_is_leaving(&self.db, account_id, &folders).await?;
+                            imap::delete_folder(&mut session, path).await?;
+                            deleted += 1;
+                            // A server keeps the subscription of a deleted
+                            // folder, which would list a folder made later under
+                            // its name.
+                            if let Err(error) = imap::unsubscribe(&mut session, path).await {
+                                tracing::debug!(%error, "deleted folder kept its subscription");
+                            }
                         }
+                        imap::logout(session).await;
+                        Ok::<_, CoreError>(())
+                    })
+                    .await;
+                let tree = |path: &String| FolderTree::Path {
+                    account_id,
+                    path: path.clone(),
+                    delimiter: delimiter.clone(),
+                };
+                if let Err(error) = done {
+                    // The server confirmed these, each after those in it.
+                    for path in &paths[..deleted] {
+                        sync::delete_folder_tree(&self.sync_ctx(), tree(path)).await?;
                     }
-                    imap::logout(session).await;
-                    Ok::<_, CoreError>(())
-                })
-                .await?;
-                Some(local)
+                    if deleted > 0 {
+                        self.rules_changed(Some(account_id));
+                    }
+                    return Err(error);
+                }
+                paths.last().map(tree)
             }
             Delete::Exchange(config, tree) => {
                 // The server removes the folder's children with it.
-                sync::exchange_actions::delete_folder(&self.sync_ctx(), &config, tree.root())
-                    .await?;
+                sync::exchange_actions::delete_folder(&self.sync_ctx(), &config, &tree).await?;
                 Some(FolderTree::Server(tree))
             }
             Delete::Device(local) => Some(local),

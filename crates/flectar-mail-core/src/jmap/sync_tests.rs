@@ -4253,6 +4253,133 @@ async fn deleting_a_mailbox_only_destroys_its_children_and_their_mail() {
     }
 }
 
+/// Work with Receipts in it, which only its parent tells, as its path here is
+/// one of its own, and Work / Notes beside them.
+async fn work_and_receipts(
+    delay: Option<fn(&str, &Value) -> Option<Duration>>,
+) -> (tempfile::TempDir, crate::Core, SyncCtx, Mock) {
+    let mut child = mailbox("child", "Receipts", None);
+    child["parentId"] = json!("work");
+    let mock = MockJmap {
+        made_mailboxes: Arc::new(std::sync::Mutex::new(vec![
+            mailbox("work", "Work", None),
+            child,
+            mailbox("neighbor", "Work / Notes", None),
+        ])),
+        delay,
+        ..MockJmap::default()
+    };
+    let (dir, core, ctx, config, mock, _) = sends_tests::core_with_mail(mock).await;
+    let password = "example-password".into();
+    credentials::store_async(ctx.credentials.clone(), config.id, Slot::Password, password)
+        .await
+        .unwrap();
+    ctx.db
+        .write(|conn| {
+            conn.execute(
+                "UPDATE folders SET path = 'Receipts' WHERE jmap_id = 'child'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    (dir, core, ctx, mock)
+}
+
+/// Mail moved here from the mailbox `from` to `to`, which the server hears of
+/// in an hour. Returns the move.
+async fn moved_later(ctx: &SyncCtx, from: &'static str, to: &'static str) -> i64 {
+    ctx.db
+        .write(move |conn| {
+            let id = |jmap_id: &str| {
+                let folder = repo::folders::by_jmap_id(conn, 1, jmap_id);
+                folder.map(|folder| folder.unwrap().id)
+            };
+            let (from, to) = (id(from)?, id(to)?);
+            let (thread, message) =
+                crate::db::testutil::seed_message(conn, "sender@example.test", "Kept", false);
+            conn.execute(
+                "UPDATE messages SET folder_id = ?2 WHERE id = ?1",
+                [message, to],
+            )?;
+            let payload = json!({
+                "srcFolderId": from, "srcFolderIds": [from],
+                "targetFolderId": to, "targetFolderIds": [to],
+            });
+            let later = Some(now_ms() + 3_600_000);
+            let (message, thread) = (Some(message), Some(thread));
+            repo::actions::enqueue(conn, 1, "move", message, thread, &payload, later)
+        })
+        .await
+        .unwrap()
+}
+
+async fn by_mailbox(ctx: &SyncCtx, id: &'static str) -> Option<i64> {
+    let folder = ctx
+        .db
+        .read(move |conn| repo::folders::by_jmap_id(conn, 1, id));
+    folder.await.unwrap().map(|folder| folder.id)
+}
+
+/// A mailbox stays while mail is leaving one in it, which is found by its
+/// parent and not by its path. Mail that leaves a neighbor whose name only
+/// begins the same doesn't matter.
+#[tokio::test]
+async fn a_mailbox_stays_while_mail_is_leaving_one_in_it() {
+    let (_dir, core, ctx, mock) = work_and_receipts(None).await;
+    let work = by_mailbox(&ctx, "work").await.unwrap();
+    let moved = moved_later(&ctx, "child", "neighbor").await;
+    let refused = core.delete_folder(work).await;
+    assert!(
+        matches!(refused, Err(CoreError::MailIsLeaving)),
+        "{refused:?}"
+    );
+    assert!(mock.calls("Mailbox/set").is_empty());
+    assert!(by_mailbox(&ctx, "child").await.is_some());
+
+    ctx.db
+        .write(move |conn| repo::actions::set_state(conn, moved, "done", None))
+        .await
+        .unwrap();
+    moved_later(&ctx, "neighbor", "child").await;
+    core.delete_folder(work).await.unwrap();
+    assert_eq!(mock.calls("Mailbox/set").len(), 2);
+    assert_eq!(by_mailbox(&ctx, "work").await, None);
+    assert_eq!(by_mailbox(&ctx, "child").await, None);
+    assert!(by_mailbox(&ctx, "neighbor").await.is_some());
+    mock.task.abort();
+}
+
+/// Mail that starts to leave while the mailboxes go one after the other keeps
+/// those that are still there.
+#[tokio::test]
+async fn mail_that_leaves_during_a_deletion_keeps_the_rest() {
+    let (_dir, core, ctx, mock) = work_and_receipts(Some(|method, args| {
+        let first = method == "Mailbox/set" && args["destroy"] == json!(["child"]);
+        first.then_some(Duration::from_secs(1))
+    }))
+    .await;
+    let work = by_mailbox(&ctx, "work").await.unwrap();
+    let leave = async {
+        while mock.calls("Mailbox/set").is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        moved_later(&ctx, "work", "neighbor").await
+    };
+    let (refused, _) = tokio::join!(core.delete_folder(work), leave);
+    assert!(
+        matches!(refused, Err(CoreError::MailIsLeaving)),
+        "{refused:?}"
+    );
+    let asked = mock.calls("Mailbox/set");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["destroy"], json!(["child"]));
+    assert_eq!(by_mailbox(&ctx, "child").await, None);
+    assert_eq!(by_mailbox(&ctx, "work").await, Some(work));
+    mock.task.abort();
+}
+
 async fn synced_mailboxes(ctx: &SyncCtx) -> Vec<String> {
     ctx.db
         .read(|conn| {
