@@ -16429,14 +16429,22 @@ impl Core {
     }
 
     /// The models the server at `url` offers, before it is saved, so the
-    /// user can pick one. Uses the saved key.
-    pub async fn ai_list_models(&self, url: String) -> Result<Vec<String>> {
+    /// user can pick one. Uses `typed_key`, the key the user typed and hasn't
+    /// saved yet, else the saved key: a server that wants a key would refuse
+    /// to list its models without it, and Settings can't save a server until
+    /// one of its models is chosen.
+    pub async fn ai_list_models(&self, url: String, typed_key: String) -> Result<Vec<String>> {
         let url = url.trim().to_owned();
         if url.is_empty() || !ai::offered() {
             return Err(CoreError::AiNotConfigured);
         }
-        self.credentials.ask_again();
-        let api_key = self.ai_key().await?;
+        let typed_key = typed_key.trim();
+        let api_key = if typed_key.is_empty() {
+            self.credentials.ask_again();
+            self.ai_key().await?
+        } else {
+            typed_key.to_owned()
+        };
         ai::list_models(&url, &api_key).await
     }
 
@@ -22000,6 +22008,10 @@ mod saved_search_tests;
 #[cfg(test)]
 #[path = "favorite_folder_tests.rs"]
 mod favorite_folder_tests;
+
+#[cfg(test)]
+#[path = "ai_settings_tests.rs"]
+mod ai_settings_tests;
 
 #[cfg(test)]
 mod sync_accounts_tests {
