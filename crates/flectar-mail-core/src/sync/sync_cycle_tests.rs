@@ -189,6 +189,22 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
                 "UID" if fields[2] == "FETCH" && fields[3] == "42" => {
                     format!("{tag} OK fetched\r\n")
                 }
+                // The texts come right after the headers.
+                "UID" if fields[2] == "FETCH" && command.contains("BODYSTRUCTURE") => format!(
+                    "* 1 FETCH (UID {} BODYSTRUCTURE (\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") \
+                     NIL NIL \"7BIT\" 5 1))\r\n{tag} OK fetched\r\n",
+                    fields[3]
+                ),
+                "UID" if fields[2] == "FETCH" && command.contains("BODY.PEEK[TEXT]") => {
+                    let header = "Content-Type: text/plain; charset=utf-8\r\n\r\n";
+                    format!(
+                        "* 1 FETCH (UID {} BODY[HEADER.FIELDS (CONTENT-TYPE \
+                         CONTENT-TRANSFER-ENCODING)] {{{}}}\r\n{header} BODY[TEXT] {{5}}\r\n\
+                         Hello)\r\n{tag} OK fetched\r\n",
+                        fields[3],
+                        header.len()
+                    )
+                }
                 "UID" if fields[2] == "FETCH" => {
                     assert!(command.contains(" LIST-POST "), "{command:?}");
                     let (uid, message_id, subject) = if selected == "INBOX" {
@@ -6144,7 +6160,8 @@ impl ShelvedAccount {
             .0
     }
 
-    /// The account downloads texts too, as `texts` says how long they are.
+    /// The account downloads texts too, as `texts` says how long they are. It
+    /// has the text of its first message already.
     async fn with_texts(texts: fn(u32) -> usize) -> Self {
         let mut account = Self::new(&[LISTS]).await;
         account.server().texts = Some(texts);
@@ -6152,14 +6169,20 @@ impl ShelvedAccount {
         account.check().await.unwrap();
         account.check().await.unwrap();
         crate::db::testutil::store_settings(&account.ctx.db, &account.config).await;
+        let first = account.ctx.db.write(|conn| {
+            conn.execute("UPDATE messages SET body_state = 'cached'", [])?;
+            Ok(())
+        });
+        first.await.unwrap();
         account.server().commands.clear();
         account
     }
 
-    /// The names of the messages whose text is here, in order.
+    /// The names of the messages whose text came, in order.
     async fn read_offline(&self) -> Vec<String> {
         let texts = self.ctx.db.read(|conn| {
-            let sql = "SELECT subject FROM messages WHERE body_state = 'cached' ORDER BY uid";
+            let sql = "SELECT subject FROM messages WHERE body_state = 'cached'
+                       AND subject <> 'first' ORDER BY uid";
             let mut stmt = conn.prepare(sql)?;
             let names = stmt.query_map([], |row| row.get(0))?;
             Ok(names.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -8073,16 +8096,6 @@ const TEXTS: [&str; 4] = [
 #[tokio::test]
 async fn the_texts_of_a_few_new_messages_come_with_their_headers() {
     let mut account = ShelvedAccount::with_texts(|_| 40).await;
-    // The first came before the account downloaded texts.
-    let id = account.config.id;
-    let marked = account.ctx.db.write(move |conn| {
-        conn.execute(
-            "UPDATE messages SET body_state = 'cached' WHERE account_id = ?1",
-            [id],
-        )?;
-        Ok(())
-    });
-    marked.await.unwrap();
     account.server().put("INBOX", "second", "");
     account.server().put("INBOX", "third", "");
     account.server().put("Lists", "fourth", "");
@@ -8106,7 +8119,7 @@ async fn the_texts_of_a_few_new_messages_come_with_their_headers() {
     );
     assert!(first.recv().unwrap(), "shown before the text");
     let read = account.read_offline().await;
-    assert_eq!(read.len(), 4, "{read:?}");
+    assert_eq!(read.len(), 3, "{read:?}");
     assert!(!account.text_waits().await);
 }
 
