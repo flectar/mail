@@ -112,13 +112,13 @@ pub fn index_message(conn: &Connection, message_id: i64) -> Result<()> {
     Ok(())
 }
 
-/// True when the query carries a real matcher (full-text terms or an operator),
-/// as opposed to being empty or only account-scoped. Used to decide whether the
-/// default Trash/Spam exclusion should apply.
-fn has_positive_selector(q: &ParsedQuery) -> bool {
+/// Exclusions count as matchers for the default Trash/Spam restriction,
+/// even when there are no positive terms. An account scope alone doesn't.
+fn has_matcher(q: &ParsedQuery) -> bool {
     !q.fts.is_empty()
+        || !q.fts_not.is_empty()
         || q.filters.iter().any(|filter| *filter != Filter::Anywhere)
-        || q.expression.as_ref().is_some_and(Expr::selects)
+        || q.expression.is_some()
 }
 
 /// Append the caller's account scope over the `m` alias. It narrows a search
@@ -354,7 +354,7 @@ fn append_operator_clauses(
         let clause = expression_clause(expression, bind);
         where_clauses.push(clause);
     }
-    if !q.names_folder() && has_positive_selector(q) && q.folder_ids.is_none() {
+    if !q.names_folder() && has_matcher(q) && q.folder_ids.is_none() {
         // A folder scope names its folders, Trash and Spam only when meant.
         // No explicit `in:` scope: keep Trash and Spam out of results, the same
         // way the inbox and folder views do. Without this, a `from:`/keyword
@@ -1350,6 +1350,48 @@ mod tests {
 
         // ...but an explicit `in:trash` opts back in.
         assert_eq!(ids("in:trash from:sender"), vec![thread_id]);
+    }
+
+    #[test]
+    fn exclusions_alone_keep_trash_and_spam_out_unless_scoped() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        testutil::seed_folders_inside_trash(&c);
+        let seed = |folder, sender: &str, subject: &str| {
+            let (thread, message) = testutil::seed_message(&c, sender, subject, false);
+            c.execute(
+                "UPDATE messages SET folder_id = ?1 WHERE id = ?2",
+                [folder, message],
+            )
+            .unwrap();
+            index_message(&c, message).unwrap();
+            thread
+        };
+        let inbox = seed(1, "alex@team.example", "Lunch");
+        let billing = seed(1, "billing@team.example", "Invoice");
+        let trash = seed(2, "alex@team.example", "Lunch");
+        let spam = seed(5, "alex@team.example", "Lunch");
+
+        let check = |q: ParsedQuery, expected: &[i64]| {
+            for result in [search(&c, &q, 20), chronological(&c, &q, 20)] {
+                let mut ids = result.unwrap().iter().map(|t| t.id).collect::<Vec<_>>();
+                ids.sort_unstable();
+                assert_eq!(ids, expected, "{q:?}");
+            }
+            assert_eq!(unread_matches(&c, &q, true).unwrap(), expected.len() as i64);
+        };
+        let parse = crate::search::parse;
+        check(parse(""), &[]);
+        check(parse("-from:billing"), &[inbox]);
+        check(parse("-invoice"), &[inbox]);
+        check(parse("-from:billing OR -lunch"), &[inbox, billing]);
+        check(parse("lunch -from:billing"), &[inbox]);
+        check(parse("in:anywhere -from:billing"), &[inbox, trash, spam]);
+        check(parse("in:spam -invoice"), &[spam]);
+
+        let mut scoped = parse("-from:billing");
+        scoped.folder_ids = Some(vec![2]);
+        check(scoped, &[trash]);
     }
 
     /// Mail in a folder that was moved into Trash as a whole is in Trash for
