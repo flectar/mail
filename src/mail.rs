@@ -7225,13 +7225,10 @@ fn folder_label(folder: &FolderInfo) -> String {
         Some("trash") => "Trash".to_owned(),
         Some("spam") => "Spam".to_owned(),
         _ => folder
-            .is_jmap
-            .then_some(" / ")
-            .or(folder.delimiter.as_deref())
-            .filter(|delimiter| !delimiter.is_empty())
-            .and_then(|delimiter| folder.display_name.rsplit_once(delimiter))
-            .map(|(_, leaf)| leaf.trim().to_owned())
-            .unwrap_or_else(|| folder.display_name.clone()),
+            .names()
+            .last()
+            .map(|name| name.trim().to_owned())
+            .unwrap_or_default(),
     }
 }
 

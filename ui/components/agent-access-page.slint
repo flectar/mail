@@ -201,7 +201,7 @@ export component AgentAccessPage inherits VerticalLayout {
                             Switch {
                                 y: (parent.height - self.height) / 2;
                                 checked: folder.shown;
-                                control-label: folder.name;
+                                control-label: folder.place;
                                 toggled => { AgentAccess.set-folder-shown(account.id, folder.id, self.checked); }
                             }
                         }

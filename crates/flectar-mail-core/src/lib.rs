@@ -843,24 +843,13 @@ fn imap_child_delimiter(parent: &repo::folders::Folder) -> Result<&str> {
         })
 }
 
-/// Why account `config` chooses no folders for its roles: its provider
-/// gives them (#252).
-/// A folder's name after its parents' names, outermost first: IMAP names
-/// are whole paths, as "Archive/2026".
-fn folder_names(folder: &FolderInfo) -> Vec<String> {
-    match folder.delimiter.as_deref().filter(|d| !d.is_empty()) {
-        Some(delimiter) => folder
-            .display_name
-            .split(delimiter)
-            .map(str::to_owned)
-            .collect(),
-        None => vec![folder.display_name.clone()],
-    }
-}
-
-/// Folder names to sort by, so parents come before the folders in them.
-fn lowercase_names(names: &[String]) -> Vec<String> {
-    names.iter().map(|name| name.to_lowercase()).collect()
+/// Folder names to sort by, so parents come before the folders in them. Of
+/// names that differ only in case, each keeps its own folders.
+fn sorting_names(names: &[String]) -> Vec<(String, String)> {
+    names
+        .iter()
+        .map(|name| (name.to_lowercase(), name.clone()))
+        .collect()
 }
 
 /// Whether an account's folders can be hidden (#253): Gmail's labels are
@@ -885,6 +874,8 @@ fn syncs_per_folder(protocol: MailProtocol) -> bool {
     )
 }
 
+/// Why account `config` chooses no folders for its roles: its provider
+/// gives them (#252).
 fn not_imap_folder_roles(config: &AccountConfig) -> CoreError {
     CoreError::Other(format!(
         "{} keeps the folders its provider gives each role",
@@ -3335,10 +3326,10 @@ impl Core {
                     .iter()
                     .map(|folder| FolderChoice {
                         id: folder.id,
-                        names: folder_names(folder),
+                        names: folder.names(),
                     })
                     .collect::<Vec<_>>();
-                folders.sort_by_cached_key(|folder| (lowercase_names(&folder.names), folder.id));
+                folders.sort_by_cached_key(|folder| (sorting_names(&folder.names), folder.id));
                 let chosen = &config.settings.folder_roles;
                 let detected = repo::folders::detected_roles(conn, account_id)?;
                 let roles = repo::folders::CHOOSABLE_ROLES
@@ -3455,7 +3446,7 @@ impl Core {
                         let always_synced = repo::folders::always_synced(&folder.path, role);
                         AccountFolder {
                             id: folder.id,
-                            names: folder_names(&folder),
+                            names: folder.names(),
                             always_shown,
                             hidden,
                             inside_hidden: !hidden && hidden_ids.contains(&folder.id),
@@ -3467,9 +3458,12 @@ impl Core {
                     })
                     .collect::<Vec<_>>();
                 folders.sort_by_cached_key(|folder| {
-                    let inbox =
-                        folder.names.len() == 1 && folder.names[0].eq_ignore_ascii_case("INBOX");
-                    (!inbox, lowercase_names(&folder.names), folder.id)
+                    // The folders in the Inbox stay with it.
+                    let in_inbox = folder
+                        .names
+                        .first()
+                        .is_some_and(|name| name.eq_ignore_ascii_case("INBOX"));
+                    (!in_inbox, sorting_names(&folder.names), folder.id)
                 });
                 Ok(folders)
             })
@@ -30037,6 +30031,39 @@ mod hidden_folder_tests {
             .unwrap();
         assert!(core.set_folder_hidden(notes, true).await.is_err());
         assert!(core.account_folders(1).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn an_accounts_folders_stay_with_their_parents() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        core.db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                for path in ["work", "Archive", "Work/Plans", "INBOX/Lists", "Work"] {
+                    repo::folders::upsert(conn, 1, path, Some("/"), None)?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let listed = core.account_folders(1).await.unwrap();
+        assert_eq!(
+            listed
+                .iter()
+                .map(|folder| folder.names.join("/"))
+                .collect::<Vec<_>>(),
+            [
+                "INBOX",
+                "INBOX/Lists",
+                "Archive",
+                "Work",
+                "Work/Plans",
+                "work"
+            ]
+        );
     }
 
     /// IMAP and JMAP accounts leave folders out of their sync, but for the
