@@ -1246,6 +1246,38 @@ fn mail_shortcuts_act_on_what_has_focus() {
     assert_eq!(searched.borrow().as_str(), "d");
 }
 
+/// On a phone the search is on another page than the message. It keeps the
+/// cursor, though pages slide and the pointer still moves.
+#[test]
+fn search_from_a_message_on_a_phone_keeps_the_cursor() {
+    use slint::platform::Key;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailViewKeyboardHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(true);
+    ui.window().set_size(slint::PhysicalSize::new(390, 800));
+    ui.set_compact(true);
+    ui.show().unwrap();
+    render(&window, 390, 800, "search-phone");
+    for word in ["a", "b"] {
+        ui.set_page("message".into());
+        ui.set_query("".into());
+        // The message slides in.
+        for _ in 0..2 {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            render(&window, 390, 800, "search-phone");
+        }
+        chord(ui.window(), Key::Control, "k");
+        slint::platform::update_timers_and_animations();
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(200.0, 400.0),
+        });
+        key(ui.window(), word);
+        assert_eq!(ui.get_page(), "list");
+        assert_eq!(ui.get_query(), word);
+    }
+}
+
 fn archives_nothing(ui: &MailViewKeyboardHarness, nothing: bool) {
     let entries = ui.get_entries();
     let entries = entries.iter().map(|mut entry| {
