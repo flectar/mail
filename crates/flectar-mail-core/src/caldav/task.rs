@@ -157,9 +157,10 @@ pub struct OccurrenceChange {
     pub length: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editor: Option<crate::calendar::editor::EventEditorPatch>,
-    /// The occurrence was a whole day, or days, as its series had it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub whole_day: bool,
+    /// Whether the occurrence was a whole day, or days, as its series had it.
+    /// None in a change queued before this was noted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole_day: Option<bool>,
 }
 
 impl OccurrenceChange {
@@ -176,7 +177,7 @@ impl OccurrenceChange {
                 (Some(earlier), Some(later)) => Some(earlier.then(later)),
                 (earlier, later) => later.or(earlier),
             },
-            whole_day: later.whole_day,
+            whole_day: later.whole_day.or(self.whole_day),
         }
     }
 }
@@ -184,13 +185,16 @@ impl OccurrenceChange {
 impl QueuedOccurrence {
     /// `raw`, a copy of the repeating event `uid`, with this change in it:
     /// `raw` itself when it has the change already, None when it has no such
-    /// occurrence (see [`crate::calendar::edit::occurrence_edited_on`] and
+    /// occurrence, or a change's was cancelled by an entry of its own (see [`crate::calendar::edit::occurrence_edited_on`] and
     /// [`crate::calendar::edit::without_occurrence`]). `google`: the event is
     /// on a Google calendar (see [`crate::calendar::editor::apply_edited`]).
     pub(crate) fn applied(&self, raw: &str, uid: &str, google: bool) -> Option<String> {
         use crate::calendar::edit::{OccurrenceEdit, occurrence_edited_on, without_occurrence};
         match &self.change {
             Some(change) => {
+                if crate::calendar::edit::occurrence_cancelled(raw, uid, self.occurrence) {
+                    return None;
+                }
                 let copy = occurrence_edited_on(
                     raw,
                     uid,
@@ -223,10 +227,13 @@ impl QueuedOccurrence {
         }
     }
 
-    /// What comes of this change where the series doesn't have its occurrence:
-    /// a deletion has nothing left to do, and a change says that it is lost.
-    pub(crate) fn gone(&self) -> Result<bool> {
+    /// What comes of this change where the series `row` doesn't have its
+    /// occurrence: a deletion has nothing left to do, and a change says that it
+    /// is lost. While an edit of the series waits here, its server doesn't
+    /// have the series as this change means it, and the change waits too.
+    pub(crate) fn gone(&self, row: &repo::calendar::SyncRow) -> Result<bool> {
         match self.change {
+            Some(_) if row.server_raw.is_some() => Err(CoreError::Offline),
             Some(_) => Err(CoreError::Other(super::gone_dates::GONE.into())),
             None => Ok(false),
         }
@@ -1153,14 +1160,14 @@ impl Cycle<'_> {
             }
         }
 
-        // The pull brought the servers' newest copies: the occurrence
-        // changes still to go up stay in them here, the ones that wait too.
+        // The pull brought the servers' newest copies. Dates they no longer
+        // have are kept apart, and the other occurrence changes still to go up
+        // stay in them here, the ones that wait too.
+        changed |= super::gone_dates::keep(self.db, self.bus, account_id).await?;
         changed |= self
             .db
             .write(move |conn| keep_waiting_occurrences(conn, account_id))
             .await?;
-
-        changed |= super::gone_dates::keep(self.db, self.bus, account_id).await?;
 
         // Occurrences changed on their own go after the pull, over the
         // newest copies, and after the pushes, whose copies carry the
@@ -1794,7 +1801,15 @@ impl Cycle<'_> {
         work: &[(ConnectionConfig, Session, Vec<PendingPush>)],
         action: &repo::actions::PendingAction,
     ) -> Result<bool> {
-        let queued: QueuedOccurrence = serde_json::from_value(action.payload.clone())?;
+        let id = action.id;
+        // Its series may have been moved here since the change was claimed,
+        // and the change with it.
+        let now = self
+            .db
+            .read(move |conn| repo::actions::get(conn, id))
+            .await?;
+        let payload = now.map_or_else(|| action.payload.clone(), |now| now.payload);
+        let queued: QueuedOccurrence = serde_json::from_value(payload)?;
         let event_id = queued.event_id;
         let (row, calendar) = self
             .db
@@ -3374,6 +3389,7 @@ mod tests {
                         "failed",
                     ),
                     (second + 2 * day, None, "pending"),
+                    (second + 3 * day, None, "failed"),
                 ] {
                     let payload = serde_json::to_value(QueuedOccurrence {
                         event_id,
@@ -3469,13 +3485,8 @@ mod tests {
             .await
             .unwrap();
         }
-        // The copies never go up. The deleted date may, which changes nothing.
-        let puts = server.puts.lock().unwrap().clone();
-        assert!(
-            puts.iter()
-                .all(|put| !put.contains("conflict") && !put.contains("EXDATE")),
-            "{puts:?}"
-        );
+        // The copies never go up, and the dates deleted here are gone.
+        assert!(server.puts.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

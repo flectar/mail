@@ -14292,18 +14292,19 @@ impl Core {
                         args.starts_at,
                         args.all_day,
                     );
-                    // Retarget every edit and deletion that waits or failed, not just the
+                    // Retarget every edit and deletion that waits, goes up now or
+                    // failed, not just the
                     // occurrence from which the user opened the series.
-                    let resting = repo::actions::resting_occurrences(&tx, event_id)?;
+                    let open = repo::actions::open_occurrences(&tx, event_id)?;
                     let old_length = before.ends_at.map(|end| end - before.starts_at);
                     let new_length = args.ends_at.map(|end| end - args.starts_at);
-                    for (id, payload) in resting {
+                    for (id, payload) in open {
                         let mut queued: caldav::task::QueuedOccurrence =
                             serde_json::from_value(payload)?;
                         let original = queued.occurrence;
                         queued.occurrence = moved(original);
                         if let Some(change) = &mut queued.change {
-                            change.whole_day = args.all_day;
+                            change.whole_day = Some(args.all_day);
                             // Match follow_series: independently moved events
                             // keep their own time unless the value type changes.
                             if mode_changed
@@ -14644,7 +14645,7 @@ impl Core {
         let mut copy = caldav::push::edited_copy(&row, email)
             .ok_or_else(|| CoreError::NotFound("series".into()))?;
         if let Some(mut own) = own {
-            own.change.whole_day = row.event.all_day;
+            own.change.whole_day = Some(row.event.all_day);
             // Changes still waiting to go up for that occurrence go
             // with this one, to where it moved, instead of undoing it.
             let waiting = repo::actions::take_waiting_occurrences(conn, event_id, own.moved)?;
@@ -14787,7 +14788,7 @@ impl Core {
                             .ok_or_else(|| CoreError::NotFound("occurrence".into()))?;
                             let mut change = occurrence_change(saved, &shown);
                             change.editor = (!details.is_empty()).then_some(details.clone());
-                            change.whole_day = row.event.all_day;
+                            change.whole_day = Some(row.event.all_day);
                             Some(change)
                         }
                         None => None,
@@ -19875,7 +19876,7 @@ fn occurrence_change(
         length: length
             .filter(|length| shown.ends_at_ms.map(|end| end - shown.starts_at_ms) != Some(*length)),
         editor: None,
-        whole_day: shown.all_day,
+        whole_day: Some(shown.all_day),
     }
 }
 

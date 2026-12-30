@@ -20,7 +20,7 @@ use crate::caldav::push::{build_put_body, keep_conflict_copy, push_failure};
 use crate::caldav::route::PendingPush;
 use crate::caldav::sync::Synced;
 use crate::caldav::task::{QueuedAcknowledgement, QueuedAnswer, QueuedOccurrence};
-use crate::calendar::edit::occurrence_read;
+use crate::calendar::edit::occurrence_stands;
 use crate::calendar_mail::{Cancelled, OwedMail};
 use crate::db::Db;
 use crate::db::repo::{
@@ -940,7 +940,7 @@ pub(crate) async fn change_occurrence(
     };
     let current = current.ok_or_else(unreadable)?;
     let Some(copy) = queued.applied(&current, &row.ical_uid, false) else {
-        return queued.gone();
+        return queued.gone(row);
     };
     let server: Map<String, Value> = serde_json::from_str(&object)?;
     // Nothing changed on the server since `current`, so nothing conflicts.
@@ -1129,9 +1129,7 @@ fn end_dates(tx: &Connection, row: &mut SyncRow, current: Option<&str>) -> Resul
         .unzip();
     let dates = read_dates(payloads);
     let there = |date: &QueuedOccurrence| {
-        current.is_none_or(|current| {
-            occurrence_read(current, &row.ical_uid, date.occurrence).is_some()
-        })
+        current.is_none_or(|current| occurrence_stands(current, &row.ical_uid, date.occurrence))
     };
     let gone: Vec<bool> = dates
         .iter()

@@ -2086,7 +2086,7 @@ fn a_date_its_series_no_longer_has_stands_alone() {
         day,
         OccurrenceChange {
             summary: Some("Long trip".into()),
-            whole_day: true,
+            whole_day: Some(true),
             ..Default::default()
         },
     );
@@ -2096,6 +2096,14 @@ fn a_date_its_series_no_longer_has_stands_alone() {
     assert!(raw.contains("DTSTART;VALUE=DATE:20261221"), "{raw}");
     assert_eq!(trip.alone(&series, uid, false), None);
     assert_eq!(moved.alone(&days, uid, false), None);
+    // A change queued before that was noted says it by its start.
+    let mut older = trip.clone();
+    older.change.as_mut().unwrap().whole_day = None;
+    assert_eq!(
+        older.alone(&days, uid, false),
+        trip.alone(&days, uid, false)
+    );
+    assert_eq!(older.alone(&series, uid, false), None);
 
     // A deletion has nothing to keep, and a copy without the series nothing
     // to keep it from.

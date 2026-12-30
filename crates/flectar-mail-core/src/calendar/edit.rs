@@ -538,22 +538,52 @@ fn occurrence_at(
     Some(master + 1)
 }
 
+/// Whether the occurrence `original` names of the repeating event `uid` in
+/// `raw` was cancelled by a VEVENT of its own, as an organizer cancels one
+/// (RFC 5546 §3.2.5) in a copy that doesn't leave it out.
+pub(crate) fn occurrence_cancelled(raw: &str, uid: &str, original: i64) -> bool {
+    let parts = CalendarParts::parse(raw);
+    occurrence_index(&parts, &parts.zones(), uid, original)
+        .is_some_and(|index| parts.components[index].own_lines().any(cancels))
+}
+
+fn cancels(line: &str) -> bool {
+    raw_parts(line).is_some_and(|(name, _, value)| {
+        name.eq_ignore_ascii_case("STATUS") && value.trim().eq_ignore_ascii_case("CANCELLED")
+    })
+}
+
+/// Whether the repeating event `uid` in `raw` has the occurrence `original`
+/// names, and it wasn't cancelled on its own.
+pub(crate) fn occurrence_stands(raw: &str, uid: &str, original: i64) -> bool {
+    occurrence_read(raw, uid, original).is_some() && !occurrence_cancelled(raw, uid, original)
+}
+
 /// `raw`, a copy of the repeating event `uid` that no longer has the
 /// occurrence `original` names, with a VEVENT for it all the same, made from
-/// the series' at `stamp_ms`. `whole_day`: it was one as the series had it
-/// then. None when the series is the other now, as its length and the day it
-/// was on in the series' time zone aren't known.
+/// the series' at `stamp_ms`. `whole_day`: whether it was one as the series
+/// had it then, which its start tells when that isn't known. None when the
+/// series is the other now, as its length and the day it was on in the
+/// series' time zone aren't known.
 pub(crate) fn with_lost_occurrence(
     raw: &str,
     uid: &str,
     original: i64,
-    whole_day: bool,
+    whole_day: Option<bool>,
     stamp_ms: i64,
 ) -> Option<String> {
+    // Whole days start at midnight UTC here.
+    let whole_day = whole_day.unwrap_or(original.rem_euclid(86_400_000) == 0);
     let mut parts = CalendarParts::parse(raw);
+    let zones = parts.zones();
+    // The one that cancels it.
+    if let Some(index) = occurrence_index(&parts, &zones, uid, original) {
+        parts.components.remove(index);
+    }
     let master = series_index(&parts, uid)?;
     let series = read_alone(&parts, master, false).filter(|now| now.all_day == whole_day)?;
-    let own = occurrence_component(&parts.components[master], &series, original, stamp_ms);
+    let mut own = occurrence_component(&parts.components[master], &series, original, stamp_ms);
+    own.lines.retain(|line| !cancels(line));
     parts.components.insert(master + 1, own);
     Some(parts.render())
 }

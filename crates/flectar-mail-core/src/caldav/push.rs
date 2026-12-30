@@ -568,7 +568,7 @@ pub(crate) async fn put_occurrence(
     // server's since: either way it goes up as `applied` reads.
     let google = super::google_calendar_id(&calendar.url).is_some();
     let Some(body) = queued.applied(raw, &row.ical_uid, google) else {
-        return queued.gone();
+        return queued.gone(row);
     };
     let url = super::discovery::resolve(&calendar.url, href)?;
     let headers: Vec<(&str, &str)> = match row.etag.as_deref() {

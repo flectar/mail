@@ -872,16 +872,6 @@ pub fn unsent_occurrences(
     occurrences_of(conn, event_id, UNSENT_OCCURRENCE)
 }
 
-/// As [`open_occurrences`], without one that goes up now.
-pub fn resting_occurrences(
-    conn: &Connection,
-    event_id: i64,
-) -> Result<Vec<(i64, serde_json::Value)>> {
-    let resting =
-        format!("(a.kind = 'cal_occurrence' AND a.state = 'pending') OR ({FAILED_OCCURRENCE})");
-    occurrences_of(conn, event_id, &resting)
-}
-
 /// The changes `a` to occurrences of event `event_id` that are as `which`
 /// says.
 fn occurrences_of(

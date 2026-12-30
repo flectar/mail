@@ -11988,6 +11988,23 @@ async fn jmap_dates_a_moved_meeting_no_longer_has_are_kept_on_this_device() {
         .await;
         assert_eq!(sent.is_err(), lost, "{sent:?}");
     }
+    // While an edit of the series waits here, as when it was moved here, the
+    // change waits for that instead.
+    let mut row = event_row(&ctx, standup).await;
+    row.server_raw = row.ical_raw.clone();
+    let sent = super::super::calendars::change_occurrence(
+        &ctx.calendar_db,
+        &ctx.bus,
+        &mock.connected,
+        connection,
+        &row,
+        &dates[0],
+    )
+    .await;
+    assert!(
+        matches!(sent, Err(crate::error::CoreError::Offline)),
+        "{sent:?}"
+    );
     for kept in [true, false] {
         assert_eq!(keep_gone_dates(&ctx).await, kept);
         calendar_upload(&ctx, &mock, connection).await;
