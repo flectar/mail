@@ -6103,6 +6103,7 @@ async fn leave_texts(
     match error {
         CoreError::ImapRefused(_) => {}
         CoreError::ImapParse(_) | CoreError::ResponseTooLarge { .. } => {
+            imap::hang_up(session).await;
             *session = connect(ctx, config).await?;
             imap::select(session, &folder.path).await?;
         }

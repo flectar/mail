@@ -3038,6 +3038,14 @@ async fn noop_inner(session: &mut Session) -> Result<()> {
     session.noop().await.map_err(command_error)
 }
 
+/// Ends the connection without a LOGOUT, for one whose answers can't be read
+/// any more. Some servers take no other connection before this one is gone.
+pub async fn hang_up(session: &mut Session) {
+    use tokio::io::AsyncWriteExt;
+    let ends = session.get_mut().shutdown();
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), ends).await;
+}
+
 pub async fn logout(mut session: Session) {
     // Logout is best-effort cleanup; a broken server must not hold actor
     // shutdown or reconnect hostage indefinitely.
