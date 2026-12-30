@@ -136,8 +136,9 @@ impl Page {
     }
 
     /// Makes the page smaller when one of the `answers` of gets is
-    /// requestTooLarge: whether there is a smaller page to ask for again. With one object to a page there is none, and the
-    /// refusal is the sync's error.
+    /// requestTooLarge: whether there is a smaller page to ask for again.
+    /// With one object to a page there is none, and the refusal is the
+    /// sync's error.
     pub fn smaller_after<'a>(&self, answers: impl IntoIterator<Item = &'a Answer>) -> bool {
         let refused = answers.into_iter().any(
             |answer| matches!(answer, Answer::Failed { kind, .. } if kind == "requestTooLarge"),

@@ -10695,6 +10695,43 @@ async fn smaller_jmap_calendar_pages_last_through_a_listing_that_starts_over() {
     mock.task.abort();
 }
 
+/// Events that only change leave a listing as it is, however small its pages
+/// became: whether some came or went is asked for as many as ever.
+#[tokio::test]
+async fn smaller_jmap_calendar_pages_dont_start_a_listing_over_for_mere_changes() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (mut server, calendars) = calendars_server(
+        vec![jmap_calendar("work", "Work", 1)],
+        (1..=7)
+            .map(|n| calendar_event(&format!("e{n}"), &["work"], &format!("Meeting {n}")))
+            .collect(),
+    );
+    server.max_objects_in_get = 4;
+    {
+        // The second page is too large, and three events change while the
+        // smaller one is asked for, which is too large as well.
+        let mut calendars = calendars.lock().unwrap();
+        calendars
+            .meanwhile
+            .push_back(|server| server.most_events_in_get = Some(1));
+        calendars.meanwhile.push_back(|server| {
+            for id in ["e1", "e2", "e3"] {
+                server.put_event(calendar_event(id, &["work"], "Moved"));
+            }
+        });
+    }
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    assert_eq!(
+        query_pages(&mock, "CalendarEvent/query"),
+        [(0, 4), (4, 4), (4, 2), (4, 1), (5, 1), (6, 1)]
+    );
+    assert_eq!(most_changes(&mock, "CalendarEvent/changes"), [4]);
+    assert_eq!(shown_events(&ctx).await.len(), 7);
+    mock.task.abort();
+}
+
 #[tokio::test]
 async fn jmap_calendar_changes_too_large_to_send_come_in_smaller_parts() {
     let (_dir, ctx, _config) = fixture().await;

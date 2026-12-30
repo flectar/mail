@@ -2567,8 +2567,9 @@ impl Source<'_> {
     /// Cyrus gives events whose alerts it schedules, with no change of
     /// them to tell.
     async fn events_came_or_went(&self, since: &str) -> Result<bool> {
-        let changes =
-            json!({"accountId": self.remote, "sinceState": since, "maxChanges": self.page.get()});
+        // No objects come, so a page made smaller for those doesn't matter.
+        let most = methods::page_size(self.c);
+        let changes = json!({"accountId": self.remote, "sinceState": since, "maxChanges": most});
         let answer = self.calls(vec![(EVENTS.changes, changes)]).await?.remove(0);
         Ok(match answer {
             Answer::Done(changes) => {
