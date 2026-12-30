@@ -1256,8 +1256,13 @@ mod tests {
         let scanned = crate::email_document::ScannedHtml::new(page);
         assert!(scanned.pictures().is_none());
         let address = url::Url::parse("data:image/png;picture=1-2,").unwrap();
+        // It holds no bytes, and the reader shows nothing for those.
         let loaded = load_embedded_image(&Request::get(address)).await;
-        assert_eq!(loaded, Err(ImageRejection::Failed));
+        assert_eq!(loaded, Ok(Vec::new()));
+        assert!(matches!(
+            validated_image_work(&[]),
+            Err(ImageRejection::Failed)
+        ));
     }
 
     #[test]
