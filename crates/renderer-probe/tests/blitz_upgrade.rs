@@ -2433,6 +2433,20 @@ fn hidden_parts_of_a_cell_do_not_keep_it_wide() {
         close(cell.width, 400.0);
         assert!(cell.height > 40.0, "the word takes several lines");
     }
+    // `display: contents` takes away the element's box alone, as on every
+    // `<picture>`. What is in it keeps its width.
+    let image = "<img width=700 height=10 style='max-width:none'>";
+    for shown in [
+        format!("<picture>{image}</picture>"),
+        format!("<span style='display:contents'>{image}</span>"),
+    ] {
+        let doc = document(&format!(
+            "<table style='border-spacing:0;max-width:100%;overflow-wrap:break-word'>
+             <tr><td id='a'>{shown}</td><td id='b'>{word}</td></tr></table>"
+        ));
+        close(node(&doc, "#a").final_layout().size.width, 700.0);
+        close(node(&doc, "#b").absolute_position(0.0, 0.0).x, 700.0);
+    }
 }
 
 #[test]

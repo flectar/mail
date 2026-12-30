@@ -1902,7 +1902,7 @@ fn wraps_text_only(doc: &BaseDocument, node_id: NodeId) -> bool {
     if let Some(element) = node.element_data() {
         if node
             .display_style()
-            .is_some_and(|display| display.outside() == DisplayOutside::None)
+            .is_some_and(|display| display.inside() == DisplayInside::None)
         {
             return true;
         }
