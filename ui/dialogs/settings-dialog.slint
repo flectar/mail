@@ -6315,12 +6315,14 @@ export component SettingsDialog inherits Rectangle {
                                     how := GmailAppPasswordLink {
                                         // In line with the words above it.
                                         x: -self.words-x;
-                                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
+                                        // Up to the close button's column.
+                                        most-width: beside-words.x + beside-words.width - account-words.x + self.words-x;
+                                        height: max(root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height, self.label-height);
                                         open-link(url) => { root.open-link(url); }
                                     }
                                 }
                             }
-                            Rectangle { horizontal-stretch: 1; }
+                            beside-words := Rectangle { horizontal-stretch: 1; }
                             IconButton { width: LayoutMetrics.desktop-icon-button-size; height: LayoutMetrics.desktop-icon-button-size; icon: Icons.x; icon-color: root.secondary-text; idle-background: transparent; hover-background: root.accent-soft; tooltip-text: @tr("Close"); clicked => { root.account_form_open = false; } }
                         }
 
