@@ -124,11 +124,6 @@ fn rows(renderer: &mut GpuEmailRenderer, width: u32, scale: f32) -> Vec<Vec<u8>>
 /// Asserts that both pictures have the same rows in the same order, and that they differ only in
 /// how many empty ones are between the lines, which leaves each line within `shift` of its place.
 fn assert_same_lines(name: &str, a: &[Vec<u8>], b: &[Vec<u8>], shift: usize) {
-    let (height, other) = (a.len(), b.len());
-    assert!(
-        height.abs_diff(other) <= shift,
-        "{name}: {height} pixels high, not {other}"
-    );
     // Text is darker than the page and the bars beside a quote.
     let has_text = |row: &[u8]| {
         row.as_chunks::<4>()
@@ -136,26 +131,30 @@ fn assert_same_lines(name: &str, a: &[Vec<u8>], b: &[Vec<u8>], shift: usize) {
             .iter()
             .any(|p| p[3] > 127 && p[..3].iter().map(|&c| u32::from(c)).sum::<u32>() < 440)
     };
-    let runs = |rows: &[Vec<u8>]| {
-        let mut at = 0;
-        let runs = rows.chunk_by(|a, b| a == b).map(|run| {
-            at += run.len();
-            (at - run.len(), run.len())
-        });
-        runs.collect::<Vec<_>>()
+    // A line at another height is rounded another way, by one step of a color.
+    let alike = |a: &[u8], b: &[u8]| {
+        a.len() == b.len() && a.iter().zip(b).all(|(&a, &b)| a.abs_diff(b) <= 1)
     };
-    let (runs_a, runs_b) = (runs(a), runs(b));
-    for (&(at, count), &(other, other_count)) in runs_a.iter().zip(&runs_b) {
-        assert!(a[at] == b[other], "{name}: row {at} is not row {other}");
-        assert!(
-            at.abs_diff(other) <= shift,
-            "{name}: row {at} is at {other}"
-        );
-        if has_text(&a[at]) {
-            assert_eq!(count, other_count, "{name}: the height of row {at}");
+    let is_one_more = |rows: &[Vec<u8>], at: usize| {
+        at > 0 && at < rows.len() && rows[at] == rows[at - 1] && !has_text(&rows[at])
+    };
+    let (mut at, mut other) = (0, 0);
+    while at < a.len() || other < b.len() {
+        if at < a.len() && other < b.len() && alike(&a[at], &b[other]) {
+            assert!(
+                at.abs_diff(other) <= shift,
+                "{name}: row {at} is at {other}"
+            );
+            (at, other) = (at + 1, other + 1);
+        } else if is_one_more(a, at) {
+            at += 1;
+        } else if is_one_more(b, other) {
+            other += 1;
+        } else {
+            panic!("{name}: row {at} is not row {other}");
         }
     }
-    assert_eq!(runs_a.len(), runs_b.len(), "{name}");
+    assert!(a.len().abs_diff(b.len()) <= shift, "{name}: the height");
 }
 
 #[test]
