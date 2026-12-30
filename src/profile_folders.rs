@@ -55,8 +55,10 @@ fn branches<'a>(
             && m.scope
                 .is_some_and(|s| s.mailbox_role() == MailboxRole::Inbox)
     };
+    // The sidebar brings standard mailboxes to the top even when the
+    // server keeps them under Inbox, for example INBOX.Archive.2025.
     let beside = visible()
-        .filter(|m| m.parent_folder_id < 0 && !inbox(m))
+        .filter(|m| m.parent_folder_id < 0 && !m.is_standard)
         .map(|m| m.account_id)
         .collect::<HashSet<_>>();
     let prefixes = visible()
@@ -369,6 +371,24 @@ mod tests {
         assert_eq!(tree[0].sources, [(1, 2), (2, 4)]);
         assert_eq!(tree[1].depth, 1);
         assert_eq!(tree[1].sources, [(1, 3), (2, 5)]);
+
+        let mut archive = crate::mail_drop_tests::mailbox(
+            Scope::Account {
+                account_id: 1,
+                mailbox: StandardMailbox::Archive,
+            },
+            7,
+            "Archive",
+        );
+        archive.has_children = true;
+        entries.extend([archive, folder(8, 1, 7, "2025")]);
+        let tree = branches(&entries, Some(&[1, 2]), None);
+        assert_eq!(tree[0].sources, [(1, 2), (2, 4)]);
+        let archive = tree.iter().find(|row| row.anchor.folder_id == 7).unwrap();
+        let year = &tree[archive.children[0]];
+        assert_eq!(year.depth, 1);
+        assert_eq!(year.sources, [(1, 8)]);
+
         entries.push(folder(6, 1, -1, "Home"));
         assert_eq!(sources(&entries, Some(&[1, 2]), None, 2), [(1, 2)]);
         assert_eq!(sources(&entries, Some(&[1, 2]), None, 5), [(2, 5)]);
