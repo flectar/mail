@@ -508,6 +508,76 @@ fn a_sign_before_an_item_is_not_new_and_a_minus_is() {
     }
 }
 
+/// An answer in a paragraph stands in front of a sentence, or between two.
+#[test]
+fn a_short_answer_in_a_paragraph_keeps_the_quote_open() {
+    let shown = |quoted: &str| {
+        let text = format!("See below\n\nAm 23.12.2026 um 10:05 schrieb Ben:\n> {quoted}\n");
+        [quoting(&format!("<p>{quoted}</p>")), plain(&text)]
+    };
+    for (earlier, answered, changed) in [
+        (
+            "Can you come at five? We meet at the station.",
+            [
+                "Can you come at five? Yes We meet at the station.",
+                "Yes. Can you come at five? We meet at the station.",
+                "Can you come at six? Yes We meet at the station.",
+            ],
+            [
+                "Can you come at six? We meet at the station.",
+                "Could you come at five? We meet at the station.",
+                "Can you come at five? They meet at the station.",
+                "Can you come at five? We meet at the old station.",
+            ],
+        ),
+        (
+            "क्या आप पाँच बजे आएँगे? हम स्टेशन पर मिलते हैं। फिर हम चलते हैं।",
+            [
+                "क्या आप पाँच बजे आएँगे? हाँ हम स्टेशन पर मिलते हैं। फिर हम चलते हैं।",
+                "क्या आप पाँच बजे आएँगे? हम स्टेशन पर मिलते हैं। ठीक फिर हम चलते हैं।",
+                "हाँ। क्या आप पाँच बजे आएँगे? हम स्टेशन पर मिलते हैं। फिर हम चलते हैं।",
+            ],
+            [
+                "क्या आप छह बजे आएँगे? हम स्टेशन पर मिलते हैं। फिर हम चलते हैं।",
+                "क्या आप पाँच बजे आएँगे? हम स्टेशन पर मिलेंगे हैं। फिर हम चलते हैं।",
+                "क्या आप पाँच बजे आएँगे? हम स्टेशन पर मिलते हैं। तब हम चलते हैं।",
+                "क्या आप पाँच बजे आएँगे? हम नए स्टेशन पर मिलते हैं। फिर हम चलते हैं।",
+            ],
+        ),
+        // Without a space behind a sentence.
+        (
+            "你五点能来吗？我们在车站见面。然后一起走。",
+            [
+                "你五点能来吗？可以。我们在车站见面。然后一起走。",
+                "可以。你五点能来吗？我们在车站见面。然后一起走。",
+                "你五点能来吗？我们在车站见面。好的。然后一起走。",
+            ],
+            [
+                "你六点能来吗？我们在车站见面。然后一起走。",
+                "你五点能来吗？我们在学校见面。然后一起走。",
+                "你五点能来吗？我们在车站见面。然后一起去。",
+                "你五点能来吗？我们在老车站见面。然后一起走。",
+            ],
+        ),
+    ] {
+        let message = format!("<p>{earlier}</p>");
+        for answered in answered {
+            for shown in shown(answered) {
+                assert_eq!(quotes(&shown, &[&message]), None, "{answered}");
+            }
+        }
+        for changed in changed {
+            for shown in shown(changed) {
+                let kind = quotes(&shown, &[&message]).map(|(_, kind)| kind);
+                assert_eq!(kind, Some(Quotes::Changed), "{changed}");
+            }
+        }
+        for shown in shown(earlier) {
+            assert_eq!(quotes(&shown, &[&message]), None);
+        }
+    }
+}
+
 /// However many signs stand in a row or in front of a word, each is looked at
 /// a few times only.
 #[test]
@@ -1005,6 +1075,10 @@ fn new_lines_in_a_quote_keep_it_open() {
         // A short one behind a line, and one above the message.
         QUESTION.replace("from there.", "from there. Yes, gladly"),
         QUESTION.replace("Hello Ana,", "Hello Ana, yes"),
+        // In front of a sentence, or between two.
+        QUESTION.replace("suit you?", "suit you? <b>Yes</b>"),
+        QUESTION.replace("would <b>", "Yes. would <b>"),
+        QUESTION.replace("suit you? We", "suit me? Yes. We"),
         QUESTION.replace("Hello Ana,", "Hello Ana 👋,"),
         format!("<p>Yes</p>{QUESTION}"),
         format!("<p>Caution, this mail came from outside.</p>{QUESTION}"),
@@ -1036,6 +1110,7 @@ fn new_lines_in_a_quote_keep_it_open() {
         quoted.replace("Tuesday?\n", "Tuesday?\n> Yes\n"),
         quoted.replace("Tuesday?\n", "Tuesday? Yes\n"),
         quoted.replace("station.\n", "station. Fine\n"),
+        quoted.replace("> Can", "> Yes. Can"),
     ] {
         assert_eq!(quotes(&text(&answered), &[earlier]), None, "{answered}");
     }

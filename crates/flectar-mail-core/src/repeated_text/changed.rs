@@ -3,8 +3,9 @@
 //! them, or a message that isn't here. Where someone may have written between
 //! its lines it is neither, and stays open.
 
-use super::same::{Kind, Words};
+use super::same::{Kind, Words, ends_sentence};
 use std::collections::HashSet;
+use std::ops::Range;
 
 /// Longer texts aren't compared word by word. The table for it takes two bytes
 /// for each pair of words.
@@ -117,33 +118,56 @@ fn in_common(quote: &[&str], earlier: &[&str]) -> Option<Vec<Option<usize>>> {
 
 /// Whether the two have a line in common that hardly comes up by chance.
 fn share_a_line(quote: &[Counted], earlier: &[&str]) -> bool {
-    let sets = [SAME_LINE, SAME_WORDS].map(|count| earlier.windows(count).collect::<HashSet<_>>());
+    let sets: Vec<HashSet<_>> = (SAME_LINE..=SAME_WORDS)
+        .map(|count| earlier.windows(count).collect())
+        .collect();
     quote.chunk_by(|one, two| one.line == two.line).any(|line| {
         let line: Vec<&str> = line.iter().map(|counted| counted.word).collect();
-        if line.len() < SAME_WORDS {
-            line.len() >= SAME_LINE
-                && sets[0].contains(&line[..SAME_LINE])
-                && earlier.windows(line.len()).any(|words| words == line)
-        } else {
-            line.windows(SAME_WORDS)
-                .any(|words| sets[1].contains(words))
-        }
+        let count = line.len().min(SAME_WORDS);
+        count >= SAME_LINE
+            && line
+                .windows(count)
+                .any(|words| sets[count - SAME_LINE].contains(words))
     })
 }
 
-/// Whether a line, of whose words `found` tells where the message has them,
-/// ends with words that stand for none of the message's. `next` is where the
-/// message goes on in the quote's next line.
-fn ends_with_more(found: &[Option<usize>], next: Option<usize>, others: &[Counted]) -> bool {
-    let last = found.iter().rev().find_map(|&found| found);
-    let (Some(None), Some(last)) = (found.last(), last) else {
-        return false;
+/// Where the message has what stands around a line of the quote: the last of
+/// its words above the line, and the first one below.
+struct Around {
+    above: Option<usize>,
+    below: Option<usize>,
+}
+
+/// Whether the new words `run` of a line can be an answer. They stand for none
+/// of the message's words, and someone can have written them there: at the
+/// front of the line, at its end, or behind a sentence. `found` tells where the
+/// message has the words of the line.
+fn is_answer(
+    line: &[Counted],
+    found: &[Option<usize>],
+    run: &Range<usize>,
+    around: &Around,
+    others: &[Counted],
+) -> bool {
+    let last = run.start.checked_sub(1).and_then(|last| found[last]);
+    let next = found.get(run.end).copied().flatten();
+    let from = last.or(around.above).map_or(0, |last| last + 1);
+    let to = next.or(around.below).unwrap_or(others.len());
+    // What is missing in other lines wasn't replaced here.
+    let is_beside = |word: &Counted| {
+        [last, next]
+            .into_iter()
+            .flatten()
+            .any(|at| others[at].line == word.line)
     };
-    let replaced = last + 1;
-    next == Some(replaced)
-        || others
-            .get(replaced)
-            .is_none_or(|word| word.line != others[last].line)
+    let missing = others[from..to].iter().filter(|word| is_beside(word));
+    let missing = missing.count();
+    let new = &line[run.clone()];
+    let is_behind = |words: &[Counted]| words.iter().any(|word| ends_sentence(word.word));
+    let can_stand =
+        run.start == 0 || run.end == line.len() || is_behind(&line[run.start - 1..run.start]);
+    // Behind a word that was replaced, too.
+    missing == 0 && can_stand || new.len() > missing && is_behind(&new[..new.len() - 1])
 }
 
 /// What the quote that begins at `start` in `own` is beside `earlier`.
@@ -165,20 +189,39 @@ pub(super) fn likeness(own: &Words, start: usize, earlier: &Words) -> Likeness {
             Likeness::Unlike
         };
     }
-    // Answers stand below what they answer or behind it. Above the message
-    // there is only what programs write there, as anything else can be one.
+    // The next word that the message has, from each on.
+    let mut next = None;
+    let mut below: Vec<_> = common
+        .iter()
+        .rev()
+        .map(|&found| {
+            next = found.or(next);
+            next
+        })
+        .collect();
+    below.reverse();
+    // Above the message there is only what programs write there, as anything
+    // else can be an answer.
     let mut begun = false;
-    let mut at = 0;
+    let (mut at, mut above_line) = (0, None);
     for line in quote.chunk_by(|one, two| one.line == two.line) {
         let found = &common[at..at + line.len()];
         at += line.len();
-        let next = common[at..].iter().find_map(|&found| found);
+        let around = Around {
+            above: above_line,
+            below: below.get(at).copied().flatten(),
+        };
+        above_line = found.iter().rev().find_map(|&found| found).or(above_line);
         let known = found.iter().flatten().count();
         let is_new = known * 2 < line.len();
-        let answers = found
-            .chunk_by(|one, two| one.is_some() == two.is_some())
-            .any(|run| run[0].is_none() && run.len() > MOST_NEW)
-            || ends_with_more(found, next, &others);
+        let mut end = 0;
+        let mut runs = found.chunk_by(|one, two| one.is_some() == two.is_some());
+        let answers = runs.any(|run| {
+            let run = end..end + run.len();
+            end = run.end;
+            found[run.start].is_none()
+                && (run.len() > MOST_NEW || is_answer(line, found, &run, &around, &others))
+        });
         let is_open = if is_new {
             begun || !own.is_above_message(line[0].place)
         } else {

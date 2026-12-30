@@ -160,6 +160,29 @@ fn put_by_programs(text: &ComparedText) -> HashSet<usize> {
     put
 }
 
+/// Signs that end a sentence: the common ones with Unicode's property
+/// `Sentence_Terminal`, the Greek question mark and the signs of Khmer.
+fn is_sentence_end(c: char) -> bool {
+    matches!(
+        c,
+        '.' | '!' | '?' | '\u{37e}' | '\u{589}' | '\u{61d}'..='\u{61f}' | '\u{6d4}'
+            | '\u{964}' | '\u{965}' | '\u{104a}' | '\u{104b}' | '\u{1362}' | '\u{1367}'
+            | '\u{17d4}' | '\u{17d5}' | '\u{203c}' | '\u{203d}' | '\u{2047}'..='\u{2049}'
+            | '\u{3002}' | '\u{ff01}' | '\u{ff0e}' | '\u{ff1f}' | '\u{ff61}'
+    )
+}
+
+/// Whether a sentence ends with this word.
+pub(super) fn ends_sentence(word: &str) -> bool {
+    word.trim_end_matches(|c| is_loose(c) || ")}”’）」』】》".contains(c))
+        .ends_with(is_sentence_end)
+}
+
+/// Those that no space follows, as in Chinese and Japanese.
+fn ends_sentence_without_space(c: char) -> bool {
+    matches!(c, '。' | '！' | '？' | '｡')
+}
+
 fn is_address(piece: &str) -> bool {
     piece.contains("://")
         || piece.starts_with("www.")
@@ -289,7 +312,12 @@ fn add(
     for (index, (at, c)) in piece.char_indices().enumerate() {
         let at = place.start + at;
         if c != PICTURE && counts(&signs, index, put.contains(&at), steps) {
-            start.get_or_insert(at);
+            let from = *start.get_or_insert(at);
+            let next = signs.get(index + 1);
+            if ends_sentence_without_space(c) && next.is_some_and(|c| c.is_alphanumeric()) {
+                push(Kind::Letters, from..at + c.len_utf8());
+                start = None;
+            }
         } else if let Some(start) = start.take() {
             push(Kind::Letters, start..at);
         }
