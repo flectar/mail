@@ -188,7 +188,9 @@ impl ComposeSession {
 mod tests {
     use super::super::{
         kept_drafts_tests::with_core,
-        tests::{Event, Setup, click_button, labelled, press_key, settle, setup_with_events},
+        tests::{
+            Event, Setup, click_button, labelled, on_screen, press_key, settle, setup_with_events,
+        },
     };
     use super::*;
     use slint::platform::Key;
@@ -218,10 +220,9 @@ mod tests {
                     Ok(())
                 }))
                 .unwrap();
-            let window = setup.app.window();
-            window.set_size(slint::PhysicalSize::new(1400, 900));
+            on_screen(&setup.app);
             setup.app.invoke_open_compose("".into());
-            settle(window);
+            settle(setup.app.window());
             Self { setup, events }
         }
 
@@ -256,7 +257,7 @@ mod tests {
                     return;
                 }
             }
-            panic!("no answer");
+            panic!("no answer for {:?}", self.ui().get_to());
         }
 
         fn suggested(&self) -> Vec<String> {
