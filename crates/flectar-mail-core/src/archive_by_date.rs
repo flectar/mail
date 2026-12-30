@@ -612,7 +612,9 @@ async fn make(
         made => return made,
     };
     match server {
-        Server::Jmap(client) => jmap::sync::sync_mailboxes(ctx, account_id, client).await?,
+        Server::Jmap(client) => {
+            jmap::sync::sync_mailboxes(ctx, account_id, client).await?;
+        }
         Server::Exchange(client) => exchange::refresh_tree(ctx, config, client).await?,
         Server::Imap(_) => {}
     }

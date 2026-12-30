@@ -38,7 +38,7 @@ use jmap_client::email::{BodyProperty, Email, Header, HeaderValue, Property as E
 use jmap_client::mailbox::{Mailbox, Property as MailboxProperty, Role};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -350,7 +350,9 @@ async fn actor(
             set_state(&ctx, config.id, "syncing").await;
             // Before any send, which would make the mailboxes for drafts and
             // sent mail if they weren't known yet.
-            sync_mailboxes(&ctx, config.id, &connected).await?;
+            // A rename can change which paths to skip. Use the same set
+            // for the query and the cleanup at the end of a full sync.
+            config.settings.unsynced_folders = sync_mailboxes(&ctx, config.id, &connected).await?;
             let mail = sync_mail(
                 &ctx,
                 &config,
@@ -916,11 +918,12 @@ pub(crate) fn keep_mailbox(
     Ok(folder_id)
 }
 
+/// Store the listing and return the paths left out of sync under their new names.
 pub(crate) async fn sync_mailboxes(
     ctx: &SyncCtx,
     local_account: i64,
     c: &ConnectedClient,
-) -> Result<()> {
+) -> Result<BTreeSet<String>> {
     let (state, mailboxes) = fetch_mailboxes(c).await?;
     let mut hierarchy = mailboxes
         .iter()
@@ -973,7 +976,7 @@ pub(crate) async fn sync_mailboxes(
         }
     }
     let archive = archive_by_name(c, &mailboxes);
-    let changed = ctx
+    let (changed, unsynced) = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
@@ -1039,8 +1042,9 @@ pub(crate) async fn sync_mailboxes(
                 params![local_account, state],
             )?;
             let changed = allowed()? != before;
+            let unsynced = repo::folders::saved_unsynced(&tx, local_account)?;
             tx.commit()?;
-            Ok(changed)
+            Ok((changed, unsynced))
         })
         .await?;
     // The mail the app shows may allow something else now.
@@ -1053,7 +1057,7 @@ pub(crate) async fn sync_mailboxes(
             }
         });
     }
-    Ok(())
+    Ok(unsynced)
 }
 
 /// Mailboxes whose changes a count update takes at once; more start over

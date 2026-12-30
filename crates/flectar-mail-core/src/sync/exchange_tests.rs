@@ -1176,6 +1176,38 @@ async fn a_receipt_answered_on_another_device_is_not_asked_about_here() {
 }
 
 #[tokio::test]
+async fn a_server_rename_keeps_the_folder_out_of_the_pass_that_reads_it() {
+    let mailbox = Mailbox::new();
+    mailbox.add_folder("f-projects", ROOT, "Projects");
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    let projects = fixture.folder_id("Projects").await;
+    let settings = &mut fixture.config.settings;
+    settings.hidden_folders.insert("Projects".into());
+    settings.unsynced_folders.insert("Projects".into());
+    crate::db::testutil::store_settings(&fixture.ctx.db, &fixture.config).await;
+
+    mailbox.change_folder("f-projects", |folder| folder.name = "Work".into());
+    mailbox.add_folder("f-new", ROOT, "Projects");
+    mailbox.add_item(Mail::message("m-1", "f-projects", "Wait", &ago(1)));
+    mailbox.add_item(Mail::message("m-2", "f-new", "Read", &ago(1)));
+    fixture.pass().await;
+    assert_eq!(fixture.folder_id("Work").await, projects);
+    assert_eq!(
+        fixture.messages().await,
+        [kept("Projects", "Read", false, false)]
+    );
+    let account = fixture.config.id;
+    let hidden = fixture
+        .ctx
+        .db
+        .read(move |conn| repo::folders::hidden_ids(conn, Some(account)))
+        .await
+        .unwrap();
+    assert_eq!(hidden, [projects].into());
+}
+
+#[tokio::test]
 async fn a_folder_left_out_syncs_when_it_is_checked() {
     let mailbox = Mailbox::new();
     mailbox.add_folder("f-archive", ROOT, "Archive 2020");
@@ -1186,6 +1218,7 @@ async fn a_folder_left_out_syncs_when_it_is_checked() {
         .settings
         .unsynced_folders
         .insert("Archive 2020".into());
+    crate::db::testutil::store_settings(&fixture.ctx.db, &fixture.config).await;
     fixture.pass().await;
     assert!(fixture.messages().await.is_empty());
 

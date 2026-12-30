@@ -251,12 +251,7 @@ fn rename_choices(
             }
         }
     })?;
-    update_folder_choices(conn, account_id, |paths| {
-        *paths = std::mem::take(paths)
-            .into_iter()
-            .map(|path| rename(&path).unwrap_or(path))
-            .collect();
-    })?;
+    follow_choices(conn, account_id, &rename)?;
     // So does a favorite.
     super::favorite_folders::rename(conn, account_id, |path| {
         Some(rename(path).unwrap_or_else(|| path.to_owned()))
@@ -405,6 +400,31 @@ fn update_folder_choices(
         return Ok(());
     }
     super::accounts::set_settings(conn, account_id, &config.settings)
+}
+
+/// Apply all changes at once, as two folders can exchange names.
+pub(super) fn follow_choices(
+    conn: &Connection,
+    account_id: i64,
+    rename: impl Fn(&str) -> Option<String>,
+) -> Result<()> {
+    update_folder_choices(conn, account_id, |paths| {
+        *paths = std::mem::take(paths)
+            .into_iter()
+            .map(|path| rename(&path).unwrap_or(path))
+            .collect();
+    })
+}
+
+/// A folder listing can change the paths since the start of this pass.
+pub(crate) fn saved_unsynced(conn: &Connection, account_id: i64) -> Result<BTreeSet<String>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT j.value FROM accounts a, json_each(a.settings_json, '$.unsyncedFolders') j
+             WHERE a.id = ?1",
+        )?
+        .query_map([account_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 /// Whether a folder of an IMAP or JMAP account always syncs: the Inbox, and
@@ -992,7 +1012,7 @@ pub fn upsert_jmap(
             move_leftover(conn, account_id, conflict_id, name)?;
         }
         let name = unique_jmap_name(conn, account_id, name, jmap_id, Some(folder.id))?;
-        // Renamed on the server, so a favorite takes the new name.
+        // The same mailbox can get another name or lose a display suffix.
         let favorites = if name == folder.path {
             Vec::new()
         } else {
@@ -1005,6 +1025,11 @@ pub fn upsert_jmap(
              WHERE id=?1",
             params![folder.id, name, role],
         )?;
+        if name != folder.path {
+            follow_choices(conn, account_id, |path| {
+                (path == folder.path).then(|| name.clone())
+            })?;
+        }
         super::favorite_folders::follow(conn, account_id, &favorites)?;
         return Ok(folder.id);
     }

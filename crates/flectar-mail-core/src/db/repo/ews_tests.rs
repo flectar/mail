@@ -267,6 +267,39 @@ fn a_folder_whose_path_is_taken_gets_the_end_of_its_id() {
 }
 
 #[test]
+fn choices_follow_folder_ids_through_a_swap_and_a_display_suffix_change() {
+    let conn = account();
+    let place = |one, two| {
+        place_folders(
+            &conn,
+            1,
+            &[placed("a", one, None, None), placed("b", two, None, None)],
+        )
+        .unwrap();
+    };
+    place("Work", "Notes");
+    let settings = || {
+        crate::db::repo::accounts::get_config(&conn, 1)
+            .unwrap()
+            .unwrap()
+            .settings
+    };
+    let mut choices = settings();
+    choices.hidden_folders.insert("Work".into());
+    choices.unsynced_folders.insert("Notes".into());
+    crate::db::repo::accounts::set_settings(&conn, 1, &choices).unwrap();
+
+    place("Notes", "Work");
+    assert_eq!(settings().hidden_folders, ["Notes".into()].into());
+    assert_eq!(settings().unsynced_folders, ["Work".into()].into());
+    place("Notes", "Notes");
+    assert_eq!(settings().unsynced_folders, ["Notes [b]".into()].into());
+    place("Work", "Notes");
+    assert_eq!(settings().hidden_folders, choices.hidden_folders);
+    assert_eq!(settings().unsynced_folders, choices.unsynced_folders);
+}
+
+#[test]
 fn a_folder_back_on_the_server_takes_over_the_one_its_mail_kept() {
     let conn = account();
     // A folder no longer on the server stays while mail only this device

@@ -1209,6 +1209,7 @@ async fn an_opened_folder_waits_for_no_turn() {
         }
     }
     f.config.settings.unsynced_folders.insert("trips".into());
+    crate::db::testutil::store_settings(&f.ctx.db, &f.config).await;
     tokio::time::pause();
     at_this_moment(f.pass()).await;
     let account_id = f.config.id;

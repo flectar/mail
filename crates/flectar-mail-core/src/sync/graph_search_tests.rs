@@ -68,6 +68,7 @@ async fn searched_paced(
     let first = first.into_iter().map(|reply| (reply, Pace::AtOnce));
     let mut f = graph_fixture_in(dir, ctx, first.chain(replies).collect()).await;
     f.config.settings.unsynced_folders.insert("Old".into());
+    crate::db::testutil::store_settings(&f.ctx.db, &f.config).await;
     f.pass().await;
     f
 }

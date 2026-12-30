@@ -7305,6 +7305,45 @@ async fn a_folder_synced_again_catches_up_after_a_restart() {
 }
 
 #[tokio::test]
+async fn a_renamed_mailbox_stays_hidden_and_out_of_the_same_full_sync() {
+    let (_dir, ctx, mut config) = fixture().await;
+    leave_out_lists(&ctx, &mut config).await;
+    kept_in_lists(&ctx, "kept").await;
+    config.settings.hidden_folders.insert("Lists".into());
+    crate::db::testutil::store_settings(&ctx.db, &config).await;
+    let mock = MockJmap {
+        mailboxes: vec![
+            mailbox("inbox-remote", "Inbox", Some("inbox")),
+            mailbox("lists-remote", "Groups", None),
+            mailbox("new", "Lists", None),
+        ],
+        emails: vec![
+            in_mailboxes(email("kept", "t0"), &["lists-remote"]),
+            in_mailboxes(email("excluded", "t1"), &["lists-remote"]),
+            in_mailboxes(email("included", "t2"), &["new"]),
+        ],
+        ..MockJmap::default()
+    }
+    .start()
+    .await;
+    config.settings.unsynced_folders = sync_mailboxes(&ctx, 1, &mock.connected).await.unwrap();
+    assert_eq!(config.settings.unsynced_folders, ["Groups".into()].into());
+    let hidden = ctx
+        .db
+        .read(|conn| repo::folders::hidden_ids(conn, Some(1)))
+        .await
+        .unwrap();
+    assert_eq!(hidden, [10].into());
+    run_sync(&ctx, &config, &mock.connected).await.unwrap();
+    assert_eq!(stored_mail(&ctx).await, ["included", "kept"]);
+    assert_eq!(
+        mock.calls("Email/query")[0]["filter"],
+        json!({"inMailboxOtherThan": ["lists-remote"]})
+    );
+    mock.task.abort();
+}
+
+#[tokio::test]
 async fn a_full_sync_leaves_left_out_folders_out_and_keeps_their_mail() {
     let (_dir, ctx, mut config) = fixture().await;
     leave_out_lists(&ctx, &mut config).await;
