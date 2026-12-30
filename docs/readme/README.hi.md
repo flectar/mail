@@ -437,9 +437,9 @@ Flectar Mail अभी विकास में है और स्थिर �
 
 | प्लेटफ़ॉर्म | डाउनलोड | टिप्पणी |
 | --- | --- | --- |
-| Linux x64 और arm64 | AppImage, Debian/Ubuntu के लिए `.deb`, Fedora/openSUSE/RHEL 10 के लिए `.rpm`, Flatpak पैकेज या [snap](https://snapcraft.io/flectar-mail) | Secret Service कीरिंग ज़रूरी है। Flatpak मैन्युअल रूप से इंस्टॉल होने वाला प्रीव्यू है और अभी Flathub पर नहीं है। |
+| Linux x64 और arm64 | AppImage, Debian/Ubuntu के लिए `.deb`, Fedora/openSUSE/RHEL 10 के लिए `.rpm`, Flatpak पैकेज, [snap](https://snapcraft.io/flectar-mail) या [Homebrew](https://formulae.brew.sh/cask/flectar-mail) | Secret Service कीरिंग ज़रूरी है। Flatpak मैन्युअल रूप से इंस्टॉल होने वाला प्रीव्यू है और अभी Flathub पर नहीं है। |
 | Windows x64 और arm64 | `.exe` इंस्टॉलर या ZIP | प्रीव्यू हस्ताक्षरित नहीं हैं |
-| macOS 14+ (Apple silicon या Intel) | DMG या ऐप का ZIP | Developer ID से हस्ताक्षरित और Apple द्वारा नोटराइज़ किया गया |
+| macOS 14+ (Apple silicon या Intel) | DMG, ऐप का ZIP या [Homebrew](https://formulae.brew.sh/cask/flectar-mail) | Developer ID से हस्ताक्षरित और Apple द्वारा नोटराइज़ किया गया |
 | Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) या हस्ताक्षरित APK | प्रीव्यू, स्थिर रिलीज़ और Google Play की ऐप पहचान एक ही है। |
 | iOS 17+ (iPhone और iPad) | बिना हस्ताक्षर वाली `.ipa` | AltStore, SideStore या Sideloadly और अपनी Apple ID से साइडलोड करें। |
 | HarmonyOS और OpenHarmony | [springmin](https://github.com/springmin) का [सामुदायिक पोर्ट](../../platform/ohos/README.md) | GitHub रिलीज़ में शामिल नहीं है; इसे स्रोत कोड से बनाएँ। |

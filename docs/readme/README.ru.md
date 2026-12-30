@@ -437,9 +437,9 @@ Flectar Mail находится в разработке и пока не явл�
 
 | Платформа | Загрузка | Примечания |
 | --- | --- | --- |
-| Linux x64 и arm64 | AppImage, `.deb` для Debian/Ubuntu, `.rpm` для Fedora/openSUSE/RHEL 10, пакет Flatpak или [snap](https://snapcraft.io/flectar-mail) | Нужно хранилище ключей с поддержкой Secret Service. Пакет Flatpak — предварительная версия для ручной установки; во Flathub его пока нет. |
+| Linux x64 и arm64 | AppImage, `.deb` для Debian/Ubuntu, `.rpm` для Fedora/openSUSE/RHEL 10, пакет Flatpak, [snap](https://snapcraft.io/flectar-mail) или [Homebrew](https://formulae.brew.sh/cask/flectar-mail) | Нужно хранилище ключей с поддержкой Secret Service. Пакет Flatpak — предварительная версия для ручной установки; во Flathub его пока нет. |
 | Windows x64 и arm64 | Установщик `.exe` или ZIP | Предварительные сборки без подписи |
-| macOS 14+ (Apple silicon или Intel) | DMG или ZIP приложения | С подписью Developer ID и нотарификацией Apple |
+| macOS 14+ (Apple silicon или Intel) | DMG, ZIP приложения или [Homebrew](https://formulae.brew.sh/cask/flectar-mail) | С подписью Developer ID и нотарификацией Apple |
 | Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) или подписанный APK | Предварительные и стабильные выпуски, а также Google Play используют одну идентичность приложения. |
 | iOS 17+ (iPhone и iPad) | Неподписанный `.ipa` | Устанавливается через AltStore, SideStore или Sideloadly с вашим Apple ID. |
 | HarmonyOS и OpenHarmony | [Порт сообщества](../../platform/ohos/README.md) от [springmin](https://github.com/springmin) | Не входит в выпуски на GitHub; соберите его из исходного кода. |

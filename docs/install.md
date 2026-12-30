@@ -10,7 +10,9 @@ out. Once a day, Flectar Mail asks GitHub for the list of releases, without any
 account or mail details, and a newer one shows up in the sidebar and in
 Settings → About, where you can also turn the check off. Copies that update
 another way, such as Google Play, the Microsoft Store package, Flathub or a
-distribution's package, don't ask.
+distribution's package, don't ask. A copy from Homebrew is the same file as on
+GitHub, so it tells you too. Update that one with
+`brew upgrade --cask flectar-mail` once Homebrew has the new version.
 
 ## Signing in to Gmail and Outlook
 
@@ -107,9 +109,18 @@ macOS asks once for each password or sign-in that Flectar Mail saved in the
 keychain, so an account with its own calendar or contacts password can ask more
 than once. Enter your Mac's password and choose **Always Allow**.
 
-Install updates manually. On macOS, move Flectar Mail to the Applications
-folder and open it from there: macOS may not show notifications from a copy
-anywhere else, such as one in a temporary folder.
+Install updates yourself, or let Homebrew do it with the command below. On
+macOS, move Flectar Mail to the Applications folder and open it from there:
+macOS may not show notifications from a copy anywhere else, such as one in a
+temporary folder.
+
+[Homebrew](https://formulae.brew.sh/cask/flectar-mail) puts Flectar Mail into
+the Applications folder for you. The second command updates it:
+
+```bash
+brew install --cask flectar-mail
+brew upgrade --cask flectar-mail
+```
 
 Windows downloads come in x64 and arm64 builds. A Windows on Arm PC can run
 the x64 build through emulation, but the arm64 build runs natively. The
@@ -212,6 +223,17 @@ you allow it, so do that before you add an account:
 ```bash
 sudo snap install flectar-mail
 sudo snap connect flectar-mail:password-manager-service
+```
+
+### Homebrew
+
+[Homebrew](https://formulae.brew.sh/cask/flectar-mail) installs the AppImage
+into `~/Applications` and adds it to the application menu. The second command
+updates it:
+
+```bash
+brew install --cask flectar-mail
+brew upgrade --cask flectar-mail
 ```
 
 ### Keyring
