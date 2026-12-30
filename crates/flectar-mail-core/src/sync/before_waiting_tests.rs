@@ -22,6 +22,12 @@ struct Mailbox {
     seen: HashSet<u32>,
     /// The second folder, "Filed", if there is one.
     filed: Option<Box<Mailbox>>,
+    /// Whether the app knows the folder and all its older mail from before.
+    /// The first look into any other one leaves the mail in it to the history
+    /// worker, whose connection the server never answers.
+    known: bool,
+    /// The number in the name of each message whose UID doesn't name it.
+    names: HashMap<u32, u32>,
 }
 
 impl Mailbox {
@@ -34,7 +40,13 @@ impl Mailbox {
             tells_next: true,
             seen: HashSet::new(),
             filed: None,
+            known: false,
+            names: HashMap::new(),
         }
+    }
+
+    fn name(&self, uid: u32) -> u32 {
+        self.names.get(&uid).copied().unwrap_or(uid)
     }
 
     /// What LIST-STATUS says of it.
@@ -72,6 +84,7 @@ impl Mailbox {
             if self.seen.remove(&uid) {
                 filed.seen.insert(filed.next);
             }
+            filed.names.insert(filed.next, self.name(uid));
             filed.arrive();
             self.uids.retain(|here| *here != uid);
             gone.push_str(&format!("* {} EXPUNGE\r\n", number - moved));
@@ -228,9 +241,10 @@ impl State {
                 let date = chrono::Utc::now().format("%d-%b-%Y %H:%M:%S +0000");
                 let mut reply = String::new();
                 for (number, uid) in self.open().held(fields[3]) {
+                    let name = self.open().name(uid);
                     let header = format!(
-                        "Message-ID: <mail-{uid}@example.test>\r\nFrom: sender@example.test\r\n\
-                         To: reader@example.test\r\nSubject: Mail {uid}\r\n\r\n"
+                        "Message-ID: <mail-{name}@example.test>\r\nFrom: sender@example.test\r\n\
+                         To: reader@example.test\r\nSubject: Mail {name}\r\n\r\n"
                     );
                     reply.push_str(&format!(
                         "* {number} FETCH (UID {uid} FLAGS ({}) INTERNALDATE \"{date}\" \
@@ -351,6 +365,7 @@ impl Account {
         still_here: Option<usize>,
         turn: impl FnMut(&str, usize, &mut Mailbox) -> String + Send + 'static,
     ) -> Self {
+        let known = mailbox.filed.as_ref().is_some_and(|filed| filed.known);
         let server = Arc::new(Mutex::new(State {
             mailbox,
             turn: Some(Box::new(turn)),
@@ -397,6 +412,14 @@ impl Account {
         let (dir, ctx, mut config, inbox) = deleted_mail_context(port).await;
         config.settings.check_interval = crate::models::CheckInterval::Minutes(minutes);
         crate::db::testutil::store_settings(&ctx.db, &config).await;
+        if known {
+            let account_id = config.id;
+            let filed = ctx.db.write(move |conn| {
+                let id = repo::folders::upsert(conn, account_id, "Filed", Some("/"), None)?;
+                repo::folders::set_backfill(conn, id, Some(1), true)
+            });
+            filed.await.unwrap();
+        }
         let (commands, actor) = spawn_actor(&ctx, &config);
         tokio::time::pause();
         Self {
@@ -514,19 +537,31 @@ impl Account {
         turn: impl FnMut(&str, usize, &mut Mailbox) -> String + Send + 'static,
     ) -> Self {
         let mut mailbox = Mailbox::holding(2);
-        mailbox.filed = Some(Box::new(Mailbox::holding(1)));
+        mailbox.filed = Some(Box::new(Mailbox {
+            known: true,
+            names: (1..10).map(|uid| (uid, 100 + uid)).collect(),
+            ..Mailbox::holding(1)
+        }));
         let account = Self::checking_every(60, mailbox, None, turn).await;
         account.waits_after(1).await;
         let texts = account.ctx.db.write(|conn| {
-            conn.execute_batch(
-                "UPDATE folders SET backfill_cursor = 1, backfill_done = 1;
-                 UPDATE messages SET body_state = 'cached';",
-            )?;
+            conn.execute_batch("UPDATE messages SET body_state = 'cached';")?;
             Ok(())
         });
         at_this_moment(texts).await.unwrap();
         account.commands();
         account
+    }
+
+    /// How far "Filed" is read: the last UID seen, and the one below which its
+    /// older mail is still to come, if any is.
+    async fn filed_read(&self) -> (i64, Option<i64>) {
+        let read = self.read(|conn| {
+            let sql = "SELECT last_seen_uid, iif(backfill_done, NULL, backfill_cursor)
+                       FROM folders WHERE path = 'Filed'";
+            Ok(conn.query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?)))?)
+        });
+        read.await
     }
 
     async fn state(&self) -> Option<String> {
@@ -1105,9 +1140,9 @@ async fn a_moved_message_stays_as_it_is_here() {
 }
 
 /// The message has its UID there at once, but the folder doesn't stand as read:
-/// its older mail comes with the next check.
+/// the next check leaves all of its older mail to the history worker.
 #[tokio::test]
-async fn a_message_moved_to_a_folder_never_read_leaves_its_mail_to_the_next_check() {
+async fn a_message_moved_to_a_folder_never_read_leaves_its_mail_to_the_history() {
     let account = Account::filing(|_, _, _| quiet()).await;
     let never_read = account.ctx.db.write(|conn| {
         conn.execute_batch(
@@ -1126,18 +1161,18 @@ async fn a_message_moved_to_a_folder_never_read_leaves_its_mail_to_the_next_chec
     until(|| account.count("MOVE") == 1).await;
     account.waits_after(1).await;
     assert_eq!(account.filed().await, [(Some(2), true)]);
+    assert_eq!(account.filed_read().await, (0, None));
 
     tokio::time::advance(Duration::from_secs(61)).await;
     account.waits_after(2).await;
-    let filed = account.filed().await;
-    let uids: Vec<_> = filed.iter().map(|(uid, _)| *uid).collect();
-    assert_eq!(uids, [Some(1), Some(2)]);
+    assert_eq!(account.filed_read().await, (2, Some(3)));
     // It is still the message that moved, with its text.
-    assert!(filed[1].1);
+    assert_eq!(account.filed().await, [(Some(2), true)]);
     assert_eq!(account.stored().await, [1]);
 }
 
-/// The UID says nothing then, so a check looks for the message at once.
+/// The UID says nothing then, so a check looks into the folder at once. All
+/// its mail waits for the history worker, which finds it by its Message-ID.
 #[tokio::test]
 async fn a_message_moved_to_a_folder_numbered_anew_is_looked_for() {
     let account = Account::filing(|_, _, _| quiet()).await;
@@ -1150,9 +1185,8 @@ async fn a_message_moved_to_a_folder_numbered_anew_is_looked_for() {
     account.change("move", 1).await;
     account.waits_after(2).await;
     assert!(account.count("SELECT FILED") > looked);
-    let filed = account.filed().await;
-    let uids: Vec<_> = filed.into_iter().map(|(uid, _)| uid).collect();
-    assert_eq!(uids, [Some(1), Some(2)]);
+    assert_eq!(account.filed().await, [(None, true), (None, true)]);
+    assert_eq!(account.filed_read().await, (2, Some(3)));
     assert_eq!(account.stored().await, [2]);
 }
 
