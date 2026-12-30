@@ -161,6 +161,12 @@ pub trait CredentialStore: Send + Sync {
     /// each call without asking. Never waits for a prompt that is open.
     fn ask_again(&self) {}
 
+    /// Whether a call can bring back a prompt the user dismissed even without
+    /// [`Self::ask_again`], so that nothing may call again and again by itself.
+    fn repeats_prompts(&self) -> bool {
+        false
+    }
+
     /// Verify that this backend can complete a write/read/delete cycle before
     /// an external OAuth grant or a remote account check begins.
     fn check_available(&self) -> Result<()> {
