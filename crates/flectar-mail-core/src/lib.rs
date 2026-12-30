@@ -8766,12 +8766,14 @@ impl Core {
                         None => match imap::root_delimiter(&mut session).await? {
                             imap::RootDelimiter::Flat => None,
                             imap::RootDelimiter::Separator(value) => Some(value),
-                            imap::RootDelimiter::Unknown => Some(self.db.read(move |conn| {
-                                Ok(repo::folders::list(conn, Some(account_id))?
-                                    .into_iter()
-                                    .find_map(|folder| folder.delimiter.filter(|d| !d.is_empty()))
-                                    .unwrap_or_else(|| "/".into()))
-                            }).await?),
+                            imap::RootDelimiter::Unknown => self.db.read(move |conn| {
+                                let folders = repo::folders::list(conn, Some(account_id))?;
+                                if folders.is_empty() {
+                                    return Ok(Some("/".to_owned()));
+                                }
+                                // A slash can be part of a name in a flat account.
+                                Ok(folders.into_iter().find_map(|f| f.delimiter.filter(|d| !d.is_empty())))
+                            }).await?,
                         },
                     };
                     if let Some(separator) = &delimiter

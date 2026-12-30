@@ -4794,10 +4794,11 @@ async fn an_imap_folder_list_must_give_an_unambiguous_root() {
 #[tokio::test]
 async fn an_imap_folder_without_a_usable_root_reply_keeps_the_account_separator() {
     for (reply, cached, expected) in [
-        ("OK no matches", Some("."), "."),
-        ("NO unavailable", Some("."), "."),
-        ("BAD unsupported", None, "/"),
-        ("backslash", Some("."), "."),
+        ("OK no matches", Some("."), Some(".")),
+        ("NO unavailable", Some("."), Some(".")),
+        ("BAD unsupported", None, Some("/")),
+        ("backslash", Some("."), Some(".")),
+        ("NO unavailable", Some(""), None),
     ] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -4818,10 +4819,14 @@ async fn an_imap_folder_without_a_usable_root_reply_keeps_the_account_separator(
         let (core, account) = folder_account(temp.path(), port).await;
         core.db
             .write(move |conn| {
-                conn.execute(
-                    "UPDATE folders SET delimiter=?1 WHERE account_id=?2",
-                    rusqlite::params![cached, account],
-                )?;
+                if let Some(delimiter) = cached {
+                    conn.execute(
+                        "UPDATE folders SET delimiter=NULLIF(?1, '') WHERE account_id=?2",
+                        rusqlite::params![delimiter, account],
+                    )?;
+                } else {
+                    conn.execute("DELETE FROM folders WHERE account_id=?1", [account])?;
+                }
                 Ok(())
             })
             .await
@@ -4833,8 +4838,8 @@ async fn an_imap_folder_without_a_usable_root_reply_keeps_the_account_separator(
         server.await.unwrap();
         let folders = core.list_folders(Some(account)).await.unwrap();
         let created = folders.iter().find(|f| f.id == id).unwrap();
-        assert_eq!(created.delimiter.as_deref(), Some(expected), "{reply}");
-        assert!(created.can_create_children);
+        assert_eq!(created.delimiter.as_deref(), expected, "{reply}");
+        assert_eq!(created.can_create_children, expected.is_some());
         assert_eq!(
             commands
                 .lock()
