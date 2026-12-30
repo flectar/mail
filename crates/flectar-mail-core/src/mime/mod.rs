@@ -8175,11 +8175,15 @@ mod tests {
 
     #[test]
     fn many_ends_of_a_body_take_no_longer_than_other_tags() {
+        // The shortest of three, as other work can hold one of them up.
         let time = |html: &str| {
-            let started = std::time::Instant::now();
-            let cleaned = sanitize_html(html);
-            assert_eq!(cleaned.matches("line").count(), 40_000);
-            started.elapsed()
+            let run = |_| {
+                let started = std::time::Instant::now();
+                let cleaned = sanitize_html(html);
+                assert_eq!(cleaned.matches("line").count(), 40_000);
+                started.elapsed()
+            };
+            (0..3).map(run).min().unwrap()
         };
         let long = |end: &str| {
             let line = format!("<p>line</p>{end}");
