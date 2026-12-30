@@ -651,17 +651,19 @@ pub(crate) fn add_search_text(conn: &Connection) -> rusqlite::Result<()> {
             })
         },
     )?;
-    // SQLite's lower() only handles ASCII. Match the Rust lowercasing of
-    // the from: and to: arguments without changing any other SQL operator.
+    // SQLite's lower() only handles ASCII. Match the Rust lowercasing of what
+    // from:, to: and filename: look for, without changing other SQL operators.
     conn.create_scalar_function(
-        "address_lower",
+        "search_lower",
         1,
         FunctionFlags::SQLITE_UTF8
             | FunctionFlags::SQLITE_DETERMINISTIC
             | FunctionFlags::SQLITE_INNOCUOUS,
         |ctx| {
             Ok(match ctx.get_raw(0) {
-                ValueRef::Text(text) => Value::Text(String::from_utf8_lossy(text).to_lowercase()),
+                ValueRef::Text(text) => Value::Text(repo::search::composed(
+                    String::from_utf8_lossy(text).to_lowercase(),
+                )),
                 other => other.try_into()?,
             })
         },
@@ -2513,7 +2515,7 @@ mod search_text_tests {
     async fn mail_reader_and_writer_lowercase_unicode_addresses() {
         fn check(conn: &mut Connection) -> Result<bool> {
             Ok(conn.query_row(
-                "SELECT address_lower('ŁÓDŹ') = 'łódź' AND address_lower(NULL) IS NULL",
+                "SELECT search_lower('ŁÓDŹ') = 'łódź' AND search_lower(NULL) IS NULL",
                 [],
                 |row| row.get(0),
             )?)

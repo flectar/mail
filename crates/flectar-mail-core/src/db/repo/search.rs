@@ -6,6 +6,7 @@ use crate::models::{
 use crate::search::{Expr, Filter, ParsedQuery};
 use rusqlite::{Connection, params};
 use std::collections::HashMap;
+use unicode_normalization::UnicodeNormalization;
 
 /// What the search index holds of each message: its subject, who it is from
 /// and to, and its text, or its snippet while it has no text, with the text
@@ -217,10 +218,20 @@ pub(crate) fn account_set_clause(
     format!("{column} IN ({placeholders})")
 }
 
+/// `text` with an accent that is a character of its own, as macOS writes the
+/// names of files, put on its letter.
+pub(in crate::db) fn composed(text: String) -> String {
+    if text.is_ascii() {
+        text
+    } else {
+        text.nfc().collect()
+    }
+}
+
 /// A LIKE pattern, for use with `ESCAPE '\'`, that finds `text` anywhere,
 /// with any `%` or `_` in it standing for itself.
 fn containing(text: &str) -> String {
-    let escaped = text
+    let escaped = composed(text.to_owned())
         .replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_");
@@ -230,7 +241,7 @@ fn containing(text: &str) -> String {
 /// Match the bound substring in one address field. Only the column
 /// expression goes into the SQL. The search term stays in the binding.
 fn address_contains(field: &str, n: usize) -> String {
-    format!("address_lower({field}) LIKE ?{n} ESCAPE '\\'")
+    format!("search_lower({field}) LIKE ?{n} ESCAPE '\\'")
 }
 
 /// One operator's predicate over the `m` alias, binding its value. Placeholders
@@ -289,9 +300,9 @@ fn filter_clause(filter: &Filter, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>
             format!(
                 "CASE WHEN {staged}
                  THEN EXISTS (SELECT 1 FROM draft_attachments d WHERE d.draft_id = m.id
-                              AND LOWER(d.filename) LIKE ?{name} ESCAPE '\\')
+                              AND search_lower(d.filename) LIKE ?{name} ESCAPE '\\')
                  ELSE EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = m.id
-                              AND LOWER(COALESCE(a.filename,'')) LIKE ?{name} ESCAPE '\\')
+                              AND search_lower(a.filename) LIKE ?{name} ESCAPE '\\')
                  END",
                 staged = super::shows_staged_files!("m"),
                 name = bind.len()
@@ -1506,6 +1517,25 @@ mod tests {
         }
         assert_eq!(matches("from:lukasz"), 0);
         assert_eq!(matches("to:eva"), 0);
+
+        // So are the names of files, and an accent apart from its letter.
+        c.execute(
+            "INSERT INTO attachments (message_id, filename)
+             VALUES (?1, 'RE\u{301}SUME\u{301}.pdf')",
+            [message],
+        )
+        .unwrap();
+        c.execute("UPDATE messages SET from_name = 'Zoe\u{308}'", [])
+            .unwrap();
+        for query in [
+            "filename:Résumé",
+            "filename:re\u{301}sume\u{301}.pdf",
+            "from:ZOË",
+            "to:e\u{301}va",
+        ] {
+            assert_eq!(matches(query), 1, "{query}");
+        }
+        assert_eq!(matches("filename:resume"), 0);
     }
 
     /// A `%` or `_` in an address operator is itself, not any text or letter.
