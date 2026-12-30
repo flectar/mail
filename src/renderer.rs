@@ -788,6 +788,7 @@ impl GpuEmailRenderer {
         // still call `teardown_gpu()` explicitly.
         self.active_document.store(usize::MAX, Ordering::Release);
         self.email = None;
+        self.notice = None;
         self.resource_priorities
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3388,6 +3389,17 @@ mod tests {
             "hidden preheaders must not push message actions down: {}px",
             frame.height
         );
+    }
+
+    #[test]
+    fn a_cleared_message_takes_its_notice_along() {
+        let mut renderer = GpuEmailRenderer::default();
+        renderer.set_email(
+            prepare_email_html("<div style='width:5000px;height:10px'>Wide</div>").unwrap(),
+        );
+        assert!(renderer.notice.is_some());
+        renderer.clear();
+        assert_eq!(renderer.notice, None);
     }
 
     #[cfg(feature = "gpu-renderer")]
