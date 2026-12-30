@@ -13,7 +13,7 @@
 //! and arrays as a whole, as a PatchObject can't point into an array, and
 //! each occurrence changed apart differs by the members its patch sets.
 
-use super::{Error, Event, MAPS, VERSION, from_icalendar, normalize};
+use super::{Error, Event, MAPS, VERSION, normalize};
 use crate::jsconvert::patch;
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
@@ -94,7 +94,7 @@ type Change = (Vec<String>, Option<Value>);
 /// The event `uid` itself that the iCalendar `ical` holds, apart from its
 /// occurrences, without what an upload leaves out.
 fn event_of(ical: &str, uid: &str) -> Result<Event, Error> {
-    let mut event = from_icalendar(ical)?
+    let mut event = super::import::from_icalendar_for_jmap(ical)?
         .into_iter()
         .find(|event| {
             event.get("uid").and_then(Value::as_str) == Some(uid)
@@ -174,7 +174,7 @@ pub fn creation(ical: &str, uid: &str) -> Result<Event, Error> {
 /// deleted here meanwhile.
 pub fn changed(base: &str, current: &str) -> Result<bool, Error> {
     fn read(ical: &str) -> Result<Vec<Map<String, Value>>, Error> {
-        let mut events = from_icalendar(ical)?
+        let mut events = super::import::from_icalendar_for_jmap(ical)?
             .into_iter()
             .map(|mut event| {
                 strip(&mut event);
@@ -614,6 +614,7 @@ fn keep_location_key(before: &Map<String, Value>, after: &mut Map<String, Value>
 
 #[cfg(test)]
 mod tests {
+    use super::super::from_icalendar;
     use super::*;
     use serde_json::json;
 
@@ -666,6 +667,58 @@ mod tests {
 
     fn key(value: &str) -> String {
         super::super::uuid5(value)
+    }
+
+    #[test]
+    fn formatted_alternate_descriptions_reach_jmap_and_read_back() {
+        let plain = standup("DESCRIPTION:Bring the numbers\r\n", "");
+        for html in [
+            "<div>Bring the <b>numbers</b></div>",
+            "<blockquote>Bring the numbers</blockquote>",
+        ] {
+            let formatted =
+                format!("DESCRIPTION:Bring the numbers\r\nX-ALT-DESC;FMTTYPE=text/html:{html}\r\n");
+            let mine = standup(&formatted, &moved("20261214", "110000", &formatted));
+            let created = creation(&mine, UID).unwrap();
+            assert_eq!(created["description"], json!(html));
+            assert_eq!(created["descriptionContentType"], json!("text/html"));
+            assert!(!created.contains_key("iCalendar"));
+            let overrides = created["recurrenceOverrides"].as_object().unwrap();
+            for patch in overrides.values() {
+                assert!(patch.get("description").is_none(), "{patch}");
+                assert!(patch.get("descriptionContentType").is_none(), "{patch}");
+            }
+
+            let back = super::super::to_icalendar(&created).unwrap();
+            let read = crate::calendar::editor::read(&back, UID, None)
+                .html
+                .unwrap();
+            assert!(
+                read.contains(if html.contains("<b>") {
+                    "<b>numbers</b>"
+                } else {
+                    "blockquote"
+                }),
+                "{read}"
+            );
+
+            let patch = patch_of(edits(&plain, &mine, &plain, &served(&plain), UID).unwrap());
+            assert_eq!(patch["description"], json!(html));
+            assert_eq!(patch["descriptionContentType"], json!("text/html"));
+
+            let server = created.clone();
+            let removed = patch_of(edits(&back, &plain, &back, &server, UID).unwrap());
+            assert_eq!(removed["description"], json!("Bring the numbers"));
+            assert_eq!(removed["descriptionContentType"], Value::Null);
+        }
+
+        let stale = standup(
+            "DESCRIPTION:Newer text\r\nX-ALT-DESC;FMTTYPE=text/html:<b>Old text</b>\r\n",
+            "",
+        );
+        let created = creation(&stale, UID).unwrap();
+        assert_eq!(created["description"], json!("Newer text"));
+        assert!(!created.contains_key("descriptionContentType"));
     }
 
     #[test]
