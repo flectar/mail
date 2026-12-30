@@ -829,6 +829,22 @@ pub fn events_with_failed_occurrences(conn: &Connection, connection_id: i64) -> 
     Ok(events)
 }
 
+/// The payloads of the changes to occurrences of event `event_id` that failed
+/// for good, oldest first.
+pub fn failed_occurrences(conn: &Connection, event_id: i64) -> Result<Vec<serde_json::Value>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT a.payload FROM pending_actions a
+         WHERE json_extract(a.payload, '$.eventId') = ?1 AND {FAILED_OCCURRENCE}
+         ORDER BY a.created_at ASC, a.id ASC"
+    ))?;
+    let payloads = statement
+        .query_map([event_id], |row| {
+            parse_json_column(&row.get::<_, String>(0)?, 0)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(payloads)
+}
+
 /// End every change to occurrences of event `event_id`, those that failed
 /// for good too, as the event takes its server's copy back. Returns their
 /// payloads, oldest first.
