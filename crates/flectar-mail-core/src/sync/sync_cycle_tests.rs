@@ -4826,7 +4826,7 @@ async fn an_imap_folder_list_must_give_an_unambiguous_root() {
             "LOGIN" => format!("{tag} OK done\r\n"),
             "LIST" if first => {
                 first = false;
-                format!("{tag} OK no matches\r\n")
+                format!("* LIST () \".\" \"\"\r\n* LIST () \"/\" \"\"\r\n{tag} OK listed\r\n")
             }
             "LIST" => format!("* LIST () NIL \"\"\r\n* LIST () \"/\" \"\"\r\n{tag} OK listed\r\n"),
             _ => panic!("unexpected command {command:?}"),
@@ -4840,6 +4840,62 @@ async fn an_imap_folder_list_must_give_an_unambiguous_root() {
     assert!(imap::root_delimiter(&mut session).await.is_err());
     imap::logout(session).await;
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn an_imap_folder_without_a_usable_root_reply_keeps_the_account_separator() {
+    for (reply, cached, expected) in [
+        ("OK no matches", Some("."), "."),
+        ("NO unavailable", Some("."), "."),
+        ("BAD unsupported", None, "/"),
+        ("backslash", Some("."), "."),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let server = serve(listener, commands.clone(), move |command, fields| {
+            let tag = fields[0];
+            match fields[1] {
+                "CAPABILITY" => format!("* CAPABILITY IMAP4rev1\r\n{tag} OK capability\r\n"),
+                "LIST" if reply == "backslash" => {
+                    format!("* LIST () \"\\\\\" \"\"\r\n{tag} OK listed\r\n")
+                }
+                "LIST" => format!("{tag} {reply}\r\n"),
+                "LOGIN" | "CREATE" | "SUBSCRIBE" => format!("{tag} OK done\r\n"),
+                _ => panic!("unexpected command {command:?}"),
+            }
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let (core, account) = folder_account(temp.path(), port).await;
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE folders SET delimiter=?1 WHERE account_id=?2",
+                    rusqlite::params![cached, account],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let id = core
+            .create_folder_in(account, None, "Work".into())
+            .await
+            .unwrap();
+        server.await.unwrap();
+        let folders = core.list_folders(Some(account)).await.unwrap();
+        let created = folders.iter().find(|f| f.id == id).unwrap();
+        assert_eq!(created.delimiter.as_deref(), Some(expected), "{reply}");
+        assert!(created.can_create_children);
+        assert_eq!(
+            commands
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|s| s.contains(" CREATE \"Work\""))
+                .count(),
+            1
+        );
+    }
 }
 
 /// The server accepts the rename, but our cache still has a child at the

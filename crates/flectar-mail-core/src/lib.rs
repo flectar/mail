@@ -8799,7 +8799,16 @@ impl Core {
                     let mut session = self.connect_folder_imap(&config).await?;
                     let delimiter = match parent_delimiter {
                         Some(value) => Some(value),
-                        None => imap::root_delimiter(&mut session).await?,
+                        None => match imap::root_delimiter(&mut session).await? {
+                            imap::RootDelimiter::Flat => None,
+                            imap::RootDelimiter::Separator(value) => Some(value),
+                            imap::RootDelimiter::Unknown => Some(self.db.read(move |conn| {
+                                Ok(repo::folders::list(conn, Some(account_id))?
+                                    .into_iter()
+                                    .find_map(|folder| folder.delimiter.filter(|d| !d.is_empty()))
+                                    .unwrap_or_else(|| "/".into()))
+                            }).await?),
+                        },
                     };
                     // A character absent from the display name can be part
                     // of its modified UTF-7 form on the wire.
