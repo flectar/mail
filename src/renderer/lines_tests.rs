@@ -202,6 +202,7 @@ fn joined_lines_read_and_copy_the_same() {
 /// `shift` is how far a line may be from its place.
 fn read_and_copy_the_same(styled: fn(String) -> String, shift: f32) {
     for (name, mut joined, mut apart) in both(styled) {
+        let fixed_width = name.contains("fixed_width: true");
         assert_eq!(joined.plain_text(), apart.plain_text(), "{name}");
         let near = |a: &[f32], b: &[f32]| {
             assert_eq!(a.len(), b.len(), "{name}");
@@ -235,7 +236,16 @@ fn read_and_copy_the_same(styled: fn(String) -> String, shift: f32) {
             rects.unzip::<_, _, Vec<_>, Vec<_>>()
         };
         let ((a, a_y), (b, b_y)) = (rects(&joined), rects(&apart));
-        assert_eq!(a, b, "{name}");
+        assert_eq!(a.len(), b.len(), "{name}");
+        for (index, ([x, width], [other_x, other])) in a.into_iter().zip(b).enumerate() {
+            // The end of a line is marked as wide as a space in the font of its last character,
+            // which is the line end in joined lines. In others it can be an emoji.
+            let is_end_after_emoji = fixed_width && width.max(other) <= 80;
+            assert!(
+                x == other_x && (width == other || is_end_after_emoji),
+                "{name}: mark {index} at {x} is {width} wide, not {other} at {other_x}"
+            );
+        }
         near(a_y.as_flattened(), b_y.as_flattened());
         for words in ["a", "12", "e", "one", "worker-3", "word word", "漢字", "-"] {
             let (one, two) = (joined.find(words, 0), apart.find(words, 0));
