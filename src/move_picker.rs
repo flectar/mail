@@ -229,8 +229,9 @@ pub(crate) fn offers_device_folder(
 /// The picker's rows: with no search, the recent folders and then every
 /// folder as a tree, under its account's name where rows are `named`; with
 /// one, the folders whose location, name and account have every word of it, in
-/// any order. With no search, `new_device_folder` adds "New folder…" after the folders of local
-/// mail (`local`), or under their heading while none are listed.
+/// any order. With no search, `new_device_folder` adds "New folder…" after the
+/// folders of local mail (`local`), or under their heading while none are
+/// listed.
 pub(crate) fn picker_rows(
     targets: &[MoveTarget],
     recent: &[i64],
