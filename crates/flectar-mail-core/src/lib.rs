@@ -31325,6 +31325,108 @@ mod invitation_tests {
     }
 
     #[tokio::test]
+    async fn a_hidden_calendar_keeps_the_new_time_of_an_existing_meeting() {
+        let (core, _temp, id) = invited().await;
+        let event = card(&core, id).await.event_id.unwrap();
+        core.update_settings(|s| s.sections.calendar = false)
+            .await
+            .unwrap();
+        let moved = INVITATION
+            .replace("SEQUENCE:0", "SEQUENCE:1")
+            .replace("20261120T", "20261122T");
+        arriving(&core, "alice@example.com", &moved, true).await;
+        let forged = moved
+            .replace("SEQUENCE:1", "SEQUENCE:2")
+            .replace("20261122T", "20261123T");
+        arriving(&core, "alice@example.com", &forged, false).await;
+        core.update_settings(|s| s.sections.calendar = true)
+            .await
+            .unwrap();
+        let saved = core
+            .calendar_db
+            .read(move |conn| repo::calendar::get(conn, event))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            saved.starts_at,
+            calendar::parse_dt("20261122T090000Z").unwrap().0
+        );
+    }
+
+    #[tokio::test]
+    async fn a_hidden_calendar_applies_the_organizers_cancellation() {
+        let (core, _temp, id) = invited().await;
+        core.update_settings(|s| s.sections.calendar = false)
+            .await
+            .unwrap();
+        let cancelled = INVITATION
+            .replace("METHOD:REQUEST", "METHOD:CANCEL")
+            .replace("SEQUENCE:0", "SEQUENCE:1");
+        arriving(&core, "alice@example.com", &cancelled, true).await;
+        core.update_settings(|s| s.sections.calendar = true)
+            .await
+            .unwrap();
+        assert!(card(&core, id).await.cancelled);
+        assert!(sent_answers(&core).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_hidden_calendar_keeps_a_guests_reply() {
+        let (core, _temp, _) = invited().await;
+        let event = core
+            .calendar_db
+            .write(|conn| {
+                let guest = EventAttendee {
+                    email: "bob@example.com".into(),
+                    name: None,
+                    partstat: Some("NEEDS-ACTION".into()),
+                    answered_at: None,
+                    role: None,
+                    cutype: None,
+                };
+                repo::calendar::insert_local(
+                    conn,
+                    1,
+                    None,
+                    "mine@example.com",
+                    "Planning",
+                    None,
+                    None,
+                    None,
+                    None,
+                    "me@test.dev",
+                    &[guest],
+                    5000,
+                    6000,
+                    false,
+                )
+            })
+            .await
+            .unwrap();
+        core.update_settings(|s| s.sections.calendar = false)
+            .await
+            .unwrap();
+        let reply = concat!(
+            "BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\n",
+            "UID:mine@example.com\r\nSEQUENCE:0\r\nDTSTAMP:20261101T100000Z\r\n",
+            "ORGANIZER:mailto:me@test.dev\r\nATTENDEE;PARTSTAT=ACCEPTED:mailto:bob@example.com\r\n",
+            "END:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        arriving(&core, "bob@example.com", reply, true).await;
+        core.update_settings(|s| s.sections.calendar = true)
+            .await
+            .unwrap();
+        let saved = core
+            .calendar_db
+            .read(move |conn| repo::calendar::get(conn, event))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.attendees[0].partstat.as_deref(), Some("ACCEPTED"));
+    }
+
+    #[tokio::test]
     async fn invitations_join_the_calendar_as_the_setting_says() {
         let (core, _temp, _) = invited().await;
         core.db

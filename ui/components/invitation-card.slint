@@ -119,6 +119,9 @@ export component InvitationCard inherits Rectangle {
     // meeting's.
     private property <bool> joinable: Invitation.join-url != "" && !Invitation.cancelled && !root.answer-kind
         && !Invitation.kept-out && !Invitation.out-of-date && !Invitation.unconfirmed;
+    // Only the card whose button was used gives focus to the first
+    // action that replaces it. Other readers keep their own focus.
+    private property <bool> focus-action;
     private property <bool> offer-calendar: !SectionsUi.calendar && !Invitation.kept-out
         && (Invitation.answerable || Invitation.removable || Invitation.addable || Invitation.unconfirmed || Invitation.in-calendar);
     private property <bool> has-actions: root.offer-calendar || (SectionsUi.calendar
@@ -224,6 +227,12 @@ export component InvitationCard inherits Rectangle {
                     icon: Icons.calendar;
                     icon-color: AppTheme.body;
                     hover-background: AppTheme.muted-control-bg;
+                    init => {
+                        if root.focus-action && !root.has-actions {
+                            root.focus-action = false;
+                            self.focus();
+                        }
+                    }
                     tooltip-text: @tr("Show in calendar");
                     clicked => { Invitation.show-in-calendar(); }
                 }
@@ -280,6 +289,11 @@ export component InvitationCard inherits Rectangle {
             text: @tr("You can't answer this invitation for {}.", Invitation.owner);
         }
 
+        if root.offer-calendar && Invitation.answerable : CardNote {
+            icon: Icons.calendar;
+            text: @tr("Turn on Calendar to answer. This sends no reply yet.");
+        }
+
         // On a phone the answers fill their row, and Join gets its own.
         if root.has-actions || (root.joinable && !root.join-below) : HorizontalLayout {
             spacing: 8px;
@@ -290,12 +304,22 @@ export component InvitationCard inherits Rectangle {
                 horizontal-stretch: root.compact ? 1 : 0;
                 text: @tr("Turn on Calendar");
                 enabled: !Invitation.working;
-                clicked => { SectionsUi.save-calendar(true); }
+                clicked => {
+                    root.focus-action = true;
+                    SectionsUi.save-calendar(true);
+                    if !SectionsUi.calendar { root.focus-action = false; }
+                }
             }
-            if SectionsUi.calendar && Invitation.answerable : AnswerButton { compact: root.compact; answer: "ACCEPTED"; text: @tr("Accept"); }
+            if SectionsUi.calendar && Invitation.answerable : AnswerButton {
+                compact: root.compact;
+                answer: "ACCEPTED";
+                text: @tr("Accept");
+                init => { if root.focus-action { root.focus-action = false; self.focus(); } }
+            }
             if SectionsUi.calendar && Invitation.answerable : AnswerButton { compact: root.compact; answer: "TENTATIVE"; text: @tr("Maybe"); }
             if SectionsUi.calendar && Invitation.answerable : AnswerButton { compact: root.compact; answer: "DECLINED"; text: @tr("Decline"); }
             if SectionsUi.calendar && Invitation.removable : Button {
+                init => { if root.focus-action { root.focus-action = false; self.focus(); } }
                 height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
                 preferred-width: max(96px, self.content-width);
                 min-width: self.preferred-width;
@@ -305,6 +329,7 @@ export component InvitationCard inherits Rectangle {
                 clicked => { Invitation.remove(); }
             }
             if SectionsUi.calendar && Invitation.addable : Button {
+                init => { if root.focus-action { root.focus-action = false; self.focus(); } }
                 height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
                 preferred-width: max(96px, self.content-width);
                 min-width: self.preferred-width;
@@ -317,6 +342,7 @@ export component InvitationCard inherits Rectangle {
                 clicked => { Invitation.add(); }
             }
             if SectionsUi.calendar && Invitation.unconfirmed : Button {
+                init => { if root.focus-action { root.focus-action = false; self.focus(); } }
                 height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
                 preferred-width: max(96px, self.content-width);
                 min-width: self.preferred-width;

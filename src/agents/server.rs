@@ -2001,6 +2001,11 @@ async fn list_events(
     scope: &Scope,
     arguments: Arguments<'_>,
 ) -> Result<Answer, Failure> {
+    if !core.get_settings().await?.sections.calendar {
+        return Err(Failure::Failed(
+            "Calendar is turned off in Flectar Mail, so its events may be out of date. The user can turn it on in Settings.".into(),
+        ));
+    }
     let start = match arguments.string("start")? {
         Some(text) => parse_time(text)?,
         None => start_of_today(),
@@ -2709,6 +2714,26 @@ mod tests {
             ..message("")
         };
         assert!(!scope.shows_message(&elsewhere, &[1]));
+    }
+
+    #[tokio::test]
+    async fn list_events_explains_when_calendar_is_off() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(flectar_mail_core::config::Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        core.update_settings(|s| s.sections.calendar = false).await.unwrap();
+        let scope = Scope {
+            every_account: true,
+            accounts: Vec::new(),
+            folders: Vec::new(),
+            own_folders: HashSet::new(),
+        };
+        let args = Map::new();
+        assert!(matches!(list_events(&core, &scope, Arguments(&args)).await,
+            Err(Failure::Failed(reason)) if reason.contains("Calendar is turned off")));
+        core.update_settings(|s| s.sections.calendar = true).await.unwrap();
+        assert!(list_events(&core, &scope, Arguments(&args)).await.is_ok());
     }
 
     #[test]

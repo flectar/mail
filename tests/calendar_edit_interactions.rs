@@ -123,7 +123,7 @@ fn click(ui: &CalendarEditHarness, x: f32, y: f32) {
     });
 }
 
-fn press(ui: &CalendarEditHarness, key: Key) {
+fn press(ui: &impl ComponentHandle, key: Key) {
     let text = slint::SharedString::from(key);
     ui.window()
         .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
@@ -326,12 +326,22 @@ fn an_invitation_can_turn_calendar_on_without_answering_it() {
     render(&window, "calendar-hidden");
     let buttons = || shown_with_role(&ui, AccessibleRole::Button);
     assert!(shown_with_role(&ui, AccessibleRole::Text).contains(&"Carol invited you".to_owned()));
+    assert!(
+        shown_with_role(&ui, AccessibleRole::Text)
+            .contains(&"Turn on Calendar to answer. This sends no reply yet.".to_owned())
+    );
     assert_eq!(buttons(), ["Turn on Calendar"]);
     activate(&ui, AccessibleRole::Button, "Turn on Calendar");
     render(&window, "calendar-enabled");
     assert!(sections.get_calendar());
     assert!(buttons().contains(&"Accept".to_owned()));
     assert!(!buttons().contains(&"Turn on Calendar".to_owned()));
+    let accepted = Rc::new(Cell::new(false));
+    let answer = accepted.clone();
+    card.on_answer(move |choice| answer.set(choice == "accepted"));
+    // No Tab between the disappearing button and its replacement.
+    press(&ui, Key::Return);
+    assert!(accepted.get(), "Accept has the keyboard");
     sections.set_calendar(false);
     card.set_answerable(false);
     card.set_kept_out(true);

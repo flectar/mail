@@ -1051,10 +1051,16 @@ choose which sections appear. Hiding a section closes its tabs and removes
 the buttons, menu commands and shortcuts that open it. These choices stay
 on each device and are included in account backups.
 
-Hiding Calendar pauses calendar sync and event reminders. Your events,
-subscriptions and reminder settings stay saved. If you're editing an event,
-save or close it first. Turn Calendar back on to see your events and resume
-sync and reminders.
+Hiding Calendar pauses sync and event reminders on this device. If you're
+editing an event, save or close it first. Flectar Mail tries once to send
+changes that are still waiting and tells you if any are left. Turn Calendar
+back on to resume sync and reminders. Your events, subscriptions and
+reminder settings stay saved.
+
+While Calendar is hidden, mail can still update meetings you already have,
+including time changes, cancellations and guest replies. New invitations
+stay in mail. **Turn on Calendar** lets you answer without sending a reply
+until you choose an answer.
 
 Your contacts stay saved. You can still add a sender to your contacts from
 a message. Address suggestions and learning addresses from mail keep their
@@ -2463,7 +2469,8 @@ from which the account downloads mail, as older mail can be only on the
 server. A list of a folder gives the number of its unread messages that are
 only on the server, when a sync could tell. When mail can be missing, the
 answer says so in a sentence too. An agent's request never starts a sync, and
-the words of a server's error never reach an agent.
+the words of a server's error never reach an agent. If Calendar is hidden,
+an agent asking for events is told that Calendar is off and gets no events.
 
 With Save attachments on, an agent can save an attachment of a message it can
 read as a new file on your computer, for example to file invoices. It gives the

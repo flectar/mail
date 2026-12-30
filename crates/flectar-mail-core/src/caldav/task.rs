@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::StreamExt;
 use tokio::sync::{RwLock, mpsc, watch};
@@ -360,6 +361,8 @@ pub struct CalTasks {
     // after startup. Park a task between cycles so a write in flight can
     // settle and re-enabling never races a second worker against it.
     enabled: watch::Sender<bool>,
+    // At most one notice per pause, even if several accounts are offline.
+    warned: Arc<AtomicBool>,
     handles: Arc<RwLock<HashMap<i64, CalTaskHandle>>>,
     db: Db,
     mail_db: Db,
@@ -380,6 +383,7 @@ impl CalTasks {
     ) -> Self {
         Self {
             enabled: watch::Sender::new(true),
+            warned: Arc::default(),
             handles: Arc::default(),
             db,
             mail_db,
@@ -397,8 +401,14 @@ impl CalTasks {
     }
 
     pub(crate) fn set_enabled(&self, enabled: bool) {
-        self.enabled
-            .send_if_modified(|old| std::mem::replace(old, enabled) != enabled);
+        self.enabled.send_if_modified(|old| {
+            if *old == enabled {
+                return false;
+            }
+            self.warned.store(false, Ordering::Relaxed);
+            *old = enabled;
+            true
+        });
     }
 
     pub(crate) fn enabled(&self) -> bool {
@@ -528,6 +538,17 @@ pub fn spawn(
     spawn_task(&tasks, account_id)
 }
 
+/// A connection may have sat out a cycle or left some of its writes for a
+/// later one. Check the store instead of inferring success from a wakeup.
+async fn changes_waiting(db: &Db, account_id: i64) -> bool {
+    db.read(move |conn| repo::actions::calendar_changes_waiting(conn, account_id))
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(account_id, %error, "checking for unsent calendar changes failed");
+            true
+        })
+}
+
 fn spawn_task(tasks: &CalTasks, account_id: i64) -> CalTaskHandle {
     let CalTasks {
         db,
@@ -536,9 +557,11 @@ fn spawn_task(tasks: &CalTasks, account_id: i64) -> CalTaskHandle {
         tokens,
         credentials,
         metered,
+        warned,
         ..
     } = tasks.clone();
     let mut enabled = tasks.enabled.subscribe();
+    let mut active = *enabled.borrow_and_update();
     let (tx, mut rx) = mpsc::channel::<()>(1);
     let (cycles, seen) = watch::channel(Cycles::default());
     let reasons = Reasons::default();
@@ -556,37 +579,47 @@ fn spawn_task(tasks: &CalTasks, account_id: i64) -> CalTaskHandle {
         let mut at_once = None;
         let mut front = crate::foreground::watch();
         loop {
-            if !*enabled.borrow() {
-                // No timer, store access or network while hidden. A removed
-                // account still closes its channel. Resume with one check.
+            let on = *enabled.borrow_and_update();
+            if on && !active {
+                at_once = Some(Check::Asked);
+            }
+            let pausing = std::mem::replace(&mut active, on) && !on;
+            // An answer may have been queued during the last cycle. Only
+            // the transition to hidden can send it. Starting hidden, a
+            // late wake and further mail must never start another cycle.
+            if !on && (!pausing || rx.is_closed() || !changes_waiting(&db, account_id).await) {
                 tokio::select! {
                     Ok(()) = enabled.changed() => at_once = Some(Check::Asked),
                     wake = rx.recv() => if wake.is_none() { break; },
                 }
                 continue;
             }
-            let interval = crate::sync::engine::configured_sync_interval(&mail_db).await;
-            let waits = lists.values().filter_map(|list| list.wait.again_at());
             let in_front = *front.borrow_and_update();
-            let (mut at, mut check) = next_check(last, interval, waits, in_front);
-            // What is due anyway sends more of what is left as well.
-            if let Some(now) = at_once
-                && (now != Check::More || at > Instant::now())
-            {
-                (at, check) = (Instant::now(), now);
-            }
-            let mut check = tokio::select! {
-                biased;
-                Ok(()) = enabled.changed() => {
-                    at_once = Some(Check::Asked);
-                    continue;
+            let mut check = if pausing {
+                Check::Asked
+            } else {
+                let interval = crate::sync::engine::configured_sync_interval(&mail_db).await;
+                let waits = lists.values().filter_map(|list| list.wait.again_at());
+                let (mut at, mut check) = next_check(last, interval, waits, in_front);
+                // What is due anyway sends more of what is left as well.
+                if let Some(now) = at_once
+                    && (now != Check::More || at > Instant::now())
+                {
+                    (at, check) = (Instant::now(), now);
                 }
-                nudged = rx.recv() => match nudged {
-                    Some(()) => reasons.take(Check::Woken),
-                    None => break, // handle dropped: account removed / calendars paused
-                },
-                _ = tokio::time::sleep_until(at) => check,
-                Ok(()) = front.changed() => continue,
+                tokio::select! {
+                    biased;
+                    Ok(()) = enabled.changed() => {
+                        at_once = Some(Check::Asked);
+                        continue;
+                    }
+                    nudged = rx.recv() => match nudged {
+                        Some(()) => reasons.take(Check::Woken),
+                        None => break, // handle dropped: account removed / calendars paused
+                    },
+                    _ = tokio::time::sleep_until(at) => check,
+                    Ok(()) = front.changed() => continue,
+                }
             };
             at_once = None;
             // Drain coalesced nudges. One of them is for all connections, not
@@ -628,6 +661,13 @@ fn spawn_task(tasks: &CalTasks, account_id: i64) -> CalTaskHandle {
                         }
                     }
                 }
+            }
+            if pausing
+                && changes_waiting(&db, account_id).await
+                && !*enabled.borrow()
+                && !warned.swap(true, Ordering::Relaxed)
+            {
+                bus.emit(CoreEvent::CalendarChangesWaiting);
             }
             cycles.send_modify(|cycles| cycles.finished += 1);
         }
@@ -2403,6 +2443,136 @@ mod tests {
                 .unwrap()
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn hiding_calendar_finishes_the_pending_write_without_a_warning() {
+        use crate::caldav::listing::tests::{Server, connected, serve};
+        let dir = tempfile::tempdir().unwrap();
+        let mail_db = Db::open(&dir.path().join("mail.db")).unwrap();
+        let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
+        let server = Arc::new(Server::with(&["work", "family"]));
+        connected(&db, &serve(server.clone()).await).await;
+        let credentials: CredentialStoreHandle = Arc::new(MemoryStore::default());
+        credentials
+            .store(1, Slot::CaldavPassword(1), "secret")
+            .unwrap();
+        let tokens = TokenProvider::new(
+            credentials.clone(),
+            Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+        );
+        let bus = EventBus::new();
+        let mut events = bus.subscribe();
+        let tasks = CalTasks::new(db.clone(), mail_db, bus, tokens, credentials);
+        tasks.set_enabled(false);
+        tasks.start(1).await;
+        let mut cycles = tasks.handles.read().await[&1].cycles.clone();
+        let limit = Duration::from_secs(10);
+        tasks.set_enabled(true);
+        tokio::time::timeout(limit, cycles.wait_for(|c| c.finished == 1))
+            .await
+            .unwrap()
+            .unwrap();
+        db.write(|conn| {
+            repo::actions::enqueue(conn, 1, "cal_put", None, None, &serde_json::json!({}), None)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(changes_waiting(&db, 1).await);
+        // A user action and the switch can be ready at the same time.
+        tasks.handles.read().await[&1].nudge();
+        tasks.set_enabled(false);
+        tokio::time::timeout(limit, cycles.wait_for(|c| c.finished == 2))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!changes_waiting(&db, 1).await);
+        tasks.stop(1).await;
+        assert!(
+            tokio::time::timeout(limit, cycles.wait_for(|_| false))
+                .await
+                .unwrap()
+                .is_err()
+        );
+        assert_eq!(cycles.borrow().started, 2);
+        while let Ok(event) = events.try_recv() {
+            assert!(!matches!(event, CoreEvent::CalendarChangesWaiting));
+        }
+    }
+
+    #[tokio::test]
+    async fn hiding_calendar_tries_outstanding_writes_once_and_warns_once_across_accounts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mail_db = Db::open(&dir.path().join("mail.db")).unwrap();
+        let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
+        let credentials: CredentialStoreHandle = std::sync::Arc::new(MemoryStore::default());
+        let tokens = TokenProvider::new(
+            credentials.clone(),
+            std::sync::Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+        );
+        let bus = EventBus::new();
+        let mut events = bus.subscribe();
+        let tasks = CalTasks::new(db.clone(), mail_db, bus, tokens, credentials);
+        // No connection can take these answers. Starting while hidden
+        // must not send anything, even when a write already waits.
+        db.write(|conn| {
+            for id in [1, 2] {
+                repo::actions::enqueue(
+                    conn,
+                    id,
+                    "cal_answer",
+                    None,
+                    None,
+                    &serde_json::json!({}),
+                    None,
+                )?;
+            }
+            assert!(!repo::actions::calendar_changes_waiting(conn, 3)?);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        tasks.set_enabled(false);
+        let mut accounts = Vec::new();
+        for id in [1, 2, 3] {
+            tasks.start(id).await;
+            accounts.push(tasks.handles.read().await[&id].cycles.clone());
+        }
+        let limit = std::time::Duration::from_secs(10);
+        tasks.set_enabled(true);
+        for cycles in &mut accounts {
+            tokio::time::timeout(limit, cycles.wait_for(|c| c.finished == 1))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        assert!(events.try_recv().is_err());
+        tasks.set_enabled(false);
+        for cycles in &mut accounts[..2] {
+            tokio::time::timeout(limit, cycles.wait_for(|c| c.finished == 2))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        assert!(matches!(
+            events.try_recv(),
+            Ok(CoreEvent::CalendarChangesWaiting)
+        ));
+        assert!(events.try_recv().is_err());
+        for (index, cycles) in accounts.iter_mut().enumerate() {
+            let id = (index + 1) as i64;
+            tasks.network_back(id).await;
+            tasks.stop(id).await;
+            assert!(
+                tokio::time::timeout(limit, cycles.wait_for(|_| false))
+                    .await
+                    .unwrap()
+                    .is_err()
+            );
+            assert_eq!(cycles.borrow().started, if id == 3 { 1 } else { 2 });
+        }
+        assert!(events.try_recv().is_err());
     }
 
     #[tokio::test]

@@ -768,6 +768,7 @@ pub(crate) struct PendingCoreUpdates {
     /// The device's network came back, or changed for the better.
     pub(crate) network_back: bool,
     pub(crate) calendar_changed: bool,
+    pub(crate) calendar_changes_waiting: bool,
     pub(crate) contacts_changed: bool,
     pub(crate) device_sync: DeviceSyncUpdates,
     /// The stores SQLite called damaged, with its words for each.
@@ -1189,6 +1190,13 @@ pub(crate) fn spawn_core_event_listener(
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .transfers = Some(report);
+                    true
+                }
+                Ok(CoreEvent::CalendarChangesWaiting) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .calendar_changes_waiting = true;
                     true
                 }
                 Ok(CoreEvent::CalendarUpdated { .. })
