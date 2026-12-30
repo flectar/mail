@@ -3,11 +3,18 @@
 //! stays as large as it ever was. It gives them up in small steps where the
 //! file was made for it (`auto_vacuum`, which `configured` sets for a new
 //! one), each a transaction of its own: the app can end after any of them.
+//!
+//! An older store is made anew for that once, with SQLite's `VACUUM`. It
+//! copies what the store holds to a temporary file and from there into the
+//! log, in one transaction: a store whose app ends meanwhile is as it was.
+//! The copying can be stopped until the last part, which writes the log.
 
-use super::{Command, Db, WAITS_FOR_LOCKS, repair};
+use super::{Command, Db, WAITS_FOR_LOCKS, close_connection, repair};
 use crate::error::{CoreError, Result};
-use rusqlite::Connection;
-use std::path::Path;
+use rusqlite::{Connection, OpenFlags};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 
@@ -30,6 +37,39 @@ const STEPS_BETWEEN_LOOKS: u32 = 16;
 /// and each step makes the log longer.
 const LONGEST_WAITING_LOG: i64 = 2_000;
 
+/// What makes an older store worth a `VACUUM`: more than a quarter of it is
+/// free, and at least `least_free` bytes.
+#[derive(Clone, Copy)]
+struct VacuumLimits {
+    least_free: i64,
+    /// The most a store may hold. The last part of a `VACUUM` took about 3 s
+    /// for each GB on a server's disk, and nothing can be written meanwhile.
+    most_held: i64,
+}
+
+const LIMITS: VacuumLimits = VacuumLimits {
+    least_free: 100_000_000,
+    most_held: 2_000_000_000,
+};
+
+/// How long an older store is left alone after a `VACUUM` that didn't come to
+/// its end. Each writes the copy from its beginning.
+const TRIES_AGAIN_AFTER: Duration = Duration::from_secs(10 * 60);
+
+/// The steps of SQLite's program between two looks for other work. The
+/// longest wait between two looks was 140 ms, in the store of 3 GB.
+const PROGRAM_STEPS: i32 = 1_000;
+
+/// SQLite's own setting: it takes the log in once it has this many pages.
+const LOG_TAKEN_IN_AT: i64 = 1_000;
+
+/// How often it is tried to take in the long log of a `VACUUM`, with a second
+/// between, while someone still reads the store as it was.
+const TRIES_TO_TAKE_IN: u32 = 60;
+
+/// The older stores whose `VACUUM` didn't come to its end, and when.
+static NOT_MADE_ANEW: Mutex<BTreeMap<PathBuf, Instant>> = Mutex::new(BTreeMap::new());
+
 /// What a store's file consists of.
 struct Space {
     page_size: i64,
@@ -51,6 +91,13 @@ impl Space {
     fn is_worth_giving(&self) -> bool {
         self.free > self.pages / 10 && self.free * self.page_size >= LEAST_GIVEN
     }
+
+    /// Whether a `VACUUM` is worth its while.
+    fn is_worth_a_vacuum(&self, limits: VacuumLimits) -> bool {
+        self.free > self.pages / 4
+            && self.free * self.page_size >= limits.least_free
+            && (self.pages - self.free) * self.page_size <= limits.most_held
+    }
 }
 
 /// How giving space back went.
@@ -60,6 +107,8 @@ enum Given {
     Enough,
     /// There is more.
     Part,
+    /// The store was made anew, and its log holds all of it.
+    MadeAnew,
 }
 
 /// Give `pages` pages back at the most.
@@ -100,12 +149,13 @@ fn give_back(conn: &Connection, gives_way: impl Fn() -> bool) -> Result<Given> {
     given
 }
 
-fn take_steps(conn: &Connection, gives_way: impl Fn() -> bool) -> rusqlite::Result<Given> {
+fn can_shrink(conn: &Connection) -> rusqlite::Result<bool> {
     const INCREMENTAL: i64 = 2;
     let kind: i64 = conn.pragma_query_value(None, "auto_vacuum", |row| row.get(0))?;
-    if kind != INCREMENTAL {
-        return Ok(Given::Enough);
-    }
+    Ok(kind == INCREMENTAL)
+}
+
+fn take_steps(conn: &Connection, gives_way: impl Fn() -> bool) -> rusqlite::Result<Given> {
     let started = Instant::now();
     let mut steps = 0;
     while Space::of(conn)?.is_worth_giving() {
@@ -119,6 +169,141 @@ fn take_steps(conn: &Connection, gives_way: impl Fn() -> bool) -> rusqlite::Resu
         }
     }
     Ok(Given::Enough)
+}
+
+/// Make an older store anew, so that its file can shrink from then on, if it
+/// is worth it and `room` finds enough on the disks. `gives_way` stops it.
+fn make_anew(
+    conn: &mut Connection,
+    path: &Path,
+    limits: VacuumLimits,
+    gives_way: impl Fn() -> bool + Send + 'static,
+    room: impl Fn(&Path) -> Option<u64>,
+) -> Result<Given> {
+    let space = Space::of(conn)?;
+    if !space.is_worth_a_vacuum(limits) || gives_way() || was_stopped_lately(path) {
+        return Ok(Given::Enough);
+    }
+    // SQLite asks for up to twice the store's size. The copy goes to the
+    // folder for temporary files, which can be on another disk.
+    let needed = (space.pages * space.page_size).unsigned_abs() * 2;
+    let has_room = |folder: &Path| room(folder).is_some_and(|room| room >= needed);
+    let (Some(folder), Some(temporary)) = (path.parent(), temporary_folder()) else {
+        return Ok(Given::Enough);
+    };
+    if !has_room(folder) || !has_room(&temporary) {
+        return Ok(Given::Enough);
+    }
+
+    conn.progress_handler(PROGRAM_STEPS, Some(gives_way))?;
+    // The log is taken in afterwards, by a connection of its own.
+    let made = conn
+        .execute_batch("PRAGMA wal_autocheckpoint = 0; PRAGMA auto_vacuum = INCREMENTAL; VACUUM;");
+    conn.progress_handler(0, None::<fn() -> bool>)?;
+    let _ = conn.release_memory();
+    let Err(error) = made else {
+        return Ok(Given::MadeAnew);
+    };
+    conn.pragma_update(None, "wal_autocheckpoint", LOG_TAKEN_IN_AT)?;
+    not_made_anew().insert(path.to_owned(), Instant::now());
+    if error.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted) {
+        return Ok(Given::Enough);
+    }
+    let error = CoreError::from(error);
+    if repair::out_of_room(&error) {
+        let _ = cut_log(conn);
+    }
+    Err(error)
+}
+
+fn not_made_anew() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, Instant>> {
+    NOT_MADE_ANEW.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn was_stopped_lately(path: &Path) -> bool {
+    not_made_anew()
+        .get(path)
+        .is_some_and(|stopped| stopped.elapsed() < TRIES_AGAIN_AFTER)
+}
+
+/// The folder SQLite puts temporary files in: the first of these it may
+/// write to.
+#[cfg(unix)]
+fn temporary_folder() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let named = ["SQLITE_TMPDIR", "TMPDIR"].map(std::env::var_os);
+    let usual = ["/var/tmp", "/usr/tmp", "/tmp", "."];
+    named
+        .into_iter()
+        .flatten()
+        .map(PathBuf::from)
+        .chain(usual.map(PathBuf::from))
+        .find(|folder| {
+            let Ok(name) = std::ffi::CString::new(folder.as_os_str().as_bytes()) else {
+                return false;
+            };
+            // SAFETY: The name ends with a zero and lives through the call.
+            let writable = unsafe {
+                libc::faccessat(libc::AT_FDCWD, name.as_ptr(), libc::W_OK | libc::X_OK, 0) == 0
+            };
+            writable && folder.is_dir()
+        })
+}
+
+#[cfg(windows)]
+fn temporary_folder() -> Option<PathBuf> {
+    Some(std::env::temp_dir())
+}
+
+/// How many bytes this user can still write to the disk `folder` is on.
+#[cfg(unix)]
+fn free_room(folder: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;
+    let mut disk = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: The name ends with a zero, and the call fills in what it is
+    // given when it returns 0.
+    let disk = unsafe {
+        if libc::statvfs(name.as_ptr(), disk.as_mut_ptr()) != 0 {
+            return None;
+        }
+        disk.assume_init()
+    };
+    // Their types differ between the systems.
+    #[allow(clippy::unnecessary_cast)]
+    let room = (disk.f_bavail as u64).saturating_mul(disk.f_frsize as u64);
+    Some(room)
+}
+
+#[cfg(windows)]
+fn free_room(folder: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let name: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+    let mut room = 0;
+    // SAFETY: The name ends with a zero, and the call writes to `room` alone.
+    let known = unsafe {
+        GetDiskFreeSpaceExW(
+            name.as_ptr(),
+            &mut room,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    (known != 0).then_some(room)
+}
+
+/// Take the log of the store at `path` into its file on a connection of its
+/// own, which keeps nobody from writing, and return how many of its pages
+/// have to wait for someone who reads.
+fn take_log_in_apart(path: &Path) -> Result<i64> {
+    // A rebuild has the files to itself, and waits for this.
+    let _alone = repair::alone_with(path);
+    let there = OpenFlags::default() & !OpenFlags::SQLITE_OPEN_CREATE;
+    let conn = Connection::open_with_flags(path, there)?;
+    let waiting = take_log_in(&conn);
+    close_connection(conn, path);
+    Ok(waiting?)
 }
 
 /// Whether the file is much longer than the store in it.
@@ -141,6 +326,14 @@ impl Db {
     /// the system may stop the app there and asking again would only keep it
     /// awake. A store without an open connection is left alone.
     pub(crate) async fn give_space_back(&self, front: watch::Receiver<bool>) -> Result<bool> {
+        self.give_space_back_within(LIMITS, front).await
+    }
+
+    async fn give_space_back_within(
+        &self,
+        limits: VacuumLimits,
+        front: watch::Receiver<bool>,
+    ) -> Result<bool> {
         if self.cache_usage().await?.is_empty() {
             return Ok(false);
         }
@@ -151,15 +344,44 @@ impl Db {
         let still_in_front = front.clone();
         let (given, too_long) = db
             .call(writer, move |conn| {
-                let gives_way = || someone_waits(&queue) || !*front.borrow();
-                let given = give_back(conn, gives_way)?;
+                let gives_way = move || someone_waits(&queue) || !*front.borrow();
+                let given = if can_shrink(conn)? {
+                    give_back(conn, gives_way)?
+                } else {
+                    make_anew(conn, &path, limits, gives_way, free_room)?
+                };
                 Ok((given, given == Given::Enough && is_too_long(conn, &path)?))
             })
             .await?;
-        if too_long {
+        if given == Given::MadeAnew {
+            let taken_in = db.take_long_log_in().await;
+            // From here on the writer takes the log in again as it writes.
+            db.call(writer, |conn| {
+                Ok(conn.pragma_update(None, "wal_autocheckpoint", LOG_TAKEN_IN_AT)?)
+            })
+            .await?;
+            taken_in?;
+        }
+        if too_long || given == Given::MadeAnew {
             db.shorten_file().await?;
         }
         Ok(given == Given::Part && *still_in_front.borrow())
+    }
+
+    /// Take in the log of a store that was made anew while others go on
+    /// writing.
+    async fn take_long_log_in(&self) -> Result<()> {
+        for _ in 0..TRIES_TO_TAKE_IN {
+            let path = self.path.clone();
+            let waiting = tokio::task::spawn_blocking(move || take_log_in_apart(&path))
+                .await
+                .map_err(|error| CoreError::Other(error.to_string()))??;
+            if waiting <= LONGEST_WAITING_LOG {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        Ok(())
     }
 
     /// Cut the file where the store in it ends. SQLite does that as it takes
@@ -173,9 +395,15 @@ impl Db {
             Self::on_connection(reader, Command::Release).await?;
         }
         self.call(writer, |conn| {
-            // SQLite looks at the file's length only with something to take in.
-            step(conn, 1)?;
-            take_log_in(conn)?;
+            // SQLite looks at the file's length only with something to take
+            // in, such as the page that has this number.
+            let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            conn.pragma_update(None, "user_version", version)?;
+            if take_log_in(conn)? == 0 {
+                // The log's own file is as long as it ever was, too. Whoever
+                // reads now keeps it from being cut, until another time.
+                let _ = cut_log(conn);
+            }
             Ok(())
         })
         .await
@@ -246,6 +474,24 @@ mod tests {
         drop(Db::open(&path).unwrap());
         let mut conn = open_connection(&path, StoreKind::Mail).unwrap();
         use_and_delete(&mut conn).unwrap();
+        (path, conn)
+    }
+
+    /// Has a store of the tests' size count as worth it.
+    const SMALL: VacuumLimits = VacuumLimits {
+        least_free: 20_000_000,
+        most_held: 100_000_000,
+    };
+
+    fn enough_room(_: &Path) -> Option<u64> {
+        Some(u64::MAX)
+    }
+
+    /// An older store and a connection to it as its writer has.
+    async fn older_store_alone(directory: &tempfile::TempDir) -> (PathBuf, Connection) {
+        let (path, db) = older_store(directory).await;
+        drop(db);
+        let conn = open_connection(&path, StoreKind::Mail).unwrap();
         (path, conn)
     }
 
@@ -437,6 +683,202 @@ mod tests {
         .unwrap();
     }
 
+    #[test]
+    fn a_vacuum_is_worth_it_within_its_limits() {
+        // Of 4,096 bytes each, as every store's pages are.
+        let worth = |pages, free| {
+            let page_size = 4_096;
+            Space {
+                page_size,
+                pages,
+                free,
+            }
+            .is_worth_a_vacuum(LIMITS)
+        };
+        assert!(worth(728_236, 540_273));
+        assert!(worth(97_000, 24_500), "just over a quarter and 100 MB");
+        assert!(!worth(100_000, 24_500), "less than a quarter");
+        assert!(!worth(30_000, 24_000), "less than 100 MB");
+        assert!(worth(900_000, 412_000), "just under 2 GB of content");
+        assert!(!worth(900_000, 411_000), "more than 2 GB of content");
+    }
+
+    #[tokio::test]
+    async fn an_older_store_is_made_anew_and_can_shrink_from_then_on() {
+        let directory = tempfile::tempdir().unwrap();
+        let (path, db) = older_store(&directory).await;
+        let before = length(&path);
+        assert!(!db.give_space_back_within(SMALL, front(true)).await.unwrap());
+        let after = length(&path);
+        assert!(after < before / 2, "{before} bytes became {after}");
+        assert_eq!(length(&beside(&path, "-wal")), 0);
+        db.write(|conn| {
+            assert_eq!(kind(conn), 2);
+            assert_eq!(free(conn), 0);
+            assert_whole(conn);
+            let at: i64 = conn.pragma_query_value(None, "wal_autocheckpoint", |row| row.get(0))?;
+            assert_eq!(at, LOG_TAKEN_IN_AT);
+            conn.execute_batch("DROP TABLE space_probe")?;
+            use_and_delete(conn)
+        })
+        .await
+        .unwrap();
+        let before = length(&path);
+        give_all(&db).await;
+        assert!(length(&path) < before);
+    }
+
+    #[tokio::test]
+    async fn making_a_store_anew_stops_for_other_work_and_waits_a_while() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let directory = tempfile::tempdir().unwrap();
+        let (path, mut conn) = older_store_alone(&directory).await;
+        // The first look is the one before it starts.
+        let looks = std::sync::Arc::new(AtomicU32::new(0));
+        let seen = looks.clone();
+        let gives_way = move || seen.fetch_add(1, Ordering::Relaxed) >= 5;
+        let given = make_anew(&mut conn, &path, SMALL, gives_way, enough_room).unwrap();
+        assert_eq!(given, Given::Enough);
+        assert_eq!(looks.load(Ordering::Relaxed), 6, "it had begun");
+        assert_eq!(kind(&conn), 0);
+        assert_whole(&conn);
+
+        let mut again = || make_anew(&mut conn, &path, SMALL, || false, enough_room).unwrap();
+        assert_eq!(again(), Given::Enough);
+        not_made_anew().remove(&path);
+        assert_eq!(again(), Given::MadeAnew);
+    }
+
+    #[tokio::test]
+    async fn an_older_store_is_not_made_anew_while_the_app_is_not_in_front() {
+        let directory = tempfile::tempdir().unwrap();
+        let (_, db) = older_store(&directory).await;
+        assert!(
+            !db.give_space_back_within(SMALL, front(false))
+                .await
+                .unwrap()
+        );
+        assert_eq!(db.write(|conn| Ok(kind(conn))).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn making_a_store_anew_needs_room_in_both_places() {
+        let directory = tempfile::tempdir().unwrap();
+        let (path, mut conn) = older_store_alone(&directory).await;
+        let folder = directory.path().to_owned();
+        let temporary = temporary_folder().unwrap();
+        assert_ne!(folder, temporary);
+        let needed = 2 * length(&path) as u64;
+        for full in [&folder, &temporary] {
+            let room = |asked: &Path| Some(needed - u64::from(asked == full));
+            let given = make_anew(&mut conn, &path, SMALL, || false, room).unwrap();
+            assert_eq!(given, Given::Enough, "no room in {}", full.display());
+            assert_eq!(kind(&conn), 0);
+        }
+        let room = |_: &Path| Some(needed);
+        let given = make_anew(&mut conn, &path, SMALL, || false, room).unwrap();
+        assert_eq!(given, Given::MadeAnew);
+        assert!(free_room(&folder).is_some_and(|room| room > 0));
+        assert_eq!(free_room(&folder.join("missing")), None);
+    }
+
+    /// Whoever reads the store goes on seeing it as it was, and what is
+    /// written before the log is taken in stays.
+    #[tokio::test]
+    async fn a_store_made_anew_is_read_and_written_meanwhile() {
+        let directory = tempfile::tempdir().unwrap();
+        let (path, mut conn) = older_store_alone(&directory).await;
+        let reader = open_connection(&path, StoreKind::Mail).unwrap();
+        reader.execute_batch("BEGIN").unwrap();
+        let before = free(&reader);
+        let given = make_anew(&mut conn, &path, SMALL, || false, enough_room).unwrap();
+        assert_eq!(given, Given::MadeAnew);
+        assert_eq!(free(&reader), before);
+        assert_whole(&reader);
+
+        conn.execute("INSERT INTO older VALUES (7)", []).unwrap();
+        assert!(take_log_in_apart(&path).unwrap() > LONGEST_WAITING_LOG);
+        assert_whole(&reader);
+        reader.execute_batch("COMMIT").unwrap();
+        assert_eq!(take_log_in_apart(&path).unwrap(), 0);
+        for conn in [&reader, &conn] {
+            assert_whole(conn);
+            let written: i64 = conn
+                .query_row("SELECT id FROM older", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(written, 7);
+        }
+        assert!(!is_too_long(&conn, &path).unwrap());
+    }
+
+    /// What is on the disk during the copying, and before the log is taken
+    /// in, is what a killed app leaves there.
+    #[tokio::test]
+    async fn a_store_is_whole_when_the_app_is_killed_as_it_is_made_anew() {
+        let directory = tempfile::tempdir().unwrap();
+        let (path, mut conn) = older_store_alone(&directory).await;
+        let copy = |from: &Path, to: &Path| {
+            std::fs::copy(from, to).unwrap();
+            std::fs::copy(beside(from, "-wal"), beside(to, "-wal")).unwrap();
+        };
+        let during = directory.path().join("during.db");
+        let after = directory.path().join("after.db");
+        let (from, to) = (path.clone(), during.clone());
+        let looks = std::cell::Cell::new(0);
+        let gives_way = move || {
+            looks.set(looks.get() + 1);
+            if looks.get() == 6 {
+                copy(&from, &to);
+            }
+            false
+        };
+        let given = make_anew(&mut conn, &path, SMALL, gives_way, enough_room).unwrap();
+        assert_eq!(given, Given::MadeAnew);
+        copy(&path, &after);
+        for (left, is) in [(&during, 0), (&after, 2)] {
+            let db = Db::open(left).unwrap();
+            db.write(move |conn| {
+                assert_eq!(kind(conn), is);
+                assert_whole(conn);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn an_older_store_is_whole_when_it_is_backed_up_or_rebuilt_meanwhile() {
+        let directory = tempfile::tempdir().unwrap();
+        let at = |name: &str| directory.path().join(name);
+        let (path, mail) = older_store(&directory).await;
+        let calendar = Db::open_calendar(&at("calendar.db")).unwrap();
+        let files = Db::open_files(&at("files.db")).unwrap();
+        let backup = at("backup");
+        let (made, given) = tokio::join!(
+            snapshot::create(&mail, &calendar, &files, None, &backup),
+            mail.give_space_back_within(SMALL, front(true)),
+        );
+        given.unwrap();
+        let made = made.unwrap();
+        assert_whole(&Connection::open(backup.join(made.mail.file)).unwrap());
+
+        not_made_anew().remove(&path);
+        let (rebuilt, given) = tokio::join!(
+            mail.rebuild(),
+            mail.give_space_back_within(SMALL, front(true)),
+        );
+        given.unwrap();
+        assert!(matches!(rebuilt.unwrap(), Rebuild::Whole(_)));
+        mail.write(|conn| {
+            assert_eq!(kind(conn), 2);
+            assert_whole(conn);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
     #[tokio::test]
     async fn a_backup_made_meanwhile_is_whole() {
         let directory = tempfile::tempdir().unwrap();
@@ -560,5 +1002,33 @@ mod tests {
         assert!(!Space::of(&conn).unwrap().is_worth_giving());
         assert_whole(&conn);
         assert!(!is_too_long(&conn, &path).unwrap());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_full_disk_leaves_an_older_store_as_it_was() {
+        full_disk::prepare();
+        let directory = tempfile::tempdir().unwrap();
+        let (path, mut conn) = older_store_alone(&directory).await;
+        let before = free(&conn);
+        // Full from the start, and full once the copying has begun.
+        for looks_until_full in [1, 6] {
+            let looks = std::cell::Cell::new(0);
+            let gives_way = move || {
+                looks.set(looks.get() + 1);
+                full_disk::FULL.set(looks.get() >= looks_until_full);
+                false
+            };
+            let made = make_anew(&mut conn, &path, SMALL, gives_way, enough_room);
+            full_disk::FULL.set(false);
+            assert!(repair::out_of_room(&made.unwrap_err()));
+            assert_eq!(free(&conn), before);
+            assert_eq!(kind(&conn), 0);
+            assert_whole(&conn);
+            not_made_anew().remove(&path);
+        }
+        let given = make_anew(&mut conn, &path, SMALL, || false, enough_room).unwrap();
+        assert_eq!(given, Given::MadeAnew);
+        assert_whole(&conn);
     }
 }
