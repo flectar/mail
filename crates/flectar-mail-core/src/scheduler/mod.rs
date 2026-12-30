@@ -624,8 +624,9 @@ mod tests {
     /// check that brings on the next.
     #[tokio::test]
     async fn a_reply_reminder_comes_at_its_time_and_then_rests() {
-        let start = Instant::now();
         let fixture = scheduler().await;
+        // Measure the scheduler, excluding creation and seeding of the store.
+        let start = Instant::now();
         let db = &fixture.ctx.db;
         let mut events = fixture.ctx.bus.subscribe();
         let at = now_ms() + 400;
