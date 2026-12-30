@@ -79,17 +79,28 @@ impl Gpg {
         if input.is_some_and(|data| data.len() > MAX_CRYPTO_BYTES) {
             return Err(error("Message exceeds the 100 MiB OpenPGP limit"));
         }
-        match self.call(args, input).await? {
+        match self.call(true, args, input).await? {
             Call::Done(data, status) => Ok((data, status)),
+            // GnuPG makes its folder the first time it runs, but never with
+            // --no-options. Without the folder there are no options yet.
+            Call::Failed(status) if no_home(&status) => {
+                self.call(false, &["--list-keys".into()], None).await?;
+                match self.call(true, args, input).await? {
+                    Call::Done(data, status) => Ok((data, status)),
+                    Call::Failed(status) => Err(error(failure(&status))),
+                }
+            }
             Call::Failed(status) => Err(error(failure(&status))),
         }
     }
 
-    async fn call(&self, args: &[String], input: Option<&[u8]>) -> Result<Call> {
+    async fn call(&self, no_options: bool, args: &[String], input: Option<&[u8]>) -> Result<Call> {
         let status_file = tempfile::NamedTempFile::new()?;
         let mut cmd = tokio::process::Command::new("gpg");
+        if no_options {
+            cmd.arg("--no-options");
+        }
         cmd.args([
-            "--no-options",
             "--batch",
             "--yes",
             "--no-auto-key-retrieve",
@@ -951,6 +962,14 @@ fn error_codes(status: &str) -> impl Iterator<Item = (u32, u32)> + '_ {
     })
 }
 
+/// GnuPG's folder isn't there (GPG_ERR_ENOENT for the keyring in it).
+fn no_home(status: &str) -> bool {
+    status
+        .lines()
+        .any(|line| line.starts_with("[GNUPG:] ERROR add_keyblock_resource "))
+        && error_codes(status).any(|(_, code)| code == 0x8000 | 81)
+}
+
 /// What to say of a call that failed. GnuPG's own messages can hold names,
 /// addresses and files, so only its codes are read.
 fn failure(status: &str) -> &'static str {
@@ -1201,6 +1220,26 @@ mod tests {
             let status = format!("{status}{exit}");
             assert!(failure(&status).starts_with(said), "{status}");
         }
+    }
+
+    /// GnuPG leaves its folder to be made when it runs with --no-options.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_first_use_makes_the_folder_of_gnupg() {
+        let parent = tempfile::tempdir().unwrap();
+        let home = parent.path().join(".gnupg");
+        let gpg = Gpg {
+            home: Some(home.clone()),
+        };
+        let keys = gpg.list_keys(false).await;
+        let _ = std::process::Command::new("gpgconf")
+            .arg("--homedir")
+            .arg(&home)
+            .args(["--kill", "all"])
+            .status();
+        // A line on the trust database can stand there without any key.
+        assert!(!keys.unwrap().contains("pub:"));
+        assert!(home.is_dir());
     }
 
     #[test]
