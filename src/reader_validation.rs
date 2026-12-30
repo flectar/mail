@@ -1454,7 +1454,7 @@ fn a_message_shows_as_text_only_while_its_reader_is_too_narrow() {
                 let mut pixels = vec![Rgb8Pixel::default(); (width * height) as usize];
                 r.render(&mut pixels, width as usize);
             });
-            std::thread::sleep(Duration::from_millis(60));
+            std::thread::sleep(Duration::from_millis(100));
             slint::platform::update_timers_and_animations();
         }
     };
@@ -1494,6 +1494,29 @@ fn a_message_shows_as_text_only_while_its_reader_is_too_narrow() {
     resize(width - 440, height - 200);
     as_text("lower");
     assert_eq!(asked.get(), 1, "a lower reader is no other width");
+    // While the window's edge is dragged, nothing is tried until it rests. A
+    // step that took too long on a busy machine is a rest, so it drags again.
+    let dragged = (0..20).any(|_| {
+        let before = asked.get();
+        let mut longest = Duration::ZERO;
+        for step in 0..10 {
+            let begun = Instant::now();
+            let size = slint::PhysicalSize::new(width - 441 - step, height);
+            view.app.window().set_size(size);
+            slint::platform::update_timers_and_animations();
+            std::thread::sleep(Duration::from_millis(20));
+            longest = longest.max(begun.elapsed());
+        }
+        let tried = asked.get() - before;
+        resize(width - 450, height);
+        longest < Duration::from_millis(75) && {
+            assert_eq!(tried, 0, "nothing is tried during a drag");
+            assert_eq!(asked.get(), before + 1, "it is tried once it rests");
+            true
+        }
+    });
+    assert!(dragged, "no drag was quick enough");
+    as_text("dragged");
     resize(width, height);
     rendered("wide again");
 

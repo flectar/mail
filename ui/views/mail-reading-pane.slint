@@ -2009,9 +2009,15 @@ export component MailReadingPane inherits FocusScope {
         }
     }
     private property <bool> width-pending: false;
-    changed email-viewport-width => { root.viewport-pending = true; root.width-pending = true; }
+    changed email-viewport-width => {
+        root.viewport-pending = true;
+        root.width-pending = true;
+        // Such a message is laid out from the start each time, so another try
+        // waits until the width rests.
+        if EmailReader.unshown { viewport-timer.restart(); }
+    }
     changed email-viewport-height => { root.viewport-pending = true; }
-    Timer { interval: 50ms; running: root.viewport-pending; triggered => {
+    viewport-timer := Timer { interval: EmailReader.unshown ? 150ms : 50ms; running: root.viewport-pending; triggered => {
         root.viewport-pending = false;
         if EmailReader.available { root.report-email-scroll(); EmailReader.command("viewport"); }
         // The sender's styles for another width may be ones it can draw.
