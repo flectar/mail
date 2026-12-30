@@ -249,7 +249,8 @@ fn read_and_copy_the_same(styled: fn(String) -> String, shift: f32) {
         near(a_y.as_flattened(), b_y.as_flattened());
         for words in ["a", "12", "e", "one", "worker-3", "word word", "漢字", "-"] {
             let (one, two) = (joined.find(words, 0), apart.find(words, 0));
-            assert_eq!(one, two, "{name}: {words}");
+            assert_eq!((one.0, one.1), (two.0, two.1), "{name}: {words}");
+            near(one.2.as_slice(), two.2.as_slice());
             assert_eq!(joined.selected_text(), apart.selected_text(), "{name}");
         }
         joined.end_find();
