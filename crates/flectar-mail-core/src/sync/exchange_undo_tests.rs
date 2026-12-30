@@ -622,3 +622,25 @@ async fn mail_on_its_way_to_a_folder_deleted_here_is_back_where_it_was() {
         assert_eq!(mailbox.items_in("f-inbox").len(), there.len());
     }
 }
+
+/// Another device deletes the folder that a move is to take a message out of,
+/// and the message with it. Undo has nowhere to put it back, and the next sync
+/// finds that it is gone.
+#[tokio::test]
+async fn undo_of_a_move_out_of_a_folder_that_is_gone_leaves_it_to_the_sync() {
+    let mailbox = Mailbox::new();
+    mailbox.add_folder("f-archive", ROOT, "Archive");
+    mailbox.add_folder("f-trips", ROOT, "Trips");
+    mailbox.add_item(Mail::message("m-1", "f-trips", "Plan", &ago(1)));
+    let mut fixture = fixture(&mailbox).await;
+    let id = fixture.first().await;
+    let archive = fixture.folder_id("Archive").await;
+    fixture.act(id, ActionKind::Move, Some(archive)).await;
+    fixture.later("move").await;
+    mailbox.delete_folder("f-trips");
+    fixture.pass().await;
+    assert!(fixture.undo().await);
+    assert!(fixture.waiting().await.is_empty());
+    fixture.pass().await;
+    assert!(fixture.messages().await.is_empty());
+}

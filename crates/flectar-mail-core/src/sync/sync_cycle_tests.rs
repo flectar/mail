@@ -7877,6 +7877,45 @@ async fn mail_of_refused_moves_is_found_in_the_renamed_folder() {
     }
 }
 
+/// Another device renames the folder that a move is to take mail out of, and
+/// the user takes the move back while it waits. The mail isn't put into the old
+/// folder, which is hidden. It waits to be found in the renamed one.
+#[tokio::test]
+async fn undo_of_a_move_out_of_a_renamed_folder_looks_for_the_mail() {
+    for tried in [false, true] {
+        let (_dir, ctx, config, _) = deleted_mail_context(1).await;
+        let account_id = config.id;
+        let (folders, message_id, moves) = moved_twice(&ctx, account_id).await;
+        let shown = folders[1].id;
+        let undone = ctx.db.write(move |conn| {
+            conn.execute("DELETE FROM pending_actions WHERE id = ?1", [moves[1]])?;
+            conn.execute("UPDATE messages SET folder_id = ?1", [shown])?;
+            if tried {
+                repo::actions::note_may_have_run(conn, moves[0])?;
+            }
+            let id = repo::folders::upsert(conn, account_id, "Journeys", Some("/"), None)?;
+            let listed = ["INBOX", "Projects", "Later", "Journeys"].map(str::to_owned);
+            repo::folders::mark_missing_on_server(conn, account_id, &listed.into())?;
+            assert!(crate::revert_actions(conn, &moves[..1])?.any);
+            assert!(repo::actions::waiting_on(conn, message_id)?.is_empty());
+            let waits = "SELECT relink_pending FROM messages WHERE id = ?1";
+            let waits: bool = conn.query_row(waits, [message_id], |row| row.get(0))?;
+            assert!(waits, "tried: {tried}");
+            Ok(repo::folders::get(conn, id)?.unwrap())
+        });
+        let renamed = undone.await.unwrap();
+        let [(id, folder, uid, ..)] = messages_here(&ctx).await[..] else {
+            panic!("one message");
+        };
+        assert_eq!((id, folder, uid), (message_id, shown, None));
+        found_in(&ctx, &config, &renamed).await;
+        let [(id, folder, uid, ..)] = messages_here(&ctx).await[..] else {
+            panic!("one message");
+        };
+        assert_eq!((id, folder, uid), (message_id, renamed.id, Some(5)));
+    }
+}
+
 /// The folder that mail is on its way to is gone from an IMAP server. The mail
 /// is shown where the server has it, with the marks that wait. A move the
 /// server may have made leaves that to the next sync, and one out of the folder
