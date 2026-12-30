@@ -394,7 +394,7 @@ fn found_in_root(tree: &mut Tree, root: &Node) -> Vec<Found> {
         mut folders,
         mut own,
         ..
-    } = find(tree, root.children(), 0, false);
+    } = find(tree, root.children(), 0, Scan::Folder);
     if own.has_mail() {
         own.name = root.name.clone();
         folders.insert(0, own);
@@ -424,7 +424,7 @@ impl Level {
 /// nested folders in the ordinary scan, even alongside deliveries.
 /// An empty file is no delivery. It can be the mailbox of a folder without
 /// messages, so without the name of a delivery it stays in the scan too.
-fn take_deliveries(tree: &mut Tree, nodes: &mut Vec<&Node>, parent: &mut Found) {
+fn take_deliveries(tree: &mut Tree, directory: &str, nodes: &mut Vec<&Node>, parent: &mut Found) {
     nodes.retain(|child| {
         let NodeKind::File { location, size } = &child.kind else {
             return true;
@@ -432,14 +432,19 @@ fn take_deliveries(tree: &mut Tree, nodes: &mut Vec<&Node>, parent: &mut Found) 
         if child.name.starts_with('.') {
             return false;
         }
-        let named = delivery_name(&child.name);
+        let loose = has_extension(&child.name, "eml") || has_extension(&child.name, "msg");
+        let named = loose || delivery_name(&child.name);
         if *size == 0 {
             return !named;
         }
         if !named && tree.head(location).is_ok_and(|head| is_mbox(&head)) {
             return true;
         }
-        parent.parts.push(Part::Message(location.clone()));
+        parent.parts.push(if directory == "new" && !loose {
+            Part::NewDelivery(location.clone())
+        } else {
+            Part::Message(location.clone())
+        });
         parent.size += size;
         false
     });
@@ -447,11 +452,7 @@ fn take_deliveries(tree: &mut Tree, nodes: &mut Vec<&Node>, parent: &mut Found) 
 
 /// Avoid opening each message in a Maildir. Thunderbird uses timestamps;
 /// other stores use a timestamp, a unique part and the host, or add flags.
-/// A file ending in .eml or .msg is one message, as everywhere else.
 fn delivery_name(name: &str) -> bool {
-    if has_extension(name, "eml") || has_extension(name, "msg") {
-        return true;
-    }
     if strip_mbox_extension(name) != name {
         return false;
     }
@@ -462,7 +463,16 @@ fn delivery_name(name: &str) -> bool {
             .any(|marker| name.contains(marker))
 }
 
-fn find(tree: &mut Tree, mut nodes: Vec<&Node>, depth: usize, files_are_mboxes: bool) -> Level {
+#[derive(PartialEq, Eq)]
+enum Scan {
+    Folder,
+    /// Files left after taking Maildir deliveries have passed the mbox header check.
+    Mboxes,
+    /// In a Maildir's sibling .sbd, cur and new are ordinary subfolder names.
+    ThunderbirdSubfolders,
+}
+
+fn find(tree: &mut Tree, mut nodes: Vec<&Node>, depth: usize, scan: Scan) -> Level {
     let mut level = Level::default();
     if depth > MAX_DEPTH {
         return level;
@@ -480,9 +490,11 @@ fn find(tree: &mut Tree, mut nodes: Vec<&Node>, depth: usize, files_are_mboxes: 
     // tmp, which can contain unfinished deliveries at any depth.
     let mut scanned = HashMap::new();
     for name in ["cur", "new"] {
-        if let Some(folder) = folders.get(name) {
+        if scan != Scan::ThunderbirdSubfolders
+            && let Some(folder) = folders.get(name)
+        {
             let mut children = folder.children();
-            take_deliveries(tree, &mut children, &mut level.own);
+            take_deliveries(tree, name, &mut children, &mut level.own);
             scanned.insert(name, children);
         }
     }
@@ -495,16 +507,15 @@ fn find(tree: &mut Tree, mut nodes: Vec<&Node>, depth: usize, files_are_mboxes: 
     // name of its own there must not hide them.
     let has_maildir_dirs = !scanned.is_empty();
     let mut descend = |tree: &mut Tree, folder: &Node| match scanned.remove(folder.name.as_str()) {
-        Some(children) => find(tree, children, depth + 1, true),
-        None => find(tree, folder.children(), depth + 1, false),
+        Some(children) => find(tree, children, depth + 1, Scan::Mboxes),
+        None => find(tree, folder.children(), depth + 1, Scan::Folder),
     };
 
     for node in &nodes {
         let NodeKind::File { location, size } = &node.kind else {
             continue;
         };
-        // The files left by take_deliveries have already passed the header check.
-        if !files_are_mboxes {
+        if scan != Scan::Mboxes {
             if node.name.starts_with('.')
                 || NOT_MAIL.iter().any(|ext| has_extension(&node.name, ext))
             {
@@ -573,7 +584,7 @@ fn find(tree: &mut Tree, mut nodes: Vec<&Node>, depth: usize, files_are_mboxes: 
                     child.name == "mbox" && matches!(child.kind, NodeKind::File { .. })
                 })
                 .map(|index| children.remove(index));
-            let mut contents = find(tree, children, depth + 1, false);
+            let mut contents = find(tree, children, depth + 1, Scan::Folder);
             if let Some(Node {
                 kind: NodeKind::File { location, size },
                 ..
@@ -595,7 +606,13 @@ fn find(tree: &mut Tree, mut nodes: Vec<&Node>, depth: usize, files_are_mboxes: 
             if let Some(subfolders) = folders.get(sbd(&node.name).as_str())
                 && claimed.insert(subfolders.name.clone())
             {
-                contents.folders.extend(descend(tree, subfolders).folders);
+                let below = find(
+                    tree,
+                    subfolders.children(),
+                    depth + 1,
+                    Scan::ThunderbirdSubfolders,
+                );
+                contents.folders.extend(below.folders);
             }
             &node.name
         } else {

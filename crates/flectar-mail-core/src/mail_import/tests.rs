@@ -173,6 +173,34 @@ fn maildirs_are_listed_with_dovecot_and_thunderbird_subfolders() {
 }
 
 #[test]
+fn thunderbird_maildir_keeps_loose_messages_in_a_subfolder_named_new() {
+    let store = tempfile::tempdir().unwrap();
+    let loose = message("b", "Subfolder", "");
+    let files = [
+        (
+            "Inbox/cur/1700000000000",
+            message("a", "Current", "").into_bytes(),
+        ),
+        ("Inbox.sbd/new/one.eml", loose.as_bytes().to_vec()),
+        ("Inbox.sbd/new/Work.mbox", mbox(&[message("c", "Work", "")])),
+    ];
+
+    for source in scanned_both_ways(store.path(), &files) {
+        assert_eq!(paths(&source), ["Inbox", "Inbox/new", "Inbox/new/Work"]);
+        assert_eq!(source.folders[0].parts.len(), 1);
+        assert!(matches!(
+            source.folders[1].parts.as_slice(),
+            [Part::Message(_)]
+        ));
+        assert_eq!(source.folders[1].size, loose.len() as u64);
+        assert!(matches!(
+            source.folders[2].parts.as_slice(),
+            [Part::Mbox(_)]
+        ));
+    }
+}
+
+#[test]
 fn maildir_names_keep_their_literal_suffixes() {
     let store = tempfile::tempdir().unwrap();
     let root = store.path();
@@ -224,7 +252,7 @@ fn maildir_deliveries_and_mailboxes_can_share_a_folder_in_an_archive() {
     assert_eq!(source.folders[1].size, mailbox.len() as u64);
     assert!(matches!(
         source.folders[3].parts.as_slice(),
-        [Part::Message(_)]
+        [Part::NewDelivery(_)]
     ));
     assert_eq!(source.folders[3].size, delivery.len() as u64);
 }
@@ -266,12 +294,11 @@ fn an_empty_delivery_is_no_message_and_leaves_the_maildir_one() {
 }
 
 /// The files as a folder on this device, and the same in a ZIP archive.
-fn scanned_both_ways(files: &[(&str, Vec<u8>)]) -> [MailSource; 2] {
+fn scanned_both_ways(store: &Path, files: &[(&str, Vec<u8>)]) -> [MailSource; 2] {
     use std::io::Write as _;
 
-    let store = tempfile::tempdir().unwrap();
-    let root = store.path().join("Saved");
-    let path = store.path().join("Saved.zip");
+    let root = store.join("Saved");
+    let path = store.join("Saved.zip");
     let mut archive = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
     for (name, bytes) in files {
         write(&root.join(name), bytes);
@@ -291,11 +318,15 @@ fn scanned_both_ways(files: &[(&str, Vec<u8>)]) -> [MailSource; 2] {
 fn an_empty_file_with_any_name_hides_no_subfolder_of_a_maildir() {
     // A program can name its deliveries as it likes.
     let sent = message("a", "One", "").into_bytes();
-    for source in scanned_both_ways(&[
-        ("new/1700000000_0.123.host", Vec::new()),
-        (".Sent/cur/1700000001.M2.host:2,S", sent.clone()),
-        (".Work.2023/new/1700000002.M3.host", sent),
-    ]) {
+    let store = tempfile::tempdir().unwrap();
+    for source in scanned_both_ways(
+        store.path(),
+        &[
+            ("new/1700000000_0.123.host", Vec::new()),
+            (".Sent/cur/1700000001.M2.host:2,S", sent.clone()),
+            (".Work.2023/new/1700000002.M3.host", sent),
+        ],
+    ) {
         assert_eq!(
             paths(&source),
             ["Saved", "Saved/Sent", "Saved/Work", "Saved/Work/2023"]
@@ -308,12 +339,16 @@ fn an_empty_file_with_any_name_hides_no_subfolder_of_a_maildir() {
 #[test]
 fn hidden_folders_beside_mailbox_folders_called_new_and_cur_stay_out() {
     let mail = mbox(&[message("a", "One", "")]);
-    for source in scanned_both_ways(&[
-        ("new/Q1.mbox", mail.clone()),
-        ("cur/Q2.mbox", mail.clone()),
-        (".cache/Old.mbox", mail.clone()),
-        (".cache/deep/new/Old.mbox", mail),
-    ]) {
+    let store = tempfile::tempdir().unwrap();
+    for source in scanned_both_ways(
+        store.path(),
+        &[
+            ("new/Q1.mbox", mail.clone()),
+            ("cur/Q2.mbox", mail.clone()),
+            (".cache/Old.mbox", mail.clone()),
+            (".cache/deep/new/Old.mbox", mail),
+        ],
+    ) {
         assert_eq!(paths(&source), ["cur", "cur/Q2", "new", "new/Q1"]);
     }
 }
@@ -464,6 +499,91 @@ async fn messages(core: &crate::Core, account_id: i64) -> Vec<(String, String, b
         })
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn maildir_new_defaults_to_unread_in_folders_and_archives() {
+    let folder = tempfile::tempdir().unwrap();
+    let files = [
+        ("new/1.host", "Arrived", ""),
+        ("cur/2.host", "Current", ""),
+        ("new/3.host!2,FS", "Flagged", ""),
+        ("cur/4.host!2,S", "Seen", ""),
+        ("new/single.mbox", "Single", ""),
+        ("new/5.host", "Thunderbird", "X-Mozilla-Status: 0005\r\n"),
+    ]
+    .map(|(name, subject, extra)| (name, message(subject, subject, extra).into_bytes()));
+
+    for source in scanned_both_ways(folder.path(), &files) {
+        let (_directory, core) = core().await;
+        let report = import(&core, &source, Destination::Local).await;
+        let rows = messages(&core, report.account_id).await;
+        assert_eq!(
+            rows.iter()
+                .map(|(_, subject, read, starred, _)| (subject.as_str(), *read, *starred))
+                .collect::<Vec<_>>(),
+            [
+                ("Arrived", false, false),
+                ("Current", true, false),
+                ("Flagged", true, true),
+                ("Seen", true, false),
+                ("Single", false, false),
+                ("Thunderbird", true, true),
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn loose_messages_and_mboxes_in_new_keep_their_defaults_in_folders_and_archives() {
+    use crate::mime::msg::fixture::{Object, msg};
+
+    let folder = tempfile::tempdir().unwrap();
+    let outlook = |subject: &str| {
+        msg(
+            &Object::new()
+                .string(0x001A, "IPM.Note")
+                .string(0x0037, subject)
+                .string(0x1035, &format!("<{subject}@example.org>"))
+                .string(0x1000, "Saved in Outlook."),
+            &[],
+        )
+    };
+    let files = [
+        ("Saved/new/one.EML", message("a", "One", "").into_bytes()),
+        ("Saved/new/Outlook.MSG", outlook("Outlook")),
+        ("Saved/new/upload-1", outlook("Unnamed")),
+        ("Saved/new/Work.mbox", mbox(&[message("b", "Work", "")])),
+        (
+            "Inbox/cur/1700000000000",
+            message("c", "Current", "").into_bytes(),
+        ),
+        (
+            "Inbox.sbd/new/one.eml",
+            message("d", "Subfolder", "").into_bytes(),
+        ),
+    ];
+
+    for source in scanned_both_ways(folder.path(), &files) {
+        let (_directory, core) = core().await;
+        let report = import(&core, &source, Destination::Local).await;
+        let rows = messages(&core, report.account_id).await;
+        assert_eq!(rows.len(), files.len());
+        assert!(rows.iter().all(|row| row.2));
+    }
+}
+
+#[tokio::test]
+async fn loose_files_in_a_chosen_folder_named_new_keep_their_defaults() {
+    let (_directory, core) = core().await;
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().join("new");
+    write(&root.join("one.eml"), message("a", "One", ""));
+    write(&root.join("two.mbox"), mbox(&[message("b", "Two", "")]));
+    let report = import(&core, &scan_folder(&root).unwrap(), Destination::Local).await;
+    let rows = messages(&core, report.account_id).await;
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row.2));
 }
 
 #[tokio::test]
