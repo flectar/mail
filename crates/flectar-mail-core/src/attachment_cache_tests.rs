@@ -191,12 +191,24 @@ async fn a_file_in_use_goes_once_nothing_uses_it() {
 /// is deleted, and that one can have the same name.
 #[tokio::test]
 async fn a_new_attachment_with_the_number_of_a_deleted_one_keeps_its_file() {
+    keeps_its_file("photo.jpg").await;
+}
+
+/// The folder its file goes to is none that an attachment can take the name
+/// of.
+#[tokio::test]
+async fn a_new_attachment_keeps_its_file_whatever_the_name() {
+    keeps_its_file("new").await;
+    keeps_its_file(".new").await;
+}
+
+async fn keeps_its_file(name: &'static str) {
     let temp = tempfile::tempdir().unwrap();
     let (core, _, message, files) = start(temp.path()).await;
-    let (id, old) = files[1].clone();
+    let (id, old) = file(&core, message, name).await;
     let held = core.hold_attachment(id);
     delete(&core, message).await;
-    gone(&[&files[0].1]).await;
+    gone(&[&files[0].1, &files[1].1]).await;
     let (_, next) = core
         .db
         .write(|conn| {
@@ -213,15 +225,15 @@ async fn a_new_attachment_with_the_number_of_a_deleted_one_keeps_its_file() {
         .write(move |conn| {
             conn.execute(
                 "INSERT INTO attachments (id, message_id, filename, size)
-                 VALUES (?1, ?2, 'photo.jpg', 4)",
-                params![id, next],
+                 VALUES (?1, ?2, ?3, 4)",
+                params![id, next, name],
             )?;
             Ok(())
         })
         .await
         .unwrap();
     let path = core
-        .store_attachment_file(id, next, 1, Some("photo.jpg".into()), None, b"next")
+        .store_attachment_file(id, next, 1, Some(name.into()), None, b"next")
         .await
         .unwrap();
     assert_eq!(std::fs::read(&old).unwrap(), b"file", "it is in use");

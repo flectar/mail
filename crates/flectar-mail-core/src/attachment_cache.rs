@@ -26,8 +26,9 @@ use std::time::Duration;
 /// How long after the accounts have started the folders are looked through,
 /// so the first sync comes first.
 const LOOK_AFTER: Duration = Duration::from_secs(2 * 60);
-/// Where a file goes whose place is taken by one still in use.
-const NEXT_FOLDER: &str = "new";
+/// Where a file goes whose place is taken by one still in use. No attachment
+/// is stored under a name that begins with a dot.
+const NEXT_FOLDER: &str = ".new";
 /// How many attachments are looked up at once.
 const AT_ONCE: usize = 200;
 
@@ -85,6 +86,15 @@ impl AttachmentCache {
         Ok(folder)
     }
 
+    /// Keeps the file of attachment `id` until the hold is dropped.
+    pub(crate) fn hold(self: &Arc<Self>, id: i64) -> AttachmentHold {
+        *self.held().by.entry(id).or_default() += 1;
+        AttachmentHold {
+            cache: self.clone(),
+            id,
+        }
+    }
+
     /// Has the folder of attachment `id` removed if its row is gone.
     pub(crate) fn look_at(&self, id: i64) {
         self.held().gone.push(id);
@@ -123,11 +133,7 @@ impl Core {
     /// it, until the hold is dropped. Taken before the file is asked for, it
     /// leaves no moment in which the file can go.
     pub fn hold_attachment(&self, id: i64) -> AttachmentHold {
-        *self.attachment_cache.held().by.entry(id).or_default() += 1;
-        AttachmentHold {
-            cache: self.attachment_cache.clone(),
-            id,
-        }
+        self.attachment_cache.hold(id)
     }
 
     /// Keeps the file of attachment `id` until the app ends, for a caller that
