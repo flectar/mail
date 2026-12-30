@@ -92,13 +92,11 @@ impl AsyncWrite for Line {
             return Poll::Pending;
         }
         self.waited = false;
-        let all: Vec<u8> = buffers
-            .iter()
-            .flat_map(|part| part.iter().copied())
-            .collect();
-        let taken = all.len().min(self.takes);
-        self.written.extend_from_slice(&all[..taken]);
-        Poll::Ready(Ok(taken))
+        let before = self.written.len();
+        let takes = self.takes;
+        let all = buffers.iter().flat_map(|part| part.iter().copied());
+        self.written.extend(all.take(takes));
+        Poll::Ready(Ok(self.written.len() - before))
     }
 
     fn is_write_vectored(&self) -> bool {
