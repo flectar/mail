@@ -189,6 +189,9 @@ impl Gpg {
         if email.parse::<lettre::Address>().is_err() || email.starts_with('-') {
             return Err(error("Choose a valid account email address"));
         }
+        // Without its folder GnuPG can ask for the passphrase and keep the
+        // private key before it fails, so the folder has to be there first.
+        self.list_keys(false).await?;
         let (_, status) = self
             .run(
                 &[
