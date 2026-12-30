@@ -13,11 +13,12 @@
 
 use super::{Client, Session, SignIn};
 use crate::error::{CoreError, Result};
+use crate::models::AccountConfig;
 use crate::net::proxy::Owner;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,14 +26,16 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{Instant, timeout, timeout_at};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 const START: &str = "https://outlook.office.com/mail/";
 /// A token this close to its end isn't used any more. The page renews its own
 /// five minutes before the end.
 const MARGIN_MS: i64 = 4 * 60_000;
 /// How long a page without a window, and one the user signs in to, may take.
-const HIDDEN: Duration = Duration::from_secs(45);
+/// Whoever refreshes the mail waits for the first, so it is shorter than the
+/// app waits for a refresh.
+const HIDDEN: Duration = Duration::from_secs(30);
 const VISIBLE: Duration = Duration::from_secs(10 * 60);
 /// How long the browser may take to save its profile and close.
 const CLOSING: Duration = Duration::from_secs(5);
@@ -44,6 +47,23 @@ const MAX_MESSAGE: usize = 64 * 1024 * 1024;
 pub(crate) struct Identity {
     pub(crate) tenant: String,
     pub(crate) user: String,
+}
+
+/// Kept as the user name of the account.
+impl std::fmt::Display for Identity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.tenant, self.user)
+    }
+}
+
+impl Identity {
+    pub(crate) fn parse(username: &str) -> Option<Self> {
+        let (tenant, user) = username.trim().split_once('/')?;
+        (!tenant.is_empty() && !user.is_empty()).then(|| Self {
+            tenant: tenant.to_owned(),
+            user: user.to_owned(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,7 +87,7 @@ pub(crate) struct Running {
 pub(crate) trait Host: Send + Sync {
     fn open(&self, profile: &Path, hidden: bool) -> Result<Running>;
     /// Whether the mailbox opens with `session`.
-    async fn opens(&self, session: &Session) -> Result<bool>;
+    async fn opens(&self, owner: Owner, session: &Session) -> Result<bool>;
 }
 
 #[derive(Default)]
@@ -82,6 +102,7 @@ struct State {
 /// The sign-in of one account.
 pub(crate) struct Browser {
     host: Arc<dyn Host>,
+    owner: Owner,
     profile: PathBuf,
     start: String,
     state: tokio::sync::Mutex<State>,
@@ -92,6 +113,7 @@ impl Browser {
     /// sign-in is refused, so two mailboxes never mix.
     pub(crate) fn new(
         host: Arc<dyn Host>,
+        owner: Owner,
         profile: PathBuf,
         address: Option<&str>,
         identity: Option<Identity>,
@@ -107,6 +129,7 @@ impl Browser {
         }
         Ok(Self {
             host,
+            owner,
             profile,
             start: start.into(),
             state: tokio::sync::Mutex::new(State {
@@ -187,7 +210,7 @@ impl Browser {
             if expires_ms - now <= MARGIN_MS {
                 continue;
             }
-            match self.host.opens(&session).await {
+            match self.host.opens(self.owner, &session).await {
                 Ok(true) => break Ok(Some((session, expires_ms))),
                 // The page has tokens for other services too.
                 Ok(false) => {}
@@ -380,9 +403,7 @@ fn session_of(request: &Value) -> Option<Session> {
 }
 
 /// The browser of this computer.
-pub(crate) struct Installed {
-    pub(crate) owner: Owner,
-}
+pub(crate) struct Installed;
 
 /// Where a browser that can do this may be.
 #[cfg(all(unix, desktop))]
@@ -488,7 +509,128 @@ impl Host for Installed {
         ))
     }
 
-    async fn opens(&self, session: &Session) -> Result<bool> {
-        Client::opens(self.owner, session).await
+    async fn opens(&self, owner: Owner, session: &Session) -> Result<bool> {
+        Client::opens(owner, session).await
+    }
+}
+
+/// The sign-ins of the accounts. A profile takes one browser at a time, so all
+/// workers of an account share its one.
+pub(crate) struct SignIns {
+    host: Arc<dyn Host>,
+    /// Holds a profile for each account, named by its number.
+    folder: PathBuf,
+    open: std::sync::Mutex<HashMap<i64, Arc<Browser>>>,
+    /// One account is added at a time.
+    adding: tokio::sync::Mutex<()>,
+}
+
+/// A sign-in of an account that isn't stored yet.
+pub(crate) struct Added<'a> {
+    pub(crate) signed_in: SignedIn,
+    sign_ins: &'a SignIns,
+    browser: Browser,
+    _one: tokio::sync::MutexGuard<'a, ()>,
+}
+
+/// Where the profile of an account that is being added is.
+const NEW: &str = "new";
+
+impl SignIns {
+    pub(crate) fn new(host: Arc<dyn Host>, paths: &crate::config::Paths) -> Self {
+        Self {
+            host,
+            folder: paths.data_dir.join("outlook-web"),
+            open: std::sync::Mutex::default(),
+            adding: tokio::sync::Mutex::default(),
+        }
+    }
+
+    pub(crate) fn profile(&self, account_id: i64) -> PathBuf {
+        self.folder.join(account_id.to_string())
+    }
+
+    /// The sign-in of the account `config`.
+    pub(crate) fn of(&self, config: &AccountConfig) -> Result<Arc<Browser>> {
+        let mut open = self
+            .open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(browser) = open.get(&config.id) {
+            return Ok(browser.clone());
+        }
+        // An account that doesn't say whose it is could open anyone's.
+        let identity = Identity::parse(&config.username)
+            .ok_or_else(|| CoreError::Auth("the account names no mailbox to sign in to".into()))?;
+        let browser = Arc::new(Browser::new(
+            self.host.clone(),
+            config.proxy_owner(),
+            self.profile(config.id),
+            Some(&config.email),
+            Some(identity),
+        )?);
+        open.insert(config.id, browser.clone());
+        Ok(browser)
+    }
+
+    /// Has the user sign in to the mailbox of `address`, which is about to be
+    /// added.
+    pub(crate) async fn add(&self, address: &str) -> Result<Added<'_>> {
+        let one = self.adding.lock().await;
+        let profile = self.folder.join(NEW);
+        // What an account that wasn't added in the end left.
+        remove(&profile).await?;
+        let browser = Browser::new(
+            self.host.clone(),
+            Owner::App,
+            profile.clone(),
+            Some(address),
+            None,
+        )?;
+        match browser.sign_in().await {
+            Ok(signed_in) => Ok(Added {
+                signed_in,
+                sign_ins: self,
+                browser,
+                _one: one,
+            }),
+            Err(error) => {
+                let _ = remove(&profile).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Forgets the sign-in of a removed account, with its profile.
+    pub(crate) async fn remove(&self, account_id: i64) -> Result<()> {
+        self.open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&account_id);
+        remove(&self.profile(account_id)).await
+    }
+}
+
+impl Added<'_> {
+    /// Gives the sign-in to the account `config`, now that it is stored. The
+    /// session goes along: some organizations have a browser forget the
+    /// sign-in once it closes, so its profile alone wouldn't do.
+    pub(crate) async fn keep(self, config: &AccountConfig) -> Result<()> {
+        let own = self.sign_ins.of(config)?;
+        own.state.lock().await.session = self.browser.state.lock().await.session.take();
+        let kept = self.sign_ins.profile(config.id);
+        remove(&kept).await?;
+        // A stand-in browser makes no profile.
+        match tokio::fs::rename(&self.browser.profile, &kept).await {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+            _ => Ok(()),
+        }
+    }
+}
+
+async fn remove(profile: &Path) -> Result<()> {
+    match tokio::fs::remove_dir_all(profile).await {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+        _ => Ok(()),
     }
 }

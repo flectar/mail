@@ -743,7 +743,7 @@ fn put_mark_back(
     };
     if !matches!(
         repo::accounts::protocol(tx, failed.account_id)?,
-        Some(MailProtocol::Exchange | MailProtocol::Graph)
+        Some(MailProtocol::Exchange | MailProtocol::Graph | MailProtocol::Owa)
     ) {
         return Ok(None);
     }
@@ -2191,7 +2191,7 @@ async fn send_action(
     // Both Exchange transports file messages in Sent Items on the server.
     let exchange = matches!(
         config.mail_protocol,
-        MailProtocol::Exchange | MailProtocol::Graph
+        MailProtocol::Exchange | MailProtocol::Graph | MailProtocol::Owa
     );
     // A draft the Exchange server has, as one written in Outlook, is a
     // message of its own there, which goes once this one is sent.
@@ -2458,7 +2458,8 @@ async fn file_taken(ctx: &SyncCtx, account_id: i64, taken: Taken) -> Result<()> 
                 MailProtocol::Gmail
                 | MailProtocol::Jmap
                 | MailProtocol::Exchange
-                | MailProtocol::Graph => false,
+                | MailProtocol::Graph
+                | MailProtocol::Owa => false,
             };
 
             tx.execute(

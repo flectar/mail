@@ -40,8 +40,9 @@ pub enum AuthKind {
     Password,
     Oauth2,
     /// The Kerberos sign-in the computer holds, which an Exchange account
-    /// signs in with as the principal in its user name (#809). Nothing
-    /// secret is kept.
+    /// signs in with as the principal in its user name (#809), or for Outlook
+    /// on the web, the sign-in of a browser on it. The app keeps nothing
+    /// secret.
     Device,
 }
 
@@ -69,6 +70,9 @@ pub enum MailProtocol {
     /// Exchange Web Services, for the Exchange Servers organizations run
     /// themselves (#809).
     Exchange,
+    /// The service behind Outlook on the web, for mailboxes that their
+    /// organization opens nowhere else. Reading only for now.
+    Owa,
 }
 
 impl MailProtocol {
@@ -81,6 +85,7 @@ impl MailProtocol {
             Self::Local => "local",
             Self::Exchange => "exchange",
             Self::Graph => "graph",
+            Self::Owa => "owa",
         }
     }
 
@@ -93,6 +98,7 @@ impl MailProtocol {
             "local" => Some(Self::Local),
             "exchange" => Some(Self::Exchange),
             "graph" => Some(Self::Graph),
+            "owa" => Some(Self::Owa),
             _ => None,
         }
     }
@@ -103,7 +109,9 @@ impl MailProtocol {
     pub const fn has_multi_mailbox_messages(self) -> bool {
         match self {
             Self::Gmail | Self::Jmap => true,
-            Self::Imap | Self::Pop3 | Self::Local | Self::Exchange | Self::Graph => false,
+            Self::Imap | Self::Pop3 | Self::Local | Self::Exchange | Self::Graph | Self::Owa => {
+                false
+            }
         }
     }
 }
@@ -1485,7 +1493,7 @@ impl AccountConfig {
             MailProtocol::Imap | MailProtocol::Pop3 => !self.smtp_host.is_empty(),
             MailProtocol::Jmap => !self.settings.receives_only,
             MailProtocol::Gmail | MailProtocol::Exchange | MailProtocol::Graph => true,
-            MailProtocol::Local => false,
+            MailProtocol::Local | MailProtocol::Owa => false,
         }
     }
 
@@ -1507,7 +1515,8 @@ impl AccountConfig {
             | MailProtocol::Pop3
             | MailProtocol::Local
             | MailProtocol::Exchange
-            | MailProtocol::Graph => false,
+            | MailProtocol::Graph
+            | MailProtocol::Owa => false,
         }
     }
 
@@ -6215,6 +6224,7 @@ mod tests {
             MailProtocol::Local,
             MailProtocol::Exchange,
             MailProtocol::Graph,
+            MailProtocol::Owa,
         ] {
             assert_eq!(MailProtocol::parse(protocol.as_str()), Some(protocol));
         }

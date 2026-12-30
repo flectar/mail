@@ -121,6 +121,8 @@ pub(crate) struct Tree {
     /// The folders with a purpose, by their well-known names, such as
     /// `inbox`, and the root as `msgfolderroot`.
     pub(crate) known: HashMap<String, String>,
+    /// How many unread messages each folder holds, by its id.
+    pub(crate) unread: HashMap<String, i64>,
 }
 
 pub(crate) struct Client {
@@ -266,11 +268,14 @@ impl Client {
                 .session(rejected.as_ref().map(Session::token))
                 .await?;
             let wait = timeouts::for_size(timeouts::scaled(timeouts::STANDARD), body.len() as u64);
+            let origin = session.origin.as_str();
+            // Tests stand a server in for the one of this token.
+            #[cfg(test)]
+            let stand_in = crate::graph::test_server::endpoint(&session.token);
+            #[cfg(test)]
+            let origin = stand_in.as_deref().unwrap_or(origin);
             let mut request = http(self.owner)?
-                .post(format!(
-                    "{}/owa/service.svc?action={action}&app=Mail",
-                    session.origin
-                ))
+                .post(format!("{origin}/owa/service.svc?action={action}&app=Mail"))
                 .bearer_auth(&session.token)
                 .header("Action", action)
                 .header("Content-Type", "application/json; charset=utf-8")
@@ -375,6 +380,7 @@ impl Client {
             "folder:ParentFolderId",
             "folder:FolderClass",
             "folder:DistinguishedFolderId",
+            "folder:UnreadCount",
         ];
         let mut values = Vec::new();
         for _ in 0..FOLDER_PAGES {
@@ -397,11 +403,12 @@ impl Client {
                 return Err(unusable("folders"));
             };
             values.extend(page.iter().cloned());
-            match root["IncludesLastItemInRange"].as_bool() {
-                Some(true) => return tree(&values),
-                Some(false) if !page.is_empty() => {}
-                // Folders missing from the list would be taken as deleted.
-                _ => return Err(unusable("the end of the folders")),
+            if is_last(&root) {
+                return tree(&values);
+            }
+            // Folders missing from the list would be taken as deleted.
+            if page.is_empty() {
+                return Err(unusable("the end of the folders"));
             }
         }
         Err(unusable("the end of the folders"))
@@ -430,7 +437,7 @@ impl Client {
         if let Err(problem) = outcome(&messages[0]) {
             return Ok(Err(problem));
         }
-        item_page(&messages[0]).map(Ok)
+        item_page(&messages[0], state).map(Ok)
     }
 
     /// The properties of the items `ids`, all of kind `kind`, in that order.
@@ -491,7 +498,16 @@ impl Client {
     }
 }
 
-fn error(problem: Problem) -> CoreError {
+/// Why a change isn't made on the server.
+pub(crate) fn read_only() -> CoreError {
+    CoreError::ExchangeRefused(
+        "Flectar Mail only reads mail of Outlook on the web for now. Make this change there."
+            .into(),
+    )
+}
+
+/// The error for the app that `problem` stands for.
+pub(crate) fn error(problem: Problem) -> CoreError {
     problem.into_error(SERVICE)
 }
 
@@ -506,6 +522,12 @@ fn outcome(message: &Value) -> Outcome<()> {
         text: text("MessageText"),
         ..Problem::default()
     })
+}
+
+/// Whether a page is the last one. The service names that only when it is, and
+/// leaves the member out of the pages before.
+fn is_last(page: &Value) -> bool {
+    page["IncludesLastItemInRange"].as_bool() == Some(true)
 }
 
 fn text(value: &Value) -> Option<&str> {
@@ -539,6 +561,9 @@ fn tree(values: &[Value]) -> Result<Tree> {
             });
         if let Some(name) = text(&value["DistinguishedFolderId"]) {
             tree.known.insert(name.to_ascii_lowercase(), id.clone());
+        }
+        if let Some(unread) = value["UnreadCount"].as_i64() {
+            tree.unread.insert(id.clone(), unread);
         }
         tree.folders.push(TreeFolder {
             ews_id: id,
@@ -592,11 +617,9 @@ fn date_ms(value: &Value) -> Option<i64> {
 
 /// An unknown kind of change is an error: with the state behind it saved, it
 /// would never be seen again.
-fn item_page(message: &Value) -> Result<ItemPage> {
+fn item_page(message: &Value, from: Option<&str>) -> Result<ItemPage> {
     let state = text(&message["SyncState"]).ok_or_else(|| unusable("a sync state"))?;
-    let last = message["IncludesLastItemInRange"]
-        .as_bool()
-        .ok_or_else(|| unusable("the end of the changes"))?;
+    let last = is_last(message);
     let values: &[Value] = match &message["Changes"] {
         Value::Null => &[],
         Value::Object(changes) => match changes.get("Changes") {
@@ -628,12 +651,15 @@ fn item_page(message: &Value) -> Result<ItemPage> {
             "Delete" => ItemChange::Deleted { id },
             "ReadFlagChange" => ItemChange::ReadChanged {
                 id,
-                read: value["IsRead"]
-                    .as_bool()
-                    .ok_or_else(|| unusable("a read state"))?,
+                // Left out when it is false.
+                read: value["IsRead"].as_bool().unwrap_or(false),
             },
             _ => return Err(unusable("a kind of change this app knows")),
         });
+    }
+    // Asked again with the same state, it would give the same answer.
+    if !last && changes.is_empty() && from == Some(state) {
+        return Err(unusable("the end of the changes"));
     }
     Ok(ItemPage {
         state: state.to_owned(),

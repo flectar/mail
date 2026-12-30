@@ -47,7 +47,7 @@ fn failure(code: &str) -> Value {
 fn folder(id: &str, parent: &str, name: &str, class: &str, known: Option<&str>) -> Value {
     json!({
         "__type": "Folder:#Exchange", "FolderId": { "Id": id }, "ParentFolderId": { "Id": parent },
-        "DisplayName": name, "FolderClass": class, "DistinguishedFolderId": known,
+        "DisplayName": name, "FolderClass": class, "DistinguishedFolderId": known, "UnreadCount": 3,
     })
 }
 
@@ -149,6 +149,7 @@ async fn reads_every_page_of_the_folders() {
     );
     assert_eq!(tree.known["inbox"], "in");
     assert_eq!(tree.known["msgfolderroot"], "root");
+    assert_eq!(tree.unread["in"], 3);
     let requests = server.finish().await;
     assert_eq!(body(&requests[1])["Paging"]["Offset"], 2);
     assert!(
@@ -165,7 +166,7 @@ async fn reads_every_page_of_the_folders() {
 async fn an_unfinished_folder_list_is_an_error() {
     for root in [
         json!({ "Folders": [], "IncludesLastItemInRange": false }),
-        json!({ "Folders": [folder("in", "root", "Inbox", "IPF.Note", None)] }),
+        json!({ "Folders": [] }),
         json!({ "Folders": [], "IncludesLastItemInRange": true }),
         json!({}),
     ] {
@@ -187,11 +188,13 @@ async fn reads_the_changes_of_a_folder() {
         { "ChangeType": "Update", "Item": { "__type": "MeetingRequest:#Exchange", "ItemId": { "Id": "b" } } },
         { "ChangeType": "Create", "Item": { "__type": "Contact:#Exchange", "ItemId": { "Id": "c" } } },
         { "ChangeType": "ReadFlagChange", "ItemId": { "Id": "d" }, "IsRead": true },
+        { "ChangeType": "ReadFlagChange", "ItemId": { "Id": "u" } },
         { "ChangeType": "Delete", "ItemId": { "Id": "e" } },
     ]);
     let (client, mut server, _) = client(vec![
         answer(json!([success(json!({
-            "SyncState": "s2", "IncludesLastItemInRange": false, "Changes": { "Changes": changes }
+            // Only the last page says whether it is.
+            "SyncState": "s2", "Changes": { "Changes": changes }
         }))])),
         answer(json!([failure("ErrorInvalidSyncStateData")])),
     ])
@@ -224,6 +227,10 @@ async fn reads_the_changes_of_a_folder() {
                 id: "d".into(),
                 read: true
             },
+            ItemChange::ReadChanged {
+                id: "u".into(),
+                read: false
+            },
             ItemChange::Deleted { id: "e".into() },
         ]
     );
@@ -244,7 +251,7 @@ async fn changes_it_does_not_understand_are_an_error() {
         json!({ "IncludesLastItemInRange": true }),
     ] {
         let (client, _server, _) = client(vec![answer(json!([success(message)]))]).await;
-        let result = client.item_changes("in", None).await;
+        let result = client.item_changes("in", Some("s")).await;
         assert!(matches!(result, Err(CoreError::Exchange(_))), "{result:?}");
     }
 }

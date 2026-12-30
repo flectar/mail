@@ -43,6 +43,10 @@ pub(super) fn install(
 ) {
     let setup = app.global::<ExchangeSetup>();
     setup.set_available(std::env::var("FLECTAR_EXCHANGE").as_deref() == Ok("1"));
+    let own_browser = cfg!(all(unix, desktop));
+    setup.set_web_available(
+        own_browser && std::env::var("FLECTAR_OUTLOOK_WEB").as_deref() == Ok("1"),
+    );
     setup.on_answer(|send| {
         if let Some(answer) = ANSWER.take() {
             let _ = answer.send(send);
@@ -283,6 +287,53 @@ fn install_device_sign_in(
             };
             let _ = updates.send(update).await;
         });
+    });
+}
+
+/// Add the mailbox of the form's address that opens only in Outlook on the
+/// web. The user signs in in a browser window, which the app opens and closes.
+pub(super) fn add_outlook_web_account(
+    app: &AppWindow,
+    core: Option<mail::CoreMailSource>,
+    runtime: &tokio::runtime::Handle,
+    ui_tasks: &UiSender<UiTaskUpdate>,
+) {
+    let email = app.get_account_email().trim().to_owned();
+    let Some(core) = core else {
+        app.set_sync_status(UiMessage::plain(
+            "Local mail data is unavailable. Retry startup.",
+        ));
+        return;
+    };
+    app.set_sync_status(UiMessage::plain(
+        "Sign in in the browser window that opens. It closes by itself.",
+    ));
+    app.set_account_setup_in_progress(true);
+    let updates = ui_tasks.clone();
+    runtime.spawn(async move {
+        let added = core.add_owa_account(&email).await;
+        let connected = added.is_ok();
+        let update = UiTaskUpdate {
+            message: match added {
+                Ok(account) => UiMessage::detail(
+                    "Connected {}. Initial sync is running in the background.",
+                    account.email,
+                ),
+                Err(error) => setup_failed(error),
+            },
+            accounts: match connected {
+                true => core.load_account_snapshot().await.ok(),
+                false => None,
+            },
+            calendar_connections: None,
+            carddav_connections: None,
+            calendar_error: None,
+            account_removal: None,
+            clear_account_form: connected,
+            finishes_account_setup: true,
+            finishes_oauth: false,
+        };
+        let _ = updates.send(update).await;
     });
 }
 

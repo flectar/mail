@@ -4918,6 +4918,15 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Add the mailbox of `email` that opens only in Outlook on the web, once
+    /// the user signed in in the browser window this opens.
+    pub async fn add_owa_account(&self, email: &str) -> Result<Account, String> {
+        self.core
+            .add_owa_account(email)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn start_oauth_with_calendar<F>(
         &self,
         provider: Provider,

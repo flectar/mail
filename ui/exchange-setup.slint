@@ -4,6 +4,11 @@ export global ExchangeSetup {
     // Whether Exchange shows among the account types. For now it shows
     // only for testers, who start Flectar Mail with FLECTAR_EXCHANGE=1.
     in property <bool> available;
+    // Whether Outlook on the web shows among the account types, for mailboxes
+    // that their organization opens nowhere else. For now it shows only for
+    // testers, who start Flectar Mail with FLECTAR_OUTLOOK_WEB=1, on systems
+    // where the app can open a browser of its own.
+    in property <bool> web-available;
     // Autodiscover led to a site outside the email address's domain, which
     // gets the password only once the person allows it.
     in-out property <bool> question-open;

@@ -77,6 +77,7 @@ pub(crate) async fn server_id(
             .await?
             .map_err(|problem| client.refusal(problem))?,
         Mailbox::Graph(graph) => graph.sent_ids(&rfc_id).await?,
+        Mailbox::Owa(_) => return Ok(None),
     };
     // Copies of one message share its Message-ID: one alone is this one.
     let mut ids = ids.into_iter();
@@ -144,6 +145,7 @@ async fn delete_sent_draft(ctx: &SyncCtx, client: &Mailbox, action: &PendingActi
             let folder = item.folder_id.as_deref().unwrap_or("drafts");
             return graph.delete_draft(folder, id).await;
         }
+        Mailbox::Owa(_) => return Err(crate::exchange::owa::read_only()),
         Mailbox::Ews(client) => client,
     };
     match first(client.delete_items(&[id.to_owned()]).await?)? {
@@ -181,6 +183,7 @@ async fn empty_trash(
     {
         match client {
             Mailbox::Graph(graph) => graph.empty_trash().await?,
+            Mailbox::Owa(_) => return Err(crate::exchange::owa::read_only()),
             Mailbox::Ews(client) => match client.empty_folder(FolderRef::Id(&trash)).await? {
                 Ok(()) => {}
                 Err(problem) if problem.code() == FOLDER_NOT_FOUND => {}
@@ -233,6 +236,7 @@ async fn mark_folder_read(
             });
             return noted.await.and(went);
         }
+        Mailbox::Owa(_) => return Err(crate::exchange::owa::read_only()),
         Mailbox::Ews(client) => client,
     };
     let mut previous = Vec::new();
@@ -285,6 +289,7 @@ async fn read_receipt(
                 Ok(()) | Err(CoreError::NotFound(_)) => {}
                 Err(error) => return Err(error),
             },
+            Mailbox::Owa(_) => return Err(crate::exchange::owa::read_only()),
             Mailbox::Ews(client) => match client.suppress_read_receipt(&id).await? {
                 Ok(()) => {}
                 Err(problem) if matches!(problem.code(), RECEIPT_NOT_PENDING | ITEM_NOT_FOUND) => {}
@@ -306,6 +311,7 @@ async fn read_receipt(
     let nothing = || -> crate::smtp::BeforeEnd { Box::pin(async { Ok(()) }) };
     let client = match client {
         Mailbox::Graph(graph) => return graph.send(&receipt.raw, &nothing).await,
+        Mailbox::Owa(_) => return Err(crate::exchange::owa::read_only()),
         Mailbox::Ews(client) => client,
     };
     match client.send_read_receipt(&receipt.raw, &nothing).await? {
@@ -429,6 +435,7 @@ pub(crate) async fn make_folder(
 ) -> Result<TreeFolder> {
     let client = match client {
         Mailbox::Graph(graph) => return graph.create_folder(parent, name).await,
+        Mailbox::Owa(_) => return Err(crate::exchange::owa::read_only()),
         Mailbox::Ews(client) => client,
     };
     let parent = match parent {
@@ -460,6 +467,7 @@ pub(crate) async fn rename_folder(
     for_account(config, async {
         let client = match Mailbox::open(ctx, config).await? {
             Mailbox::Graph(graph) => return graph.rename_folder(id, name).await,
+            Mailbox::Owa(_) => return Err(crate::exchange::owa::read_only()),
             Mailbox::Ews(client) => client,
         };
         match client.rename_folder(id, name).await? {
@@ -477,6 +485,7 @@ pub(crate) async fn delete_folder(ctx: &SyncCtx, config: &AccountConfig, id: &st
     for_account(config, async {
         let client = match Mailbox::open(ctx, config).await? {
             Mailbox::Graph(graph) => return graph.delete_folder(id).await,
+            Mailbox::Owa(_) => return Err(crate::exchange::owa::read_only()),
             Mailbox::Ews(client) => client,
         };
         match client.delete_folder(id).await? {

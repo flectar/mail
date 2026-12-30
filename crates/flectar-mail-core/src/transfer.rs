@@ -490,7 +490,7 @@ impl crate::Core {
             MailProtocol::Pop3 | MailProtocol::Local => {
                 return Err(CoreError::NotFound("the message's original".into()));
             }
-            MailProtocol::Exchange | MailProtocol::Graph => {
+            MailProtocol::Exchange | MailProtocol::Graph | MailProtocol::Owa => {
                 self.fetch_from_exchange(run, source).await?
             }
         };
@@ -677,7 +677,8 @@ impl crate::Core {
             | MailProtocol::Jmap
             | MailProtocol::Gmail
             | MailProtocol::Exchange
-            | MailProtocol::Graph => {
+            | MailProtocol::Graph
+            | MailProtocol::Owa => {
                 match self
                     .upload_to_folder(
                         &mut run.uploads,
@@ -725,7 +726,8 @@ impl crate::Core {
             MailProtocol::Imap
             | MailProtocol::Jmap
             | MailProtocol::Exchange
-            | MailProtocol::Graph => {
+            | MailProtocol::Graph
+            | MailProtocol::Owa => {
                 let account_id = source.account_id;
                 let queued = self
                     .db

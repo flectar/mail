@@ -278,7 +278,7 @@ impl OnExchange<'_> {
     async fn run(&mut self) -> Result<()> {
         let (db, account_id) = (&self.turn.ctx.db, self.turn.config.id);
         let (on_graph, most) = match self.client {
-            Mailbox::Ews(_) => (false, CHANGED_MOST),
+            Mailbox::Ews(_) | Mailbox::Owa(_) => (false, CHANGED_MOST),
             Mailbox::Graph(_) => (true, BATCH_MOST),
         };
         loop {
@@ -375,6 +375,7 @@ impl OnExchange<'_> {
                 })
             }
             Mailbox::Graph(graph) => graph.message_parents(&ids).await,
+            Mailbox::Owa(_) => Err(crate::exchange::owa::read_only()),
         };
         let known: Vec<Result<Option<String>>> = match known {
             Ok(known) => known,
@@ -446,7 +447,7 @@ impl OnExchange<'_> {
             };
             let wanted = ids.into_iter().map(|id| (id, ItemKind::Message));
             let wanted = wanted.collect::<Vec<_>>();
-            let items = read_items(client, &wanted).await?;
+            let items = read_items(client.as_ref(), &wanted).await?;
             // It can be one of those that didn't fit or can't be read.
             if wanted.len() >= SAME_ID_MOST || items.len() < wanted.len() {
                 return Ok(Place::Unknown);
@@ -665,6 +666,11 @@ impl OnExchange<'_> {
         match self.client {
             Mailbox::Ews(client) => over_ews(client, change, mail).await,
             Mailbox::Graph(graph) => self.over_graph(graph, change, mail).await,
+            // Each fails for good, so that nothing is tried again and again.
+            Mailbox::Owa(_) => Ok(mail
+                .iter()
+                .map(|_| Outcome::Failed(crate::exchange::owa::read_only()))
+                .collect()),
         }
     }
 

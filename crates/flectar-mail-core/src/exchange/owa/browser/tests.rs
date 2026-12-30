@@ -104,12 +104,26 @@ impl Host for Stand {
         })
     }
 
-    async fn opens(&self, session: &Session) -> Result<bool> {
+    async fn opens(&self, _owner: Owner, session: &Session) -> Result<bool> {
         Ok(self.good.iter().any(|token| token == session.token()))
     }
 }
 
-fn token(user: &str, minutes: i64, mark: &str) -> String {
+/// A browser that opens as often as `signed_in` has entries, signed in as the
+/// user of `token` for each that is true, and otherwise closed again.
+pub(crate) fn opening(token: &str, signed_in: &[bool]) -> Arc<dyn Host> {
+    let runs = signed_in.iter().map(|signed_in| match signed_in {
+        true => vec![Step::Request(MAILBOX, token.to_owned())],
+        false => vec![Step::Closes],
+    });
+    Arc::new(Stand {
+        runs: Mutex::new(runs.collect()),
+        good: vec![token.to_owned()],
+        ..Stand::default()
+    })
+}
+
+pub(crate) fn token(user: &str, minutes: i64, mark: &str) -> String {
     let exp = crate::models::now_ms() / 1000 + minutes * 60;
     let claims =
         json!({ "tid": "t", "oid": user, "upn": "ana@example.com", "exp": exp, "mark": mark });
@@ -130,6 +144,7 @@ fn setup(
     });
     let browser = Browser::new(
         stand.clone(),
+        Owner::App,
         PathBuf::from("profile"),
         Some("ana@example.com"),
         identity,
@@ -260,10 +275,8 @@ async fn without_a_network_nobody_has_to_sign_in() {
 #[ignore = "signs in to a real mailbox"]
 async fn live_sign_in() {
     let profile = PathBuf::from(std::env::var_os("FLECTAR_OWA_PROFILE").expect("a profile"));
-    let make = || {
-        let host = Arc::new(Installed { owner: Owner::App });
-        Browser::new(host, profile.clone(), None, None).unwrap()
-    };
+    let make =
+        || Browser::new(Arc::new(Installed), Owner::App, profile.clone(), None, None).unwrap();
     if std::env::var_os("FLECTAR_OWA_WINDOW").is_some() {
         make().sign_in().await.expect("a sign-in in the window");
         println!("window: signed in");
@@ -277,4 +290,16 @@ async fn live_sign_in() {
     println!("hidden: signed in after {} s", started.elapsed().as_secs());
     let tree = Client::new(Owner::App, browser).folders().await.unwrap();
     println!("folders {}", tree.folders.len());
+}
+
+#[test]
+fn an_identity_reads_back_from_the_user_name() {
+    let ana = Identity {
+        tenant: "t".into(),
+        user: "ana".into(),
+    };
+    assert_eq!(Identity::parse(&ana.to_string()), Some(ana));
+    for name in ["", "ana", "/ana", "t/", "ana@example.com"] {
+        assert_eq!(Identity::parse(name), None, "{name}");
+    }
 }

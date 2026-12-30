@@ -2195,7 +2195,18 @@ pub struct PlatformContext {
 impl PlatformContext {
     #[cfg(desktop)]
     pub fn desktop() -> Result<Self, flectar_mail_core::error::CoreError> {
+        #[cfg(debug_assertions)]
+        let (paths, credentials) = match development_profile() {
+            Some(profile) => profile,
+            None => {
+                let paths = Paths::default_dirs()?;
+                let credentials = desktop_credential_store(&paths);
+                (paths, credentials)
+            }
+        };
+        #[cfg(not(debug_assertions))]
         let paths = Paths::default_dirs()?;
+        #[cfg(not(debug_assertions))]
         let credentials = desktop_credential_store(&paths);
         Ok(Self {
             paths,
@@ -2241,6 +2252,23 @@ impl PlatformContext {
     pub fn app_private_paths(data_root: PathBuf, cache_dir: PathBuf) -> Paths {
         Paths::new(data_root.join("data"), cache_dir)
     }
+}
+
+/// The profile in `FLECTAR_DEVELOPMENT_PROFILE`, for running a build beside the
+/// installed app. Its secrets stay in a plain file of the profile, as both
+/// would name the ones in the system's keychain alike.
+#[cfg(all(desktop, debug_assertions))]
+fn development_profile() -> Option<(
+    Paths,
+    flectar_mail_core::accounts::credentials::CredentialStoreHandle,
+)> {
+    let folder = std::path::PathBuf::from(std::env::var_os("FLECTAR_DEVELOPMENT_PROFILE")?);
+    let paths = Paths::new(folder.join("data"), folder.join("cache"));
+    let credentials =
+        flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore::for_profile(
+            &paths,
+        );
+    Some((paths, Arc::new(credentials)))
 }
 
 #[cfg(desktop)]
@@ -8728,6 +8756,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     "Choose a supported account type and connection security.",
                 ))
             };
+            if protocol == MailProtocol::Owa.as_str() {
+                exchange_setup::add_outlook_web_account(
+                    &app,
+                    state_for_account.borrow().core.clone(),
+                    &runtime_for_account,
+                    &ui_task_tx_for_account,
+                );
+                return;
+            }
             let (
                 Some(mail_protocol),
                 Some(incoming_security),
@@ -8814,7 +8851,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     )
                 }
                 MailProtocol::Exchange => (0, 0, UiMessage::plain("Signing in to Exchange…")),
-                MailProtocol::Gmail | MailProtocol::Graph | MailProtocol::Local => {
+                MailProtocol::Gmail
+                | MailProtocol::Graph
+                | MailProtocol::Local
+                | MailProtocol::Owa => {
                     unsupported();
                     return;
                 }

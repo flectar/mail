@@ -133,6 +133,7 @@ impl crate::Core {
                 ));
             }
             MailProtocol::Exchange => Remote::Exchange { client: None },
+            MailProtocol::Owa => return Err(crate::exchange::owa::read_only()),
             MailProtocol::Pop3 | MailProtocol::Local => {
                 return Err(CoreError::Other(
                     "mail kept on this device is not uploaded".into(),
@@ -318,6 +319,7 @@ impl crate::Core {
                         ));
                     }
                     MailProtocol::Exchange => Remote::Exchange { client: None },
+                    MailProtocol::Owa => return Err(crate::exchange::owa::read_only()),
                     MailProtocol::Pop3 | MailProtocol::Local => {
                         return Err(CoreError::Other(
                             "mail kept on this device is not uploaded".into(),

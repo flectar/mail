@@ -122,9 +122,10 @@ export component OnboardingView inherits Rectangle {
     // The form's field an input method is still at a word in, or "".
     private property <string> composing-field: "";
     private property <bool> ready-without-password: root.filled(root.account-email, "address") && AccountDiscovery.ready;
+    // The user signs in to Outlook on the web in a browser, not here.
+    private property <bool> web: root.account-protocol == "owa";
     private property <bool> account-form-valid: root.filled(root.account-email, "address")
-        && root.filled(root.account-password, "password")
-        && AccountDiscovery.ready
+        && (root.web || (root.filled(root.account-password, "password") && AccountDiscovery.ready))
         && (!root.has-servers || (
             root.filled(root.incoming-host, "incoming-host")
             && root.filled(root.incoming-port, "incoming-port")
@@ -382,6 +383,7 @@ export component OnboardingView inherits Rectangle {
                     text: root.gmail-app-password ? GmailAppPassword.help
                         : root.account-protocol == "jmap" ? @tr("Connect using JMAP for mail sync and sending.")
                         : root.account-protocol == "exchange" ? @tr("Connect to your organization's Exchange Server through Exchange Web Services.")
+                        : root.web ? @tr("Opens the mailbox through Outlook on the web. You sign in in a browser window. Mail can only be read here for now.")
                         : root.account-protocol == "pop3" ? @tr("Connect using POP3 and SMTP. Mail is downloaded to this device and kept here.")
                         : @tr("Enter your email address to look up IMAP and SMTP settings.");
                     wrap: word-wrap; height: self.preferred-height;
@@ -415,7 +417,7 @@ export component OnboardingView inherits Rectangle {
                     placeholder: @tr("Email address");
                     edited(value) => { root.suggest-account-settings(value); }
                 }
-                if !root.gmail-app-password : FormField {
+                if !root.gmail-app-password && !root.web : FormField {
                     enabled: !root.account-setup-in-progress;
                     height: 60px;
                     label: @tr("Username (defaults to email)");
@@ -423,8 +425,8 @@ export component OnboardingView inherits Rectangle {
                     value <=> root.account-username;
                     placeholder: root.account-protocol == "exchange" ? @tr("Email address or DOMAIN\\name") : @tr("Username (defaults to email)");
                 }
-                if AccountDiscovery.state != "" : AccountDiscoveryNotice { enabled: !root.account-setup-in-progress; text-color: root.muted-text; }
-                if !root.gmail-app-password : FormField {
+                if AccountDiscovery.state != "" && !root.web : AccountDiscoveryNotice { enabled: !root.account-setup-in-progress; text-color: root.muted-text; }
+                if !root.gmail-app-password && !root.web : FormField {
                     enabled: !root.account-setup-in-progress;
                     height: 60px;
                     label: root.account-protocol == "jmap" ? @tr("Password, app password, or API token")
@@ -484,6 +486,13 @@ export component OnboardingView inherits Rectangle {
                         primary: root.account-protocol == "exchange";
                         clicked => { root.choose-protocol("exchange"); }
                     }
+                }
+                if !root.gmail-app-password && ExchangeSetup.web-available : Button {
+                    height: root.button-height;
+                    text: @tr("Outlook on the web");
+                    enabled: !root.account-setup-in-progress;
+                    primary: root.web;
+                    clicked => { root.choose-protocol("owa"); }
                 }
                 if !root.gmail-app-password && root.has-servers && root.account-sends-mail : NewSenderNameField {
                     enabled: !root.account-setup-in-progress;

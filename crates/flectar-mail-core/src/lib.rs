@@ -719,6 +719,7 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
                 AuthKind::Password | AuthKind::Oauth2 | AuthKind::Device
             )
         ),
+        MailProtocol::Owa => account_kind == (Provider::Generic, AuthKind::Device),
         // Mail kept on this device has no server to sign in to again.
         MailProtocol::Local => false,
     };
@@ -763,6 +764,7 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
             !config.username.trim().is_empty()
                 && exchange::Endpoint::check_url(&config.ews_url).is_ok()
         }
+        MailProtocol::Owa => exchange::owa::browser::Identity::parse(&config.username).is_some(),
         MailProtocol::Local => false,
     };
     if !complete {
@@ -824,7 +826,9 @@ fn restored_account(
 /// on this device.
 fn folder_path_delimiter(protocol: MailProtocol, folder: &repo::folders::Folder) -> String {
     match protocol {
-        MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph => " / ".to_owned(),
+        MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph | MailProtocol::Owa => {
+            " / ".to_owned()
+        }
         // A NIL delimiter in LIST means a flat name (RFC 9051, 7.3.1).
         // A slash can be part of an unrelated folder's name.
         MailProtocol::Imap => folder.delimiter.clone().unwrap_or_default(),
@@ -873,6 +877,7 @@ fn hides_folders(protocol: MailProtocol) -> bool {
             | MailProtocol::Pop3
             | MailProtocol::Exchange
             | MailProtocol::Graph
+            | MailProtocol::Owa
     )
 }
 
@@ -881,8 +886,27 @@ fn hides_folders(protocol: MailProtocol) -> bool {
 fn syncs_per_folder(protocol: MailProtocol) -> bool {
     matches!(
         protocol,
-        MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph
+        MailProtocol::Imap
+            | MailProtocol::Jmap
+            | MailProtocol::Exchange
+            | MailProtocol::Graph
+            | MailProtocol::Owa
     )
+}
+
+/// The user closed the window, or left it for too long.
+fn owa_sign_in_unfinished(error: CoreError) -> CoreError {
+    match error {
+        CoreError::NeedsReauth => CoreError::Auth(
+            "the browser window closed before your mailbox opened. Try again and sign in there."
+                .into(),
+        ),
+        other => other,
+    }
+}
+
+fn owa_needs_browser_sign_in() -> CoreError {
+    CoreError::Auth("Outlook on the web signs in in a browser window.".into())
 }
 
 fn not_imap_folder_roles(config: &AccountConfig) -> CoreError {
@@ -1710,6 +1734,8 @@ pub struct Core {
     /// The push connections of JMAP sign-ins, which the workers of an
     /// account and of its shared mailboxes share.
     push_hubs: Arc<jmap::push::PushHubs>,
+    /// The browser sign-ins of the accounts of Outlook on the web.
+    web_sign_ins: Arc<exchange::owa::browser::SignIns>,
     cal_tasks: caldav::task::CalTasks,
     card_handles: Arc<RwLock<HashMap<i64, carddav::task::CardDavTaskHandle>>>,
     /// Per-attachment single-flight locks. Concurrent preview/open/save calls
@@ -2045,6 +2071,10 @@ impl Core {
         )
         .with_metered(metered.clone());
         let sync_baseline = Arc::new(agents::sync::SyncBaseline::new());
+        let web_sign_ins = Arc::new(exchange::owa::browser::SignIns::new(
+            Arc::new(exchange::owa::browser::Installed),
+            &paths,
+        ));
         let core = Core {
             db,
             calendar_db,
@@ -2059,6 +2089,7 @@ impl Core {
             handles: Arc::new(RwLock::new(HashMap::new())),
             pace: Arc::default(),
             push_hubs: Arc::default(),
+            web_sign_ins,
             cal_tasks,
             card_handles: Arc::new(RwLock::new(HashMap::new())),
             attachment_locks: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
@@ -2483,6 +2514,7 @@ impl Core {
             calendars: self.cal_tasks.clone(),
             body_failures: self.body_failures.clone(),
             push_hubs: self.push_hubs.clone(),
+            web_sign_ins: self.web_sign_ins.clone(),
             sync_baseline: self.sync_baseline.clone(),
             workers: Arc::downgrade(&self.handles),
             open_drafts: self.open_drafts.clone(),
@@ -3070,7 +3102,7 @@ impl Core {
                     MailProtocol::Pop3 => {}
                     // Its next sync lists the folders again when the history
                     // reaches further back than their listings did.
-                    MailProtocol::Exchange | MailProtocol::Graph => {}
+                    MailProtocol::Exchange | MailProtocol::Graph | MailProtocol::Owa => {}
                     MailProtocol::Local => {
                         return Err(CoreError::Other(
                             "mail kept on this device has no server history".into(),
@@ -3115,6 +3147,7 @@ impl Core {
                         | MailProtocol::Gmail
                         | MailProtocol::Exchange
                         | MailProtocol::Graph
+                        | MailProtocol::Owa
                 ) {
                     return Err(CoreError::Other(format!(
                         "{} downloads mail as its provider allows",
@@ -3151,7 +3184,8 @@ impl Core {
                     | MailProtocol::Imap
                     | MailProtocol::Jmap
                     | MailProtocol::Exchange
-                    | MailProtocol::Graph => {}
+                    | MailProtocol::Graph
+                    | MailProtocol::Owa => {}
                     MailProtocol::Pop3 => {
                         return Err(CoreError::Other(
                             "POP3 accounts keep sent mail on this device".into(),
@@ -3196,7 +3230,8 @@ impl Core {
                     | MailProtocol::Pop3
                     | MailProtocol::Local
                     | MailProtocol::Exchange
-                    | MailProtocol::Graph => {
+                    | MailProtocol::Graph
+                    | MailProtocol::Owa => {
                         return Err(CoreError::Other(
                             "only IMAP accounts have folder subscriptions".into(),
                         ));
@@ -3813,7 +3848,8 @@ impl Core {
                     | MailProtocol::Jmap
                     | MailProtocol::Local
                     | MailProtocol::Exchange
-                    | MailProtocol::Graph => {
+                    | MailProtocol::Graph
+                    | MailProtocol::Owa => {
                         return Err(CoreError::Other(
                             "only POP3 accounts remove downloaded mail from their server".into(),
                         ));
@@ -3859,6 +3895,7 @@ impl Core {
                 .await
                 .map_err(|error| error.to_string()),
             MailProtocol::Graph => Err("Use Outlook sign-in for Microsoft Graph.".into()),
+            MailProtocol::Owa => Err(owa_needs_browser_sign_in().to_string()),
             MailProtocol::Gmail => Err(gmail_needs_google_sign_in().to_string()),
             MailProtocol::Local => Err(local_mail_has_no_server().to_string()),
         };
@@ -4066,6 +4103,7 @@ impl Core {
                     "Use Outlook sign-in for Microsoft Graph.".into(),
                 ));
             }
+            MailProtocol::Owa => return Err(owa_needs_browser_sign_in()),
             MailProtocol::Gmail => return Err(gmail_needs_google_sign_in()),
             MailProtocol::Local => return Err(local_mail_has_no_server()),
         }
@@ -4242,6 +4280,7 @@ impl Core {
                     "Use Outlook sign-in for Microsoft Graph.".into(),
                 ));
             }
+            MailProtocol::Owa => return Err(owa_needs_browser_sign_in()),
             MailProtocol::Gmail => return Err(gmail_needs_google_sign_in()),
             MailProtocol::Local => return Err(local_mail_has_no_server()),
         };
@@ -4840,6 +4879,9 @@ impl Core {
         {
             return self.reauth_exchange_device(account, None).await;
         }
+        if account.mail_protocol == MailProtocol::Owa {
+            return self.reauth_owa(account).await;
+        }
         // An Exchange account signs in at its organization's own page.
         if account.mail_protocol == MailProtocol::Exchange && account.auth_kind == AuthKind::Oauth2
         {
@@ -5185,6 +5227,111 @@ impl Core {
         self.spawn_actor(cfg).await;
         self.db
             .read(move |conn| repo::accounts::get(conn, id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("account".into()))
+    }
+
+    /// Add the mailbox of `email` that its organization opens only in Outlook
+    /// on the web. A browser window opens for the user to sign in, and the
+    /// account stays tied to the mailbox they sign in to.
+    pub async fn add_owa_account(&self, email: &str) -> Result<Account> {
+        let email = normalize_account_email(email)
+            .ok_or_else(|| CoreError::Auth("a mail address is required".into()))?;
+        let existing = self
+            .db
+            .read({
+                let email = email.clone();
+                move |conn| repo::accounts::find_by_mailbox(conn, &email)
+            })
+            .await?;
+        if let Some(existing) = existing {
+            if existing.mail_protocol != MailProtocol::Owa {
+                return Err(CoreError::Auth(format!(
+                    "{} is already added",
+                    existing.email
+                )));
+            }
+            return self.reauth_owa(existing).await;
+        }
+        let added = self.web_sign_ins.add(&email).await;
+        let added = added.map_err(owa_sign_in_unfinished)?;
+        let mut settings = AccountSettings::new(MailConnectionSettings::new(
+            ConnectionSecurity::Tls,
+            ConnectionSecurity::Tls,
+        ));
+        // An organization that opens a mailbox only there means its mail to
+        // stay there, so the device starts with as little as it can.
+        settings.mail_history = MailHistory::OneMonth;
+        let identity = added.signed_in.identity.to_string();
+        let id = self
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                // Two accounts of one mailbox would show its mail twice.
+                let same = repo::accounts::list_configs(&tx)?
+                    .into_iter()
+                    .find(|config| {
+                        config.mail_protocol == MailProtocol::Owa && config.username == identity
+                    });
+                if let Some(same) = same {
+                    return Err(CoreError::Auth(format!(
+                        "you signed in to the mailbox of {}, which is already added",
+                        same.email
+                    )));
+                }
+                let id = repo::accounts::insert(
+                    &tx,
+                    &repo::accounts::NewAccount {
+                        email: &email,
+                        display_name: None,
+                        avatar_url: None,
+                        provider: Provider::Generic,
+                        auth_kind: AuthKind::Device,
+                        mail_protocol: MailProtocol::Owa,
+                        username: &identity,
+                        jmap_url: "",
+                        jmap_account_id: None,
+                        ews_url: "",
+                        incoming_host: "",
+                        incoming_port: 0,
+                        smtp_host: "",
+                        smtp_port: 0,
+                    },
+                    &settings,
+                )?;
+                tx.commit()?;
+                Ok(id)
+            })
+            .await?;
+        let cfg = self
+            .db
+            .read(move |conn| repo::accounts::get_config(conn, id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("account".into()))?;
+        // Without its profile the account asks for a sign-in, which makes one.
+        if let Err(error) = added.keep(&cfg).await {
+            tracing::warn!(account_id = id, %error, "the sign-in of a new account wasn't kept");
+        }
+        self.spawn_actor(cfg).await;
+        self.db
+            .read(move |conn| repo::accounts::get(conn, id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("account".into()))
+    }
+
+    /// Open a window for the user to sign in to Outlook on the web again.
+    async fn reauth_owa(&self, account: Account) -> Result<Account> {
+        let account_id = account.id;
+        let config = self
+            .db
+            .read(move |conn| repo::accounts::get_config(conn, account_id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("account".into()))?;
+        let signed_in = self.web_sign_ins.of(&config)?.sign_in().await;
+        signed_in.map_err(owa_sign_in_unfinished)?;
+        self.resume_account(account_id).await?;
+        self.db
+            .read(move |conn| repo::accounts::get(conn, account_id))
             .await?
             .ok_or_else(|| CoreError::NotFound("account".into()))
     }
@@ -5598,6 +5745,8 @@ impl Core {
                 Err(error) => return Err(CoreError::Io(error)),
             }
         }
+        // The browser sign-in of an account of Outlook on the web.
+        self.web_sign_ins.remove(account_id).await?;
         self.forget_damaged_stores().await
     }
 
@@ -6477,7 +6626,8 @@ impl Core {
             | MailProtocol::Imap
             | MailProtocol::Jmap
             | MailProtocol::Exchange
-            | MailProtocol::Graph => {
+            | MailProtocol::Graph
+            | MailProtocol::Owa => {
                 return Err(CoreError::Other(
                     "only POP3 accounts and mail kept on this device are here alone".into(),
                 ));
@@ -8687,6 +8837,7 @@ impl Core {
                     | MailProtocol::Jmap
                     | MailProtocol::Exchange
                     | MailProtocol::Graph
+                    | MailProtocol::Owa
             );
         let folder_id = match protocol {
             MailProtocol::Gmail => {
@@ -8814,7 +8965,7 @@ impl Core {
                     })
                     .await?
             }
-            MailProtocol::Exchange | MailProtocol::Graph => {
+            MailProtocol::Exchange | MailProtocol::Graph | MailProtocol::Owa => {
                 let config = self.folder_account_config(account_id).await?;
                 if name.contains(repo::ews::DELIMITER) {
                     return Err(CoreError::Other(format!(
@@ -9017,7 +9168,7 @@ impl Core {
                 })
                 .await?;
             }
-            MailProtocol::Exchange | MailProtocol::Graph => {
+            MailProtocol::Exchange | MailProtocol::Graph | MailProtocol::Owa => {
                 let config = self.folder_account_config(account_id).await?;
                 let remote_id = self
                     .db
@@ -9094,7 +9245,10 @@ impl Core {
                         .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))
                 };
                 let delete = match protocol {
-                    MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph => {
+                    MailProtocol::Jmap
+                    | MailProtocol::Exchange
+                    | MailProtocol::Graph
+                    | MailProtocol::Owa => {
                         let tree = ServerTree::load(&tx, account_id, protocol, folder_id)?;
                         let account = Box::new(config()?);
                         if protocol == MailProtocol::Jmap {
@@ -11738,7 +11892,10 @@ impl Core {
                         staged_paths = repo::messages::take_draft_attachment_paths(conn, draft_id)?;
                         repo::messages::delete(conn, draft_id)?;
                     }
-                    MailProtocol::Imap | MailProtocol::Exchange | MailProtocol::Graph
+                    MailProtocol::Imap
+                    | MailProtocol::Exchange
+                    | MailProtocol::Graph
+                    | MailProtocol::Owa
                         if (row.3.is_some() || row.10) && row.5 != roles::TRASH =>
                     {
                         // This draft exists on the IMAP or Exchange server.
@@ -11770,7 +11927,8 @@ impl Core {
                     | MailProtocol::Pop3
                     | MailProtocol::Local
                     | MailProtocol::Exchange
-                    | MailProtocol::Graph => {
+                    | MailProtocol::Graph
+                    | MailProtocol::Owa => {
                         // Purely local drafts have no remote copy to preserve.
                         staged_paths = repo::messages::take_draft_attachment_paths(conn, draft_id)?;
                         repo::messages::delete(conn, draft_id)?;
@@ -12213,7 +12371,8 @@ impl Core {
             | MailProtocol::Jmap
             | MailProtocol::Local
             | MailProtocol::Exchange
-            | MailProtocol::Graph => {
+            | MailProtocol::Graph
+            | MailProtocol::Owa => {
                 return Err(error);
             }
         }
@@ -22033,6 +22192,10 @@ mod favorite_folder_tests;
 #[cfg(test)]
 #[path = "ai_settings_tests.rs"]
 mod ai_settings_tests;
+
+#[cfg(test)]
+#[path = "owa_account_tests.rs"]
+mod owa_account_tests;
 
 #[cfg(test)]
 mod sync_accounts_tests {
