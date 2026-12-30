@@ -1,11 +1,40 @@
 use crate::error::Result;
 use crate::models::{
-    MessageCursor, MessagePage, MessageSearchCursor, MessageSearchPage, MessageSummary,
+    Address, MessageCursor, MessagePage, MessageSearchCursor, MessageSearchPage, MessageSummary,
     SearchCursor, SearchPage, ThreadSummary, roles,
 };
 use crate::search::{Expr, Filter, ParsedQuery};
 use rusqlite::{Connection, params};
 use std::collections::HashMap;
+
+/// The values in a To or Cc list, for both the index and `to:`. A line
+/// break keeps a search word from spanning two values. An unreadable list
+/// contributes nothing and leaves the rest of the message searchable.
+pub(in crate::db) fn recipient_text(json: &[u8]) -> String {
+    if json == b"[]" {
+        return String::new();
+    }
+    let Ok(addresses) = serde_json::from_slice::<Vec<Address>>(json) else {
+        return String::new();
+    };
+    let mut text = String::with_capacity(json.len());
+    for address in addresses {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        if let Some(name) = address.name {
+            text.push_str(&name);
+            text.push('\n');
+        }
+        text.push_str(&address.email);
+    }
+    // SQLite LIKE stops at a NUL, including one decoded from JSON.
+    if text.contains('\0') {
+        text.replace('\0', "\n")
+    } else {
+        text
+    }
+}
 
 /// What the search index holds of each message: its subject, who it is from
 /// and to, and its text, or its snippet while it has no text, with the text
@@ -17,7 +46,7 @@ macro_rules! search_rows {
          SELECT m.id,
                 search_text(m.subject),
                 search_text(COALESCE(m.from_name,'') || ' ' || COALESCE(m.from_addr,'')),
-                search_text(m.to_json || ' ' || m.cc_json),
+                search_text(recipient_text(m.to_json) || ' ' || recipient_text(m.cc_json)),
                 search_text(CASE
                   WHEN b.text_body IS NULL
                     OR TRIM(b.text_body, char(9) || char(10) || char(11) || char(12) || char(13) || char(32)) = ''
@@ -246,7 +275,7 @@ fn filter_clause(filter: &Filter, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>
         }
         Filter::To(to) => {
             bind.push(Box::new(containing(&to.to_lowercase())));
-            address_contains("m.to_json", bind.len())
+            address_contains("recipient_text(m.to_json)", bind.len())
         }
         Filter::In(roles::ARCHIVE) => {
             format!("m.folder_id IN {}", super::folders::ARCHIVED)
@@ -1902,6 +1931,81 @@ mod tests {
             assert!(lexical_thread_ids(&c, &scope, 20).unwrap().is_empty());
             assert!(chronological(&c, &scope, 20).unwrap().is_empty());
         }
+    }
+
+    #[test]
+    fn recipient_search_uses_values_and_only_free_text_includes_cc() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let (_, id) = testutil::seed_message(&c, "a@team.example", "Lunch", false);
+        let set_recipients = |to: &str, cc: &str| {
+            c.execute(
+                "UPDATE messages SET to_json = ?1, cc_json = ?2 WHERE id = ?3",
+                params![to, cc, id],
+            )
+            .unwrap();
+            index_message(&c, id).unwrap();
+        };
+        let hits = |q| {
+            chronological(&c, &crate::search::parse(q), 20)
+                .unwrap()
+                .len()
+        };
+
+        let to = r#"[{"name":"Alex \"Lex\" Smith","email":"sales@team.example","tag":"hidden"},
+                     {"name":null,"email":"a_b@team.example"}]"#;
+        let cc = r#"[{"name":"Pat","email":"office@team.example"}]"#;
+        set_recipients(to, cc);
+        for query in [
+            "to:alex", "to:sales", "to:a_b", "alex", "lex", "sales", "pat", "office",
+        ] {
+            assert_eq!(hits(query), 1, "{query}");
+        }
+        for query in [
+            "to:name",
+            "to:email",
+            "to:null",
+            "to:hidden",
+            "to:pat",
+            "to:office",
+            "to:smithsales",
+            "to:examplea_b",
+            "to:s_les",
+            "name",
+            "email",
+            "null",
+            "hidden",
+        ] {
+            assert_eq!(hits(query), 0, "{query}");
+        }
+        // Literal quotes in the decoded name, without the JSON backslashes.
+        let quoted = ParsedQuery {
+            filters: vec![Filter::To(r#"Alex "Lex" Smith"#.into())],
+            ..Default::default()
+        };
+        assert_eq!(chronological(&c, &quoted, 20).unwrap().len(), 1);
+
+        // These words can still occur in the values themselves.
+        set_recipients(r#"[{"name":"Name","email":"email@team.example"}]"#, "[]");
+        for query in ["to:name", "to:email", "name", "email"] {
+            assert_eq!(hits(query), 1, "{query}");
+        }
+
+        set_recipients(
+            r#"[{"name":"Alex\u0000Smith","email":"sales@team.example"},
+                {"email":"later@team.example"}]"#,
+            "[]",
+        );
+        for query in ["to:smith", "to:sales", "to:later", "smith", "later"] {
+            assert_eq!(hits(query), 1, "{query}");
+        }
+        assert_eq!(hits("to:alexsmith"), 0);
+
+        set_recipients("{broken", cc);
+        assert_eq!(hits("to:broken"), 0);
+        assert_eq!(hits("broken"), 0);
+        assert_eq!(hits("office"), 1);
+        assert_eq!(hits("lunch"), 1);
     }
 
     #[test]

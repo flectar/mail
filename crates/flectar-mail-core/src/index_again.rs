@@ -1,5 +1,6 @@
-//! Mail indexed again for search, after text without spaces between words
-//! came to be cut up for it (migration 120, [`crate::search::unspaced`]). The
+//! Mail indexed again for search, after words without spaces came to be
+//! cut up (migration 120, [`crate::search::unspaced`]) and recipient lists
+//! came to contribute only names and addresses (migration 129). Each
 //! upgrade only notes where this starts, so a large mailbox opens at once
 //! after it. The messages are looked at here in the background, a few at a
 //! time from the latest down, and only what is indexed another way now is
@@ -57,6 +58,7 @@ enum Next {
 struct Batch {
     last: i64,
     messages: Vec<i64>,
+    files: Vec<i64>,
 }
 
 impl Core {
@@ -137,20 +139,29 @@ fn stands_at(conn: &Connection) -> Result<Option<i64>> {
 /// The latest messages below `below`, up to [`BATCH`] of them and
 /// [`BATCH_TEXT`] characters, and always one. None when there is no other.
 fn next_batch(conn: &Connection, below: i64) -> Result<Option<Batch>> {
-    let ids = conn
-        .prepare_cached("SELECT id FROM messages WHERE id < ?1 ORDER BY id DESC LIMIT ?2")?
-        .query_map(params![below, BATCH], |row| row.get::<_, i64>(0))?
+    // Even malformed lists can have put words in the old index.
+    let rows = conn
+        .prepare_cached(
+            "SELECT id, to_json <> '[]' OR cc_json <> '[]'
+             FROM messages WHERE id < ?1 ORDER BY id DESC LIMIT ?2",
+        )?
+        .query_map(params![below, BATCH], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?))
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    if ids.is_empty() {
+    if rows.is_empty() {
         return Ok(None);
     }
     let mut batch = Batch::default();
     let mut characters = 0;
-    for id in ids {
+    for (id, recipients) in rows {
         let (differs, length) = repo::search::indexed_another_way(conn, id)?;
         batch.last = id;
-        if differs {
+        if recipients || differs {
             batch.messages.push(id);
+        }
+        if differs {
+            batch.files.push(id);
         }
         characters += length;
         if characters >= BATCH_TEXT {
@@ -166,6 +177,8 @@ fn index_batch(conn: &mut Connection, batch: &Batch) -> Result<()> {
     let tx = conn.transaction()?;
     for &id in &batch.messages {
         repo::search::index_message(&tx, id)?;
+    }
+    for &id in &batch.files {
         repo::search::index_files(&tx, id)?;
     }
     tx.execute(

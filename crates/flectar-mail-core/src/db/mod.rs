@@ -636,6 +636,19 @@ fn open_existing(path: &Path, kind: StoreKind) -> Result<Connection> {
 /// that isn't trusted may call no other function.
 pub(crate) fn add_search_text(conn: &Connection) -> rusqlite::Result<()> {
     conn.create_scalar_function(
+        "recipient_text",
+        1,
+        FunctionFlags::SQLITE_UTF8
+            | FunctionFlags::SQLITE_DETERMINISTIC
+            | FunctionFlags::SQLITE_INNOCUOUS,
+        |ctx| {
+            Ok(match ctx.get_raw(0) {
+                ValueRef::Text(json) => repo::search::recipient_text(json),
+                _ => String::new(),
+            })
+        },
+    )?;
+    conn.create_scalar_function(
         "search_text",
         1,
         FunctionFlags::SQLITE_UTF8
