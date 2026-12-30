@@ -1001,6 +1001,10 @@ mod tests {
                 asked: false,
             })),
             CoreError::Auth(text()),
+            CoreError::AppPasswordNeeded {
+                answer: text(),
+                for_smtp: false,
+            },
             CoreError::NeedsReauth,
             CoreError::CredentialStoreUnavailable(text()),
             CoreError::Keyring(text()),
@@ -1075,6 +1079,7 @@ mod tests {
             | CoreError::CertificateNameMismatch(_)
             | CoreError::KeyExchange(_)
             | CoreError::Auth(_)
+            | CoreError::AppPasswordNeeded { .. }
             | CoreError::NeedsReauth
             | CoreError::CredentialStoreUnavailable(_)
             | CoreError::Keyring(_)

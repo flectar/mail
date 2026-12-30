@@ -1032,6 +1032,21 @@ async fn a_busy_mailbox_and_a_login_delay_are_retried_quietly() {
     assert!(matches!(fixture.sync().await, Err(Failure::Unexplained(_))));
 }
 
+/// Account setup reads it to say what to do.
+#[tokio::test]
+async fn googles_request_for_an_app_password_is_kept() {
+    let fixture = fixture(vec![recent("a", "A")]).await;
+    fixture.server.lock().unwrap().pass_reply = Some(
+        "-ERR [AUTH] Application-specific password required: https://support.google.com/accounts/answer/185833\r\n",
+    );
+    let failure = fixture.sync().await.unwrap_err().into_error();
+    assert!(
+        matches!(&failure, CoreError::Auth(answer)
+            if answer.contains("Application-specific password required: https://support.google.com/accounts/answer/185833")),
+        "{failure:?}"
+    );
+}
+
 #[tokio::test]
 async fn too_many_connections_waits_and_is_never_the_password() {
     let fixture = fixture(vec![recent("a", "A")]).await;

@@ -943,6 +943,7 @@ async fn check_smtp(args: &AddPasswordAccountArgs, id: i64) -> Result<()> {
         smtp::test_connection(&config, &smtp::SmtpAuth::None)
     })
     .await
+    .map_err(|error| explain_smtp_sign_in(args, error))
 }
 
 /// Sign in to the Exchange server at `endpoint` as `principal`, with the
@@ -1045,6 +1046,12 @@ fn explain_sign_in(args: &AddPasswordAccountArgs, error: CoreError) -> CoreError
     let CoreError::Auth(detail) = error else {
         return error;
     };
+    if incoming_asks_for_app_password(args, &detail) {
+        return CoreError::AppPasswordNeeded {
+            answer: detail,
+            for_smtp: false,
+        };
+    }
     CoreError::Auth(if is_apple_mailbox(&args.email, &args.incoming_host) {
         format!(
             "iCloud needs an app-specific password from your Apple Account settings, not your Apple Account password, and your full iCloud email address as the username ({detail})"
@@ -1056,6 +1063,68 @@ fn explain_sign_in(args: &AddPasswordAccountArgs, error: CoreError) -> CoreError
     } else {
         detail
     })
+}
+
+/// Whether `answer` is Google asking for an app password. Its IMAP, POP3 and
+/// SMTP servers say so in these words to the account's own password, once
+/// 2-Step Verification is on (support.google.com/a/answer/3726730). A wrong
+/// password gets another answer, and the response code tells nothing, as IMAP
+/// has a plain ALERT here. Without encryption the words could be anyone's.
+fn asks_for_app_password(
+    google: &[&str],
+    host: &str,
+    security: ConnectionSecurity,
+    answer: &str,
+) -> bool {
+    security != ConnectionSecurity::None && is_one_of(google, host) && names_app_password(answer)
+}
+
+fn is_one_of(hosts: &[&str], host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    hosts.contains(&host.as_str())
+}
+
+/// The words of [`asks_for_app_password`], whoever says them.
+fn names_app_password(answer: &str) -> bool {
+    answer
+        .to_ascii_lowercase()
+        .contains("application-specific password required")
+}
+
+fn incoming_asks_for_app_password(args: &AddPasswordAccountArgs, answer: &str) -> bool {
+    asks_for_app_password(
+        &accounts::providers::GMAIL_INCOMING_HOSTS,
+        &args.incoming_host,
+        args.connection.incoming_security,
+        answer,
+    )
+}
+
+/// As [`explain_sign_in`], for the server that sends the mail. Google refuses
+/// the account's own password there with a 534, which is no [`CoreError::Auth`].
+/// The mail server has taken the account's password by then. Unless that is
+/// Google's as well, only an SMTP password can be the app password.
+fn explain_smtp_sign_in(args: &AddPasswordAccountArgs, error: CoreError) -> CoreError {
+    match error {
+        CoreError::Smtp(detail) | CoreError::Auth(detail)
+            if asks_for_app_password(
+                &accounts::providers::GMAIL_SMTP_HOSTS,
+                &args.smtp_host,
+                args.connection.smtp_security,
+                &detail,
+            ) =>
+        {
+            CoreError::AppPasswordNeeded {
+                answer: detail,
+                for_smtp: args.smtp_password.is_some()
+                    || !is_one_of(
+                        &accounts::providers::GMAIL_INCOMING_HOSTS,
+                        &args.incoming_host,
+                    ),
+            }
+        }
+        error => error,
+    }
 }
 
 /// The other common form of a mail username: the full address when the
@@ -1072,6 +1141,8 @@ fn alternative_username(email: &str, username: &str) -> Option<String> {
 
 /// Sign in with the username as given and, when the server rejects it, once
 /// more with its other common form. `args` keeps the username that worked.
+/// A server that asks for an app password knows the username, so its answer
+/// stands and no other one is tried.
 /// `sign_in` gets what else it needs as `context` and captures nothing, as
 /// a borrow captured by an async closure keeps the account setup future from
 /// being Send.
@@ -1084,6 +1155,9 @@ async fn with_username_fallback<C: Copy, T>(
         Err(CoreError::Auth(rejected)) => rejected,
         result => return result,
     };
+    if incoming_asks_for_app_password(args, &rejected) {
+        return Err(CoreError::Auth(rejected));
+    }
     let Some(alternative) = alternative_username(&args.email, &args.username) else {
         return Err(CoreError::Auth(rejected));
     };
@@ -1093,6 +1167,7 @@ async fn with_username_fallback<C: Copy, T>(
         Err(error) => {
             let alternative = std::mem::replace(&mut args.username, given);
             Err(CoreError::Auth(match error {
+                CoreError::Auth(answer) if incoming_asks_for_app_password(args, &answer) => answer,
                 CoreError::Auth(_) => {
                     format!("{rejected}. The username {alternative} didn't work either")
                 }
@@ -1180,7 +1255,7 @@ mod username_fallback_tests {
     use super::*;
     use std::sync::Mutex;
 
-    fn args(username: &str) -> AddPasswordAccountArgs {
+    pub(crate) fn args(username: &str) -> AddPasswordAccountArgs {
         AddPasswordAccountArgs {
             email: "jane@example.com".into(),
             display_name: None,
@@ -1254,6 +1329,116 @@ mod username_fallback_tests {
         );
         assert_eq!(kept, "jane@example.com");
         assert_eq!(tried, ["jane@example.com", "jane"]);
+    }
+
+    /// Google answers so to the account's own password, on every server.
+    const ASKS: &str =
+        "Application-specific password required: https://support.google.com/accounts/answer/185833";
+
+    #[tokio::test]
+    async fn no_other_username_is_tried_once_google_asks_for_an_app_password() {
+        for (given, asked_as, expected) in [
+            ("jane@gmail.com", "jane@gmail.com", vec!["jane@gmail.com"]),
+            // The answer to the second username stands alone as well.
+            ("jdoe", "jane@gmail.com", vec!["jdoe", "jane@gmail.com"]),
+        ] {
+            let tried = Mutex::new(Vec::new());
+            let mut args = args(given);
+            args.email = "jane@gmail.com".into();
+            args.incoming_host = "imap.gmail.com".into();
+            let error =
+                with_username_fallback(&mut args, (), async |args: &AddPasswordAccountArgs, ()| {
+                    tried.lock().unwrap().push(args.username.clone());
+                    Err::<(), _>(CoreError::Auth(if args.username == asked_as {
+                        ASKS.into()
+                    } else {
+                        "Invalid credentials (Failure)".into()
+                    }))
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(tried.into_inner().unwrap(), expected);
+            assert_eq!(args.username, given);
+            let error = explain_sign_in(&args, error);
+            assert!(
+                matches!(&error, CoreError::AppPasswordNeeded { answer, for_smtp: false } if answer == ASKS),
+                "{error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_google_asking_in_its_own_words_needs_an_app_password() {
+        let needs = |host: &str, security, answer: &str| {
+            let mut args = args("jane@example.com");
+            args.incoming_host = host.into();
+            args.connection.incoming_security = security;
+            matches!(
+                explain_sign_in(&args, CoreError::Auth(answer.into())),
+                CoreError::AppPasswordNeeded { .. }
+            )
+        };
+        let tls = ConnectionSecurity::Tls;
+        for host in ["imap.gmail.com", "pop.gmail.com", "IMAP.Googlemail.com."] {
+            assert!(needs(host, tls, ASKS), "{host}");
+            assert!(needs(host, ConnectionSecurity::Starttls, ASKS), "{host}");
+            assert!(!needs(host, ConnectionSecurity::None, ASKS), "{host}");
+            for other in [
+                "Invalid credentials (Failure)",
+                "Web login required: https://support.google.com/mail/answer/78754",
+                "Your account is not enabled for IMAP use.",
+            ] {
+                assert!(!needs(host, tls, other), "{host}: {other}");
+            }
+        }
+        assert!(!needs("mail.example.com", tls, ASKS));
+        assert!(!needs("imap.gmail.com.example.com", tls, ASKS));
+    }
+
+    /// support.google.com/a/answer/3726730 lists the answers.
+    #[test]
+    fn googles_smtp_server_asks_for_an_app_password_with_a_534() {
+        let explained = |host: &str, answer: &str| {
+            let mut args = args("jane@example.com");
+            args.smtp_host = host.into();
+            explain_smtp_sign_in(&args, CoreError::Smtp(answer.into()))
+        };
+        let asks = "permanent error (534): 5.7.9 Application-specific password required.";
+        let web = "permanent error (534): 5.7.9 Please log in with your web browser";
+        assert!(matches!(
+            explained("smtp.gmail.com", asks),
+            CoreError::AppPasswordNeeded { .. }
+        ));
+        assert!(matches!(
+            explained("smtp.gmail.com", web),
+            CoreError::Smtp(_)
+        ));
+        assert!(matches!(
+            explained("mail.example.com", asks),
+            CoreError::Smtp(_)
+        ));
+    }
+
+    /// The account's password is the one to change only where Google's servers
+    /// take it for the mail as well.
+    #[test]
+    fn an_smtp_password_of_its_own_is_the_one_to_change() {
+        for (incoming, smtp_password, expected) in [
+            ("imap.gmail.com", None, false),
+            ("imap.gmail.com", Some("other"), true),
+            ("mail.example.com", Some("other"), true),
+            ("mail.example.com", None, true),
+        ] {
+            let mut args = args("jane@example.com");
+            args.incoming_host = incoming.into();
+            args.smtp_host = "smtp.gmail.com".into();
+            args.smtp_password = smtp_password.map(Into::into);
+            let error = explain_smtp_sign_in(&args, CoreError::Smtp(ASKS.into()));
+            assert!(
+                matches!(error, CoreError::AppPasswordNeeded { for_smtp, .. } if for_smtp == expected),
+                "{incoming}, {smtp_password:?}"
+            );
+        }
     }
 
     #[tokio::test]
