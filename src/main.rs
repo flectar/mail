@@ -4673,23 +4673,22 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        // One occurrence of a repeating event, by its RECURRENCE-ID, or
-        // empty for the whole event.
-        let occurrence = occurrence.parse::<i64>().ok();
-        // Events created here, and cancelled ones from others, which leave
-        // the calendar without telling anyone.
         let deleting = {
             let calendar = calendar_for_delete.borrow();
             calendar
-                .events
-                .iter()
-                .find(|event| event.id == event_id && (event.deletable() || event.removable))
-                .map(|event| (event.is_local, calendar.in_someone_elses_calendar(event)))
+                .deletion_target(event_id, &occurrence)
+                .map(|(event, occurrence)| {
+                    (
+                        occurrence,
+                        event.deletable,
+                        calendar.in_someone_elses_calendar(event),
+                    )
+                })
         };
-        let Some((is_local, someone_elses)) = deleting else {
+        let Some((occurrence, deleting_event, someone_elses)) = deleting else {
             undo::warn(
                 &app,
-                UiMessage::plain("Only events created in Flectar Mail can be deleted."),
+                UiMessage::plain("This event can no longer be deleted."),
             );
             return;
         };
@@ -4727,7 +4726,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 &app,
                 UiMessage::detail("Event deleted, but refresh failed: {}", error),
             );
-        } else if is_local {
+        } else if deleting_event {
             undo::tell(&app, UiMessage::plain("Event deleted."));
         } else if someone_elses {
             undo::tell(&app, UiMessage::plain("Removed from the shared calendar."));

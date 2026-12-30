@@ -143,16 +143,19 @@ pub(crate) fn removable(event: &CalendarEvent, calendar: Option<&Calendar>) -> b
     cancelled(event) && !event.is_local && may_remove(event, calendar)
 }
 
-/// Refuses to delete `event`, which `calendar` holds, if any, unless it is one
-/// made here that the user may still edit (see [`allowed`]), or someone else's
-/// that they may take out of it (see [`may_remove`]).
-pub(crate) fn check_deletion(event: &CalendarEvent, calendar: Option<&Calendar>) -> Result<()> {
-    let may = if event.is_local {
+/// The right to delete an event made here follows the right to edit it.
+/// For an event from another client the calendar must also let the user
+/// remove events whose creator it doesn't identify (see [`may_remove`]).
+pub(crate) fn may_delete(event: &CalendarEvent, calendar: Option<&Calendar>) -> bool {
+    if event.is_local {
         allowed(event, calendar, None, None)
     } else {
         may_remove(event, calendar)
-    };
-    if !may {
+    }
+}
+
+pub(crate) fn check_deletion(event: &CalendarEvent, calendar: Option<&Calendar>) -> Result<()> {
+    if !may_delete(event, calendar) {
         return Err(CoreError::Other(
             "you don't have permission to delete this event".into(),
         ));
@@ -263,7 +266,7 @@ pub(crate) fn add_owner(own: &mut OwnAddresses, calendar: &Calendar, scheduling:
 /// meeting `event` of a change made to it here, rather than this app's
 /// mail (sendSchedulingMessages, draft-ietf-jmap-calendars section 5.9.2):
 /// the guests when it schedules for the organizer, as `scheduling` says,
-/// and, for a deletion, the organizer when it schedules for a guest, who
+/// and, with `decline_as_guest`, the organizer when it schedules for a guest, who
 /// declines (as a CalDAV server does, RFC 6638 §3.2.2.4). A CalDAV server
 /// schedules without being asked. It is decided as the change is made and
 /// kept with it, so that the guests hear of it once (see
@@ -273,7 +276,7 @@ pub(crate) fn server_schedules(
     event: &CalendarEvent,
     calendar: Option<&Calendar>,
     scheduling: Option<&Scheduling>,
-    deleting: bool,
+    decline_as_guest: bool,
 ) -> bool {
     let (Some(calendar), Some(scheduling)) = (calendar, scheduling) else {
         return false;
@@ -287,7 +290,7 @@ pub(crate) fn server_schedules(
         .map(str::trim)
         .filter(|organizer| !organizer.is_empty());
     organizer.is_some_and(|organizer| scheduling.answers_for(organizer))
-        || (deleting
+        || (decline_as_guest
             && organizer.is_some()
             && event
                 .attendees

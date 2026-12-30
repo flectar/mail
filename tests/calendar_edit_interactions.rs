@@ -148,6 +148,7 @@ fn event_details_offer_the_actions_the_event_allows() {
     let mut event = CalendarEventRow {
         id: 42,
         editable: true,
+        deletable: true,
         title: "Appointment from another client".into(),
         source: "provider".into(),
         provider: "generic".into(),
@@ -163,17 +164,34 @@ fn event_details_offer_the_actions_the_event_allows() {
         ui.set_reveal(ui.get_reveal() + 1);
         render(&window, name);
         edited.set(0);
-        // A synced event must not acquire the local-only Delete action.
-        // If it did, this click would open a confirmation over Edit.
         click(&ui, 210., 648.);
+        render(&window, &format!("{name}-delete"));
+        assert_eq!(deleted.get(), 0);
+        activate(&ui, AccessibleRole::Button, "Keep event");
+        render(&window, &format!("{name}-kept"));
         click(&ui, 500., 648.);
         assert_eq!(edited.get(), 42);
         assert_eq!(deleted.get(), 0);
     }
+    ui.set_reveal(ui.get_reveal() + 1);
+    render(&window, "synced-reopened");
+    activate(&ui, AccessibleRole::Button, "Delete");
+    render(&window, "synced-confirm");
+    assert_eq!(deleted.get(), 0);
+    activate(&ui, AccessibleRole::Button, "Delete event");
+    assert_eq!(deleted.replace(0), 42);
+
     event.editable = false;
+    event.deletable = false;
     ui.set_event(event.clone());
     ui.set_reveal(ui.get_reveal() + 1);
     render(&window, "read-only");
+    let buttons = shown_with_role(&ui, AccessibleRole::Button);
+    assert!(
+        !buttons
+            .iter()
+            .any(|label| label == "Delete" || label == "Edit")
+    );
     edited.set(0);
     click(&ui, 210., 648.);
     click(&ui, 500., 648.);

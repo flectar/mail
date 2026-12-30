@@ -13524,6 +13524,10 @@ impl Core {
             event.removable = event_edit::removable(event, calendar);
             event.editable =
                 event_edit::allowed(event, calendar, own.get(&event.account_id), scheduling);
+            // A shared calendar may let us edit an appointment but only
+            // delete ones made here. Never offer Delete for an invitation.
+            event.deletable =
+                event.editable && !event.invited && event_edit::may_delete(event, calendar);
         }
         Ok(events)
     }
@@ -14918,7 +14922,7 @@ impl Core {
     }
 
     /// Delete an event that the user may delete (see
-    /// [`event_edit::check_deletion`]). The guests of a meeting made here hear
+    /// [`event_edit::check_deletion`]). The guests of a meeting we organize hear
     /// of its cancellation (METHOD:CANCEL) from its server, as the deletion
     /// goes up, when that schedules for the organizer: a CalDAV one of itself
     /// (RFC 6638 section 3.2.1.3), and a JMAP one as it's asked to, unless
@@ -14930,10 +14934,13 @@ impl Core {
         let (row, calendar, scheduling) = self.edit_context(event_id).await?;
         let ev = &row.event;
         event_edit::check_deletion(ev, calendar.as_ref())?;
-        let tell =
-            notify || (ev.is_local && !event_edit::is_over(ev, row.ical_raw.as_deref(), now_ms()));
+        // A meeting we organize can have been made on another device. Only
+        // an explicit request to notify may send a decline as a guest.
         let server_tells =
-            tell && event_edit::server_schedules(ev, calendar.as_ref(), scheduling.as_ref(), true);
+            event_edit::server_schedules(ev, calendar.as_ref(), scheduling.as_ref(), notify)
+                && (notify
+                    || (!event_edit::removable(ev, calendar.as_ref())
+                        && !event_edit::is_over(ev, row.ical_raw.as_deref(), now_ms())));
         if notify && ev.is_local && !ev.attendees.is_empty() {
             let account_id = ev.account_id;
             let (account, own) = self

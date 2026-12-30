@@ -2590,6 +2590,80 @@ async fn existing_own_caldav_event_edits_and_puts_the_same_resource() {
 }
 
 #[tokio::test]
+async fn deleting_a_synced_appointment_only_deletes_its_caldav_resource() {
+    let raw = plain_event();
+    let (_temp, core, id) = core(&raw).await;
+    // Same calendar, title and start time, but a different UID and resource.
+    core.calendar_db
+        .write(move |conn| {
+            let other = raw.replace("UID:appointment@", "UID:other@");
+            let event = calendar::parse_ics(&other).remove(0);
+            repo::calendar::upsert_remote(
+                conn,
+                1,
+                1,
+                "/cal/other.ics",
+                "\"other\"",
+                &other,
+                &event,
+            )?;
+            conn.execute(
+                "UPDATE calendar_events SET is_local = 1 WHERE caldav_href = '/cal/other.ics'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let events = core.list_events(0, i64::MAX).await.unwrap();
+    assert_eq!(events.len(), 2);
+    assert!(events.iter().all(|event| event.deletable));
+    assert!(events.iter().any(|event| event.id == id && !event.is_local));
+    core.delete_event(id, false).await.unwrap();
+    let remaining = core.list_events(0, i64::MAX).await.unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert!(remaining[0].is_local);
+
+    let routes = core
+        .calendar_db
+        .read(|conn| caldav::route::pending(conn, 1, &[], &OwnAddresses::default()))
+        .await
+        .unwrap();
+    let server = caldav::http::MockTransport::new(vec![DavResponse {
+        status: 204,
+        ..Default::default()
+    }]);
+    let synced = caldav::push::push_routed(
+        &core.calendar_db,
+        &core.bus,
+        &server,
+        1,
+        "owner@calendar.example",
+        &routes.pushes[&1],
+    )
+    .await
+    .unwrap();
+    assert!(synced.changed && synced.calendar_error.is_none());
+    assert_eq!(
+        *server.seen.lock().unwrap(),
+        [(
+            "DELETE".into(),
+            "https://dav.calendar.example/cal/existing.ics".into(),
+            None
+        )]
+    );
+    assert_eq!(
+        server.headers_seen.lock().unwrap()[0]["If-Match"],
+        "\"before\""
+    );
+    assert_eq!(unsent_changes(&core).await, 0);
+    assert_eq!(
+        listed(&core, remaining[0].id).await.summary,
+        remaining[0].summary
+    );
+}
+
+#[tokio::test]
 async fn organizer_without_guests_and_verified_aliases_are_recognized() {
     let raw = EVENT
         .lines()
@@ -2667,7 +2741,7 @@ async fn invitations_and_unwritable_calendars_reject_edits_without_dirtying() {
                 .await
                 .unwrap()
                 .iter()
-                .all(|event| event.id != id || !event.editable),
+                .all(|event| event.id != id || (!event.editable && !event.deletable)),
             "{sql}"
         );
         assert!(core.update_event(edit(&event)).await.is_err(), "{sql}");
@@ -3715,6 +3789,7 @@ fn a_jmap_server_tells_the_guests_as_decided_when_the_change_was_made() {
         rsvp_status: None,
         is_local: false,
         editable: false,
+        deletable: false,
         calendar_id: Some(10),
         rrule: None,
         starts_at: 1_796_893_200_000,
@@ -3796,7 +3871,11 @@ fn a_jmap_server_tells_the_guests_as_decided_when_the_change_was_made() {
 /// [`core`] with its calendars on a JMAP server, which schedules for the
 /// organizer, the account's address.
 async fn core_on_jmap() -> (tempfile::TempDir, Core, i64) {
-    let (temp, core, id) = core(EVENT).await;
+    core_on_jmap_with(EVENT).await
+}
+
+async fn core_on_jmap_with(raw: &str) -> (tempfile::TempDir, Core, i64) {
+    let (temp, core, id) = core(raw).await;
     core.calendar_db
         .write(|conn| {
             conn.execute(
@@ -3913,6 +3992,33 @@ async fn a_meeting_is_over_when_nothing_of_it_is_left() {
             "{ends_at:?}"
         );
         assert!(super::is_over(&event, Some(&raw), next_day), "{ends_at:?}");
+    }
+}
+
+#[tokio::test]
+async fn only_an_upcoming_synced_meeting_we_organize_needs_a_jmap_cancellation() {
+    let start = chrono::Utc::now().timestamp_millis() + 86_400_000;
+    let meeting = EVENT
+        .replace("20261210T090000Z", &calendar::fmt_utc(start))
+        .replace("20261210T100000Z", &calendar::fmt_utc(start + 3_600_000));
+    let invitation = meeting
+        .replace("owner@calendar.example", "other@calendar.example")
+        .replace("guest@calendar.example", "owner@calendar.example");
+    let cancelled = meeting.replace("SUMMARY:", "STATUS:CANCELLED\r\nSUMMARY:");
+    let past = EVENT.replace("20261210", "20200101");
+    for (raw, deletable, schedules) in [
+        (&meeting, true, true),
+        (&past, true, false),
+        (&invitation, false, false),
+        (&cancelled, false, false),
+    ] {
+        let (_temp, core, id) = core_on_jmap_with(raw).await;
+        let event = listed(&core, id).await;
+        assert!(!event.is_local);
+        assert_eq!(event.deletable, deletable, "{raw}");
+        core.delete_event(id, false).await.unwrap();
+        assert_eq!(server_schedules_of(&core, id).await, schedules, "{raw}");
+        assert!(mailed(&core).await.is_empty());
     }
 }
 
@@ -4183,6 +4289,7 @@ async fn invitations_in_a_shared_mailboxs_calendar_are_answered_for_its_owner() 
         name_by_login(&core).await;
         let event = listed(&core, id).await;
         assert!(event.invited && !event.editable, "{rights:?}");
+        assert!(!event.deletable, "{rights:?}");
         assert_eq!(event.answerable, may_answer, "{rights:?}");
         let answered = core.rsvp_event(accepting(id)).await;
         assert_eq!(answered.is_ok(), may_answer, "{rights:?} {answered:?}");
@@ -4217,7 +4324,7 @@ async fn a_cancelled_event_leaves_a_calendar_the_user_may_write() {
     for (rights, removable) in [(READS, false), (WRITES_OWN, false), (WRITES_ALL, true)] {
         let (_temp, core, id) = core_on_shared_mailbox(&cancelled, rights).await;
         let event = listed(&core, id).await;
-        assert!(!event.editable);
+        assert!(!event.editable && !event.deletable);
         assert_eq!(event.removable, removable, "{rights:?}");
     }
     for (raw, read_only, removable) in [
@@ -4263,6 +4370,7 @@ async fn a_shared_mailboxs_events_are_deleted_as_its_owner_lets_the_user() {
                 // A meeting is the owner's, whoever made it.
                 let allowed = others || (own && made_here && raw != EVENT);
                 let case = format!("{rights:?}, made here {made_here}: {raw}");
+                assert_eq!(listed(&core, id).await.deletable, allowed, "{case}");
                 if raw.contains("RRULE") {
                     let first = listed(&core, id).await.starts_at;
                     let deleted = core.delete_occurrence(id, first).await;
@@ -4311,6 +4419,7 @@ async fn private_events_of_someone_else_are_theirs_alone() {
         let event = listed(&core, id).await;
         assert_eq!(event.private, private, "{object}");
         assert_eq!(event.editable, !private, "{object}");
+        assert_eq!(event.deletable, !private, "{object}");
         let edited = core.update_event(edit(&event)).await;
         assert_eq!(edited.is_ok(), !private, "{object} {edited:?}");
         let reminders = core.event_reminder_choice(id, None).await.unwrap();

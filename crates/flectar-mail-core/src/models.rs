@@ -5723,6 +5723,10 @@ pub struct CalendarEvent {
     /// created it. Set by [`crate::Core::list_events`].
     #[serde(default)]
     pub editable: bool,
+    /// An event the user may delete, including one made in another client.
+    /// Removing a cancelled invitation is a separate action.
+    #[serde(default)]
+    pub deletable: bool,
     /// CalDAV collection this event syncs with; None = local-only.
     pub calendar_id: Option<i64>,
     /// Raw RRULE when the event repeats (UI badges "repeats").
