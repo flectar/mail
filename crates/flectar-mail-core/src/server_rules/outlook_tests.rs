@@ -37,7 +37,7 @@ fn here(rule_id: i64, why: RuleHereWhy) -> RuleHere {
 }
 
 fn bills() -> Action {
-    Action::File(Some(Target {
+    Action::File(Some(Target::Imap {
         path: vec!["Bills".into()],
         well_known: None,
     }))
@@ -313,7 +313,12 @@ async fn graph(mode: Arc<AtomicU8>) -> (String, Arc<Mutex<Vec<Value>>>, Arc<Mute
                 { "id": "deleted-id", "displayName": "Gelöschte Elemente" },
                 { "id": "junk-id", "displayName": "Junk Email" },
                 { "id": "old-id", "displayName": "Old" },
+                { "id": "work", "displayName": "Work" },
+                { "id": "literal", "displayName": "Work / Notes" },
             ])),
+            ("GET", "/v1.0/me/mailFolders/work/childFolders?$top=100&$select=id,displayName") => {
+                folders(json!([{ "id": "child", "displayName": "Notes" }]))
+            }
             ("GET", "/v1.0/me/mailFolders/inbox/childFolders?$top=100&$select=id,displayName") => {
                 folders(json!([{ "id": "receipts-id", "displayName": "Receipts" }]))
             }
@@ -372,6 +377,67 @@ fn ours(rules: &Mutex<Vec<Value>>) -> Vec<Value> {
         .collect::<Vec<_>>();
     ours.sort_by_key(|rule| rule["sequence"].as_i64());
     ours
+}
+
+#[tokio::test]
+async fn graph_rules_distinguish_a_literal_separator_from_a_child_folder() {
+    let directory = tempfile::tempdir().unwrap();
+    let core = outlook_core(&directory).await;
+    let (origin, rules, requests) = graph(Arc::new(AtomicU8::new(ANSWERS))).await;
+    core.db
+        .write(|conn| {
+            conn.execute_batch(
+                "UPDATE accounts SET mail_protocol = 'graph' WHERE id = 1;
+                 INSERT INTO folders (id, account_id, path, delimiter, ews_id, parent_id) VALUES
+                   (8, 1, 'Work', ' / ', 'work', NULL),
+                   (9, 1, 'Work / Notes', ' / ', 'literal', NULL),
+                   (10, 1, 'Work / Notes [child]', ' / ', 'child', 8);",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let file = |folder| {
+        mail_rule(
+            "Notes",
+            vec![from("notes@example.com")],
+            vec![RuleAction::Move { folder }],
+        )
+    };
+    for (folder, expected) in [(9, "literal"), (10, "child")] {
+        let ids = store(&core, vec![file(folder)]).await;
+        let checked = put_to(&core, &origin, true, false).await;
+        assert_eq!(checked.on_server, ids);
+        assert_eq!(ours(&rules)[0]["actions"]["moveToFolder"], expected);
+    }
+
+    // A rename changes the displayed path but leaves the server rule alone.
+    let before = ours(&rules);
+    core.db
+        .write(|conn| {
+            conn.execute("UPDATE folders SET path = 'Work / Ideas' WHERE id = 10", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        put_to(&core, &origin, false, false).await.state,
+        ServerRulesState::Runs
+    );
+    assert_eq!(ours(&rules), before);
+
+    // Bills exists on the server, but this local row has no server ID.
+    let ids = store(&core, vec![file(2)]).await;
+    let checked = put_to(&core, &origin, true, false).await;
+    assert_eq!(checked.here, vec![here(ids[0], RuleHereWhy::Folder)]);
+    assert!(ours(&rules).is_empty());
+    assert!(
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, target, _)| target.contains("/messageRules"))
+    );
 }
 
 #[tokio::test]
