@@ -174,7 +174,7 @@ export struct MailLabelRow {
 // When the sidebar shows a built-in mailbox (#665): always, only while it
 // holds mail, or below the More row of its part of the sidebar. The open
 // mailbox keeps its row whatever the choice.
-export enum SidebarVisibility { always, if-not-empty, under-more }
+export enum SidebarVisibility { always, if-not-empty, under-more, never }
 
 // The choice for one built-in mailbox, which its rows and Settings offer.
 export struct SidebarViewChoice {
@@ -184,6 +184,8 @@ export struct SidebarViewChoice {
     visibility: SidebarVisibility,
     // Sent always holds mail, so it offers no "If not empty".
     offers_if_not_empty: bool,
+    // Starred alone offers "Never", as its mail is in its folders too.
+    offers_never: bool,
 }
 
 // One visible navigation entry per list row; stable keys also identify sections.

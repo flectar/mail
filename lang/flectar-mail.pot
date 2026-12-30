@@ -9636,6 +9636,13 @@ msgid ""
 "device."
 msgstr ""
 
+#. Stands in a list with Always, If not empty and Under More.
+#: ui/components/settings-components.slint
+#: ui/components/sidebar-controls.slint
+msgctxt "when the sidebar shows a mailbox"
+msgid "Never"
+msgstr ""
+
 #: ui/components/settings-components.slint
 #: ui/components/sidebar-controls.slint
 #: ui/dialogs/settings-dialog.slint

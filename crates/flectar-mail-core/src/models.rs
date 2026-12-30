@@ -4370,6 +4370,9 @@ pub enum SidebarVisibility {
     /// Below the More row of its part of the sidebar, as Gmail and Proton
     /// Mail keep the mailboxes people hide, so it stays a click away.
     UnderMore,
+    /// Not at all (#2039). Versions that don't know it show the mailbox as by
+    /// default, and keep the choice.
+    Never,
 }
 
 impl SidebarVisibility {
@@ -4378,6 +4381,7 @@ impl SidebarVisibility {
             Self::Always => "always",
             Self::IfNotEmpty => "ifNotEmpty",
             Self::UnderMore => "underMore",
+            Self::Never => "never",
         }
     }
 
@@ -4386,6 +4390,7 @@ impl SidebarVisibility {
             "always" => Some(Self::Always),
             "ifNotEmpty" => Some(Self::IfNotEmpty),
             "underMore" => Some(Self::UnderMore),
+            "never" => Some(Self::Never),
             _ => None,
         }
     }
@@ -4449,6 +4454,13 @@ impl SidebarView {
     pub const fn offers_if_not_empty(self) -> bool {
         !matches!(self, Self::Sent)
     }
+
+    /// Whether it can leave the sidebar whatever it holds. Starred is only a
+    /// view: its mail is in its folders too. The mail of the others would be in
+    /// a mailbox that nothing shows.
+    pub const fn offers_never(self) -> bool {
+        matches!(self, Self::Starred)
+    }
 }
 
 /// Where the sidebar shows each built-in mailbox, by [`SidebarView::id`]
@@ -4465,8 +4477,10 @@ impl SidebarViews {
             .get(view.id())
             .and_then(serde_json::Value::as_str)
             .and_then(SidebarVisibility::parse)
-            .filter(|visibility| {
-                *visibility != SidebarVisibility::IfNotEmpty || view.offers_if_not_empty()
+            .filter(|visibility| match visibility {
+                SidebarVisibility::IfNotEmpty => view.offers_if_not_empty(),
+                SidebarVisibility::Never => view.offers_never(),
+                _ => true,
             })
             .unwrap_or(view.default_visibility())
     }
@@ -6386,6 +6400,24 @@ mod tests {
     }
 
     #[test]
+    fn only_starred_can_leave_the_sidebar_for_good() {
+        for view in SidebarView::ALL {
+            let mut views = SidebarViews::default();
+            views.set(view, SidebarVisibility::Never);
+            assert_eq!(
+                serde_json::to_value(&views).unwrap(),
+                serde_json::json!({ view.id(): "never" })
+            );
+            let shown = if view == SidebarView::Starred {
+                SidebarVisibility::Never
+            } else {
+                view.default_visibility()
+            };
+            assert_eq!(views.get(view), shown, "{view:?}");
+        }
+    }
+
+    #[test]
     fn sidebar_views_default_and_keep_what_this_version_does_not_know() {
         use SidebarView as View;
         use SidebarVisibility as Shown;
@@ -6400,7 +6432,12 @@ mod tests {
         }
         assert_eq!(saved.sidebar_views.get(View::Snoozed), Shown::IfNotEmpty);
         assert_eq!(saved.sidebar_views.get(View::Spam), Shown::Always);
-        for shown in [Shown::Always, Shown::IfNotEmpty, Shown::UnderMore] {
+        for shown in [
+            Shown::Always,
+            Shown::IfNotEmpty,
+            Shown::UnderMore,
+            Shown::Never,
+        ] {
             assert_eq!(Shown::parse(shown.as_str()), Some(shown));
         }
 

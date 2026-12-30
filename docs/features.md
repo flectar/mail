@@ -607,9 +607,11 @@ Starred, Snoozed, Sent, Scheduled, Archive, Spam, Trash and Drafts each show in
 the sidebar when you choose. **Show in sidebar** in a mailbox's menu offers
 **Always**, **If not empty**, which shows it only while it holds mail, and
 **Under More**, which keeps it under a **More** row after the other mailboxes,
-shut until you open it. **Sidebar** in Settings → General → Appearance lists
-every mailbox with its choice. A choice applies to the mailbox in every account
-and in All accounts, and Flectar Mail Sync takes it to your other devices.
+shut until you open it. Starred also offers **Never**, as its mail is in its
+folders too. **Sidebar** in Settings → General → Appearance lists every mailbox
+with its choice, and brings Starred back. A choice applies to the mailbox in
+every account and in All accounts, and Flectar Mail Sync takes it to your other
+devices.
 
 Snoozed and Scheduled show only while they hold mail, and the others always,
 until you choose otherwise. Sent holds mail from an account's first days, so it

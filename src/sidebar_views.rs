@@ -109,6 +109,7 @@ const fn shown_in_ui(visibility: Visibility) -> SidebarVisibility {
         Visibility::Always => SidebarVisibility::Always,
         Visibility::IfNotEmpty => SidebarVisibility::IfNotEmpty,
         Visibility::UnderMore => SidebarVisibility::UnderMore,
+        Visibility::Never => SidebarVisibility::Never,
     }
 }
 
@@ -117,6 +118,7 @@ const fn shown_from_ui(visibility: SidebarVisibility) -> Visibility {
         SidebarVisibility::Always => Visibility::Always,
         SidebarVisibility::IfNotEmpty => Visibility::IfNotEmpty,
         SidebarVisibility::UnderMore => Visibility::UnderMore,
+        SidebarVisibility::Never => Visibility::Never,
     }
 }
 
@@ -125,6 +127,7 @@ fn choice(views: &SidebarViews, view: SidebarView) -> SidebarViewChoice {
         role: role_of_view(view),
         visibility: shown_in_ui(views.get(view)),
         offers_if_not_empty: view.offers_if_not_empty(),
+        offers_never: view.offers_never(),
     }
 }
 
@@ -232,10 +235,10 @@ struct Group {
 
 /// Shows each mailbox where its choice says. One that shows only while it
 /// holds mail and holds none leaves the sidebar, unless it has folders in
-/// it. Those under More wait below a More row after their part's last
-/// mailbox, All accounts' or an account's, and show while it's open. The
-/// mailbox the list shows keeps its row: in its place, or below a shut More
-/// row.
+/// it. One that never shows leaves it in any case. The mailboxes under More
+/// wait below a More row after their part's last mailbox, All accounts' or an
+/// account's, and show while it's open. The mailbox the list shows keeps its
+/// row: in its place, or below a shut More row.
 pub(super) fn place(
     rows: &mut Vec<SidebarRow>,
     views: &SidebarViews,
@@ -300,6 +303,11 @@ fn finish_part(
                     }
                 }
                 Visibility::UnderMore => under_more.push(group),
+                Visibility::Never => {
+                    if group.selected {
+                        placed.extend(group.rows);
+                    }
+                }
             },
             None => placed.extend(group.rows),
         }
@@ -664,6 +672,34 @@ mod tests {
         assert_eq!(shown(true), [true; 2]);
     }
 
+    /// Starred can stay away though it holds mail, for those whose rules star
+    /// a lot of it (#2039).
+    #[test]
+    fn starred_can_stay_away_whatever_it_holds() {
+        let views = views(&[(SidebarView::Starred, Visibility::Never)]);
+        let held = NonEmptyViews::of(&[1, 2].map(|account_id| MailboxBadgeCounts {
+            account_id,
+            non_empty: NonEmptyMailboxes {
+                starred: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        }));
+        let starred = |selected: &str| {
+            let mut shown = placed(&views, &held, selected, &shut());
+            assert!(!shown.iter().any(|key| key.starts_with("mailboxes-more")));
+            shown.retain(|key| key.ends_with("Starred"));
+            shown
+        };
+        assert_eq!(starred("Unified Inbox"), [""; 0]);
+        // Its row stays while the list shows it, as when a tab comes back.
+        assert_eq!(starred("Unified Starred"), ["unified:Unified Starred"]);
+        assert_eq!(
+            starred("Account:2:Starred"),
+            ["mailbox:2:Account:2:Starred"]
+        );
+    }
+
     #[test]
     fn a_mailbox_with_folders_in_it_keeps_its_row_while_empty() {
         let views = views(&[(SidebarView::Drafts, Visibility::IfNotEmpty)]);
@@ -852,6 +888,7 @@ mod tests {
                 role: MailboxRole::Spam,
                 visibility: SidebarVisibility::UnderMore,
                 offers_if_not_empty: true,
+                offers_never: false,
             }
         );
         assert_eq!(
@@ -860,6 +897,7 @@ mod tests {
                 role: MailboxRole::Sent,
                 visibility: SidebarVisibility::Always,
                 offers_if_not_empty: false,
+                offers_never: false,
             }
         );
         assert_eq!(
