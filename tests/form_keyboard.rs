@@ -13,8 +13,9 @@ use flectar_mail::{
     CalendarSourceRow, CalendarsUi, CompanyDirectory, ComposerUi, ContactEditor, ContactImport,
     EmailTemplateRow, FilesUi, FormFocus, InstalledFonts, MailAttachments, MailRules, MailboxRow,
     MenuCommands, MotionSettings, MovePickerUi, MoveTargetRow, Notice, ProfileEditor,
-    SavedSearchUi, SidebarNavigation, SidebarRow, SidebarRowKind, SidebarTarget, StoreDamage,
-    SyncUi, TemplateForm, UnsavedChanges, UnsavedForm, Unsubscribe, WhenUi,
+    ProfileFolderRow, ProfileFolderState, ProfileFolderUi, SavedSearchUi, SidebarNavigation,
+    SidebarRow, SidebarRowKind, SidebarTarget, StoreDamage, SyncUi, TemplateForm, UnsavedChanges,
+    UnsavedForm, Unsubscribe, WhenUi,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -402,6 +403,12 @@ fn label(item: &ItemRc) -> Option<String> {
 /// them.
 fn close_from_rust(app: &AppWindow) {
     let weak = app.as_weak();
+    app.global::<ProfileFolderUi>().on_back(move || {
+        weak.unwrap()
+            .global::<ProfileFolderUi>()
+            .set_stage("".into());
+    });
+    let weak = app.as_weak();
     app.global::<Unsubscribe>().on_close(move || {
         let app = weak.unwrap();
         app.global::<Unsubscribe>().set_stage("".into());
@@ -449,9 +456,27 @@ type Opened = Result<(), String>;
 /// that a phone's keyboard comes up with it.
 type Form = (&'static str, fn(&App) -> Opened, bool);
 
-const FORMS: [Form; 55] = [
+const FORMS: [Form; 57] = [
     // Over mail.
     ("New folder", |app| app.press("New folder"), true),
+    (
+        "New folder in profile",
+        |app| {
+            profile_folder(app, 2);
+            Ok(())
+        },
+        true,
+    ),
+    (
+        "Done",
+        |app| {
+            let ui = app.app.global::<ProfileFolderUi>();
+            ui.set_stage("done".into());
+            ui.set_can_retry(true);
+            Ok(())
+        },
+        false,
+    ),
     (
         "Save search",
         |app| {
@@ -1035,6 +1060,46 @@ fn check(app: &App, (name, open, typing): Form, phone: bool) -> Result<(), Strin
         return Err("Escape doesn't close it".into());
     }
     Ok(())
+}
+
+fn profile_folder(app: &App, count: i32) {
+    let ui = app.app.global::<ProfileFolderUi>();
+    ui.set_profile("Work".into());
+    ui.set_name("Projects".into());
+    ui.set_rows(model(
+        (1..=count)
+            .map(|id| ProfileFolderRow {
+                label: format!("Office {id}").into(),
+                address: format!("office-{id}@example.test").into(),
+                status: ProfileFolderState::Server,
+                selected: true,
+                ..Default::default()
+            })
+            .collect(),
+    ));
+    ui.set_selected(count);
+    ui.set_available(count);
+    ui.set_stage("review".into());
+}
+
+#[test]
+fn tab_scrolls_the_last_profile_account_into_view() {
+    let app = App::new();
+    app.app
+        .window()
+        .set_size(slint::PhysicalSize::new(390, 520));
+    profile_folder(&app, 12);
+    app.settle();
+    for _ in 0..18 {
+        app.key(Key::Tab);
+        if app.focused_label().contains("office-12@") {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            app.settle();
+            assert!(app.focused().unwrap().is_visible());
+            return;
+        }
+    }
+    panic!("Tab never reached the last account");
 }
 
 fn check_all(phone: bool) {

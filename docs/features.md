@@ -1025,13 +1025,15 @@ and it never appears on the mail you send.
 
 To make a top-level folder in several accounts, choose a profile with at
 least two accounts, then **New folder in profile…** in the profile menu.
-Enter a name, choose **Review accounts** and check the addresses where you
-want the folder. For POP3 the folder stays on this device. Existing folders
-are left alone. Manage shared mailboxes and labels separately.
+Enter a name and check the accounts where you want the folder. Accounts
+that store the folder on a server start checked. For POP3 the folder stays
+on this device, so select those accounts yourself. Existing folders are
+left alone. Manage shared mailboxes and labels separately.
 
 **Create folder** works through the selected accounts one at a time.
-Stopping leaves completed folders in place. If a result is uncertain,
-check that account before trying again.
+Stopping leaves completed folders in place. **Try again** keeps the name
+and selects accounts where creation failed or stopped before it began.
+If the server didn't confirm a change, check that account before trying again.
 
 You can also override an individual account's color and show the effective
 color along the left edge of every message. The markers make accounts easy to

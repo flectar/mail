@@ -236,6 +236,7 @@ msgstr ""
 #: ui/components/account-status.slint
 #: ui/components/composer-actions.slint
 #: ui/components/email-composer.slint
+#: ui/dialogs/profile-folder-dialog.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/folder-refusals.slint
 #: ui/translation.slint
@@ -409,6 +410,7 @@ msgstr ""
 #: ui/ai.slint
 #: ui/components/rule-editor.slint
 #: ui/dialogs/folder-dialog.slint
+#: ui/dialogs/profile-folder-dialog.slint
 #: ui/dialogs/saved-search-dialog.slint
 #: ui/views/files-view.slint
 msgid "Name"
@@ -5546,6 +5548,7 @@ msgstr ""
 #: ui/dialogs/folder-dialog.slint
 #: ui/dialogs/import-dialog.slint
 #: ui/dialogs/oauth-setup-dialog.slint
+#: ui/dialogs/profile-folder-dialog.slint
 #: ui/dialogs/saved-search-dialog.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/dialogs/shortcut-editor.slint
@@ -8881,6 +8884,7 @@ msgstr ""
 #: ui/components/label-row.slint
 #: ui/components/settings-components.slint
 #: ui/components/sidebar.slint
+#: ui/dialogs/profile-folder-dialog.slint
 #: ui/views/mail-list-pane.slint
 #: ui/views/transfers-page.slint
 msgid "{}, {}"
@@ -9103,7 +9107,6 @@ msgstr ""
 #: ui/components/popup-menu.slint
 #: ui/components/tab-overview.slint
 #: ui/dialogs/import-dialog.slint
-#: ui/dialogs/profile-folder-dialog.slint
 #: ui/views/files-view.slint
 #: ui/views/onboarding-view.slint
 msgid "Back"
@@ -11595,10 +11598,6 @@ msgid "Rename calendar"
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
-msgid "Name a top-level folder for “{}”. You'll choose the accounts next."
-msgstr ""
-
-#: ui/dialogs/folder-dialog.slint
 msgid "Rename this label in “{}”."
 msgstr ""
 
@@ -11636,10 +11635,6 @@ msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Inside “{}”"
-msgstr ""
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Review accounts"
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
@@ -12610,7 +12605,7 @@ msgid "Folder already exists"
 msgstr ""
 
 #: ui/dialogs/profile-folder-dialog.slint
-msgid "This account uses labels"
+msgid "Add a label in this account instead"
 msgstr ""
 
 #: ui/dialogs/profile-folder-dialog.slint
@@ -12642,6 +12637,10 @@ msgid "Folder created"
 msgstr ""
 
 #: ui/dialogs/profile-folder-dialog.slint
+msgid "Not created. {}"
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
 msgid "Settings changed. Review the accounts again."
 msgstr ""
 
@@ -12658,7 +12657,11 @@ msgid "Not selected"
 msgstr ""
 
 #: ui/dialogs/profile-folder-dialog.slint
-msgid "Choose accounts"
+msgid "“{}” already exists"
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
+msgid "New folder in profile"
 msgstr ""
 
 #: ui/dialogs/profile-folder-dialog.slint
@@ -12666,11 +12669,7 @@ msgid "Creating folders…"
 msgstr ""
 
 #: ui/dialogs/profile-folder-dialog.slint
-msgid "Folder results"
-msgstr ""
-
-#: ui/dialogs/profile-folder-dialog.slint
-msgid "Create “{}” at the top level of the selected accounts in “{}”."
+msgid "Create at the top level in “{}”."
 msgstr ""
 
 #: ui/dialogs/profile-folder-dialog.slint
@@ -12678,11 +12677,7 @@ msgid "“{}” in “{}”"
 msgstr ""
 
 #: ui/dialogs/profile-folder-dialog.slint
-msgid "Select all available accounts"
-msgstr ""
-
-#: ui/dialogs/profile-folder-dialog.slint
-msgid "Stop after this account"
+msgid "Created “{}” in {} of {} accounts."
 msgstr ""
 
 #: ui/dialogs/profile-folder-dialog.slint
@@ -12692,6 +12687,14 @@ msgstr ""
 
 #: ui/dialogs/profile-folder-dialog.slint
 msgid "Couldn't review the accounts. Reopen the profile and try again."
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
+msgid "Select all available accounts"
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
+msgid "Stop after this account"
 msgstr ""
 
 #: ui/dialogs/rendering-info-dialog.slint
