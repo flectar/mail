@@ -3,7 +3,7 @@
 //! server's failure, or retry a request whose reply might have been lost.
 
 use super::*;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Availability {
@@ -23,30 +23,96 @@ impl Availability {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(PartialEq, Eq, Debug)]
 pub enum Outcome {
     Created,
     Exists,
     Changed,
+    NotCreated(String),
+    Unconfirmed,
 }
 
-/// One use, bound to the exact name, account and profile shown at review.
-/// The caller can't substitute another destination or promote a disabled row.
+/// A refusal answers CREATE. A connection that dropped after sending it
+/// does not. After a successful create only the local copy needs a refresh.
+#[derive(Clone, Copy)]
+pub(crate) enum Progress {
+    Ready,
+    Sent,
+    Created,
+}
+
+impl Progress {
+    fn failure(self, error: CoreError) -> Outcome {
+        use CoreError::*;
+        if matches!(self, Self::Created) {
+            return Outcome::Created;
+        }
+        if matches!(&error, Other(reason) if reason == FOLDER_EXISTS)
+            || matches!(&error, ImapRefused(reply) if matches!(self, Self::Sent)
+                && imap::refusal_code(reply).as_deref() == Some("ALREADYEXISTS"))
+        {
+            return Outcome::Exists;
+        }
+        if matches!(self, Self::Ready)
+            || error.never_connected()
+            || matches!(
+                error,
+                ImapRefused(_)
+                    | JmapRefused(_)
+                    | ExchangeRefused(_)
+                    | Auth(_)
+                    | NeedsReauth
+                    | Keyring(_)
+                    | CredentialStoreUnavailable(_)
+                    | RateLimited { .. }
+                    | NotFound(_)
+            )
+        {
+            let reason = match &error {
+                ImapRefused(reply) => imap::server_words(reply).unwrap_or(reply).to_owned(),
+                JmapRefused(reason) | ExchangeRefused(reason) => reason.clone(),
+                _ => error.to_string(),
+            };
+            return Outcome::NotCreated(http_body::single_line_excerpt(&reason, 240));
+        }
+        Outcome::Unconfirmed
+    }
+}
+
+/// One use, bound to the exact account and profile shown at review.
+/// Editing the name only needs this snapshot. Recheck it before writing.
 pub struct Request {
     profile: Arc<MailProfile>,
-    name: Arc<str>,
+    name: String,
     account_id: i64,
+    label: String,
     destination: Destination,
-    availability: Availability,
+    rules: Rules,
 }
 
 impl Request {
+    pub fn account_id(&self) -> i64 {
+        self.account_id
+    }
+
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
     pub fn email(&self) -> &str {
         &self.destination.email
     }
 
+    pub fn set_name(&mut self, name: &str) {
+        self.name = name.trim().to_owned();
+    }
+
     pub fn availability(&self) -> Availability {
-        self.availability
+        self.rules.review(&self.name).0
+    }
+
+    pub fn similar_name(&self) -> Option<&str> {
+        self.rules.review(&self.name).1
     }
 }
 
@@ -64,7 +130,6 @@ struct Destination {
     ews_url: String,
     jmap_url: String,
     jmap_account_id: Option<String>,
-    mailbox_state: Option<String>,
 }
 
 fn current(conn: &Connection, profile: &MailProfile) -> Result<bool> {
@@ -74,18 +139,6 @@ fn current(conn: &Connection, profile: &MailProfile) -> Result<bool> {
 }
 
 fn destination(conn: &Connection, config: &AccountConfig) -> Result<Destination> {
-    let mailbox_state = if config.mail_protocol == MailProtocol::Jmap {
-        conn.query_row(
-            "SELECT mailbox_state FROM jmap_sync_state WHERE account_id = ?1",
-            [config.id],
-            |row| row.get::<_, Option<String>>(0),
-        )
-        .optional()?
-        .flatten()
-        .filter(|s| !s.is_empty())
-    } else {
-        None
-    };
     Ok(Destination {
         created_at: repo::accounts::created_at(conn, config.id)?,
         email: config.email.clone(),
@@ -99,58 +152,89 @@ fn destination(conn: &Connection, config: &AccountConfig) -> Result<Destination>
         ews_url: config.ews_url.clone(),
         jmap_url: config.jmap_url.clone(),
         jmap_account_id: config.jmap_account_id.clone(),
-        mailbox_state,
     })
 }
 
-fn availability(
-    conn: &Connection,
-    account: &Account,
-    config: &AccountConfig,
-    target: &Destination,
-    name: &str,
-) -> Result<Availability> {
-    use Availability::*;
-    if config.is_shared_mailbox() {
-        // A shared mailbox depends on a second account's sign-in.
-        return Ok(Shared);
-    }
-    let path = match account.mail_protocol {
-        MailProtocol::Gmail => return Ok(Labels),
-        MailProtocol::Local => return Ok(Unavailable),
-        MailProtocol::Imap => imap::encode_mailbox_name(name),
-        MailProtocol::Pop3 => {
-            if name.contains(repo::folders::DEVICE_DELIMITER) {
-                return Ok(InvalidName);
-            }
-            name.to_owned()
+struct Rules {
+    status: Availability,
+    imap: bool,
+    separator: Option<String>,
+    names: HashMap<String, Vec<String>>,
+}
+
+impl Rules {
+    fn load(conn: &Connection, account: &Account, config: &AccountConfig) -> Result<Self> {
+        use Availability::*;
+        let protocol = account.mail_protocol;
+        let imap = protocol == MailProtocol::Imap;
+        // The same listing as the sidebar, before hiding folders. It
+        // excludes missing folders and detached JMAP rows with local mail.
+        let folders = repo::folders::list(conn, Some(account.id))?;
+        let separator = match protocol {
+            MailProtocol::Imap => folders
+                .iter()
+                .filter_map(|f| f.delimiter.as_ref())
+                .find(|d| !d.is_empty())
+                .cloned(),
+            MailProtocol::Pop3 => Some(repo::folders::DEVICE_DELIMITER.into()),
+            _ => Some(repo::ews::DELIMITER.into()),
+        };
+        let status = if config.is_shared_mailbox() {
+            Shared
+        } else if protocol == MailProtocol::Gmail {
+            Labels
+        } else if protocol == MailProtocol::Local {
+            Unavailable
+        } else if !account.can_create_top_level_mailbox {
+            NoPermission
+        } else if protocol == MailProtocol::Pop3 {
+            OnDevice
+        } else if matches!(
+            account.sync_state.as_str(),
+            "needs_reauth" | "offline" | "throttled"
+        ) || (protocol == MailProtocol::Jmap && config.jmap_account_id.is_none())
+        {
+            Unavailable
+        } else {
+            Server
+        };
+        let mut names = HashMap::<_, Vec<_>>::new();
+        for folder in folders {
+            let name = if imap {
+                imap::decode_mailbox_name(&folder.path)
+            } else {
+                folder.path
+            };
+            names.entry(name.to_lowercase()).or_default().push(name);
         }
-        MailProtocol::Exchange | MailProtocol::Graph | MailProtocol::Jmap => {
-            if name.contains(repo::ews::DELIMITER) {
-                return Ok(InvalidName);
-            }
-            name.to_owned()
+        Ok(Self {
+            status,
+            imap,
+            separator,
+            names,
+        })
+    }
+
+    fn review(&self, name: &str) -> (Availability, Option<&str>) {
+        use Availability::*;
+        if matches!(self.status, Labels | Shared) || name.is_empty() {
+            return (self.status, None);
         }
-    };
-    // This includes hidden folders. Never turn a create into a merge.
-    if repo::folders::path_exists(conn, account.id, &path)? {
-        return Ok(Exists);
+        if let Some(separator) = &self.separator
+            && (name.contains(separator)
+                || (self.imap && imap::encode_mailbox_name(name).contains(separator)))
+        {
+            return (InvalidName, None);
+        }
+        if let Some(similar) = self.names.get(&name.to_lowercase()) {
+            if similar.iter().any(|other| other == name) {
+                return (Exists, None);
+            }
+            // Servers may distinguish names differing only in case.
+            return (self.status, similar.first().map(String::as_str));
+        }
+        (self.status, None)
     }
-    if !account.can_create_top_level_mailbox {
-        return Ok(NoPermission);
-    }
-    if account.mail_protocol == MailProtocol::Pop3 {
-        return Ok(OnDevice);
-    }
-    if matches!(
-        account.sync_state.as_str(),
-        "needs_reauth" | "offline" | "throttled"
-    ) || (account.mail_protocol == MailProtocol::Jmap
-        && (target.mailbox_state.is_none() || target.jmap_account_id.is_none()))
-    {
-        return Ok(Unavailable);
-    }
-    Ok(Server)
 }
 
 /// A server may make an archive folder the default destination for mail.
@@ -163,19 +247,11 @@ pub fn valid_name(name: &str) -> bool {
 enum Prepared {
     Skipped(Outcome),
     OnDevice,
-    Server(Box<AccountConfig>, Option<String>),
+    Server(Box<AccountConfig>),
 }
 
 impl Core {
-    pub async fn plan_profile_folder(
-        &self,
-        profile: MailProfile,
-        name: String,
-    ) -> Result<Vec<Request>> {
-        if !valid_name(&name) {
-            return Err(CoreError::Other("choose another folder name".into()));
-        }
-        let name: Arc<str> = name.trim().into();
+    pub async fn profile_folder_accounts(&self, profile: MailProfile) -> Result<Vec<Request>> {
         let profile = Arc::new(profile);
         self.db
             .read(move |conn| {
@@ -191,13 +267,14 @@ impl Core {
                     let config = repo::accounts::get_config(&tx, account.id)?
                         .ok_or_else(|| CoreError::NotFound("profile account".into()))?;
                     let destination = destination(&tx, &config)?;
-                    let availability = availability(&tx, &account, &config, &destination, &name)?;
+                    let rules = Rules::load(&tx, &account, &config)?;
                     rows.push(Request {
-                        name: name.clone(),
+                        name: String::new(),
+                        label: account.label().to_owned(),
                         profile: profile.clone(),
                         account_id: account.id,
                         destination,
-                        availability,
+                        rules,
                     });
                 }
                 if rows.len() < 2 || rows.len() != profile.account_ids.len() {
@@ -209,12 +286,13 @@ impl Core {
             .await
     }
 
-    pub async fn create_profile_folder(&self, request: Request) -> Result<Outcome> {
-        if !request.availability.selectable() {
-            return Ok(Outcome::Changed);
+    pub async fn create_profile_folder(&self, request: Request) -> Outcome {
+        let availability = request.availability();
+        if !valid_name(&request.name) || !availability.selectable() {
+            return Outcome::Changed;
         }
         let id = request.account_id;
-        let name = request.name.to_string();
+        let name = request.name.clone();
         let prepared = self
             .db
             .write(move |conn| {
@@ -234,11 +312,15 @@ impl Core {
                 if target != request.destination {
                     return Ok(Prepared::Skipped(Outcome::Changed));
                 }
-                let now = availability(&tx, &account, &config, &target, &request.name)?;
+                let rules = Rules::load(&tx, &account, &config)?;
+                let (now, similar) = rules.review(&request.name);
                 if now == Availability::Exists {
                     return Ok(Prepared::Skipped(Outcome::Exists));
                 }
-                if now != request.availability {
+                if now != availability
+                    || similar != request.similar_name()
+                    || account.label() != request.label
+                {
                     return Ok(Prepared::Skipped(Outcome::Changed));
                 }
                 if now == Availability::OnDevice {
@@ -247,19 +329,33 @@ impl Core {
                     return Ok(Prepared::OnDevice);
                 }
                 tx.commit()?;
-                Ok(Prepared::Server(Box::new(config), target.mailbox_state))
+                Ok(Prepared::Server(Box::new(config)))
             })
-            .await?;
+            .await;
         match prepared {
-            Prepared::Skipped(skipped) => return Ok(skipped),
-            Prepared::OnDevice => self.bus.emit(CoreEvent::MailUpdated { thread_ids: vec![] }),
-            Prepared::Server(config, state) => {
+            Err(error) => return Progress::Ready.failure(error),
+            Ok(Prepared::Skipped(skipped)) => return skipped,
+            Ok(Prepared::OnDevice) => self.bus.emit(CoreEvent::MailUpdated { thread_ids: vec![] }),
+            Ok(Prepared::Server(config)) => {
                 self.credentials.ask_again();
-                self.create_remote_folder(*config, None, name, state)
-                    .await?;
+                let mut progress = Progress::Ready;
+                if let Err(error) = self
+                    .create_remote_folder(*config, None, name, &mut progress)
+                    .await
+                {
+                    let outcome = progress.failure(error);
+                    if matches!(
+                        outcome,
+                        Outcome::Created | Outcome::Exists | Outcome::Unconfirmed
+                    ) {
+                        self.nudge(Some(id), || SyncCmd::SyncNow { complete: None })
+                            .await;
+                    }
+                    return outcome;
+                }
             }
         }
-        Ok(Outcome::Created)
+        Outcome::Created
     }
 }
 
@@ -320,10 +416,16 @@ pub(crate) mod tests {
             .unwrap();
     }
 
+    pub(crate) async fn review(core: &Core, profile: &MailProfile, name: &str) -> Vec<Request> {
+        let mut rows = core.profile_folder_accounts(profile.clone()).await.unwrap();
+        for row in &mut rows {
+            row.set_name(name);
+        }
+        rows
+    }
+
     async fn plans(core: &Core, profile: &MailProfile) -> Vec<Request> {
-        core.plan_profile_folder(profile.clone(), "  Plans  ".into())
-            .await
-            .unwrap()
+        review(core, profile, "  Plans  ").await
     }
 
     #[tokio::test]
@@ -335,15 +437,10 @@ pub(crate) mod tests {
         assert_eq!(rows[1].email(), "two@example.test");
         let later = plans(&core, &profile).await.pop().unwrap();
         assert_eq!(
-            core.create_profile_folder(rows.pop().unwrap())
-                .await
-                .unwrap(),
+            core.create_profile_folder(rows.pop().unwrap()).await,
             Outcome::Created
         );
-        assert_eq!(
-            core.create_profile_folder(later).await.unwrap(),
-            Outcome::Exists
-        );
+        assert_eq!(core.create_profile_folder(later).await, Outcome::Exists);
         assert_eq!(
             plans(&core, &profile).await[1].availability(),
             Availability::Exists
@@ -371,10 +468,7 @@ pub(crate) mod tests {
             let chosen = plans(&core, &profile).await.pop().unwrap();
             assert!(chosen.availability().selectable());
             change(&core, sql).await;
-            assert_eq!(
-                core.create_profile_folder(chosen).await.unwrap(),
-                Outcome::Changed
-            );
+            assert_eq!(core.create_profile_folder(chosen).await, Outcome::Changed);
             change(
                 &core,
                 "UPDATE accounts SET can_create_top_level_mailbox=1, sync_state='idle' WHERE id=2",
@@ -383,15 +477,8 @@ pub(crate) mod tests {
         }
         let chosen = plans(&core, &profile).await.pop().unwrap();
         core.set_active_mail_profile(None).await.unwrap();
-        assert_eq!(
-            core.create_profile_folder(chosen).await.unwrap(),
-            Outcome::Changed
-        );
-        assert!(
-            core.plan_profile_folder(profile, "Plans".into())
-                .await
-                .is_err()
-        );
+        assert_eq!(core.create_profile_folder(chosen).await, Outcome::Changed);
+        assert!(core.profile_folder_accounts(profile).await.is_err());
         assert!(core.list_folders(Some(2)).await.unwrap().is_empty());
     }
 
@@ -399,16 +486,10 @@ pub(crate) mod tests {
     async fn each_account_keeps_its_own_name_and_permission_rules() {
         let (_temp, core, profile) = setup().await;
         for name in [" ", "inBOX", "Archive", "X\nY", &"X".repeat(256)] {
-            assert!(
-                core.plan_profile_folder(profile.clone(), name.into())
-                    .await
-                    .is_err()
-            );
+            let request = review(&core, &profile, name).await.pop().unwrap();
+            assert_eq!(core.create_profile_folder(request).await, Outcome::Changed);
         }
-        let rows = core
-            .plan_profile_folder(profile.clone(), "Q1/Q2".into())
-            .await
-            .unwrap();
+        let rows = review(&core, &profile, "Q1/Q2").await;
         assert_eq!(rows[1].availability(), Availability::InvalidName);
         for (sql, expected) in [
             (
@@ -435,9 +516,80 @@ pub(crate) mod tests {
             let first = rows.remove(0);
             assert_eq!(first.availability(), expected);
             assert_eq!(
-                core.create_profile_folder(first).await.unwrap(),
+                core.create_profile_folder(first).await,
                 Outcome::Changed
             );
         }
+    }
+
+    #[tokio::test]
+    async fn review_checks_known_separators_and_only_current_names() {
+        let (_temp, core, profile) = setup().await;
+        core.db
+            .write(|conn| {
+                repo::folders::upsert(conn, 1, "Work", Some("-"), None)?;
+                repo::folders::upsert(conn, 1, "Old", Some("-"), None)?;
+                conn.execute(
+                    "UPDATE folders SET missing_on_server=1 WHERE path='Old'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let mut request = plans(&core, &profile).await.remove(0);
+        for name in ["R&D", "A-B"] {
+            request.set_name(name);
+            assert_eq!(request.availability(), Availability::InvalidName);
+        }
+        request.set_name("Work");
+        assert_eq!(request.availability(), Availability::Exists);
+        request.set_name("work");
+        assert_eq!(request.availability(), Availability::Server);
+        assert_eq!(request.similar_name(), Some("Work"));
+        request.set_name("Old");
+        assert_eq!(request.availability(), Availability::Server);
+        change(
+            &core,
+            "UPDATE accounts SET mail_protocol='jmap',jmap_account_id='remote' WHERE id=1",
+        )
+        .await;
+        let rows = review(&core, &profile, "Work").await;
+        assert_eq!(
+            rows[0].availability(),
+            Availability::Server,
+            "the IMAP row has no JMAP id"
+        );
+    }
+
+    #[test]
+    fn only_a_lost_reply_leaves_a_create_unconfirmed() {
+        let sent = Progress::Sent;
+        assert_eq!(
+            sent.failure(CoreError::ImapRefused("NO [alreadyexists] Taken".into())),
+            Outcome::Exists
+        );
+        assert_eq!(sent.failure(folder_exists()), Outcome::Exists);
+        for error in [
+            CoreError::Offline,
+            CoreError::Auth("failed".into()),
+            CoreError::ImapRefused("NO [NOPERM] denied".into()),
+            CoreError::JmapRefused("forbidden".into()),
+            CoreError::ExchangeRefused("denied".into()),
+        ] {
+            assert!(
+                matches!(sent.failure(error), Outcome::NotCreated(reason) if !reason.is_empty())
+            );
+        }
+        let lost = || CoreError::Network("connection lost".into());
+        assert!(matches!(
+            Progress::Ready.failure(lost()),
+            Outcome::NotCreated(_)
+        ));
+        assert_eq!(sent.failure(lost()), Outcome::Unconfirmed);
+        assert_eq!(
+            Progress::Created.failure(CoreError::NeedsReauth),
+            Outcome::Created
+        );
     }
 }

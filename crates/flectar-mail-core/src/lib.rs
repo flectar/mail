@@ -1006,8 +1006,10 @@ fn record_pop3_probe(
     )
 }
 
+const FOLDER_EXISTS: &str = "a folder with this name already exists";
+
 fn folder_exists() -> CoreError {
-    CoreError::Other("a folder with this name already exists".into())
+    CoreError::Other(FOLDER_EXISTS.into())
 }
 
 /// Files a new folder of mail kept only on this device, local mail's or a
@@ -8695,18 +8697,20 @@ impl Core {
             return Ok(folder_id);
         }
         let config = self.folder_account_config(account_id).await?;
-        self.create_remote_folder(config, parent, name, None).await
+        self.create_remote_folder(config, parent, name, &mut profile_folder::Progress::Ready)
+            .await
     }
 
-    /// The account that was checked is the one the request goes to. A
-    /// profile review can also supply the JMAP mailbox state it saw.
+    /// The account that was checked is the one the request goes to.
+    /// Track whether a failed request could already have made the folder.
     async fn create_remote_folder(
         &self,
         config: AccountConfig,
         parent: Option<repo::folders::Folder>,
         name: String,
-        mailbox_state: Option<String>,
+        progress: &mut profile_folder::Progress,
     ) -> Result<i64> {
+        use profile_folder::Progress;
         let account_id = config.id;
         let protocol = config.mail_protocol;
         // A folder named for it is the archive at once, as the account's next
@@ -8752,15 +8756,12 @@ impl Core {
                 }
                 let parent_remote = parent.as_ref().and_then(|folder| folder.jmap_id.clone());
                 let parent_local_id = parent.as_ref().map(|folder| folder.id);
+                *progress = Progress::Sent;
                 let mailbox = connected
-                    .mailbox_create_if(
-                        &name,
-                        parent_remote,
-                        jmap_client::mailbox::Role::None,
-                        mailbox_state.as_deref(),
-                    )
+                    .mailbox_create(&name, parent_remote, jmap_client::mailbox::Role::None)
                     .await
-                    .map_err(jmap::client::map_error)?;
+                    .map_err(jmap::client::mailbox_create_error)?;
+                *progress = Progress::Created;
                 let display_path = parent
                     .as_ref()
                     .map(|parent| format!("{} / {name}", parent.path))
@@ -8820,7 +8821,9 @@ impl Core {
                             "folder names cannot contain the hierarchy separator {separator:?}"
                         )));
                     }
+                    *progress = Progress::Sent;
                     imap::create_folder(&mut session, &remote_name).await?;
+                    *progress = Progress::Created;
                     // Clients that show only subscribed folders, this one
                     // among them, list it then.
                     if let Err(error) = imap::subscribe(&mut session, &remote_name).await {
@@ -8875,6 +8878,7 @@ impl Core {
                     &config,
                     parent_remote.as_deref(),
                     &name,
+                    progress,
                 )
                 .await?;
                 let path = parent

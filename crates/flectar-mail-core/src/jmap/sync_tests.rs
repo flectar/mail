@@ -12710,8 +12710,11 @@ mod rights_tests;
 mod sends_tests;
 
 #[tokio::test]
-async fn profile_folder_uses_the_reviewed_mailbox_state_once_and_keeps_other_successes() {
-    use crate::profile_folder::{Availability, Outcome, tests::pair};
+async fn profile_folder_creation_ignores_mail_changes_and_keeps_other_successes() {
+    use crate::profile_folder::{
+        Availability, Outcome,
+        tests::{pair, review},
+    };
     for (state, refused) in [
         ("mailboxes-0", false),
         ("mailboxes-0", true),
@@ -12731,6 +12734,9 @@ async fn profile_folder_uses_the_reviewed_mailbox_state_once_and_keeps_other_suc
         .await
         .unwrap();
         let profile = pair(&core).await;
+        let mut rows = review(&core, &profile, "Orders").await;
+        // A read mark while this dialog is open can change the stored
+        // state, and the server's state can be ahead of it too.
         ctx.db
             .write(move |conn| {
                 conn.execute(
@@ -12741,27 +12747,21 @@ async fn profile_folder_uses_the_reviewed_mailbox_state_once_and_keeps_other_suc
             })
             .await
             .unwrap();
-        let mut rows = core
-            .plan_profile_folder(profile, "Orders".into())
-            .await
-            .unwrap();
         assert_eq!(rows[0].availability(), Availability::Server);
         assert_eq!(
-            core.create_profile_folder(rows.pop().unwrap())
-                .await
-                .unwrap(),
+            core.create_profile_folder(rows.pop().unwrap()).await,
             Outcome::Created
         );
         let result = core.create_profile_folder(rows.pop().unwrap()).await;
         let calls = mock.calls("Mailbox/set");
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0]["ifInState"], state);
+        assert!(calls[0].get("ifInState").is_none());
         assert_eq!(calls[0]["accountId"], "mail-account");
-        let expected = !refused && state == "mailboxes-0";
+        let expected = !refused;
         if expected {
-            assert_eq!(result.unwrap(), Outcome::Created);
+            assert_eq!(result, Outcome::Created);
         } else {
-            assert!(result.is_err());
+            assert!(matches!(result, Outcome::NotCreated(reason) if reason.contains("No more")));
         }
         ctx.db
             .read(move |conn| {

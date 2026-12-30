@@ -408,17 +408,13 @@ pub(crate) async fn create_folder(
     config: &AccountConfig,
     parent: Option<&str>,
     name: &str,
+    progress: &mut crate::profile_folder::Progress,
 ) -> Result<TreeFolder> {
-    for_account(config, create_folder_in(ctx, config, parent, name)).await
-}
-
-async fn create_folder_in(
-    ctx: &SyncCtx,
-    config: &AccountConfig,
-    parent: Option<&str>,
-    name: &str,
-) -> Result<TreeFolder> {
-    make_folder(&Mailbox::open(ctx, config).await?, parent, name).await
+    for_account(config, async {
+        let client = Mailbox::open(ctx, config).await?;
+        create_folder_in(&client, parent, name, progress).await
+    })
+    .await
 }
 
 /// [`create_folder`] over a connection that is open already.
@@ -427,8 +423,29 @@ pub(crate) async fn make_folder(
     parent: Option<&str>,
     name: &str,
 ) -> Result<TreeFolder> {
+    create_folder_in(
+        client,
+        parent,
+        name,
+        &mut crate::profile_folder::Progress::Ready,
+    )
+    .await
+}
+
+async fn create_folder_in(
+    client: &Mailbox,
+    parent: Option<&str>,
+    name: &str,
+    progress: &mut crate::profile_folder::Progress,
+) -> Result<TreeFolder> {
+    use crate::profile_folder::Progress;
+    *progress = Progress::Sent;
     let client = match client {
-        Mailbox::Graph(graph) => return graph.create_folder(parent, name).await,
+        Mailbox::Graph(graph) => {
+            let folder = graph.create_folder(parent, name).await?;
+            *progress = Progress::Created;
+            return Ok(folder);
+        }
         Mailbox::Ews(client) => client,
     };
     let parent = match parent {
@@ -440,6 +457,8 @@ pub(crate) async fn make_folder(
         Err(problem) if problem.code() == FOLDER_EXISTS => return Err(crate::folder_exists()),
         Err(problem) => return Err(client.refusal(problem)),
     };
+    // CreateFolder succeeded. A later GetFolder failure must not invite a second create.
+    *progress = Progress::Created;
     let info = first(client.folders(&[id]).await?)?.map_err(|problem| client.error(problem))?;
     Ok(TreeFolder {
         ews_id: info.id,

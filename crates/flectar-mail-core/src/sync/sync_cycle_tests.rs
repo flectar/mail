@@ -4785,16 +4785,13 @@ async fn profile_folder_checks_the_encoded_name_against_the_live_imap_separator(
         let temp = tempfile::tempdir().unwrap();
         let (core, account) = folder_account(temp.path(), port).await;
         let profile = pair(&core).await;
-        let mut rows = core
-            .plan_profile_folder(profile, "R&D".into())
-            .await
-            .unwrap();
+        let mut rows = crate::profile_folder::tests::review(&core, &profile, "R&D").await;
         let result = core.create_profile_folder(rows.remove(0)).await;
         server.await.unwrap();
         if allowed {
-            assert_eq!(result.unwrap(), Outcome::Created);
+            assert_eq!(result, Outcome::Created);
         } else {
-            assert!(result.is_err());
+            assert!(matches!(result, Outcome::NotCreated(reason) if reason.contains("separator")));
         }
         let created = commands
             .lock()

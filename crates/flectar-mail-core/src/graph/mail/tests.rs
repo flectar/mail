@@ -290,6 +290,30 @@ async fn partial_delta_gets_current_properties_and_treats_a_lost_item_as_removed
 }
 
 #[tokio::test]
+async fn creating_a_folder_recognizes_only_a_specific_name_conflict() {
+    let (_dir, _mock, mail) = mailbox(vec![
+        Reply {
+            status: 409,
+            body: json!({"error":{"code":"ErrorFolderExists"}}),
+        },
+        status(409),
+        status(504),
+    ])
+    .await;
+    assert!(
+        matches!(mail.create_folder(None, "Plans").await, Err(CoreError::Other(reason)) if reason == crate::FOLDER_EXISTS)
+    );
+    assert!(matches!(
+        mail.create_folder(None, "Plans").await,
+        Err(CoreError::ExchangeRefused(_))
+    ));
+    assert!(matches!(
+        mail.create_folder(None, "Plans").await,
+        Err(CoreError::Network(_))
+    ));
+}
+
+#[tokio::test]
 async fn message_and_folder_changes_target_the_signed_in_mailbox() {
     let (_dir, mut mock, mail) = mailbox(vec![
         Reply::json(json!({"id":"child","displayName":"Team","parentFolderId":"parent"})),

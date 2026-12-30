@@ -223,22 +223,9 @@ impl ConnectedClient {
         parent_id: Option<impl Into<String>>,
         role: Role,
     ) -> jmap_client::Result<Mailbox> {
-        self.mailbox_create_if(name, parent_id, role, None).await
-    }
-
-    pub(crate) async fn mailbox_create_if(
-        &self,
-        name: impl Into<String>,
-        parent_id: Option<impl Into<String>>,
-        role: Role,
-        state: Option<&str>,
-    ) -> jmap_client::Result<Mailbox> {
         let mut request = self.request();
-        let set = request.set_mailbox();
-        if let Some(state) = state {
-            set.if_in_state(state);
-        }
-        let id = set
+        let id = request
+            .set_mailbox()
             .create()
             .name(name)
             .role(role)
@@ -1485,6 +1472,17 @@ fn limit(error: &jmap_client::Error) -> Option<CoreError> {
 /// notice can take.
 pub(crate) fn shown(error: &impl std::fmt::Display) -> String {
     crate::http_body::single_line_excerpt(&error.to_string(), 512)
+}
+
+pub(crate) fn mailbox_create_error(error: jmap_client::Error) -> CoreError {
+    match error {
+        jmap_client::Error::Set(error) if matches!(error.type_, SetErrorType::AlreadyExists) => {
+            crate::folder_exists()
+        }
+        // An explicit notCreated is conclusive even for a temporary failure.
+        jmap_client::Error::Set(_) => CoreError::JmapRefused(error.to_string()),
+        _ => map_error(error),
+    }
 }
 
 pub fn map_error(error: jmap_client::Error) -> CoreError {
