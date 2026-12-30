@@ -422,6 +422,8 @@ impl Level {
 /// A Maildir's cur and new hold individual deliveries, but an export
 /// can use the same names for folders of mailboxes. Keep those and
 /// nested folders in the ordinary scan, even alongside deliveries.
+/// An empty file is no delivery. It can be the mailbox of a folder without
+/// messages, so without the name of a delivery it stays in the scan too.
 fn take_deliveries(tree: &mut Tree, nodes: &mut Vec<&Node>, parent: &mut Found) {
     nodes.retain(|child| {
         let NodeKind::File { location, size } = &child.kind else {
@@ -430,7 +432,11 @@ fn take_deliveries(tree: &mut Tree, nodes: &mut Vec<&Node>, parent: &mut Found) 
         if child.name.starts_with('.') {
             return false;
         }
-        if !delivery_name(&child.name) && tree.head(location).is_ok_and(|head| is_mbox(&head)) {
+        let named = delivery_name(&child.name);
+        if *size == 0 {
+            return !named;
+        }
+        if !named && tree.head(location).is_ok_and(|head| is_mbox(&head)) {
             return true;
         }
         parent.parts.push(Part::Message(location.clone()));
@@ -441,7 +447,11 @@ fn take_deliveries(tree: &mut Tree, nodes: &mut Vec<&Node>, parent: &mut Found) 
 
 /// Avoid opening each message in a Maildir. Thunderbird uses timestamps;
 /// other stores use a timestamp, a unique part and the host, or add flags.
+/// A file ending in .eml or .msg is one message, as everywhere else.
 fn delivery_name(name: &str) -> bool {
+    if has_extension(name, "eml") || has_extension(name, "msg") {
+        return true;
+    }
     if strip_mbox_extension(name) != name {
         return false;
     }
@@ -481,6 +491,9 @@ fn find(tree: &mut Tree, mut nodes: Vec<&Node>, depth: usize, files_are_mboxes: 
     if level.is_maildir {
         claimed.insert("tmp".to_owned());
     }
+    // Dovecot's subfolders count beside any cur or new. An empty file with a
+    // name of its own there must not hide them.
+    let has_maildir_dirs = !scanned.is_empty();
     let mut descend = |tree: &mut Tree, folder: &Node| match scanned.remove(folder.name.as_str()) {
         Some(children) => find(tree, children, depth + 1, true),
         None => find(tree, folder.children(), depth + 1, false),
@@ -545,7 +558,7 @@ fn find(tree: &mut Tree, mut nodes: Vec<&Node>, depth: usize, files_are_mboxes: 
             continue;
         }
         if node.name.starts_with('.') {
-            if level.is_maildir && node.has_maildir_dirs() {
+            if has_maildir_dirs && node.has_maildir_dirs() {
                 let below = descend(tree, node);
                 dovecot(&mut level.own, &node.name, below);
             }
