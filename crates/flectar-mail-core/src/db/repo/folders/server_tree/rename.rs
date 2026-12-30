@@ -31,7 +31,7 @@ fn destination(
         .prepare_cached(
             "SELECT id, missing_on_server OR
                     (CASE WHEN ?4 THEN jmap_id ELSE ews_id END) IS NULL
-         FROM folders WHERE account_id=?1 AND path=?2 AND id<>?3",
+             FROM folders WHERE account_id=?1 AND path=?2 AND id<>?3",
         )?
         .query_row(
             params![account, path, id, protocol == MailProtocol::Jmap],
@@ -78,6 +78,25 @@ impl ServerRename {
         };
         let original = |id: &str| names.get(id).filter(|s| !s.is_empty()).ok_or_else(changed);
         original(&root.remote)?;
+        // Only a sibling can already have this name. A separate mailbox
+        // can have the same display path as the renamed folder or a child.
+        let mut siblings = conn.prepare(
+            "SELECT CASE WHEN ?4 THEN jmap_id ELSE ews_id END FROM folders
+             WHERE account_id=?1 AND parent_id IS ?2 AND id<>?3 AND missing_on_server=0",
+        )?;
+        let ids = params![
+            account,
+            root.parent,
+            root.id,
+            protocol == MailProtocol::Jmap
+        ];
+        for sibling in siblings.query_map(ids, |row| row.get::<_, Option<String>>(0))? {
+            if let Some(id) = sibling?
+                && names.get(&id).is_some_and(|s| s == name)
+            {
+                return Err(crate::folder_exists());
+            }
+        }
         // Walk up to the top once, then build each child's path from its
         // actual parent's new path. A shared subtree can start at any level.
         let mut next = root.parent;
@@ -110,16 +129,6 @@ impl ServerRename {
             paths.push(child);
         }
 
-        // A server folder may be hidden by choice. Only a detached row
-        // can give up its path, and only after the server accepts the rename.
-        for (member, path) in source.members.iter().zip(&paths) {
-            if matches!(
-                destination(conn, account, path, member.id, protocol)?,
-                Destination::Occupied
-            ) {
-                return Err(crate::folder_exists());
-            }
-        }
         Ok(Self { source, paths })
     }
 
@@ -155,8 +164,8 @@ impl ServerRename {
                     Destination::Leftover(other) => {
                         repo::folders::move_leftover(conn, account, other, &new)?;
                     }
-                    // Another folder acquired the name during the request.
-                    // Give this one the same suffix the next sync would.
+                    // Same display path, different folder. Keep the other
+                    // path and give this one the suffix used during sync.
                     Destination::Occupied => {
                         new = if jmap {
                             repo::folders::unique_jmap_name(

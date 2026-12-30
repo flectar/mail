@@ -331,19 +331,55 @@ mod tests {
     }
 
     #[test]
-    fn a_rename_rejects_a_protected_root_or_an_occupied_path_before_the_request() {
-        for sql in [
-            "UPDATE folders SET path='Team / Receipts' WHERE id=4",
-            "UPDATE folders SET can_rename=0 WHERE id=2",
-        ] {
-            let (conn, root, listing) = for_rename();
-            conn.execute(sql, []).unwrap();
-            assert!(
-                ServerRename::prepare(&conn, &root, MailProtocol::Jmap, "Team", Some(&listing))
-                    .is_err(),
-                "{sql}"
-            );
+    fn a_rename_rejects_a_siblings_name_and_a_protected_root() {
+        let (conn, root, mut listing) = for_rename();
+        listing.insert("neighbor".into(), "Team".into());
+        let prepare =
+            |name| ServerRename::prepare(&conn, &root, MailProtocol::Jmap, name, Some(&listing));
+        // The server has already renamed the neighboring folder. The
+        // stored path still says "Work / Notes".
+        assert!(prepare("Team").is_err());
+        assert!(prepare("Personal").is_ok());
+        conn.execute("UPDATE folders SET can_rename=0 WHERE id=2", [])
+            .unwrap();
+        assert!(prepare("Personal").is_err());
+    }
+
+    #[test]
+    fn a_child_can_take_a_name_that_looks_like_a_separate_top_level_folder() {
+        let (mut conn, _, listing) = for_rename();
+        conn.execute("UPDATE folders SET can_rename=1 WHERE id=3", [])
+            .unwrap();
+        let child = repo::folders::get(&conn, 3).unwrap().unwrap();
+        let mut settings = repo::accounts::get_config(&conn, 1)
+            .unwrap()
+            .unwrap()
+            .settings;
+        settings.unsynced_folders.insert(child.path.clone());
+        settings.hidden_folders.insert("Work / Notes".into());
+        repo::accounts::set_settings(&conn, 1, &settings).unwrap();
+        let rename =
+            ServerRename::prepare(&conn, &child, MailProtocol::Jmap, "Notes", Some(&listing))
+                .unwrap();
+        let tx = conn.transaction().unwrap();
+        rename.apply(&tx, "Notes").unwrap();
+        // The next listing supplies the same display path for both IDs.
+        for id in ["child", "neighbor"] {
+            repo::folders::upsert_jmap(&tx, 1, id, "Work / Notes", None).unwrap();
         }
+        tx.commit().unwrap();
+        let folder = |id| repo::folders::get(&conn, id).unwrap().unwrap();
+        assert_eq!(folder(3).path, "Work / Notes [child]");
+        assert_eq!(folder(3).parent_id, Some(2));
+        assert_eq!(folder(4).path, "Work / Notes");
+        assert_eq!(folder(4).parent_id, None);
+        assert_eq!(folder(6).path, "Work / Notes / April / May");
+        let kept = repo::accounts::get_config(&conn, 1)
+            .unwrap()
+            .unwrap()
+            .settings;
+        assert_eq!(kept.unsynced_folders, [folder(3).path].into());
+        assert_eq!(kept.hidden_folders, settings.hidden_folders);
     }
 
     #[test]
