@@ -7646,6 +7646,44 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     let app_weak = app.as_weak();
+    let state_for_web_changes = Rc::clone(&state);
+    let runtime_for_web_changes = runtime.clone();
+    let ui_task_tx_for_web_changes = ui_task_tx.clone();
+    app.on_save_account_web_changes(move |account_id, allowed| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(core) = state_for_web_changes.borrow().core.clone() else {
+            app.set_sync_status(UiMessage::plain("Sync settings require local mail data."));
+            return;
+        };
+        let account_id = i64::from(account_id);
+        app.set_sync_status(UiMessage::plain("Updating sync settings…"));
+        let updates = ui_task_tx_for_web_changes.clone();
+        runtime_for_web_changes.spawn(async move {
+            let message = match core.set_account_web_changes(account_id, allowed).await {
+                Ok(()) => UiMessage::plain("Sync settings updated."),
+                Err(error) => UiMessage::detail("Could not update sync settings: {}", error),
+            };
+            // Reload either way so the switch shows the saved choice.
+            let accounts = core.load_account_snapshot().await.ok();
+            let _ = updates
+                .send(UiTaskUpdate {
+                    message,
+                    accounts,
+                    calendar_connections: None,
+                    carddav_connections: None,
+                    calendar_error: None,
+                    account_removal: None,
+                    clear_account_form: false,
+                    finishes_account_setup: false,
+                    finishes_oauth: false,
+                })
+                .await;
+        });
+    });
+
+    let app_weak = app.as_weak();
     let state_for_account_notifications = Rc::clone(&state);
     let runtime_for_account_notifications = runtime.clone();
     let ui_task_tx_for_account_notifications = ui_task_tx.clone();

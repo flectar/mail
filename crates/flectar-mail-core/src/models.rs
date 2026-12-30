@@ -71,7 +71,7 @@ pub enum MailProtocol {
     /// themselves (#809).
     Exchange,
     /// The service behind Outlook on the web, for mailboxes that their
-    /// organization opens nowhere else. Reading only for now.
+    /// organization opens nowhere else.
     Owa,
 }
 
@@ -768,6 +768,10 @@ pub struct AccountSettings {
     /// Microsoft 365 directory, and only after an explicit opt-in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub company_directory: bool,
+    /// Accounts of Outlook on the web only: marking, moving and deleting mail
+    /// here changes it there too. Off until the user turns it on.
+    #[serde(default)]
+    pub web_changes: bool,
     /// For a JMAP account, the shared accounts of its Session, by id, whose
     /// shared mailbox the user removed. They aren't added again by
     /// themselves, only from Add shared mailbox. Kept even when empty, as
@@ -861,6 +865,7 @@ impl AccountSettings {
             identity_copies: std::collections::BTreeMap::new(),
             microsoft_tenant: None,
             company_directory: false,
+            web_changes: false,
             declined_shared_accounts: std::collections::BTreeSet::new(),
             receives_only: false,
         }
@@ -1584,6 +1589,7 @@ impl From<&AccountConfig> for PortableAccountConfig {
             settings: {
                 let mut settings = config.settings.clone();
                 settings.company_directory = false;
+                settings.web_changes = false;
                 settings.archive_refused = None;
                 // A proxy belongs to the network a device is on, so an
                 // account moving to another device leaves its own behind.

@@ -49,6 +49,47 @@ impl Mailbox {
         self.items.insert(id.to_owned(), (item, mime));
     }
 
+    fn update(&mut self, change: &Value) -> Value {
+        let id = change["ItemId"]["Id"].as_str().unwrap();
+        let Some((item, _)) = self.items.get_mut(id) else {
+            return json!({ "ResponseClass": "Error", "ResponseCode": "ErrorItemNotFound" });
+        };
+        for update in change["Updates"].as_array().unwrap() {
+            let name = update["Path"]["FieldURI"].as_str().unwrap();
+            let name = name.split(':').nth(1).unwrap();
+            item[name] = update["Item"][name].clone();
+        }
+        let folder = item["ParentFolderId"]["Id"].as_str().unwrap();
+        let folder = ["in", "sent", "trash"]
+            .into_iter()
+            .find(|f| *f == folder)
+            .unwrap();
+        let update = json!({ "ChangeType": "Update", "Item": { "__type": "Message:#Exchange", "ItemId": { "Id": id }, "DateTimeReceived": item["DateTimeReceived"] } });
+        self.changes.push((folder, update));
+        json!({ "ResponseClass": "Success", "ResponseCode": "NoError", "Items": [{ "ItemId": { "Id": id, "ChangeKey": "2" } }] })
+    }
+
+    /// Moves a message, which keeps its id: it goes from one folder's changes
+    /// and comes in the other's.
+    fn shift(&mut self, id: &str, to: &'static str) -> Value {
+        let Some((item, _)) = self.items.get_mut(id) else {
+            return json!({ "ResponseClass": "Error", "ResponseCode": "ErrorItemNotFound" });
+        };
+        let from = item["ParentFolderId"]["Id"].as_str().unwrap();
+        let from = ["in", "sent", "trash"]
+            .into_iter()
+            .find(|f| *f == from)
+            .unwrap();
+        item["ParentFolderId"]["Id"] = to.into();
+        let created = json!({ "ChangeType": "Create", "Item": { "__type": "Message:#Exchange", "ItemId": { "Id": id }, "DateTimeReceived": item["DateTimeReceived"] } });
+        self.changes.push((
+            from,
+            json!({ "ChangeType": "Delete", "ItemId": { "Id": id } }),
+        ));
+        self.changes.push((to, created));
+        json!({ "ResponseClass": "Success", "ResponseCode": "NoError", "Items": [{ "ItemId": { "Id": id, "ChangeKey": "2" } }] })
+    }
+
     fn answer(&mut self, action: &str, body: &Value) -> Value {
         self.asked.push(action.to_owned());
         let success = |mut message: Value| {
@@ -71,6 +112,7 @@ impl Mailbox {
                     json!({ "RootFolder": { "IncludesLastItemInRange": true, "Folders": [
                     folder("in", "Posteingang", "IPF.Note", "inbox"),
                     folder("sent", "Gesendet", "IPF.Note", "sentitems"),
+                    folder("trash", "Papierkorb", "IPF.Note", "deleteditems"),
                     folder("cal", "Kalender", "IPF.Appointment", "calendar"),
                 ] } }),
                 )]
@@ -103,6 +145,35 @@ impl Mailbox {
                     Some((item, _)) => success(json!({ "Items": [item] })),
                 })
                 .collect(),
+            "UpdateItem" => {
+                assert_eq!(body["SuppressReadReceipts"], true);
+                let changes = body["ItemChanges"].as_array().unwrap();
+                changes.iter().map(|change| self.update(change)).collect()
+            }
+            "MoveItem" => {
+                let to = body["ToFolderId"]["BaseFolderId"]["Id"].as_str().unwrap();
+                let to = ["in", "sent", "trash"]
+                    .into_iter()
+                    .find(|id| *id == to)
+                    .unwrap();
+                let ids = body["ItemIds"].as_array().unwrap();
+                ids.iter()
+                    .map(|id| self.shift(id["Id"].as_str().unwrap(), to))
+                    .collect()
+            }
+            "FindItem" => {
+                assert_eq!(body["ViewFilter"], "Unread");
+                let folder = &body["ParentFolderIds"][0]["Id"];
+                let unread = self.items.values().map(|(item, _)| item);
+                let unread: Vec<_> = unread
+                    .filter(|item| {
+                        item["ParentFolderId"]["Id"] == *folder && item["IsRead"] == false
+                    })
+                    .collect();
+                vec![success(
+                    json!({ "RootFolder": { "IncludesLastItemInRange": true, "Items": unread } }),
+                )]
+            }
             other => panic!("unexpected {other}"),
         };
         json!({ "Body": { "ResponseMessages": { "Items": messages } } })
@@ -189,6 +260,70 @@ async fn fixture_with(user: &str, signed_in: &[bool]) -> Fixture {
 }
 
 impl Fixture {
+    async fn message(&self, subject: &'static str) -> i64 {
+        self.until(subject, move |conn| {
+            let id = "SELECT id FROM messages WHERE subject = ?1";
+            conn.query_row(id, [subject], |row| row.get(0)).ok()
+        })
+        .await
+    }
+
+    async fn act(&self, kind: ActionKind, message: i64) {
+        let args = PerformActionArgs {
+            kind,
+            target: ActionTarget::Messages(vec![message]),
+            params: None,
+        };
+        self.core.perform_action(args).await.unwrap();
+    }
+
+    /// Waits until the queue has nothing left to do, and returns why changes
+    /// failed for good.
+    async fn settled(&self) -> Vec<String> {
+        self.until("the changes to go out", |conn| {
+            let open =
+                "SELECT COUNT(*) FROM pending_actions WHERE state IN ('pending', 'inflight')";
+            let open: i64 = conn.query_row(open, [], |row| row.get(0)).unwrap();
+            (open == 0).then_some(())
+        })
+        .await;
+        let failed = self.core.db.read(|conn| {
+            let failed = "SELECT last_error FROM pending_actions WHERE state = 'failed'";
+            let mut stmt = conn.prepare(failed)?;
+            let rows = stmt.query_map([], |row| row.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        });
+        failed.await.unwrap()
+    }
+
+    /// Where a message is here and whether it's read and starred.
+    async fn here(&self, message: i64) -> (String, bool, bool) {
+        let read = self.core.db.read(move |conn| {
+            let sql = "SELECT f.path, m.is_read, m.is_starred FROM messages m
+                       JOIN folders f ON f.id = m.folder_id WHERE m.id = ?1";
+            Ok(conn.query_row(sql, [message], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?)
+        });
+        read.await.unwrap()
+    }
+
+    /// The same on the server.
+    fn there(&self, id: &str) -> (String, bool, bool) {
+        let mailbox = self.mailbox.lock().unwrap();
+        let item = &mailbox.items[id].0;
+        (
+            item["ParentFolderId"]["Id"].as_str().unwrap().to_owned(),
+            item["IsRead"].as_bool().unwrap(),
+            item["Flag"]["FlagStatus"] == "Flagged",
+        )
+    }
+
+    fn asked(&self, action: &str) -> bool {
+        let mailbox = self.mailbox.lock().unwrap();
+        mailbox.asked.iter().any(|asked| asked == action)
+    }
+
     /// Waits until `read` finds something in the store.
     async fn until<T: Send + 'static>(
         &self,
@@ -248,6 +383,7 @@ async fn an_account_reads_its_mail_and_follows_its_mailbox() {
         folders.await.unwrap(),
         [
             ("Gesendet".to_owned(), Some(roles::SENT.to_owned())),
+            ("Papierkorb".to_owned(), Some(roles::TRASH.to_owned())),
             ("Posteingang".to_owned(), Some(roles::INBOX.to_owned())),
         ]
     );
@@ -294,30 +430,93 @@ async fn an_account_reads_its_mail_and_follows_its_mailbox() {
 }
 
 #[tokio::test]
-async fn a_change_is_refused_and_taken_back() {
-    let f = fixture("changes").await;
+async fn without_leave_the_mailbox_is_only_read() {
+    let f = fixture("reader").await;
     f.mailbox.lock().unwrap().add("in", "a", "Hallo", 1);
-    f.core.add_owa_account("ana@example.com").await.unwrap();
-    f.until_subjects(&["Hallo"]).await;
-    let message = f.until("a message", |conn| {
-        let id = "SELECT id FROM messages";
-        conn.query_row(id, [], |row| row.get::<_, i64>(0)).ok()
-    });
-    let star = PerformActionArgs {
-        kind: ActionKind::Star,
-        target: ActionTarget::Messages(vec![message.await]),
-        params: None,
-    };
-    f.core.perform_action(star).await.unwrap();
-    let reason = f.until("the refusal", |conn| {
-        let failed = "SELECT last_error FROM pending_actions WHERE state = 'failed'";
-        conn.query_row(failed, [], |row| row.get::<_, String>(0))
-            .ok()
-    });
-    let reason = reason.await;
-    assert!(reason.contains("only reads"), "{reason}");
-    let asked = f.mailbox.lock().unwrap().asked.clone();
-    assert!(!asked.iter().any(|a| a == "UpdateItem"), "{asked:?}");
+    let account = f.core.add_owa_account("ana@example.com").await.unwrap();
+    let message = f.message("Hallo").await;
+    // Mail read here is read here alone, without a word about it, also once
+    // the mailbox was read again.
+    f.act(ActionKind::MarkRead, message).await;
+    assert_eq!(f.settled().await, Vec::<String>::new());
+    f.core.sync_accounts(Some(&[account.id])).await.unwrap();
+    assert!(f.here(message).await.1);
+    assert!(!f.there("a").1);
+
+    f.act(ActionKind::Star, message).await;
+    f.act(ActionKind::Trash, message).await;
+    let failed = f.settled().await;
+    assert_eq!(failed.len(), 2, "{failed:?}");
+    assert!(
+        failed.iter().all(|reason| reason.contains("only reads")),
+        "{failed:?}"
+    );
+    assert!(!f.asked("UpdateItem") && !f.asked("MoveItem"));
+}
+
+#[tokio::test]
+async fn allowed_changes_reach_the_mailbox() {
+    let f = fixture("writer").await;
+    {
+        let mut mailbox = f.mailbox.lock().unwrap();
+        mailbox.add("in", "a", "Hallo", 1);
+        mailbox.add("in", "b", "Other", 1);
+    }
+    let account = f.core.add_owa_account("ana@example.com").await.unwrap();
+    let message = f.message("Hallo").await;
+    f.core
+        .set_account_web_changes(account.id, true)
+        .await
+        .unwrap();
+    f.act(ActionKind::MarkRead, message).await;
+    f.act(ActionKind::Star, message).await;
+    assert_eq!(f.settled().await, Vec::<String>::new());
+    assert_eq!(f.there("a"), ("in".into(), true, true));
+    f.act(ActionKind::MarkUnread, message).await;
+    f.act(ActionKind::Unstar, message).await;
+    assert_eq!(f.settled().await, Vec::<String>::new());
+    assert_eq!(f.there("a"), ("in".into(), false, false));
+
+    f.act(ActionKind::Trash, message).await;
+    assert_eq!(f.settled().await, Vec::<String>::new());
+    assert_eq!(f.there("a").0, "trash");
+    // It is the same message after the mailbox was read again, and the other
+    // one stayed as it was.
+    f.core.sync_accounts(Some(&[account.id])).await.unwrap();
+    assert_eq!(f.here(message).await, ("Papierkorb".into(), false, false));
+    f.until_subjects(&["Hallo", "Other"]).await;
+    assert_eq!(f.there("b"), ("in".into(), false, false));
+
+    // Nothing is deleted for good.
+    f.act(ActionKind::DeletePermanently, message).await;
+    let failed = f.settled().await;
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(f.there("a").0, "trash");
+
+    f.core
+        .set_account_web_changes(account.id, false)
+        .await
+        .unwrap();
+    let other = f.message("Other").await;
+    f.act(ActionKind::Star, other).await;
+    assert_eq!(f.settled().await.len(), 2);
+    assert_eq!(f.there("b"), ("in".into(), false, false));
+}
+
+#[tokio::test]
+async fn a_message_moved_elsewhere_moves_here() {
+    let f = fixture("moved").await;
+    f.mailbox.lock().unwrap().add("in", "a", "Hallo", 1);
+    let account = f.core.add_owa_account("ana@example.com").await.unwrap();
+    f.message("Hallo").await;
+    f.mailbox.lock().unwrap().shift("a", "trash");
+    f.core.sync_accounts(Some(&[account.id])).await.unwrap();
+    f.until("the message in the trash", |conn| {
+        let sql = "SELECT f.path FROM messages m JOIN folders f ON f.id = m.folder_id";
+        let path: Option<String> = conn.query_row(sql, [], |row| row.get(0)).ok();
+        (path.as_deref() == Some("Papierkorb")).then_some(())
+    })
+    .await;
 }
 
 #[tokio::test]

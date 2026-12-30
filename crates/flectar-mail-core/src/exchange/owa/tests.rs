@@ -469,3 +469,42 @@ async fn live_read_only() {
         );
     }
 }
+
+#[tokio::test]
+async fn changes_need_leave() {
+    let (client, _server, _) = client(vec![]).await;
+    let read = [("a".to_owned(), crate::exchange::changes::Marks::READ)];
+    assert!(matches!(
+        client.mark_items(&read).await,
+        Err(CoreError::ExchangeRefused(_))
+    ));
+    let moved = client.move_items(&["a".into()], "in").await;
+    assert!(matches!(moved, Err(CoreError::ExchangeRefused(_))));
+}
+
+#[tokio::test]
+async fn unread_mail_that_came_later_is_left_out() {
+    let item =
+        |id: &str, received: &str| json!({ "ItemId": { "Id": id }, "DateTimeReceived": received });
+    let page = |items: Value, last: bool| {
+        let mut root = json!({ "Items": items });
+        if last {
+            root["IncludesLastItemInRange"] = true.into();
+        }
+        answer(json!([success(json!({ "RootFolder": root }))]))
+    };
+    let (client, mut server, _) = client(vec![
+        page(json!([item("new", "2026-12-03T10:00:00Z")]), false),
+        page(json!([item("old", "2026-12-01T10:00:00Z")]), true),
+    ])
+    .await;
+    let before = crate::exchange::mail::date_ms("2026-12-02T00:00:00Z").unwrap();
+    let ids = client
+        .unread_before("in", before, 100)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ids, ["old"]);
+    let requests = server.finish().await;
+    assert_eq!(body(&requests[1])["Paging"]["Offset"], 200);
+}

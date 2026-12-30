@@ -27,6 +27,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub(crate) mod browser;
+mod changes;
 #[cfg(test)]
 mod tests;
 
@@ -128,6 +129,8 @@ pub(crate) struct Tree {
 pub(crate) struct Client {
     sign_in: Arc<dyn SignIn>,
     owner: Owner,
+    /// Whether the user allowed changes to this mailbox.
+    changes: bool,
 }
 
 fn http(owner: Owner) -> Result<reqwest::Client> {
@@ -225,7 +228,15 @@ fn envelope(action: &str, body: Value) -> String {
 
 impl Client {
     pub(crate) fn new(owner: Owner, sign_in: Arc<dyn SignIn>) -> Self {
-        Self { sign_in, owner }
+        Self {
+            sign_in,
+            owner,
+            changes: false,
+        }
+    }
+
+    pub(crate) fn with_changes(self, changes: bool) -> Self {
+        Self { changes, ..self }
     }
 
     /// Whether `session` opens the mailbox. One that is for another service
@@ -501,8 +512,15 @@ impl Client {
 /// Why a change isn't made on the server.
 pub(crate) fn read_only() -> CoreError {
     CoreError::ExchangeRefused(
-        "Flectar Mail only reads mail of Outlook on the web for now. Make this change there."
+        "Flectar Mail only reads this mailbox. Allow changes in the account's settings to make them in Outlook on the web too."
             .into(),
+    )
+}
+
+/// Why a change isn't made even where changes are allowed.
+pub(crate) fn not_yet() -> CoreError {
+    CoreError::ExchangeRefused(
+        "Flectar Mail can't make this change in Outlook on the web yet. Make it there.".into(),
     )
 }
 

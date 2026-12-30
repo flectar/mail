@@ -3512,6 +3512,17 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    pub async fn set_account_web_changes(
+        &self,
+        account_id: i64,
+        allowed: bool,
+    ) -> Result<(), String> {
+        self.core
+            .set_account_web_changes(account_id, allowed)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn set_account_push(&self, account_id: i64, push: bool) -> Result<(), String> {
         self.core
             .set_account_push(account_id, push)

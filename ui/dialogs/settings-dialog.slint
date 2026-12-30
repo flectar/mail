@@ -929,6 +929,7 @@ export component SettingsDialog inherits Rectangle {
     callback save_account_subscribed_folders_only(int, bool);
     callback save_account_check_interval(int, string);
     callback save_account_push(int, bool);
+    callback save_account_web_changes(int, bool);
     callback save_account_notifications(int, bool);
     callback save_account_server_timeout(int, int);
     callback save_account_name(int, string);
@@ -4102,7 +4103,7 @@ export component SettingsDialog inherits Rectangle {
                                 // IMAP IDLE too, then syncs through its API (#677), and an
                                 // Exchange account for its server's streaming notifications
                                 // (#809). POP3 servers don't push.
-                                private property <bool> has-push: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "gmail" || account.mail_protocol == "exchange";
+                                private property <bool> has-push: account.mail_protocol == "owa" || account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "gmail" || account.mail_protocol == "exchange";
                                 // Not where the app shows no notifications.
                                 private property <bool> has-notifications: SystemNotifications.availability != "";
                                 // IMAP and JMAP accounts download messages ahead of time
@@ -4486,16 +4487,26 @@ export component SettingsDialog inherits Rectangle {
                                                 y: drop-target.check-end + drop-target.gap - 16px;
                                                 width: parent.width - self.x - 8px;
                                                 compact: root.compact;
-                                                title: @tr("Instant updates");
+                                                // Outlook on the web tells of nothing, so its choice
+                                                // about changes takes this place.
+                                                property <bool> web: account.mail_protocol == "owa";
+                                                title: self.web ? @tr("Allow changes") : @tr("Instant updates");
                                                 control-shift: drop-target.switch-shift;
-                                                description: account.check_interval == "manual"
+                                                description: self.web ? @tr("Marking, moving and deleting mail here changes it in Outlook on the web too.")
+                                                    : account.check_interval == "manual"
                                                     ? @tr("Off while the account checks only when you ask.")
                                                     : @tr("The server tells Flectar Mail of new mail as soon as it arrives.");
-                                                checked: account.push && account.check_interval != "manual";
-                                                enabled: account.check_interval != "manual";
+                                                checked: self.web ? account.web_changes : account.push && account.check_interval != "manual";
+                                                enabled: self.web || account.check_interval != "manual";
                                                 title-color: root.body-text;
                                                 description-color: root.faint-text;
-                                                toggled(checked) => { root.save_account_push(account.id, checked); }
+                                                toggled(checked) => {
+                                                    if self.web {
+                                                        root.save_account_web_changes(account.id, checked);
+                                                    } else {
+                                                        root.save_account_push(account.id, checked);
+                                                    }
+                                                }
                                             }
                                             notifications-row := SettingsSwitchRow {
                                                 // The app icon counts the mail that notifies, also

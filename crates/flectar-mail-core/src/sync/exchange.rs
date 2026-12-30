@@ -199,10 +199,10 @@ impl Mailbox {
         match config.mail_protocol {
             MailProtocol::Exchange => Ok(Self::Ews(Box::new(connect(ctx, config).await?))),
             MailProtocol::Graph => Ok(Self::Graph(graph_mail(ctx, config).await?)),
-            MailProtocol::Owa => Ok(Self::Owa(owa::Client::new(
-                config.proxy_owner(),
-                ctx.web_sign_ins.of(config)?,
-            ))),
+            MailProtocol::Owa => {
+                let client = owa::Client::new(config.proxy_owner(), ctx.web_sign_ins.of(config)?);
+                Ok(Self::Owa(client.with_changes(config.settings.web_changes)))
+            }
             _ => Err(CoreError::Auth("Invalid Exchange account settings".into())),
         }
     }

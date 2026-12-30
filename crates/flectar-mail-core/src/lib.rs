@@ -808,6 +808,8 @@ fn restored_account(
     }
     // A backup cannot opt this device into sending searches to Microsoft.
     config.settings.company_directory = false;
+    // Nor let it change a mailbox the user only reads.
+    config.settings.web_changes = false;
     // Let the provider or the user choose the default. Otherwise a file
     // could select an address as soon as a domain grant arrives or a
     // restored manual address is saved.
@@ -3281,6 +3283,30 @@ impl Core {
     pub async fn set_account_push(&self, account_id: i64, push: bool) -> Result<()> {
         self.update_sync_settings(account_id, move |settings| settings.push = push)
             .await
+    }
+
+    /// Choose whether marking, moving and deleting mail of an account of
+    /// Outlook on the web changes it there too.
+    pub async fn set_account_web_changes(&self, account_id: i64, allowed: bool) -> Result<()> {
+        self.db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let mut config = repo::accounts::get_config(&tx, account_id)?
+                    .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
+                if config.mail_protocol != MailProtocol::Owa {
+                    return Err(CoreError::Other(
+                        "only accounts of Outlook on the web have this setting".into(),
+                    ));
+                }
+                config.settings.web_changes = allowed;
+                repo::accounts::set_settings(&tx, account_id, &config.settings)?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
+        // Its connection was made with the choice before. The sign-in stays.
+        self.restart_actor(account_id).await;
+        Ok(())
     }
 
     /// Choose whether new mail in an account shows notifications and counts
