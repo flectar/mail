@@ -79,17 +79,15 @@ impl Gpg {
         if input.is_some_and(|data| data.len() > MAX_CRYPTO_BYTES) {
             return Err(error("Message exceeds the 100 MiB OpenPGP limit"));
         }
-        match self.call(true, args, input).await? {
-            Call::Done(data, status) => Ok((data, status)),
+        let mut call = self.call(true, args, input).await?;
+        if matches!(&call, Call::Failed(status) if no_home(status)) {
             // GnuPG makes its folder the first time it runs, but never with
             // --no-options. Without the folder there are no options yet.
-            Call::Failed(status) if no_home(&status) => {
-                self.call(false, &["--list-keys".into()], None).await?;
-                match self.call(true, args, input).await? {
-                    Call::Done(data, status) => Ok((data, status)),
-                    Call::Failed(status) => Err(error(failure(&status))),
-                }
-            }
+            self.call(false, &["--list-keys".into()], None).await?;
+            call = self.call(true, args, input).await?;
+        }
+        match call {
+            Call::Done(data, status) => Ok((data, status)),
             Call::Failed(status) => Err(error(failure(&status))),
         }
     }
@@ -180,7 +178,7 @@ impl Gpg {
         };
         tokio::time::timeout(Duration::from_secs(120), task)
             .await
-            .map_err(|_| error("GnuPG timed out; no message was sent"))?
+            .map_err(|_| error("GnuPG timed out"))?
     }
 
     /// GnuPG chooses its supported default key algorithms. Its pinentry asks
@@ -969,8 +967,8 @@ fn error_codes(status: &str) -> impl Iterator<Item = (u32, u32)> + '_ {
 fn no_home(status: &str) -> bool {
     status
         .lines()
-        .any(|line| line.starts_with("[GNUPG:] ERROR add_keyblock_resource "))
-        && error_codes(status).any(|(_, code)| code == 0x8000 | 81)
+        .filter(|line| line.starts_with("[GNUPG:] ERROR add_keyblock_resource "))
+        .any(|line| error_codes(line).any(|(_, code)| code == 0x8000 | 81))
 }
 
 /// What to say of a call that failed. GnuPG's own messages can hold names,
@@ -979,11 +977,14 @@ fn failure(status: &str) -> &'static str {
     const PINENTRY: u32 = 5;
     let any =
         |asked: fn(u32, u32) -> bool| error_codes(status).any(|(from, code)| asked(from, code));
+    if no_home(status) {
+        return "GnuPG has no folder for its keys and could not make one. Check GNUPGHOME and the rights of your home folder";
+    }
     // Decrypting reports NO_SECKEY as well when the key only stayed locked,
     // so what came of the question for the passphrase goes first.
     if any(|_, code| matches!(code, 62 | 99 | 198)) || status.contains("MISSING_PASSPHRASE") {
         // GPG_ERR_TIMEOUT, GPG_ERR_CANCELED, GPG_ERR_FULLY_CANCELED
-        "The passphrase was not entered"
+        "GnuPG's question was cancelled or timed out"
     } else if any(|from, code| from == PINENTRY || matches!(code, 85 | 86)) {
         // GPG_ERR_NO_PIN_ENTRY, GPG_ERR_PIN_ENTRY, or an error of a pinentry
         // for the terminal, which has none here
@@ -992,10 +993,11 @@ fn failure(status: &str) -> &'static str {
         } else if cfg!(windows) {
             "GnuPG could not show its window for the passphrase. Install Gpg4win, or check pinentry-program in gpg-agent.conf"
         } else {
-            "GnuPG could not show its window for the passphrase. Install pinentry-gnome3 or pinentry-qt, or check pinentry-program in gpg-agent.conf"
+            "GnuPG could not show its window for the passphrase. Install a graphical pinentry such as pinentry-gnome3 or pinentry-qt, or check pinentry-program in gpg-agent.conf"
         }
-    } else if any(|_, code| code == 11) || status.contains("BAD_PASSPHRASE") {
-        "The passphrase is wrong"
+    } else if any(|_, code| matches!(code, 11 | 87)) || status.contains("BAD_PASSPHRASE") {
+        // GPG_ERR_BAD_PASSPHRASE, GPG_ERR_BAD_PIN
+        "The passphrase or PIN is wrong"
     } else if status.contains("NO_SECKEY") || any(|_, code| code == 17) {
         "The private key is unavailable"
     } else if status.contains("NO_PUBKEY") {
@@ -1204,12 +1206,26 @@ mod tests {
             // Cancelled
             (
                 "[GNUPG:] FAILURE sign 83886179\n",
-                "The passphrase was not entered",
+                "GnuPG's question was cancelled or timed out",
             ),
             // Wrong three times
             (
                 "[GNUPG:] FAILURE sign 67108875\n",
-                "The passphrase is wrong",
+                "The passphrase or PIN is wrong",
+            ),
+            (
+                "[GNUPG:] FAILURE sign 100663383\n",
+                "The passphrase or PIN is wrong",
+            ),
+            // No folder, and GnuPG could not make one
+            (
+                "[GNUPG:] ERROR add_keyblock_resource 33587281\n[GNUPG:] ERROR keydb_search 33554445\n",
+                "GnuPG has no folder for its keys",
+            ),
+            // Another problem with the keyring, and a missing file elsewhere
+            (
+                "[GNUPG:] ERROR add_keyblock_resource 33554445\n[GNUPG:] ERROR other 33587281\n",
+                "GnuPG could not complete the operation",
             ),
             // Only the public half is there
             ("[GNUPG:] ERROR keylist.getkey 17\n", unavailable),
@@ -1225,6 +1241,11 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn list_keys_args() -> Vec<String> {
+        vec!["--with-colons".into(), "--list-keys".into()]
+    }
+
     /// GnuPG leaves its folder to be made when it runs with --no-options.
     #[cfg(target_os = "linux")]
     #[tokio::test]
@@ -1234,15 +1255,30 @@ mod tests {
         let gpg = Gpg {
             home: Some(home.clone()),
         };
-        let keys = gpg.list_keys(false).await;
+        let keys = gpg.run(&list_keys_args(), None).await;
         let _ = std::process::Command::new("gpgconf")
             .arg("--homedir")
             .arg(&home)
             .args(["--kill", "all"])
             .status();
         // A line on the trust database can stand there without any key.
-        assert!(!keys.unwrap().contains("pub:"));
+        assert!(!String::from_utf8(keys.unwrap().0).unwrap().contains("pub:"));
         assert!(home.is_dir());
+    }
+
+    /// GnuPG makes only a folder of its usual name.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_folder_gnupg_does_not_make_is_named_as_the_reason() {
+        let parent = tempfile::tempdir().unwrap();
+        let home = parent.path().join("keys");
+        let gpg = Gpg {
+            home: Some(home.clone()),
+        };
+        let refused = gpg.run(&list_keys_args(), None).await;
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("GnuPG has no folder"), "{refused}");
+        assert!(!home.exists());
     }
 
     #[test]
