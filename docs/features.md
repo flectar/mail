@@ -1517,7 +1517,21 @@ wide as they show. Nothing is loaded from the web when the signature is shown
 or sent, and CSS that would load something from the web, such as a background
 picture, is left out.
 
-S/MIME and mobile OpenPGP are not currently supported.
+On a computer, **Check S/MIME signature** in a message's menu checks the
+original message, fetching it from the mail server if needed. **Signed part**
+shows the MIME text the signature covers. Someone can change the outer
+subject and From address without changing that text.
+
+The check compares the signature with a key in the message itself. **It
+doesn't establish the sender's identity.** Anyone can supply a certificate
+that names an address. The details compare the From and Sender addresses with
+the certificate and show its dates and fingerprint. The signer supplies the
+signing time. Certificate trust and revocation aren't checked. Nothing is
+imported into your certificate store.
+
+This works for one detached or encapsulated signature on a message up to
+32 MiB. Signing, encryption and decryption with S/MIME aren't available yet.
+Mobile builds don't offer S/MIME or OpenPGP.
 
 ## Automatic replies
 

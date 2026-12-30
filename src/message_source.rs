@@ -2,6 +2,9 @@
 //! included, as mail clients show a message's source. A conversation shows
 //! the source of the message open in it.
 
+#[cfg(desktop)]
+mod smime;
+
 use super::*;
 use crate::mail::MailTarget;
 use slint::SharedString;
@@ -56,6 +59,17 @@ pub(super) fn attach(reader: &ReaderRef) {
         return;
     };
     let ui = reader.global::<MessageSource>();
+    #[cfg(desktop)]
+    {
+        ui.set_smime_available(true);
+        let env = Rc::clone(&env);
+        let host = reader.host();
+        ui.on_check_smime(move || {
+            if let Some(reader) = host.upgrade() {
+                show(&reader, &env.state, &env.runtime, true);
+            }
+        });
+    }
     {
         let env = Rc::clone(&env);
         let host = reader.host();
@@ -63,7 +77,7 @@ pub(super) fn attach(reader: &ReaderRef) {
             let Some(reader) = host.upgrade() else {
                 return;
             };
-            show(&reader, &env.state, &env.runtime);
+            show(&reader, &env.state, &env.runtime, false);
         });
     }
     let host = reader.host();
@@ -135,8 +149,20 @@ pub(super) fn saved_name(subject: &str) -> String {
     documents::safe_name(name.as_deref().unwrap_or("message.eml"), None)
 }
 
-/// Show the open message's original in place of the message.
-fn show(reader: &ReaderRef, state: &Rc<RefCell<InboxState>>, runtime: &tokio::runtime::Handle) {
+enum View {
+    Original(Vec<u8>),
+    #[cfg(desktop)]
+    Signature(Result<flectar_mail_core::smime::Signature, flectar_mail_core::smime::Failure>),
+}
+
+/// Both views use the original of the very same message, including in
+/// conversation windows. A signature check never uses the rendered body.
+fn show(
+    reader: &ReaderRef,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+    signature: bool,
+) {
     let ui = reader.global::<MessageSource>();
     let key = reader.key();
     let selected =
@@ -163,6 +189,9 @@ fn show(reader: &ReaderRef, state: &Rc<RefCell<InboxState>>, runtime: &tokio::ru
     ui.set_text(SharedString::default());
     ui.set_error(SharedString::default());
     ui.set_partial(false);
+    ui.set_smime(signature);
+    ui.set_report(Default::default());
+    ui.set_signed_part(false);
     ui.set_loading(true);
     ui.set_shown(true);
     let host = reader.host();
@@ -179,8 +208,17 @@ fn show(reader: &ReaderRef, state: &Rc<RefCell<InboxState>>, runtime: &tokio::ru
                     .id
             }
         };
-        let original = core.message_original(message_id).await;
-        Ok::<_, String>((message_id, original.map_err(|error| error.to_string())))
+        let view = match core.message_original(message_id).await {
+            #[cfg(desktop)]
+            Ok(bytes) if signature => tokio::task::spawn_blocking(move || {
+                View::Signature(flectar_mail_core::smime::check(&bytes))
+            })
+            .await
+            .map_err(|error| error.to_string()),
+            Ok(bytes) => Ok(View::Original(bytes)),
+            Err(error) => Err(error.to_string()),
+        };
+        Ok::<_, String>((message_id, view))
     });
     if slint::spawn_local(async move {
         let result = task.await.unwrap_or_else(|error| Err(error.to_string()));
@@ -217,7 +255,9 @@ fn show(reader: &ReaderRef, state: &Rc<RefCell<InboxState>>, runtime: &tokio::ru
         let ui = reader.global::<MessageSource>();
         ui.set_loading(false);
         match original {
-            Ok(bytes) => {
+            #[cfg(desktop)]
+            Ok(View::Signature(checked)) => smime::show(&ui, checked),
+            Ok(View::Original(bytes)) => {
                 let (text, partial) = shown_text(&bytes);
                 ui.set_text(text.as_str().into());
                 ui.set_partial(partial);
@@ -247,6 +287,9 @@ fn show(reader: &ReaderRef, state: &Rc<RefCell<InboxState>>, runtime: &tokio::ru
 fn reset(ui: &MessageSource<'_>) {
     ui.set_loading(false);
     ui.set_shown(false);
+    ui.set_smime(false);
+    ui.set_report(Default::default());
+    ui.set_signed_part(false);
 }
 
 /// `reader` shows message `id` of its conversation, so the original of

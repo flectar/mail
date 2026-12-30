@@ -89,6 +89,8 @@ mod server_rules;
 pub mod shared_mailboxes;
 mod sieve;
 pub mod signatures;
+#[cfg(desktop)]
+pub mod smime;
 pub mod smtp;
 pub mod start_over;
 pub mod sync;

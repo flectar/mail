@@ -1,3 +1,22 @@
+// These are claims from a message and its own certificate. Nothing here
+// acts as an authenticated sender, a contact or a trust decision.
+export struct SmimeReport {
+    result: string,
+    addresses: string,
+    from-address: string,
+    from-listed: bool,
+    has-sender: bool,
+    sender-address: string,
+    sender-listed: bool,
+    fingerprint: string,
+    valid-from: string,
+    valid-until: string,
+    expired: bool,
+    too-early: bool,
+    signed-at: string,
+    outside-dates: bool,
+}
+
 // Message source (#253): the open message as it arrived, every header field
 // included, as mail clients show a message's source (src/message_source.rs).
 export global MessageSource {
@@ -12,6 +31,49 @@ export global MessageSource {
     // Why it couldn't be read, or "".
     in property <string> error;
     callback show();
+    in property <bool> smime-available;
+    callback check-smime();
+    in property <bool> smime;
+    in property <SmimeReport> report;
+    in-out property <bool> signed-part;
+
+    // Keep the result separate from the text supplied by the sender.
+    out property <string> signature-note: loading ? @tr("Checking S/MIME signature…")
+        : error != "" ? error
+        : signed-part && partial ? @tr("Start of the signed part. Certificate trust and revocation not checked.")
+        : signed-part ? @tr("Signed part. Certificate trust and revocation not checked.")
+        : report.result == "match" ? @tr("Certificate trust and revocation not checked.")
+        : @tr("S/MIME signature");
+
+    public pure function signature-details() -> string {
+        if loading || error != "" { return ""; }
+        if report.result == "none" { return @tr("No S/MIME signature covers this message."); }
+        if report.result == "encrypted" { return @tr("This message is encrypted. Flectar Mail can't decrypt S/MIME yet."); }
+        if report.result == "limit" { return @tr("This message is too large or complex to check."); }
+        if report.result == "multiple" { return @tr("This message has more than one signer. Only single signatures can be checked."); }
+        if report.result == "missing" { return @tr("The signing certificate is missing."); }
+        if report.result == "usage" { return @tr("This certificate isn't for signing email."); }
+        if report.result == "unsupported" { return @tr("This type of S/MIME signature isn't supported."); }
+        if report.result == "mismatch" { return @tr("The signature doesn't match. The content or signature may have changed."); }
+        if report.result != "match" { return @tr("Couldn't read the S/MIME signature."); }
+        let certificate = report.addresses == "" ? @tr("No email address in the certificate.") : @tr("Certificate addresses: {}", report.addresses);
+        let from = report.from-address == "" ? @tr("No single From address to compare.")
+            : report.from-listed ? @tr("The certificate lists the From address {}.", report.from-address)
+            : report.addresses == "" ? @tr("From: {}", report.from-address)
+            : @tr("The From address {} doesn't match the certificate.", report.from-address);
+        let sender = !report.has-sender ? "" : "\n" + (report.sender-address == "" ? @tr("No single Sender address to compare.")
+            : report.sender-listed ? @tr("The certificate lists the Sender address {}.", report.sender-address)
+            : @tr("The certificate doesn't list the Sender address {}.", report.sender-address));
+        let dates = report.expired ? @tr("The certificate has expired.") + "\n"
+            : report.too-early ? @tr("The certificate isn't valid yet.") + "\n" : "";
+        let time = report.signed-at == "" ? "" : "\n" + @tr("Signing time reported by the signer: {}", report.signed-at)
+            + (report.outside-dates ? "\n" + @tr("This time is outside the certificate's validity period.") : "");
+        return from + sender + (report.from-address == report.addresses && report.from-listed ? "" : "\n" + certificate)
+            + "\n\n" + @tr("The S/MIME signature matches the signed part. This doesn't confirm who sent the message.")
+            + "\n\n" + dates + @tr("Certificate dates: {} to {}", report.valid-from, report.valid-until) + time
+            + "\n\n" + @tr("Certificate fingerprint (SHA-256)") + "\n" + report.fingerprint
+            + "\n\n" + @tr("Only the signed part is covered. The outer message headers can change without affecting the signature.");
+    }
     // Saves the whole message as a file.
     callback save();
 }
