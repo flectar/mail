@@ -416,6 +416,22 @@ pub(super) fn follow_choices(
     })
 }
 
+/// A different folder can take a deleted folder's name in the same listing.
+/// Clear its choices before moving the surviving folders' choices. Favorites
+/// keep their names while a folder is gone (see `favorite_folders::follow`).
+pub(crate) fn forget_choices(
+    conn: &Connection,
+    account_id: i64,
+    gone: &HashSet<String>,
+) -> Result<()> {
+    if gone.is_empty() {
+        return Ok(());
+    }
+    update_folder_choices(conn, account_id, |paths| {
+        paths.retain(|path| !gone.contains(path));
+    })
+}
+
 /// A folder listing can change the paths since the start of this pass.
 pub(crate) fn saved_unsynced(conn: &Connection, account_id: i64) -> Result<BTreeSet<String>> {
     Ok(conn

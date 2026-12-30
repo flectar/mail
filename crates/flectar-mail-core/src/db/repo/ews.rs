@@ -172,13 +172,16 @@ pub fn place_folders(
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut previous = HashMap::new();
+    let mut gone = HashSet::new();
     for (folder_id, ews_id, path) in current {
         if wanted.contains(ews_id.as_str()) {
             previous.insert(ews_id, (folder_id, path));
         } else {
+            gone.insert(path);
             removed.extend(remove_folder(conn, folder_id)?);
         }
     }
+    super::folders::forget_choices(conn, account_id, &gone)?;
     // Paths are given out anew, so folders that swapped names don't meet.
     conn.execute(
         "UPDATE folders SET path = char(1) || id WHERE account_id = ?1 AND ews_id IS NOT NULL",

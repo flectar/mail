@@ -986,6 +986,23 @@ pub(crate) async fn sync_mailboxes(
                     .collect())
             };
             let before = allowed()?;
+            // Forget the choices first, but keep the old IDs until every
+            // mailbox is placed. A new one must not take over the old row.
+            let mut gone = HashSet::new();
+            let mut retired = Vec::new();
+            {
+                let mut stmt = tx.prepare(
+                    "SELECT id, jmap_id, path FROM folders WHERE account_id=?1 AND jmap_id IS NOT NULL",
+                )?;
+                let mut rows = stmt.query([local_account])?;
+                while let Some(row) = rows.next()? {
+                    if !listed.contains(&row.get::<_, String>(1)?) {
+                        retired.push(row.get::<_, i64>(0)?);
+                        gone.insert(row.get::<_, String>(2)?);
+                    }
+                }
+            }
+            repo::folders::forget_choices(&tx, local_account, &gone)?;
             let mut local_ids = HashMap::with_capacity(mailboxes.len());
             for mailbox in mailboxes {
                 let id = mailbox.id().ok_or_else(|| {
@@ -1015,25 +1032,11 @@ pub(crate) async fn sync_mailboxes(
                     .copied();
                 repo::folders::set_parent(&tx, local_id, parent_id)?;
             }
-            let mut stmt = tx.prepare(
-                "SELECT id,jmap_id FROM folders WHERE account_id=?1 AND jmap_id IS NOT NULL",
-            )?;
-            let current = stmt
-                .query_map(params![local_account], |r| {
-                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            drop(stmt);
-            for (id, remote) in current {
-                if !listed.contains(&remote) {
-                    tx.execute(
-                        &format!(
-                            "UPDATE folders SET {} WHERE id=?1",
-                            repo::folders::OFF_SERVER
-                        ),
-                        params![id],
-                    )?;
-                }
+            for id in retired {
+                tx.execute(
+                    &format!("UPDATE folders SET {} WHERE id=?1", repo::folders::OFF_SERVER),
+                    params![id],
+                )?;
             }
             tx.execute(
                 "INSERT INTO jmap_sync_state(account_id,mailbox_state) VALUES(?1,?2)

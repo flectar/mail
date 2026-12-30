@@ -300,6 +300,45 @@ fn choices_follow_folder_ids_through_a_swap_and_a_display_suffix_change() {
 }
 
 #[test]
+fn new_and_renamed_folders_do_not_inherit_choices_from_deleted_folders() {
+    let conn = account();
+    place_folders(
+        &conn,
+        1,
+        &[
+            placed("a", "Work", None, None),
+            placed("b", "Lists", None, None),
+            placed("c", "Notes", None, None),
+        ],
+    )
+    .unwrap();
+    let settings = || {
+        crate::db::repo::accounts::get_config(&conn, 1)
+            .unwrap()
+            .unwrap()
+            .settings
+    };
+    let mut choices = settings();
+    choices.hidden_folders = ["Work".into(), "Lists".into()].into();
+    choices.unsynced_folders = ["Lists".into(), "Notes".into()].into();
+    choices.favorite_folders.insert("Lists".into(), 1);
+    crate::db::repo::accounts::set_settings(&conn, 1, &choices).unwrap();
+    place_folders(
+        &conn,
+        1,
+        &[
+            placed("c", "Work", None, None),
+            placed("new", "Lists", None, None),
+        ],
+    )
+    .unwrap();
+    let kept = settings();
+    assert!(kept.hidden_folders.is_empty());
+    assert_eq!(kept.unsynced_folders, ["Work".into()].into());
+    assert_eq!(kept.favorite_folders, choices.favorite_folders);
+}
+
+#[test]
 fn a_folder_back_on_the_server_takes_over_the_one_its_mail_kept() {
     let conn = account();
     // A folder no longer on the server stays while mail only this device

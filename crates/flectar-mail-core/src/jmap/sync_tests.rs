@@ -7344,6 +7344,43 @@ async fn a_renamed_mailbox_stays_hidden_and_out_of_the_same_full_sync() {
 }
 
 #[tokio::test]
+async fn a_new_mailbox_with_a_reused_name_shows_and_syncs() {
+    let (_dir, ctx, mut config) = fixture().await;
+    leave_out_lists(&ctx, &mut config).await;
+    config.settings.hidden_folders.insert("Lists".into());
+    crate::db::testutil::store_settings(&ctx.db, &config).await;
+    let mock = MockJmap {
+        mailboxes: vec![
+            mailbox("inbox-remote", "Inbox", Some("inbox")),
+            mailbox("new", "Lists", None),
+        ],
+        emails: vec![in_mailboxes(email("arrived", "t1"), &["new"])],
+        ..MockJmap::default()
+    }
+    .start()
+    .await;
+    // The first pass retires the old ID. The next frees the original name.
+    for path in ["Lists [new]", "Lists"] {
+        config.settings.unsynced_folders = sync_mailboxes(&ctx, 1, &mock.connected).await.unwrap();
+        assert!(config.settings.unsynced_folders.is_empty());
+        ctx.db
+            .read(move |conn| {
+                let new = repo::folders::by_jmap_id(conn, 1, "new")?.unwrap();
+                assert_ne!(new.id, 10);
+                assert_eq!(new.path, path);
+                let settings = repo::accounts::get_config(conn, 1)?.unwrap().settings;
+                assert!(settings.hidden_folders.is_empty());
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+    run_sync(&ctx, &config, &mock.connected).await.unwrap();
+    assert_eq!(stored_mail(&ctx).await, ["arrived"]);
+    mock.task.abort();
+}
+
+#[tokio::test]
 async fn a_full_sync_keeps_mail_in_a_folder_renamed_after_the_query() {
     let (_dir, ctx, mut config) = fixture().await;
     leave_out_lists(&ctx, &mut config).await;
