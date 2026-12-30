@@ -89,10 +89,11 @@ the one `primaryAccounts` names for `urn:ietf:params:jmap:calendars`
   they don't allow becomes a conflict copy too, and a deleted event comes back.
   Neither is sent, as the server would refuse it every time. The changed dates of
   a series follow the same rule. They stay in one copy of the series, deleted
-  dates come back, and the changes stop waiting. A new event goes
-  to the account's default calendar when that takes events, and waits
-  otherwise. The sync that finds it out says so on the calendar row in
-  Settings.
+  dates come back, and the changes stop waiting. Dates the server had refused
+  for good before give way at the next sync, as no later change could make up
+  for them there. A new event goes to the account's default calendar when that
+  takes events, and waits otherwise. The sync that finds it out says so on the
+  calendar row in Settings.
 - An event deleted here that the server changed since stays, as the server has
   it, and one also in calendars that don't sync here only leaves those that
   do. An edit of an event the server deleted meanwhile goes up as a new one.

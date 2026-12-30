@@ -11518,6 +11518,148 @@ async fn jmap_dates_changed_in_a_calendar_turned_read_only_give_way_to_the_serve
     mock.task.abort();
 }
 
+/// The server turned the waiting changes of dates of the event `id` down
+/// for good.
+async fn dates_failed(ctx: &SyncCtx, id: i64) {
+    ctx.calendar_db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE pending_actions SET state = 'failed', last_error = 'refused'
+                 WHERE kind = 'cal_occurrence' AND state = 'pending'
+                   AND json_extract(payload, '$.eventId') = ?1",
+                [id],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+/// What Settings says of the first calendar connection.
+async fn told_in_settings(ctx: &SyncCtx) -> Option<String> {
+    ctx.calendar_db
+        .read(|conn| Ok(repo::caldav::list_connections(conn)?.remove(0).last_error))
+        .await
+        .unwrap()
+}
+
+/// Dates that failed for good before their calendar turned read-only, or
+/// before this app knew what to make of that, give way at the next sync,
+/// with nothing waiting to go up.
+#[tokio::test]
+async fn jmap_dates_that_failed_before_give_way_in_a_read_only_calendar() {
+    const SECOND: i64 = 1_798_444_800_000;
+    const THIRD: i64 = 1_799_049_600_000;
+    let (_dir, ctx, _config) = fixture().await;
+    let work = writable_calendar("work", "Work", 1);
+    let series = |id: &str, title: &str| {
+        let mut event = calendar_event(id, &["work"], title);
+        event["recurrenceRule"] = json!({"@type": "RecurrenceRule", "frequency": "weekly"});
+        event
+    };
+    let (server, calendars) = calendars_server(
+        vec![work.clone()],
+        vec![
+            series("e1", "Standup"),
+            series("e2", "Lunch"),
+            series("e3", "Review"),
+        ],
+    );
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    let (standup, lunch, review) = (
+        event_id(&ctx, "Standup").await,
+        event_id(&ctx, "Lunch").await,
+        event_id(&ctx, "Review").await,
+    );
+    change_dates(&ctx, standup, &[(SECOND, Some("Standup outside"))]).await;
+    change_dates(&ctx, lunch, &[(SECOND, None)]).await;
+    change_dates(&ctx, review, &[(SECOND, Some("Long review"))]).await;
+    for id in [standup, lunch, review] {
+        dates_failed(&ctx, id).await;
+    }
+    // The server's copy came over the changed date of the review since.
+    calendars
+        .lock()
+        .unwrap()
+        .put_event(series("e3", "Code review"));
+    let mut told = ctx.bus.subscribe();
+    // While the calendar takes changes, another one can make up for them.
+    calendar_sync(&ctx, &mock, connection).await;
+    assert!(conflicts_told(&mut told).is_empty());
+    assert_eq!(told_in_settings(&ctx).await.as_deref(), Some("refused"));
+
+    let mut read_only = work;
+    read_only["myRights"] = json!({"mayReadItems": true});
+    calendars.lock().unwrap().put_calendar(read_only);
+    assert!(calendar_sync(&ctx, &mock, connection).await.changed);
+    assert_eq!(
+        events_here(&ctx).await,
+        [
+            ("Code review".to_owned(), true, false),
+            ("Code review (conflict copy)".to_owned(), false, false),
+            ("Lunch".to_owned(), true, false),
+            ("Standup".to_owned(), true, false),
+            ("Standup (conflict copy)".to_owned(), false, false),
+        ]
+    );
+    // In the order the events came here, which the server chooses.
+    let mut copies = [
+        (standup, Some("Standup".to_owned())),
+        (review, Some("Code review".to_owned())),
+    ];
+    copies.sort();
+    assert_eq!(conflicts_told(&mut told), copies);
+    let copy = async |title| {
+        let id = event_id(&ctx, title).await;
+        event_row(&ctx, id).await.ical_raw.unwrap()
+    };
+    for (title, date) in [
+        ("Standup (conflict copy)", "SUMMARY:Standup outside"),
+        ("Code review (conflict copy)", "SUMMARY:Long review"),
+    ] {
+        let kept = copy(title).await;
+        assert!(kept.contains(date), "{kept}");
+    }
+    for title in ["Standup", "Lunch", "Code review"] {
+        let shown = copy(title).await;
+        assert!(
+            !shown.contains("RECURRENCE-ID") && !shown.contains("EXDATE"),
+            "{shown}"
+        );
+    }
+    assert_eq!(told_in_settings(&ctx).await, None);
+    // Once is enough.
+    assert!(!calendar_sync(&ctx, &mock, connection).await.changed);
+    assert!(conflicts_told(&mut told).is_empty());
+
+    // A changed date that failed counts too when only a deleted one waits.
+    calendars
+        .lock()
+        .unwrap()
+        .put_calendar(writable_calendar("work", "Work", 1));
+    calendar_sync(&ctx, &mock, connection).await;
+    change_dates(&ctx, lunch, &[(SECOND, Some("Lunch outside"))]).await;
+    dates_failed(&ctx, lunch).await;
+    let deleted = change_dates(&ctx, lunch, &[(THIRD, None)]).await;
+    let mut read_only = jmap_calendar("work", "Work", 1);
+    read_only["myRights"] = json!({"mayReadItems": true});
+    calendars.lock().unwrap().put_calendar(read_only);
+    calendar_sync(&ctx, &mock, connection).await;
+    assert!(conflicts_told(&mut told).is_empty());
+    assert_eq!(send_dates(&ctx, &mock, connection, &deleted).await, [true]);
+    assert_eq!(
+        conflicts_told(&mut told),
+        [(lunch, Some("Lunch".to_owned()))]
+    );
+    let kept = copy("Lunch (conflict copy)").await;
+    assert!(kept.contains("SUMMARY:Lunch outside"), "{kept}");
+    assert_eq!(told_in_settings(&ctx).await, None);
+    assert!(mock.calls("CalendarEvent/set").is_empty());
+    mock.task.abort();
+}
+
 #[tokio::test]
 async fn jmap_events_made_in_a_calendar_turned_read_only_wait_for_it() {
     let (_dir, ctx, _config) = fixture().await;

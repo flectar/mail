@@ -668,6 +668,7 @@ pub(crate) async fn sync(
             Pushed::Outdated => absorb(&mut synced, source.pull().await?),
         }
     }
+    synced.changed |= source.give_failed_dates_back(bus).await?;
     let at = now_ms();
     db.write(move |conn| repo::jmap_calendars::synced(conn, connection_id, at))
         .await?;
@@ -1035,46 +1036,105 @@ pub(crate) async fn change_occurrence(
 }
 
 /// Gives the series `event_id` the server's copy back over the changes of
-/// its dates that wait to go up, as the user may not change them there any
-/// more and couldn't take them back here: the server would refuse them every
-/// time. Changed dates stay in a copy of the series that only this device
-/// has (see [`keep_conflict_copy`]), one for all of them, and deleted ones
-/// come back. Whether that changed anything: not once another date did it.
+/// its dates that wait to go up (see [`give_dates_back`]). Whether that
+/// changed anything: not once another date did it.
 async fn dates_give_way(
     db: &Db,
     bus: &EventBus,
     connection: JmapConnection,
     event_id: i64,
 ) -> Result<bool> {
-    let (gave_way, conflict) = db
+    let given = db
         .write(move |conn| {
             let tx = conn.transaction()?;
-            let Some(row) = repo::calendar::sync_row_for(&tx, event_id)? else {
-                return Ok((false, None));
-            };
-            let waited = repo::actions::end_occurrences(&tx, event_id)?;
-            if waited.is_empty() {
-                return Ok((false, None));
-            }
-            // The copy of an edit of the series still to go up has the
-            // dates too, and that edit has no way there either.
-            let edited = repo::jmap_calendars::pending_row(&tx, &connection, event_id)?.is_some()
-                || waited.iter().any(|queued| !queued["change"].is_null());
-            if edited {
-                keep_conflict_copy(&tx, &row)?;
-            }
-            repo::jmap_calendars::take_server_copy(&tx, &connection, event_id)?;
+            let given = give_dates_back(&tx, &connection, event_id)?;
             tx.commit()?;
-            Ok((true, edited.then_some(row.event.summary)))
+            Ok(given)
         })
         .await?;
-    if gave_way {
+    let Some(given) = given else {
+        return Ok(false);
+    };
+    given.tell(bus);
+    Ok(true)
+}
+
+/// A series that has its server's copy back (see [`give_dates_back`]).
+struct GivenBack {
+    event_id: i64,
+    /// Whether what was changed here stays in a copy of the series.
+    kept: bool,
+    summary: Option<String>,
+}
+
+impl GivenBack {
+    fn tell(self, bus: &EventBus) {
+        let Self {
+            event_id,
+            kept,
+            summary,
+        } = self;
         tracing::warn!(event_id, "the calendar of changed dates is read-only");
+        if kept {
+            bus.emit(CoreEvent::CalendarConflict { event_id, summary });
+        }
     }
-    if let Some(summary) = conflict {
-        bus.emit(CoreEvent::CalendarConflict { event_id, summary });
+}
+
+/// Gives the series `event_id` the server's copy back over the changes of
+/// its dates, as the user may not change them there any more and couldn't
+/// take them back here: the server would refuse them every time, or did so
+/// for good before. Changed dates stay in a copy of the series that only
+/// this device has (see [`keep_conflict_copy`]), one for all of them, and
+/// deleted ones come back. None when no date has a change left.
+fn give_dates_back(
+    tx: &Connection,
+    connection: &JmapConnection,
+    event_id: i64,
+) -> Result<Option<GivenBack>> {
+    let Some(mut row) = repo::calendar::sync_row_for(tx, event_id)? else {
+        return Ok(None);
+    };
+    let Some(changed) = end_dates(tx, &mut row)? else {
+        return Ok(None);
+    };
+    // The copy of an edit of the series still to go up has the dates too,
+    // and that edit has no way there either.
+    let kept = changed || repo::jmap_calendars::pending_row(tx, connection, event_id)?.is_some();
+    if kept {
+        keep_conflict_copy(tx, &row)?;
     }
-    Ok(gave_way)
+    repo::jmap_calendars::take_server_copy(tx, connection, event_id)?;
+    Ok(Some(GivenBack {
+        event_id,
+        kept,
+        summary: row.event.summary,
+    }))
+}
+
+/// Ends the changes of the dates of the series `row`, and writes them into
+/// its copy there, which lacks one that failed once the server's copy came
+/// over it. Whether a date is changed by them, rather than only deleted,
+/// or None without any.
+fn end_dates(tx: &Connection, row: &mut SyncRow) -> Result<Option<bool>> {
+    let ended = repo::actions::end_occurrences(tx, row.event.id)?;
+    if ended.is_empty() {
+        return Ok(None);
+    }
+    // The last change of a date says whether it is there.
+    let mut changed = HashMap::new();
+    for payload in ended {
+        let Ok(queued) = serde_json::from_value::<QueuedOccurrence>(payload) else {
+            continue;
+        };
+        if let Some(raw) = &row.ical_raw
+            && let Some(copy) = queued.applied(raw, &row.ical_uid, false)
+        {
+            row.ical_raw = Some(copy);
+        }
+        changed.insert(queued.occurrence, queued.change.is_some());
+    }
+    Ok(Some(changed.into_values().any(|changed| changed)))
 }
 
 /// Reads back the event a change just went to, `what`, with the state the
@@ -2345,10 +2405,10 @@ impl Source<'_> {
                             repo::jmap_calendars::take_server_copy(&tx, &connection, event_id)?;
                             conflicts.push((event_id, push.row.event.summary));
                         }
-                        Outcome::MayNotChange(push) => {
+                        Outcome::MayNotChange(mut push) => {
+                            end_dates(&tx, &mut push.row)?;
                             keep_conflict_copy(&tx, &push.row)?;
                             let event_id = push.row.event.id;
-                            repo::actions::end_occurrences(&tx, event_id)?;
                             repo::jmap_calendars::take_server_copy(&tx, &connection, event_id)?;
                             conflicts.push((event_id, push.row.event.summary));
                         }
@@ -2367,6 +2427,47 @@ impl Source<'_> {
         }
         synced.changed = true;
         Ok(())
+    }
+
+    /// Gives the series whose changed or deleted dates failed for good the
+    /// server's copy back where the user may not write (see
+    /// [`give_dates_back`]): no later change there would make up for them.
+    /// Whether there were any.
+    async fn give_failed_dates_back(&self, bus: &EventBus) -> Result<bool> {
+        let connection_id = self.connection.id;
+        let failed = self
+            .db
+            .read(move |conn| repo::actions::events_with_failed_occurrences(conn, connection_id))
+            .await?;
+        if failed.is_empty() {
+            return Ok(false);
+        }
+        let connection = self.connection.clone();
+        let given = self
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let known = repo::jmap_calendars::calendars(&tx, connection_id)?;
+                let mut given = Vec::new();
+                for event_id in failed {
+                    let events = repo::jmap_calendars::row_events(&tx, &connection, event_id)?;
+                    let Some((_, object, _)) = events.series else {
+                        continue;
+                    };
+                    let server: Map<String, Value> = serde_json::from_str(&object)?;
+                    if !all_writable(&calendar_ids(&server), &known) {
+                        given.extend(give_dates_back(&tx, &connection, event_id)?);
+                    }
+                }
+                tx.commit()?;
+                Ok(given)
+            })
+            .await?;
+        let any = !given.is_empty();
+        for given in given {
+            given.tell(bus);
+        }
+        Ok(any)
     }
 
     /// Brings the calendars and their events up to date with the server.

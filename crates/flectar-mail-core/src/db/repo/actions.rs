@@ -797,33 +797,63 @@ pub fn take_waiting_occurrences(
     Ok(payloads)
 }
 
-/// End every change to occurrences of event `event_id`, those a server
-/// turned down before too, as the event takes its server's copy back.
-/// Returns the payloads of those that were still to reach the server.
+/// A change of an occurrence `a` that failed for good, and that no later one
+/// of the same occurrence made up for.
+const FAILED_OCCURRENCE: &str = "a.kind = 'cal_occurrence' AND a.state = 'failed'
+    AND NOT EXISTS (
+        SELECT 1 FROM pending_actions newer
+        WHERE newer.account_id = a.account_id AND newer.kind = a.kind
+          AND newer.id > a.id AND newer.state = 'done'
+          AND json_extract(newer.payload, '$.eventId') = json_extract(a.payload, '$.eventId')
+          AND json_extract(newer.payload, '$.occurrence')
+              = json_extract(a.payload, '$.occurrence'))";
+
+/// The events of the calendars of the connection `connection_id` with a
+/// change of an occurrence that failed for good, while no other change of
+/// theirs waits to go up.
+pub fn events_with_failed_occurrences(conn: &Connection, connection_id: i64) -> Result<Vec<i64>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT DISTINCT e.id FROM pending_actions a
+         JOIN calendar_events e ON e.id = json_extract(a.payload, '$.eventId')
+         JOIN calendars c ON c.id = e.calendar_id
+         WHERE c.connection_id = ?1 AND e.dirty = 0 AND e.deleted = 0 AND {FAILED_OCCURRENCE}
+           AND NOT EXISTS (
+               SELECT 1 FROM pending_actions waiting
+               WHERE waiting.kind = 'cal_occurrence' AND waiting.state IN ('pending', 'inflight')
+                 AND json_extract(waiting.payload, '$.eventId') = e.id)
+         ORDER BY e.id"
+    ))?;
+    let events = statement
+        .query_map([connection_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(events)
+}
+
+/// End every change to occurrences of event `event_id`, those that failed
+/// for good too, as the event takes its server's copy back. Returns their
+/// payloads, oldest first.
 pub fn end_occurrences(conn: &Connection, event_id: i64) -> Result<Vec<serde_json::Value>> {
-    let mut statement = conn.prepare(
-        "SELECT id, payload, state <> 'failed' FROM pending_actions
-         WHERE kind = 'cal_occurrence' AND state IN ('pending', 'inflight', 'failed')
-           AND json_extract(payload, '$.eventId') = ?1
-         ORDER BY created_at ASC, id ASC",
-    )?;
+    let mut statement = conn.prepare(&format!(
+        "SELECT a.id, a.payload FROM pending_actions a
+         WHERE json_extract(a.payload, '$.eventId') = ?1
+           AND ((a.kind = 'cal_occurrence' AND a.state IN ('pending', 'inflight'))
+                OR ({FAILED_OCCURRENCE}))
+         ORDER BY a.created_at ASC, a.id ASC"
+    ))?;
     let changes = statement
         .query_map([event_id], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 parse_json_column(&row.get::<_, String>(1)?, 1)?,
-                row.get::<_, bool>(2)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut waited = Vec::new();
-    for (id, payload, waiting) in changes {
+    let mut ended = Vec::new();
+    for (id, payload) in changes {
         set_state(conn, id, "done", None)?;
-        if waiting {
-            waited.push(payload);
-        }
+        ended.push(payload);
     }
-    Ok(waited)
+    Ok(ended)
 }
 
 /// The payloads of the account's changes to occurrences still to reach the
