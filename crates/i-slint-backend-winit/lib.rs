@@ -11,13 +11,13 @@
 extern crate alloc;
 
 use event_loop::{CustomEvent, EventLoopState};
+use i_slint_core::animations::Instant;
 use i_slint_core::api::EventLoopError;
 use i_slint_core::graphics::RequestedGraphicsAPI;
 use i_slint_core::lengths::LogicalPoint;
 use i_slint_core::platform::{EventLoopProxy, PlatformError};
 use i_slint_core::window::WindowAdapter;
 use renderer::WinitCompatibleRenderer;
-use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -25,6 +25,7 @@ use std::rc::Rc;
 use std::rc::Weak;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
+use std::time::Duration;
 use winit::event::WindowEvent;
 use winit::event_loop::ActiveEventLoop;
 
@@ -47,6 +48,7 @@ mod macos;
 mod macos_click;
 #[cfg(target_os = "macos")]
 mod macos_ime;
+mod pointer_moves;
 mod surrounding_deletion;
 mod swipe_clock;
 mod touch_finger_id;
@@ -512,8 +514,7 @@ pub(crate) struct SharedBackendData {
     inactive_windows: RefCell<Vec<Weak<WinitWindowAdapter>>>,
     /// Buffered mouse move event pending dispatch. Consecutive `CursorMoved` events are coalesced,
     /// as winit sends them so frequently that it can cause performance issues (see #9038 and #10912).
-    /// At most one window buffers a move at a time.
-    pending_mouse_move: Cell<Option<(Weak<WinitWindowAdapter>, LogicalPoint)>>,
+    pending_mouse_move: pointer_moves::PointerMoves<Weak<WinitWindowAdapter>, LogicalPoint>,
     /// Hidden windows, checked by [`SharedBackendData::warn_about_windows_kept_alive`].
     hidden_winit_windows: RefCell<Vec<std::sync::Weak<winit::window::Window>>>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -766,8 +767,7 @@ impl SharedBackendData {
         position: LogicalPoint,
     ) {
         if let Some((pending_window, pending_position)) =
-            self.pending_mouse_move.replace(Some((window.clone(), position)))
-            && !Weak::ptr_eq(&pending_window, window)
+            self.pending_mouse_move.keep(window.clone(), position, Weak::ptr_eq)
         {
             dispatch_mouse_move(&pending_window, pending_position);
         }
@@ -775,8 +775,23 @@ impl SharedBackendData {
 
     /// Dispatch the buffered mouse move event, if any.
     pub(crate) fn flush_pending_mouse_move(&self) {
-        if let Some((window, position)) = self.pending_mouse_move.take() {
+        let now = Instant::now(&self.context());
+        if let Some((window, position)) = self.pending_mouse_move.take(now) {
             dispatch_mouse_move(&window, position);
+        }
+    }
+
+    /// Dispatch the buffered mouse move event if the last one was long enough ago.
+    /// Returns how long it still has to wait otherwise.
+    pub(crate) fn flush_due_mouse_move(&self) -> Option<Duration> {
+        match self.pending_mouse_move.take_due(Instant::now(&self.context())) {
+            Ok(due) => {
+                if let Some((window, position)) = due {
+                    dispatch_mouse_move(&window, position);
+                }
+                None
+            }
+            Err(rest) => Some(rest),
         }
     }
 
