@@ -7987,3 +7987,37 @@ async fn mail_on_its_way_to_a_missing_folder_is_back_where_it_was() {
         );
     }
 }
+
+/// The server may have made the move into the missing folder, and then the mail
+/// went with it. The move behind that one finds nothing, and the mail waits to
+/// be looked for, so it doesn't stay for good without anything on the server.
+#[tokio::test]
+async fn mail_moved_on_from_a_missing_folder_is_looked_for() {
+    let (_dir, ctx, config, _) = deleted_mail_context(1).await;
+    let account_id = config.id;
+    let ([trips, ..], message_id, moves) = moved_twice(&ctx, account_id).await;
+    let gone = ctx.db.write(move |conn| {
+        repo::actions::note_may_have_run(conn, moves[0])?;
+        let listed = ["INBOX", "Trips", "Later"].map(str::to_owned);
+        repo::folders::mark_missing_on_server(conn, account_id, &listed.into())?;
+        Ok(())
+    });
+    gone.await.unwrap();
+    let waiting = || {
+        ctx.db
+            .read(move |conn| repo::messages::oldest_relink_pending(conn, account_id))
+    };
+    // Its move goes first.
+    assert_eq!(waiting().await.unwrap(), None);
+    refused(&ctx, moves[1]).await;
+    assert_eq!(
+        messages_here(&ctx).await,
+        [(message_id, trips.id, None, true, true)]
+    );
+    assert!(waiting().await.unwrap().is_some());
+    let dropped = ctx
+        .db
+        .write(move |conn| repo::messages::drop_unrelinked_imap_mail(conn, account_id));
+    dropped.await.unwrap();
+    assert!(messages_here(&ctx).await.is_empty());
+}

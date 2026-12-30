@@ -883,6 +883,10 @@ pub(crate) fn take_back_moves_into(conn: &rusqlite::Connection, gone: i64) -> Re
         } else if let Some(next) = later.first() {
             let uid = place.1.filter(|_| !tried);
             repo::actions::take_from(conn, next.id, place.0, uid, filed.as_deref())?;
+            if tried {
+                // Should it find nothing there, so does the next sync.
+                repo::messages::await_relink_of(conn, message_id)?;
+            }
         }
         if tried {
             sides.insert(place.0);
