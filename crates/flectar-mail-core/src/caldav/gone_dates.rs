@@ -2,7 +2,8 @@
 //! moved it to another day meanwhile. No server can take such a change, so
 //! the date stays as an event of its own that only this device has, like the
 //! user's side of any other conflict (see
-//! [`keep_conflict_copy`](super::push::keep_conflict_copy)).
+//! [`keep_conflict_copy`](super::push::keep_conflict_copy)). So do the dates
+//! changed here of a series that its server deleted.
 
 use std::collections::BTreeMap;
 
@@ -98,6 +99,66 @@ pub(crate) fn deleted_there_too(
         }
     }
     Ok(())
+}
+
+/// A series its server deleted, of which dates changed here stay in copies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletedSeries {
+    event_id: i64,
+    summary: Option<String>,
+}
+
+/// Keeps the dates changed here of those of `events` that are series, which
+/// go next as their server deleted them, and ends their changes. Those are
+/// changes that wait to go up or failed for good, also ones of dates the
+/// series still had. A date deleted last has nothing to keep. Gives the
+/// series to [`tell_deleted`] of once that is stored.
+pub(crate) fn keep_deleted(conn: &Connection, events: &[i64]) -> Result<Vec<DeletedSeries>> {
+    let mut deleted = Vec::new();
+    for &event_id in events {
+        let dates = open_dates(conn, event_id)?;
+        if dates.is_empty() {
+            continue;
+        }
+        let Some(row) = repo::calendar::sync_row_for(conn, event_id)? else {
+            continue;
+        };
+        let mut kept = false;
+        for (occurrence, date) in dates {
+            if date.last.change.is_some() {
+                let copy = row
+                    .ical_raw
+                    .as_deref()
+                    .and_then(|raw| date.last.apart(raw, &row.ical_uid, row.on_google))
+                    .and_then(|alone| single(&row, occurrence, &alone));
+                let Some(copy) = copy else {
+                    tracing::warn!(event_id, "a changed date of a deleted series can't be kept");
+                    continue;
+                };
+                keep_conflict_copy(conn, &copy)?;
+                kept = true;
+            }
+            date.end(conn)?;
+        }
+        if kept {
+            deleted.push(DeletedSeries {
+                event_id,
+                summary: row.event.summary,
+            });
+        }
+    }
+    Ok(deleted)
+}
+
+/// Tells of the series that [`keep_deleted`] kept dates of.
+pub(crate) fn tell_deleted(bus: &EventBus, deleted: Vec<DeletedSeries>) {
+    for DeletedSeries { event_id, summary } in deleted {
+        tracing::warn!(
+            event_id,
+            "the server deleted a series with dates changed here"
+        );
+        bus.emit(CoreEvent::ChangedSeriesDeleted { event_id, summary });
+    }
 }
 
 /// The open changes of one date.

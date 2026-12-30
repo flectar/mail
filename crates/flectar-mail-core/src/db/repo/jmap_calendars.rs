@@ -18,6 +18,7 @@
 
 use super::caldav;
 use super::calendar::{self, SyncRow};
+use crate::caldav::gone_dates::{DeletedSeries, keep_deleted};
 use crate::calendar::parse_ics;
 use crate::error::{CoreError, Result};
 use crate::events::NewEventInfo;
@@ -361,8 +362,21 @@ fn apply_carried(conn: &Connection, connection: &JmapConnection) -> Result<bool>
 /// Settles the events a switch handed to the connection, once its first
 /// listing finished: those it found by their UIDs are its own now, and the
 /// others go, as the server no longer has them, but for changes made here
-/// meanwhile, which go up as new events. Whether any went.
-pub fn settle_switched(conn: &Connection, connection_id: i64) -> Result<bool> {
+/// meanwhile, which go up as new events, and changed dates of a series, which
+/// stay in copies. Whether any went, and those series.
+pub fn settle_switched(
+    conn: &Connection,
+    connection_id: i64,
+) -> Result<(bool, Vec<DeletedSeries>)> {
+    let series: Vec<i64> = conn
+        .prepare(
+            "SELECT id FROM calendar_events
+             WHERE switched_to = ?1 AND calendar_id IS NULL AND rrule IS NOT NULL
+               AND dirty = 0 AND deleted = 0",
+        )?
+        .query_map([connection_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let kept = keep_deleted(conn, &series)?;
     let gone = conn.execute(
         "DELETE FROM calendar_events
          WHERE switched_to = ?1 AND calendar_id IS NULL AND dirty = 0 AND deleted = 0",
@@ -372,7 +386,7 @@ pub fn settle_switched(conn: &Connection, connection_id: i64) -> Result<bool> {
         "UPDATE calendar_events SET switched_to = NULL WHERE switched_to = ?1",
         [connection_id],
     )?;
-    Ok(gone > 0)
+    Ok((gone > 0, kept))
 }
 
 /// Whether the account's server is noted as [`stand_by`] would leave it.
@@ -1047,6 +1061,8 @@ pub struct Settled {
     pub changed: bool,
     /// The events that show for the first time, when they were asked for.
     pub added: Vec<NewEventInfo>,
+    /// The deleted series of which dates changed here stay in copies.
+    pub deleted: Vec<DeletedSeries>,
 }
 
 /// Stores events the server sent and removes those it `destroyed`, then
@@ -1643,7 +1659,8 @@ impl<'a> Settle<'a> {
             }
             match &row.href {
                 Some(href) if self.gone.contains(href) => {
-                    calendar::delete_by_href(conn, row.calendar_id, href)?
+                    let deleted = calendar::delete_by_href(conn, row.calendar_id, href)?;
+                    self.settled.deleted.extend(deleted);
                 }
                 _ => calendar::forget_event(conn, row.id)?,
             }

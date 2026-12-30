@@ -48,6 +48,8 @@ pub(crate) struct Server {
     pub(crate) holds: Mutex<Option<&'static str>>,
     /// Its next answer to this method is lost, where it is served.
     pub(crate) loses: Mutex<Option<&'static str>>,
+    /// Someone deleted the events of all its calendars.
+    pub(crate) emptied: Mutex<bool>,
 }
 
 impl Server {
@@ -159,9 +161,17 @@ impl Server {
             self.unknown.lock().unwrap().contains(&tag)
                 || (listed && self.unlisted.lock().unwrap().contains(&tag))
         };
+        let since = if *self.emptied.lock().unwrap() {
+            "-emptied"
+        } else {
+            ""
+        };
         let props: String = [
-            ("ctag", format!("<cs:getctag>c-{name}</cs:getctag>")),
-            ("token", format!("<d:sync-token>t-{name}</d:sync-token>")),
+            ("ctag", format!("<cs:getctag>c-{name}{since}</cs:getctag>")),
+            (
+                "token",
+                format!("<d:sync-token>t-{name}{since}</d:sync-token>"),
+            ),
             (
                 "rights",
                 "<d:current-user-privilege-set><d:privilege><d:read/></d:privilege>\
@@ -214,8 +224,19 @@ impl Server {
                  <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
             ))
         };
+        let emptied = *self.emptied.lock().unwrap();
         match method {
             "PROPFIND" => (207, multistatus(&self.calendar(calendar, name, false))),
+            "PUT" | "DELETE" if emptied => (404, String::new()),
+            "REPORT" if emptied && body.contains("sync-collection") => (
+                207,
+                multistatus(&format!(
+                    "<d:response><d:href>{calendar}a.ics</d:href>\
+                     <d:status>HTTP/1.1 404 Not Found</d:status></d:response>\
+                     <d:sync-token>t-{name}-emptied</d:sync-token>"
+                )),
+            ),
+            "REPORT" if emptied => (207, multistatus("")),
             "REPORT" if body.contains("calendar-multiget") => (
                 207,
                 event(&format!(

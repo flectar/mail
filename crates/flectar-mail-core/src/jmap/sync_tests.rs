@@ -12297,6 +12297,78 @@ async fn jmap_dates_a_moved_meeting_no_longer_has_are_kept_on_this_device() {
     mock.task.abort();
 }
 
+/// The changed dates of a series that its server destroyed stay on this
+/// device, whether the server says so or a listing doesn't have it any more
+/// (#2059).
+#[tokio::test]
+async fn jmap_dates_of_a_destroyed_series_are_kept_on_this_device() {
+    const SECOND: i64 = 1_798_444_800_000;
+    const THIRD: i64 = 1_799_049_600_000;
+    for listed in [false, true] {
+        let (_dir, ctx, _config) = fixture().await;
+        let mut event = calendar_event("e1", &["work"], "Standup");
+        event["recurrenceRule"] = json!({"@type": "RecurrenceRule", "frequency": "weekly"});
+        let (server, calendars) =
+            calendars_server(vec![writable_calendar("work", "Work", 1)], vec![event]);
+        let mock = server.start().await;
+        let connection = calendars_offered(&ctx, &mock).await;
+        calendar_sync(&ctx, &mock, connection).await;
+        let standup = event_id(&ctx, "Standup").await;
+        let dates = [(SECOND, Some("Standup outside")), (THIRD, None)];
+        let dates = change_dates(&ctx, standup, &dates).await;
+        calendars.lock().unwrap().destroy_event("e1");
+        // Tried before a pull knows, the change waits.
+        let row = event_row(&ctx, standup).await;
+        let sent = super::super::calendars::change_occurrence(
+            &ctx.calendar_db,
+            &ctx.bus,
+            &mock.connected,
+            connection,
+            &row,
+            &dates[0],
+        )
+        .await;
+        assert!(
+            matches!(sent, Err(crate::error::CoreError::Offline)),
+            "{sent:?}"
+        );
+        if listed {
+            ctx.calendar_db
+                .write(move |conn| repo::jmap_calendars::set_event_state(conn, connection, None))
+                .await
+                .unwrap();
+        }
+        let mut told = ctx.bus.subscribe();
+        for once in [true, false] {
+            calendar_sync(&ctx, &mock, connection).await;
+            let mut deleted = Vec::new();
+            while let Ok(event) = told.try_recv() {
+                if let crate::events::CoreEvent::ChangedSeriesDeleted { event_id, summary } = event
+                {
+                    deleted.push((event_id, summary));
+                }
+            }
+            let expected = once.then(|| (standup, Some("Standup".to_owned())));
+            assert_eq!(deleted, Vec::from_iter(expected), "listed: {listed}");
+        }
+        let (events, open) = ctx
+            .calendar_db
+            .read(move |conn| {
+                let events = conn
+                    .prepare("SELECT summary, starts_at FROM calendar_events")?
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<rusqlite::Result<Vec<(String, i64)>>>()?;
+                Ok((events, repo::actions::open_occurrences(conn, standup)?))
+            })
+            .await
+            .unwrap();
+        let copy = ("Standup outside (conflict copy)".to_owned(), SECOND);
+        assert_eq!(events, [copy]);
+        assert!(open.is_empty(), "{open:?}");
+        mock.task.abort();
+    }
+}
+
 /// A date deleted and then changed again, once it was back, is a changed one.
 #[tokio::test]
 async fn jmap_dates_changed_after_their_deletion_failed_are_kept() {
@@ -13083,6 +13155,7 @@ async fn acknowledged_there(
     };
     super::super::calendars::acknowledge(
         &ctx.calendar_db,
+        &ctx.bus,
         &mock.connected,
         connection,
         &row,
@@ -13103,9 +13176,16 @@ async fn reminds_there(
     minutes: &[i64],
 ) -> bool {
     let row = event_row(ctx, id).await;
-    super::super::calendars::remind(&ctx.calendar_db, &mock.connected, connection, &row, minutes)
-        .await
-        .unwrap()
+    super::super::calendars::remind(
+        &ctx.calendar_db,
+        &ctx.bus,
+        &mock.connected,
+        connection,
+        &row,
+        minutes,
+    )
+    .await
+    .unwrap()
 }
 
 fn display_alert(offset: &str) -> Value {
