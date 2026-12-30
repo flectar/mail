@@ -773,7 +773,8 @@ pub fn next_send_due_at(conn: &Connection, account_id: i64, now: i64) -> Result<
 
 /// Cancel the answers still waiting to reach the server of event
 /// `event_id`, for the same occurrence of it (`occurrence`, a RECURRENCE-ID)
-/// or, with None, for the whole event. Returns how many there were.
+/// or, with None, for the whole event and each of its occurrences, as an
+/// answer to a series is one to all of them. Returns how many there were.
 pub fn cancel_waiting_answers(
     conn: &Connection,
     event_id: i64,
@@ -783,7 +784,7 @@ pub fn cancel_waiting_answers(
         "UPDATE pending_actions SET state = 'cancelled'
          WHERE kind = 'cal_answer' AND state = 'pending'
            AND json_extract(payload, '$.eventId') = ?1
-           AND json_extract(payload, '$.occurrence') IS ?2",
+           AND (?2 IS NULL OR json_extract(payload, '$.occurrence') = ?2)",
         params![event_id, occurrence],
     )?)
 }
@@ -2928,7 +2929,6 @@ mod tests {
                     .collect::<Vec<_>>()
             };
             let older = answer(7, first);
-            cancel_waiting_answers(&conn, 7, last).unwrap();
             let newer = answer(7, last);
             let other = answer(8, None);
             conn.execute("UPDATE pending_actions SET created_at = 0", [])
@@ -2971,7 +2971,7 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_gives_way_only_to_one_for_the_same_occurrence() {
+    fn a_waiting_answer_gives_way_to_a_newer_one_for_the_same_dates() {
         let conn = testutil::calendar_conn();
         let answer = |event: i64, occurrence: Option<i64>| {
             let mut payload = serde_json::json!({ "eventId": event });
@@ -2980,6 +2980,8 @@ mod tests {
             }
             enqueue(&conn, 1, "cal_answer", None, None, &payload, None).unwrap()
         };
+        let sent = answer(7, Some(300));
+        assert!(try_claim(&conn, sent).unwrap());
         let (whole, first, second, other) = (
             answer(7, None),
             answer(7, Some(100)),
@@ -2987,7 +2989,7 @@ mod tests {
             answer(8, None),
         );
         assert_eq!(cancel_waiting_answers(&conn, 7, Some(100)).unwrap(), 1);
-        assert_eq!(cancel_waiting_answers(&conn, 7, None).unwrap(), 1);
+        assert_eq!(cancel_waiting_answers(&conn, 7, None).unwrap(), 2);
         let state = |id: i64| -> String {
             conn.query_row(
                 "SELECT state FROM pending_actions WHERE id = ?1",
@@ -2998,8 +3000,10 @@ mod tests {
         };
         assert_eq!(
             [state(whole), state(first), state(second), state(other)],
-            ["cancelled", "cancelled", "pending", "pending"]
+            ["cancelled", "cancelled", "cancelled", "pending"]
         );
+        // The server may have one that is on its way already.
+        assert_eq!(state(sent), "inflight");
 
         // The clean-up forgets those that gave way, once they are old.
         let left = || -> i64 {
@@ -3007,7 +3011,7 @@ mod tests {
                 .unwrap()
         };
         gc(&conn, now_ms() - KEEP_FINISHED_MS).unwrap();
-        assert_eq!(left(), 4);
+        assert_eq!(left(), 5);
         gc(&conn, now_ms() + 1).unwrap();
         assert_eq!(left(), 2);
     }
