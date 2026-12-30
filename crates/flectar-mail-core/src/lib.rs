@@ -562,6 +562,7 @@ mod address_book_name_tests {
 }
 
 pub use crate::answered_archive::{ArchiveAnswered, NotArchived};
+pub use crate::cleanup::FIRST_AFTER as FIRST_CLEANUP_AFTER;
 pub use crate::db::repo::notifications::{
     NewMailNotification, NotificationBatch, NotificationOutcome, ShownNotification, Withdrawal,
 };

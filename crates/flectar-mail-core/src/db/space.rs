@@ -45,7 +45,8 @@ const LONGEST_WAITING_LOG: i64 = 2_000;
 struct VacuumLimits {
     least_free: i64,
     /// The most a store may hold. The last part of a `VACUUM` took about 3 s
-    /// for each GB on a server's disk, and nothing can be written meanwhile.
+    /// for each GB on a server's disk and 6 s on Windows, and nothing can be
+    /// written meanwhile.
     most_held: i64,
 }
 

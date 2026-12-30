@@ -934,8 +934,11 @@ const IDLE_RELEASE_DELAY: std::time::Duration = std::time::Duration::from_secs(1
 const SPACE_BREAK: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// How long nobody may have used a window before a store is made anew. Its
-/// last part keeps everything that writes waiting for some seconds.
-const REST: std::time::Duration = std::time::Duration::from_secs(2 * 60);
+/// last part keeps everything that writes waiting for some seconds. A write
+/// also stops it, so it comes well after the first cleaning of Trash and Junk,
+/// for whoever starts the app and leaves it alone.
+const REST: std::time::Duration = std::time::Duration::from_secs(3 * 60);
+const _: () = assert!(REST.as_secs() > flectar_mail_core::FIRST_CLEANUP_AFTER.as_secs());
 
 /// Giving space back to the disk, which goes on while the core is quiet.
 struct GivingSpace {
