@@ -376,6 +376,24 @@ pub fn is_currently_tracking() -> bool {
     current_binding_storage::with(|binding| binding.is_some())
 }
 
+crate::thread_local!(
+    /// Goes up with every change that can lead to a new part of a window, see [`changes`].
+    static CHANGES: Cell<usize> = const { Cell::new(0) }
+);
+
+/// A number that differs from an earlier one if a property of this thread changed since, or
+/// something else that calls [`count_change`]. While it stays the same, a second look for parts of
+/// a window that are still to be built finds none, see `WindowInner::ensure_tree_instantiated`.
+pub(crate) fn changes() -> usize {
+    CHANGES.with(|changes| changes.get())
+}
+
+/// Tells of a change that [`changes`] has to show and that is not the change of a property.
+pub(crate) fn count_change() {
+    // Thread-local values that are dropped as the thread ends can set properties.
+    let _ = CHANGES.try_with(|changes| changes.set(changes.get().wrapping_add(1)));
+}
+
 /// This structure erase the `B` type with a vtable.
 #[repr(C)]
 struct BindingHolder<B = ()> {
@@ -792,6 +810,8 @@ impl PropertyHandle {
     fn mark_dirty(&self, #[cfg(slint_debug_property)] debug_name: &str) {
         #[cfg(not(slint_debug_property))]
         let debug_name = "";
+        // Also if nothing depends on the property: a list reads its geometry outside of bindings.
+        count_change();
         if Self::is_deferred(self.handle.get()) {
             // Nothing read the property yet
             return;
@@ -804,6 +824,27 @@ impl PropertyHandle {
             );
             mark_dependencies_dirty(dependencies)
         };
+    }
+
+    /// Whether somebody can notice that the value changes: the property has a binding, or one that
+    /// depends on it isn't dirty yet.
+    fn has_observers(&self) -> bool {
+        let handle = self.handle.get();
+        if handle.is_null() {
+            return false;
+        }
+        if !Self::has_no_binding_or_lock(handle) || handle == const_sentinel() {
+            return true;
+        }
+        let mut clean = false;
+        // Safety: without a binding, the handle is the head of the list
+        unsafe {
+            DependencyListHead::for_each(
+                &*(self.handle.as_ptr() as *const DependencyListHead),
+                |binding| clean |= !(**binding).dirty.get(),
+            );
+        }
+        clean
     }
 
     fn set_constant(&self) {
@@ -1060,6 +1101,19 @@ impl<T: Clone> Property<T> {
                 #[cfg(slint_debug_property)]
                 self.debug_name.borrow().as_str(),
             );
+        }
+    }
+
+    /// Same as [`Self::set`], for a value that changes with nearly every event and that only
+    /// bindings read. Without one that notices, the change doesn't count for [`changes`].
+    pub(crate) fn set_frequent(&self, t: T)
+    where
+        T: PartialEq,
+    {
+        let before = (!self.handle.has_observers()).then(changes);
+        self.set(t);
+        if let Some(before) = before {
+            CHANGES.with(|changes| changes.set(before));
         }
     }
 
@@ -1408,6 +1462,7 @@ impl<const NEEDS_SET_DIRTY: bool, DirtyHandler: PropertyDirtyHandler>
 
     /// Marks dirty the bindings and trackers that depend on this tracker.
     pub fn mark_dependents_dirty(&self) {
+        count_change();
         unsafe { mark_dependencies_dirty(self.holder.dependencies.as_ptr() as *mut _) };
     }
 
@@ -1495,6 +1550,7 @@ impl<DirtyHandler> PropertyTracker<true, DirtyHandler> {
     /// Mark this PropertyTracker as dirty
     pub fn set_dirty(&self) {
         self.holder.dirty.set(true);
+        count_change();
         unsafe { mark_dependencies_dirty(self.holder.dependencies.as_ptr() as *mut _) };
     }
 }
