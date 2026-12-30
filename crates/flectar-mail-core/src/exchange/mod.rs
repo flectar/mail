@@ -1020,7 +1020,7 @@ impl Client {
             },
             StatusCode::SERVICE_UNAVAILABLE if retry_after.is_some() => CoreError::RateLimited {
                 service: authority.clone(),
-                kind: LimitKind::Requests,
+                kind: LimitKind::Busy,
                 retry_after,
                 detail: status.to_string(),
             },

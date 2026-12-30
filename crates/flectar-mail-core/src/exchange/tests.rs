@@ -333,6 +333,25 @@ async fn a_busy_server_asks_to_wait_and_keeps_the_connection() {
 }
 
 #[tokio::test]
+async fn creating_a_folder_needs_a_complete_answer() {
+    use super::changes::FolderRef;
+    const NO_ID: &str = r#"<Envelope><Body><CreateFolderResponse><ResponseMessages>
+        <CreateFolderResponseMessage ResponseClass="Success">
+          <ResponseCode>NoError</ResponseCode><Folders><Folder/></Folders>
+        </CreateFolderResponseMessage>
+    </ResponseMessages></CreateFolderResponse></Body></Envelope>"#;
+    let server = FakeExchange::start(Setup {
+        answer: Arc::new(|_| Reply::new(200, NO_ID)),
+        ..Setup::ntlm()
+    })
+    .await;
+    let result = client(&server, "EXAMPLE\\ana", "s3cret")
+        .create_folder(FolderRef::Distinguished("msgfolderroot"), "Plans")
+        .await;
+    assert!(matches!(result, Err(CoreError::Exchange(reason)) if reason.contains("without an id")));
+}
+
+#[tokio::test]
 async fn explains_http_failures() {
     async fn failure(answer: fn(&str) -> Reply) -> CoreError {
         let server = FakeExchange::start(Setup {
@@ -347,7 +366,7 @@ async fn explains_http_failures() {
     }
     let error = failure(|_| Reply::new(503, "").header("Retry-After", "120")).await;
     assert!(
-        matches!(error, CoreError::RateLimited { retry_after: Some(wait), .. } if wait == Duration::from_secs(120)),
+        matches!(error, CoreError::RateLimited { kind: LimitKind::Busy, retry_after: Some(wait), .. } if wait == Duration::from_secs(120)),
         "{error:?}"
     );
     let error = failure(|_| Reply::new(503, "")).await;

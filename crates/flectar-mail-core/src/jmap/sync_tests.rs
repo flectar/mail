@@ -12752,7 +12752,19 @@ async fn profile_folder_creation_ignores_mail_changes_and_keeps_other_successes(
             core.create_profile_folder(rows.pop().unwrap()).await,
             Outcome::Created
         );
+        let (commands, mut refresh) = mpsc::channel(2);
+        core.handles.write().await.insert(
+            config.id,
+            crate::sync::engine::AccountHandle::for_test(config.id, commands),
+        );
         let result = core.create_profile_folder(rows.pop().unwrap()).await;
+        if refused {
+            assert!(matches!(
+                refresh.try_recv(),
+                Ok(SyncCmd::SyncNow { complete: None })
+            ));
+        }
+        assert!(refresh.try_recv().is_err());
         let calls = mock.calls("Mailbox/set");
         assert_eq!(calls.len(), 1);
         assert!(calls[0].get("ifInState").is_none());

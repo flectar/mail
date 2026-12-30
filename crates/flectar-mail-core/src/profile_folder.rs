@@ -64,7 +64,12 @@ impl Progress {
                     | NeedsReauth
                     | Keyring(_)
                     | CredentialStoreUnavailable(_)
-                    | RateLimited { .. }
+                    // A 503 with Retry-After (Busy) can come from a proxy
+                    // after the write. A 429 or a protocol limit is a refusal.
+                    | RateLimited {
+                        kind: error::LimitKind::Requests | error::LimitKind::Connections,
+                        ..
+                    }
                     | NotFound(_)
             )
         {
@@ -103,8 +108,14 @@ impl Request {
         &self.destination.email
     }
 
-    pub fn set_name(&mut self, name: &str) {
-        self.name = name.trim().to_owned();
+    /// Whether this is a different name from the one last reviewed.
+    pub fn set_name(&mut self, name: &str) -> bool {
+        let name = name.trim();
+        if self.name == name {
+            return false;
+        }
+        name.clone_into(&mut self.name);
+        true
     }
 
     pub fn availability(&self) -> Availability {
@@ -343,15 +354,15 @@ impl Core {
                     .create_remote_folder(*config, None, name, &mut progress)
                     .await
                 {
-                    let outcome = progress.failure(error);
-                    if matches!(
-                        outcome,
-                        Outcome::Created | Outcome::Exists | Outcome::Unconfirmed
-                    ) {
+                    // Even a plain refusal can mean the name is taken. Refresh
+                    // the folder list before another attempt if we reached the server.
+                    if matches!(progress, Progress::Created)
+                        || matches!(progress, Progress::Sent) && !error.never_connected()
+                    {
                         self.nudge(Some(id), || SyncCmd::SyncNow { complete: None })
                             .await;
                     }
-                    return outcome;
+                    return progress.failure(error);
                 }
             }
         }
@@ -563,7 +574,26 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn jmap_folder_failures_only_need_sync_when_the_server_may_have_written() {
+    fn a_folder_request_to_a_busy_server_may_have_reached_it() {
+        let response = |status| {
+            jmap::client::mailbox_create_error(jmap_client::Error::Server(format!(
+                "{status}; retry after 120000 ms"
+            )))
+        };
+        let busy = || response("503 Service Unavailable");
+        assert!(matches!(
+            Progress::Ready.failure(busy()),
+            Outcome::NotCreated(_)
+        ));
+        assert_eq!(Progress::Sent.failure(busy()), Outcome::Unconfirmed);
+        assert!(matches!(
+            Progress::Sent.failure(response("429 Too Many Requests")),
+            Outcome::NotCreated(_)
+        ));
+    }
+
+    #[test]
+    fn jmap_folder_failures_distinguish_partial_changes_from_refusals() {
         use jmap_client::core::error::{
             JMAPError, MethodError, MethodErrorType, ProblemDetails, ProblemType,
         };
@@ -612,7 +642,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_a_lost_reply_leaves_a_create_unconfirmed() {
+    fn a_lost_reply_leaves_a_create_unconfirmed() {
         let sent = Progress::Sent;
         assert_eq!(
             sent.failure(CoreError::ImapRefused("NO [alreadyexists] Taken".into())),
