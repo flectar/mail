@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 /// Nested folders on disk, or path components (including the file name)
 /// below the selected prefix in a ZIP archive.
 const MAX_DEPTH: usize = 32;
-/// Directory entries on disk, or files below the selected ZIP prefix.
+/// Files and folders below the chosen folder or ZIP prefix.
 const MAX_ENTRIES: usize = 200_000;
 /// Bytes read from a file to tell what it holds.
 const SNIFF_BYTES: u64 = 4096;
@@ -499,7 +499,7 @@ fn list_archive(
 ) -> Vec<Node> {
     let mut root = Vec::new();
     let maildirs = maildirs_in_archive(archive, prefix);
-    for index in 0..archive.len() {
+    'entries: for index in 0..archive.len() {
         // The name comes from the archive's directory, so only the entries
         // below the prefix are read.
         let Some(Ok(name)) = archive.name_for_index(index) else {
@@ -546,6 +546,9 @@ fn list_archive(
             }) {
                 Some(position) => position,
                 None => {
+                    if !listing.spend_entry() {
+                        break 'entries;
+                    }
                     level.push(Node {
                         name: (*folder).to_owned(),
                         kind: NodeKind::Folder(Vec::new()),
@@ -1023,9 +1026,10 @@ mod tests {
             assert!(has(&source, &["Other", "Inbox"]));
             assert!(!source.incomplete);
         }
-        // Four files outside the hidden folders that are no maildir's.
+        // Four files and seven folders, without the hidden ones that are no
+        // maildir's.
         let mut zip = open_archive(&path).unwrap();
-        for (budget, incomplete) in [(4, false), (3, true)] {
+        for (budget, incomplete) in [(11, false), (10, true)] {
             let mut listing = Listing::new(budget);
             list_archive(&mut zip, "", &mut listing);
             assert_eq!(listing.incomplete, incomplete);
@@ -1083,7 +1087,7 @@ mod tests {
     }
 
     #[test]
-    fn archive_entry_budget_counts_only_files_in_the_selected_store() {
+    fn archive_entry_budget_counts_only_the_selected_store() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("mail.zip");
         let unsafe_path = format!("Store/../{}Inbox", "sub/".repeat(MAX_DEPTH));
@@ -1098,10 +1102,28 @@ mod tests {
             ],
         );
         let mut zip = open_archive(&path).unwrap();
-        for (budget, found, incomplete) in [(3, 2, false), (2, 2, false), (1, 1, true)] {
+        for (budget, found, incomplete) in [(5, 2, false), (4, 2, false), (3, 1, true)] {
             let mut listing = Listing::new(budget);
             let nodes = list_archive(&mut zip, "Store/", &mut listing);
             assert_eq!((nodes.len(), listing.incomplete), (found, incomplete));
+        }
+    }
+
+    #[test]
+    fn folders_count_alike_on_disk_and_in_an_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = "Work/2023/May/Inbox";
+        file(dir.path().join("files").join(name));
+        let path = dir.path().join("mail.zip");
+        archive(&path, &[(name, MAIL)]);
+        let mut zip = open_archive(&path).unwrap();
+        for (budget, incomplete) in [(4, false), (3, true)] {
+            let mut on_disk = Listing::new(budget);
+            list_folder(&dir.path().join("files"), 0, &mut on_disk).unwrap();
+            let mut in_archive = Listing::new(budget);
+            list_archive(&mut zip, "", &mut in_archive);
+            assert_eq!(on_disk.incomplete, incomplete);
+            assert_eq!(in_archive.incomplete, incomplete);
         }
     }
 
