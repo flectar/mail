@@ -24,6 +24,7 @@ impl NonEmptyViews {
                 (SidebarView::Starred, non_empty.starred),
                 (SidebarView::Snoozed, non_empty.snoozed),
                 (SidebarView::Scheduled, non_empty.scheduled),
+                (SidebarView::Archive, non_empty.archive),
                 (SidebarView::Spam, non_empty.spam),
                 (SidebarView::Trash, non_empty.trash),
                 // The Drafts badge counts every draft.
@@ -631,6 +632,36 @@ mod tests {
         // The Trash the list shows keeps its row.
         let shown = placed(&views, &held, "Account:2:Trash", &shut());
         assert!(shown.contains(&"mailbox:2:Account:2:Trash".to_owned()));
+    }
+
+    /// Archive leaves the sidebar of those who never archive, and comes back
+    /// with the first mail in it (#2039).
+    #[test]
+    fn an_empty_archive_can_leave_the_sidebar() {
+        assert!(SidebarView::Archive.offers_if_not_empty());
+        let views = views(&[(SidebarView::Archive, Visibility::IfNotEmpty)]);
+        let shown = |archive| {
+            let held = NonEmptyViews::of(&[MailboxBadgeCounts {
+                account_id: 2,
+                non_empty: NonEmptyMailboxes {
+                    archive,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }]);
+            let mut rows = sidebar();
+            // Without the folder in it, which would keep its row.
+            rows.retain(|row| row.key != "mailbox:2:Folder:20");
+            for row in &mut rows {
+                row.mailbox.has_children = false;
+            }
+            place(&mut rows, &views, &held, "Unified Inbox", &shut());
+            let shown = keys(&rows);
+            ["unified:Unified Archive", "mailbox:2:Account:2:Archive"]
+                .map(|key| shown.contains(&key.to_owned()))
+        };
+        assert_eq!(shown(false), [false; 2]);
+        assert_eq!(shown(true), [true; 2]);
     }
 
     #[test]

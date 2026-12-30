@@ -4089,6 +4089,7 @@ pub struct NonEmptyMailboxes {
     pub starred: bool,
     pub snoozed: bool,
     pub scheduled: bool,
+    pub archive: bool,
     pub spam: bool,
     pub trash: bool,
 }
@@ -4442,11 +4443,11 @@ impl SidebarView {
         }
     }
 
-    /// Whether it can show only while it holds mail. Sent and Archive hold
-    /// mail from the first days of an account, so that would be Always by
-    /// another name.
+    /// Whether it can show only while it holds mail. Sent holds mail from the
+    /// first days of an account, so that would be Always by another name.
+    /// Archive stays empty for those who never archive (#2039).
     pub const fn offers_if_not_empty(self) -> bool {
-        !matches!(self, Self::Sent | Self::Archive)
+        !matches!(self, Self::Sent)
     }
 }
 
@@ -6406,13 +6407,14 @@ mod tests {
         let mut settings: Settings = serde_json::from_str(
             r#"{"theme":"system","undoSendSeconds":10,"sidebarViews":{
                 "spam":"underMore","trash":"pinned","reminders":"underMore",
-                "sent":"ifNotEmpty","snoozed":"always",
+                "sent":"ifNotEmpty","snoozed":"always","archive":"ifNotEmpty",
                 "drafts":{"shown":"underMore","order":2}}}"#,
         )
         .unwrap();
         let views = &settings.sidebar_views;
         assert_eq!(views.get(View::Spam), Shown::UnderMore);
         assert_eq!(views.get(View::Snoozed), Shown::Always);
+        assert_eq!(views.get(View::Archive), Shown::IfNotEmpty);
         // Choices from a later version, and one Sent doesn't offer, show
         // the default.
         assert_eq!(views.get(View::Trash), Shown::Always);
@@ -6428,6 +6430,7 @@ mod tests {
         assert_eq!(
             json["sidebarViews"],
             serde_json::json!({
+                "archive": "ifNotEmpty",
                 "drafts": { "order": 2, "shown": "underMore" },
                 "reminders": "underMore",
                 "scheduled": "ifNotEmpty",
