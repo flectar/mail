@@ -4240,7 +4240,12 @@ async fn sync_once(
             .await?;
         if state.history_id != history_before {
             while let Some(room) = api.short_of_room(FULL_PAGE_COST) {
-                tokio::time::sleep_until(room).await;
+                // What the user does here goes out at once. The wait can
+                // take most of a minute.
+                tokio::select! {
+                    () = tokio::time::sleep_until(room) => {}
+                    Some(()) = send_rx.recv() => {}
+                }
                 execute_actions_at(api, base, send_rx).await?;
             }
         }
@@ -9460,16 +9465,21 @@ mod catch_up_tests {
         }
 
         async fn pass(&self) -> Result<Reached> {
+            let (_send_tx, mut send_rx) = mpsc::channel(1);
+            self.pass_woken(&mut send_rx).await
+        }
+
+        /// A pass that `send_rx` tells of what the user does here.
+        async fn pass_woken(&self, send_rx: &mut mpsc::Receiver<()>) -> Result<Reached> {
             let base = format!("{}/gmail/v1/users/me", self.origin);
             let batch = format!("{}/batch/gmail/v1", self.origin);
             let api = GmailApi::new(self.ctx.clone(), self.config.clone()).unwrap();
-            let (_send_tx, mut send_rx) = mpsc::channel(1);
             sync_once(
                 &self.ctx,
                 &self.config,
                 &api,
                 (&base, &batch),
-                &mut send_rx,
+                send_rx,
                 MailHistory::All,
                 0,
                 now_ms(),
@@ -9774,6 +9784,55 @@ mod catch_up_tests {
         assert_eq!(sync.pass().await.unwrap(), Reached::End);
         assert_eq!(sync.here().await, ["a", "b", "c", "new"]);
         assert!(caught_up().await.unwrap()[&1] > before[&1]);
+    }
+
+    /// The next page waits for its room in the minute's quota after new mail.
+    /// What the user does here meanwhile doesn't.
+    #[tokio::test]
+    async fn what_the_user_does_goes_out_while_a_page_waits_for_room() {
+        let sync = FullSync::after(&["a", "b"]).await;
+        sync.expire().await;
+        *sync.remote() = Remote::with(&["a", "b"]);
+        sync.remote().pages = vec![vec!["a".into()], vec!["b".into()]];
+        assert_eq!(sync.pass().await.unwrap(), Reached::OlderMail);
+
+        // Room for the new conversation, not for a page.
+        let api = GmailApi::new(sync.ctx.clone(), sync.config.clone()).unwrap();
+        api.spend(cost::CHANGES_MINUTE - FULL_PAGE_COST);
+        sync.remote().arrived = vec!["new".into()];
+        sync.remote().asked.clear();
+        let asked = async |count: usize| {
+            while sync.remote().asked.len() < count {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let (send_tx, mut send_rx) = mpsc::channel(1);
+        let user = async {
+            asked(1).await;
+            // The pass gets to its wait.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let star = sync.ctx.db.write(|conn| {
+                let thread = repo::threads::by_gm_thrid(conn, 1, "a")?.unwrap();
+                crate::apply_thread_action(
+                    conn,
+                    thread,
+                    None,
+                    crate::models::ActionKind::Star,
+                    None,
+                )
+            });
+            star.await.unwrap();
+            send_tx.try_send(()).unwrap();
+            let went_out = tokio::time::timeout(Duration::from_secs(20), asked(2)).await;
+            assert!(went_out.is_ok(), "it waited for the page's room");
+            assert_eq!(sync.remote().asked, [["new"], ["modify m-a"]]);
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(61)).await;
+            tokio::time::resume();
+        };
+        let (reached, ()) = tokio::join!(sync.pass_woken(&mut send_rx), user);
+        assert_eq!(reached.unwrap(), Reached::End);
+        assert_eq!(sync.remote().asked[2], ["b"]);
     }
 
     /// When the history expires between two pages, the full sync starts again
