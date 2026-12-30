@@ -654,6 +654,9 @@ pub(crate) fn add_search_text(conn: &Connection) -> rusqlite::Result<()> {
     )
 }
 
+/// How long a statement waits for a lock another connection has.
+const WAITS_FOR_LOCKS: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Set a connection to a store of `kind` up as every one of the app's is.
 fn configured(mut conn: Connection, kind: StoreKind) -> Result<Connection> {
     // Timing every statement costs two clock reads each, so only where
@@ -661,7 +664,7 @@ fn configured(mut conn: Connection, kind: StoreKind) -> Result<Connection> {
     if crate::events::diagnostics_enabled() || tracing::enabled!(tracing::Level::WARN) {
         report_slow_statements(&mut conn, SLOW_STATEMENT, slow_statement)?;
     }
-    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    conn.busy_timeout(WAITS_FOR_LOCKS)?;
     // Treat the database as data, never executable configuration. Defensive
     // mode blocks dangerous schema/file pragmas and an untrusted schema keeps
     // schema objects from invoking non-innocuous application functions.
@@ -767,7 +770,7 @@ fn startup_settings_value(path: &Path) -> Option<serde_json::Value> {
 /// a long read neither waits on the store's threads nor keeps them waiting.
 pub(crate) fn pinned_reader(path: &Path) -> Result<Connection> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    conn.busy_timeout(WAITS_FOR_LOCKS)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
     // A transaction's view of the store is fixed by its first read.

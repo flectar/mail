@@ -4,7 +4,7 @@
 //! file was made for it (`auto_vacuum`, which `configured` sets for a new
 //! one), each a transaction of its own: the app can end after any of them.
 
-use super::{Command, Db, repair};
+use super::{Command, Db, WAITS_FOR_LOCKS, repair};
 use crate::error::{CoreError, Result};
 use rusqlite::Connection;
 use std::path::Path;
@@ -79,6 +79,14 @@ fn take_log_in(conn: &Connection) -> rusqlite::Result<i64> {
     })
 }
 
+/// Take the log in and cut it, as far as that needs to wait for nobody.
+fn cut_log(conn: &Connection) -> rusqlite::Result<()> {
+    conn.busy_timeout(Duration::ZERO)?;
+    let cut = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    conn.busy_timeout(WAITS_FOR_LOCKS)?;
+    cut
+}
+
 /// Give space back step by step until `gives_way` says that something else
 /// comes first, for [`GOES_ON_FOR`] at the longest.
 fn give_back(conn: &Connection, gives_way: impl Fn() -> bool) -> Result<Given> {
@@ -87,7 +95,7 @@ fn give_back(conn: &Connection, gives_way: impl Fn() -> bool) -> Result<Given> {
     let _ = conn.release_memory();
     if given.as_ref().is_err_and(repair::out_of_room) {
         // The steps take room in the log, which can give its own back.
-        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        let _ = cut_log(conn);
     }
     given
 }
@@ -128,9 +136,10 @@ fn someone_waits(queue: &mpsc::Sender<Command>) -> bool {
 impl Db {
     /// Give the space of deleted rows back to the disk for a moment, if this
     /// store has much of it, and say whether there is more. For when no work
-    /// is under way: it stops as soon as there is something to write, and
-    /// where the app is no longer in `front`, as the system may stop the app
-    /// there. A store without an open connection is left alone.
+    /// is under way: it stops as soon as there is something to write. Where
+    /// the app is not in `front`, nothing is given and there is no more, as
+    /// the system may stop the app there and asking again would only keep it
+    /// awake. A store without an open connection is left alone.
     pub(crate) async fn give_space_back(&self, front: watch::Receiver<bool>) -> Result<bool> {
         if self.cache_usage().await?.is_empty() {
             return Ok(false);
@@ -139,6 +148,7 @@ impl Db {
         let writer = db.write_tx.as_ref().unwrap();
         let queue = writer.clone();
         let path = db.path.clone();
+        let still_in_front = front.clone();
         let (given, too_long) = db
             .call(writer, move |conn| {
                 let gives_way = || someone_waits(&queue) || !*front.borrow();
@@ -149,7 +159,7 @@ impl Db {
         if too_long {
             db.shorten_file().await?;
         }
-        Ok(given == Given::Part)
+        Ok(given == Given::Part && *still_in_front.borrow())
     }
 
     /// Cut the file where the store in it ends. SQLite does that as it takes
@@ -312,7 +322,8 @@ mod tests {
         let (_, conn) = store(&directory);
         let before = free(&conn);
         let db = Db::open(&directory.path().join("mail.db")).unwrap();
-        assert!(db.give_space_back(front(false)).await.unwrap());
+        let more = db.give_space_back(front(false)).await.unwrap();
+        assert!(!more, "asking again is of no use");
         assert_eq!(free(&conn), before);
         assert!(db.give_space_back(front(true)).await.is_ok());
         assert!(free(&conn) < before);
@@ -361,6 +372,17 @@ mod tests {
         assert!(Space::of(&conn).unwrap().is_worth_giving(), "it stopped");
         assert_eq!(free(&reader), before);
         assert_whole(&reader);
+
+        let started = Instant::now();
+        cut_log(&conn).unwrap();
+        assert!(
+            started.elapsed() < WAITS_FOR_LOCKS / 2,
+            "it waits for nobody"
+        );
+        let waits: i64 = conn
+            .pragma_query_value(None, "busy_timeout", |row| row.get(0))
+            .unwrap();
+        assert_eq!(waits as u128, WAITS_FOR_LOCKS.as_millis());
         reader.execute_batch("COMMIT").unwrap();
 
         while give_back(&conn, || false).unwrap() == Given::Part {}

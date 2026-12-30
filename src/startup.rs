@@ -35,7 +35,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
 };
 use tokio::io::AsyncReadExt;
 
@@ -933,11 +933,31 @@ const IDLE_RELEASE_DELAY: std::time::Duration = std::time::Duration::from_secs(1
 /// The break between two goes at giving space back to the disk.
 const SPACE_BREAK: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// Giving space back to the disk, which goes on while the core is quiet.
+struct GivingSpace {
+    task: tokio::task::JoinHandle<()>,
+    quiet: Arc<AtomicBool>,
+}
+
+impl GivingSpace {
+    fn is_under_way(&self) -> bool {
+        !self.task.is_finished()
+    }
+
+    /// Have it end with the go that is under way.
+    fn stop(&self) {
+        self.quiet.store(false, Ordering::Relaxed);
+    }
+}
+
 /// Give the space that deleted mail left in the stores back to the disk, a
-/// little at a time. The core may close between two goes.
-async fn give_space_back(stores: &std::sync::Weak<flectar_mail_core::Core>) {
+/// little at a time while the core is `quiet`. The core may close between two
+/// goes.
+async fn give_space_back(stores: &std::sync::Weak<flectar_mail_core::Core>, quiet: &AtomicBool) {
     let mut gave = false;
-    while let Some(core) = stores.upgrade() {
+    while quiet.load(Ordering::Relaxed)
+        && let Some(core) = stores.upgrade()
+    {
         match core.give_space_back().await {
             Ok(true) => gave = true,
             Ok(false) => break,
@@ -1108,7 +1128,7 @@ pub(crate) fn spawn_core_event_listener(
         // The launch filled them too.
         let mut release_at = Some(tokio::time::Instant::now() + IDLE_RELEASE_DELAY);
         let mut checks = Checks::default();
-        let mut giving_space = None;
+        let mut giving_space: Option<GivingSpace> = None;
         loop {
             let event = tokio::select! {
                 event = events.recv() => event,
@@ -1118,24 +1138,32 @@ pub(crate) fn spawn_core_event_listener(
                     // On its own task: the release waits behind any job
                     // still queued on a database thread.
                     let stores = stores.clone();
-                    let gives_space = !giving_space
-                        .as_ref()
-                        .is_some_and(|giving: &tokio::task::JoinHandle<()>| !giving.is_finished());
-                    let released = tokio::spawn(async move {
+                    let gives_space = !giving_space.as_ref().is_some_and(GivingSpace::is_under_way);
+                    let quiet = Arc::new(AtomicBool::new(true));
+                    let still_quiet = quiet.clone();
+                    let task = tokio::spawn(async move {
                         if let Some(core) = stores.upgrade() {
                             let _ = core.release_cache_memory().await;
                         }
                         crate::memory::release_free_heap();
                         if gives_space {
-                            give_space_back(&stores).await;
+                            give_space_back(&stores, &still_quiet).await;
                         }
                     });
                     if gives_space {
-                        giving_space = Some(released);
+                        giving_space = Some(GivingSpace { task, quiet });
                     }
                     continue;
                 }
             };
+            if let Some(giving) = &giving_space
+                && giving.is_under_way()
+            {
+                giving.stop();
+                // A check that brings nothing sets no time for the next
+                // release, and there can be more to give.
+                release_at.get_or_insert_with(|| tokio::time::Instant::now() + IDLE_RELEASE_DELAY);
+            }
             let release = match &event {
                 Ok(event) => checks.release(event, release_at.is_some(), crate::memory::take_used),
                 // Those missed can have told of the end of a sync.
