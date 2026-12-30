@@ -670,6 +670,15 @@ pub fn get(conn: &Connection, id: i64) -> Result<Option<Folder>> {
     Ok(stmt.query_row(params![id], from_row).optional()?)
 }
 
+/// Whether the folder is here and, as far as known, on the server too.
+pub fn is_listed(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM folders WHERE id = ?1 AND missing_on_server = 0)",
+        params![id],
+        |row| row.get(0),
+    )?)
+}
+
 /// Give an account's folders the roles its server suggests, and then the
 /// ones `chosen` by hand, as paths by role (#252). A chosen folder takes its
 /// role from the folder that had it. One that isn't there leaves the role to

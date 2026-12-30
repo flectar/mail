@@ -24916,6 +24916,11 @@ fn revert_action_in(
                             before.retain(|id| left.contains(id) || !joined.contains(id));
                             before.extend(&left - &joined);
                         }
+                        for id in std::mem::take(&mut before) {
+                            if repo::folders::is_listed(tx, id)? {
+                                before.push(id);
+                            }
+                        }
                         before.sort_unstable_by_key(|id| (*id != src, *id));
                         before.dedup();
                         if protocol == MailProtocol::Gmail {

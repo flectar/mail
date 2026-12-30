@@ -7739,6 +7739,77 @@ async fn a_repaired_message_stays_repaired_when_it_is_listed_anew() {
     assert_eq!(again.text_body.as_deref().map(str::trim), Some(POLISH));
 }
 
+/// Plans in the folder Trips, as UID 5, moved to Projects and from there to
+/// Later here. The server heard of neither move. Returns the three folders,
+/// Plans and the moves.
+async fn moved_twice(ctx: &SyncCtx, account_id: i64) -> ([Folder; 3], i64, [i64; 2]) {
+    let write = ctx.db.write(move |conn| {
+        let folder = |path| {
+            let id = repo::folders::upsert(conn, account_id, path, Some("/"), None)?;
+            Ok::<_, CoreError>(repo::folders::get(conn, id)?.unwrap())
+        };
+        let folders = [folder("Trips")?, folder("Projects")?, folder("Later")?];
+        let thread_id = repo::threads::create(conn, account_id, None, "plans")?;
+        conn.execute(
+            "INSERT INTO messages (thread_id, account_id, folder_id, message_id, subject,
+               from_addr, date, is_read, is_starred)
+             VALUES (?1, ?2, ?3, 'deletion-5@example.test', 'Message 5',
+               'sender@example.test', 1000, 1, 1)",
+            rusqlite::params![thread_id, account_id, folders[2].id],
+        )?;
+        let message_id = conn.last_insert_rowid();
+        let queue = |from: usize, uid: Option<i64>| {
+            let payload = serde_json::json!({
+                "srcFolderId": folders[from].id, "srcUid": uid,
+                "targetFolderId": folders[from + 1].id,
+            });
+            let (message, thread) = (Some(message_id), Some(thread_id));
+            repo::actions::enqueue(conn, account_id, "move", message, thread, &payload, None)
+        };
+        let moves = [queue(0, Some(5))?, queue(1, None)?];
+        Ok((folders, message_id, moves))
+    });
+    write.await.unwrap()
+}
+
+/// The server refuses the move `id` for good.
+async fn refused(ctx: &SyncCtx, id: i64) {
+    let write = ctx.db.write(move |conn| {
+        let action = repo::actions::get(conn, id)?.unwrap();
+        crate::queue::rollback_failed_for_tests(conn, &action, "refused");
+        Ok(())
+    });
+    write.await.unwrap();
+}
+
+/// A sync finds the mail of [`moved_twice`] in `folder`.
+async fn found_in(ctx: &SyncCtx, config: &AccountConfig, folder: &Folder) {
+    let found = vec![deletion_header(5, false)];
+    store_headers(ctx, config, folder, found, None, NewHeaders::Insert)
+        .await
+        .unwrap();
+}
+
+/// The messages here: each with its folder and UID, and whether it is read
+/// and starred.
+async fn messages_here(ctx: &SyncCtx) -> Vec<(i64, i64, Option<i64>, bool, bool)> {
+    let read = ctx.db.read(|conn| {
+        let mut mail =
+            conn.prepare("SELECT id, folder_id, uid, is_read, is_starred FROM messages")?;
+        let mail = mail.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })?;
+        Ok(mail.collect::<rusqlite::Result<_>>()?)
+    });
+    read.await.unwrap()
+}
+
 /// A sync finds mail in the folder that a refused move was to take it out of,
 /// before the move after that one fails too, or after. It stays one message
 /// either way, with what was done to it here.
@@ -7747,81 +7818,61 @@ async fn mail_found_between_two_failed_moves_stays_one_message() {
     for found_between in [true, false] {
         let (_dir, ctx, config, _) = deleted_mail_context(1).await;
         let account_id = config.id;
-        let (trips, message_id, moves) = ctx
-            .db
-            .write(move |conn| {
-                let folder = |path| repo::folders::upsert(conn, account_id, path, Some("/"), None);
-                let folders = [folder("Trips")?, folder("Projects")?, folder("Later")?];
-                let thread_id = repo::threads::create(conn, account_id, None, "plans")?;
-                conn.execute(
-                    "INSERT INTO messages (thread_id, account_id, folder_id, message_id, subject,
-                       from_addr, date, is_read, is_starred)
-                     VALUES (?1, ?2, ?3, 'deletion-5@example.test', 'Message 5',
-                       'sender@example.test', 1000, 1, 1)",
-                    rusqlite::params![thread_id, account_id, folders[2]],
-                )?;
-                let message_id = conn.last_insert_rowid();
-                let mut moves = Vec::new();
-                for (from, to, uid) in [(0, 1, Some(5)), (1, 2, None)] {
-                    let payload = serde_json::json!({
-                        "srcFolderId": folders[from], "srcUid": uid,
-                        "targetFolderId": folders[to],
-                    });
-                    let (message, thread) = (Some(message_id), Some(thread_id));
-                    moves.push(repo::actions::enqueue(
-                        conn, account_id, "move", message, thread, &payload, None,
-                    )?);
-                }
-                for mark in ["mark_read", "star"] {
-                    let (message, thread) = (Some(message_id), Some(thread_id));
-                    let nothing = serde_json::json!({});
-                    repo::actions::enqueue(
-                        conn, account_id, mark, message, thread, &nothing, None,
-                    )?;
-                }
-                let trips = repo::folders::get(conn, folders[0])?.unwrap();
-                Ok((trips, message_id, moves))
-            })
-            .await
-            .unwrap();
-        let fail = async |id: i64| {
-            let failed = ctx.db.write(move |conn| {
-                let action = repo::actions::get(conn, id)?.unwrap();
-                crate::queue::rollback_failed_for_tests(conn, &action, "refused");
-                Ok(())
-            });
-            failed.await.unwrap();
-        };
-        let sync = async || {
-            let found = vec![deletion_header(5, false)];
-            store_headers(&ctx, &config, &trips, found, None, NewHeaders::Insert)
-                .await
-                .unwrap();
-        };
-        fail(moves[0]).await;
-        if found_between {
-            sync().await;
-        }
-        fail(moves[1]).await;
-        sync().await;
-        let here = ctx.db.read(|conn| {
-            let mut mail =
-                conn.prepare("SELECT id, folder_id, uid, is_read, is_starred FROM messages")?;
-            let mail = mail.query_map([], |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                ))
-            })?;
-            Ok(mail.collect::<rusqlite::Result<Vec<(i64, i64, i64, bool, bool)>>>()?)
+        let ([trips, ..], message_id, moves) = moved_twice(&ctx, account_id).await;
+        let marked = ctx.db.write(move |conn| {
+            for mark in ["mark_read", "star"] {
+                let (message, nothing) = (Some(message_id), serde_json::json!({}));
+                repo::actions::enqueue(conn, account_id, mark, message, None, &nothing, None)?;
+            }
+            Ok(())
         });
+        marked.await.unwrap();
+        refused(&ctx, moves[0]).await;
+        if found_between {
+            found_in(&ctx, &config, &trips).await;
+        }
+        refused(&ctx, moves[1]).await;
+        found_in(&ctx, &config, &trips).await;
         assert_eq!(
-            here.await.unwrap(),
-            [(message_id, trips.id, 5, true, true)],
+            messages_here(&ctx).await,
+            [(message_id, trips.id, Some(5), true, true)],
             "found between: {found_between}"
         );
+    }
+}
+
+/// Another device renames the folder that refused moves were to take mail out
+/// of. The mail isn't put into the old one, which is hidden. It is shown where
+/// the first move took it, until the next sync finds it in the renamed one.
+#[tokio::test]
+async fn mail_of_refused_moves_is_found_in_the_renamed_folder() {
+    for moves_refused in [1, 2] {
+        let (_dir, ctx, config, _) = deleted_mail_context(1).await;
+        let account_id = config.id;
+        let (folders, message_id, moves) = moved_twice(&ctx, account_id).await;
+        let shown = folders[1].id;
+        let renamed = ctx.db.write(move |conn| {
+            if moves_refused == 1 {
+                conn.execute("DELETE FROM pending_actions WHERE id = ?1", [moves[1]])?;
+                conn.execute("UPDATE messages SET folder_id = ?1", [shown])?;
+            }
+            let id = repo::folders::upsert(conn, account_id, "Journeys", Some("/"), None)?;
+            let listed = ["INBOX", "Projects", "Later", "Journeys"].map(str::to_owned);
+            repo::folders::mark_missing_on_server(conn, account_id, &listed.into())?;
+            Ok(repo::folders::get(conn, id)?.unwrap())
+        });
+        let renamed = renamed.await.unwrap();
+        for id in &moves[..moves_refused] {
+            refused(&ctx, *id).await;
+        }
+        let [(id, folder, uid, ..)] = messages_here(&ctx).await[..] else {
+            panic!("one message");
+        };
+        assert_eq!((id, folder, uid), (message_id, shown, None));
+        found_in(&ctx, &config, &renamed).await;
+        let [(id, folder, uid, ..)] = messages_here(&ctx).await[..] else {
+            panic!("one message");
+        };
+        assert_eq!((id, folder, uid), (message_id, renamed.id, Some(5)));
     }
 }

@@ -728,8 +728,9 @@ fn mark_failed_and_rollback(
         }
     }
     let (home, uid) = place;
-    // The folder can be gone by now. The next sync tells where the mail is.
-    if repo::folders::get(&tx, home)?.is_none() {
+    // The folder can be gone by now, here or only on the server. The next
+    // sync tells where the mail is.
+    if !repo::folders::is_listed(&tx, home)? {
         tx.commit()?;
         return Ok(None);
     }
@@ -779,7 +780,7 @@ pub(crate) fn not_moved_from(
         moves.push(payload);
     }
     if moves.is_empty()
-        || repo::folders::get(tx, first.0)?.is_none()
+        || !repo::folders::is_listed(tx, first.0)?
         || repo::messages::uid_is_anothers(tx, message_id, first.0, first.1)?
     {
         return Ok(None);
