@@ -8510,10 +8510,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             Ok(()) => {
                 app.set_render_status(UiMessage::plain("Opened the message in your browser."))
             }
-            Err(error) => app.set_render_status(UiMessage::detail(
-                "Could not open message in browser: {}",
-                error,
-            )),
+            Err(error) => undo::tell(&app, error),
         }
     });
 

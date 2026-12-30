@@ -1357,10 +1357,7 @@ fn open_in_browser(id: u64) {
         ReaderKey::Window(id),
     ) {
         Ok(()) => app.set_render_status(UiMessage::plain("Opened the message in your browser.")),
-        Err(error) => app.set_render_status(UiMessage::detail(
-            "Could not open message in browser: {}",
-            error,
-        )),
+        Err(error) => crate::undo::tell(&app, error),
     }
 }
 
