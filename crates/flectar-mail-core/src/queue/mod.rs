@@ -471,7 +471,7 @@ fn is_permanent(error: &CoreError) -> bool {
         // A tagged NO or BAD turns down the command itself, as an Exchange
         // refusal does the change, unless the server says it is only for now.
         CoreError::ImapRefused(reply) => !imap::refused_for_now(reply),
-        CoreError::ExchangeRefused(_) => true,
+        CoreError::ExchangeRefused(_) | CoreError::NotSent(_) => true,
         CoreError::Imap(message) => message
             .trim()
             .to_ascii_lowercase()
@@ -2128,6 +2128,7 @@ async fn send_action(
     let transport = match config.mail_protocol {
         MailProtocol::Exchange => "ews",
         MailProtocol::Graph => "graph",
+        MailProtocol::Owa => "owa",
         _ => "smtp",
     };
     tracing::info!(account_id, draft_id, transport, "send: starting");
@@ -2283,6 +2284,10 @@ async fn send_action(
             .await?
         {
             crate::sync::exchange_actions::Submitted::Accepted => Ok(()),
+            crate::sync::exchange_actions::Submitted::Filed(id) => {
+                uploaded = Some(id);
+                Ok(())
+            }
             crate::sync::exchange_actions::Submitted::SenderRefused(message) => {
                 Err(CoreError::ExchangeRefused(message))
             }
@@ -2562,6 +2567,15 @@ async fn file_taken(ctx: &SyncCtx, account_id: i64, taken: Taken) -> Result<()> 
                 && current.mail_protocol == MailProtocol::Imap
             {
                 repo::actions::enqueue(&tx, account_id, "delete_draft", None, None, draft, None)?;
+            }
+            // Outlook on the web sends by way of a draft. A sync that met it
+            // there took it for one of the user's.
+            if current.mail_protocol == MailProtocol::Owa
+                && let Some(id) = &uploaded
+                && let Some(met) = repo::ews::message(&tx, account_id, id)?
+                && met.id != draft_id
+            {
+                repo::ews::forget(&tx, met.id)?;
             }
             // A Graph upload draft keeps its immutable ID in Sent Items,
             // even if Exchange rewrites the Internet Message-ID.

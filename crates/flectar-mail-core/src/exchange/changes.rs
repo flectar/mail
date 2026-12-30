@@ -707,7 +707,7 @@ impl Client {
 
 /// Problems that pass, as the server says: its mailbox database or the
 /// mailbox itself out of reach for now, or its resources taken.
-const TRANSIENT: [&str; 9] = [
+pub(super) const TRANSIENT: [&str; 9] = [
     "ErrorMailboxStoreUnavailable",
     "ErrorMailboxMoveInProgress",
     "ErrorConnectionFailed",
@@ -723,7 +723,7 @@ const TRANSIENT: [&str; 9] = [
 /// response codes describe them ("ResponseCodeType", EWS reference): its
 /// recipients, size, sender or content, the mailbox's quotas, or the
 /// request itself.
-const SEND_REFUSED: [&str; 20] = [
+pub(super) const SEND_REFUSED: [&str; 20] = [
     "ErrorInvalidRecipients",
     "ErrorMessageSizeExceeded",
     "ErrorQuotaExceeded",
@@ -749,7 +749,7 @@ const SEND_REFUSED: [&str; 20] = [
 /// Problems that keep the server from taking a message for now: those that
 /// pass but for an internal error, which may come after it took it, and
 /// those of a busy server.
-const NOT_SENT: [&str; 8] = [
+pub(super) const NOT_SENT: [&str; 8] = [
     "ErrorMailboxStoreUnavailable",
     "ErrorMailboxMoveInProgress",
     "ErrorConnectionFailed",

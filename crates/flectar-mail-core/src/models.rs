@@ -769,7 +769,8 @@ pub struct AccountSettings {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub company_directory: bool,
     /// Accounts of Outlook on the web only: marking, moving and deleting mail
-    /// here changes it there too. Off until the user turns it on.
+    /// here changes it there too, and the account sends. Off until the user
+    /// turns it on.
     #[serde(default)]
     pub web_changes: bool,
     /// For a JMAP account, the shared accounts of its Session, by id, whose
@@ -1498,7 +1499,8 @@ impl AccountConfig {
             MailProtocol::Imap | MailProtocol::Pop3 => !self.smtp_host.is_empty(),
             MailProtocol::Jmap => !self.settings.receives_only,
             MailProtocol::Gmail | MailProtocol::Exchange | MailProtocol::Graph => true,
-            MailProtocol::Local | MailProtocol::Owa => false,
+            MailProtocol::Local => false,
+            MailProtocol::Owa => self.settings.web_changes,
         }
     }
 

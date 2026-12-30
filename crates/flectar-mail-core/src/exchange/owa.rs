@@ -301,9 +301,11 @@ impl Client {
             }
             let response = match tokio::time::timeout(wait, request.send()).await {
                 Err(_) => return Err(CoreError::Offline),
-                Ok(Err(error)) if error.is_connect() || error.is_timeout() => {
-                    return Err(CoreError::Offline);
+                // The server saw nothing of it.
+                Ok(Err(error)) if error.is_connect() => {
+                    return Err(CoreError::NotConnected(Box::new(CoreError::Offline)));
                 }
+                Ok(Err(error)) if error.is_timeout() => return Err(CoreError::Offline),
                 Ok(Err(error)) => {
                     return Err(CoreError::Network(format!(
                         "{SERVICE} request failed: {}",

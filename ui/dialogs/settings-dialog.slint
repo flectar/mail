@@ -4490,9 +4490,9 @@ export component SettingsDialog inherits Rectangle {
                                                 // Outlook on the web tells of nothing, so its choice
                                                 // about changes takes this place.
                                                 property <bool> web: account.mail_protocol == "owa";
-                                                title: self.web ? @tr("Allow changes") : @tr("Instant updates");
+                                                title: self.web ? @tr("Allow changes and sending") : @tr("Instant updates");
                                                 control-shift: drop-target.switch-shift;
-                                                description: self.web ? @tr("Marking, moving and deleting mail here changes it in Outlook on the web too.")
+                                                description: self.web ? @tr("Marking, moving and deleting mail here changes it in Outlook on the web too, and you can send. Off, the account only reads.")
                                                     : account.check_interval == "manual"
                                                     ? @tr("Off while the account checks only when you ask.")
                                                     : @tr("The server tells Flectar Mail of new mail as soon as it arrives.");
@@ -6283,7 +6283,7 @@ export component SettingsDialog inherits Rectangle {
                                 padding: 0px;
                                 spacing: 2px;
                                 FittingTitle { text: root.account_editing ? @tr("Edit {}", root.account_email) : root.account_gmail ? GmailAppPassword.title : @tr("Connect a mail account"); color: root.title-color; }
-                                Text { min-width: 0px; text: root.account_gmail ? GmailAppPassword.help : root.account_protocol == "jmap" ? @tr("Uses JMAP for mail sync and sending, with automatic discovery.") : root.account_protocol == "exchange" ? @tr("Uses Exchange Web Services on your organization's Exchange Server.") : root.account_web ? @tr("Opens the mailbox through Outlook on the web. You sign in in a browser window. Mail can only be read here for now.") : root.account_protocol == "pop3" ? @tr("Downloads mail from a POP3 server to this device and sends through SMTP.") : @tr("Uses separate IMAP and SMTP servers for mail sync and sending."); color: root.faint-text; font-size: TypeScale.caption; wrap: word-wrap; }
+                                Text { min-width: 0px; text: root.account_gmail ? GmailAppPassword.help : root.account_protocol == "jmap" ? @tr("Uses JMAP for mail sync and sending, with automatic discovery.") : root.account_protocol == "exchange" ? @tr("Uses Exchange Web Services on your organization's Exchange Server.") : root.account_web ? @tr("Opens the mailbox through Outlook on the web. You sign in in a browser window. At first the account only reads; its settings allow changes and sending.") : root.account_protocol == "pop3" ? @tr("Downloads mail from a POP3 server to this device and sends through SMTP.") : @tr("Uses separate IMAP and SMTP servers for mail sync and sending."); color: root.faint-text; font-size: TypeScale.caption; wrap: word-wrap; }
                                 if root.account_gmail : Rectangle {
                                     height: how.height;
                                     how := GmailAppPasswordLink {

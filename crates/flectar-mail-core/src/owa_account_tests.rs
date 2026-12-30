@@ -21,6 +21,21 @@ struct Mailbox {
     asked: Vec<String>,
     /// Answers 401 while set.
     signed_out: bool,
+    /// What sending meets.
+    sending: Sending,
+    /// The messages that went out, as the service was given them.
+    sent: Vec<String>,
+}
+
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Sending {
+    #[default]
+    Works,
+    /// The message goes out, and the answer says that something failed.
+    AnswerLost,
+    /// One of the recipients isn't understood.
+    MissesOne,
+    Refused,
 }
 
 type Shared = Arc<StdMutex<Mailbox>>;
@@ -30,7 +45,30 @@ fn days_ago(days: i64) -> String {
     at.format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
+const FOLDERS: [&str; 4] = ["in", "sent", "trash", "drafts"];
+
 impl Mailbox {
+    fn save_draft(&mut self, mime: String) -> Value {
+        let headers = mime::parse_header_block(mime.as_bytes()).unwrap();
+        let id = format!("draft-{}", self.changes.len());
+        self.add("drafts", &id, &headers.subject, 0);
+        let list = |addresses: &[Address]| {
+            let all = addresses.iter();
+            all.map(|a| json!({ "EmailAddress": a.email, "RoutingType": "SMTP" }))
+                .collect::<Vec<_>>()
+        };
+        let missed = usize::from(self.sending == Sending::MissesOne);
+        let (item, kept) = self.items.get_mut(&id).unwrap();
+        item["IsDraft"] = true.into();
+        item["IsRead"] = true.into();
+        item["ToRecipients"] = list(&headers.to).into();
+        item["CcRecipients"] = list(&headers.cc).into();
+        item["BccRecipients"] = list(&headers.bcc[missed.min(headers.bcc.len())..]).into();
+        item["InternetMessageId"] = format!("<{}>", headers.message_id.unwrap()).into();
+        *kept = mime;
+        json!({ "ResponseClass": "Success", "ResponseCode": "NoError", "Items": [{ "ItemId": { "Id": id, "ChangeKey": "1" } }] })
+    }
+
     fn add(&mut self, folder: &'static str, id: &str, subject: &str, days: i64) {
         let received = days_ago(days);
         let item = json!({
@@ -60,10 +98,7 @@ impl Mailbox {
             item[name] = update["Item"][name].clone();
         }
         let folder = item["ParentFolderId"]["Id"].as_str().unwrap();
-        let folder = ["in", "sent", "trash"]
-            .into_iter()
-            .find(|f| *f == folder)
-            .unwrap();
+        let folder = FOLDERS.into_iter().find(|f| *f == folder).unwrap();
         let update = json!({ "ChangeType": "Update", "Item": { "__type": "Message:#Exchange", "ItemId": { "Id": id }, "DateTimeReceived": item["DateTimeReceived"] } });
         self.changes.push((folder, update));
         json!({ "ResponseClass": "Success", "ResponseCode": "NoError", "Items": [{ "ItemId": { "Id": id, "ChangeKey": "2" } }] })
@@ -76,10 +111,7 @@ impl Mailbox {
             return json!({ "ResponseClass": "Error", "ResponseCode": "ErrorItemNotFound" });
         };
         let from = item["ParentFolderId"]["Id"].as_str().unwrap();
-        let from = ["in", "sent", "trash"]
-            .into_iter()
-            .find(|f| *f == from)
-            .unwrap();
+        let from = FOLDERS.into_iter().find(|f| *f == from).unwrap();
         item["ParentFolderId"]["Id"] = to.into();
         let created = json!({ "ChangeType": "Create", "Item": { "__type": "Message:#Exchange", "ItemId": { "Id": id }, "DateTimeReceived": item["DateTimeReceived"] } });
         self.changes.push((
@@ -113,6 +145,7 @@ impl Mailbox {
                     folder("in", "Posteingang", "IPF.Note", "inbox"),
                     folder("sent", "Gesendet", "IPF.Note", "sentitems"),
                     folder("trash", "Papierkorb", "IPF.Note", "deleteditems"),
+                    folder("drafts", "Entwürfe", "IPF.Note", "drafts"),
                     folder("cal", "Kalender", "IPF.Appointment", "calendar"),
                 ] } }),
                 )]
@@ -145,6 +178,37 @@ impl Mailbox {
                     Some((item, _)) => success(json!({ "Items": [item] })),
                 })
                 .collect(),
+            "CreateItem" => {
+                assert_eq!(body["MessageDisposition"], "SaveOnly");
+                let mime = body["Items"][0]["MimeContent"]["Value"].as_str().unwrap();
+                let mime = String::from_utf8(STANDARD.decode(mime).unwrap()).unwrap();
+                vec![self.save_draft(mime)]
+            }
+            "DeleteItem" => {
+                assert_eq!(body["DeleteType"], "MoveToDeletedItems");
+                vec![self.shift(body["ItemIds"][0]["Id"].as_str().unwrap(), "trash")]
+            }
+            "UpdateItem" if body["MessageDisposition"] == "SendAndSaveCopy" => {
+                let id = body["ItemChanges"][0]["ItemId"]["Id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                if self.sending == Sending::Refused {
+                    vec![
+                        json!({ "ResponseClass": "Error", "ResponseCode": "ErrorSendAsDenied", "MessageText": "not yours" }),
+                    ]
+                } else {
+                    self.sent.push(self.items[&id].1.clone());
+                    self.items.get_mut(&id).unwrap().0["IsDraft"] = false.into();
+                    let answer = self.shift(&id, "sent");
+                    match self.sending {
+                        Sending::AnswerLost => vec![
+                            json!({ "ResponseClass": "Error", "ResponseCode": "ErrorInternalServerError" }),
+                        ],
+                        _ => vec![answer],
+                    }
+                }
+            }
             "UpdateItem" => {
                 assert_eq!(body["SuppressReadReceipts"], true);
                 let changes = body["ItemChanges"].as_array().unwrap();
@@ -152,10 +216,7 @@ impl Mailbox {
             }
             "MoveItem" => {
                 let to = body["ToFolderId"]["BaseFolderId"]["Id"].as_str().unwrap();
-                let to = ["in", "sent", "trash"]
-                    .into_iter()
-                    .find(|id| *id == to)
-                    .unwrap();
+                let to = FOLDERS.into_iter().find(|id| *id == to).unwrap();
                 let ids = body["ItemIds"].as_array().unwrap();
                 ids.iter()
                     .map(|id| self.shift(id["Id"].as_str().unwrap(), to))
@@ -277,6 +338,41 @@ impl Fixture {
         self.core.perform_action(args).await.unwrap();
     }
 
+    /// Writes a message to Bob and, as Bcc, to Eva, and sends it.
+    async fn send(&self, account_id: i64) -> i64 {
+        let to = |email: &str| Address {
+            name: None,
+            email: email.into(),
+        };
+        let draft = SaveDraftArgs {
+            draft_id: None,
+            account_id,
+            from: None,
+            to: vec![to("bob@example.com")],
+            cc: vec![],
+            bcc: vec![to("eva@example.com")],
+            subject: "Grüße".into(),
+            body_text: "Schöne Grüße".into(),
+            body_html: None,
+            mode: "new".into(),
+            in_reply_to_message_id: None,
+            in_reply_to_header: None,
+            attachments: vec![],
+            request_read_receipt: false,
+            importance: Default::default(),
+        };
+        let draft = self.core.save_draft(draft).await.unwrap();
+        let at_once = |settings: &mut Settings| settings.undo_send_seconds = 0;
+        self.core.update_settings(at_once).await.unwrap();
+        let send = QueueSendArgs {
+            draft_id: draft,
+            send_at: None,
+            remind_at: None,
+        };
+        self.core.queue_send(send).await.unwrap();
+        draft
+    }
+
     /// Waits until the queue has nothing left to do, and returns why changes
     /// failed for good.
     async fn settled(&self) -> Vec<String> {
@@ -382,6 +478,7 @@ async fn an_account_reads_its_mail_and_follows_its_mailbox() {
     assert_eq!(
         folders.await.unwrap(),
         [
+            ("Entwürfe".to_owned(), Some(roles::DRAFTS.to_owned())),
             ("Gesendet".to_owned(), Some(roles::SENT.to_owned())),
             ("Papierkorb".to_owned(), Some(roles::TRASH.to_owned())),
             ("Posteingang".to_owned(), Some(roles::INBOX.to_owned())),
@@ -501,6 +598,73 @@ async fn allowed_changes_reach_the_mailbox() {
     f.act(ActionKind::Star, other).await;
     assert_eq!(f.settled().await.len(), 2);
     assert_eq!(f.there("b"), ("in".into(), false, false));
+}
+
+/// An account that may send, once its folders are here.
+async fn sender(user: &str, sending: Sending) -> (Fixture, i64) {
+    let f = fixture(user).await;
+    f.mailbox.lock().unwrap().add("in", "a", "Hallo", 1);
+    let account = f.core.add_owa_account("ana@example.com").await.unwrap();
+    f.message("Hallo").await;
+    f.core
+        .set_account_web_changes(account.id, true)
+        .await
+        .unwrap();
+    f.mailbox.lock().unwrap().sending = sending;
+    (f, account.id)
+}
+
+#[tokio::test]
+async fn a_message_goes_out_once_to_everyone() {
+    let (f, account) = sender("sends", Sending::Works).await;
+    let message = f.send(account).await;
+    assert_eq!(f.settled().await, Vec::<String>::new());
+    {
+        let mailbox = f.mailbox.lock().unwrap();
+        assert_eq!(mailbox.sent.len(), 1);
+        let headers = mime::parse_header_block(mailbox.sent[0].as_bytes()).unwrap();
+        assert_eq!(headers.to[0].email, "bob@example.com");
+        assert_eq!(headers.bcc[0].email, "eva@example.com");
+        assert_eq!(headers.subject, "Grüße");
+    }
+    // The copy the server filed is the message sent here.
+    f.core.sync_accounts(Some(&[account])).await.unwrap();
+    f.until_subjects(&["Grüße", "Hallo"]).await;
+    assert_eq!(f.here(message).await.0, "Gesendet");
+}
+
+#[tokio::test]
+async fn a_message_whose_answer_got_lost_is_not_sent_again() {
+    let (f, account) = sender("lost", Sending::AnswerLost).await;
+    f.send(account).await;
+    let failed = f.settled().await;
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(failed[0].contains("may have sent"), "{failed:?}");
+    f.core.sync_accounts(Some(&[account])).await.unwrap();
+    assert_eq!(f.mailbox.lock().unwrap().sent.len(), 1);
+}
+
+#[tokio::test]
+async fn nothing_is_sent_when_a_recipient_is_missing_or_the_sender_is_refused() {
+    for (user, sending, reason) in [
+        ("misses", Sending::MissesOne, "every recipient"),
+        ("refused", Sending::Refused, "refused"),
+    ] {
+        let (f, account) = sender(user, sending).await;
+        f.send(account).await;
+        let failed = f.settled().await;
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert!(failed[0].contains(reason), "{failed:?}");
+        let mailbox = f.mailbox.lock().unwrap();
+        assert!(mailbox.sent.is_empty());
+        // No draft is left behind.
+        let drafts = mailbox.items.values();
+        assert!(
+            !drafts
+                .into_iter()
+                .any(|(item, _)| item["ParentFolderId"]["Id"] == "drafts")
+        );
+    }
 }
 
 #[tokio::test]

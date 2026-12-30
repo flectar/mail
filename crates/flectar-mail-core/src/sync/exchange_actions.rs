@@ -145,7 +145,14 @@ async fn delete_sent_draft(ctx: &SyncCtx, client: &Mailbox, action: &PendingActi
             let folder = item.folder_id.as_deref().unwrap_or("drafts");
             return graph.delete_draft(folder, id).await;
         }
-        Mailbox::Owa(_) => return Err(crate::exchange::owa::not_yet()),
+        // It goes to Deleted Items, as nothing is deleted for good there.
+        Mailbox::Owa(client) => {
+            return match client.discard_draft(id).await? {
+                Ok(()) => Ok(()),
+                Err(problem) if problem.code() == ITEM_NOT_FOUND => Ok(()),
+                Err(problem) => Err(crate::exchange::owa::Client::refusal(problem)),
+            };
+        }
         Mailbox::Ews(client) => client,
     };
     match first(client.delete_items(&[id.to_owned()]).await?)? {
@@ -357,6 +364,8 @@ async fn read_receipt(
 /// How the server took a message to send.
 pub(crate) enum Submitted {
     Accepted,
+    /// The copy in Sent Items has this id.
+    Filed(String),
     /// The account may not send as the message's sender; the server's
     /// words.
     SenderRefused(String),
@@ -372,6 +381,15 @@ pub(crate) async fn submit(
     recipients: &[String],
     before: BeforeSend<'_>,
 ) -> Result<Submitted> {
+    if config.mail_protocol == crate::models::MailProtocol::Owa {
+        let Mailbox::Owa(client) = Mailbox::open(ctx, config).await? else {
+            return Err(CoreError::Auth("Invalid Exchange account settings".into()));
+        };
+        return Ok(match client.send(raw, recipients, before).await? {
+            Ok(id) => Submitted::Filed(id),
+            Err(words) => Submitted::SenderRefused(words),
+        });
+    }
     // Bcc goes beside the message rather than in it, as mail clients send
     // it over EWS: whoever its fields leave out.
     let headers = crate::mime::parse_header_block(raw)?;
