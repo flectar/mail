@@ -4,6 +4,7 @@ import { CalendarEditorForm } from "components/calendar-editor-extras.slint";
 export { CalendarDescription } from "components/calendar-description.slint";
 export { CalendarEditorCalendars, CalendarEditorProblem, CalendarEditorTarget, CalendarEditorTimes } from "dialogs/calendar-event-dialog.slint";
 export { DateGridDay, DateStep, DateTimeFields } from "components/date-time-fields.slint";
+import { GmailAppPassword } from "components/gmail-app-password.slint";
 import { AccountMailPreferences, OpenPgpReader } from "components/account-mail-preferences.slint";
 import { MailAttachments } from "models.slint";
 import { ReaderUi } from "reader-ui.slint";
@@ -35,7 +36,8 @@ export { Network, AccountProxyRow } from "network.slint";
 export { LinkServices, LinkServiceRow } from "link-services.slint";
 export { CertificateTrust, CertificatePathEnd, CertificatePathRow, UntrustedCertificate } from "certificate-trust.slint";
 export { OlderEncryption } from "older-encryption.slint";
-export { AccountFormStatus } from "account-form-status.slint";
+import { AccountFormStatus } from "account-form-status.slint";
+export { AccountFormStatus }
 export { RendererSettings } from "renderer-settings.slint";
 export { WindowChrome } from "window-chrome.slint";
 export { AppIcon, AppIconVariant } from "app-icon.slint";
@@ -732,6 +734,8 @@ export global I18n {
         if (key == "Synchronizing account…") { return @tr("Synchronizing account…"); }
         if (key == "Could not update mail history: {}") { return @tr("Could not update mail history: {}", argument); }
         if (key == "Connected {}. Initial sync is running in the background.") { return @tr("Connected {}. Initial sync is running in the background.", argument); }
+        // The account form shows this apart from the status, which goes with it.
+        if (key == "Use an app password created in your Google Account. Keep your regular Google password private.") { return AccountFormStatus.app-password-answer == "" ? "" : @tr("Account setup failed: {}", GmailAppPassword.help); }
         if (key == "Account setup failed: {}") { return @tr("Account setup failed: {}", argument); }
         if (key == "OAuth failed: {}") { return @tr("OAuth failed: {}", argument); }
         if (key == "Reconnected {}. Synchronization is resuming.") { return @tr("Reconnected {}. Synchronization is resuming.", argument); }
@@ -2258,6 +2262,10 @@ export component AppWindow inherits Window {
     in-out property <string> smtp_login: "automatic";
     in-out property <string> smtp_username;
     in-out property <string> smtp_password;
+    // Google asked for an app password for these. With others in the account
+    // form, that says nothing any more.
+    private property <string> account-servers: root.account_protocol + "\n" + root.account_email + "\n" + root.incoming_host + "\n" + root.smtp_host;
+    changed account-servers => { AccountFormStatus.app-password-answer = ""; }
     in property <string> oauth_authorization_url;
     in property <bool> oauth_browser_error;
     callback retry_oauth_browser();

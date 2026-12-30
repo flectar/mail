@@ -3,6 +3,7 @@ import { Select } from "select.slint";
 import { Button } from "button.slint";
 import { Switch, TextEdit } from "controls.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
+import { GmailAppPasswordNeeded } from "gmail-app-password.slint";
 import { FormField } from "settings-components.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
@@ -191,6 +192,15 @@ export component MailAdvancedFields inherits VerticalBox {
     // empty password then keeps the one it signs in with.
     in property <bool> keeps-smtp-password: false;
     in property <bool> enabled: true;
+    // What Google's server said when it asked for an app password in place of
+    // the SMTP password, or "". The settings open to show it.
+    in property <string> app-password-answer;
+    // Large enough for a finger, as on a phone.
+    in property <bool> touch: false;
+    callback open-link(string);
+    // It shows from this height in the window on, and is this tall with the
+    // password below it.
+    callback app-password-shown(length, length);
     // The selectors' positions, kept apart from the values the form sets so
     // a reset form shows its values again after a choice.
     private property <int> incoming-index: root.login-index(root.incoming-login);
@@ -208,6 +218,9 @@ export component MailAdvancedFields inherits VerticalBox {
         return index == 1 ? "plain" : index == 2 ? "login" : index == 3 ? "none" : "automatic";
     }
 
+    changed app-password-answer => {
+        if root.app-password-answer != "" { root.expanded = true; }
+    }
     changed incoming-login => { root.incoming-index = root.login-index(root.incoming-login); }
     changed smtp-login => { root.smtp-index = root.login-index(root.smtp-login); }
 
@@ -348,15 +361,25 @@ export component MailAdvancedFields inherits VerticalBox {
             placeholder: @tr("Same as the account's");
             label-color: AppTheme.secondary;
         }
-        if root.smtp-signs-in : FormField {
-            enabled: root.enabled && root.smtp-username != "";
-            label: @tr("SMTP password");
-            value <=> root.smtp-password;
-            placeholder: root.smtp-username == "" ? @tr("Same as the account's")
-                : root.keeps-smtp-password ? @tr("Leave blank to keep the current one")
-                : @tr("Leave blank to use the account's");
-            input-type: password;
-            label-color: AppTheme.secondary;
+        if root.smtp-signs-in : VerticalBox {
+            padding: 0px;
+            spacing: 10px;
+            if root.app-password-answer != "" : GmailAppPasswordNeeded {
+                answer: root.app-password-answer;
+                touch: root.touch;
+                open-link(url) => { root.open-link(url); }
+                shown(top, height) => { root.app-password-shown(top, height + parent.spacing + smtp-password-field.height); }
+            }
+            smtp-password-field := FormField {
+                enabled: root.enabled && root.smtp-username != "";
+                label: @tr("SMTP password");
+                value <=> root.smtp-password;
+                placeholder: root.smtp-username == "" ? @tr("Same as the account's")
+                    : root.keeps-smtp-password ? @tr("Leave blank to keep the current one")
+                    : @tr("Leave blank to use the account's");
+                input-type: password;
+                label-color: AppTheme.secondary;
+            }
         }
     }
 }
