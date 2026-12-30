@@ -12603,7 +12603,8 @@ msgstr "Pesquisar pastas"
 msgid "No matching folders"
 msgstr "Nenhuma pasta correspondente"
 
-#: ui/dialogs/oauth-setup-dialog.slint ui/views/onboarding-view.slint
+#: ui/dialogs/oauth-setup-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
 msgid "Sign-in settings"
 msgstr "Configurações de login"
 
@@ -15162,10 +15163,6 @@ msgid "Uses a generated account color"
 msgstr "Usa uma cor gerada para a conta"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "OAuth app credentials"
-msgstr "Credenciais de aplicativo OAuth"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Your own app keys are set up on this device."
 msgstr ""
 "Suas próprias chaves de aplicativo estão configuradas neste dispositivo."
@@ -15180,11 +15177,6 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Microsoft app registration."
 msgstr "Avançado: use seu próprio registro de aplicativo da Microsoft."
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Custom desktop app credentials are configured."
-msgstr ""
-"Credenciais personalizadas de aplicativo para desktop estão configuradas."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
@@ -19620,6 +19612,13 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Restaurar"
+
+#~ msgid "OAuth app credentials"
+#~ msgstr "Credenciais de aplicativo OAuth"
+
+#~ msgid "Custom desktop app credentials are configured."
+#~ msgstr ""
+#~ "Credenciais personalizadas de aplicativo para desktop estão configuradas."
 
 #~ msgid "Switch between list and message"
 #~ msgstr "Alternar entre a lista e a mensagem"

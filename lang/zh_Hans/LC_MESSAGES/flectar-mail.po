@@ -11992,7 +11992,8 @@ msgstr "搜索文件夹"
 msgid "No matching folders"
 msgstr "没有匹配的文件夹"
 
-#: ui/dialogs/oauth-setup-dialog.slint ui/views/onboarding-view.slint
+#: ui/dialogs/oauth-setup-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
 msgid "Sign-in settings"
 msgstr "登录设置"
 
@@ -14364,10 +14365,6 @@ msgid "Uses a generated account color"
 msgstr "使用自动生成的账户颜色"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "OAuth app credentials"
-msgstr "OAuth 应用凭据"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Your own app keys are set up on this device."
 msgstr "您的应用密钥已在此设备上设置。"
 
@@ -14379,10 +14376,6 @@ msgstr "高级：在此设备上使用您自己的 Gmail 或 Microsoft 应用注
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Microsoft app registration."
 msgstr "高级：使用您自己的 Microsoft 应用注册。"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Custom desktop app credentials are configured."
-msgstr "已配置自定义桌面应用凭据。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
@@ -18566,6 +18559,12 @@ msgstr "需要审核的更改可能已经生效。请先查看您的存储，再
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "还原"
+
+#~ msgid "OAuth app credentials"
+#~ msgstr "OAuth 应用凭据"
+
+#~ msgid "Custom desktop app credentials are configured."
+#~ msgstr "已配置自定义桌面应用凭据。"
 
 #~ msgid "Switch between list and message"
 #~ msgstr "在列表和邮件之间切换"

@@ -12634,7 +12634,8 @@ msgstr "Mappen zoeken"
 msgid "No matching folders"
 msgstr "Geen overeenkomende mappen"
 
-#: ui/dialogs/oauth-setup-dialog.slint ui/views/onboarding-view.slint
+#: ui/dialogs/oauth-setup-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
 msgid "Sign-in settings"
 msgstr "Aanmeldinstellingen"
 
@@ -15178,10 +15179,6 @@ msgid "Uses a generated account color"
 msgstr "Gebruikt een gegenereerde accountkleur"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "OAuth app credentials"
-msgstr "OAuth-appgegevens"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Your own app keys are set up on this device."
 msgstr "Je eigen appsleutels zijn op dit apparaat ingesteld."
 
@@ -15195,10 +15192,6 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Microsoft app registration."
 msgstr "Geavanceerd: gebruik je eigen Microsoft-appregistratie."
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Custom desktop app credentials are configured."
-msgstr "Aangepaste desktop-appgegevens zijn geconfigureerd."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
@@ -19641,6 +19634,12 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Herstellen"
+
+#~ msgid "OAuth app credentials"
+#~ msgstr "OAuth-appgegevens"
+
+#~ msgid "Custom desktop app credentials are configured."
+#~ msgstr "Aangepaste desktop-appgegevens zijn geconfigureerd."
 
 #~ msgid "Switch between list and message"
 #~ msgstr "Wisselen tussen lijst en bericht"

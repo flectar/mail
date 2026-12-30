@@ -12294,7 +12294,8 @@ msgstr "폴더 검색"
 msgid "No matching folders"
 msgstr "일치하는 폴더 없음"
 
-#: ui/dialogs/oauth-setup-dialog.slint ui/views/onboarding-view.slint
+#: ui/dialogs/oauth-setup-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
 msgid "Sign-in settings"
 msgstr "로그인 설정"
 
@@ -14764,10 +14765,6 @@ msgid "Uses a generated account color"
 msgstr "자동 계정 색상을 사용합니다"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "OAuth app credentials"
-msgstr "OAuth 앱 인증 정보"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Your own app keys are set up on this device."
 msgstr "이 기기에 직접 등록한 앱 키가 있습니다."
 
@@ -14781,10 +14778,6 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Microsoft app registration."
 msgstr "고급 설정에서 직접 등록한 Microsoft 앱을 사용합니다."
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Custom desktop app credentials are configured."
-msgstr "직접 등록한 데스크톱 앱의 인증 정보를 설정했습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
@@ -19105,6 +19098,12 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "이전 크기로 복원"
+
+#~ msgid "OAuth app credentials"
+#~ msgstr "OAuth 앱 인증 정보"
+
+#~ msgid "Custom desktop app credentials are configured."
+#~ msgstr "직접 등록한 데스크톱 앱의 인증 정보를 설정했습니다."
 
 #~ msgid "Switch between list and message"
 #~ msgstr "메일 목록과 본문 사이 이동"

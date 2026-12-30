@@ -12799,7 +12799,8 @@ msgstr "البحث في المجلدات"
 msgid "No matching folders"
 msgstr "لا توجد مجلدات مطابقة"
 
-#: ui/dialogs/oauth-setup-dialog.slint ui/views/onboarding-view.slint
+#: ui/dialogs/oauth-setup-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
 msgid "Sign-in settings"
 msgstr "إعدادات تسجيل الدخول"
 
@@ -15267,10 +15268,6 @@ msgid "Uses a generated account color"
 msgstr "يستخدم لون حساب مولّدًا"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "OAuth app credentials"
-msgstr "بيانات اعتماد تطبيق OAuth"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Your own app keys are set up on this device."
 msgstr "تم إعداد مفاتيح التطبيق الخاصة بك على هذا الجهاز."
 
@@ -15282,10 +15279,6 @@ msgstr "متقدم: استخدم تسجيل تطبيق Gmail أو Microsoft ال
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Microsoft app registration."
 msgstr "متقدم: استخدم تسجيل تطبيق Microsoft الخاص بك."
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Custom desktop app credentials are configured."
-msgstr "تم تكوين بيانات اعتماد تطبيق سطح المكتب المخصصة."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
@@ -19740,6 +19733,12 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "استعادة"
+
+#~ msgid "OAuth app credentials"
+#~ msgstr "بيانات اعتماد تطبيق OAuth"
+
+#~ msgid "Custom desktop app credentials are configured."
+#~ msgstr "تم تكوين بيانات اعتماد تطبيق سطح المكتب المخصصة."
 
 #~ msgid "Switch between list and message"
 #~ msgstr "التبديل بين القائمة والرسالة"

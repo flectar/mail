@@ -12501,7 +12501,8 @@ msgstr "Søg i mapper"
 msgid "No matching folders"
 msgstr "Ingen matchende mapper"
 
-#: ui/dialogs/oauth-setup-dialog.slint ui/views/onboarding-view.slint
+#: ui/dialogs/oauth-setup-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
 msgid "Sign-in settings"
 msgstr "Logind-indstillinger"
 
@@ -15005,10 +15006,6 @@ msgid "Uses a generated account color"
 msgstr "Bruger en genereret kontofarve"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "OAuth app credentials"
-msgstr "OAuth-appoplysninger"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Your own app keys are set up on this device."
 msgstr "Dine egne appnøgler er konfigureret på denne enhed."
 
@@ -15022,10 +15019,6 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Microsoft app registration."
 msgstr "Avanceret: brug din egen Microsoft-appregistrering."
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Custom desktop app credentials are configured."
-msgstr "Brugerdefinerede skrivebordsapp-oplysninger er konfigureret."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
@@ -19424,6 +19417,12 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Gendan"
+
+#~ msgid "OAuth app credentials"
+#~ msgstr "OAuth-appoplysninger"
+
+#~ msgid "Custom desktop app credentials are configured."
+#~ msgstr "Brugerdefinerede skrivebordsapp-oplysninger er konfigureret."
 
 #~ msgid "Switch between list and message"
 #~ msgstr "Skift mellem liste og besked"

@@ -12475,7 +12475,8 @@ msgstr "Klasörlerde ara"
 msgid "No matching folders"
 msgstr "Eşleşen klasör yok"
 
-#: ui/dialogs/oauth-setup-dialog.slint ui/views/onboarding-view.slint
+#: ui/dialogs/oauth-setup-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
 msgid "Sign-in settings"
 msgstr "Oturum açma ayarları"
 
@@ -14992,10 +14993,6 @@ msgid "Uses a generated account color"
 msgstr "Oluşturulan hesap rengini kullanır"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "OAuth app credentials"
-msgstr "OAuth uygulama kimlik bilgileri"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Your own app keys are set up on this device."
 msgstr "Kendi uygulama anahtarlarınız bu cihazda ayarlandı."
 
@@ -15008,10 +15005,6 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Microsoft app registration."
 msgstr "Gelişmiş: kendi Microsoft uygulama kaydınızı kullanın."
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Custom desktop app credentials are configured."
-msgstr "Özel masaüstü uygulaması kimlik bilgileri yapılandırıldı."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
@@ -19398,6 +19391,12 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Önceki boyuta getir"
+
+#~ msgid "OAuth app credentials"
+#~ msgstr "OAuth uygulama kimlik bilgileri"
+
+#~ msgid "Custom desktop app credentials are configured."
+#~ msgstr "Özel masaüstü uygulaması kimlik bilgileri yapılandırıldı."
 
 #~ msgid "Switch between list and message"
 #~ msgstr "Liste ile ileti arasında geçiş yap"
