@@ -26,6 +26,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+pub(crate) mod browser;
 #[cfg(test)]
 mod tests;
 
@@ -223,6 +224,35 @@ fn envelope(action: &str, body: Value) -> String {
 impl Client {
     pub(crate) fn new(owner: Owner, sign_in: Arc<dyn SignIn>) -> Self {
         Self { sign_in, owner }
+    }
+
+    /// Whether `session` opens the mailbox. One that is for another service
+    /// is turned down.
+    pub(crate) async fn opens(owner: Owner, session: &Session) -> Result<bool> {
+        struct This(Session);
+        #[async_trait::async_trait]
+        impl SignIn for This {
+            async fn session(&self, rejected: Option<&str>) -> Result<Session> {
+                match rejected {
+                    None => Ok(self.0.clone()),
+                    Some(_) => Err(CoreError::NeedsReauth),
+                }
+            }
+        }
+        let body = json!({
+            "FolderShape": shape("FolderResponseShape", Vec::new()),
+            "ParentFolderIds": [typed("DistinguishedFolderId", json!({ "Id": "msgfolderroot" }))],
+            "Traversal": "Shallow",
+            "Paging": typed("IndexedPageView", json!({
+                "BasePoint": "Beginning", "Offset": 0, "MaxEntriesReturned": 1,
+            })),
+        });
+        let client = Self::new(owner, Arc::new(This(session.clone())));
+        match client.messages("FindFolder", body, FOLDERS_LIMIT, 1).await {
+            Ok(messages) => Ok(outcome(&messages[0]).is_ok()),
+            Err(CoreError::NeedsReauth | CoreError::Exchange(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// The body of the answer to `action`. A refused token gets one new
