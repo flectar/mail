@@ -1196,8 +1196,8 @@ pub(crate) async fn follow_mailbox_changes(
 
 /// A rename needs the original names of parents and children, which can
 /// contain the separator we use for display. Only the paths are cached.
-pub(crate) async fn mailbox_names(c: &ConnectedClient) -> Result<repo::folders::MailboxNames> {
-    let (state, mailboxes) = fetch_mailboxes(c).await?;
+pub(crate) async fn mailbox_names(c: &ConnectedClient) -> Result<HashMap<String, String>> {
+    let (_, mailboxes) = fetch_mailboxes(c).await?;
     let mut names = HashMap::with_capacity(mailboxes.len());
     for mailbox in mailboxes {
         let (Some(id), Some(name)) = (mailbox.id(), mailbox.name()) else {
@@ -1209,7 +1209,79 @@ pub(crate) async fn mailbox_names(c: &ConnectedClient) -> Result<repo::folders::
             return Err(CoreError::Jmap("Mailbox/get repeated a mailbox id".into()));
         }
     }
-    Ok(repo::folders::MailboxNames { state, names })
+    Ok(names)
+}
+
+/// Counts can change the Mailbox state without changing the hierarchy
+/// (RFC 8621 section 2.2). Validate the remaining tree before using the
+/// fresh state. Another mailbox moved into it must never be destroyed.
+async fn deletion_state(
+    c: &ConnectedClient,
+    expected: &HashMap<&str, Option<&str>>,
+) -> Result<String> {
+    let (state, mailboxes) = fetch_mailboxes(c).await?;
+    let changed =
+        || CoreError::Jmap("the folder list changed, sync the account and try again".into());
+    let mut ids = HashSet::new();
+    for mailbox in &mailboxes {
+        if !ids.insert(mailbox.id().ok_or_else(changed)?) {
+            return Err(changed());
+        }
+    }
+    if state.is_empty() || !expected.keys().all(|id| ids.contains(id)) {
+        return Err(changed());
+    }
+    for mailbox in &mailboxes {
+        let id = mailbox.id().ok_or_else(changed)?;
+        let parent = mailbox.parent_id().filter(|p| !c.shared || ids.contains(p));
+        if let Some(want) = expected.get(id) {
+            if *want != parent
+                || role(mailbox.role()).is_some()
+                || mailbox.my_rights().is_none_or(|r| !r.may_delete())
+            {
+                return Err(changed());
+            }
+        } else if parent.is_some_and(|id| expected.contains_key(id)) {
+            return Err(changed());
+        }
+    }
+    Ok(state)
+}
+
+/// Mailbox/set refuses a parent with children (RFC 8621 section 2.5).
+/// Only stateMismatch guarantees no changes and allows a retry.
+pub(crate) async fn delete_mailboxes(
+    c: &ConnectedClient,
+    tree: &repo::folders::ServerTree,
+    deleted: &mut usize,
+) -> Result<()> {
+    let mut remaining = tree.jmap_parents()?;
+    let mut state = deletion_state(c, &remaining).await?;
+    for id in tree.children_first() {
+        let mut retries = 0;
+        loop {
+            match c.mailbox_destroy_if(id, true, Some(&state)).await {
+                Err(jmap_client::Error::Method(error))
+                    if error.p_type == MethodErrorType::StateMismatch =>
+                {
+                    if retries == MAX_QUERY_RESTARTS {
+                        return Err(CoreError::Jmap(
+                            "the mailbox state kept changing, try again".into(),
+                        ));
+                    }
+                    retries += 1;
+                    state = deletion_state(c, &remaining).await?;
+                }
+                result => {
+                    state = result.map_err(client::map_error)?;
+                    remaining.remove(id);
+                    *deleted += 1;
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Every mailbox of the account and the Mailbox state they share.

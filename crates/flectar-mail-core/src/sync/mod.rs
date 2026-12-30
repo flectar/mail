@@ -384,29 +384,24 @@ pub(crate) enum FolderTree {
         path: String,
         delimiter: String,
     },
-    Exchange(repo::folders::ServerTree),
-    Jmap {
-        tree: repo::folders::ServerTree,
-        before: String,
-        after: String,
-    },
+    Server(repo::folders::ServerTree),
 }
 
 /// Delete a folder and its subfolders from this device together with the
 /// messages they hold, including each message's search entry and files. For
 /// server folders this follows their deletion on the server.
-pub(crate) async fn delete_folder_tree(ctx: &SyncCtx, tree: FolderTree) -> Result<()> {
+pub(crate) async fn delete_folder_tree(ctx: &SyncCtx, mut tree: FolderTree) -> Result<()> {
     let (thread_ids, paths, staged_paths) = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
-            let rows = match &tree {
+            let rows = match &mut tree {
                 FolderTree::Path {
                     account_id,
                     path,
                     delimiter,
                 } => repo::folders::messages_in_tree(&tx, *account_id, path, delimiter)?,
-                FolderTree::Exchange(tree) | FolderTree::Jmap { tree, .. } => tree.messages(&tx)?,
+                FolderTree::Server(tree) => tree.prepare_removal(&tx)?,
             };
             let mut thread_ids = std::collections::HashSet::new();
             let mut paths = Vec::new();
@@ -425,15 +420,7 @@ pub(crate) async fn delete_folder_tree(ctx: &SyncCtx, tree: FolderTree) -> Resul
                     path,
                     delimiter,
                 } => repo::folders::delete_tree(&tx, account_id, &path, &delimiter)?,
-                FolderTree::Exchange(tree) => tree.remove(&tx)?,
-                FolderTree::Jmap {
-                    tree,
-                    before,
-                    after,
-                } => {
-                    tree.remove(&tx)?;
-                    tree.advance_mailbox_state(&tx, &before, &after)?;
-                }
+                FolderTree::Server(tree) => tree.remove(&tx)?,
             }
             for &thread_id in &thread_ids {
                 repo::threads::recompute(&tx, thread_id)?;

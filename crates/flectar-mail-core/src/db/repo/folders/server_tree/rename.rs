@@ -9,12 +9,6 @@ use crate::models::MailProtocol;
 use rusqlite::{Connection, params};
 use std::collections::{HashMap, HashSet};
 
-/// The names from one JMAP listing, before any suffixes were added here.
-pub(crate) struct MailboxNames {
-    pub state: String,
-    pub names: HashMap<String, String>,
-}
-
 #[derive(PartialEq, Eq)]
 pub(crate) struct ServerRename {
     source: ServerTree,
@@ -27,7 +21,7 @@ impl ServerRename {
         folder: &Folder,
         protocol: MailProtocol,
         name: &str,
-        listing: Option<&MailboxNames>,
+        listing: Option<&HashMap<String, String>>,
     ) -> Result<Self> {
         let account = folder.account_id;
         let source = ServerTree::select(conn, account, protocol, folder.id, Change::Rename)?;
@@ -40,11 +34,7 @@ impl ServerRename {
         }
         let exchange;
         let names = match (protocol, listing) {
-            (MailProtocol::Jmap, Some(MailboxNames { state, names }))
-                if source.mailbox_state(conn)? == *state =>
-            {
-                names
-            }
+            (MailProtocol::Jmap, Some(names)) => names,
             (MailProtocol::Exchange | MailProtocol::Graph, None) => {
                 exchange = repo::ews::tree(conn, account)?
                     .into_iter()
@@ -110,26 +100,15 @@ impl ServerRename {
         conn: &Connection,
         folder: &Folder,
         name: &str,
-        jmap: Option<(MailboxNames, String)>,
+        jmap: Option<HashMap<String, String>>,
     ) -> Result<()> {
         // A sync could have moved a child or reused a destination while
         // the request was in flight. All local changes share one transaction.
-        if self
-            != Self::prepare(
-                conn,
-                folder,
-                self.source.protocol,
-                name,
-                jmap.as_ref().map(|(before, _)| before),
-            )?
-        {
+        if self != Self::prepare(conn, folder, self.source.protocol, name, jmap.as_ref())? {
             return Err(changed());
         }
         let account = self.source.account;
-        if let Some((before, after)) = jmap {
-            self.source
-                .advance_mailbox_state(conn, &before.state, &after)?;
-        } else {
+        if jmap.is_none() {
             repo::ews::rename_in_tree(conn, account, self.root(), name)?;
         }
         let mut update =

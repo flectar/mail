@@ -8763,7 +8763,18 @@ impl Core {
                     let mut session = self.connect_folder_imap(&config).await?;
                     let delimiter = match parent_delimiter {
                         Some(value) => Some(value),
-                        None => imap::root_delimiter(&mut session).await?,
+                        None => match imap::root_delimiter(&mut session).await? {
+                            imap::RootDelimiter::Flat => None,
+                            imap::RootDelimiter::Separator(value) => Some(value),
+                            imap::RootDelimiter::Unknown => self.db.read(move |conn| {
+                                let folders = repo::folders::list(conn, Some(account_id))?;
+                                if folders.is_empty() {
+                                    return Ok(Some("/".to_owned()));
+                                }
+                                // A slash can be part of a name in a flat account.
+                                Ok(folders.into_iter().find_map(|f| f.delimiter.filter(|d| !d.is_empty())))
+                            }).await?,
+                        },
                     };
                     if let Some(separator) = &delimiter
                         && name.contains(separator)
@@ -9004,11 +9015,11 @@ impl Core {
             })
             .await?;
         let jmap = if let Some((client, listing)) = jmap {
-            let (_, after) = client
-                .mailbox_rename_if(rename.root(), &name, Some(&listing.state))
+            client
+                .mailbox_rename(rename.root(), &name)
                 .await
-                .map_err(jmap::client::mailbox_change_error)?;
-            Some((listing, after))
+                .map_err(jmap::client::map_error)?;
+            Some(listing)
         } else {
             sync::exchange_actions::rename_folder(&self.sync_ctx(), &config, rename.root(), &name)
                 .await?;
@@ -9092,14 +9103,14 @@ impl Core {
         use sync::FolderTree;
 
         enum Delete {
-            Jmap(Box<AccountConfig>, ServerTree, String),
+            Jmap(Box<AccountConfig>, ServerTree),
             Exchange(Box<AccountConfig>, ServerTree),
             Gmail(Box<AccountConfig>, Vec<i64>),
             Imap(Box<AccountConfig>, Vec<String>, FolderTree),
             Device(FolderTree),
         }
 
-        // Bind the account, root, children and JMAP state to one listing.
+        // Bind the account, root and children to one listing.
         self.credentials.ask_again();
         let (account_id, delete) = self
             .db
@@ -9127,8 +9138,7 @@ impl Core {
                         let tree = ServerTree::load(&tx, account_id, protocol, folder_id)?;
                         let account = Box::new(config()?);
                         if protocol == MailProtocol::Jmap {
-                            let state = tree.mailbox_state(&tx)?;
-                            Delete::Jmap(account, tree, state)
+                            Delete::Jmap(account, tree)
                         } else {
                             Delete::Exchange(account, tree)
                         }
@@ -9180,24 +9190,24 @@ impl Core {
                 }
                 None // The account refreshes its own labels.
             }
-            Delete::Jmap(config, tree, before) => {
+            Delete::Jmap(config, mut tree) => {
                 let connected =
                     jmap::client::connect_signed_in(&self.db, &self.credentials, &config).await?;
-                // Mailbox/set refuses a parent with children (RFC 8621,
-                // section 2.5). Stop if another client moved a child since
-                // the listing or between two of our requests.
-                let mut state = before.clone();
-                for id in tree.children_first() {
-                    state = connected
-                        .mailbox_destroy_if(id, true, Some(&state))
-                        .await
-                        .map_err(jmap::client::mailbox_change_error)?;
+                let mut deleted = 0;
+                if let Err(error) =
+                    jmap::sync::delete_mailboxes(&connected, &tree, &mut deleted).await
+                {
+                    if deleted == 0 {
+                        return Err(error);
+                    }
+                    // No rollback is possible. Only clean up confirmed
+                    // children. Never replay a delete after a lost reply.
+                    tree.keep_deleted(deleted);
+                    sync::delete_folder_tree(&self.sync_ctx(), FolderTree::Server(tree)).await?;
+                    self.rules_changed(Some(account_id));
+                    return Err(error);
                 }
-                Some(FolderTree::Jmap {
-                    tree,
-                    before,
-                    after: state,
-                })
+                Some(FolderTree::Server(tree))
             }
             Delete::Imap(config, paths, local) => {
                 net::timeouts::scope(config.settings.connection.server_timeout(), async {
@@ -9221,7 +9231,7 @@ impl Core {
                 // The server removes the folder's children with it.
                 sync::exchange_actions::delete_folder(&self.sync_ctx(), &config, tree.root())
                     .await?;
-                Some(FolderTree::Exchange(tree))
+                Some(FolderTree::Server(tree))
             }
             Delete::Device(local) => Some(local),
         };
@@ -16480,14 +16490,22 @@ impl Core {
     }
 
     /// The models the server at `url` offers, before it is saved, so the
-    /// user can pick one. Uses the saved key.
-    pub async fn ai_list_models(&self, url: String) -> Result<Vec<String>> {
+    /// user can pick one. Uses `typed_key`, the key the user typed and hasn't
+    /// saved yet, else the saved key: a server that wants a key would refuse
+    /// to list its models without it, and Settings can't save a server until
+    /// one of its models is chosen.
+    pub async fn ai_list_models(&self, url: String, typed_key: String) -> Result<Vec<String>> {
         let url = url.trim().to_owned();
         if url.is_empty() || !ai::offered() {
             return Err(CoreError::AiNotConfigured);
         }
-        self.credentials.ask_again();
-        let api_key = self.ai_key().await?;
+        let typed_key = typed_key.trim();
+        let api_key = if typed_key.is_empty() {
+            self.credentials.ask_again();
+            self.ai_key().await?
+        } else {
+            typed_key.to_owned()
+        };
         ai::list_models(&url, &api_key).await
     }
 
@@ -22051,6 +22069,10 @@ mod saved_search_tests;
 #[cfg(test)]
 #[path = "favorite_folder_tests.rs"]
 mod favorite_folder_tests;
+
+#[cfg(test)]
+#[path = "ai_settings_tests.rs"]
+mod ai_settings_tests;
 
 #[cfg(test)]
 mod sync_accounts_tests {

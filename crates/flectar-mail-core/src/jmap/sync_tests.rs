@@ -124,13 +124,24 @@ async fn snoozed_thread(ctx: &SyncCtx) -> (Option<i64>, Option<i64>) {
         .unwrap()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DuringDelete {
+    Quiet,
+    Stale,
+    Counts,
+    Moved,
+    Added,
+    Busy,
+}
+
 /// A JMAP server answering from fixed data. Every connection is served on its
 /// own task, and every method call is recorded.
 struct MockJmap {
     mailboxes: Vec<Value>,
     /// Those that Mailbox/set made since the start.
     made_mailboxes: Arc<std::sync::Mutex<Vec<Value>>>,
-    mailbox_deletions: AtomicUsize,
+    mailbox_revision: AtomicUsize,
+    during_delete: DuringDelete,
     /// Mailbox/set makes none.
     refuse_mailboxes: bool,
     /// How many more times it can't make one right now.
@@ -332,7 +343,8 @@ impl Default for MockJmap {
         Self {
             mailboxes: Vec::new(),
             made_mailboxes: Arc::default(),
-            mailbox_deletions: AtomicUsize::new(0),
+            mailbox_revision: AtomicUsize::new(0),
+            during_delete: DuringDelete::Quiet,
             refuse_mailboxes: false,
             busy_mailboxes: Arc::default(),
             emails: Vec::new(),
@@ -1072,23 +1084,48 @@ impl MockJmap {
                         .collect::<Vec<_>>(),
                     None => shown.take(self.max_objects_in_get).collect(),
                 };
-                json!({"accountId": "mail-account", "state": self.mailbox_state, "list": list, "notFound": []})
+                let revision = self.mailbox_revision.load(Ordering::SeqCst);
+                let state = if revision == 0 {
+                    self.mailbox_state.to_owned()
+                } else {
+                    format!("mailboxes-{revision}")
+                };
+                json!({"accountId": "mail-account", "state": state, "list": list, "notFound": []})
             }
             "Mailbox/set" if args["update"].is_object() => {
-                if self.refuse_mailboxes || args["ifInState"] != self.mailbox_state {
-                    return Err(json!({"type": "stateMismatch"}));
+                if self.refuse_mailboxes {
+                    return Err(json!({"type": "forbidden"}));
                 }
                 let id = args["update"].as_object().unwrap().keys().next().unwrap();
                 json!({"accountId": "mail-account", "oldState": self.mailbox_state,
                        "newState": "renamed", "updated": {(id): null}})
             }
             "Mailbox/set" if args["destroy"].is_array() => {
-                let n = self.mailbox_deletions.load(Ordering::SeqCst);
+                let n = self.mailbox_revision.load(Ordering::SeqCst);
                 let old = format!("mailboxes-{n}");
                 if args["ifInState"] != old {
                     return Err(json!({"type": "stateMismatch"}));
                 }
-                self.mailbox_deletions.fetch_add(1, Ordering::SeqCst);
+                self.mailbox_revision.fetch_add(1, Ordering::SeqCst);
+                let mut made = self.made_mailboxes.lock().unwrap();
+                match (self.during_delete, n) {
+                    (DuringDelete::Counts, 0 | 2) | (DuringDelete::Busy, _) => {
+                        return Err(json!({"type": "stateMismatch"}));
+                    }
+                    (DuringDelete::Moved, 0) => {
+                        made.iter_mut().find(|f| f["id"] == "child").unwrap()["parentId"] =
+                            json!("neighbor");
+                        return Err(json!({"type": "stateMismatch"}));
+                    }
+                    (DuringDelete::Added, 1) => {
+                        let mut added = mailbox("new", "New", None);
+                        added["parentId"] = json!("work");
+                        made.push(added);
+                        return Err(json!({"type": "stateMismatch"}));
+                    }
+                    _ => {}
+                }
+                made.retain(|f| f["id"] != args["destroy"][0]);
                 json!({"accountId": "mail-account", "oldState": old,
                        "newState": format!("mailboxes-{}", n+1), "destroyed": args["destroy"]})
             }
@@ -4112,11 +4149,88 @@ fn mailbox(id: &str, name: &str, role: Option<&str>) -> Value {
 }
 
 #[tokio::test]
-async fn deleting_a_mailbox_only_destroys_its_children_and_their_mail() {
-    for stale in [false, true] {
+async fn renaming_a_mailbox_uses_its_id_even_when_the_counts_have_changed() {
+    for refused in [false, true] {
         let mut child = mailbox("child", "Receipts", None);
         child["parentId"] = json!("work");
         let mock = MockJmap {
+            made_mailboxes: Arc::new(std::sync::Mutex::new(vec![
+                mailbox("work", "Work", None),
+                child,
+                mailbox("neighbor", "Work / Notes", None),
+            ])),
+            refuse_mailboxes: refused,
+            ..MockJmap::default()
+        };
+        let (_dir, core, ctx, config, mock, _) = sends_tests::core_with_mail(mock).await;
+        credentials::store_async(
+            ctx.credentials.clone(),
+            config.id,
+            Slot::Password,
+            "example-password".into(),
+        )
+        .await
+        .unwrap();
+        let root = ctx
+            .db
+            .write(|conn| {
+                conn.execute(
+                    "UPDATE jmap_sync_state SET mailbox_state='older' WHERE account_id=1",
+                    [],
+                )?;
+                Ok(repo::folders::by_jmap_id(conn, 1, "work")?.unwrap().id)
+            })
+            .await
+            .unwrap();
+        let result = core.rename_folder(root, "Team".into()).await;
+        let calls = mock.calls("Mailbox/set");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].get("ifInState").is_none());
+        assert_eq!(calls[0]["update"], json!({"work": {"name": "Team"}}));
+        if refused {
+            assert!(result.is_err());
+        } else {
+            result.unwrap();
+        }
+        ctx.db
+            .read(move |conn| {
+                let state: String = conn.query_row(
+                    "SELECT mailbox_state FROM jmap_sync_state WHERE account_id=1",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(state, "older");
+                let folder = |id| repo::folders::by_jmap_id(conn, 1, id).unwrap().unwrap();
+                let name = if refused { "Work" } else { "Team" };
+                assert_eq!(folder("work").path, name);
+                assert_eq!(folder("child").path, format!("{name} / Receipts"));
+                assert_eq!(folder("neighbor").path, "Work / Notes");
+                Ok(())
+            })
+            .await
+            .unwrap();
+        mock.task.abort();
+    }
+}
+
+#[tokio::test]
+async fn deleting_a_mailbox_only_destroys_its_children_and_their_mail() {
+    for (during_delete, requests, deleted) in [
+        (DuringDelete::Quiet, &["child", "work"][..], 2),
+        (DuringDelete::Stale, &[][..], 0),
+        (
+            DuringDelete::Counts,
+            &["child", "child", "work", "work"][..],
+            2,
+        ),
+        (DuringDelete::Moved, &["child"][..], 0),
+        (DuringDelete::Added, &["child", "work"][..], 1),
+        (DuringDelete::Busy, &["child"; 4][..], 0),
+    ] {
+        let mut child = mailbox("child", "Receipts", None);
+        child["parentId"] = json!("work");
+        let mock = MockJmap {
+            during_delete,
             made_mailboxes: Arc::new(std::sync::Mutex::new(vec![
                 mailbox("work", "Work", None),
                 child,
@@ -4139,9 +4253,15 @@ async fn deleting_a_mailbox_only_destroys_its_children_and_their_mail() {
         let (root, message) = ctx
             .db
             .write(move |conn| {
-                if stale {
+                // Mail has arrived since the last sync.
+                conn.execute(
+                    "UPDATE jmap_sync_state SET mailbox_state='older' WHERE account_id=1",
+                    [],
+                )?;
+                if during_delete == DuringDelete::Stale {
+                    // The server already has a child missing from our tree.
                     conn.execute(
-                        "UPDATE jmap_sync_state SET mailbox_state='older' WHERE account_id=1",
+                        "UPDATE folders SET parent_id=NULL WHERE jmap_id='child'",
                         [],
                     )?;
                 }
@@ -4161,28 +4281,33 @@ async fn deleting_a_mailbox_only_destroys_its_children_and_their_mail() {
             .unwrap();
         let result = core.delete_folder(root).await;
         let calls = mock.calls("Mailbox/set");
-        assert_eq!(calls.len(), if stale { 1 } else { 2 });
-        assert_eq!(calls[0]["destroy"], json!(["child"]));
-        if stale {
-            assert!(result.is_err());
-            assert_eq!(calls[0]["ifInState"], "older");
-        } else {
+        assert_eq!(calls.len(), requests.len());
+        for (revision, (call, id)) in calls.iter().zip(requests).enumerate() {
+            assert_eq!(call["destroy"], json!([id]));
+            assert_eq!(call["ifInState"], format!("mailboxes-{revision}"));
+        }
+        if deleted == 2 {
             result.unwrap();
-            assert_eq!(calls[0]["ifInState"], "mailboxes-0");
-            assert_eq!(calls[1]["ifInState"], "mailboxes-1");
-            assert_eq!(calls[1]["destroy"], json!(["work"]));
+        } else {
+            assert!(result.is_err());
         }
         ctx.db
             .read(move |conn| {
+                // A delete response is not a full sync of the account.
                 let state: String = conn.query_row(
                     "SELECT mailbox_state FROM jmap_sync_state WHERE account_id=1",
                     [],
                     |row| row.get(0),
                 )?;
-                assert_eq!(state, if stale { "older" } else { "mailboxes-2" });
-                for id in ["work", "child"] {
-                    assert_eq!(repo::folders::by_jmap_id(conn, 1, id)?.is_some(), stale);
-                }
+                assert_eq!(state, "older");
+                assert_eq!(
+                    repo::folders::by_jmap_id(conn, 1, "work")?.is_none(),
+                    deleted == 2
+                );
+                assert_eq!(
+                    repo::folders::by_jmap_id(conn, 1, "child")?.is_none(),
+                    deleted >= 1
+                );
                 let neighbor = repo::folders::by_jmap_id(conn, 1, "neighbor")?.unwrap();
                 assert!(
                     repo::folders::messages_in(conn, neighbor.id)?
@@ -4197,70 +4322,6 @@ async fn deleting_a_mailbox_only_destroys_its_children_and_their_mail() {
             std::fs::read(original).unwrap(),
             b"mail kept in the other folder"
         );
-        mock.task.abort();
-    }
-}
-
-#[tokio::test]
-async fn renaming_a_mailbox_uses_its_id_and_stops_if_the_listing_changed() {
-    for changed in [false, true] {
-        let mut child = mailbox("child", "Receipts", None);
-        child["parentId"] = json!("work");
-        let mock = MockJmap {
-            made_mailboxes: Arc::new(std::sync::Mutex::new(vec![
-                mailbox("work", "Work", None),
-                child,
-                mailbox("neighbor", "Work / Notes", None),
-            ])),
-            refuse_mailboxes: changed,
-            ..MockJmap::default()
-        };
-        let (_dir, core, ctx, config, mock, _) = sends_tests::core_with_mail(mock).await;
-        credentials::store_async(
-            ctx.credentials.clone(),
-            config.id,
-            Slot::Password,
-            "example-password".into(),
-        )
-        .await
-        .unwrap();
-        let root = ctx
-            .db
-            .read(|conn| Ok(repo::folders::by_jmap_id(conn, 1, "work")?.unwrap().id))
-            .await
-            .unwrap();
-        let result = core.rename_folder(root, "Team".into()).await;
-        let calls = mock.calls("Mailbox/set");
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0]["ifInState"], "mailboxes-0");
-        assert_eq!(calls[0]["update"], json!({"work": {"name": "Team"}}));
-        if changed {
-            assert!(
-                result
-                    .unwrap_err()
-                    .to_string()
-                    .contains("folder list changed")
-            );
-        } else {
-            result.unwrap();
-        }
-        ctx.db
-            .read(move |conn| {
-                let state: String = conn.query_row(
-                    "SELECT mailbox_state FROM jmap_sync_state WHERE account_id=1",
-                    [],
-                    |row| row.get(0),
-                )?;
-                assert_eq!(state, if changed { "mailboxes-0" } else { "renamed" });
-                let folder = |id| repo::folders::by_jmap_id(conn, 1, id).unwrap().unwrap();
-                let name = if changed { "Work" } else { "Team" };
-                assert_eq!(folder("work").path, name);
-                assert_eq!(folder("child").path, format!("{name} / Receipts"));
-                assert_eq!(folder("neighbor").path, "Work / Notes");
-                Ok(())
-            })
-            .await
-            .unwrap();
         mock.task.abort();
     }
 }

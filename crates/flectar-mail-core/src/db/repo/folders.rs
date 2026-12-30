@@ -1,5 +1,5 @@
 mod server_tree;
-pub(crate) use server_tree::{MailboxNames, ServerRename, ServerTree};
+pub(crate) use server_tree::{ServerRename, ServerTree};
 
 use crate::error::Result;
 use crate::models::{FolderInfo, MailProtocol, MailRights, now_ms, roles};

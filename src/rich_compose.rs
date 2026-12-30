@@ -104,10 +104,11 @@ pub(crate) fn data_uri_file(uri: &str) -> Option<Vec<u8>> {
 
 impl InlineImage {
     /// The image a PNG, JPEG, GIF or WebP file holds, or `None` for anything else.
-    pub(crate) fn from_file_bytes(data: Vec<u8>, alt: &str) -> Option<Self> {
+    pub(crate) fn from_file_bytes(data: impl Into<Arc<[u8]>>, alt: &str) -> Option<Self> {
         use image::{ImageDecoder, metadata::Orientation};
+        let data: Arc<[u8]> = data.into();
         let (mime_type, width, height) = {
-            let reader = image::ImageReader::new(std::io::Cursor::new(data.as_slice()))
+            let reader = image::ImageReader::new(std::io::Cursor::new(data.as_ref()))
                 .with_guessed_format()
                 .ok()?;
             let mime_type = match reader.format()? {
@@ -135,7 +136,7 @@ impl InlineImage {
         }
         Some(Self {
             id: next_image_id(),
-            data: data.into(),
+            data,
             mime_type,
             width,
             height,
