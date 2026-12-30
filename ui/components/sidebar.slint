@@ -928,7 +928,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         can-rename: entry.mailbox.role == MailboxRole.none && entry.mailbox.can_rename;
                         can-delete: entry.mailbox.role == MailboxRole.none && entry.mailbox.can_delete;
                         can-hide: entry.mailbox.can_hide;
-                        accessible-name: self.favorite-account == "" ? self.label : @tr("{}, {}", self.label, self.favorite-account);
+                        accessible-name: self.profile-folder ? @tr("{}, {}", self.label, @tr("Profile folders"))
+                            : self.favorite-account == "" ? self.label : @tr("{}, {}", self.label, self.favorite-account);
                         account-name: self.favorite-account;
                         can-favorite: entry.mailbox.folder_id >= 0 && entry.mailbox.is_selectable;
                         is-favorite: entry.mailbox.favorite;
@@ -944,7 +945,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                             || entry.mailbox.role == MailboxRole.starred);
                         mail-drop-copies: entry.mailbox.role == MailboxRole.starred;
                         view: entry.view;
-                        left-padding: SidebarStyle.icon-left + entry.mailbox.depth * SidebarStyle.branch-indent;
+                        left-padding: SidebarStyle.icon-left + (entry.mailbox.depth + (self.profile-folder ? 1 : 0)) * SidebarStyle.branch-indent;
                         icon: entry.mailbox.role == MailboxRole.inbox ? Icons.inbox-flectar-filled
                             : entry.mailbox.role == MailboxRole.starred ? (SidebarMetrics.plain-icons ? Icons.star : Icons.star-filled)
                             : entry.mailbox.role == MailboxRole.sent ? Icons.paper-airplane-filled

@@ -767,6 +767,7 @@ struct InboxState {
     drag_opened_rows: sidebar_drag::DragOpenedRows,
     initialized_sidebar_accounts: HashSet<i64>,
     initialized_sidebar_folders: HashSet<i64>,
+    expanded_profile_folders: HashSet<i64>,
     sidebar_rows: Rc<SidebarModel>,
     sidebar_animation: Rc<SidebarAnimation>,
     folder_filter: String,
@@ -1845,6 +1846,7 @@ impl InboxState {
             drag_opened_rows: Default::default(),
             initialized_sidebar_accounts: HashSet::new(),
             initialized_sidebar_folders: HashSet::new(),
+            expanded_profile_folders: HashSet::new(),
             sidebar_rows: Rc::new(SidebarModel::default()),
             sidebar_animation: Rc::new(SidebarAnimation::default()),
             folder_filter: String::new(),
@@ -1980,8 +1982,7 @@ impl InboxState {
             .filter(|row| accounts.contains(&row.account_id) && !folders.contains(&row.folder_id))
         {
             self.collapsed_folder_ids.remove(&gone.folder_id);
-            self.collapsed_sidebar_sections
-                .remove(&profile_folders::key(gone.folder_id));
+            self.expanded_profile_folders.remove(&gone.folder_id);
             self.initialized_sidebar_folders.remove(&gone.folder_id);
         }
     }
@@ -5191,7 +5192,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     app.on_toggle_sidebar_section(move |key, open| {
         {
             let state = &mut *section_toggle_state.borrow_mut();
-            if open {
+            if let Some(id) = key
+                .strip_prefix("profile-folder:")
+                .and_then(|id| id.parse::<i64>().ok())
+            {
+                if open {
+                    state.expanded_profile_folders.insert(id);
+                } else {
+                    state.expanded_profile_folders.remove(&id);
+                }
+            } else if open {
                 state
                     .drag_opened_rows
                     .open_section(&mut state.collapsed_sidebar_sections, &key);

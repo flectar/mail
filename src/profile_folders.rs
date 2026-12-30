@@ -2,17 +2,19 @@
 //! folders for all actions, and only combine their lists and unread counts.
 
 use super::*;
+use flectar_mail_core::models::folder_name_key;
 
 struct Branch<'a> {
     // The lowest folder id keeps tabs and expansion stable through reordering.
     anchor: &'a MailboxEntry,
+    depth: usize,
     sources: Vec<(i64, i64)>,
     unread: usize,
     children: Vec<usize>,
 }
 
 /// Mailbox entries are already in parent-first order. Match children of
-/// the same branch by their exact leaf names, never by splitting a path on
+/// the same branch by their leaf names, never by splitting a path on
 /// a separator that can be a valid character on another server. A standard
 /// mailbox only provides a parent, since its mail has a unified view already.
 fn branches<'a>(
@@ -46,52 +48,99 @@ fn branches<'a>(
                 && (!m.is_standard || m.has_children)
         })
     };
-    // Two siblings of the same name in one account have no unambiguous
-    // counterpart. Leave that part of the tree under the account.
-    let mut siblings = HashMap::new();
+    // Some accounts put every personal folder below Inbox (RFC 2342,
+    // section 5). Remove that extra level only in the combined view.
+    let inbox = |m: &MailboxEntry| {
+        m.is_standard
+            && m.scope
+                .is_some_and(|s| s.mailbox_role() == MailboxRole::Inbox)
+    };
+    let beside = visible()
+        .filter(|m| m.parent_folder_id < 0 && !inbox(m))
+        .map(|m| m.account_id)
+        .collect::<HashSet<_>>();
+    let prefixes = visible()
+        .filter(|m| inbox(m) && !beside.contains(&m.account_id))
+        .map(|m| m.folder_id)
+        .collect::<HashSet<_>>();
+    let mut level = Vec::<(Option<usize>, &MailboxEntry)>::new();
+    let mut children = HashMap::<_, Vec<_>>::new();
     for m in visible() {
-        *siblings
-            .entry((m.account_id, m.parent_folder_id, m.is_standard, &m.label))
-            .or_insert(0) += 1;
-    }
-    let mut branches = Vec::<Branch>::new();
-    let mut parents = HashMap::<i64, usize>::new();
-    let mut names = HashMap::new();
-    for m in visible() {
-        if siblings[&(m.account_id, m.parent_folder_id, m.is_standard, &m.label)] != 1 {
+        if prefixes.contains(&m.folder_id) {
             continue;
         }
-        let parent = if m.parent_folder_id < 0 {
-            None
-        } else if let Some(&parent) = parents.get(&m.parent_folder_id) {
-            Some(parent)
+        if m.parent_folder_id < 0 || prefixes.contains(&m.parent_folder_id) {
+            level.push((None, m));
         } else {
-            continue;
-        };
-        let index = *names
-            .entry((parent, m.is_standard, &m.label))
-            .or_insert_with(|| {
-                let index = branches.len();
-                if let Some(parent) = parent {
-                    branches[parent].children.push(index);
-                }
-                branches.push(Branch {
-                    anchor: m,
-                    sources: Vec::new(),
-                    unread: 0,
-                    children: Vec::new(),
+            children
+                .entry((m.account_id, m.parent_folder_id))
+                .or_default()
+                .push(m);
+        }
+    }
+
+    // Work a level at a time. Only after matching the parents can we tell
+    // which siblings need an exact spelling across all the accounts.
+    let mut branches = Vec::<Branch>::new();
+    let mut depth = 0;
+    while !level.is_empty() {
+        let named = std::mem::take(&mut level)
+            .into_iter()
+            .map(|(parent, m)| (parent, m, folder_name_key(&m.label)))
+            .collect::<Vec<_>>();
+        let mut seen = HashSet::new();
+        let mut exact = HashSet::new();
+        let mut copies = HashMap::new();
+        for &(parent, m, ref folded) in &named {
+            let group = (parent, m.is_standard, folded);
+            if !seen.insert((m.account_id, group)) {
+                exact.insert(group);
+            }
+            *copies
+                .entry((m.account_id, parent, m.is_standard, &m.label))
+                .or_insert(0) += 1;
+        }
+        let mut names = HashMap::new();
+        for &(parent, m, ref folded) in &named {
+            // Neither identical sibling nor its descendants can be given
+            // an unambiguous counterpart.
+            if copies[&(m.account_id, parent, m.is_standard, &m.label)] != 1 {
+                continue;
+            }
+            let name = if exact.contains(&(parent, m.is_standard, folded)) {
+                &m.label
+            } else {
+                folded
+            };
+            let index = *names
+                .entry((parent, m.is_standard, name))
+                .or_insert_with(|| {
+                    let index = branches.len();
+                    if let Some(parent) = parent {
+                        branches[parent].children.push(index);
+                    }
+                    branches.push(Branch {
+                        anchor: m,
+                        depth,
+                        sources: Vec::new(),
+                        unread: 0,
+                        children: Vec::new(),
+                    });
+                    index
                 });
-                index
-            });
-        parents.insert(m.folder_id, index);
-        let branch = &mut branches[index];
-        if m.folder_id < branch.anchor.folder_id {
-            branch.anchor = m;
+            if let Some(next) = children.remove(&(m.account_id, m.folder_id)) {
+                level.extend(next.into_iter().map(|child| (Some(index), child)));
+            }
+            let branch = &mut branches[index];
+            if m.folder_id < branch.anchor.folder_id {
+                branch.anchor = m;
+            }
+            if !m.is_standard && m.is_selectable {
+                branch.sources.push((m.account_id, m.folder_id));
+                branch.unread += m.count as usize;
+            }
         }
-        if !m.is_standard && m.is_selectable {
-            branch.sources.push((m.account_id, m.folder_id));
-            branch.unread += m.count as usize;
-        }
+        depth += 1;
     }
     branches
 }
@@ -128,7 +177,7 @@ pub(super) fn shown(state: &InboxState, id: i64) -> &[(i64, i64)] {
     index.get(&id).map_or(&[], Vec::as_slice)
 }
 
-pub(super) fn key(id: i64) -> String {
+fn key(id: i64) -> String {
     format!("profile-folder:{id}")
 }
 
@@ -150,10 +199,12 @@ pub(super) fn place(rows: &mut Vec<SidebarRow>, state: &InboxState) {
         state.profile_accounts.as_deref(),
         state.local_mail.map(|local| local.account_id),
     );
-    if tree.is_empty() {
+    // Keep an open tab usable even when the sidebar would only duplicate
+    // individual accounts. Only the section itself needs a shared row.
+    if !tree.iter().any(|b| b.sources.len() > 1) {
         return;
     }
-    let query = state.folder_filter.trim().to_lowercase();
+    let query = folder_name_key(state.folder_filter.trim());
     let filtering = !query.is_empty();
     // Keep the ancestors of matches, including two equally named leaves
     // below different parents. Searching temporarily unfolds the tree.
@@ -164,7 +215,7 @@ pub(super) fn place(rows: &mut Vec<SidebarRow>, state: &InboxState) {
             sum.saturating_add(totals[child])
         });
         keep[i] = (!branch.sources.is_empty()
-            && (!filtering || branch.anchor.label.to_lowercase().contains(&query)))
+            && (!filtering || folder_name_key(&branch.anchor.label).contains(&query)))
             || branch.children.iter().any(|&child| keep[child]);
     }
     let push = |pending: &mut Vec<usize>, indexes: &[usize]| {
@@ -172,13 +223,13 @@ pub(super) fn place(rows: &mut Vec<SidebarRow>, state: &InboxState) {
         pending.extend(indexes.iter().copied().filter(|&i| keep[i]));
         pending[start..].sort_by_cached_key(|&i| {
             let m = tree[i].anchor;
-            std::cmp::Reverse((m.label.to_lowercase(), &m.label, m.folder_id))
+            std::cmp::Reverse((folder_name_key(&m.label), &m.label, m.folder_id))
         });
     };
     let roots = tree
         .iter()
         .enumerate()
-        .filter_map(|(i, b)| (b.anchor.parent_folder_id < 0).then_some(i))
+        .filter_map(|(i, b)| (b.depth == 0).then_some(i))
         .collect::<Vec<_>>();
     let mut pending = Vec::new();
     push(&mut pending, &roots);
@@ -201,7 +252,7 @@ pub(super) fn place(rows: &mut Vec<SidebarRow>, state: &InboxState) {
         let branch = &tree[index];
         let m = branch.anchor;
         let key = key(m.folder_id);
-        let expanded = filtering || !state.collapsed_sidebar_sections.contains(&key);
+        let expanded = filtering || state.expanded_profile_folders.contains(&m.folder_id);
         let has_children = branch.children.iter().any(|&child| keep[child]);
         if expanded && has_children {
             push(&mut pending, &branch.children);
@@ -217,7 +268,11 @@ pub(super) fn place(rows: &mut Vec<SidebarRow>, state: &InboxState) {
                 scope: Scope::ProfileFolder(m.folder_id).to_string().into(),
                 label: m.label.as_str().into(),
                 role: m.scope.map_or(MailboxRole::None, Scope::mailbox_role),
-                depth: i32::try_from(m.depth).unwrap_or_default(),
+                depth: i32::try_from(branch.depth).unwrap_or_default(),
+                refused: branch
+                    .sources
+                    .iter()
+                    .any(|(_, id)| state.folder_refusals.contains_key(id)),
                 count: sidebar_badge_text(if expanded {
                     branch.unread
                 } else {
@@ -251,14 +306,76 @@ mod tests {
     use crate::mail::ArchiveList;
     use crate::reader_window_tests::{inbox, write};
 
+    fn folder(id: i64, account: i64, parent: i64, label: &str) -> MailboxEntry {
+        let mut item = crate::mail_drop_tests::mailbox(Scope::Folder(id), id, label);
+        item.account_id = account;
+        item.parent_folder_id = parent;
+        item
+    }
+
+    #[test]
+    fn unrelated_folders_do_not_repeat_in_the_sidebar_but_an_open_tab_still_works() {
+        let (_alive, mut state) = crate::mail_drop_tests::inbox();
+        state.profile_accounts = Some(vec![1, 2]);
+        state.set_mailboxes(vec![folder(1, 1, -1, "Work"), folder(2, 2, -1, "Home")]);
+        let mut rows = Vec::new();
+        place(&mut rows, &state);
+        assert!(rows.is_empty());
+        assert_eq!(shown(&state, 1), [(1, 1)]);
+    }
+
+    #[test]
+    fn a_profile_compares_normalized_names_except_for_ambiguous_siblings() {
+        let mut entries = vec![
+            folder(1, 1, -1, "Work"),
+            folder(2, 1, 1, "Été"),
+            folder(3, 2, -1, "WORK"),
+            folder(4, 2, 3, "e\u{301}te\u{301}"),
+            folder(5, 2, 3, "Été "),
+        ];
+        let resolve = |entries: &[MailboxEntry], id| sources(entries, Some(&[1, 2]), None, id);
+        assert_eq!(resolve(&entries, 1), [(1, 1), (2, 3)]);
+        assert_eq!(resolve(&entries, 2), [(1, 2), (2, 4)]);
+        assert_eq!(resolve(&entries, 5), [(2, 5)]);
+        entries.push(folder(6, 2, 3, "Été"));
+        assert_eq!(resolve(&entries, 2), [(1, 2), (2, 6)]);
+        assert_eq!(resolve(&entries, 4), [(2, 4)]);
+        entries.push(folder(7, 2, -1, "work"));
+        assert_eq!(resolve(&entries, 1), [(1, 1)]);
+        assert_eq!(resolve(&entries, 2), [(1, 2)]);
+    }
+
+    #[test]
+    fn inbox_is_a_prefix_only_when_all_personal_folders_are_inside_it() {
+        let mut inbox = crate::mail_drop_tests::mailbox(
+            Scope::Account {
+                account_id: 1,
+                mailbox: StandardMailbox::Inbox,
+            },
+            1,
+            "Inbox",
+        );
+        inbox.has_children = true;
+        let mut entries = vec![
+            inbox,
+            folder(2, 1, 1, "Work"),
+            folder(3, 1, 2, "Receipts"),
+            folder(4, 2, -1, "Work"),
+            folder(5, 2, 4, "Receipts"),
+        ];
+        let tree = branches(&entries, Some(&[1, 2]), None);
+        assert_eq!(tree.len(), 2);
+        assert_eq!(tree[0].depth, 0);
+        assert_eq!(tree[0].sources, [(1, 2), (2, 4)]);
+        assert_eq!(tree[1].depth, 1);
+        assert_eq!(tree[1].sources, [(1, 3), (2, 5)]);
+        entries.push(folder(6, 1, -1, "Home"));
+        assert_eq!(sources(&entries, Some(&[1, 2]), None, 2), [(1, 2)]);
+        assert_eq!(sources(&entries, Some(&[1, 2]), None, 5), [(2, 5)]);
+    }
+
     #[test]
     fn containers_keep_their_children_and_ambiguous_names_stay_under_the_account() {
-        let folder = |id, account, parent, label| {
-            let mut item = crate::mail_drop_tests::mailbox(Scope::Folder(id), id, label);
-            item.account_id = account;
-            item.parent_folder_id = parent;
-            item
-        };
         let mut container = folder(1, 1, -1, "Projects");
         container.is_selectable = false;
         container.has_children = true;
@@ -358,6 +475,15 @@ mod tests {
             place(&mut rows, state);
             rows
         };
+        let first = rows(&state);
+        assert!(
+            first
+                .iter()
+                .any(|row| row.key == "profile-folder:3" && !row.mailbox.expanded)
+        );
+        assert!(!first.iter().any(|row| row.key == "profile-folder:5"));
+        state.expanded_profile_folders.insert(3);
+        state.folder_refusals.insert(6, "Server refused".into());
         let open = rows(&state);
         assert_eq!(open[0].kind, SidebarRowKind::ProfileFoldersSection);
         let receipts = open
@@ -365,6 +491,7 @@ mod tests {
             .find(|row| row.key == "profile-folder:5")
             .unwrap();
         assert_eq!(receipts.mailbox.depth, 1);
+        assert!(receipts.mailbox.refused);
         assert_eq!(receipts.mailbox.count, "2");
         assert_eq!(receipts.mailbox.scope, scope.to_string().as_str());
         assert_eq!(receipts.mailbox.folder_id, -1);
@@ -385,9 +512,7 @@ mod tests {
             receipts.mailbox.scope
         );
         assert_eq!(step("profile-folder:5", "out").key, "profile-folder:3");
-        state
-            .collapsed_sidebar_sections
-            .insert("profile-folder:3".into());
+        state.expanded_profile_folders.remove(&3);
         let closed = rows(&state);
         assert!(!closed.iter().any(|row| row.key == receipts.key));
         assert_eq!(
