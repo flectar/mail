@@ -1970,12 +1970,17 @@ pub(crate) mod warm_start_tests {
         /// Paint a settled frame, saved as `<name>.png` when
         /// `FLECTAR_STARTUP_REVIEW_DIR` is set.
         fn render(&self, name: &str) -> Vec<Rgb8Pixel> {
+            self.render_after(Duration::from_secs(1), name)
+        }
+
+        /// [`Self::render`], with the frame `later` than now.
+        fn render_after(&self, later: Duration, name: &str) -> Vec<Rgb8Pixel> {
             let size = self.app.window().size();
             let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
             // Evaluate bindings before advancing the clock: the compact drawer
             // starts its animation on the first frame. Clicks and snapshots
             // must see the settled layout even when PNG output is disabled.
-            for elapsed in [Duration::ZERO, Duration::from_secs(1)] {
+            for elapsed in [Duration::ZERO, later] {
                 self.clock.set(self.clock.get() + elapsed);
                 slint::platform::update_timers_and_animations();
                 self.app.window().request_redraw();
@@ -2126,8 +2131,10 @@ pub(crate) mod warm_start_tests {
         let harness = Harness::new();
         harness.apply_single_account_snapshot();
         let first = harness.render_once();
-        let later = harness.render("saved-list-first");
-        assert!(first == later);
+        // After a second the window says that the launch takes long.
+        let later = harness.render_after(Duration::from_millis(900), "saved-list-first");
+        let differs = first.iter().zip(&later).position(|(a, b)| a != b);
+        assert_eq!(differs, None, "the first pixel that differs");
     }
 
     #[test]
