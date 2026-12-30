@@ -53,8 +53,8 @@ trait ProfileFiles {
     }
 
     /// The saved mail in the folder `relative`.
-    fn mail(&mut self, _relative: &str) -> Result<MailLookup, SourceError> {
-        Ok(MailLookup::Unavailable)
+    fn mail(&mut self, _relative: &str) -> MailLookup {
+        MailLookup::Unavailable
     }
 }
 
@@ -67,11 +67,13 @@ enum MailLookup {
     Unavailable,
 }
 
-fn mail_lookup(scan: Result<MailSource, SourceError>) -> Result<MailLookup, SourceError> {
+/// A folder that can't be read costs the import neither the profile's accounts
+/// nor its other mail, so it is kept as a store that may miss mail.
+fn mail_lookup(scan: Result<MailSource, SourceError>) -> MailLookup {
     match scan {
-        Ok(mail) => Ok(MailLookup::Found(mail)),
-        Err(SourceError::NoMail) => Ok(MailLookup::Empty),
-        Err(error) => Err(error),
+        Ok(mail) => MailLookup::Found(mail),
+        Err(SourceError::NoMail) => MailLookup::Empty,
+        Err(_) => MailLookup::Found(MailSource::out_of_reach()),
     }
 }
 
@@ -118,19 +120,19 @@ impl ProfileFiles for DirectoryFiles {
         Some(self.file(relative)?.metadata().ok()?.len())
     }
 
-    fn mail(&mut self, relative: &str) -> Result<MailLookup, SourceError> {
+    fn mail(&mut self, relative: &str) -> MailLookup {
         let Some(relative) = safe_relative(relative) else {
-            return Ok(MailLookup::Empty);
+            return MailLookup::Empty;
         };
         let folder = match self.root.join(relative).canonicalize() {
             Ok(folder) => folder,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(MailLookup::Empty);
+                return MailLookup::Empty;
             }
-            Err(error) => return Err(SourceError::Unreadable(error.to_string())),
+            Err(_) => return MailLookup::Found(MailSource::out_of_reach()),
         };
         if !folder.starts_with(&self.root) {
-            return Ok(MailLookup::Unavailable);
+            return MailLookup::Unavailable;
         }
         mail_lookup(crate::mail_import::scan_folder(&folder))
     }
@@ -193,9 +195,9 @@ impl<R: Read + std::io::Seek> ProfileFiles for ZipFiles<R> {
         Some(self.entry(relative)?.size())
     }
 
-    fn mail(&mut self, relative: &str) -> Result<MailLookup, SourceError> {
+    fn mail(&mut self, relative: &str) -> MailLookup {
         let Some(relative) = safe_relative(relative) else {
-            return Ok(MailLookup::Unavailable);
+            return MailLookup::Unavailable;
         };
         let folder = relative
             .components()
@@ -383,7 +385,7 @@ fn inventory(prefs: &Prefs, files: &mut dyn ProfileFiles) -> Result<ImportInvent
         if let Some(kind) = other {
             let label = label.unwrap_or_default();
             if kind == OtherEntryKind::LocalFolders {
-                match mail_of(prefs, server, files)? {
+                match mail_of(prefs, server, files) {
                     MailLookup::Found(found) => {
                         mail.push(MailStore {
                             account: None,
@@ -428,7 +430,7 @@ fn inventory(prefs: &Prefs, files: &mut dyn ProfileFiles) -> Result<ImportInvent
             (incoming.protocol == ServerProtocol::Pop3).then(|| pop3_retention(prefs, server));
         // What a POP3 account downloaded exists only in the profile.
         if incoming.protocol == ServerProtocol::Pop3
-            && let MailLookup::Found(found) = mail_of(prefs, server, files)?
+            && let MailLookup::Found(found) = mail_of(prefs, server, files)
         {
             mail.push(MailStore {
                 account: Some(key.clone()),
@@ -474,11 +476,7 @@ fn inventory(prefs: &Prefs, files: &mut dyn ProfileFiles) -> Result<ImportInvent
 
 /// The mail a server keeps in the profile, found through the folder its
 /// `directory-rel`, or else `directory`, names.
-fn mail_of(
-    prefs: &Prefs,
-    server: &str,
-    files: &mut dyn ProfileFiles,
-) -> Result<MailLookup, SourceError> {
+fn mail_of(prefs: &Prefs, server: &str, files: &mut dyn ProfileFiles) -> MailLookup {
     let relative = prefs
         .string(&format!("mail.server.{server}.directory-rel"))
         .and_then(|path| path.strip_prefix("[ProfD]"))
@@ -490,7 +488,7 @@ fn mail_of(
         });
     match relative {
         Some(relative) => files.mail(&relative),
-        None => Ok(MailLookup::Unavailable),
+        None => MailLookup::Unavailable,
     }
 }
 

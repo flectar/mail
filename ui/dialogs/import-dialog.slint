@@ -143,7 +143,7 @@ export global AccountImport {
     in property <int> mail-progress-count;
     in property <bool> stopping;
     // too-many-files | unreadable | too-large | unknown-format | malformed | unsupported-version
-    // | no-accounts | no-mail | multiple-profiles | not-a-profile
+    // | no-accounts | no-mail | no-mail-in-reach | multiple-profiles | not-a-profile
     // | network-profile | restore-failed | restore-incomplete | failed | mail-failed
     in property <string> error-code;
     in property <string> error-detail;
@@ -235,6 +235,8 @@ global ImportText {
         if code == "unsupported-version" { return @tr("This settings format (version {}) is not supported.", detail); }
         if code == "no-accounts" { return @tr("The settings contain no mail accounts."); }
         if code == "no-mail" { return @tr("No mail was found in this folder."); }
+        // Some folders or files of what was chosen could not be opened, were nested too deep, or were too many.
+        if code == "no-mail-in-reach" { return @tr("No mail was found, but not everything here could be looked through. Choose the folder or file the mail is in."); }
         if code == "multiple-profiles" { return @tr("This folder contains several Thunderbird profiles. Choose the profile folder inside it that you want to import."); }
         if code == "not-a-profile" { return @tr("This folder is not a Thunderbird profile. Choose the folder that contains prefs.js."); }
         if code == "network-profile" { return @tr("This Thunderbird profile is on a network location. Choose the profile folder itself to import it."); }
@@ -249,7 +251,7 @@ global ImportText {
         if code == "restore-incomplete" { return @tr("Backup partly restored"); }
         if code == "restore-failed" || code == "failed" { return @tr("Could not import accounts"); }
         if code == "mail-failed" { return @tr("Could not import all the mail"); }
-        if code == "no-mail" { return @tr("No mail found"); }
+        if code == "no-mail" || code == "no-mail-in-reach" { return @tr("No mail found"); }
         return @tr("Could not read your selection");
     }
 

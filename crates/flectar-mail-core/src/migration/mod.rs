@@ -68,10 +68,6 @@ pub enum SourceError {
     Unreadable(String),
     #[error("the file is larger than the {} MB limit", MAX_SOURCE_BYTES / 1024 / 1024)]
     TooLarge,
-    #[error("mail paths exceed {0} levels. Import the nested folders separately.")]
-    MailTooDeep(usize),
-    #[error("the mail source has more than {0} entries. Split it into smaller imports.")]
-    TooManyMailEntries(usize),
     #[error("the file is not a supported settings export")]
     UnknownFormat,
     #[error("the {format} settings are damaged: {reason}")]
@@ -98,6 +94,8 @@ pub enum SourceError {
     /// mail in it.
     #[error("no saved mail was found")]
     NoMail,
+    #[error("no mail was found in the part that could be looked through")]
+    NoMailInReach,
 }
 
 pub fn detect(bytes: &[u8]) -> Option<DetectedFormat> {
