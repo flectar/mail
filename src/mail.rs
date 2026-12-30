@@ -8612,6 +8612,11 @@ mod tests {
             can_delete: true,
             mail_rights: Default::default(),
         };
+        // A leading or trailing space can identify a different sibling.
+        for name in [" Work", "Work ", "Work"] {
+            let path = format!("Projects/{name}");
+            assert_eq!(super::folder_label(&folder(25, Some(20), &path, &path)), name);
+        }
         let folders = vec![
             folder(30, None, "Zeta", "Zeta"),
             folder(23, Some(20), "beta", "Projects/beta"),
