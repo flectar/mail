@@ -12481,6 +12481,10 @@ impl Core {
             attachment_cache_dir(&self.db, &self.paths, account_id, message_id, attachment_id)
                 .await?;
         let writing = self.attachment_cache.writing().await;
+        let dir = self
+            .attachment_cache
+            .folder_for(attachment_id, dir, &safe_name)
+            .await?;
         tokio::fs::create_dir_all(&dir).await?;
         let path = dir.join(&safe_name);
         // Defense in depth: `attachment_file_name` guarantees a single path

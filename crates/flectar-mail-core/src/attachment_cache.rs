@@ -1,7 +1,7 @@
 //! The folders of the files taken out of messages, one for each attachment
-//! ([`Paths::attachments_dir`]). An attachment's folder goes once its row is
-//! gone, with its message or alone, whatever deleted it: the mail store tells
-//! of each such row after its deletion is committed. A message that moves, or
+//! ([`attachments_dir`]). An attachment's folder goes once its row is gone,
+//! with its message or alone, whatever deleted it: the mail store tells of
+//! each such row after its deletion is committed. A message that moves, or
 //! waits in Trash, keeps its rows and so its files.
 //!
 //! A file that is being saved or belongs to a message being written is held
@@ -10,20 +10,24 @@
 //! after a start.
 //!
 //! Only folders named by a number are looked at. The files of drafts
-//! ([`Paths::draft_cache_dir`]) and of searches on a server have folders of
-//! other names, and rules of their own.
+//! ([`draft_cache_dir`]) and of searches on a server have folders of other
+//! names, and rules of their own.
+//!
+//! [`attachments_dir`]: crate::config::Paths::attachments_dir
+//! [`draft_cache_dir`]: crate::config::Paths::draft_cache_dir
 
 use crate::Core;
-use crate::config::Paths;
 use crate::error::{CoreError, Result};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// How long after the accounts have started the folders are looked through,
 /// so the first sync comes first.
 const LOOK_AFTER: Duration = Duration::from_secs(2 * 60);
+/// Where a file goes whose place is taken by one still in use.
+const NEXT_FOLDER: &str = "new";
 /// How many attachments are looked up at once.
 const AT_ONCE: usize = 200;
 
@@ -59,6 +63,26 @@ impl AttachmentCache {
     /// told of it.
     pub(crate) async fn writing(&self) -> tokio::sync::RwLockReadGuard<'_, ()> {
         self.changing.read().await
+    }
+
+    /// The folder for a file of attachment `id` named `name`, `folder` as a
+    /// rule. While the attachment is held, a file of that name there can be
+    /// one of a deleted attachment that had the same number, and is in use:
+    /// the new one goes to a folder of its own below. Called while
+    /// [`writing`](Self::writing).
+    pub(crate) async fn folder_for(
+        &self,
+        id: i64,
+        mut folder: PathBuf,
+        name: &str,
+    ) -> std::io::Result<PathBuf> {
+        let is_held = self.held().by.contains_key(&id);
+        if is_held {
+            while tokio::fs::try_exists(folder.join(name)).await? {
+                folder.push(NEXT_FOLDER);
+            }
+        }
+        Ok(folder)
     }
 
     /// Has the folder of attachment `id` removed if its row is gone.
@@ -164,14 +188,21 @@ impl Core {
     /// Removes the folders of those of `ids` that no attachment has a file
     /// in. One that is held waits for its last hold.
     async fn remove_attachment_folders(&self, ids: Vec<i64>) {
+        if ids.is_empty() {
+            return;
+        }
+        let root = self.paths.attachments_root();
+        let accounts = tokio::task::spawn_blocking(move || numbered_folders(&root))
+            .await
+            .unwrap_or_default();
         for ids in ids.chunks(AT_ONCE) {
-            if let Err(error) = self.remove_some_attachment_folders(ids).await {
+            if let Err(error) = self.remove_some_attachment_folders(ids, &accounts).await {
                 tracing::warn!(%error, "files of deleted attachments stay for now");
             }
         }
     }
 
-    async fn remove_some_attachment_folders(&self, ids: &[i64]) -> Result<()> {
+    async fn remove_some_attachment_folders(&self, ids: &[i64], accounts: &[i64]) -> Result<()> {
         let _alone = self.attachment_cache.changing.write().await;
         let asked = serde_json::to_string(ids)?;
         let used = self
@@ -205,8 +236,11 @@ impl Core {
         if unused.is_empty() {
             return Ok(());
         }
-        let paths = self.paths.clone();
-        tokio::task::spawn_blocking(move || remove_folders(&paths, &unused))
+        let folders: Vec<PathBuf> = accounts
+            .iter()
+            .map(|account| self.paths.attachments_dir(*account))
+            .collect();
+        tokio::task::spawn_blocking(move || remove_folders(&folders, &unused))
             .await
             .map_err(|error| CoreError::Other(error.to_string()))
     }
@@ -228,9 +262,8 @@ fn numbered_folders(directory: &Path) -> Vec<i64> {
 
 /// A folder that can't go, as another program has its file open, is left for
 /// the look after the next start.
-fn remove_folders(paths: &Paths, ids: &[i64]) {
-    for account in numbered_folders(&paths.attachments_root()) {
-        let folder = paths.attachments_dir(account);
+fn remove_folders(accounts: &[PathBuf], ids: &[i64]) {
+    for folder in accounts {
         for id in ids {
             if let Err(error) = std::fs::remove_dir_all(folder.join(id.to_string()))
                 && error.kind() != std::io::ErrorKind::NotFound

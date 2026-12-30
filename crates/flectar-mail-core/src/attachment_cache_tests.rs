@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::Paths;
 use crate::db::testutil;
 use crate::models::{ActionKind, ActionTarget, PerformActionArgs};
 use rusqlite::params;
@@ -187,12 +188,13 @@ async fn a_file_in_use_goes_once_nothing_uses_it() {
 }
 
 /// SQLite gives the number of the newest attachment to the next one once it
-/// is deleted.
+/// is deleted, and that one can have the same name.
 #[tokio::test]
 async fn a_new_attachment_with_the_number_of_a_deleted_one_keeps_its_file() {
     let temp = tempfile::tempdir().unwrap();
     let (core, _, message, files) = start(temp.path()).await;
-    let held = core.hold_attachment(files[1].0);
+    let (id, old) = files[1].clone();
+    let held = core.hold_attachment(id);
     delete(&core, message).await;
     gone(&[&files[0].1]).await;
     let (_, next) = core
@@ -208,23 +210,29 @@ async fn a_new_attachment_with_the_number_of_a_deleted_one_keeps_its_file() {
         .await
         .unwrap();
     core.db
-        .write({
-            let id = files[1].0;
-            move |conn| {
-                conn.execute(
-                    "INSERT INTO attachments (id, message_id, filename, size)
-                     VALUES (?1, ?2, 'next.pdf', 4)",
-                    params![id, next],
-                )?;
-                Ok(())
-            }
+        .write(move |conn| {
+            conn.execute(
+                "INSERT INTO attachments (id, message_id, filename, size)
+                 VALUES (?1, ?2, 'photo.jpg', 4)",
+                params![id, next],
+            )?;
+            Ok(())
         })
         .await
         .unwrap();
-    let path = store(&core, next, files[1].0, "next.pdf").await;
+    let path = core
+        .store_attachment_file(id, next, 1, Some("photo.jpg".into()), None, b"next")
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&old).unwrap(), b"file", "it is in use");
+    assert_eq!(std::fs::read(&path).unwrap(), b"next");
+    assert_eq!(core.get_attachment(id).await.unwrap(), path);
     drop(held);
     looked(&core).await;
-    assert!(path.exists());
+    assert_eq!(std::fs::read(&path).unwrap(), b"next");
+    // Both go with the second message.
+    delete(&core, next).await;
+    gone(&[&old, &path.into()]).await;
 }
 
 #[tokio::test]
