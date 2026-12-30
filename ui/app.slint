@@ -385,8 +385,14 @@ export global I18n {
         return @tr("title of a collapsible section in a message" => "Details");
     }
     quoted-text(kind) => {
-        if kind == 1 { return @tr("Quoted text with changes"); }
-        if kind == 2 { return @tr("Quoted text that isn't in this conversation"); }
+        if kind == 1 {
+            // The name of a button that shows the quote below a reply.
+            return @tr("Quoted text with changes");
+        }
+        if kind == 2 {
+            // The name of a button that shows the quote below a reply.
+            return @tr("Quoted text that isn't in this conversation");
+        }
         return @tr("Quoted text");
     }
     no-contact-history() => { return @tr("No conversation history"); }

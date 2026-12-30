@@ -924,11 +924,13 @@ msgctxt "title of a collapsible section in a message"
 msgid "Details"
 msgstr ""
 
+#. The name of a button that shows the quote below a reply.
 #: ui/app.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Quoted text with changes"
 msgstr ""
 
+#. The name of a button that shows the quote below a reply.
 #: ui/app.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Quoted text that isn't in this conversation"
