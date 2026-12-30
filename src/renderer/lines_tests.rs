@@ -124,7 +124,11 @@ fn rows(renderer: &mut GpuEmailRenderer, width: u32, scale: f32) -> Vec<Vec<u8>>
 /// Asserts that both pictures have the same rows in the same order, and that they differ only in
 /// how many empty ones are between the lines, which leaves each line within `shift` of its place.
 fn assert_same_lines(name: &str, a: &[Vec<u8>], b: &[Vec<u8>], shift: usize) {
-    assert_eq!(a.len(), b.len(), "{name}: the height");
+    let (height, other) = (a.len(), b.len());
+    assert!(
+        height.abs_diff(other) <= shift,
+        "{name}: {height} pixels high, not {other}"
+    );
     // Text is darker than the page and the bars beside a quote.
     let has_text = |row: &[u8]| {
         row.as_chunks::<4>()
@@ -221,9 +225,11 @@ fn read_and_copy_the_same(styled: fn(String) -> String, shift: f32) {
         assert!(joined.select_all() && apart.select_all());
         assert_eq!(joined.selected_text(), apart.selected_text(), "{name}");
         assert_eq!(joined.selected_html(), apart.selected_html(), "{name}");
+        // Each block has the ends of its lines after the lines, so the order is another one.
         let rects = |renderer: &GpuEmailRenderer| {
-            let rects = renderer.selection_rects().into_iter();
-            let rects = rects.map(|r| {
+            let mut rects = renderer.selection_rects();
+            rects.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+            let rects = rects.into_iter().map(|r| {
                 let sides = [r.x, r.width].map(|side| (side * 8.0).round() as i32);
                 (sides, [r.y, r.y + r.height])
             });
