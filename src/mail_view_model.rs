@@ -2557,7 +2557,7 @@ pub(super) fn sidebar_badge_text(count: usize) -> String {
 fn icon_domains<'a>(messages: impl IntoIterator<Item = &'a MailMessage>) -> Vec<String> {
     messages
         .into_iter()
-        .filter(|message| !message.in_spam && !message.sender_blocked)
+        .filter(|message| !message.in_spam && !message.unwanted && !message.sender_blocked)
         .map(|message| message.domain.clone())
         .collect()
 }
@@ -3341,6 +3341,7 @@ mod tests {
             in_shared_mailbox: false,
             sender_blocked: false,
             in_spam: false,
+            unwanted: false,
             text_repair: Default::default(),
             invitation: None,
             receipt: None,
@@ -3363,14 +3364,16 @@ mod tests {
     /// A search can list mail in Spam next to other mail.
     #[test]
     fn icons_are_fetched_for_neither_spam_nor_blocked_senders() {
-        let mut rows = [message(1), message(2), message(3)];
-        for (row, domain) in rows.iter_mut().zip(["a.example", "b.example", "c.example"]) {
-            row.domain = domain.into();
+        let domains = ["a.example", "b.example", "c.example", "d.example"];
+        let mut mail = [message(1), message(2), message(3), message(4)];
+        for (message, domain) in mail.iter_mut().zip(domains) {
+            message.domain = domain.into();
         }
-        assert_eq!(icon_domains(&rows), ["a.example", "b.example", "c.example"]);
-        rows[0].in_spam = true;
-        rows[1].sender_blocked = true;
-        assert_eq!(icon_domains(&rows), ["c.example"]);
+        assert_eq!(icon_domains(&mail), domains);
+        mail[0].unwanted = true;
+        mail[1].in_spam = true;
+        mail[2].sender_blocked = true;
+        assert_eq!(icon_domains(&mail), ["d.example"]);
     }
 
     #[test]

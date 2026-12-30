@@ -2631,8 +2631,10 @@ const SEND_STATE_COLS: &str = "
 // paths, and address fields the reader never touches. Besides avoiding large
 // unused text values, the explicit projection keeps decoding independent of
 // the physical table column order.
-fn detail_message_cols() -> String {
-    format!(
+fn detail_message_cols(conn: &Connection) -> Result<String> {
+    let spam = super::folders::ids_with_role(conn, &[roles::SPAM])?;
+    let spam = super::folders::id_list(&spam);
+    Ok(format!(
         "
     m.id AS id, m.thread_id AS thread_id, m.account_id AS account_id,
     m.from_name AS from_name, m.from_addr AS from_addr, m.to_json AS to_json,
@@ -2646,9 +2648,9 @@ fn detail_message_cols() -> String {
     m.sender_verification AS sender_verification, m.is_automated AS is_automated,
     m.receipt_to AS receipt_to, m.receipt_confirm AS receipt_confirm,
     m.receipt_handled AS receipt_handled,
-    EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = 'spam')
-        OR EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
-                   WHERE mf.message_id = m.id AND f.role = 'spam') AS in_spam,
+    COALESCE(m.folder_id IN ({spam}), 0)
+        OR EXISTS (SELECT 1 FROM message_folders mf
+                   WHERE mf.message_id = m.id AND +mf.folder_id IN ({spam})) AS in_spam,
     EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = 'drafts')
         AS in_drafts,
     EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = 'trash')
@@ -2663,7 +2665,7 @@ fn detail_message_cols() -> String {
     {READ_WHOLE} AS read_whole,
     {} AS text_repair",
         super::text_readings::STATE_COLUMN
-    )
+    ))
 }
 
 /// The columns [`attachment_meta_from_row`] reads, of the attachments
@@ -2735,7 +2737,7 @@ pub fn in_folder_for_export(conn: &Connection, folder_id: i64) -> Result<Vec<Exp
 }
 
 pub fn detail(conn: &Connection, id: i64) -> Result<MessageDetail> {
-    let columns = detail_message_cols();
+    let columns = detail_message_cols(conn)?;
     let sql = format!(
         "SELECT {columns}, b.text_body, b.html_body, {SEND_STATE_COLS}
          FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id
@@ -2893,7 +2895,7 @@ pub fn agent_folder_ids(conn: &Connection, message_id: i64) -> Result<Vec<i64>> 
 }
 
 pub fn list_for_thread(conn: &Connection, thread_id: i64) -> Result<Vec<MessageDetail>> {
-    let columns = detail_message_cols();
+    let columns = detail_message_cols(conn)?;
     let sql = format!(
         "SELECT {columns}, b.text_body, b.html_body, {SEND_STATE_COLS}
          FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id
@@ -2938,7 +2940,7 @@ pub fn list_for_thread(conn: &Connection, thread_id: i64) -> Result<Vec<MessageD
 /// attachment rows. The reader uses this for its virtualized thread timeline
 /// and loads only the expanded message body separately.
 pub fn list_outline_for_thread(conn: &Connection, thread_id: i64) -> Result<Vec<MessageDetail>> {
-    let columns = detail_message_cols();
+    let columns = detail_message_cols(conn)?;
     let sql = format!(
         "SELECT {columns}, NULL AS text_body, NULL AS html_body, {SEND_STATE_COLS}
          FROM messages m

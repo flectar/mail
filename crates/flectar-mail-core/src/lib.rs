@@ -26785,7 +26785,7 @@ mod read_receipt_answer_tests {
     #[tokio::test]
     async fn spam_lists_and_requests_back_to_the_account_ask_for_nothing() {
         let (_temp, core) = core_with_identity().await;
-        let (own, spam, automated) = core
+        let (own, spam, inside, automated) = core
             .db
             .write(|conn| {
                 let own = seed_request(conn, "ME@test.dev", false);
@@ -26795,13 +26795,20 @@ mod read_receipt_answer_tests {
                     [],
                 )?;
                 conn.execute("UPDATE messages SET folder_id = 2 WHERE id = ?1", [spam])?;
+                let inside = seed_request(conn, "ana@example.com", false);
+                conn.execute(
+                    "INSERT INTO folders (id, account_id, path, parent_id)
+                     VALUES (3, 1, 'Junk/2026', 2)",
+                    [],
+                )?;
+                conn.execute("UPDATE messages SET folder_id = 3 WHERE id = ?1", [inside])?;
                 let automated = seed_request(conn, "ana@example.com", false);
                 conn.execute("UPDATE messages SET is_automated = 1 WHERE id = ?1", [automated])?;
-                Ok((own, spam, automated))
+                Ok((own, spam, inside, automated))
             })
             .await
             .unwrap();
-        for id in [own, spam, automated] {
+        for id in [own, spam, inside, automated] {
             let detail = core
                 .db
                 .read(move |conn| repo::messages::detail(conn, id))

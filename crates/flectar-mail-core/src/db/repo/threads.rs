@@ -436,7 +436,7 @@ fn find_places<T>(
         return Ok(());
     }
     let found = conn
-        .prepare_cached(&places_sql(grouping))?
+        .prepare_cached(&places_sql(conn, grouping)?)?
         .query_map(params![serde_json::to_string(&ids)?], |row| {
             let in_trash = match (row.get(1)?, row.get(2)?) {
                 (false, _) => InTrash::None,
@@ -469,7 +469,8 @@ fn find_places<T>(
 }
 
 /// The statement of [`find_places`], which takes the ids of the rows.
-fn places_sql(grouping: MailGrouping) -> String {
+fn places_sql(conn: &Connection, grouping: MailGrouping) -> Result<String> {
+    let spam = super::folders::ids_with_role(conn, &[crate::models::roles::SPAM])?;
     // A draft stays in Drafts. Other mail there goes when it is chosen itself.
     let (key, in_drafts) = match grouping {
         MailGrouping::Conversations => ("thread_id", ""),
@@ -487,7 +488,7 @@ fn places_sql(grouping: MailGrouping) -> String {
     // account has it start from the rows and not from the accounts: with the
     // statistics of a store that was empty at the launch, as after a first
     // sync, it read all mail of an account for one row.
-    format!(
+    Ok(format!(
         "SELECT m.{key},
                 MAX(home.role IS 'trash' OR {in_trash}) AS thrown_away,
                 MAX(home.id IS NOT NULL AND home.role IS NOT 'trash'
@@ -508,7 +509,9 @@ fn places_sql(grouping: MailGrouping) -> String {
                 MIN(m.is_draft AND (home.role IS 'drafts' OR home.role IS 'trash'))
                     AND MAX(home.role IS 'drafts') AS unsent,
                 MAX(a.mail_protocol = 'gmail') AS uses_labels,
-                MAX(home.role IS 'spam' OR {in_spam} OR EXISTS
+                MAX(COALESCE(home.id IN ({spam}), 0) OR EXISTS
+                    (SELECT 1 FROM message_folders mf
+                     WHERE mf.message_id = m.id AND +mf.folder_id IN ({spam})) OR EXISTS
                     (SELECT 1 FROM blocked_senders b
                      WHERE b.address = LOWER(m.from_addr))) AS unwanted
          FROM messages m
@@ -517,13 +520,13 @@ fn places_sql(grouping: MailGrouping) -> String {
          WHERE m.{key} IN (SELECT value FROM json_each(?1))
          GROUP BY m.{key}",
         in_trash = filed("= 'trash'"),
-        in_spam = filed("= 'spam'"),
+        spam = super::folders::id_list(&spam),
         not_in_trash = filed("IS NOT 'trash'"),
         in_inbox = filed("= 'inbox'"),
         own = super::folders::own_sql(),
         put_away = filed("IN ('trash', 'spam')"),
         archived = super::folders::ARCHIVED,
-    )
+    ))
 }
 
 /// Reads the details of every row in a JSON list of ids at once. SQLite takes
@@ -2272,7 +2275,7 @@ mod tests {
             ),
         ] {
             let ids: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new("[7]")];
-            let plan = query_plan(&conn, (places_sql(grouping), ids)).unwrap();
+            let plan = query_plan(&conn, (places_sql(&conn, grouping).unwrap(), ids)).unwrap();
             assert!(
                 plan.iter().any(|step| step == found),
                 "{grouping:?}: {plan:?}"
@@ -2450,7 +2453,8 @@ mod tests {
         crate::db::testutil::seed_account(&conn);
         conn.execute_batch(
             "INSERT INTO folders (id, account_id, path, role) VALUES
-             (2, 1, 'Spam', 'spam'), (3, 1, 'Project', NULL);",
+             (2, 1, 'Spam', 'spam'), (3, 1, 'Project', NULL);
+             INSERT INTO folders (id, account_id, path, parent_id) VALUES (4, 1, 'Spam/2026', 2);",
         )
         .unwrap();
         let (thread, first) =
@@ -2468,6 +2472,11 @@ mod tests {
             let rows = get_summaries(&conn, &[thread]).unwrap();
             assert_eq!(rows[0].unwanted, row.unwanted);
             let messages = get_message_summaries(&conn, &[first, second]).unwrap();
+            // The open message says the same of Spam.
+            let detail = |id| super::super::messages::detail(&conn, id).unwrap();
+            let blocked = detail(first).sender_blocked;
+            assert_eq!(messages[0].unwanted, detail(first).in_spam || blocked);
+            assert_eq!(messages[1].unwanted, detail(second).in_spam);
             [row.unwanted, messages[0].unwanted, messages[1].unwanted]
         };
         let file = |folder: i64, labels: &[i64]| {
@@ -2483,6 +2492,11 @@ mod tests {
         assert_eq!(unwanted(), [true, false, true]);
         // Its home is a label, and Spam is another.
         file(3, &[3, 2]);
+        assert_eq!(unwanted(), [true, false, true]);
+        // So is a folder inside Spam, as a home and as a label.
+        file(4, &[4]);
+        assert_eq!(unwanted(), [true, false, true]);
+        file(3, &[3, 4]);
         assert_eq!(unwanted(), [true, false, true]);
         file(3, &[3]);
         assert_eq!(unwanted(), [false; 3]);
