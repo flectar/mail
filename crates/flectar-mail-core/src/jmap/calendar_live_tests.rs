@@ -1107,7 +1107,7 @@ mod reminders {
             at,
             until,
         };
-        calendars::acknowledge(&ctx.calendar_db, c, connection, &row, &queued)
+        calendars::acknowledge(&ctx.calendar_db, &ctx.bus, c, connection, &row, &queued)
             .await
             .unwrap()
     }
@@ -1120,7 +1120,7 @@ mod reminders {
         minutes: &[i64],
     ) -> bool {
         let row = event_row(ctx, id).await;
-        calendars::remind(&ctx.calendar_db, c, connection, &row, minutes)
+        calendars::remind(&ctx.calendar_db, &ctx.bus, c, connection, &row, minutes)
             .await
             .unwrap()
     }

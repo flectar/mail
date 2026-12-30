@@ -226,7 +226,7 @@ async fn put_row(
         }
         if answers_alone(push, row) {
             let refused = Refused::Conflict(resp.status, &server);
-            return answers_refused(db, account_id, push, row, &href_path, refused).await;
+            return answers_refused(db, bus, account_id, push, row, &href_path, refused).await;
         }
         return resolve_conflict(db, bus, account_id, calendar_id, &href_path, row, server).await;
     }
@@ -239,7 +239,7 @@ async fn put_row(
             && !(matches!(resp.status, 404 | 410) && is_away(t, calendar).await?)
         {
             let refused = Refused::Status(resp.status);
-            return answers_refused(db, account_id, push, row, &href_path, refused).await;
+            return answers_refused(db, bus, account_id, push, row, &href_path, refused).await;
         }
         return Err(super::err(format!("HTTP {}", resp.status)));
     }
@@ -353,6 +353,7 @@ enum Refused<'a> {
 /// [`resolve_conflict`]).
 async fn answers_refused(
     db: &Db,
+    bus: &EventBus,
     account_id: i64,
     push: &PendingPush,
     row: &SyncRow,
@@ -381,12 +382,13 @@ async fn answers_refused(
     }
     let (calendar_id, href) = (push.calendar.id, href.to_owned());
     let (row, heard) = (row.clone(), push.answers.clone());
-    let newer = db
+    let (newer, deleted) = db
         .write(move |conn| {
             let tx = conn.transaction()?;
+            let mut deleted = Vec::new();
             let newer = match then {
                 Then::Remove => {
-                    repo::calendar::take_removal(&tx, &row, calendar_id, &href)?;
+                    deleted = repo::calendar::take_removal(&tx, &row, calendar_id, &href)?;
                     None
                 }
                 Then::Take { etag, copy } => repo::calendar::take_copy(
@@ -405,9 +407,10 @@ async fn answers_refused(
                 }
             };
             tx.commit()?;
-            Ok(newer)
+            Ok((newer, deleted))
         })
         .await?;
+    super::gone_dates::tell_deleted(bus, deleted);
     Ok(newer.map_or(Put::Done, |newer| Put::Answered(Box::new(newer))))
 }
 
@@ -551,8 +554,8 @@ pub(crate) async fn put_color(t: &dyn Transport, url: &str, color: &str) -> Resu
 ///
 /// When the copy changed on the server meanwhile, the next pull brings it
 /// and the change is written into that version when it is tried again. A
-/// copy gone from the server has nothing to change. One without that
-/// occurrence any more fails here, unless a conflict copy has it (see
+/// change of a copy gone from the server waits for the pull that finds it
+/// gone and keeps the date. One without that occurrence any more fails here, unless a conflict copy has it (see
 /// [`super::gone_dates`]).
 pub(crate) async fn put_occurrence(
     db: &Db,
@@ -581,7 +584,7 @@ pub(crate) async fn put_occurrence(
     match resp.status {
         200..=299 => {}
         404 | 410 if is_away(t, calendar).await? => return Err(CoreError::Offline),
-        404 | 410 => return Ok(false),
+        404 | 410 => return queued.series_gone(),
         _ => return Err(super::err(format!("PUT: HTTP {}", resp.status))),
     }
     if resp.etag.is_none()
@@ -2423,6 +2426,55 @@ mod tests {
         assert!(methods(&t).is_empty());
     }
 
+    /// The date of a series changed here stays when an answer finds the series
+    /// gone (#2059).
+    #[tokio::test]
+    async fn an_answer_to_a_series_removed_meanwhile_leaves_the_dates_changed_here() {
+        let (db, _dir) = seed_db().await;
+        let bus = EventBus::new();
+        let id = answered_by_mail(&db, "ACCEPTED").await;
+        db.write(move |c| {
+            c.execute(
+                "UPDATE calendar_events SET rrule = 'FREQ=DAILY;COUNT=3',
+                     ical_raw = replace(ical_raw, 'END:VEVENT',
+                         'RRULE:FREQ=DAILY;COUNT=3' || char(13, 10) || 'END:VEVENT')
+                 WHERE id = ?1",
+                [id],
+            )?;
+            let occurrence = repo::calendar::get(c, id)?.unwrap().starts_at;
+            let payload = serde_json::json!({
+                "eventId": id, "occurrence": occurrence, "at": 1,
+                "change": {"summary": "Outside"},
+            });
+            let kind = crate::caldav::task::OCCURRENCE_KIND;
+            repo::actions::enqueue(c, 1, kind, None, None, &payload, None)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let gone = DavResponse {
+            status: 404,
+            ..Default::default()
+        };
+        let t = MockTransport::new(vec![put_answer(412), gone]);
+        let mut told = bus.subscribe();
+        assert!(push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap());
+        assert_eq!(methods(&t), ["PUT", "GET"]);
+        assert!(matches!(
+            told.try_recv(),
+            Ok(CoreEvent::ChangedSeriesDeleted { event_id, .. }) if event_id == id
+        ));
+        let titles: Vec<String> = db
+            .read(|c| {
+                Ok(c.prepare("SELECT summary FROM calendar_events")?
+                    .query_map([], |row| row.get(0))?
+                    .collect::<rusqlite::Result<_>>()?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(titles, ["Outside (conflict copy)"]);
+    }
+
     #[tokio::test]
     async fn answers_the_server_refuses_stay_here() {
         let (db, _dir) = seed_db().await;
@@ -3449,23 +3501,26 @@ mod tests {
         assert_eq!(kept.ical_raw.as_deref(), Some(body.as_str()));
 
         // Changed on the server meanwhile: tried again once the pull brings
-        // that version. Gone from it: nothing to change.
-        // While its calendar isn't found either, it waits.
-        for (answers, changed) in [
-            (vec![412], None),
-            (vec![404, 403], Some(false)),
-            (vec![404, 404], None),
-            (vec![410, 410], None),
+        // that version. Gone from it: a change waits for the pull that keeps
+        // its date, and a deletion has nothing left to do. While its calendar
+        // isn't found either, both wait.
+        let deleted = QueuedOccurrence {
+            change: None,
+            ..moved.clone()
+        };
+        for (queued, answers, waits, ended) in [
+            (&moved, vec![412], false, None),
+            (&moved, vec![404, 403], true, None),
+            (&moved, vec![404, 404], true, None),
+            (&moved, vec![410, 410], true, None),
+            (&deleted, vec![404, 403], false, Some(false)),
+            (&deleted, vec![404, 404], true, None),
         ] {
             let t = MockTransport::new(answers.iter().copied().map(put_answer).collect());
-            let outcome = put_occurrence(&db, &t, &kept, &calendar, &moved).await;
-            let waits = matches!(outcome, Err(CoreError::Offline));
-            assert_eq!(
-                waits,
-                answers.len() == 2 && changed.is_none(),
-                "{answers:?}"
-            );
-            assert_eq!(outcome.ok(), changed, "{answers:?}");
+            let outcome = put_occurrence(&db, &t, &kept, &calendar, queued).await;
+            let offline = matches!(outcome, Err(CoreError::Offline));
+            assert_eq!(offline, waits, "{answers:?}");
+            assert_eq!(outcome.ok(), ended, "{answers:?}");
         }
         assert_eq!(
             db.read(move |c| repo::calendar::sync_row_for(c, id))
@@ -3482,10 +3537,6 @@ mod tests {
             status: 204,
             ..Default::default()
         }]);
-        let deleted = QueuedOccurrence {
-            change: None,
-            ..moved
-        };
         assert!(
             put_occurrence(&db, &t, &kept, &calendar, &deleted)
                 .await

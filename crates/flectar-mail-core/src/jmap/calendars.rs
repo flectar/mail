@@ -16,6 +16,7 @@ use super::methods::{
     set_answer, set_limits, state_after, strings, text, took,
 };
 use crate::caldav::discovery::Scheduling;
+use crate::caldav::gone_dates;
 use crate::caldav::push::{build_put_body, keep_conflict_copy, push_failure};
 use crate::caldav::route::PendingPush;
 use crate::caldav::sync::Synced;
@@ -621,6 +622,7 @@ pub(crate) async fn sync(
     };
     let mut source = Source {
         db,
+        bus,
         c,
         remote: &remote,
         page: page_size(c),
@@ -934,9 +936,14 @@ pub(crate) async fn change_occurrence(
     }) else {
         return Err(CoreError::Offline);
     };
-    // An event the server no longer has has no occurrences to change.
+    // An event the server no longer has has no occurrences to change. Nor does
+    // one it only has single occurrences of.
     let Some((remote_id, object, current)) = events.series else {
-        return Ok(false);
+        return if events.ids.is_empty() {
+            queued.series_gone()
+        } else {
+            Ok(false)
+        };
     };
     let current = current.ok_or_else(unreadable)?;
     let Some(copy) = queued.applied(&current, &row.ical_uid, false) else {
@@ -989,7 +996,7 @@ pub(crate) async fn change_occurrence(
             }
             Some(error) => {
                 return match error["type"].as_str() {
-                    Some("notFound") => Ok(false),
+                    Some("notFound") => queued.series_gone(),
                     _ => Err(CoreError::Jmap(reason(error))),
                 };
             }
@@ -1030,7 +1037,7 @@ pub(crate) async fn change_occurrence(
     if told {
         bus.emit(CoreEvent::CalendarMailOwed);
     }
-    read_back(db, c, &remote, connection, "a changed occurrence").await?;
+    read_back(db, bus, c, &remote, connection, "a changed occurrence").await?;
     Ok(true)
 }
 
@@ -1199,6 +1206,7 @@ fn changed_again(date: &QueuedOccurrence, later: &[Option<QueuedOccurrence>]) ->
 /// nothing new shows. The next sync brings it when the pull fails.
 async fn read_back(
     db: &Db,
+    bus: &EventBus,
     c: &ConnectedClient,
     remote: &str,
     connection: JmapConnection,
@@ -1207,6 +1215,7 @@ async fn read_back(
     let account_id = connection.account_id;
     let source = Source {
         db,
+        bus,
         c,
         remote,
         page: page_size(c),
@@ -1349,7 +1358,7 @@ pub(crate) async fn answer(
         bus.emit(CoreEvent::CalendarMailOwed);
     }
     // Another answer waiting goes next in the state the answer left.
-    read_back(db, c, &remote, connection, "an answered invitation").await
+    read_back(db, bus, c, &remote, connection, "an answered invitation").await
 }
 
 /// Gives the server of the connection `connection_id` the reminders chosen
@@ -1363,6 +1372,7 @@ pub(crate) async fn answer(
 /// (see [`per_user_target`]).
 pub(crate) async fn remind(
     db: &Db,
+    bus: &EventBus,
     c: &ConnectedClient,
     connection_id: i64,
     row: &SyncRow,
@@ -1399,7 +1409,7 @@ pub(crate) async fn remind(
     if !changes::per_user_only(&patch, &target.server) {
         return Err(CoreError::Jmap(REMINDERS_APART.into()));
     }
-    set_per_user(db, c, target, patch, "chosen reminders").await
+    set_per_user(db, bus, c, target, patch, "chosen reminders").await
 }
 
 /// Tells the server of the connection `connection_id` that a reminder of
@@ -1410,6 +1420,7 @@ pub(crate) async fn remind(
 /// has: the dismissal stays on this device (see [`per_user_target`]).
 pub(crate) async fn acknowledge(
     db: &Db,
+    bus: &EventBus,
     c: &ConnectedClient,
     connection_id: i64,
     row: &SyncRow,
@@ -1426,7 +1437,7 @@ pub(crate) async fn acknowledge(
     let Some(patch) = alerts::acknowledgement(&target.server, &target.in_effect, &ack) else {
         return Ok(false);
     };
-    set_per_user(db, c, target, patch, "a dismissed reminder").await
+    set_per_user(db, bus, c, target, patch, "a dismissed reminder").await
 }
 
 /// Why chosen reminders don't go up.
@@ -1522,6 +1533,7 @@ async fn per_user_target(
 /// event it no longer has, nor one it forbids, which stays on this device.
 async fn set_per_user(
     db: &Db,
+    bus: &EventBus,
     c: &ConnectedClient,
     target: PerUserTarget,
     mut patch: Map<String, Value>,
@@ -1560,7 +1572,7 @@ async fn set_per_user(
             _ => Err(CoreError::Jmap(reason(error))),
         };
     }
-    read_back(db, c, &target.remote, target.connection, what).await?;
+    read_back(db, bus, c, &target.remote, target.connection, what).await?;
     Ok(true)
 }
 
@@ -2173,6 +2185,7 @@ fn uploaded(conn: &Connection, push: &PendingPush, remote_id: &str, body: &str) 
 
 struct Source<'a> {
     db: &'a Db,
+    bus: &'a EventBus,
     c: &'a ConnectedClient,
     remote: &'a str,
     page: usize,
@@ -2877,16 +2890,20 @@ impl Source<'_> {
                     .db
                     .write(move |conn| {
                         let tx = conn.transaction()?;
-                        let settled = repo::jmap_calendars::prune(&tx, &connection, &listed)?;
+                        let mut settled = repo::jmap_calendars::prune(&tx, &connection, &listed)?;
                         repo::jmap_calendars::set_event_state(&tx, connection.id, Some(&state))?;
                         // Events a switch from CalDAV handed over that no
                         // listed event took are gone from the server.
-                        let gone = repo::jmap_calendars::settle_switched(&tx, connection.id)?;
+                        let (gone, deleted) =
+                            repo::jmap_calendars::settle_switched(&tx, connection.id)?;
                         tx.commit()?;
-                        Ok(settled.changed || gone)
+                        settled.changed |= gone;
+                        settled.deleted.extend(deleted);
+                        Ok(settled)
                     })
                     .await?;
-                return Ok(changed || pruned);
+                gone_dates::tell_deleted(self.bus, pruned.deleted);
+                return Ok(changed || pruned.changed);
             }
         }
         Err(CoreError::Jmap(format!(
@@ -2926,7 +2943,8 @@ impl Source<'_> {
             return Ok(Settled::default());
         }
         let connection = self.connection.clone();
-        self.db
+        let mut settled = self
+            .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
                 let settled = repo::jmap_calendars::put_events(
@@ -2942,7 +2960,9 @@ impl Source<'_> {
                 tx.commit()?;
                 Ok(settled)
             })
-            .await
+            .await?;
+        gone_dates::tell_deleted(self.bus, std::mem::take(&mut settled.deleted));
+        Ok(settled)
     }
 }
 

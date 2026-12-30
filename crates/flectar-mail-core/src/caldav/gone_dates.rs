@@ -2,7 +2,8 @@
 //! moved it to another day meanwhile. No server can take such a change, so
 //! the date stays as an event of its own that only this device has, like the
 //! user's side of any other conflict (see
-//! [`keep_conflict_copy`](super::push::keep_conflict_copy)).
+//! [`keep_conflict_copy`](super::push::keep_conflict_copy)). So do the dates
+//! changed here of a series that its server deleted.
 
 use std::collections::BTreeMap;
 
@@ -78,34 +79,119 @@ enum Ended {
     Kept,
 }
 
+/// A series its server deleted, of which dates changed here stay in copies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletedSeries {
+    event_id: i64,
+    summary: Option<String>,
+}
+
+/// Keeps the dates changed here of those of `events` that are series, which
+/// go next as their server deleted them, and ends their changes. Those are
+/// changes that wait to go up or failed for good, also ones of dates the
+/// series still had. A date deleted last has nothing to keep. Gives the
+/// series to [`tell_deleted`] of once that is stored.
+pub(crate) fn keep_deleted(conn: &Connection, events: &[i64]) -> Result<Vec<DeletedSeries>> {
+    let mut deleted = Vec::new();
+    for &event_id in events {
+        let dates = open_dates(conn, event_id)?;
+        if dates.is_empty() {
+            continue;
+        }
+        let Some(row) = repo::calendar::sync_row_for(conn, event_id)? else {
+            continue;
+        };
+        let mut kept = false;
+        for (occurrence, date) in dates {
+            if date.last.change.is_some() {
+                let copy = row
+                    .ical_raw
+                    .as_deref()
+                    .and_then(|raw| date.last.apart(raw, &row.ical_uid, row.on_google))
+                    .and_then(|alone| single(&row, occurrence, &alone));
+                let Some(copy) = copy else {
+                    tracing::warn!(event_id, "a changed date of a deleted series can't be kept");
+                    continue;
+                };
+                keep_conflict_copy(conn, &copy)?;
+                kept = true;
+            }
+            date.end(conn)?;
+        }
+        if kept {
+            deleted.push(DeletedSeries {
+                event_id,
+                summary: row.event.summary,
+            });
+        }
+    }
+    Ok(deleted)
+}
+
+/// Tells of the series that [`keep_deleted`] kept dates of.
+pub(crate) fn tell_deleted(bus: &EventBus, deleted: Vec<DeletedSeries>) {
+    for DeletedSeries { event_id, summary } in deleted {
+        tracing::warn!(
+            event_id,
+            "the server deleted a series with dates changed here"
+        );
+        bus.emit(CoreEvent::ChangedSeriesDeleted { event_id, summary });
+    }
+}
+
+/// The open changes of one date.
+struct OpenDate {
+    actions: Vec<i64>,
+    /// The last, with what those before it changed.
+    last: QueuedOccurrence,
+}
+
+impl OpenDate {
+    fn end(self, conn: &Connection) -> Result<()> {
+        for action in self.actions {
+            repo::actions::set_state(conn, action, "done", None)?;
+        }
+        Ok(())
+    }
+}
+
+/// The dates of the series `event_id` with changes that wait to go up or
+/// failed for good, by the occurrences they were.
+fn open_dates(conn: &Connection, event_id: i64) -> Result<BTreeMap<i64, OpenDate>> {
+    let mut dates: BTreeMap<i64, (Vec<i64>, Vec<QueuedOccurrence>)> = BTreeMap::new();
+    for (action, payload) in repo::actions::open_occurrences(conn, event_id)? {
+        if let Ok(queued) = serde_json::from_value::<QueuedOccurrence>(payload) {
+            let (actions, changes) = dates.entry(queued.occurrence).or_default();
+            actions.push(action);
+            changes.push(queued);
+        }
+    }
+    Ok(dates
+        .into_iter()
+        .filter_map(|(occurrence, (actions, mut changes))| {
+            let last = changes.pop()?.after(changes);
+            Some((occurrence, OpenDate { actions, last }))
+        })
+        .collect())
+}
+
 /// [`keep`] for the dates of the series `row`.
 fn keep_of(tx: &Connection, row: &SyncRow) -> Result<Ended> {
     let Some(raw) = row.ical_raw.as_deref() else {
         return Ok(Ended::None);
     };
-    let mut dates: BTreeMap<i64, Vec<(i64, QueuedOccurrence)>> = BTreeMap::new();
-    for (action, payload) in repo::actions::open_occurrences(tx, row.event.id)? {
-        if let Ok(queued) = serde_json::from_value::<QueuedOccurrence>(payload) {
-            let changes = dates.entry(queued.occurrence).or_default();
-            changes.push((action, queued));
-        }
-    }
     let mut ended = Ended::None;
-    for (occurrence, changes) in dates {
+    for (occurrence, date) in open_dates(tx, row.event.id)? {
         if occurrence_stands(raw, &row.ical_uid, occurrence) {
             continue;
         }
-        let (actions, mut changes): (Vec<_>, Vec<_>) = changes.into_iter().unzip();
-        let Some(last) = changes.pop() else {
-            continue;
-        };
-        let change = last.after(changes);
-        if change.change.is_none() {
+        if date.last.change.is_none() {
             if leaves_out(raw, &row.ical_uid, occurrence) {
                 continue;
             }
             ended = ended.max(Ended::Deleted);
-        } else if let Some(copy) = change
+        } else if let Some(copy) = date
+            .last
             .alone(raw, &row.ical_uid, row.on_google)
             .and_then(|alone| single(row, occurrence, &alone))
         {
@@ -114,9 +200,7 @@ fn keep_of(tx: &Connection, row: &SyncRow) -> Result<Ended> {
         } else {
             continue;
         }
-        for action in actions {
-            repo::actions::set_state(tx, action, "done", None)?;
-        }
+        date.end(tx)?;
     }
     Ok(ended)
 }
