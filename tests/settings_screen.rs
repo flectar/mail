@@ -6,8 +6,8 @@ use flectar_mail::{
     AccountRow, AgentAccess, Ai, AppWindow, CalendarDescription, CalendarEditorCalendars,
     CalendarEditorForm, CalendarEditorTarget, CalendarSubscriptionRow, CalendarSubscriptions,
     ComposerUi, EmailRow, InstalledFonts, LocalizedMessage, MailListEntry, MailListNavigation,
-    MailNavigationTarget, MotionSettings, SearchChoice, SwipeSettings, SystemNotifications, TabRow,
-    TabsUi,
+    MailNavigationTarget, MotionSettings, SearchChoice, SidebarViewsUi, SwipeSettings,
+    SystemNotifications, TabRow, TabsUi,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
@@ -855,6 +855,38 @@ fn phones_choose_what_each_swipe_does() {
     let draw = show(&window, &app);
     draw();
     assert!(!shown(&app, "Swipe left"));
+    app.hide().unwrap();
+}
+
+/// The search in Settings finds the switch for the sidebar's Categories
+/// section, which asks for the change and shows how it is.
+#[test]
+fn a_search_finds_the_switch_for_the_categories_section() {
+    let (app, window) = window(1320, 800);
+    app.on_settings_search_matches(|haystack, query| {
+        haystack
+            .to_lowercase()
+            .contains(&query.trim().to_lowercase())
+    });
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let log = asked.clone();
+    app.global::<SidebarViewsUi>()
+        .on_choose_categories(move |shows| log.borrow_mut().push(shows));
+    let draw = show(&window, &app);
+    app.set_settings_tab("General".into());
+    app.invoke_open_settings();
+    draw();
+    search_settings(&app, "categories section");
+    draw();
+    // A search that finds no card shows them all.
+    assert!(!shown(&app, "Message appearance"));
+    let switch = switch(&app, "Show the Categories section");
+    for (index, shows) in [false, true].into_iter().enumerate() {
+        switch.accessible_action(&AccessibilityAction::Default);
+        draw();
+        assert_eq!(asked.borrow().get(index), Some(&shows));
+        assert_eq!(app.global::<SidebarViewsUi>().get_show_categories(), shows);
+    }
     app.hide().unwrap();
 }
 

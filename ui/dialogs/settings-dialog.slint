@@ -1278,6 +1278,7 @@ export component SettingsDialog inherits Rectangle {
                 + " " + @tr("message list density compact comfortable rows preview lines")
             : card == 4 ? @tr("Sidebar")
                 + " " + @tr("sidebar mailboxes show hide more if not empty starred snoozed sent scheduled archive spam junk trash drafts")
+                + " " + @tr("Show the Categories section") + " " + @tr("Categories")
                 + " " + @tr("Include Spam and Trash in account unread counts")
                 + " " + @tr("spam trash unread count collapsed account badge exclude")
             : card == 5 ? @tr("Inbox behavior") + " " + @tr("Unified Inbox") + " " + @tr("Group messages by date")
@@ -2479,6 +2480,18 @@ export component SettingsDialog inherits Rectangle {
                                                 monochrome: root.monochrome_sidebar_icons;
                                                 title-color: root.body-text;
                                                 neutral-icon-color: root.secondary-text;
+                                            }
+                                        }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        SettingsSwitchRow {
+                                            compact: root.compact;
+                                            title: @tr("Show the Categories section");
+                                            description: @tr("Hiding it changes only the sidebar. Mail stays in its categories.");
+                                            checked <=> SidebarViewsUi.show-categories;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            toggled(checked) => {
+                                                SidebarViewsUi.choose-categories(checked);
                                             }
                                         }
                                         Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }

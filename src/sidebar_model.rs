@@ -260,6 +260,7 @@ fn same_row(a: &SidebarRow, b: &SidebarRow) -> bool {
         && a.open == b.open
         && a.show_row == b.show_row
         && a.reveal_row == b.reveal_row
+        && a.stands_alone == b.stands_alone
         && a.label == b.label
         && *account_id == other.account_id
         && *folder_id == other.folder_id

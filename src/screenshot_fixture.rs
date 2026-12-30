@@ -203,7 +203,8 @@ fixture_row!(SidebarRow {
     label,
     open,
     show_row,
-    reveal_row
+    reveal_row,
+    stands_alone
 });
 fixture_row!(EmailRow {
     id,
