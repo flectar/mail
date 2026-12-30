@@ -426,6 +426,7 @@ fn account_row(
             .map(|(folder, name, depth)| AgentFolder {
                 id: i32::try_from(folder.id).unwrap_or_default(),
                 name: name.into(),
+                place: folder_name(&folder.names(), &inbox).into(),
                 depth,
                 shown: as_shown.shows_folder(folder),
             })
@@ -444,18 +445,22 @@ fn account_row(
     }
 }
 
-/// An account's folders as a tree, the Inbox first and parents before the
-/// folders in them: each with its name and how deep it sits under the others.
-/// The names of parents that aren't in the list stay in front of its own.
+/// An account's folders as a tree, the Inbox and its folders first and
+/// parents before the folders in them: each with its name and how deep it
+/// sits under the others. The names of parents that aren't in the list stay
+/// in front of its own.
 fn folder_tree<'a>(folders: &[&'a FolderInfo], inbox: &str) -> Vec<(&'a FolderInfo, String, i32)> {
     let mut named = folders
         .iter()
         .map(|folder| (folder.names(), *folder))
         .collect::<Vec<_>>();
     named.sort_by_cached_key(|(names, folder)| {
-        let is_inbox = names.len() == 1 && names[0].eq_ignore_ascii_case("INBOX");
-        let names = names.iter().map(|name| name.to_lowercase());
-        (!is_inbox, names.collect::<Vec<_>>(), folder.id)
+        let in_inbox = names
+            .first()
+            .is_some_and(|name| name.eq_ignore_ascii_case("INBOX"));
+        // Of names that differ only in case, each keeps its own folders.
+        let names = names.iter().map(|name| (name.to_lowercase(), name.clone()));
+        (!in_inbox, names.collect::<Vec<_>>(), folder.id)
     });
     let listed = named
         .iter()
@@ -986,6 +991,8 @@ mod tests {
             folder(4, "Projects"),
             folder(5, "Projects.Clients.In/Out"),
             folder(6, "INBOX.Lists"),
+            folder(7, "Archive"),
+            folder(8, "projects"),
         ];
         let folders = folders.iter().collect::<Vec<_>>();
         let tree = folder_tree(&folders, "Bandeja");
@@ -996,9 +1003,11 @@ mod tests {
             [
                 (3, "Bandeja", 0),
                 (6, "Lists", 1),
+                (7, "Archive", 0),
                 (4, "Projects", 0),
                 (1, "Clients", 1),
                 (5, "In/Out", 2),
+                (8, "projects", 0),
                 (2, "Shared / Team", 0),
             ]
         );
