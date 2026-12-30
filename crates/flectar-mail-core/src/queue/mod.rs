@@ -715,11 +715,11 @@ fn mark_failed_and_rollback(
         |row| row.get(0),
     )?;
     let mut place = (home, source_uid);
-    // JMAP and Gmail are asked where the mail is.
+    // JMAP and Gmail are asked where the mail is after a failure.
     if !protocol.has_multi_mailbox_messages()
         && let Some(first) = not_moved_from(&tx, message_id, failed.id, place)?
     {
-        place = first;
+        place = (first.folder, first.uid);
         // It would go with an Empty Trash that waits.
         if repo::folders::get(&tx, place.0)?
             .is_some_and(|folder| folder.role.as_deref() == Some(crate::models::roles::TRASH))
@@ -746,18 +746,29 @@ fn mark_failed_and_rollback(
     Ok(failed.thread_id)
 }
 
-/// Where the server still has a message whose move `failed` was to take it
-/// from `place`, a folder and its UID there: where the first of the moves
-/// before took it from, if those failed while the next one waited, and so
-/// never brought it to `place`. None when they did, when that folder is gone,
-/// or when a sync has the message there already as another one.
-fn not_moved_from(
+/// Where the server still has a message (see [`not_moved_from`]).
+pub(crate) struct NotMoved {
+    pub folder: i64,
+    /// Its UID there.
+    pub uid: Option<i64>,
+    /// The payloads of the moves that failed, the last one first.
+    pub moves: Vec<serde_json::Value>,
+}
+
+/// Where the server still has a message whose move `ended`, which failed or
+/// is taken back, was to take it from `place`, a folder and its UID there:
+/// where the first of the moves before took it from, if those failed while
+/// the next one waited, and so never brought it to `place`. None when they
+/// did, when that folder is gone, or when a sync has the message there
+/// already as another one.
+pub(crate) fn not_moved_from(
     tx: &rusqlite::Transaction,
     message_id: i64,
-    failed: i64,
+    ended: i64,
     place: (i64, Option<i64>),
-) -> Result<Option<(i64, Option<i64>)>> {
-    let (mut later, mut first) = (failed, place);
+) -> Result<Option<NotMoved>> {
+    let (mut later, mut first) = (ended, place);
+    let mut moves = Vec::new();
     // A UID says that the server has it there.
     while first.1.is_none()
         && let Some((id, payload)) =
@@ -765,14 +776,16 @@ fn not_moved_from(
         && let Some(folder) = payload["srcFolderId"].as_i64()
     {
         (later, first) = (id, (folder, payload["srcUid"].as_i64()));
+        moves.push(payload);
     }
-    if later == failed
+    if moves.is_empty()
         || repo::folders::get(tx, first.0)?.is_none()
         || repo::messages::uid_is_anothers(tx, message_id, first.0, first.1)?
     {
         return Ok(None);
     }
-    Ok(Some(first))
+    let (folder, uid) = first;
+    Ok(Some(NotMoved { folder, uid, moves }))
 }
 
 /// Puts the mark that `failed` gave a message on Exchange back to what the

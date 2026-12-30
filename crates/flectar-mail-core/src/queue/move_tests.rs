@@ -2747,3 +2747,43 @@ async fn a_later_move_that_failed_goes_back_to_where_the_first_brought_it() {
     );
     assert_eq!(folder_of(&core, plans).await, Some(5));
 }
+
+/// Lets the server hear of a move only later, or try it again when its answer
+/// was `lost`.
+async fn held(core: &Core, moved: i64, lost: bool) {
+    let write = core.db.write(move |conn| {
+        if lost {
+            repo::actions::note_may_have_run(conn, moved)?;
+        }
+        repo::actions::bump_attempt(conn, moved, now_ms() + 60_000, "server busy")
+    });
+    write.await.unwrap();
+}
+
+/// The server refuses to move a message out of its folder, and the user takes
+/// the move after that back while it waits. The message is shown where the
+/// server has it, and not lost with a folder that looks empty.
+#[tokio::test]
+async fn undo_after_a_refused_move_shows_the_mail_where_the_server_has_it() {
+    for lost in [false, true] {
+        let (_temp, core, config, server, [trips, plans, first]) = leaving_a_folder(10).await;
+        let second = moved_to(&core, plans, 1).await;
+        held(&core, second, lost).await;
+        server.now(|ways| ways.answers = vec![("UID MOVE", "NO [NOPERM] Not here")]);
+        let mut session = server.connect().await;
+        run_queue(&core, &config, &mut session).await;
+        assert_eq!(outcome(&core, first).await.0, "failed");
+        assert_eq!(outcome(&core, second).await.0, "pending");
+        server.now(|ways| ways.answers.clear());
+        assert!(core.undo_actions(vec![second]).await.unwrap());
+        run_queue(&core, &config, &mut session).await;
+        drop(session);
+
+        // Who deletes the folder now sees what is in it.
+        let shown = folder_of(&core, plans).await;
+        core.delete_folder(trips).await.unwrap();
+        let kept = server.mailboxes().into_values().flat_map(|(_, mail)| mail);
+        assert_eq!((shown, kept.count()), (Some(7), 0), "answer lost: {lost}");
+        assert_eq!(folder_of(&core, plans).await, None);
+    }
+}

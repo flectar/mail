@@ -24901,24 +24901,40 @@ fn revert_action_in(
                         rusqlite::params![mid],
                         |row| row.get(0),
                     )?;
-                    let before = repo::messages::filed_before(tx, mid, &action.payload)?;
+                    let mut before = repo::messages::filed_before(tx, mid, &action.payload)?;
                     // Its home then, unless it was taken out of there since.
-                    let src = before.first().copied().unwrap_or(src);
+                    let mut src = before.first().copied().unwrap_or(src);
+                    let mut src_uid = src_uid;
+                    // The moves before it can have failed while it waited.
+                    if action.state != "done"
+                        && let Some(first) =
+                            queue::not_moved_from(tx, mid, action.id, (src, src_uid))?
+                    {
+                        (src, src_uid) = (first.folder, first.uid);
+                        for payload in &first.moves {
+                            let [left, joined] = repo::actions::move_sides(payload);
+                            before.retain(|id| left.contains(id) || !joined.contains(id));
+                            before.extend(&left - &joined);
+                        }
+                        before.sort_unstable_by_key(|id| (*id != src, *id));
+                        before.dedup();
+                        if protocol == MailProtocol::Gmail {
+                            // Only Gmail knows which labels it has.
+                            repo::gmail::read_again(tx, mid)?;
+                        }
+                    }
+                    // Back in Trash, it would go with an Empty Trash that
+                    // waited for the move. A JMAP one leaves it alone.
+                    if action.state != "done"
+                        && protocol != MailProtocol::Jmap
+                        && repo::folders::get(tx, src)?
+                            .is_some_and(|folder| folder.role.as_deref() == Some(roles::TRASH))
+                    {
+                        repo::actions::end_empty_trash_for_arrival(tx, action.account_id, None)?;
+                    }
                     if was_pending && !noted("serverMoved") {
                         // Remote never changed; restore the original mapping.
                         repo::messages::set_uid_and_folder(tx, mid, src, src_uid)?;
-                        // Back in Trash, it would go with an Empty Trash that
-                        // waited for the move. A JMAP one leaves it alone.
-                        if protocol != MailProtocol::Jmap
-                            && repo::folders::get(tx, src)?
-                                .is_some_and(|folder| folder.role.as_deref() == Some(roles::TRASH))
-                        {
-                            repo::actions::end_empty_trash_for_arrival(
-                                tx,
-                                action.account_id,
-                                None,
-                            )?;
-                        }
                     } else {
                         let filed = folder_ids(tx, mid)?;
                         if !repo::rights::can_refile(tx, mid, &filed, &before)? {

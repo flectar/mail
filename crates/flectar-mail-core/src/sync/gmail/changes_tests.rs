@@ -676,3 +676,32 @@ async fn undo_reaches_gmail_after_a_lost_answer() {
         account.assert_filed_as_on_gmail().await;
     }
 }
+
+/// Gmail refuses a move, and the user takes the one after it back while that
+/// waits. The mail is under the labels that Gmail has it under.
+#[tokio::test]
+async fn undo_after_a_refused_move_shows_the_mail_as_gmail_has_it() {
+    let account = Account::with(&[("m0001", "m0001", INBOX)]).await;
+    let (work, home) = (account.folder("Work").await, account.folder("Home").await);
+    account
+        .gmail
+        .lock()
+        .unwrap()
+        .refusing
+        .insert("m0001".into());
+    let to_work = move_to(work);
+    let first = account.act(ActionKind::Move, &["m0001"], to_work).await;
+    let to_home = move_to(home);
+    let second = account.act(ActionKind::Move, &["m0001"], to_home).await;
+    let held = second[0];
+    account
+        .write(move |conn| repo::actions::bump_attempt(conn, held, now_ms() + 60_000, "busy"))
+        .await;
+    account.go_out().await;
+    assert_eq!(account.states(first).await, ["failed"]);
+    account.undo(second).await;
+    assert_eq!(account.labels_here("m0001").await, INBOX);
+    account.check().await;
+    assert_eq!(account.labels("m0001"), INBOX);
+    account.assert_filed_as_on_gmail().await;
+}
