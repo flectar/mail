@@ -291,7 +291,8 @@ search field lists them.
 
 **Find mail from this sender** fills in `from:` with their address, so you can
 add more words. It is in the menu of a message in the list, and in the menu
-that a click on the sender's name opens above a message.
+that a click on the sender's name opens above a message. On a phone it is only
+in the second one.
 
 At the end of the results, **Search on server** asks the servers of the
 accounts in view for mail this device doesn't have: mail older than it keeps,

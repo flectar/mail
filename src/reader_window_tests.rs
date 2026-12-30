@@ -1104,7 +1104,8 @@ fn show_in_window(inbox: &Inbox, id: i64) {
 }
 
 /// Finding a sender's mail fills in the main window's search as if typed, and
-/// what is typed next goes on behind it, whatever the window showed.
+/// what is typed next goes on behind it, whatever the window showed. On a
+/// phone a message fills the window, and the list comes back for it.
 #[test]
 fn a_senders_mail_is_found_in_the_main_window_with_the_cursor_behind_it() {
     use slint::platform::WindowEvent;
@@ -1115,7 +1116,6 @@ fn a_senders_mail_is_found_in_the_main_window_with_the_cursor_behind_it() {
         ..Default::default()
     }])));
     app.set_startup_hydrated(true);
-    app.window().set_size(slint::PhysicalSize::new(1200, 800));
     app.show().unwrap();
     crate::sender_search::attach(&ReaderRef::main(app));
     let searched = Rc::new(RefCell::new(Vec::new()));
@@ -1128,17 +1128,26 @@ fn a_senders_mail_is_found_in_the_main_window_with_the_cursor_behind_it() {
     let settle = || {
         for _ in 0..3 {
             slint::platform::update_timers_and_animations();
-            let position = slint::LogicalPosition::new(600.0, 1.0);
+            let position = slint::LogicalPosition::new(200.0, 1.0);
             app.window()
                 .dispatch_event(WindowEvent::PointerMoved { position });
         }
     };
-    settle();
-    for view in ["mail", "calendar"] {
+    for (width, view) in [
+        (1200, "mail"),
+        (1200, "calendar"),
+        (390, "mail"),
+        (390, "calendar"),
+    ] {
+        app.window().set_size(slint::PhysicalSize::new(width, 800));
         for from_its_window in [false, true] {
             app.set_active_view(view.into());
             app.set_search_query("plan".into());
+            let tabs = app.global::<TabsUi>();
+            tabs.set_shown_conversation(true);
+            tabs.set_shown(tabs.get_shown() + 1);
             settle();
+            assert_eq!(app.get_mail_compact_page(), "message");
             let address = "sender@example.test".into();
             if from_its_window {
                 own.global::<SenderSearch>().invoke_find(address);
@@ -1146,8 +1155,11 @@ fn a_senders_mail_is_found_in_the_main_window_with_the_cursor_behind_it() {
                 app.global::<SenderSearch>().invoke_find(address);
             }
             settle();
-            let place = format!("over {view}, from its own window: {from_its_window}");
+            let place = format!("{width}, over {view}, from its own window: {from_its_window}");
             assert_eq!(app.get_active_view(), "mail", "{place}");
+            if width == 390 {
+                assert_eq!(app.get_mail_compact_page(), "list", "{place}");
+            }
             assert_eq!(searched.take(), ["from:sender@example.test"], "{place}");
             for text in [" ", "x"] {
                 app.window()
