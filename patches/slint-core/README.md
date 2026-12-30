@@ -107,7 +107,7 @@ On iOS every scroll view gives as it is pulled past its edge. A list of Slint
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus fifty-five patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus fifty-six patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -571,6 +571,13 @@ the frame in one go, so a handler came too late to see what had the focus. A
 window that is resized from a change handler, or while its properties are
 evaluated, leaves the handlers for the next round, and none runs inside itself.
 
+`0073-keep-the-letters-of-the-same-text.patch` is ours. When a list replaced a
+row, all its texts were shaped anew, though in a click on another message about
+four out of five had the same text and font as before. A text now keeps what its
+letters were made from, compares it when one of its properties was set, and keeps
+its letters and line breaks if nothing differs. The test is in
+`tests/kept_text.rs`.
+
 `0074-the-source-of-an-svg-in-the-program.patch` hands out the source of an SVG
 that is part of the program, so that patch 0061 of `patches/slint-winit` can draw
 the window's icon on another thread. The test is in `tests/embedded_icons.rs`.
@@ -601,14 +608,14 @@ Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
 eighteenth and the twenty-second patch, and those of
 `0045-visit-items-without-cloning.patch` and
 `0053-no-animation-to-the-same-value.patch`. The thirteenth, the fourteenth,
-0040, 0041, 0043, 0046, 0047, 0048, 0050, 0051, 0052, 0056, 0057, 0058 and 0071
-only save memory and time, and don't have to outlive the others. 0049 only saves
-time too, but the application calls its function at its start. 0042 only saves
-memory, but `src/packed_tiles.rs` calls it. 0074 goes with patch 0061 of
-`patches/slint-winit`. When a Slint release counts clicks by when they were
-made, keeps flings with reduced motion, scrolls a `Flickable` for a drag near
-its edge, reports a reliable layer texture limit, places the Android text menu
-of
+0040, 0041, 0043, 0046, 0047, 0048, 0050, 0051, 0052, 0056, 0057, 0058, 0071
+and 0073 only save memory and time, and don't have to outlive the others. 0049 only saves
+time too, but the application calls its function at its start, and 0042 only
+saves memory, but `src/packed_tiles.rs` calls it. 0074 goes with patch 0061 of
+`patches/slint-winit`. When a Slint release counts clicks by
+when they were made, keeps flings with reduced motion,
+scrolls a `Flickable` for a drag near its edge,
+reports a reliable layer texture limit, places the Android text menu of
 read-only text, shows an image the application draws at the size it takes, lets
 the application choose its own motion preference, stops blinking the text cursor
 after a while, doesn't repaint an input of which nothing shows, gives a list's
@@ -621,13 +628,11 @@ and which part of it shows, lets a list on iOS give at its top, taps nothing
 with a finger that stops a list, takes a swipe by the finger's own times, asks
 the application where the text is that it draws itself, places each end of a
 selection beside its own letter, pastes a line without its line break and a
-password without any, asks the
-font for emoji first for an emoji and glides after a touchpad as other apps do
-(the times of patch 0032 can go before that, once a release has slint#15678 and
-its winit backend passes the time, which master doesn't yet, and GTK's measure
-and glide with slint#15680, though KDE's glide isn't in either),
-remove the vendored crate, this directory, the three manifest patches, the root
-workspace exclusion, the `.gitattributes` entry, the verifier, its CI step, and
-its paragraph in
-`THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
-`packaging/flatpak/cargo-sources.json`.
+password without any, asks the font for emoji first for an emoji and glides
+after a touchpad as other apps do (the times of patch 0032 can go before that,
+once a release has slint#15678 and its winit backend passes the time, which
+master doesn't yet, and GTK's measure and glide with slint#15680, though KDE's
+glide isn't in either), remove the vendored crate, this directory, the three
+manifest patches, the root workspace exclusion, the `.gitattributes` entry, the
+verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then
+update the three lockfiles and `packaging/flatpak/cargo-sources.json`.
