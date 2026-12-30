@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, BufRead};
 use std::path::PathBuf;
+use unicode_normalization::UnicodeNormalization;
 
 /// The `From ` line that starts a message.
 pub(crate) fn separator(sender: &str, date_ms: i64) -> String {
@@ -162,7 +163,9 @@ struct Names {
 
 impl Names {
     fn reserve(&mut self, name: &str, folder: &FolderName) -> bool {
-        let stem = name.to_lowercase();
+        // macOS and iOS also take an accent written as a character of its own
+        // for the same name.
+        let stem = name.nfc().collect::<String>().to_lowercase();
         let file = format!("{stem}.mbox");
         if self.stems.contains(&stem)
             || (folder.directory && self.entries.contains(&stem))
@@ -675,6 +678,16 @@ mod tests {
         assert_eq!(files[&7], PathBuf::from("Work/bills (3).mbox"));
         assert_eq!(files[&8], PathBuf::from("Work/bills (2).mbox"));
         assert_eq!(files[&9], PathBuf::from("Home/bills.mbox"));
+    }
+
+    #[test]
+    fn names_that_differ_only_in_how_an_accent_is_written_are_kept_apart() {
+        let files = layout([(1, "Caf\u{e9}/Q1"), (2, "Cafe\u{301}/Q1"), (3, "Cafe/Q1")])
+            .into_iter()
+            .collect::<HashMap<_, _>>();
+        assert_eq!(files[&2], PathBuf::from("Cafe\u{301}/Q1.mbox"));
+        assert_eq!(files[&1], PathBuf::from("Caf\u{e9} (2)/Q1.mbox"));
+        assert_eq!(files[&3], PathBuf::from("Cafe/Q1.mbox"));
     }
 
     #[test]
