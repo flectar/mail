@@ -948,6 +948,23 @@ pub fn keep_as_container(conn: &Connection, folder_id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Make room for a server path without discarding mail the device still
+/// holds. A real mailbox can itself have a name ending in "[removed …]".
+fn move_leftover(conn: &Connection, account: i64, id: i64, path: &str) -> Result<()> {
+    let base = format!("{path} [removed {id}]");
+    let mut free = base.clone();
+    let mut suffix = 2;
+    while path_exists(conn, account, &free)? {
+        free = format!("{base} {suffix}");
+        suffix += 1;
+    }
+    conn.execute(
+        "UPDATE folders SET path=?3 WHERE account_id=?1 AND id=?2",
+        params![account, id, free],
+    )?;
+    Ok(())
+}
+
 pub fn upsert_jmap(
     conn: &Connection,
     account_id: i64,
@@ -965,11 +982,7 @@ pub fn upsert_jmap(
             )
             .optional()?
         {
-            conn.execute(
-                "UPDATE folders SET path = path || ' [removed ' || id || ']'
-                 WHERE id=?1",
-                params![conflict_id],
-            )?;
+            move_leftover(conn, account_id, conflict_id, name)?;
         }
         let name = unique_jmap_name(conn, account_id, name, jmap_id, Some(folder.id))?;
         // Renamed on the server, so a favorite takes the new name.

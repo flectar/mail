@@ -6,13 +6,45 @@ use super::{Change, Folder, ServerTree, changed, remote_id};
 use crate::db::repo;
 use crate::error::Result;
 use crate::models::MailProtocol;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
 
-#[derive(PartialEq, Eq)]
 pub(crate) struct ServerRename {
     source: ServerTree,
     paths: Vec<String>,
+}
+
+enum Destination {
+    Free,
+    Leftover(i64),
+    Occupied,
+}
+
+fn destination(
+    conn: &Connection,
+    account: i64,
+    path: &str,
+    id: i64,
+    protocol: MailProtocol,
+) -> Result<Destination> {
+    let other = conn
+        .prepare_cached(
+            "SELECT id, missing_on_server OR
+                    (CASE WHEN ?4 THEN jmap_id ELSE ews_id END) IS NULL
+         FROM folders WHERE account_id=?1 AND path=?2 AND id<>?3",
+        )?
+        .query_row(
+            params![account, path, id, protocol == MailProtocol::Jmap],
+            |row| {
+                Ok(if row.get::<_, bool>(1)? {
+                    Destination::Leftover(row.get(0)?)
+                } else {
+                    Destination::Occupied
+                })
+            },
+        )
+        .optional()?;
+    Ok(other.unwrap_or(Destination::Free))
 }
 
 impl ServerRename {
@@ -78,13 +110,13 @@ impl ServerRename {
             paths.push(child);
         }
 
-        // Even a hidden or unlisted folder can own a path and preferences.
-        // Don't ask for a rename that would overwrite them locally.
-        let mut destinations = HashSet::new();
+        // A server folder may be hidden by choice. Only a detached row
+        // can give up its path, and only after the server accepts the rename.
         for (member, path) in source.members.iter().zip(&paths) {
-            if !destinations.insert(path)
-                || repo::folders::id_at(conn, account, path)?.is_some_and(|id| id != member.id)
-            {
+            if matches!(
+                destination(conn, account, path, member.id, protocol)?,
+                Destination::Occupied
+            ) {
                 return Err(crate::folder_exists());
             }
         }
@@ -95,28 +127,51 @@ impl ServerRename {
         self.source.root()
     }
 
-    pub(crate) fn apply(
-        self,
-        conn: &Connection,
-        folder: &Folder,
-        name: &str,
-        jmap: Option<HashMap<String, String>>,
-    ) -> Result<()> {
-        // A sync could have moved a child or reused a destination while
-        // the request was in flight. All local changes share one transaction.
-        if self != Self::prepare(conn, folder, self.source.protocol, name, jmap.as_ref())? {
-            return Err(changed());
-        }
+    pub(crate) fn apply(self, conn: &Connection, name: &str) -> Result<()> {
         let account = self.source.account;
-        if jmap.is_none() {
+        let protocol = self.source.protocol;
+        if repo::accounts::protocol(conn, account)? != Some(protocol) {
+            return Ok(());
+        }
+        let jmap = protocol == MailProtocol::Jmap;
+        if !jmap {
             repo::ews::rename_in_tree(conn, account, self.root(), name)?;
         }
+        // A listing can arrive between the server's reply and this write.
+        // Match by remote ID, even if the row or its path has changed. The
+        // choices still refer to the paths from before the request.
         let mut update =
             conn.prepare("UPDATE folders SET path=?2 WHERE id=?1 AND account_id=?3")?;
         let mut paths = HashMap::new();
-        for (member, new) in self.source.members.into_iter().zip(self.paths) {
-            if update.execute(params![member.id, new, account])? != 1 {
-                return Err(changed());
+        for (member, mut new) in self.source.members.into_iter().zip(self.paths) {
+            let id = if jmap {
+                repo::folders::by_jmap_id(conn, account, &member.remote)?.map(|folder| folder.id)
+            } else {
+                repo::ews::by_ews_id(conn, account, &member.remote)?
+            };
+            if let Some(id) = id {
+                match destination(conn, account, &new, id, protocol)? {
+                    Destination::Free => {}
+                    Destination::Leftover(other) => {
+                        repo::folders::move_leftover(conn, account, other, &new)?;
+                    }
+                    // Another folder acquired the name during the request.
+                    // Give this one the same suffix the next sync would.
+                    Destination::Occupied => {
+                        new = if jmap {
+                            repo::folders::unique_jmap_name(
+                                conn,
+                                account,
+                                &new,
+                                &member.remote,
+                                Some(id),
+                            )?
+                        } else {
+                            repo::ews::free_path(conn, account, &new, &member.remote, Some(id))?
+                        };
+                    }
+                }
+                update.execute(params![id, new, account])?;
             }
             paths.insert(member.path, new);
         }

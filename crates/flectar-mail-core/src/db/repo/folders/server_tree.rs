@@ -311,7 +311,7 @@ mod tests {
             ServerRename::prepare(&conn, &root, MailProtocol::Jmap, "Team", Some(&listing))
                 .unwrap();
         let tx = conn.transaction().unwrap();
-        rename.apply(&tx, &root, "Team", Some(listing)).unwrap();
+        rename.apply(&tx, "Team").unwrap();
         tx.commit().unwrap();
         let expected = [
             "Team / Receipts",
@@ -331,28 +331,107 @@ mod tests {
     }
 
     #[test]
-    fn a_rename_checks_destinations_and_members_before_and_after_the_request() {
-        for (sql, can_start_again) in [
-            (
-                "UPDATE folders SET path='Team / Receipts', missing_on_server=1 WHERE id=4",
-                false,
-            ),
-            ("UPDATE folders SET can_rename=0 WHERE id=2", false),
-            // A new request would affect only the root after this move.
-            ("UPDATE folders SET parent_id=4 WHERE id=3", true),
+    fn a_rename_rejects_a_protected_root_or_an_occupied_path_before_the_request() {
+        for sql in [
+            "UPDATE folders SET path='Team / Receipts' WHERE id=4",
+            "UPDATE folders SET can_rename=0 WHERE id=2",
         ] {
-            let (mut conn, root, listing) = for_rename();
-            let prepare =
-                || ServerRename::prepare(&conn, &root, MailProtocol::Jmap, "Team", Some(&listing));
-            let rename = prepare().unwrap();
+            let (conn, root, listing) = for_rename();
             conn.execute(sql, []).unwrap();
-            assert_eq!(prepare().is_ok(), can_start_again, "{sql}");
-            let tx = conn.transaction().unwrap();
             assert!(
-                rename.apply(&tx, &root, "Team", Some(listing)).is_err(),
+                ServerRename::prepare(&conn, &root, MailProtocol::Jmap, "Team", Some(&listing))
+                    .is_err(),
                 "{sql}"
             );
-            assert_eq!(repo::folders::get(&tx, 2).unwrap().unwrap().path, "Work");
+        }
+    }
+
+    #[test]
+    fn a_sync_during_a_rename_does_not_leave_choices_on_the_old_paths() {
+        let (mut conn, root, listing) = for_rename();
+        let mut settings = repo::accounts::get_config(&conn, 1)
+            .unwrap()
+            .unwrap()
+            .settings;
+        for path in ["Work", "Work / Receipts [child]", "Short"] {
+            settings.hidden_folders.insert(path.into());
+            settings.unsynced_folders.insert(path.into());
+            settings.favorite_folders.insert(path.into(), 1);
+        }
+        repo::accounts::set_settings(&conn, 1, &settings).unwrap();
+        let rename =
+            ServerRename::prepare(&conn, &root, MailProtocol::Jmap, "Team", Some(&listing))
+                .unwrap();
+        conn.execute_batch(
+            "UPDATE folders SET path='Team', can_rename=0 WHERE id=2;
+             UPDATE folders SET path='Team / Receipts', jmap_id='another' WHERE id=4;
+             UPDATE folders SET path='Replacement', jmap_id='replacement' WHERE id=6;",
+        )
+        .unwrap();
+        let tx = conn.transaction().unwrap();
+        rename.apply(&tx, "Team").unwrap();
+        tx.commit().unwrap();
+        let path = |id| repo::folders::get(&conn, id).unwrap().unwrap().path;
+        assert_eq!(path(2), "Team");
+        assert_eq!(path(3), "Team / Receipts [child]");
+        assert_eq!(path(4), "Team / Receipts");
+        assert_eq!(path(6), "Replacement");
+        let kept = repo::accounts::get_config(&conn, 1)
+            .unwrap()
+            .unwrap()
+            .settings;
+        let expected = [
+            "Team",
+            "Team / Receipts / April / May",
+            "Team / Receipts [child]",
+        ];
+        assert_eq!(kept.hidden_folders, expected.map(str::to_owned).into());
+        assert_eq!(kept.unsynced_folders, kept.hidden_folders);
+        assert_eq!(kept.favorite_folders.keys().collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn a_rename_moves_a_detached_row_aside_without_losing_its_mail() {
+        for detached in ["missing_on_server=1", "jmap_id=NULL"] {
+            let (mut conn, root, listing) = for_rename();
+            conn.execute_batch(&format!(
+                "UPDATE folders SET path='Team / Receipts', {detached} WHERE id=4;
+                 UPDATE folders SET path='Team / Receipts [removed 4]' WHERE id=5;"
+            ))
+            .unwrap();
+            let (_, mail) =
+                testutil::seed_message(&conn, "sender@example.test", "Only here", false);
+            conn.execute("UPDATE messages SET folder_id=4 WHERE id=?1", [mail])
+                .unwrap();
+            let rename =
+                ServerRename::prepare(&conn, &root, MailProtocol::Jmap, "Team", Some(&listing))
+                    .unwrap();
+            // The server could still refuse the request.
+            assert_eq!(
+                repo::folders::id_at(&conn, 1, "Team / Receipts").unwrap(),
+                Some(4)
+            );
+            let tx = conn.transaction().unwrap();
+            rename.apply(&tx, "Team").unwrap();
+            tx.commit().unwrap();
+            assert_eq!(
+                repo::folders::id_at(&conn, 1, "Team / Receipts").unwrap(),
+                Some(3)
+            );
+            assert_eq!(
+                repo::folders::id_at(&conn, 1, "Team / Receipts [removed 4] 2").unwrap(),
+                Some(4)
+            );
+            assert_eq!(
+                repo::folders::id_at(&conn, 1, "Team / Receipts [removed 4]").unwrap(),
+                Some(5)
+            );
+            assert!(
+                repo::folders::messages_in(&conn, 4)
+                    .unwrap()
+                    .iter()
+                    .any(|m| m.id == mail)
+            );
         }
     }
 
@@ -365,6 +444,7 @@ mod tests {
              INSERT INTO ews_folders(account_id,ews_id,name,mail,hidden)
                 SELECT account_id,ews_id,path,1,0 FROM folders;
              UPDATE folders SET path='Work / Notes [neighbor]' WHERE id=4;
+             UPDATE folders SET path='Work / Notes / April', missing_on_server=1, ews_id=NULL WHERE id=6;
              UPDATE ews_folders SET name='March',parent_id='neighbor' WHERE ews_id='other-child';",
         )
         .unwrap();
@@ -372,8 +452,12 @@ mod tests {
         let rename =
             ServerRename::prepare(&conn, &child, MailProtocol::Graph, "April", None).unwrap();
         let tx = conn.transaction().unwrap();
-        rename.apply(&tx, &child, "April", None).unwrap();
+        rename.apply(&tx, "April").unwrap();
         tx.commit().unwrap();
+        assert_eq!(
+            repo::folders::get(&conn, 6).unwrap().unwrap().path,
+            "Work / Notes / April [removed 6]"
+        );
         assert_eq!(
             repo::folders::get(&conn, 5).unwrap().unwrap().path,
             "Work / Notes / April"

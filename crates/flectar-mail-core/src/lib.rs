@@ -8991,15 +8991,15 @@ impl Core {
         name: String,
     ) -> Result<()> {
         let config = self.folder_account_config(folder.account_id).await?;
-        let jmap = if protocol == MailProtocol::Jmap {
+        let (client, listing) = if protocol == MailProtocol::Jmap {
             let client =
                 jmap::client::connect_signed_in(&self.db, &self.credentials, &config).await?;
             let listing = jmap::sync::mailbox_names(&client).await?;
-            Some((client, listing))
+            (Some(client), Some(listing))
         } else {
-            None
+            (None, None)
         };
-        let (rename, folder, name, jmap) = self
+        let (rename, name) = self
             .db
             .read(move |conn| {
                 let tx = conn.transaction()?;
@@ -9008,27 +9008,25 @@ impl Core {
                     &folder,
                     protocol,
                     &name,
-                    jmap.as_ref().map(|(_, names)| names),
+                    listing.as_ref(),
                 )?;
                 tx.commit()?;
-                Ok((rename, folder, name, jmap))
+                Ok((rename, name))
             })
             .await?;
-        let jmap = if let Some((client, listing)) = jmap {
+        if let Some(client) = client {
             client
                 .mailbox_rename(rename.root(), &name)
                 .await
                 .map_err(jmap::client::map_error)?;
-            Some(listing)
         } else {
             sync::exchange_actions::rename_folder(&self.sync_ctx(), &config, rename.root(), &name)
                 .await?;
-            None
-        };
+        }
         self.db
             .write(move |conn| {
                 let tx = conn.transaction()?;
-                rename.apply(&tx, &folder, &name, jmap)?;
+                rename.apply(&tx, &name)?;
                 tx.commit()?;
                 Ok(())
             })

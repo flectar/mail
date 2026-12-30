@@ -311,7 +311,7 @@ fn adoptable(conn: &Connection, account_id: i64, folder: &PlacedFolder) -> Resul
 
 /// `path`, or, when another folder of the account has it, `path` with the
 /// end of `ews_id` after it. `row` is the folder's own row, if it has one.
-fn free_path(
+pub(super) fn free_path(
     conn: &Connection,
     account_id: i64,
     path: &str,
