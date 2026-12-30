@@ -1,6 +1,6 @@
 //! The interface as Rust: the code Slint generates from `ui/`, which build.rs
 //! compiles. It is a crate of its own so that a change to the app's code doesn't
-//! compile it again, and so that it can be built for size.
+//! compile it again.
 
 pub mod languages;
 

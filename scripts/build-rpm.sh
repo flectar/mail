@@ -30,7 +30,7 @@ if [[ "${FLECTAR_SKIP_BUILD:-0}" == "1" ]]; then
   fi
 else
   # Direct calls to the app's own functions, see scripts/build-appimage.sh.
-  export RUSTFLAGS="-C relro-level=partial -C link-arg=-Wl,-z,relro,-z,now"
+  export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C relro-level=partial -C link-arg=-Wl,-z,relro,-z,now"
   # Packed relative relocations, as in CI (.github/workflows/native-platforms.yml).
   cargo rustc "${build_args[@]}" -- -C link-arg=-Wl,-z,pack-relative-relocs -C linker="$project_dir/scripts/link-in-order.py"
 fi
