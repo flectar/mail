@@ -350,11 +350,20 @@ async fn keep(
     db.write(move |conn| {
         let tx = conn.transaction()?;
         let changed = match offer.as_deref() {
-            Some(remote) if caldav_syncs(&tx, account_id, &base_url, &signs_in)? => {
-                repo::jmap_calendars::stand_by(&tx, account_id, &base_url, remote)?
-            }
             Some(remote) => {
-                repo::jmap_calendars::offer(&tx, account_id, &base_url, remote)? != Offered::Kept
+                repo::jmap_calendars::offered_elsewhere(&tx, account_id, &base_url, remote)?;
+                match caldav_syncs(&tx, account_id, &base_url, &signs_in)? {
+                    Some(caldav) => {
+                        let changed =
+                            repo::jmap_calendars::stand_by(&tx, account_id, &base_url, remote)?;
+                        repo::jmap_calendars::note_gave_way_to(&tx, account_id, caldav)?;
+                        changed
+                    }
+                    None => {
+                        repo::jmap_calendars::offer(&tx, account_id, &base_url, remote)?
+                            != Offered::Kept
+                    }
+                }
             }
             None => repo::jmap_calendars::withdraw(&tx, account_id)?,
         };
@@ -374,7 +383,7 @@ fn kept(
     signs_in: &SignIn,
 ) -> Result<Option<Kept>> {
     let as_offered = match offer {
-        Some(remote) if caldav_syncs(conn, account_id, base_url, signs_in)? => {
+        Some(remote) if caldav_syncs(conn, account_id, base_url, signs_in)?.is_some() => {
             repo::jmap_calendars::standing_by(conn, account_id, base_url, remote)?
         }
         Some(remote) => repo::jmap_calendars::offered(conn, account_id, base_url, remote)?,
@@ -411,9 +420,9 @@ pub(crate) fn logins(config: &AccountConfig) -> Vec<String> {
 /// server at `base_url` offers the account whose `logins` these are: a
 /// generic one on the server's site that signs in as the account does, or
 /// whose principal schedules for one of its addresses and that has the same
-/// events (see [`same_calendars`] and [`scheduled_for`]). One signing in as someone else, such as a team's
-/// account on the same server, syncs other calendars, and they sync beside
-/// it.
+/// events (see [`same_calendars`] and [`scheduled_for`]). One signing in as
+/// someone else, such as a team's account on the same server, syncs other
+/// calendars, and they sync beside it.
 pub(crate) fn syncs_the_same(
     conn: &Connection,
     connection: &repo::caldav::ConnectionConfig,
@@ -459,7 +468,8 @@ pub(crate) fn same_calendars(
 /// account's own calendars: a server may schedule for the user's address in
 /// other calendars too. Its events are compared while the account's JMAP
 /// calendars sync beside it (see [`repo::jmap_calendars::events_all_in`]).
-/// Those that gave way to it once stay so.
+/// Once those gave way to one, only that one has them, as no other was
+/// compared.
 pub(crate) fn scheduled_for(
     conn: &Connection,
     account_id: i64,
@@ -470,7 +480,7 @@ pub(crate) fn scheduled_for(
     };
     let same = match repo::jmap_calendars::of_account(conn, account_id)? {
         Some(jmap) => repo::jmap_calendars::events_all_in(conn, &jmap, connection_id)?,
-        None => repo::jmap_calendars::offer_of(conn, account_id)?.is_some(),
+        None => repo::jmap_calendars::gave_way_to(conn, account_id, connection_id)?,
     };
     Ok(if same {
         scheduling.addresses
@@ -511,23 +521,23 @@ impl Opened {
     }
 }
 
-/// Whether a CalDAV server syncs the calendars that the JMAP server at
-/// `base_url` offers the account (see [`syncs_the_same`]). For a shared
-/// mailbox, one of the account that opens it does too, on the same site and
-/// with a calendar of the mailbox's.
+/// The CalDAV connection that syncs the calendars that the JMAP server at
+/// `base_url` offers the account, if one does (see [`syncs_the_same`]). For a
+/// shared mailbox, one of the account that opens it does too, on the same site
+/// and with a calendar of the mailbox's.
 fn caldav_syncs(
     conn: &Connection,
     account_id: i64,
     base_url: &str,
     signs_in: &SignIn,
-) -> Result<bool> {
+) -> Result<Option<i64>> {
     for connection in repo::caldav::account_connections(conn, account_id)? {
         if syncs_the_same(conn, &connection, base_url, &signs_in.logins)? {
-            return Ok(true);
+            return Ok(Some(connection.id));
         }
     }
     let Some(mailbox) = &signs_in.opened else {
-        return Ok(false);
+        return Ok(None);
     };
     for connection in repo::caldav::account_connections(conn, mailbox.by)? {
         if connection.kind == CalendarConnectionKind::Generic
@@ -536,10 +546,10 @@ fn caldav_syncs(
                 .iter()
                 .any(|calendar| mailbox.has(&calendar.url))
         {
-            return Ok(true);
+            return Ok(Some(connection.id));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 /// Stops syncing the account's JMAP calendars when the CalDAV `connection`
@@ -552,6 +562,7 @@ pub(crate) fn give_way(
 ) -> Result<bool> {
     match repo::jmap_calendars::of_account(conn, connection.account_id)? {
         Some(jmap) if syncs_the_same(conn, connection, &jmap.base_url, logins)? => {
+            repo::jmap_calendars::note_gave_way_to(conn, connection.account_id, connection.id)?;
             repo::jmap_calendars::give_way(conn, connection.account_id)
         }
         _ => Ok(false),
@@ -3200,7 +3211,8 @@ mod tests {
                 .is_some()
         );
         // The user's address, in any case, is the user as much as the name.
-        let same = caldav(1, "https://caldav.example.com/dav/", " Alice@Example.com ");
+        let mut same = caldav(1, "https://caldav.example.com/dav/", " Alice@Example.com ");
+        same.id = repo::caldav::insert_connection(&conn, &same).unwrap();
         assert!(give_way(&conn, &same, &logins).unwrap());
         assert!(
             repo::jmap_calendars::of_account(&conn, 1)
@@ -3320,6 +3332,33 @@ mod tests {
         assert!(!gives_way(), "one is on the JMAP server alone");
         event(2, "e5");
         event(2, "e6");
+        // Everybody invited to a meeting has it, whatever their server.
+        sql(
+            "UPDATE calendar_events SET attendees_json = '[{\"email\":\"ana@example.com\"}]'
+             WHERE ical_uid = 'e5'",
+        );
+        assert!(!gives_way(), "an invitation doesn't tell");
+        sql("UPDATE calendar_events SET attendees_json = NULL");
+        // A change made here has to reach the JMAP server first.
+        for (waits, gone) in [
+            (
+                "UPDATE calendar_events SET dirty = 1 WHERE id = 1",
+                "UPDATE calendar_events SET dirty = 0",
+            ),
+            (
+                "UPDATE calendar_events SET deleted = 1 WHERE id = 1",
+                "UPDATE calendar_events SET deleted = 0",
+            ),
+            (
+                "INSERT INTO pending_actions (account_id, kind, payload, created_at)
+                 VALUES (1, 'cal_answer', '{\"eventId\":1}', 0)",
+                "UPDATE pending_actions SET state = 'done'",
+            ),
+        ] {
+            sql(waits);
+            assert!(!gives_way(), "{waits}");
+            sql(gone);
+        }
         for (not_yet, then) in [
             ("event_state = NULL", "event_state = 's1'"),
             ("enabled = 0", "enabled = 1"),
@@ -3378,6 +3417,94 @@ mod tests {
             repo::caldav::update_connection(&conn, &moved).unwrap();
             assert!(repo::caldav::scheduling(&conn, moved.id).unwrap().is_none());
         }
+    }
+
+    /// Of two CalDAV servers that schedule for the user's address, the
+    /// calendars give way to the one with the same events, and the other
+    /// stays beside it, as nobody compared it.
+    #[test]
+    fn only_the_caldav_server_with_the_same_events_stands_for_the_calendars() {
+        const JMAP: &str = "https://jmap.example.com";
+        let conn = crate::db::testutil::calendar_conn();
+        repo::jmap_calendars::offer(&conn, 1, JMAP, "u1").unwrap();
+        let jmap = repo::jmap_calendars::of_account(&conn, 1).unwrap().unwrap();
+        repo::jmap_calendars::set_event_state(&conn, jmap.id, Some("s1")).unwrap();
+        let signs_in = SignIn {
+            logins: vec!["jane.doe@example.com".to_owned()],
+            opened: None,
+        };
+        let add = |host: &str| {
+            let mut connection = repo::caldav::ConnectionConfig {
+                id: 0,
+                account_id: 1,
+                kind: CalendarConnectionKind::Generic,
+                base_url: format!("https://{host}.example.com/dav/"),
+                username: "jdoe".to_owned(),
+                principal_url: None,
+                home_set_url: None,
+                enabled: true,
+                last_error: None,
+            };
+            connection.id = repo::caldav::insert_connection(&conn, &connection).unwrap();
+            let scheduling = Scheduling {
+                auto_schedule: true,
+                addresses: vec!["jane.doe@example.com".to_owned()],
+            };
+            assert!(repo::caldav::set_scheduling(&conn, &connection, &scheduling, 1).unwrap());
+            connection
+        };
+        let (cloud, mail) = (add("cloud"), add("mail"));
+        let holds = |connection: i64, uids: &[&str]| {
+            conn.execute(
+                "INSERT INTO calendars (account_id, connection_id, url) VALUES (1, ?1, ?2)",
+                rusqlite::params![connection, format!("calendar-{connection}")],
+            )
+            .unwrap();
+            let calendar = conn.last_insert_rowid();
+            for uid in uids {
+                conn.execute(
+                    "INSERT INTO calendar_events
+                         (account_id, ical_uid, starts_at, calendar_id, caldav_href)
+                     VALUES (1, ?2, 0, ?1, ?2)",
+                    rusqlite::params![calendar, uid],
+                )
+                .unwrap();
+            }
+        };
+        let own = ["e1", "e2", "e3", "e4", "e5"];
+        holds(jmap.id, &own);
+        holds(mail.id, &own);
+        holds(cloud.id, &["other"]);
+        let syncs = |at: &str| caldav_syncs(&conn, 1, at, &signs_in).unwrap();
+        let same = |connection| syncs_the_same(&conn, connection, JMAP, &signs_in.logins).unwrap();
+        assert_eq!(syncs(JMAP), Some(mail.id));
+        assert!(!give_way(&conn, &cloud, &signs_in.logins).unwrap());
+        assert!(give_way(&conn, &mail, &signs_in.logins).unwrap());
+        assert!(same(&mail) && !same(&cloud));
+        // The server's calendars are elsewhere now, so they are compared
+        // again.
+        repo::jmap_calendars::offered_elsewhere(&conn, 1, JMAP, "u1").unwrap();
+        assert!(same(&mail));
+        repo::jmap_calendars::offered_elsewhere(&conn, 1, JMAP, "u2").unwrap();
+        assert!(!same(&mail));
+        // The other one doesn't stand for them once that one is gone.
+        repo::jmap_calendars::note_gave_way_to(&conn, 1, mail.id).unwrap();
+        repo::caldav::remove_connection(&conn, mail.id).unwrap();
+        assert_eq!(syncs(JMAP), None);
+        // Nor does one that signs in as someone else since.
+        repo::jmap_calendars::note_gave_way_to(&conn, 1, cloud.id).unwrap();
+        assert!(same(&cloud));
+        let office = repo::caldav::ConnectionConfig {
+            username: "office".to_owned(),
+            ..cloud.clone()
+        };
+        repo::caldav::update_connection(&conn, &office).unwrap();
+        let addresses = Scheduling {
+            auto_schedule: true,
+            addresses: vec!["jane.doe@example.com".to_owned()],
+        };
+        assert!(repo::caldav::set_scheduling(&conn, &office, &addresses, 2).unwrap());
+        assert!(!same(&office));
     }
 
     #[test]

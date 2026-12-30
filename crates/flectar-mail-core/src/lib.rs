@@ -15189,7 +15189,7 @@ impl Core {
             None => {
                 // A new connection waits, paused, until its password is saved.
                 connection.enabled = false;
-                let added = connection.clone();
+                let mut added = connection.clone();
                 let connection_id = self
                     .calendar_db
                     .write(move |conn| {
@@ -15220,6 +15220,7 @@ impl Core {
                         .await?;
                     return Err(error);
                 }
+                added.id = connection_id;
                 self.calendar_db
                     .write(move |conn| {
                         let tx = conn.transaction()?;

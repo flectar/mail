@@ -95,8 +95,9 @@ the one `primaryAccounts` names for `urn:ietf:params:jmap:calendars`
   for in the request each sync makes for changes and stored when they changed.
   A server that starts or stops scheduling counts from the next sync on. One
   with none schedules for no one, and the app mails invitations and answers
-  itself, as for a CalDAV server that doesn't schedule. A shared account's
-  server is asked whose account it is when that is unknown or a day old.
+  itself, as for a CalDAV server that doesn't schedule. A server is
+  also asked on its own when that is unknown or a day old, a shared account's
+  for whose account it is.
 - Whether the server tells the guests of a change is decided when the change
   is made and kept with it (`calendar_events.server_schedules`, and the
   queued answers and occurrence changes), so an address learned meanwhile
@@ -208,10 +209,14 @@ The CalDAV connection is the same user when its user name is the account's
 login name or address, or when its principal schedules for one of those
 (`calendar-user-address-set`, RFC 6638 section 2.4.1, which the connection's
 syncs keep in `schedule_addresses`), without regard to case, and it has the
-same events. It has them when every event of the JMAP calendars, five at least,
-is in its calendars that show, by UID. A calendar with fewer never counts as
+same events. It has them when every event of the JMAP calendars is in its
+calendars that show, by UID, and five of them at least have no guests, as
+everybody invited to a meeting has it. A calendar with fewer never counts as
 the same, and both sync then, as a server may schedule for the user's address
-in other calendars too. The address lets Nextcloud's own CalDAV, signed in with
+in other calendars too. While a change made here waits to go up to the JMAP
+server, both sync as well. Only the connection the calendars gave way to
+(`jmap_calendar_offers.gave_way_to`) stands for them afterwards, as no other
+was compared, until it signs in elsewhere. The address lets Nextcloud's own CalDAV, signed in with
 a user name such as `jdoe`, stand for a JMAP server that knows the user as
 `jane.doe@example.com`. A server that doesn't schedule says no addresses, and
 only the user name counts. Until both have synced, the JMAP calendars sync too,

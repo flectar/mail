@@ -107,8 +107,16 @@ pub fn insert_connection(conn: &Connection, cfg: &ConnectionConfig) -> Result<i6
 /// last sync error no longer applies. Neither does what the principal
 /// schedules for (see [`scheduling`]) once the connection signs in to
 /// another server, as another user or to another principal: its next sync
-/// asks again.
+/// asks again, and JMAP calendars that gave way to it are compared with it
+/// anew (see [`super::jmap_calendars::events_all_in`]).
 pub fn update_connection(conn: &Connection, cfg: &ConnectionConfig) -> Result<()> {
+    conn.execute(
+        "UPDATE jmap_calendar_offers SET gave_way_to = NULL
+         WHERE gave_way_to = ?1 AND NOT EXISTS (
+             SELECT 1 FROM calendar_connections
+             WHERE id = ?1 AND base_url IS ?2 AND username IS ?3 AND principal_url IS ?4)",
+        params![cfg.id, cfg.base_url, cfg.username, cfg.principal_url],
+    )?;
     conn.execute(
         "UPDATE calendar_connections SET
             auto_schedule = CASE WHEN base_url IS ?2 AND username IS ?3
