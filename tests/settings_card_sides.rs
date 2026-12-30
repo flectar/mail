@@ -1,0 +1,137 @@
+//! The rows of a settings card start and end in line with what stands above
+//! them, in a look whose rows bring room at their sides and in one whose rows
+//! leave it to the card.
+
+use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::item_tree::ItemRc;
+use i_slint_core::items::AccessibleRole;
+use i_slint_core::window::WindowInner;
+use slint::platform::{
+    Platform, WindowAdapter,
+    software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+};
+use slint::{ComponentHandle, Rgb8Pixel};
+use std::{ops::ControlFlow, rc::Rc};
+
+/// Settings as one look has it.
+macro_rules! look {
+    // A `literal` would reach Slint's macro as a group, which it can't read.
+    ($look:ident, $folder:tt) => {
+        mod $look {
+            slint::slint! {
+                #[edition = "1.19"]
+                #[library_path(look) = $folder]
+                import { SettingsDialog } from "../ui/dialogs/settings-dialog.slint";
+
+                export component Page inherits Window {
+                    in property <bool> compact;
+                    in property <string> tab;
+
+                    SettingsDialog {
+                        width: parent.width;
+                        height: parent.height;
+                        compact: root.compact;
+                        settings_tab: root.tab;
+                    }
+                }
+            }
+        }
+    };
+}
+
+look!(flectar, "ui/looks/flectar");
+look!(windows, "ui/looks/windows");
+
+/// A desktop and a phone.
+const SIZES: [(u32, u32, bool); 2] = [(1320, 1000, false), (390, 1400, true)];
+
+struct Headless(Rc<MinimalSoftwareWindow>);
+
+impl Platform for Headless {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        Ok(self.0.clone())
+    }
+}
+
+fn headless() -> Rc<MinimalSoftwareWindow> {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    window
+}
+
+fn draw(window: &Rc<MinimalSoftwareWindow>, width: u32, height: u32) {
+    window.set_size(slint::PhysicalSize::new(width, height));
+    slint::platform::update_timers_and_animations();
+    window.request_redraw();
+    window.draw_if_needed(|renderer| {
+        let mut pixels = vec![Rgb8Pixel::default(); (width * height) as usize];
+        renderer.render(&mut pixels, width as usize);
+    });
+}
+
+/// The element of `role` that shows with the accessible label `label`.
+fn shown(ui: &impl ComponentHandle, role: AccessibleRole, label: &str) -> ItemRc {
+    let inner = WindowInner::from_pub(ui.window());
+    ItemRc::new_root(inner.component())
+        .visit_descendants(|item| {
+            let named = item.accessible_string_property(AccessibleStringProperty::Label);
+            if item.accessible_role() == role
+                && item.is_visible()
+                && named.as_deref() == Some(label)
+            {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .unwrap_or_else(|| panic!("{label} shows"))
+}
+
+/// Its left and right side in the window.
+fn sides(ui: &impl ComponentHandle, role: AccessibleRole, label: &str) -> (f32, f32) {
+    let item = shown(ui, role, label);
+    let geometry = item.geometry();
+    let left = item.map_to_window(geometry.origin).x;
+    (left, left + geometry.width())
+}
+
+fn assert_in_line(row: (f32, f32), with: (f32, f32), case: &str) {
+    assert!(
+        (row.0 - with.0).abs() < 0.5 && (row.1 - with.1).abs() < 0.5,
+        "{case} is at {row:?}, in line with {with:?}"
+    );
+}
+
+#[test]
+fn clean_up_rows_are_in_line_with_the_card_above() {
+    let window = headless();
+    macro_rules! check {
+        ($look:ident) => {
+            let ui = $look::Page::new().unwrap();
+            ui.set_tab("Rules".into());
+            ui.show().unwrap();
+            for (width, height, compact) in SIZES {
+                ui.set_compact(compact);
+                draw(&window, width, height);
+                // The text of the card above fills it but for the room at
+                // its sides.
+                let above = sides(
+                    &ui,
+                    AccessibleRole::Text,
+                    "No rules yet. New mail stays where it arrives.",
+                );
+                for label in ["Empty Trash", "Empty Junk"] {
+                    let row = (
+                        sides(&ui, AccessibleRole::Text, label).0,
+                        sides(&ui, AccessibleRole::Combobox, label).1,
+                    );
+                    let look = stringify!($look);
+                    assert_in_line(row, above, &format!("{label}, {look}, {width}x{height},"));
+                }
+            }
+            ui.hide().unwrap();
+        };
+    }
+    check!(windows);
+    check!(flectar);
+}

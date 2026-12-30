@@ -48,7 +48,7 @@ import { FittingTitle } from "../components/fitting-title.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { GmailAppPassword, GmailAppPasswordFields, GmailAppPasswordLink } from "../components/gmail-app-password.slint";
 import { GmailProviderButton, MailProviders, OtherProviderButton, OutlookProviderButton } from "../components/provider-button.slint";
-import { FormField, SettingsCard, SettingsLinkRow, SettingsNavItem, SettingsPickerRow, SettingsSelectRow, SettingsSidebarViewRow, SettingsSwitchRow, SettingsTextRow, FixedShortcutRow, ShortcutRow, ShortcutSection } from "../components/settings-components.slint";
+import { FormField, SettingsCard, SettingsLinkRow, SettingsNavItem, SettingsPickerRow, SettingsRowRoom, SettingsSelectRow, SettingsSidebarViewRow, SettingsSwitchRow, SettingsTextRow, FixedShortcutRow, ShortcutRow, ShortcutSection } from "../components/settings-components.slint";
 import { SidebarViewsUi } from "../sidebar-views.slint";
 import { SidebarGroupLabel, SidebarSearch } from "../components/sidebar-controls.slint";
 import { SidebarStyle } from "../components/sidebar-row.slint";
@@ -131,6 +131,14 @@ component AccountActions inherits HorizontalLayout {
         tooltip-text: @tr("Sync");
         clicked => { root.sync(); }
     }
+}
+
+// A select row of the Clean up card, whose texts start and whose select ends
+// 16px from the card's edges, in line with the list of rules above it.
+component CleanupRowInset inherits HorizontalLayout {
+    in property <bool> compact;
+    padding-left: 16px - (root.compact ? 8px : SettingsRowRoom.start);
+    padding-right: 16px - (root.compact ? 8px : SettingsRowRoom.end);
 }
 
 component SettingsPageTitle inherits Text {
@@ -3799,26 +3807,32 @@ export component SettingsDialog inherits Rectangle {
                                 cleanup-list := VerticalLayout {
                                     padding-top: 4px;
                                     padding-bottom: 4px;
-                                    SettingsSelectRow {
+                                    CleanupRowInset {
                                         compact: root.compact;
-                                        title: @tr("Empty Trash");
-                                        description: @tr("Deletes mail for good once it has been in Trash this long. Starred mail stays.");
-                                        choices: root.cleanup-options;
-                                        selected-index <=> MailRules.trash-days;
-                                        title-color: root.body-text;
-                                        description-color: root.faint-text;
-                                        selected(index, value) => { MailRules.choose-cleanup(index, MailRules.junk-days); }
+                                        SettingsSelectRow {
+                                            compact: root.compact;
+                                            title: @tr("Empty Trash");
+                                            description: @tr("Deletes mail for good once it has been in Trash this long. Starred mail stays.");
+                                            choices: root.cleanup-options;
+                                            selected-index <=> MailRules.trash-days;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            selected(index, value) => { MailRules.choose-cleanup(index, MailRules.junk-days); }
+                                        }
                                     }
                                     Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
-                                    SettingsSelectRow {
+                                    CleanupRowInset {
                                         compact: root.compact;
-                                        title: @tr("Empty Junk");
-                                        description: @tr("Deletes mail for good once it has been in Junk this long. Starred mail stays.");
-                                        choices: root.cleanup-options;
-                                        selected-index <=> MailRules.junk-days;
-                                        title-color: root.body-text;
-                                        description-color: root.faint-text;
-                                        selected(index, value) => { MailRules.choose-cleanup(MailRules.trash-days, index); }
+                                        SettingsSelectRow {
+                                            compact: root.compact;
+                                            title: @tr("Empty Junk");
+                                            description: @tr("Deletes mail for good once it has been in Junk this long. Starred mail stays.");
+                                            choices: root.cleanup-options;
+                                            selected-index <=> MailRules.junk-days;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            selected(index, value) => { MailRules.choose-cleanup(MailRules.trash-days, index); }
+                                        }
                                     }
                                 }
                             }
