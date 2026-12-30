@@ -554,9 +554,9 @@ pub(crate) async fn put_color(t: &dyn Transport, url: &str, color: &str) -> Resu
 ///
 /// When the copy changed on the server meanwhile, the next pull brings it
 /// and the change is written into that version when it is tried again. A
-/// change of a copy gone from the server waits for the pull that finds it
-/// gone and keeps the date. One without that occurrence any more fails here, unless a conflict copy has it (see
-/// [`super::gone_dates`]).
+/// change of a copy gone from the server is tried again until the pull finds
+/// it gone and keeps the date. One without that occurrence any more fails
+/// here, unless a conflict copy has it (see [`super::gone_dates`]).
 pub(crate) async fn put_occurrence(
     db: &Db,
     t: &dyn Transport,
@@ -3501,8 +3501,8 @@ mod tests {
         assert_eq!(kept.ical_raw.as_deref(), Some(body.as_str()));
 
         // Changed on the server meanwhile: tried again once the pull brings
-        // that version. Gone from it: a change waits for the pull that keeps
-        // its date, and a deletion has nothing left to do. While its calendar
+        // that version. Gone from it: a change is tried again after the pull
+        // that keeps its date, and a deletion has nothing left to do. While its calendar
         // isn't found either, both wait.
         let deleted = QueuedOccurrence {
             change: None,
@@ -3510,7 +3510,7 @@ mod tests {
         };
         for (queued, answers, waits, ended) in [
             (&moved, vec![412], false, None),
-            (&moved, vec![404, 403], true, None),
+            (&moved, vec![404, 403], false, None),
             (&moved, vec![404, 404], true, None),
             (&moved, vec![410, 410], true, None),
             (&deleted, vec![404, 403], false, Some(false)),

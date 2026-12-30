@@ -23,6 +23,11 @@ use super::task::QueuedOccurrence;
 pub(crate) const GONE: &str =
     "the calendar server no longer has this occurrence; reopen the series to review the change";
 
+/// What a change says when its series is gone for the server that still
+/// names it.
+pub(crate) const SERIES_GONE: &str =
+    "the calendar server lists this repeating event, but says that it doesn't have it";
+
 /// Keeps the dates changed here that the server's copies of their series no
 /// longer have, or have cancelled, whether their changes wait to go up or
 /// failed for good, and ends those changes. One that was deleted last has
@@ -79,7 +84,8 @@ enum Ended {
     Kept,
 }
 
-/// A series its server deleted, of which dates changed here stay in copies.
+/// A series its server deleted, or moved to a calendar that doesn't show
+/// here, of which dates changed here stay in copies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeletedSeries {
     event_id: i64,
@@ -87,7 +93,7 @@ pub struct DeletedSeries {
 }
 
 /// Keeps the dates changed here of those of `events` that are series, which
-/// go next as their server deleted them, and ends their changes. Those are
+/// go next as their server took them off, and ends their changes. Those are
 /// changes that wait to go up or failed for good, also ones of dates the
 /// series still had. A date deleted last has nothing to keep. Gives the
 /// series to [`tell_deleted`] of once that is stored.
@@ -110,7 +116,10 @@ pub(crate) fn keep_deleted(conn: &Connection, events: &[i64]) -> Result<Vec<Dele
                     .and_then(|raw| date.last.apart(raw, &row.ical_uid, row.on_google))
                     .and_then(|alone| single(&row, occurrence, &alone));
                 let Some(copy) = copy else {
-                    tracing::warn!(event_id, "a changed date of a deleted series can't be kept");
+                    tracing::warn!(
+                        event_id,
+                        "a changed date of a series that went can't be kept"
+                    );
                     continue;
                 };
                 keep_conflict_copy(conn, &copy)?;
@@ -133,7 +142,7 @@ pub(crate) fn tell_deleted(bus: &EventBus, deleted: Vec<DeletedSeries>) {
     for DeletedSeries { event_id, summary } in deleted {
         tracing::warn!(
             event_id,
-            "the server deleted a series with dates changed here"
+            "the server took off a series with dates changed here"
         );
         bus.emit(CoreEvent::ChangedSeriesDeleted { event_id, summary });
     }
@@ -173,6 +182,27 @@ fn open_dates(conn: &Connection, event_id: i64) -> Result<BTreeMap<i64, OpenDate
             Some((occurrence, OpenDate { actions, last }))
         })
         .collect())
+}
+
+/// Writes the changes of the dates of the series `event_id` into its copy
+/// here, those that failed for good too, as no server is left to take them.
+pub(crate) fn write_open(conn: &Connection, event_id: i64) -> Result<()> {
+    let Some(row) = repo::calendar::sync_row_for(conn, event_id)? else {
+        return Ok(());
+    };
+    let Some(raw) = row.ical_raw else {
+        return Ok(());
+    };
+    let mut copy = raw.clone();
+    for date in open_dates(conn, event_id)?.into_values() {
+        if let Some(changed) = date.last.applied(&copy, &row.ical_uid, row.on_google) {
+            copy = changed;
+        }
+    }
+    if copy != raw {
+        repo::calendar::set_occurrence_copy(conn, event_id, None, &copy)?;
+    }
+    Ok(())
 }
 
 /// [`keep`] for the dates of the series `row`.

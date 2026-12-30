@@ -2984,17 +2984,17 @@ msgstr[1] ""
 
 #: ui/app.slint
 msgid ""
-"“{}” was deleted on the calendar server. Your change is in a copy on "
-"this device."
+"“{}” was removed from its calendar on the server. Your change is in a "
+"copy on this device."
 msgstr ""
 
 #: ui/app.slint
 msgid ""
-"{0} event was deleted on the calendar server. Your change is in a copy on "
-"this device."
+"{0} event was removed from its calendar on the server. Your change is in a "
+"copy on this device."
 msgid_plural ""
-"{0} events were deleted on the calendar server. Your changes are in copies "
-"on this device."
+"{0} events were removed from their calendars on the server. Your changes are "
+"in copies on this device."
 msgstr[0] ""
 msgstr[1] ""
 

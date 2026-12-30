@@ -266,12 +266,13 @@ impl QueuedOccurrence {
     }
 
     /// What comes of this change where the server says that it doesn't have
-    /// the series: a deletion has nothing left to do, and a change waits for
-    /// the pull that finds the series gone, which keeps its date (see
-    /// [`super::gone_dates::keep_deleted`]).
+    /// the series: a deletion has nothing left to do, and a change is tried
+    /// again. The pull before that finds the series gone and keeps its date
+    /// (see [`super::gone_dates::keep_deleted`]), unless the server goes on
+    /// naming it, where the change fails in the end.
     pub(crate) fn series_gone(&self) -> Result<bool> {
         match self.change {
-            Some(_) => Err(CoreError::Offline),
+            Some(_) => Err(CoreError::Other(super::gone_dates::SERIES_GONE.into())),
             None => Ok(false),
         }
     }
@@ -1933,9 +1934,17 @@ impl Cycle<'_> {
         .await;
         // Offline includes newly created instances still materializing. That
         // waits silently; actual rejections belong in the existing settings
-        // error state as well as the retained action's retry details.
+        // error state as well as the retained action's retry details. So does a
+        // series gone meanwhile, until the pulls should have found that out.
+        let quiet = match &outcome {
+            Err(CoreError::Offline) => true,
+            Err(CoreError::Other(why)) => {
+                why == super::gone_dates::SERIES_GONE && action.attempts + 1 < MAX_ATTEMPTS
+            }
+            _ => false,
+        };
         if let Err(error) = &outcome
-            && !matches!(error, CoreError::Offline)
+            && !quiet
             && self
                 .record(calendar.connection_id, Some(error_text(error)))
                 .await?
@@ -3750,6 +3759,49 @@ mod tests {
                 })
                 .await
                 .unwrap();
+            // The server names the series all the while, and says to each
+            // change that it doesn't have it. That shows only once it is final.
+            *server.refuses.lock().unwrap() = Some((404, ""));
+            for attempts in [0, MAX_ATTEMPTS - 1] {
+                self.db
+                    .write(move |conn| {
+                        conn.execute(
+                            "UPDATE pending_actions SET attempts = ?1, not_before = NULL
+                             WHERE state = 'pending'",
+                            [attempts],
+                        )?;
+                        Ok(())
+                    })
+                    .await
+                    .unwrap();
+                self.run(lists, Check::Asked).await.unwrap();
+                let (left, error) = self
+                    .db
+                    .read(move |conn| {
+                        let left = conn
+                            .prepare(
+                                "SELECT state, attempts FROM pending_actions
+                                 WHERE last_error = ?1",
+                            )?
+                            .query_map([crate::caldav::gone_dates::SERIES_GONE], |row| {
+                                Ok((row.get(0)?, row.get(1)?))
+                            })?
+                            .collect::<rusqlite::Result<Vec<(String, i64)>>>()?;
+                        let error: Option<String> = conn.query_row(
+                            "SELECT last_error FROM calendar_connections",
+                            [],
+                            |row| row.get(0),
+                        )?;
+                        Ok((left, error))
+                    })
+                    .await
+                    .unwrap();
+                let last = attempts > 0;
+                let state = if last { "failed" } else { "pending" };
+                assert_eq!(left.len(), 2, "{left:?}");
+                assert!(left.iter().all(|(now, _)| now == state), "{left:?}");
+                assert_eq!(error.is_some(), last, "{error:?}");
+            }
             *server.emptied.lock().unwrap() = true;
             let mut told = self.bus.subscribe();
             for round in 0..2 {
