@@ -303,15 +303,16 @@ pub(crate) fn clipboard_html() -> Option<String> {
 }
 
 /// Reads the clipboard's picture as PNG when the user pastes it.
-static CLIPBOARD_IMAGE: OnceLock<fn() -> Option<Vec<u8>>> = OnceLock::new();
+type ClipboardImageReader = fn() -> Option<Arc<[u8]>>;
+static CLIPBOARD_IMAGE: OnceLock<ClipboardImageReader> = OnceLock::new();
 
 /// Supply the host's reader of the clipboard's picture as PNG, before the
 /// application starts. The host reads only when it is called, on a paste.
-pub fn configure_clipboard_image(reader: fn() -> Option<Vec<u8>>) {
+pub fn configure_clipboard_image(reader: ClipboardImageReader) {
     let _ = CLIPBOARD_IMAGE.set(reader);
 }
 
-pub(crate) fn clipboard_image_png() -> Option<Vec<u8>> {
+pub(crate) fn clipboard_image_png() -> Option<Arc<[u8]>> {
     CLIPBOARD_IMAGE.get().and_then(|reader| reader())
 }
 
