@@ -133,10 +133,9 @@ async fn a_first_sync_asks_for_the_settings_first() {
         .await;
     let (done, asked) = account.pass(true).await;
     done.unwrap();
-    assert_eq!(
-        in_order(&asked)[..4],
-        ["settings/sendAs", "settings/vacation", "labels", "history"]
-    );
+    assert_eq!(in_order(&asked[..2]), SETTINGS);
+    // One after the other, so `in_order` would be wrong here.
+    assert_eq!(asked[2..4], ["labels", "history"]);
 }
 
 /// Senders that can't be read fail a pass as before, but new mail is here by
