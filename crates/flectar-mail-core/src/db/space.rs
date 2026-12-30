@@ -1387,11 +1387,8 @@ mod tests {
         .unwrap();
     }
 
-    /// The app can end before it takes the log of a whole store in, and the
-    /// next start does it.
-    #[test]
-    fn a_long_log_left_by_an_app_that_ended_is_flushed_fully() {
-        let directory = tempfile::tempdir().unwrap();
+    /// A store whose log is longer than a closing connection leaves it.
+    fn store_with_a_long_log(directory: &tempfile::TempDir) -> (PathBuf, Connection) {
         let path = directory.path().join("mail.db");
         drop(Db::open(&path).unwrap());
         let conn = open_connection(&path, StoreKind::Mail).unwrap();
@@ -1403,11 +1400,36 @@ mod tests {
              INSERT INTO space_probe SELECT i, randomblob(4000) FROM n;",
         )
         .unwrap();
+        (path, conn)
+    }
+
+    /// The app can end before it takes the log of a whole store in, and the
+    /// next start does it.
+    #[test]
+    fn a_long_log_left_by_an_app_that_ended_is_flushed_fully() {
+        let directory = tempfile::tempdir().unwrap();
+        let (path, _conn) = store_with_a_long_log(&directory);
         let left = directory.path().join("left.db");
         std::fs::copy(&path, &left).unwrap();
         std::fs::copy(beside(&path, "-wal"), beside(&left, "-wal")).unwrap();
         let next = open_connection(&left, StoreKind::Mail).unwrap();
         assert!(flushes_fully(&next).unwrap());
+        assert_eq!(rows(&next), 5_000);
+    }
+
+    /// The last connection to close takes a long log in, whichever it is.
+    #[test]
+    fn a_long_log_is_flushed_fully_by_the_last_to_close() {
+        let directory = tempfile::tempdir().unwrap();
+        let (path, conn) = store_with_a_long_log(&directory);
+        syncs::note(&conn);
+        close_connection(conn, &path);
+        let seen = syncs::take();
+        let full = rusqlite::ffi::SQLITE_SYNC_FULL;
+        assert!(seen.iter().any(|(what, _)| *what == "store"), "{seen:?}");
+        assert!(seen.iter().all(|(_, how)| how & 0xF == full), "{seen:?}");
+        assert!(!beside(&path, "-wal").exists());
+        let next = open_connection(&path, StoreKind::Mail).unwrap();
         assert_eq!(rows(&next), 5_000);
     }
 

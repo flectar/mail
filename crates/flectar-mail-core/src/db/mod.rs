@@ -497,6 +497,9 @@ fn close_connection(conn: Connection, path: &Path) {
     if log_length(path) <= LONGEST_LOG_LEFT {
         // A connection that refuses this closes the default way.
         let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true);
+    } else {
+        // This can be a whole store made anew, and this connection the last.
+        let _ = space::flush_fully(&conn, true);
     }
 }
 
