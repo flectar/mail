@@ -342,7 +342,7 @@ impl Core {
             })
             .await?;
         // Before its first connection, with the proxy's password.
-        self.copy_account_proxy(owner_id, id, &proxy).await;
+        self.copy_account_proxy(owner_id, id, &proxy).await?;
         // Signed in already, as its account is: it starts at once.
         self.resume_signed_in(id).await?;
         self.device_sync_now();
@@ -831,7 +831,7 @@ impl Core {
                     })
                     .await?;
                 // Before its first connection, with the proxy's password.
-                self.copy_account_proxy(owner.id, id, &proxy).await;
+                self.copy_account_proxy(owner.id, id, &proxy).await?;
                 id
             }
         };

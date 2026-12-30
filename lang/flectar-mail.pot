@@ -9001,6 +9001,8 @@ msgstr ""
 
 #: ui/components/mail-security-fields.slint
 #: ui/dialogs/settings-dialog.slint
+#: ui/network.slint
+#: ui/translation.slint
 msgid "Leave blank to keep the current one"
 msgstr ""
 
@@ -16829,8 +16831,8 @@ msgstr ""
 
 #: ui/network.slint
 msgid ""
-"The password can't be saved, as the system's password storage isn't "
-"available."
+"The system keyring is locked or can't be used, so the proxy's password can't "
+"be read or saved. Unlock it and try again."
 msgstr ""
 
 #: ui/network.slint
@@ -17245,6 +17247,12 @@ msgstr ""
 
 #: ui/translation.slint
 msgid "Parts of this message weren't translated."
+msgstr ""
+
+#: ui/translation.slint
+msgid ""
+"The system keyring is locked or can't be used, so the translation service's "
+"key can't be read or saved. Unlock it and try again."
 msgstr ""
 
 #: ui/translation.slint
