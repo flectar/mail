@@ -940,7 +940,7 @@ pub(crate) async fn change_occurrence(
     // one it only has single occurrences of, where a change says it is lost.
     let Some((remote_id, object, current)) = events.series else {
         return if events.ids.is_empty() {
-            queued.series_gone()
+            queued.series_gone(row)
         } else {
             queued.gone(row)
         };
@@ -996,7 +996,7 @@ pub(crate) async fn change_occurrence(
             }
             Some(error) => {
                 return match error["type"].as_str() {
-                    Some("notFound") => queued.series_gone(),
+                    Some("notFound") => queued.series_gone(row),
                     _ => Err(CoreError::Jmap(reason(error))),
                 };
             }

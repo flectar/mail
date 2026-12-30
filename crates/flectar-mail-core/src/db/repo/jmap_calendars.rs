@@ -1318,7 +1318,9 @@ pub fn row_events(
 
 /// Gives the row `event_id` the server's copy of its event back over the
 /// change made here, which goes, as when the server's copy won over an
-/// edit or a deletion here.
+/// edit or a deletion here. The row's own dates changed here have to be kept
+/// or ended by then, as its text goes first. What this gives are other series
+/// of the UID that went.
 pub fn take_server_copy(
     conn: &Connection,
     connection: &JmapConnection,
