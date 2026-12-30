@@ -70,6 +70,9 @@ fn what_programs_add_and_leave_out_is_no_change() {
         format!("{link} &lt;https://example.com/list&gt;"),
         format!("{link} &lt;<a href=\"https://example.com/list\">https://example.com/list</a>&gt;"),
         format!("{link}<font color=\"blue\"> [https://example.com/list]</font>"),
+        format!(
+            "{link} <span style=\"background:#ffff00\">&lt;https://example.com/list&gt;</span>"
+        ),
     ] {
         assert!(is_quote_of(&with(&quoted), &earlier), "{quoted}");
     }
