@@ -1,6 +1,6 @@
 //! The rows of a settings card start and end in line with what stands above
 //! them, in a look whose rows bring room at their sides and in one whose rows
-//! leave it to the card. The buttons under a card's text stay inside it.
+//! leave it to the card. Two buttons stay inside their card.
 
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
@@ -26,13 +26,18 @@ macro_rules! look {
                 import { SettingsDialog } from "../ui/dialogs/settings-dialog.slint";
                 import { LocalMailUi } from "../ui/local-mail.slint";
                 import { MotionSettings } from "../ui/design-system.slint";
+                import { SyncUi } from "../ui/device-sync.slint";
                 import { AccountRow } from "../ui/models.slint";
-                export { AccountMailPreferences, LocalMailUi, MotionSettings }
+                import { AccountProxyRow, Network } from "../ui/network.slint";
+                export {
+                    AccountMailPreferences, AccountProxyRow, LocalMailUi, MotionSettings, Network, SyncUi
+                }
 
                 export component Page inherits Window {
                     in property <bool> compact;
                     in property <string> tab;
                     in property <[AccountRow]> accounts;
+                    in property <int> general-tab;
 
                     SettingsDialog {
                         width: parent.width;
@@ -40,6 +45,9 @@ macro_rules! look {
                         compact: root.compact;
                         settings_tab: root.tab;
                         connected_accounts: root.accounts;
+                        general-tab: root.general-tab;
+                        download_directory_available: true;
+                        download_directory: "/home/ana/Downloads";
                     }
                 }
             }
@@ -79,20 +87,20 @@ fn draw(window: &Rc<MinimalSoftwareWindow>, width: u32, height: u32) {
 
 /// The element of `role` that shows with the accessible label `label`.
 fn shown(ui: &impl ComponentHandle, role: AccessibleRole, label: &str) -> ItemRc {
+    find(ui, role, label).unwrap_or_else(|| panic!("{label} shows"))
+}
+
+/// The same, or nothing where it is out of sight.
+fn find(ui: &impl ComponentHandle, role: AccessibleRole, label: &str) -> Option<ItemRc> {
     let inner = WindowInner::from_pub(ui.window());
-    ItemRc::new_root(inner.component())
-        .visit_descendants(|item| {
-            let named = item.accessible_string_property(AccessibleStringProperty::Label);
-            if item.accessible_role() == role
-                && item.is_visible()
-                && named.as_deref() == Some(label)
-            {
-                ControlFlow::Break(item.clone())
-            } else {
-                ControlFlow::Continue(())
-            }
-        })
-        .unwrap_or_else(|| panic!("{label} shows"))
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        let named = item.accessible_string_property(AccessibleStringProperty::Label);
+        if item.accessible_role() == role && item.is_visible() && named.as_deref() == Some(label) {
+            ControlFlow::Break(item.clone())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
 }
 
 /// Its left and right side in the window.
@@ -266,4 +274,156 @@ fn storage_buttons_stay_inside_their_cards_on_a_phone() {
     }
     check!(windows);
     check!(flectar);
+}
+
+/// Draws the page at the normal text size, where two buttons fit beside each
+/// other, and at the largest one on a small phone, where the first goes above
+/// the second. Tells which of them don't, or leave the sides of `around`, which
+/// fills their card's width.
+fn misplaced_pair(
+    window: &Rc<MinimalSoftwareWindow>,
+    ui: &impl ComponentHandle,
+    look: &str,
+    around: (AccessibleRole, &str),
+    labels: [&str; 2],
+) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for (font, width, beside) in [(14.0, 390, true), (21.0, 280, false)] {
+        WindowInner::from_pub(ui.window())
+            .context()
+            .set_platform_default_font_size(Some(LogicalLength::new(font)));
+        draw(window, width, 4000);
+        let case = format!("{labels:?}, {look}, {font} px text, {width} wide");
+        let (start, end) = sides(ui, around.0, around.1);
+        let [first, second] = labels.map(|label| {
+            let Some(button) = find(ui, AccessibleRole::Button, label) else {
+                wrong.push(format!("{case}, {label} is out of sight"));
+                return None;
+            };
+            let geometry = button.geometry();
+            let at = button.map_to_window(geometry.origin);
+            let right = at.x + geometry.width();
+            if at.x < start - 0.5 || right > end + 0.5 {
+                wrong.push(format!(
+                    "{case}, {label} from {} to {right} in {start} to {end}",
+                    at.x
+                ));
+            }
+            Some((at, geometry.size))
+        });
+        let (Some(first), Some(second)) = (first, second) else {
+            continue;
+        };
+        let in_place = if beside {
+            first.0.x + first.1.width <= second.0.x && first.0.y == second.0.y
+        } else {
+            first.0.y + first.1.height <= second.0.y
+        };
+        if !in_place {
+            wrong.push(format!("{case}, at {first:?} and {second:?}"));
+        }
+    }
+    wrong
+}
+
+#[test]
+fn two_buttons_go_one_under_the_other_where_a_phone_has_no_room() {
+    let window = headless();
+    let mut wrong = Vec::new();
+    macro_rules! check {
+        ($look:ident) => {
+            let look = stringify!($look);
+            let ui = $look::Page::new().unwrap();
+            ui.global::<$look::MotionSettings>().set_enabled(false);
+            ui.set_compact(true);
+            ui.show().unwrap();
+
+            ui.set_tab("General".into());
+            ui.set_general_tab(3);
+            wrong.extend(misplaced_pair(
+                &window,
+                &ui,
+                look,
+                (AccessibleRole::Text, "/home/ana/Downloads"),
+                ["Choose folder…", "Reset"],
+            ));
+
+            let network = ui.global::<$look::Network>();
+            network.set_accounts(ModelRc::new(VecModel::from(vec![$look::AccountProxyRow {
+                id: 1,
+                email: "ana@example.com".into(),
+                mode_index: 2,
+                ..Default::default()
+            }])));
+            network.set_editing_account(1);
+            ui.set_tab("Network".into());
+            wrong.extend(misplaced_pair(
+                &window,
+                &ui,
+                look,
+                (
+                    AccessibleRole::Text,
+                    "An account can connect without a proxy, or through one of its own, \
+                     along with its calendars, contacts and files.",
+                ),
+                ["Save", "Cancel"],
+            ));
+
+            let sender = ui.global::<$look::AccountMailPreferences>();
+            sender.set_account_id(1);
+            sender.set_sender_identity_policy("manual".into());
+            sender.set_sender_form_editing(true);
+            ui.set_accounts(ModelRc::new(VecModel::from(vec![$look::AccountRow {
+                id: 1,
+                name: "Ana".into(),
+                email: "ana@example.com".into(),
+                mail_protocol: "imap".into(),
+                ..Default::default()
+            }])));
+            ui.set_tab("Accounts".into());
+            draw(&window, 390, 4000);
+            shown(&ui, AccessibleRole::Tab, "Signatures")
+                .accessible_action(&AccessibilityAction::Default);
+            wrong.extend(misplaced_pair(
+                &window,
+                &ui,
+                look,
+                (AccessibleRole::Button, "Save sender default"),
+                ["Save sender address", "Cancel"],
+            ));
+
+            let sync = ui.global::<$look::SyncUi>();
+            ui.set_tab("Sync".into());
+            // While it's off, the page behind the dialog scans a code too.
+            sync.set_state("idle".into());
+            sync.set_can_scan(true);
+            sync.set_pairing_stage("code".into());
+            sync.set_dialog("invite".into());
+            wrong.extend(misplaced_pair(
+                &window,
+                &ui,
+                look,
+                (
+                    AccessibleRole::Text,
+                    "On your phone or other device, open Flectar Mail, go to Settings → Sync → \
+                     Connect this device, and scan this code.",
+                ),
+                ["Scan QR code", "Use a code"],
+            ));
+
+            sync.set_dialog("".into());
+            sync.set_recovery_words(ModelRc::new(VecModel::from(vec!["apple".into(); 24])));
+            wrong.extend(misplaced_pair(
+                &window,
+                &ui,
+                look,
+                (AccessibleRole::Text, "Save your recovery code"),
+                ["Copy", "Save as file"],
+            ));
+            ui.hide().unwrap();
+        };
+    }
+    check!(windows);
+    check!(flectar);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

@@ -40,6 +40,7 @@ import { CertificateExceptionList, CertificateTrust, CertificateTrustPanel } fro
 import { OlderEncryption, OlderEncryptionList, OlderEncryptionPanel } from "../older-encryption.slint";
 import { AccountFormStatus, AccountFormSuccess } from "../account-form-status.slint";
 import { Button } from "../components/button.slint";
+import { ButtonPair } from "../components/button-pair.slint";
 import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
 import { IconButton, LineEdit, RadioButton, Switch } from "../components/controls.slint";
 import { CopyableDiagnostic } from "../components/copyable-diagnostic.slint";
@@ -3321,22 +3322,12 @@ export component SettingsDialog inherits Rectangle {
                                                 // A path has no spaces to break at.
                                                 wrap: root.download_directory == "" ? TextWrap.word-wrap : TextWrap.char-wrap;
                                             }
-                                            HorizontalBox {
-                                                padding: 0px;
-                                                spacing: 8px;
-                                                Button {
-                                                    horizontal-stretch: 1;
-                                                    preferred-width: 160px;
-                                                    text: @tr("Choose folder…");
-                                                    clicked => { root.choose_download_directory(); }
-                                                }
-                                                Button {
-                                                    horizontal-stretch: 1;
-                                                    preferred-width: 160px;
-                                                    text: @tr("Reset");
-                                                    enabled: root.download_directory != "";
-                                                    clicked => { root.clear_download_directory(); }
-                                                }
+                                            ButtonPair {
+                                                compact: true;
+                                                first: { text: @tr("Choose folder…"), enabled: true };
+                                                second: { text: @tr("Reset"), enabled: root.download_directory != "" };
+                                                first-clicked => { root.choose_download_directory(); }
+                                                second-clicked => { root.clear_download_directory(); }
                                             }
                                         }
                                     }
@@ -5108,16 +5099,15 @@ export component SettingsDialog inherits Rectangle {
                                 Image { x: 20px; y: local-note.y + (local-note.height - self.height) / 2; width: LayoutMetrics.icon-size; height: LayoutMetrics.icon-size; source: Icons.file-directory; colorize: root.accent; image-fit: contain; accessible-role: none; }
                                 local-note := Text { x: 48px; y: local-card.content-y + 14px; width: root.compact ? parent.width - 68px : parent.width - 88px - local-buttons.width; height: max(42px, self.preferred-height); text: @tr("One message" | "{} messages" % LocalMailUi.messages, Numbers.count(LocalMailUi.messages)) + " · " + LocalMailUi.size; color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
                                 local-status := Text { x: 48px; y: local-note.y + local-note.height; width: local-note.width; height: root.mail_export_status == "" ? 0px : max(18px, self.preferred-height); text: root.mail_export_status; color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; }
-                                local-buttons := GridLayout {
-                                    // One under the other where a phone has no room for both labels.
-                                    property <bool> stacked: root.compact && export-mail.content-width + delete-mail.content-width + 8px > parent.width - 40px;
+                                local-buttons := ButtonPair {
                                     x: root.compact ? 20px : parent.width - self.width - 20px;
                                     y: root.compact ? local-status.y + local-status.height + 25px : local-note.y + (local-note.height - self.height) / 2;
                                     width: root.compact ? parent.width - 40px : max(264px, self.preferred-width);
-                                    height: self.preferred-height;
-                                    spacing: 8px;
-                                    export-mail := Button { row: 0; col: 0; min-width: local-buttons.stacked ? 64px : max(64px, self.content-width); height: root.compact ? max(LayoutMetrics.medium-control-height, self.label-height + 8px) : LayoutMetrics.medium-control-height; wrap-label: root.compact; text: @tr("Export mail…"); icon: Icons.download; has-icon: true; enabled: !root.mail_export_running; clicked => { root.export_device_mail(LocalMailUi.account-id); } }
-                                    delete-mail := Button { row: local-buttons.stacked ? 1 : 0; col: local-buttons.stacked ? 0 : 1; min-width: local-buttons.stacked ? 64px : max(64px, self.content-width); height: root.compact ? max(LayoutMetrics.medium-control-height, self.label-height + 8px) : LayoutMetrics.medium-control-height; wrap-label: root.compact; text: @tr("Delete…"); icon: Icons.trash; has-icon: true; enabled: !root.account_setup_in_progress; clicked => { root.delete_local_mail_confirmation = true; } }
+                                    compact: root.compact;
+                                    first: { text: @tr("Export mail…"), icon: Icons.download, has-icon: true, enabled: !root.mail_export_running };
+                                    second: { text: @tr("Delete…"), icon: Icons.trash, has-icon: true, enabled: !root.account_setup_in_progress };
+                                    first-clicked => { root.export_device_mail(LocalMailUi.account-id); }
+                                    second-clicked => { root.delete_local_mail_confirmation = true; }
                                 }
                             }
 
@@ -5139,16 +5129,15 @@ export component SettingsDialog inherits Rectangle {
                                 Image { x: 20px; y: transfer-note.y + (transfer-note.height - self.height) / 2; width: LayoutMetrics.icon-size; height: LayoutMetrics.icon-size; source: Icons.check-circle; colorize: root.accent; image-fit: contain; accessible-role: none; }
                                 transfer-note := Text { x: 48px; y: transfer-card.content-y + 14px; width: root.compact ? parent.width - 68px : parent.width - 88px - transfer-buttons.width; height: max(42px, self.preferred-height); text: @tr("The backup is unencrypted and includes signatures, sender addresses and email templates. Passwords and OAuth tokens stay in the system keyring."); color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
                                 // Unpadded, so the buttons line up with the other cards'.
-                                transfer-buttons := GridLayout {
-                                    // One under the other where a phone has no room for both labels.
-                                    property <bool> stacked: root.compact && import-setup.content-width + export-setup.content-width + 8px > parent.width - 40px;
+                                transfer-buttons := ButtonPair {
                                     x: root.compact ? 20px : parent.width - self.width - 20px;
                                     y: root.compact ? transfer-note.y + transfer-note.height + 25px : transfer-note.y + (transfer-note.height - self.height) / 2;
                                     width: root.compact ? parent.width - 40px : max(264px, self.preferred-width);
-                                    height: self.preferred-height;
-                                    spacing: 8px;
-                                    import-setup := Button { row: 0; col: 0; min-width: transfer-buttons.stacked ? 64px : max(64px, self.content-width); height: root.compact ? max(LayoutMetrics.medium-control-height, self.label-height + 8px) : LayoutMetrics.medium-control-height; wrap-label: root.compact; text: @tr("Import"); icon: Icons.download; has-icon: true; clicked => { root.import_accounts(); } }
-                                    export-setup := Button { row: transfer-buttons.stacked ? 1 : 0; col: transfer-buttons.stacked ? 0 : 1; min-width: transfer-buttons.stacked ? 64px : max(64px, self.content-width); height: root.compact ? max(LayoutMetrics.medium-control-height, self.label-height + 8px) : LayoutMetrics.medium-control-height; wrap-label: root.compact; text: @tr("Export"); icon: Icons.download; has-icon: true; primary: true; enabled: root.connected_accounts.length > 0; clicked => { root.export_account_backup(); } }
+                                    compact: root.compact;
+                                    first: { text: @tr("Import"), icon: Icons.download, has-icon: true, enabled: true };
+                                    second: { text: @tr("Export"), icon: Icons.download, has-icon: true, primary: true, enabled: root.connected_accounts.length > 0 };
+                                    first-clicked => { root.import_accounts(); }
+                                    second-clicked => { root.export_account_backup(); }
                                 }
                             }
 
