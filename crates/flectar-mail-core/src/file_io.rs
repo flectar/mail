@@ -272,10 +272,7 @@ pub(crate) async fn publish(
 /// Whether [`write_durable_together`] is the way to write a group of files
 /// here. Elsewhere its order has not been measured against several
 /// [`write_durable_via`] at the same time.
-pub(crate) const WRITES_TOGETHER: bool = cfg!(any(
-    all(target_os = "linux", not(target_env = "ohos")),
-    target_vendor = "apple"
-));
+pub(crate) const WRITES_TOGETHER: bool = cfg!(any(write_back_hint, target_vendor = "apple"));
 
 /// [`write_durable_via`] for a group of new files in one `directory`, by name.
 /// All of them and their names are on stable storage when this returns. After
@@ -326,7 +323,7 @@ fn put_together(
     }
     // The disk gets all of the group at once, instead of one file for each
     // sync that waits for it.
-    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    #[cfg(write_back_hint)]
     for (file, _) in &open {
         start_writing_back(file);
     }
@@ -346,7 +343,7 @@ fn put_together(
 /// Asks the kernel to start writing what `file` holds to the disk, without
 /// waiting for it. It is only a hint, and the sync that follows reports what
 /// goes wrong.
-#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+#[cfg(write_back_hint)]
 fn start_writing_back(file: &File) {
     use std::os::fd::AsRawFd;
     // SAFETY: the descriptor is open for as long as `file` is borrowed, and
