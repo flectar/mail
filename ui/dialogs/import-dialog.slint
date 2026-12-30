@@ -193,7 +193,7 @@ export global AccountImport {
 
 // Wording for codes produced by the core migration planner and reader.
 global ImportText {
-    // After an import. Some folders or files could not be opened, were nested too deep, or were too many. The original is the mail that was imported from.
+    // After an import. The original is the mail that was imported from.
     out property <string> mail-missing: @tr("Not everything could be looked through, so some mail may be missing. Keep the original, and import a missing folder on its own.");
 
     public pure function finding(code: string, detail: string, count: int) -> string {
@@ -410,7 +410,7 @@ component MailRow inherits Rectangle {
             padding-left: 38px;
             padding-top: 2px;
             padding-bottom: 6px;
-            // Before an import, below the name of a mail store whose folders are listed. Some folders or files could not be opened, were nested too deep, or were too many.
+            // Before an import, below the name of a store whose folders are listed.
             text: @tr("Not everything here could be looked through, so some mail may be missing. If a folder isn't listed, import it on its own afterwards.");
         }
     }
