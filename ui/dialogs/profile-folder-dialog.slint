@@ -31,9 +31,11 @@ component AccountRow inherits Rectangle {
         : root.entry.status == ProfileFolderState.stopped ? @tr("Stopped before creating the folder")
         : @tr("Not selected");
 
+    private property <string> similar: root.reviewing && root.entry.detail != ""
+        ? @tr("“{}” already exists", root.entry.detail) : "";
     private property <string> warning: root.reviewing && root.entry.unconfirmed
-        ? @tr("Couldn't confirm before. Check this account first.")
-        : root.selectable && root.entry.detail != "" ? @tr("“{}” already exists", root.entry.detail) : "";
+        ? @tr("Couldn't confirm before. Check this account first.") : "";
+    private property <string> description: root.similar != "" ? @tr("{}, {}", root.detail, root.similar) : root.detail;
     private property <bool> named: root.entry.label != "" && root.entry.label != root.entry.address;
     height: max(44px, labels.preferred-height + 6px);
     if root.reviewing : SelectionCheckBox {
@@ -42,7 +44,7 @@ component AccountRow inherits Rectangle {
         enabled: root.selectable;
         checked: root.entry.selected;
         accessible-label: root.named ? @tr("{}, {}", root.entry.label, root.entry.address) : root.entry.address;
-        accessible-description: root.warning != "" ? @tr("{}, {}", root.detail, root.warning) : root.detail;
+        accessible-description: root.warning != "" ? @tr("{}, {}", root.description, root.warning) : root.description;
         toggled(checked) => { ProfileFolderUi.choose(root.position, checked); }
     }
 
@@ -64,10 +66,16 @@ component AccountRow inherits Rectangle {
             color: AppTheme.secondary;
             wrap: word-wrap;
         }
+        if root.similar != "" : Text {
+            text: root.similar;
+            font-size: TypeScale.secondary;
+            color: AppTheme.secondary;
+            wrap: word-wrap;
+        }
         if root.warning != "" : Text {
             text: root.warning;
             font-size: TypeScale.secondary;
-            color: root.entry.unconfirmed ? AppTheme.destructive-text : AppTheme.secondary;
+            color: AppTheme.destructive-text;
             wrap: word-wrap;
         }
         Text {

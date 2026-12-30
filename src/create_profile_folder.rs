@@ -80,7 +80,7 @@ impl Controller {
     }
 
     pub(super) fn folders_changed(self: &Rc<Self>) {
-        if !self.unconfirmed.borrow().is_empty() {
+        if !self.choices.borrow().is_empty() {
             self.load(Load::AfterSync);
         }
     }
@@ -96,7 +96,12 @@ impl Controller {
         let refreshing = match load {
             Load::AfterSync => {
                 let rows = ui.get_rows();
-                if ui.get_stage() != "review" || !rows.iter().any(|row| row.unconfirmed) {
+                if ui.get_stage() != "review"
+                    || !rows.iter().any(|row| {
+                        row.unconfirmed
+                            || matches!(row.status, Status::Unavailable | Status::Server)
+                    })
+                {
                     return;
                 }
                 Some(rows)
@@ -168,31 +173,36 @@ impl Controller {
         }
     }
 
-    // Only replace an unresolved request when the listing now contains its
-    // folder. Keep every other choice and its original destination for validation.
+    // A sync can find the folder after a refusal or a lost reply. It can
+    // also bring an account back. Never carry a check to a new request.
     fn show_found(&self, ui: &ProfileFolderUi<'_>, requests: Vec<Request>) {
         let rows = ui.get_rows();
         let name = ui.get_name();
         let mut choices = self.choices.borrow_mut();
         let mut previous = self.unconfirmed.borrow_mut();
-        let Some(ids) = previous.get_mut(name.trim()) else {
-            return;
-        };
         for mut request in requests {
-            let id = request.account_id();
-            if !ids.contains(&id) {
+            let Some((i, choice)) = choices
+                .iter_mut()
+                .enumerate()
+                .find(|(_, choice)| choice.request.account_id() == request.account_id())
+            else {
+                continue;
+            };
+            request.set_name(&name);
+            let before = choice.request.availability();
+            let now = request.availability();
+            if before == Availability::Exists {
                 continue;
             }
-            request.set_name(&name);
-            if request.availability() == Availability::Exists
-                && let Some(i) = choices
-                    .iter()
-                    .position(|choice| choice.request.account_id() == id)
+            let back = before == Availability::Unavailable && now.selectable();
+            let similar = request.similar_name();
+            if back
+                || now == Availability::Exists
+                || similar.is_some() && similar != choice.request.similar_name()
             {
-                let choice = &mut choices[i];
                 choice.request = request;
                 choice.checked = false;
-                rows.set_row_data(i, choice.row(&name, Some(ids)));
+                rows.set_row_data(i, choice.row(&name, previous.get_mut(name.trim())));
             }
         }
         update_counts(ui);
@@ -346,6 +356,11 @@ impl Controller {
                         Status::Unconfirmed
                     }
                 };
+                if matches!(outcome, Status::Created | Status::Existing)
+                    && let Some(ids) = this.unconfirmed.borrow_mut().get_mut(&name)
+                {
+                    ids.remove(&id);
+                }
                 status(&rows, i, outcome, "");
             }
             let Some(app) = this.app.upgrade() else {
@@ -612,6 +627,84 @@ mod tests {
         assert!(!first().unconfirmed && !first().selected);
         assert!(ui.get_rows().row_data(1).unwrap().selected);
         assert_eq!(ui.get_selected(), 1);
+    }
+
+    #[test]
+    fn a_retry_follows_an_account_coming_back_and_a_folder_found_after_refusal() {
+        let (inbox, events) = inbox_with_events();
+        let controller = setup(&inbox);
+        write(&inbox, "UPDATE accounts SET mail_protocol='imap'");
+        let ui = inbox.app.global::<ProfileFolderUi>();
+        ui.invoke_start();
+        until(&inbox, &events, || !ui.get_preparing());
+        ui.set_name("Plans".into());
+        ui.invoke_review();
+        controller.retry.borrow_mut().insert(1);
+        controller
+            .unconfirmed
+            .borrow_mut()
+            .insert("Plans".into(), HashSet::from([2]));
+        write(
+            &inbox,
+            "UPDATE accounts SET sync_state='offline' WHERE id=2",
+        );
+        ui.set_can_retry(true);
+        ui.set_stage("done".into());
+        ui.invoke_retry();
+        until(&inbox, &events, || !ui.get_preparing());
+        let row = |index| ui.get_rows().row_data(index).unwrap();
+        assert!(row(0).selected);
+        assert_eq!(row(1).status, Status::Unavailable);
+        assert!(row(1).unconfirmed);
+
+        write(
+            &inbox,
+            "UPDATE accounts SET sync_state='idle' WHERE id=2;
+            INSERT INTO folders (account_id, path) VALUES (1,'Plans'), (2,'plans');",
+        );
+        controller.folders_changed();
+        until(&inbox, &events, || row(1).status == Status::Server);
+        assert_eq!(row(0).status, Status::Existing);
+        assert_eq!(ui.get_selected(), 0);
+        assert_eq!(row(1).detail, "plans");
+        assert!(row(1).unconfirmed && !row(1).selected);
+        ui.invoke_choose(1, true);
+        assert!(row(1).selected);
+    }
+
+    #[test]
+    fn a_confirmed_result_clears_an_earlier_lost_reply() {
+        let (inbox, events) = inbox_with_events();
+        let controller = setup(&inbox);
+        let ui = inbox.app.global::<ProfileFolderUi>();
+        ui.invoke_start();
+        until(&inbox, &events, || !ui.get_preparing());
+        controller
+            .unconfirmed
+            .borrow_mut()
+            .insert("Plans".into(), HashSet::from([1, 2]));
+        ui.set_name("Plans".into());
+        ui.invoke_review();
+        for index in 0..2 {
+            assert!(ui.get_rows().row_data(index).unwrap().unconfirmed);
+            ui.invoke_choose(index as i32, true);
+        }
+        // The second account found its folder after the review.
+        write(
+            &inbox,
+            "INSERT INTO folders (account_id, path) VALUES (2,'Plans')",
+        );
+        ui.invoke_create();
+        until(&inbox, &events, || ui.get_stage() == "done");
+        assert_eq!(ui.get_rows().row_data(0).unwrap().status, Status::Created);
+        assert_eq!(ui.get_rows().row_data(1).unwrap().status, Status::Existing);
+        assert!(
+            controller
+                .unconfirmed
+                .borrow()
+                .get("Plans")
+                .is_none_or(HashSet::is_empty)
+        );
     }
 
     #[test]

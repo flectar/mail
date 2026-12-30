@@ -12657,11 +12657,11 @@ msgid "Not selected"
 msgstr ""
 
 #: ui/dialogs/profile-folder-dialog.slint
-msgid "Couldn't confirm before. Check this account first."
+msgid "“{}” already exists"
 msgstr ""
 
 #: ui/dialogs/profile-folder-dialog.slint
-msgid "“{}” already exists"
+msgid "Couldn't confirm before. Check this account first."
 msgstr ""
 
 #: ui/dialogs/profile-folder-dialog.slint

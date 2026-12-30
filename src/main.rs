@@ -5592,6 +5592,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     let profile_folders = create_profile_folder::install(&app, &state, &runtime);
+    let profile_folders_for_metadata = profile_folders.clone();
     let mail_metadata_state = Rc::clone(&state);
     let mail_metadata_runtime = runtime.clone();
     let mail_metadata_app = app.as_weak();
@@ -5616,7 +5617,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         local_mail != state.local_mail.map(|local| local.account_id);
                     let note_changed = state.set_mail_metadata(metadata);
                     drop(state);
-                    profile_folders.folders_changed();
+                    profile_folders_for_metadata.folders_changed();
                     if note_changed {
                         refresh_rows_only(&app, &mail_metadata_state, &mail_metadata_runtime);
                     }
@@ -5823,6 +5824,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 &pending.account_states,
                 &pending.caught_up,
             );
+            // An empty folder or an account coming back need not change any mail.
+            if !pending.caught_up.is_empty()
+                || pending.account_states.values().any(|s| s.state == "idle")
+            {
+                profile_folders.folders_changed();
+            }
         }
         if let Some(failed) = pending.failed_changes
             && let Some(app) = mail_update_app.upgrade()
