@@ -650,6 +650,21 @@ pub(crate) fn add_search_text(conn: &Connection) -> rusqlite::Result<()> {
                 other => other.try_into()?,
             })
         },
+    )?;
+    // SQLite's lower() only handles ASCII. Match the Rust lowercasing of
+    // the from: and to: arguments without changing any other SQL operator.
+    conn.create_scalar_function(
+        "address_lower",
+        1,
+        FunctionFlags::SQLITE_UTF8
+            | FunctionFlags::SQLITE_DETERMINISTIC
+            | FunctionFlags::SQLITE_INNOCUOUS,
+        |ctx| {
+            Ok(match ctx.get_raw(0) {
+                ValueRef::Text(text) => Value::Text(String::from_utf8_lossy(text).to_lowercase()),
+                other => other.try_into()?,
+            })
+        },
     )
 }
 
@@ -2493,6 +2508,22 @@ mod startup_preference_tests {
 #[cfg(test)]
 mod search_text_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn mail_reader_and_writer_lowercase_unicode_addresses() {
+        fn check(conn: &mut Connection) -> Result<bool> {
+            Ok(conn.query_row(
+                "SELECT address_lower('ŁÓDŹ') = 'łódź' AND address_lower(NULL) IS NULL",
+                [],
+                |row| row.get(0),
+            )?)
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let db = Db::open(&temp.path().join("mail.db")).unwrap();
+        assert!(db.write(check).await.unwrap());
+        assert!(db.read(check).await.unwrap());
+    }
 
     /// The triggers that index the names of files call `search_text`, so each
     /// way the app opens a store to write to it has that function.

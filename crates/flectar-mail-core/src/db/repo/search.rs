@@ -230,7 +230,7 @@ fn containing(text: &str) -> String {
 /// Match the bound substring in one address field. Only the column
 /// expression goes into the SQL. The search term stays in the binding.
 fn address_contains(field: &str, n: usize) -> String {
-    format!("LOWER({field}) LIKE ?{n} ESCAPE '\\'")
+    format!("address_lower({field}) LIKE ?{n} ESCAPE '\\'")
 }
 
 /// One operator's predicate over the `m` alias, binding its value. Placeholders
@@ -1477,6 +1477,37 @@ mod tests {
         assert!(ids("2023 zzzzzz OR yyyyyy").is_empty());
     }
 
+    #[test]
+    fn address_operators_ignore_unicode_case_but_keep_accents() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let (_, message) = testutil::seed_message(&c, "ИВАН@team.example", "Lunch", false);
+        c.execute(
+            r#"UPDATE messages SET from_name = 'Łukasz',
+               to_json = '[{"name":"Éva","email":"МАРИЯ@team.example"}]' WHERE id = ?1"#,
+            [message],
+        )
+        .unwrap();
+        let matches = |query: &str| {
+            chronological(&c, &crate::search::parse(query), 20)
+                .unwrap()
+                .len()
+        };
+
+        for query in [
+            "from:Łukasz",
+            "from:łukasz",
+            "to:Éva",
+            "to:éva",
+            "from:иван@",
+            "to:мария@",
+        ] {
+            assert_eq!(matches(query), 1, "{query}");
+        }
+        assert_eq!(matches("from:lukasz"), 0);
+        assert_eq!(matches("to:eva"), 0);
+    }
+
     /// A `%` or `_` in an address operator is itself, not any text or letter.
     #[test]
     fn address_operators_take_wildcards_literally() {
@@ -1508,6 +1539,16 @@ mod tests {
         let mut both = ids("from:test.dev");
         both.sort_unstable();
         assert_eq!(both, [exact, other]);
+
+        // The escape character itself is literal too.
+        c.execute(
+            r#"UPDATE messages SET from_name = 'A\B',
+               to_json = '[{"name":"C\\D","email":"c@team.example"}]' WHERE id = ?1"#,
+            [exact_message],
+        )
+        .unwrap();
+        assert_eq!(ids(r"from:a\b"), vec![exact]);
+        assert_eq!(ids(r"to:\d"), vec![exact]);
     }
 
     #[test]
