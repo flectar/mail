@@ -155,6 +155,11 @@ struct SoFar {
     /// The model is asked without JSON mode: its server has none, or it wrote
     /// damaged JSON or got stuck in it.
     plain: bool,
+    /// The model takes its token limit as `max_completion_tokens`, as OpenAI's
+    /// newer models do. Other servers may only know `max_tokens`.
+    completion_limit: bool,
+    /// The model takes no temperature but its own.
+    own_temperature: bool,
     /// The bytes of text in one request to the model.
     model_bytes: usize,
     /// When this try began, or a new translation last came in.
@@ -167,6 +172,8 @@ impl Default for Progress {
             done: HashMap::new(),
             found: Found::new(),
             plain: false,
+            completion_limit: false,
+            own_temperature: false,
             model_bytes: MODEL_BYTES,
             since: Instant::now(),
         };
@@ -1353,12 +1360,16 @@ async fn model_translate(
     // it, and so is the rest of the message.
     let mut queue = vec![(0..texts.len()).collect::<Vec<_>>()];
     while let Some(group) = queue.pop() {
-        let json_mode = {
+        let (json_mode, completion_limit, own_temperature) = {
             let so_far = progress.so_far();
             if so_far.since.elapsed() >= MODEL_STALLED {
                 return Err(TranslationError::TooMany);
             }
-            !so_far.plain
+            (
+                !so_far.plain,
+                so_far.completion_limit,
+                so_far.own_temperature,
+            )
         };
         let asked: Vec<Value> = group
             .iter()
@@ -1379,9 +1390,16 @@ async fn model_translate(
                 { "role": "system", "content": instruction(target_name) },
                 { "role": "user", "content": user.to_string() },
             ],
-            "temperature": 0,
-            "max_tokens": (chars * 2 + 256).clamp(1024, 16_384),
         });
+        let limit = if completion_limit {
+            "max_completion_tokens"
+        } else {
+            "max_tokens"
+        };
+        body[limit] = json!((chars * 2 + 256).clamp(1024, 16_384));
+        if !own_temperature {
+            body["temperature"] = json!(0);
+        }
         if json_mode {
             body["response_format"] = json!({ "type": "json_object" });
         }
@@ -1405,6 +1423,17 @@ async fn model_translate(
             // A server without JSON mode, or a model that gets stuck in it:
             // ask again without it.
             progress.so_far().plain = true;
+            queue.push(group);
+            continue;
+        }
+        if !completion_limit && status == 400 && text.contains("max_completion_tokens") {
+            // The model names the parameter it takes instead of max_tokens.
+            progress.so_far().completion_limit = true;
+            queue.push(group);
+            continue;
+        }
+        if !own_temperature && status == 400 && text.contains("temperature") {
+            progress.so_far().own_temperature = true;
             queue.push(group);
             continue;
         }
