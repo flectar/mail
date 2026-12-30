@@ -124,12 +124,24 @@ async fn snoozed_thread(ctx: &SyncCtx) -> (Option<i64>, Option<i64>) {
         .unwrap()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DuringDelete {
+    Quiet,
+    Stale,
+    Counts,
+    Moved,
+    Added,
+    Busy,
+}
+
 /// A JMAP server answering from fixed data. Every connection is served on its
 /// own task, and every method call is recorded.
 struct MockJmap {
     mailboxes: Vec<Value>,
     /// Those that Mailbox/set made since the start.
     made_mailboxes: Arc<std::sync::Mutex<Vec<Value>>>,
+    mailbox_revision: AtomicUsize,
+    during_delete: DuringDelete,
     /// Mailbox/set makes none.
     refuse_mailboxes: bool,
     /// How many more times it can't make one right now.
@@ -331,6 +343,8 @@ impl Default for MockJmap {
         Self {
             mailboxes: Vec::new(),
             made_mailboxes: Arc::default(),
+            mailbox_revision: AtomicUsize::new(0),
+            during_delete: DuringDelete::Quiet,
             refuse_mailboxes: false,
             busy_mailboxes: Arc::default(),
             emails: Vec::new(),
@@ -1070,7 +1084,42 @@ impl MockJmap {
                         .collect::<Vec<_>>(),
                     None => shown.take(self.max_objects_in_get).collect(),
                 };
-                json!({"accountId": "mail-account", "state": self.mailbox_state, "list": list, "notFound": []})
+                let revision = self.mailbox_revision.load(Ordering::SeqCst);
+                let state = if revision == 0 {
+                    self.mailbox_state.to_owned()
+                } else {
+                    format!("mailboxes-{revision}")
+                };
+                json!({"accountId": "mail-account", "state": state, "list": list, "notFound": []})
+            }
+            "Mailbox/set" if args["destroy"].is_array() => {
+                let n = self.mailbox_revision.load(Ordering::SeqCst);
+                let old = format!("mailboxes-{n}");
+                if args["ifInState"] != old {
+                    return Err(json!({"type": "stateMismatch"}));
+                }
+                self.mailbox_revision.fetch_add(1, Ordering::SeqCst);
+                let mut made = self.made_mailboxes.lock().unwrap();
+                match (self.during_delete, n) {
+                    (DuringDelete::Counts, 0 | 2) | (DuringDelete::Busy, _) => {
+                        return Err(json!({"type": "stateMismatch"}));
+                    }
+                    (DuringDelete::Moved, 0) => {
+                        made.iter_mut().find(|f| f["id"] == "child").unwrap()["parentId"] =
+                            json!("neighbor");
+                        return Err(json!({"type": "stateMismatch"}));
+                    }
+                    (DuringDelete::Added, 1) => {
+                        let mut added = mailbox("new", "New", None);
+                        added["parentId"] = json!("work");
+                        made.push(added);
+                        return Err(json!({"type": "stateMismatch"}));
+                    }
+                    _ => {}
+                }
+                made.retain(|f| f["id"] != args["destroy"][0]);
+                json!({"accountId": "mail-account", "oldState": old,
+                       "newState": format!("mailboxes-{}", n+1), "destroyed": args["destroy"]})
             }
             "Mailbox/set" => {
                 let busy = &self.busy_mailboxes;
@@ -4089,6 +4138,119 @@ fn mailbox(id: &str, name: &str, role: Option<&str>) -> Value {
             "mayRename": true, "mayDelete": true, "maySubmit": true
         }
     })
+}
+
+#[tokio::test]
+async fn deleting_a_mailbox_only_destroys_its_children_and_their_mail() {
+    for (during_delete, requests, deleted) in [
+        (DuringDelete::Quiet, &["child", "work"][..], 2),
+        (DuringDelete::Stale, &[][..], 0),
+        (
+            DuringDelete::Counts,
+            &["child", "child", "work", "work"][..],
+            2,
+        ),
+        (DuringDelete::Moved, &["child"][..], 0),
+        (DuringDelete::Added, &["child", "work"][..], 1),
+        (DuringDelete::Busy, &["child"; 4][..], 0),
+    ] {
+        let mut child = mailbox("child", "Receipts", None);
+        child["parentId"] = json!("work");
+        let mock = MockJmap {
+            during_delete,
+            made_mailboxes: Arc::new(std::sync::Mutex::new(vec![
+                mailbox("work", "Work", None),
+                child,
+                mailbox("neighbor", "Work / Notes", None),
+            ])),
+            ..MockJmap::default()
+        };
+        let (dir, core, ctx, config, mock, _) = sends_tests::core_with_mail(mock).await;
+        credentials::store_async(
+            ctx.credentials.clone(),
+            config.id,
+            Slot::Password,
+            "example-password".into(),
+        )
+        .await
+        .unwrap();
+        let original = dir.path().join("neighbor.eml");
+        std::fs::write(&original, b"mail kept in the other folder").unwrap();
+        let kept = original.clone();
+        let (root, message) = ctx
+            .db
+            .write(move |conn| {
+                // Mail has arrived since the last sync.
+                conn.execute(
+                    "UPDATE jmap_sync_state SET mailbox_state='older' WHERE account_id=1",
+                    [],
+                )?;
+                if during_delete == DuringDelete::Stale {
+                    // The server already has a child missing from our tree.
+                    conn.execute(
+                        "UPDATE folders SET parent_id=NULL WHERE jmap_id='child'",
+                        [],
+                    )?;
+                }
+                let root = repo::folders::by_jmap_id(conn, 1, "work")?.unwrap();
+                let other = repo::folders::by_jmap_id(conn, 1, "neighbor")?.unwrap();
+                assert!(other.parent_id.is_none());
+                assert_eq!(other.path, "Work / Notes");
+                let (_, id) =
+                    crate::db::testutil::seed_message(conn, "sender@example.test", "Keep", false);
+                conn.execute(
+                    "UPDATE messages SET folder_id=?2, raw_path=?3 WHERE id=?1",
+                    params![id, other.id, kept.to_str().unwrap()],
+                )?;
+                Ok((root.id, id))
+            })
+            .await
+            .unwrap();
+        let result = core.delete_folder(root).await;
+        let calls = mock.calls("Mailbox/set");
+        assert_eq!(calls.len(), requests.len());
+        for (revision, (call, id)) in calls.iter().zip(requests).enumerate() {
+            assert_eq!(call["destroy"], json!([id]));
+            assert_eq!(call["ifInState"], format!("mailboxes-{revision}"));
+        }
+        if deleted == 2 {
+            result.unwrap();
+        } else {
+            assert!(result.is_err());
+        }
+        ctx.db
+            .read(move |conn| {
+                // A delete response is not a full sync of the account.
+                let state: String = conn.query_row(
+                    "SELECT mailbox_state FROM jmap_sync_state WHERE account_id=1",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(state, "older");
+                assert_eq!(
+                    repo::folders::by_jmap_id(conn, 1, "work")?.is_none(),
+                    deleted == 2
+                );
+                assert_eq!(
+                    repo::folders::by_jmap_id(conn, 1, "child")?.is_none(),
+                    deleted >= 1
+                );
+                let neighbor = repo::folders::by_jmap_id(conn, 1, "neighbor")?.unwrap();
+                assert!(
+                    repo::folders::messages_in(conn, neighbor.id)?
+                        .iter()
+                        .any(|m| m.id == message)
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(original).unwrap(),
+            b"mail kept in the other folder"
+        );
+        mock.task.abort();
+    }
 }
 
 async fn synced_mailboxes(ctx: &SyncCtx) -> Vec<String> {
