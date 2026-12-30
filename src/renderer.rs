@@ -218,6 +218,25 @@ pub struct RenderedEmail {
     pub links: Vec<EmailLink>,
 }
 
+/// The width a reader needs for a message in a test, which can't be laid out in
+/// a narrower one.
+#[cfg(test)]
+pub(crate) mod needed_width {
+    use std::cell::Cell;
+
+    thread_local! {
+        static NEEDED: Cell<f32> = const { Cell::new(0.0) };
+    }
+
+    pub(crate) fn set(width: f32) {
+        NEEDED.set(width);
+    }
+
+    pub(super) fn check(width: f32) {
+        assert!(width >= NEEDED.get(), "too narrow for the message");
+    }
+}
+
 #[cfg(test)]
 impl RenderedEmail {
     /// Its tiles as one picture, for tests that look at what is painted where.
@@ -576,6 +595,8 @@ impl GpuEmailRenderer {
             self.net_provider.clone()
         };
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            needed_width::check(f32::from_bits(self.preparation_size.3));
             prepare_email_html_at_with_font_ctx(
                 html,
                 provider,
@@ -767,6 +788,7 @@ impl GpuEmailRenderer {
         // still call `teardown_gpu()` explicitly.
         self.active_document.store(usize::MAX, Ordering::Release);
         self.email = None;
+        self.notice = None;
         self.resource_priorities
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1421,6 +1443,10 @@ impl GpuEmailRenderer {
         let layouts = self.layout_count;
         let tiles = self.tile_count;
         let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            if self.email.is_some() {
+                needed_width::check(width);
+            }
             let fit = (width, height);
             let size = layout_size(width, height, scale, self.zoom);
             let full = layout_size(width, height, scale, 1.0);
@@ -3469,6 +3495,17 @@ mod tests {
             "hidden preheaders must not push message actions down: {}px",
             frame.height
         );
+    }
+
+    #[test]
+    fn a_cleared_message_takes_its_notice_along() {
+        let mut renderer = GpuEmailRenderer::default();
+        renderer.set_email(
+            prepare_email_html("<div style='width:5000px;height:10px'>Wide</div>").unwrap(),
+        );
+        assert!(renderer.notice.is_some());
+        renderer.clear();
+        assert_eq!(renderer.notice, None);
     }
 
     #[cfg(feature = "gpu-renderer")]

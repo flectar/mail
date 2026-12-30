@@ -404,6 +404,7 @@ pub(super) fn apply_email(
         reader.set_find_status("".into());
         reader.set_notice("".into());
         reader.set_destination("".into());
+        reader.set_unshown(false);
     }
     crate::attachment_controller::project(host, &email, same_message);
     ui.set_email_scroll_y(scroll);
@@ -536,12 +537,16 @@ pub(super) fn apply_email(
             email_renderer.borrow_mut().clear();
             clear_reader_projection(host);
             ui.set_selected_plain_text(scanned.text().into());
-            reader.set_notice(error.into());
-            ui.set_text_mode(true);
+            show_as_text(host, email_renderer, error);
             return Ok(());
         }
     };
     reader.set_available(true);
+    if reader.get_unshown() {
+        reader.set_unshown(false);
+        reader.set_notice("".into());
+        ui.set_text_mode(false);
+    }
     // Publish readable text before it is painted, for a message that can't be.
     ui.set_selected_plain_text(prepared.plain_text.as_str().into());
 
@@ -565,9 +570,9 @@ pub(super) fn apply_email(
                     return Ok(());
                 }
                 Err(error) => {
+                    drop(renderer);
                     clear_reader_projection(host);
-                    reader.set_notice(error.into());
-                    ui.set_text_mode(true);
+                    show_as_text(host, email_renderer, error);
                     return Ok(());
                 }
             };
@@ -755,6 +760,25 @@ fn hide_selection(reader: &EmailReader) {
     reader.set_selection_rects(ModelRc::default());
 }
 
+/// Show a message that couldn't be laid out or painted as text. With nothing
+/// left of it to show, its text stays until it can be shown again.
+pub(super) fn show_as_text(
+    host: &ReaderRef,
+    renderer: &Rc<RefCell<GpuEmailRenderer>>,
+    error: String,
+) {
+    let reader = host.email();
+    let unshown = !renderer.borrow().has_document();
+    reader.set_notice(error.into());
+    reader.set_reader_mode(false);
+    reader.set_unshown(unshown);
+    if unshown {
+        // It then opens the way messages show.
+        reader.set_default_view_applied(false);
+    }
+    host.ui().set_text_mode(true);
+}
+
 pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEmailRenderer>>) {
     let ui = host.ui();
     let renderer = renderer.borrow();
@@ -767,6 +791,7 @@ pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEm
         clear_reader_projection(host);
         if let Some(notice) = &renderer.notice {
             reader.set_notice(notice.clone().into());
+            reader.set_unshown(true);
             ui.set_text_mode(true);
         }
         return;

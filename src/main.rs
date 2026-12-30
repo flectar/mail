@@ -3090,10 +3090,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             );
                         }
                         Err(cpu_error) => {
-                            app.global::<EmailReader>()
-                                .set_notice(cpu_error.clone().into());
                             clear_reader_projection(&ReaderRef::main(&app));
-                            app.global::<ReaderUi>().set_text_mode(true);
+                            show_as_text(
+                                &ReaderRef::main(&app),
+                                &email_renderer_for_notifier,
+                                cpu_error.clone(),
+                            );
                             app.set_render_status(UiMessage::detail(
                                 "Software email render failed: {}",
                                 cpu_error,
@@ -3147,10 +3149,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                                 );
                             }
                             Err(cpu_error) => {
-                                app.global::<EmailReader>()
-                                    .set_notice(cpu_error.clone().into());
                                 clear_reader_projection(&ReaderRef::main(&app));
-                                app.global::<ReaderUi>().set_text_mode(true);
+                                show_as_text(
+                                    &ReaderRef::main(&app),
+                                    &email_renderer_for_notifier,
+                                    cpu_error.clone(),
+                                );
                                 app.set_render_status(UiMessage::arguments(
                                     "Blitz render failed (GPU: {}; software: {})",
                                     gpu_error,
@@ -5018,8 +5022,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 return;
             };
             if !use_wgpu && let Err(error) = paint_reader(&ReaderRef::main(&app), &renderer) {
-                app.global::<EmailReader>().set_notice(error.clone().into());
-                app.global::<ReaderUi>().set_text_mode(true);
+                show_as_text(&ReaderRef::main(&app), &renderer, error.clone());
                 app.set_render_status(UiMessage::detail("Email resource render failed: {}", error));
             }
             sync_reader_metadata(&ReaderRef::main(&app), &renderer);
@@ -7902,6 +7905,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 "Could not load message images: {}",
                 error,
             ));
+        }
+    });
+
+    let shown_app = app.as_weak();
+    let shown_state = Rc::clone(&state);
+    let shown_runtime = runtime.clone();
+    app.global::<EmailReader>().on_show_again(move || {
+        if let Some(app) = shown_app.upgrade() {
+            reader_host::show_again(&ReaderRef::main(&app), &shown_state, &shown_runtime);
         }
     });
 
