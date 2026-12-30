@@ -403,3 +403,25 @@ fn streamed_content_can_have_several_pieces() {
         ENTITY
     );
 }
+
+#[test]
+#[ignore = "needs the RFC 9788 messages and OpenSSL output described in smime/README.md"]
+fn rfc9788_examples_match_openssl() {
+    let dir = std::path::PathBuf::from(std::env::var_os("FLECTAR_SMIME_SAMPLES").unwrap());
+    for kind in ["multipart", "one-part"] {
+        for body in ["", "-complex"] {
+            for headers in ["", "-wrapped", "-injected"] {
+                let name = format!("smime-{kind}{body}{headers}");
+                let raw = std::fs::read(dir.join(format!("{name}.eml"))).unwrap();
+                let expected = std::fs::read(dir.join(format!("{name}.mime"))).unwrap();
+                let result = check(&raw).unwrap_or_else(|e| panic!("{name} {e:?}"));
+                assert!(result.signed == expected, "{name}");
+                assert!(
+                    result.addresses.iter().any(|a| a == "alice@smime.example"),
+                    "{name}"
+                );
+                assert!(result.preview.is_some(), "{name}");
+            }
+        }
+    }
+}
