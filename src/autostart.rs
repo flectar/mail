@@ -1148,6 +1148,10 @@ mod login_item {
     }
 
     pub(super) fn remove() -> io::Result<()> {
+        // The entry belongs to the installed app.
+        if super::runs_from_a_passing_place()? {
+            return Ok(());
+        }
         names::remove(&FORMER, &PRESENT)
     }
 
