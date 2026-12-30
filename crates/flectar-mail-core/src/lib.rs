@@ -1992,6 +1992,8 @@ impl Core {
                 paths.cache_dir.display()
             ))
         })?;
+        // Not for tests, which can start several cores in one process.
+        #[cfg(not(test))]
         db::temporary::keep_beside_stores(&paths.data_dir);
         let mail_db_path = paths.db_file();
         tracing::info!(database = %mail_db_path.display(), "core startup: opening mail database");

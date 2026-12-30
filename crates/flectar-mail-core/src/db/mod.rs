@@ -485,13 +485,16 @@ fn spawn_conn_thread(
 /// sessions make it longer, and closing the store's last connection removes it.
 const LONGEST_LOG_LEFT: u64 = 16 << 20;
 
+fn log_length(path: &Path) -> u64 {
+    std::fs::metadata(repair::beside(path, "-wal")).map_or(0, |log| log.len())
+}
+
 /// Close `conn`, a connection to the store at `path`, and leave the store's
 /// log. By default the last connection to close copies the log into the file,
 /// waiting for the disk up to three times, and with it everyone who waits for
 /// the store: a launch above all, for as long as the disk is busy with others.
 fn close_connection(conn: Connection, path: &Path) {
-    let log = std::fs::metadata(repair::beside(path, "-wal")).map_or(0, |log| log.len());
-    if log <= LONGEST_LOG_LEFT {
+    if log_length(path) <= LONGEST_LOG_LEFT {
         // A connection that refuses this closes the default way.
         let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true);
     }
@@ -621,7 +624,13 @@ fn open_connection(path: &Path, kind: StoreKind) -> Result<Connection> {
     // Opening a store whose swap stopped half way would make an empty one in
     // the place of the file that is its own.
     repair::finish_swap(path)?;
-    configured(Connection::open(path)?, kind)
+    let conn = configured(Connection::open(path)?, kind)?;
+    // More than the everyday work leaves can be a whole store made anew, by an
+    // app that ended before it took the log in.
+    if log_length(path) > LONGEST_LOG_LEFT {
+        space::flush_fully(&conn, true)?;
+    }
+    Ok(conn)
 }
 
 /// [`open_connection`] to a file that is there: the new file a rebuild or a

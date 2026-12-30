@@ -51,12 +51,32 @@ pub(super) fn are_in_memory(conn: &Connection) -> rusqlite::Result<bool> {
     )
 }
 
-/// Make the folder, for this user alone, and clear what a power cut left.
+/// Make the folder in use again if somebody cleared it away. On Windows SQLite
+/// doesn't look for another one, and a large sort would fail.
+pub(super) fn make_folder_again(conn: &Connection) -> rusqlite::Result<()> {
+    if let Some(folder) = folder(conn)? {
+        let _ = create(&folder);
+    }
+    Ok(())
+}
+
+/// Make the folder for this user alone.
+#[cfg(unix)]
+fn create(folder: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().mode(0o700).create(folder)
+}
+
+/// The folder has the rights of the one it is in, which is this user's.
+#[cfg(not(unix))]
+fn create(folder: &Path) -> io::Result<()> {
+    std::fs::create_dir(folder)
+}
+
+/// Make the folder, or take the one that is there, and clear what a power cut
+/// left.
 fn prepare(folder: &Path) -> io::Result<()> {
-    let mut new = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut new, 0o700);
-    match new.create(folder) {
+    match create(folder) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         made => made?,
     }
@@ -147,12 +167,38 @@ fn is_on_network(directory: &Path) -> bool {
     }
 }
 
+/// The folder is one for the whole process, and tests can share one.
+#[cfg(test)]
+pub(super) struct FolderOfATest(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+/// For a test that sets the folder or counts on it. Until this is dropped no
+/// other one does, and then there is none again.
+#[cfg(test)]
+pub(super) fn folder_of_a_test() -> FolderOfATest {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    FolderOfATest(
+        ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+}
+
+#[cfg(test)]
+impl Drop for FolderOfATest {
+    fn drop(&mut self) {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "temp_store_directory", "")
+            .unwrap();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn temporary_files_go_beside_the_stores() {
+        let _alone = folder_of_a_test();
         let directory = tempfile::tempdir().unwrap();
         let own = directory.path().join(FOLDER);
         std::fs::create_dir(&own).unwrap();
@@ -197,6 +243,7 @@ mod tests {
 
     #[test]
     fn temporary_files_stay_where_they_were_without_a_folder() {
+        let _alone = folder_of_a_test();
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(directory.path().join(FOLDER), b"in the way").unwrap();
         keep_beside_stores(directory.path());

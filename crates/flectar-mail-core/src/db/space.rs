@@ -241,17 +241,27 @@ fn cut_log(conn: &Connection) -> rusqlite::Result<()> {
     cut
 }
 
-/// Has the drive itself write out what the log and the file hold, each before
-/// the other is touched, as `work` takes the log in. Apple's systems leave it
-/// in the drive's own memory otherwise, where a power cut can take it, and
-/// here the log is the only other copy of the whole store. Elsewhere the
-/// setting changes nothing.
+const FULL_FLUSH: &str = "checkpoint_fullfsync";
+
+/// Whether this connection has the drive itself write out what the log and the
+/// file hold, each before the other is touched, as it takes the log in.
+/// Apple's systems leave it in the drive's own memory otherwise, where a power
+/// cut can take it. That is for when the log is the only other copy of the
+/// whole store. Elsewhere the setting changes nothing.
+pub(super) fn flush_fully(conn: &Connection, fully: bool) -> rusqlite::Result<()> {
+    conn.pragma_update(None, FULL_FLUSH, fully)
+}
+
+fn flushes_fully(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.pragma_query_value(None, FULL_FLUSH, |row| row.get(0))
+}
+
+/// Do `work` with [`flush_fully`] on.
 fn flushed_fully<T>(conn: &Connection, work: impl FnOnce() -> Result<T>) -> Result<T> {
-    const SETTING: &str = "checkpoint_fullfsync";
-    let before: bool = conn.pragma_query_value(None, SETTING, |row| row.get(0))?;
-    conn.pragma_update(None, SETTING, true)?;
+    let before = flushes_fully(conn)?;
+    flush_fully(conn, true)?;
     let done = work();
-    conn.pragma_update(None, SETTING, before)?;
+    flush_fully(conn, before)?;
     done
 }
 
@@ -313,7 +323,8 @@ fn can_be_made_anew(
 }
 
 /// Make an older store anew, so that its file can shrink from then on, if it
-/// can be. `gives_way` stops it.
+/// can be. `gives_way` stops it. Once it is done `conn` flushes fully, until
+/// the log is taken in.
 fn make_anew(
     conn: &mut Connection,
     path: &Path,
@@ -325,6 +336,8 @@ fn make_anew(
         return Ok(Made::NotBegun);
     }
     let started = Instant::now();
+    let flushed_fully = flushes_fully(conn)?;
+    flush_fully(conn, true)?;
     conn.progress_handler(PROGRAM_STEPS, Some(gives_way))?;
     // The log is taken in afterwards, by a connection of its own.
     let made = conn
@@ -335,6 +348,7 @@ fn make_anew(
         return Ok(Made::Anew);
     };
     conn.pragma_update(None, "wal_autocheckpoint", LOG_TAKEN_IN_AT)?;
+    flush_fully(conn, flushed_fully)?;
     if error.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted) {
         return Ok(Made::Stopped(started.elapsed()));
     }
@@ -482,6 +496,7 @@ impl Db {
         let still_in_front = front.clone();
         let (given, too_long) = db
             .call(writer, move |conn| {
+                temporary::make_folder_again(conn)?;
                 let given = if can_shrink(conn)? {
                     give_back(conn, || someone_waits(&queue) || !*still_in_front.borrow())?
                 } else if can_be_made_anew(conn, &path, limits, free_room)? {
@@ -554,26 +569,31 @@ impl Db {
                 Ok(conn.pragma_update(None, "wal_autocheckpoint", LOG_TAKEN_IN_AT)?)
             })
             .await?;
-            taken_in?;
+            let all_of_it = taken_in?;
             self.shorten_file().await?;
+            if all_of_it {
+                self.call(writer, |conn| Ok(flush_fully(conn, false)?))
+                    .await?;
+            }
         }
         Ok(made)
     }
 
     /// Take in the log of a store that was made anew while others go on
-    /// writing.
-    async fn take_long_log_in(&self) -> Result<()> {
+    /// writing, and say whether that is done. Someone who reads for longer
+    /// leaves it to the writer.
+    async fn take_long_log_in(&self) -> Result<bool> {
         for _ in 0..TRIES_TO_TAKE_IN {
             let path = self.path.clone();
             let waiting = tokio::task::spawn_blocking(move || take_log_in_apart(&path))
                 .await
                 .map_err(|error| CoreError::Other(error.to_string()))??;
             if waiting <= LONGEST_WAITING_LOG {
-                break;
+                return Ok(true);
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Cut the file where the store in it ends. SQLite does that as it takes
@@ -587,11 +607,13 @@ impl Db {
             Self::on_connection(reader, Command::Release).await?;
         }
         self.call(writer, |conn| {
-            // SQLite looks at the file's length only with something to take
-            // in, such as the page that has this number.
-            let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-            conn.pragma_update(None, "user_version", version)?;
+            // Any write can take the log in, this one too.
             flushed_fully(conn, || {
+                // SQLite looks at the file's length only with something to
+                // take in, such as the page that has this number.
+                let version: i64 =
+                    conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+                conn.pragma_update(None, "user_version", version)?;
                 if take_log_in(conn)? == 0 {
                     // The log's own file is as long as it ever was, too.
                     // Whoever reads now keeps it from being cut, until another
@@ -944,6 +966,7 @@ mod tests {
             assert_whole(conn);
             let at: i64 = conn.pragma_query_value(None, "wal_autocheckpoint", |row| row.get(0))?;
             assert_eq!(at, LOG_TAKEN_IN_AT);
+            assert!(!flushes_fully(conn)?, "the log was taken in");
             conn.execute_batch("DROP TABLE space_probe")?;
             use_and_delete(conn)
         })
@@ -965,6 +988,7 @@ mod tests {
         let gives_way = move || seen.fetch_add(1, Ordering::Relaxed) >= 5;
         let made = make_anew(&mut conn, &path, SMALL, gives_way, enough_room).unwrap();
         assert!(matches!(made, Made::Stopped(_)), "{made:?}");
+        assert!(!flushes_fully(&conn).unwrap(), "as it was");
         assert_eq!(looks.load(Ordering::Relaxed), 6, "it had begun");
         assert_eq!(kind(&conn), 0);
         assert_whole(&conn);
@@ -1049,6 +1073,7 @@ mod tests {
 
     #[tokio::test]
     async fn making_a_store_anew_needs_room_in_both_places() {
+        let _alone = temporary::folder_of_a_test();
         let directory = tempfile::tempdir().unwrap();
         let (path, mut conn) = older_store_alone(&directory).await;
         let folder = directory.path().to_owned();
@@ -1277,10 +1302,6 @@ mod tests {
         conn.execute_batch("CREATE TABLE probe(id INTEGER)")
             .unwrap();
         syncs::note(&conn);
-        let setting = |conn: &Connection| -> bool {
-            conn.pragma_query_value(None, "checkpoint_fullfsync", |row| row.get(0))
-                .unwrap()
-        };
         let write = || conn.execute("INSERT INTO probe VALUES (1)", []).unwrap();
         // SQLite's flag that only the file's content matters can be there too.
         let kinds = || -> Vec<_> {
@@ -1292,18 +1313,17 @@ mod tests {
         syncs::take();
         assert_eq!(flushed_fully(&conn, || Ok(take_log_in(&conn)?)).unwrap(), 0);
         assert_eq!(kinds(), [("log", FULL), ("store", FULL)]);
-        assert!(!setting(&conn), "as it was");
+        assert!(!flushes_fully(&conn).unwrap(), "as it was");
 
         write();
         syncs::take();
         assert_eq!(take_log_in(&conn).unwrap(), 0);
         assert_eq!(kinds(), [("log", NORMAL), ("store", NORMAL)]);
 
-        conn.pragma_update(None, "checkpoint_fullfsync", true)
-            .unwrap();
+        flush_fully(&conn, true).unwrap();
         let failed = flushed_fully(&conn, || Err::<(), _>(CoreError::Other("no".into())));
         assert!(failed.is_err());
-        assert!(setting(&conn), "as it was");
+        assert!(flushes_fully(&conn).unwrap(), "as it was");
     }
 
     /// Both places that take the log of a whole store in flush it fully, and
@@ -1314,6 +1334,8 @@ mod tests {
         let (_, db) = older_store(&directory).await;
         db.write(|conn| {
             conn.execute("INSERT INTO older VALUES (1)", [])?;
+            // Every write takes the log in.
+            conn.pragma_update(None, "wal_autocheckpoint", 1)?;
             syncs::note(conn);
             Ok(())
         })
@@ -1325,19 +1347,88 @@ mod tests {
             let full = rusqlite::ffi::SQLITE_SYNC_FULL;
             assert!(seen.iter().any(|(what, _)| *what == "store"), "{seen:?}");
             assert!(seen.iter().all(|(_, how)| how & 0xF == full), "{seen:?}");
-            let setting: bool =
-                conn.pragma_query_value(None, "checkpoint_fullfsync", |row| row.get(0))?;
-            assert!(!setting);
+            assert!(!flushes_fully(conn)?);
             Ok(())
         })
         .await
         .unwrap();
     }
 
+    /// Someone who reads the store as it was for minutes leaves the whole of
+    /// it in the log for the writer to take in.
+    #[tokio::test(start_paused = true)]
+    async fn the_writer_flushes_a_log_fully_that_a_reader_held_up() {
+        let directory = tempfile::tempdir().unwrap();
+        let (path, db) = older_store(&directory).await;
+        let reader = open_connection(&path, StoreKind::Mail).unwrap();
+        reader.execute_batch("BEGIN").unwrap();
+        let before = free(&reader);
+        go_small(&db, true, front(true)).await;
+        assert_eq!(free(&reader), before);
+        db.write(|conn| {
+            assert_eq!(kind(conn), 2);
+            assert!(flushes_fully(conn)?, "the log is still there");
+            syncs::note(conn);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        reader.execute_batch("COMMIT").unwrap();
+        db.write(|conn| {
+            conn.execute("INSERT INTO older VALUES (1)", [])?;
+            let seen = syncs::take();
+            let full = rusqlite::ffi::SQLITE_SYNC_FULL;
+            assert!(seen.iter().any(|(what, _)| *what == "store"), "{seen:?}");
+            assert!(seen.iter().all(|(_, how)| how & 0xF == full), "{seen:?}");
+            assert_whole(conn);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    /// The app can end before it takes the log of a whole store in, and the
+    /// next start does it.
+    #[test]
+    fn a_long_log_left_by_an_app_that_ended_is_flushed_fully() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mail.db");
+        drop(Db::open(&path).unwrap());
+        let conn = open_connection(&path, StoreKind::Mail).unwrap();
+        assert!(!flushes_fully(&conn).unwrap(), "nothing was left");
+        conn.execute_batch(
+            "PRAGMA wal_autocheckpoint = 0;
+             CREATE TABLE space_probe(id INTEGER PRIMARY KEY, body BLOB);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+             INSERT INTO space_probe SELECT i, randomblob(4000) FROM n;",
+        )
+        .unwrap();
+        let left = directory.path().join("left.db");
+        std::fs::copy(&path, &left).unwrap();
+        std::fs::copy(beside(&path, "-wal"), beside(&left, "-wal")).unwrap();
+        let next = open_connection(&left, StoreKind::Mail).unwrap();
+        assert!(flushes_fully(&next).unwrap());
+        assert_eq!(rows(&next), 5_000);
+    }
+
+    #[tokio::test]
+    async fn the_temporary_folder_is_made_again() {
+        let _alone = temporary::folder_of_a_test();
+        let directory = tempfile::tempdir().unwrap();
+        let (_, conn) = store(&directory);
+        temporary::keep_beside_stores(directory.path());
+        let own = temporary::folder(&conn).unwrap().unwrap();
+        std::fs::remove_dir(&own).unwrap();
+        let db = Db::open(&directory.path().join("mail.db")).unwrap();
+        go(&db, front(true)).await;
+        assert!(own.is_dir());
+    }
+
     /// The copy of the store goes to the folder beside it.
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_store_is_copied_beside_itself() {
+        let _alone = temporary::folder_of_a_test();
         let directory = tempfile::tempdir().unwrap();
         temporary::keep_beside_stores(directory.path());
         let (path, mut conn) = older_store_alone(&directory).await;
