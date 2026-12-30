@@ -2433,9 +2433,7 @@ fn spawn_startup_load(
         });
         // Once the mail is there, so that nothing waits for it.
         if cfg!(desktop) {
-            tokio::task::spawn_blocking(|| {
-                account_controller::delete_left_temporary_html(&std::env::temp_dir());
-            });
+            tokio::spawn(account_controller::clear_left_temporary_html());
         }
     });
 }
@@ -8527,7 +8525,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        match open_shown_message_in_browser(&state_for_browser, ReaderKey::Main) {
+        match open_shown_message_in_browser(&app, &state_for_browser, ReaderKey::Main) {
             Ok(()) => {
                 app.set_render_status(UiMessage::plain("Opened the message in your browser."))
             }

@@ -1352,6 +1352,7 @@ fn open_in_browser(id: u64) {
         return;
     };
     match crate::account_controller::open_shown_message_in_browser(
+        &app,
         &windows.state,
         ReaderKey::Window(id),
     ) {

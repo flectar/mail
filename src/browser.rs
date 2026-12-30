@@ -131,6 +131,48 @@ fn open_with_desktop_portal(address: &url::Url) -> Result<(), String> {
     })
 }
 
+/// What became of a page the desktop was asked to open.
+#[cfg(all(linux_desktop, any(test, feature = "flatpak")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Handed {
+    Opened,
+    /// The person chose no program for it.
+    Cancelled,
+}
+
+/// Have the desktop open `page`, a file open for reading alone, outside the Flatpak. Until the
+/// person has picked the same program a few times, it asks which one to use, so this returns
+/// only after the answer.
+#[cfg(all(linux_desktop, feature = "flatpak"))]
+pub(super) fn open_page(page: &std::fs::File) -> Result<Handed, String> {
+    use ashpd::desktop::{ResponseError, open_uri::OpenFileRequest};
+    use futures_util::future::{Either, select};
+    use std::pin::pin;
+
+    /// A question nobody answers for so long is no longer of use, and the page holds mail.
+    const LONGEST_QUESTION: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    runtime.block_on(async {
+        let request = pin!(OpenFileRequest::default().send_file(page));
+        let restarted = pin!(crate::flatpak_secrets::portal_restarted());
+        let answered = tokio::time::timeout(LONGEST_QUESTION, select(request, restarted));
+        let answer = match answered.await {
+            Ok(Either::Left((request, _))) => request.and_then(|request| request.response()),
+            Ok(Either::Right(_)) => Err(ashpd::Error::NoResponse),
+            Err(_) => return Ok(Handed::Cancelled),
+        };
+        match answer {
+            Ok(()) => Ok(Handed::Opened),
+            Err(ashpd::Error::Response(ResponseError::Cancelled)) => Ok(Handed::Cancelled),
+            Err(error) => Err(error.to_string()),
+        }
+    })
+}
+
 fn open_system_authorization(address: &url::Url) -> Result<(), String> {
     let url = address.as_str();
     #[cfg(linux_desktop)]
