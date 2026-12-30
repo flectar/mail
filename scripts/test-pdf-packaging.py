@@ -192,7 +192,7 @@ class PackagingTests(unittest.TestCase):
             (root / "resources/app-icon/flectar-mail.iconset").mkdir(parents=True)
             (root / "Cargo.toml").write_text('[package]\nversion = "0.1.0-alpha.5"\n')
             (root / "target/release").mkdir(parents=True)
-            shutil.copyfile("/bin/true", root / "target/release/flectar-mail")
+            (root / "target/release/flectar-mail").write_text("#!/bin/sh\nexit 0\n")
             (root / "target/release/flectar-mail").chmod(0o755)
 
             (root / "scripts/stage-pdfium.py").write_text(
