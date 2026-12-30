@@ -3835,7 +3835,7 @@ async fn a_history_changed_during_a_pass_is_synced_by_the_next_one() {
                 (ids.into_iter().collect(), ctx.jmap_sends.so_far()),
                 destroyed,
                 state,
-                false,
+                EmailSync::Changes,
             )
             .await
             .unwrap();
@@ -7340,6 +7340,49 @@ async fn a_renamed_mailbox_stays_hidden_and_out_of_the_same_full_sync() {
         mock.calls("Email/query")[0]["filter"],
         json!({"inMailboxOtherThan": ["lists-remote"]})
     );
+    mock.task.abort();
+}
+
+#[tokio::test]
+async fn a_full_sync_keeps_mail_in_a_folder_renamed_after_the_query() {
+    let (_dir, ctx, mut config) = fixture().await;
+    leave_out_lists(&ctx, &mut config).await;
+    kept_in_lists(&ctx, "kept").await;
+    crate::db::testutil::store_settings(&ctx.db, &config).await;
+    let mock = MockJmap {
+        mailboxes: vec![
+            mailbox("inbox-remote", "Inbox", Some("inbox")),
+            mailbox("lists-remote", "Groups", None),
+            mailbox("new", "Lists", None),
+        ],
+        emails: vec![in_mailboxes(email("kept", "t1"), &["lists-remote"])],
+        ..MockJmap::default()
+    }
+    .start()
+    .await;
+    let listed = ctx.jmap_sends.so_far();
+    let state = begin_full_sync(&ctx, 1, &mock.connected).await.unwrap();
+    let (ids, scope) = full_sync_ids(&ctx, &config, &mock.connected).await.unwrap();
+    assert!(ids.is_empty());
+    assert_eq!(
+        mock.calls("Email/query")[0]["filter"],
+        json!({"inMailboxOtherThan": ["lists-remote"]})
+    );
+
+    // Another listing brings in the rename while this pass is still running.
+    let left_out = sync_mailboxes(&ctx, 1, &mock.connected).await.unwrap();
+    assert_eq!(left_out, ["Groups".into()].into());
+    finish_email_sync(
+        &ctx,
+        &config,
+        (ids.into_iter().collect(), listed),
+        Vec::new(),
+        state,
+        scope,
+    )
+    .await
+    .unwrap();
+    assert_eq!(stored_mail(&ctx).await, ["kept"]);
     mock.task.abort();
 }
 
