@@ -5878,16 +5878,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             app.invoke_reload_calendar_connections();
             app.global::<CalendarSubscriptions>().invoke_refresh();
         }
-        if pending.calendar_changes_waiting
-            && let Some(app) = mail_update_app.upgrade()
-            && !app.global::<SectionsUi>().get_calendar()
-        {
-            undo::warn(
-                &app,
-                UiMessage::plain(
-                    "Some calendar changes haven't been sent. Flectar Mail will try again when you turn on Calendar.",
-                ),
-            );
+        if pending.calendar_changes_waiting && let Some(app) = mail_update_app.upgrade() {
+            undo::calendar_changes_waiting(&app);
         }
         if pending.calendar_changed {
             invitation::refresh();

@@ -51,6 +51,7 @@ pub(crate) fn apply_sections(app: &AppWindow, mut sections: Sections) {
     if calendar_changed {
         crate::notifications::preferences_changed();
         if sections.calendar {
+            undo::calendar_resumed();
             invitation::refresh();
         } else {
             app.set_calendar_editor_open(false);
