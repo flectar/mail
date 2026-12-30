@@ -47,6 +47,12 @@ fn is_loose(c: char) -> bool {
         || matches!(c, '-' | '/' | '<' | '>' | '[' | ']' | '|')
 }
 
+/// Whether this is only signs that programs put beside a word, which nobody
+/// answers with.
+pub(super) fn is_only_marks(word: &str) -> bool {
+    word.chars().all(|c| is_loose(c) || matches!(c, '(' | ')'))
+}
+
 fn is_quotation_mark(c: char) -> bool {
     matches!(c, '"' | '\'' | '`' | '„' | '‚' | '«' | '»' | '‹' | '›')
 }
@@ -172,10 +178,11 @@ fn is_sentence_end(c: char) -> bool {
     )
 }
 
-/// Whether a sentence ends with this word.
-pub(super) fn ends_sentence(word: &str) -> bool {
-    word.trim_end_matches(|c| is_loose(c) || ")}”’）」』】》".contains(c))
-        .ends_with(is_sentence_end)
+/// Whether a sentence ends with this word. Signs that stand alone don't tell.
+pub(super) fn ends_sentence(word: &str) -> Option<bool> {
+    let word = word.trim_end_matches(is_loose);
+    let end = word.trim_end_matches(|c| is_loose(c) || ")}”’）」』】》".contains(c));
+    (!word.is_empty()).then(|| end.ends_with(is_sentence_end))
 }
 
 /// Those that no space follows, as in Chinese and Japanese.
@@ -369,10 +376,13 @@ impl<'a> Words<'a> {
         self.all.get(index).map_or("", |word| &word.address)
     }
 
-    /// The addresses in the message and behind its words.
-    pub(super) fn addresses(&self) -> HashSet<&'a str> {
-        let links = self.text.links.iter().map(|(_, link)| &**link);
-        let words = self.all.iter().map(|word| &*word.address);
+    /// The addresses from this place on, in the message and behind its words.
+    pub(super) fn addresses(&self, start: usize) -> HashSet<&'a str> {
+        let links = self.text.links.iter();
+        let links = links.filter(|(link, _)| link.end >= start);
+        let links = links.map(|(_, link)| &**link);
+        let words = self.all[self.from(start)..].iter();
+        let words = words.map(|word| &*word.address);
         links.chain(words.filter(|word| !word.is_empty())).collect()
     }
 

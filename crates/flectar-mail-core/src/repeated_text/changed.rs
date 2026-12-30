@@ -3,7 +3,7 @@
 //! them, or a message that isn't here. Where someone may have written between
 //! its lines it is neither, and stays open.
 
-use super::same::{Kind, Words, ends_sentence};
+use super::same::{Kind, Words, ends_sentence, is_only_marks};
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -35,12 +35,15 @@ struct Counted<'a> {
     line: usize,
     word: &'a str,
     place: usize,
+    /// Someone can have written an answer in front of it, as a line begins
+    /// there, or it stands behind a sentence or an address.
+    after_end: bool,
 }
 
-/// The words of a message that count here. `known` has the addresses that are
-/// no news.
-fn lines<'a>(words: &Words<'a>, start: usize, known: Option<&HashSet<&str>>) -> Vec<Counted<'a>> {
-    let (mut all, mut line) = (Vec::new(), 0);
+/// The words of a message that count here, without the addresses that the
+/// `other` one has too. Programs add those and take them out.
+fn lines<'a>(words: &Words<'a>, start: usize, other: &HashSet<&str>) -> Vec<Counted<'a>> {
+    let (mut all, mut line, mut after_end) = (Vec::new(), 0, true);
     let mut index = words.from(start);
     let mut written = words.written_lines().iter().peekable();
     while index < words.len() {
@@ -54,14 +57,25 @@ fn lines<'a>(words: &Words<'a>, start: usize, known: Option<&HashSet<&str>>) -> 
             begins = true;
         }
         line += usize::from(begins);
+        after_end |= begins;
         let address = words.address(index);
         let is_address = words.is(index, Kind::Address);
-        let passes = is_address && known.is_some_and(|known| known.contains(address))
+        let passes = is_address && other.contains(address)
             || words.is_quote_mark(index)
             || begins && words.is_rule(index);
         if !passes {
             let word = if is_address { address } else { words.at(index) };
-            all.push(Counted { line, word, place });
+            all.push(Counted {
+                line,
+                word,
+                place,
+                after_end,
+            });
+        }
+        if is_address {
+            after_end = true;
+        } else if let Some(ends) = ends_sentence(words.at(index)) {
+            after_end = ends;
         }
         index += 1;
     }
@@ -140,8 +154,8 @@ struct Around {
 
 /// Whether the new words `run` of a line can be an answer. They stand for none
 /// of the message's words, and someone can have written them there: at the
-/// front of the line, at its end, or behind a sentence. `found` tells where the
-/// message has the words of the line.
+/// front of the line, at its end, or behind a sentence or an address. `found`
+/// tells where the message has the words of the line.
 fn is_answer(
     line: &[Counted],
     found: &[Option<usize>],
@@ -163,17 +177,29 @@ fn is_answer(
     let missing = others[from..to].iter().filter(|word| is_beside(word));
     let missing = missing.count();
     let new = &line[run.clone()];
-    let is_behind = |words: &[Counted]| words.iter().any(|word| ends_sentence(word.word));
-    let can_stand =
-        run.start == 0 || run.end == line.len() || is_behind(&line[run.start - 1..run.start]);
+    let can_answer = |word: &Counted| !is_only_marks(word.word);
+    if !new.iter().any(can_answer) {
+        return false;
+    }
+    // An answer can begin with the words that stand behind it. Then the first
+    // ones were taken for the message's.
+    let moved = (0..run.start)
+        .rev()
+        .take_while(|&at| found[at].is_some() && line[at].word == line[at + run.len()].word);
+    let mut starts = std::iter::once(run.start).chain(moved);
+    let can_stand = run.end == line.len() || starts.any(|at| line[at].after_end);
     // Behind a word that was replaced, too.
-    missing == 0 && can_stand || new.len() > missing && is_behind(&new[..new.len() - 1])
+    missing == 0 && can_stand
+        || new.len() > missing
+            && new[1..]
+                .iter()
+                .any(|word| word.after_end && can_answer(word))
 }
 
 /// What the quote that begins at `start` in `own` is beside `earlier`.
 pub(super) fn likeness(own: &Words, start: usize, earlier: &Words) -> Likeness {
-    let quote = lines(own, start, Some(&earlier.addresses()));
-    let others = lines(earlier, 0, None);
+    let quote = lines(own, start, &earlier.addresses(0));
+    let others = lines(earlier, 0, &own.addresses(start));
     let [words, other_words] =
         [&quote, &others].map(|all| all.iter().map(|word| word.word).collect::<Vec<_>>());
     let Some(common) = in_common(&words, &other_words) else {

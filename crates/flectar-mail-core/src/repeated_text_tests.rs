@@ -515,51 +515,88 @@ fn a_short_answer_in_a_paragraph_keeps_the_quote_open() {
         let text = format!("See below\n\nAm 23.12.2026 um 10:05 schrieb Ben:\n> {quoted}\n");
         [quoting(&format!("<p>{quoted}</p>")), plain(&text)]
     };
-    for (earlier, answered, changed) in [
+    let cases: [(&str, &[&str], &[&str]); 7] = [
         (
             "Can you come at five? We meet at the station.",
-            [
+            &[
                 "Can you come at five? Yes We meet at the station.",
                 "Yes. Can you come at five? We meet at the station.",
                 "Can you come at six? Yes We meet at the station.",
             ],
-            [
+            &[
                 "Can you come at six? We meet at the station.",
                 "Could you come at five? We meet at the station.",
                 "Can you come at five? They meet at the station.",
                 "Can you come at five? We meet at the old station.",
+                "Can you come at five? - We meet at the station.",
+                "Can you come at five? We meet at the station. <",
             ],
         ),
         (
             "क्या आप पाँच बजे आएँगे? हम स्टेशन पर मिलते हैं। फिर हम चलते हैं।",
-            [
+            &[
                 "क्या आप पाँच बजे आएँगे? हाँ हम स्टेशन पर मिलते हैं। फिर हम चलते हैं।",
                 "क्या आप पाँच बजे आएँगे? हम स्टेशन पर मिलते हैं। ठीक फिर हम चलते हैं।",
                 "हाँ। क्या आप पाँच बजे आएँगे? हम स्टेशन पर मिलते हैं। फिर हम चलते हैं।",
             ],
-            [
+            &[
                 "क्या आप छह बजे आएँगे? हम स्टेशन पर मिलते हैं। फिर हम चलते हैं।",
                 "क्या आप पाँच बजे आएँगे? हम स्टेशन पर मिलेंगे हैं। फिर हम चलते हैं।",
                 "क्या आप पाँच बजे आएँगे? हम स्टेशन पर मिलते हैं। तब हम चलते हैं।",
                 "क्या आप पाँच बजे आएँगे? हम नए स्टेशन पर मिलते हैं। फिर हम चलते हैं।",
             ],
         ),
+        // An address that both have says nothing about what was replaced.
+        (
+            "Here is the plan: https://example.com/plan",
+            &["Here is the plan: https://example.com/plan Thanks"],
+            &[
+                "Here is the draft: https://example.com/plan",
+                "Here is the plan: (https://example.org/plan)",
+            ],
+        ),
+        (
+            "The plan is at https://example.com/plan. We meet at the station.",
+            &[
+                "The plan is at https://example.com/plan. Yes We meet at the station.",
+                "The plan is at https://example.com/plan. I agree We meet at the station.",
+            ],
+            &[
+                "The plan is at https://example.com/plan. They meet at the station.",
+                "The plan is at https://example.com/draft. We meet at the station.",
+            ],
+        ),
+        // The answer begins like the sentence behind it.
+        (
+            "Can you come at five? I will wait at the station.",
+            &[
+                "Can you come at five? I can I will wait at the station.",
+                "Can you come at five? I think I will wait at the station.",
+            ],
+            &["Can you come at five? I will will wait at the station."],
+        ),
+        (
+            "Can you come at five? - We meet at the station.",
+            &["Can you come at five? - yes We meet at the station."],
+            &["Can you come at five? - They meet at the station."],
+        ),
         // Without a space behind a sentence.
         (
             "你五点能来吗？我们在车站见面。然后一起走。",
-            [
+            &[
                 "你五点能来吗？可以。我们在车站见面。然后一起走。",
                 "可以。你五点能来吗？我们在车站见面。然后一起走。",
                 "你五点能来吗？我们在车站见面。好的。然后一起走。",
             ],
-            [
+            &[
                 "你六点能来吗？我们在车站见面。然后一起走。",
                 "你五点能来吗？我们在学校见面。然后一起走。",
                 "你五点能来吗？我们在车站见面。然后一起去。",
                 "你五点能来吗？我们在老车站见面。然后一起走。",
             ],
         ),
-    ] {
+    ];
+    for (earlier, answered, changed) in cases {
         let message = format!("<p>{earlier}</p>");
         for answered in answered {
             for shown in shown(answered) {
@@ -576,6 +613,29 @@ fn a_short_answer_in_a_paragraph_keeps_the_quote_open() {
             assert_eq!(quotes(&shown, &[&message]), None);
         }
     }
+}
+
+/// The address of a link can stand in the message, in the quote or in both.
+#[test]
+fn an_answer_behind_a_link_keeps_the_quote_open() {
+    let page = "https://example.com/plan";
+    let message = format!("<p>Here is <a href=\"{page}\">the plan</a> for all of us.</p>");
+    let shown = |quoted: &str| {
+        plain(&format!(
+            "See below\n\nAm 23.12.2026 um 10:05 schrieb Ben:\n> {quoted}\n"
+        ))
+    };
+    let kind = |quoted: &str| quotes(&shown(quoted), &[&message]).map(|(_, kind)| kind);
+    assert_eq!(
+        kind(&format!("Here is the plan <{page}> Thanks for all of us.")),
+        None
+    );
+    assert_eq!(
+        kind(&format!("Here is the plan <{page}>Thanks for all of us.")),
+        None
+    );
+    let changed = format!("Here is the draft <{page}> for all of us.");
+    assert_eq!(kind(&changed), Some(Quotes::Changed));
 }
 
 /// However many signs stand in a row or in front of a word, each is looked at
