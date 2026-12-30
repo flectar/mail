@@ -311,6 +311,9 @@ enum Inspected {
 fn source_error(error: SourceError) -> (&'static str, String) {
     match error {
         SourceError::Unreadable(detail) => ("unreadable", detail),
+        SourceError::MailTooDeep(_) | SourceError::TooManyMailEntries(_) => {
+            ("unreadable", error.to_string())
+        }
         SourceError::TooLarge => (
             "too-large",
             (migration::MAX_SOURCE_BYTES / 1024 / 1024).to_string(),
@@ -1921,6 +1924,17 @@ pub(super) fn register_import_callbacks(
 mod tests {
     use super::*;
     use flectar_mail_core::models::{AuthKind, Provider};
+
+    #[test]
+    fn mail_scan_limits_reach_the_source_error_dialog() {
+        for error in [
+            SourceError::MailTooDeep(32),
+            SourceError::TooManyMailEntries(200_000),
+        ] {
+            let detail = error.to_string();
+            assert_eq!(source_error(error), ("unreadable", detail));
+        }
+    }
 
     #[cfg(desktop)]
     fn install_import_picker(inbox: &crate::reader_window_tests::Inbox, file: PathBuf) {

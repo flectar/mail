@@ -17,9 +17,10 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-/// Folders deeper than this are not looked into.
+/// Nested folders on disk, or path components (including the file name)
+/// below the selected prefix in a ZIP archive.
 const MAX_DEPTH: usize = 32;
-/// Files and folders looked at in one scan.
+/// Directory entries on disk, or files below the selected ZIP prefix.
 const MAX_ENTRIES: usize = 200_000;
 /// Bytes read from a file to tell what it holds.
 const SNIFF_BYTES: u64 = 4096;
@@ -78,7 +79,7 @@ pub fn scan_folder(path: &Path) -> Result<MailSource, SourceError> {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     let mut budget = MAX_ENTRIES;
-    let nodes = list_folder(path, 0, &mut budget).map_err(unreadable)?;
+    let nodes = list_folder(path, 0, &mut budget)?;
     let root = Node {
         name,
         kind: NodeKind::Folder(nodes),
@@ -95,7 +96,7 @@ pub(crate) fn scan_archive(path: &Path, prefix: &str) -> Result<MailSource, Sour
         reason: error.to_string(),
     })?;
     let mut budget = MAX_ENTRIES;
-    let nodes = list_archive(&mut archive, prefix, &mut budget);
+    let nodes = list_archive(&mut archive, prefix, &mut budget)?;
     let name = prefix
         .trim_end_matches('/')
         .rsplit('/')
@@ -265,31 +266,36 @@ impl Node {
     }
 }
 
-/// Lists a folder on this device. Hidden entries and links are left out:
-/// a link could lead anywhere, including back into the folder.
-fn list_folder(path: &Path, depth: usize, budget: &mut usize) -> io::Result<Vec<Node>> {
+/// The last allowed entry can finish a complete scan. Only another entry
+/// means the result would be incomplete.
+fn spend_entry(budget: &mut usize) -> Result<(), SourceError> {
+    if *budget == 0 {
+        return Err(SourceError::TooManyMailEntries(MAX_ENTRIES));
+    }
+    *budget -= 1;
+    Ok(())
+}
+
+/// Lists a folder on this device. Links are left out: a link could lead
+/// anywhere, including back into the folder.
+fn list_folder(path: &Path, depth: usize, budget: &mut usize) -> Result<Vec<Node>, SourceError> {
     let mut nodes = Vec::new();
-    for entry in std::fs::read_dir(path)? {
-        let entry = entry?;
-        if *budget == 0 {
-            break;
-        }
-        *budget -= 1;
+    for entry in std::fs::read_dir(path).map_err(unreadable)? {
+        let entry = entry.map_err(unreadable)?;
+        spend_entry(budget)?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        let kind = entry.file_type()?;
+        let kind = entry.file_type().map_err(unreadable)?;
         if kind.is_dir() {
-            let children = if depth < MAX_DEPTH {
-                // An unreadable subfolder hides only itself.
-                list_folder(&entry.path(), depth + 1, budget).unwrap_or_default()
-            } else {
-                Vec::new()
-            };
+            if depth >= MAX_DEPTH {
+                return Err(SourceError::MailTooDeep(MAX_DEPTH));
+            }
+            let children = list_folder(&entry.path(), depth + 1, budget)?;
             nodes.push(Node {
                 name,
                 kind: NodeKind::Folder(children),
             });
         } else if kind.is_file() {
-            let size = entry.metadata()?.len();
+            let size = entry.metadata().map_err(unreadable)?.len();
             nodes.push(Node {
                 name,
                 kind: NodeKind::File {
@@ -308,12 +314,9 @@ fn list_archive(
     archive: &mut zip::ZipArchive<io::BufReader<std::fs::File>>,
     prefix: &str,
     budget: &mut usize,
-) -> Vec<Node> {
+) -> Result<Vec<Node>, SourceError> {
     let mut root = Vec::new();
     for index in 0..archive.len() {
-        if *budget == 0 {
-            break;
-        }
         // The name comes from the archive's directory, so only the entries
         // below the prefix are read.
         let Some(Ok(name)) = archive.name_for_index(index) else {
@@ -327,16 +330,25 @@ fn list_archive(
             .split('/')
             .filter(|part| !part.is_empty() && *part != ".")
             .collect::<Vec<_>>();
-        if parts.is_empty() || parts.len() > MAX_DEPTH || parts.contains(&"..") {
+        if parts.is_empty() || parts.contains(&"..") {
             continue;
         }
-        let Ok(entry) = archive.by_index(index) else {
-            continue;
+        let entry = match archive.by_index(index) {
+            Ok(entry) => entry,
+            Err(
+                zip::result::ZipError::UnsupportedArchive(_)
+                | zip::result::ZipError::CompressionMethodNotSupported(_)
+                | zip::result::ZipError::InvalidPassword,
+            ) => continue,
+            Err(error) => return Err(SourceError::Unreadable(error.to_string())),
         };
         if !entry.is_file() {
             continue;
         }
-        *budget -= 1;
+        if parts.len() > MAX_DEPTH {
+            return Err(SourceError::MailTooDeep(MAX_DEPTH));
+        }
+        spend_entry(budget)?;
         let size = entry.size();
         let mut level = &mut root;
         for folder in &parts[..parts.len() - 1] {
@@ -368,7 +380,7 @@ fn list_archive(
             },
         });
     }
-    root
+    Ok(root)
 }
 
 /// A folder found, before folders without mail are dropped.
@@ -647,4 +659,171 @@ fn strip_mbox_extension(name: &str) -> &str {
     strip_extension(name, "mbox")
         .or_else(|| strip_extension(name, "mbx"))
         .unwrap_or(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::migration;
+    use std::io::Write as _;
+
+    const MAIL: &str = "From - Mon Jan  1 10:00:00 2001\r\nSubject: Saved\r\n\r\nHello.\r\n";
+
+    fn archive(path: &Path, entries: &[(&str, &str)]) {
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for &(name, data) in entries {
+            if name.ends_with('/') {
+                zip.add_directory(name, options).unwrap();
+            } else {
+                zip.start_file(name, options).unwrap();
+                zip.write_all(data.as_bytes()).unwrap();
+            }
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn folder_depth_limit_never_returns_only_the_shallow_mailbox() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Top"), MAIL).unwrap();
+        for depth in [MAX_DEPTH - 1, MAX_DEPTH, MAX_DEPTH + 1] {
+            let nested = dir.path().join("sub/".repeat(depth));
+            std::fs::create_dir_all(&nested).unwrap();
+            std::fs::write(nested.join("Bottom"), MAIL).unwrap();
+            let result = scan_folder(dir.path());
+            if depth > MAX_DEPTH {
+                assert_eq!(result, Err(SourceError::MailTooDeep(MAX_DEPTH)));
+            } else {
+                let source = result.unwrap();
+                assert!(
+                    source
+                        .folders
+                        .iter()
+                        .any(|folder| folder.path.len() == depth + 1 && folder.has_messages())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn archive_depth_limit_counts_components_below_the_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mail.zip");
+        for depth in [MAX_DEPTH - 1, MAX_DEPTH, MAX_DEPTH + 1] {
+            let nested = format!("Store/{}Bottom", "sub/".repeat(depth - 1));
+            archive(&path, &[("Store/Top", MAIL), (&nested, MAIL)]);
+            let result = scan_archive(&path, "Store/");
+            if depth > MAX_DEPTH {
+                assert_eq!(result, Err(SourceError::MailTooDeep(MAX_DEPTH)));
+            } else {
+                let source = result.unwrap();
+                assert!(
+                    source
+                        .folders
+                        .iter()
+                        .any(|folder| folder.path.len() == depth && folder.has_messages())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn folder_entry_budget_is_shared_across_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["First", "Second"] {
+            let folder = dir.path().join(name);
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("Inbox"), MAIL).unwrap();
+        }
+        // Two directories and two files, regardless of iteration order.
+        for mut remaining in [5, 4] {
+            assert_eq!(list_folder(dir.path(), 0, &mut remaining).unwrap().len(), 2);
+        }
+        let mut remaining = 3;
+        assert!(matches!(
+            list_folder(dir.path(), 0, &mut remaining),
+            Err(SourceError::TooManyMailEntries(MAX_ENTRIES))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_subfolder_is_not_treated_as_empty() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Top"), MAIL).unwrap();
+        let nested = dir.path().join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        let permissions = nested.metadata().unwrap().permissions();
+        std::fs::set_permissions(&nested, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Privileged test processes may still be able to read the folder.
+        let unreadable = std::fs::read_dir(&nested).is_err();
+        let result = scan_folder(dir.path());
+        std::fs::set_permissions(&nested, permissions).unwrap();
+        if unreadable {
+            assert!(matches!(result, Err(SourceError::Unreadable(_))));
+        }
+        assert!(scan_folder(dir.path()).is_ok());
+    }
+
+    #[test]
+    fn archive_entry_budget_counts_only_files_in_the_selected_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mail.zip");
+        let unsafe_path = format!("Store/../{}Inbox", "sub/".repeat(MAX_DEPTH));
+        archive(
+            &path,
+            &[
+                ("Store/First/Inbox", MAIL),
+                ("Store/Second/Inbox", MAIL),
+                ("Other/Inbox", MAIL),
+                ("Store/Empty/", ""),
+                (&unsafe_path, MAIL),
+            ],
+        );
+        let mut zip = open_archive(&path).unwrap();
+        for mut remaining in [3, 2] {
+            assert_eq!(
+                list_archive(&mut zip, "Store/", &mut remaining)
+                    .unwrap()
+                    .len(),
+                2
+            );
+        }
+        let mut remaining = 1;
+        assert!(matches!(
+            list_archive(&mut zip, "Store/", &mut remaining),
+            Err(SourceError::TooManyMailEntries(MAX_ENTRIES))
+        ));
+    }
+
+    #[test]
+    fn thunderbird_does_not_treat_incomplete_stores_as_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefs = r#"user_pref("mail.accountmanager.accounts", "account1");
+            user_pref("mail.account.account1.server", "server1");
+            user_pref("mail.server.server1.directory-rel", "[ProfD]Mail/Local");
+            user_pref("mail.server.server1.type", "none");"#;
+        std::fs::write(dir.path().join("prefs.js"), prefs).unwrap();
+        let store = dir.path().join("Mail/Local");
+        std::fs::create_dir_all(&store).unwrap();
+        assert_eq!(migration::open(dir.path()), Err(SourceError::NoAccounts));
+        let nested = format!("Mail/Local/{}Bottom", "sub/".repeat(MAX_DEPTH + 1));
+        let bottom = dir.path().join(&nested);
+        std::fs::create_dir_all(bottom.parent().unwrap()).unwrap();
+        std::fs::write(bottom, MAIL).unwrap();
+        assert_eq!(
+            migration::open(dir.path()),
+            Err(SourceError::MailTooDeep(MAX_DEPTH))
+        );
+
+        let path = dir.path().join("profile.zip");
+        archive(&path, &[("prefs.js", prefs), (&nested, MAIL)]);
+        assert_eq!(
+            migration::open(&path),
+            Err(SourceError::MailTooDeep(MAX_DEPTH))
+        );
+    }
 }
