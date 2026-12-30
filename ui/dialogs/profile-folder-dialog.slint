@@ -31,7 +31,9 @@ component AccountRow inherits Rectangle {
         : root.entry.status == ProfileFolderState.stopped ? @tr("Stopped before creating the folder")
         : @tr("Not selected");
 
-    private property <string> warning: root.selectable && root.entry.detail != "" ? @tr("“{}” already exists", root.entry.detail) : "";
+    private property <string> warning: root.reviewing && root.entry.unconfirmed
+        ? @tr("Couldn't confirm before. Check this account first.")
+        : root.selectable && root.entry.detail != "" ? @tr("“{}” already exists", root.entry.detail) : "";
     private property <bool> named: root.entry.label != "" && root.entry.label != root.entry.address;
     height: max(44px, labels.preferred-height + 6px);
     if root.reviewing : SelectionCheckBox {
@@ -65,7 +67,7 @@ component AccountRow inherits Rectangle {
         if root.warning != "" : Text {
             text: root.warning;
             font-size: TypeScale.secondary;
-            color: AppTheme.secondary;
+            color: root.entry.unconfirmed ? AppTheme.destructive-text : AppTheme.secondary;
             wrap: word-wrap;
         }
         Text {
@@ -102,7 +104,7 @@ component Review inherits FormCard {
         padding-top: 20px;
         spacing: 10px;
         heading := FormTitle {
-            text: root.reviewing ? @tr("New folder in profile") : root.running ? @tr("Creating folders…") : @tr("Done");
+            text: root.reviewing ? @tr("New folder in profile") : root.running ? @tr("Creating folders…") : @tr("Results");
             color: AppTheme.title;
             wrap: word-wrap;
         }
@@ -135,8 +137,8 @@ component Review inherits FormCard {
             SelectionCheckBox {
                 x: 0px;
                 y: (parent.height - self.height) / 2;
-                checked: ProfileFolderUi.selected == ProfileFolderUi.available;
-                indeterminate: ProfileFolderUi.selected > 0 && !self.checked;
+                checked: ProfileFolderUi.bulk-selected == ProfileFolderUi.available;
+                indeterminate: ProfileFolderUi.bulk-selected > 0 && !self.checked;
                 accessible-label: all.text;
                 toggled(checked) => { ProfileFolderUi.choose-all(checked); }
             }
@@ -153,7 +155,7 @@ component Review inherits FormCard {
             TouchArea {
                 x: all.x;
                 width: all.width;
-                clicked => { ProfileFolderUi.choose-all(ProfileFolderUi.selected != ProfileFolderUi.available); }
+                clicked => { ProfileFolderUi.choose-all(ProfileFolderUi.bulk-selected != ProfileFolderUi.available); }
             }
         }
         Rectangle { height: 1px; background: AppTheme.border-subtle; }

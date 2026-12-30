@@ -1033,7 +1033,8 @@ left alone. Manage shared mailboxes and labels separately.
 **Create folder** works through the selected accounts one at a time.
 Stopping leaves completed folders in place. **Try again** keeps the name
 and selects accounts where creation failed or stopped before it began.
-If the server didn't confirm a change, check that account before trying again.
+**Select all available accounts** skips accounts where the server didn't
+confirm the change. Check those accounts before selecting them yourself.
 
 You can also override an individual account's color and show the effective
 color along the left edge of every message. The markers make accounts easy to

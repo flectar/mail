@@ -5591,6 +5591,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         }
     });
 
+    let profile_folders = create_profile_folder::install(&app, &state, &runtime);
     let mail_metadata_state = Rc::clone(&state);
     let mail_metadata_runtime = runtime.clone();
     let mail_metadata_app = app.as_weak();
@@ -5615,6 +5616,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         local_mail != state.local_mail.map(|local| local.account_id);
                     let note_changed = state.set_mail_metadata(metadata);
                     drop(state);
+                    profile_folders.folders_changed();
                     if note_changed {
                         refresh_rows_only(&app, &mail_metadata_state, &mail_metadata_runtime);
                     }
@@ -8588,7 +8590,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         platform.paths.temp_dir(),
     );
     saved_searches::install(&app, &state, &runtime);
-    create_profile_folder::install(&app, &state, &runtime);
     favorite_folders::install(&app, &state, &runtime);
     sidebar_views::install(&app, &state, &runtime);
     server_search::install(&app, &state, &runtime);

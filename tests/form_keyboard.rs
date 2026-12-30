@@ -468,7 +468,7 @@ const FORMS: [Form; 57] = [
         true,
     ),
     (
-        "Done",
+        "Results",
         |app| {
             let ui = app.app.global::<ProfileFolderUi>();
             ui.set_stage("done".into());
@@ -1078,6 +1078,7 @@ fn profile_folder(app: &App, count: i32) {
             .collect(),
     ));
     ui.set_selected(count);
+    ui.set_bulk_selected(count);
     ui.set_available(count);
     ui.set_stage("review".into());
 }

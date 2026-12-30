@@ -9,7 +9,7 @@ pub(super) fn install(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
-) {
+) -> Rc<Controller> {
     let ui = app.global::<ProfileFolderUi>();
     let controller = Rc::new(Controller {
         app: app.as_weak(),
@@ -18,6 +18,7 @@ pub(super) fn install(
         profile: RefCell::default(),
         choices: RefCell::default(),
         retry: RefCell::default(),
+        unconfirmed: RefCell::default(),
     });
     let this = controller.clone();
     ui.on_start(move || this.start());
@@ -28,10 +29,18 @@ pub(super) fn install(
     let this = controller.clone();
     ui.on_choose_all(move |checked| this.choose(None, checked));
     let this = controller.clone();
-    ui.on_retry(move || this.load(true));
+    ui.on_retry(move || this.load(Load::Retry));
     let this = controller.clone();
     ui.on_create(move || this.create());
-    ui.on_back(move || controller.back());
+    let this = controller.clone();
+    ui.on_back(move || this.back());
+    controller
+}
+
+enum Load {
+    Start,
+    Retry,
+    AfterSync,
 }
 
 struct Choice {
@@ -39,13 +48,16 @@ struct Choice {
     checked: bool,
 }
 
-struct Controller {
+pub(super) struct Controller {
     app: slint::Weak<AppWindow>,
     state: Rc<RefCell<InboxState>>,
     runtime: tokio::runtime::Handle,
     profile: RefCell<Option<MailProfile>>,
     choices: RefCell<Vec<Choice>>,
     retry: RefCell<HashSet<i64>>,
+    // A name can be edited between attempts. Keep its unresolved writes
+    // until the account lists that folder or the dialog closes.
+    unconfirmed: RefCell<HashMap<String, HashSet<i64>>>,
 }
 
 impl Controller {
@@ -64,31 +76,49 @@ impl Controller {
         self.profile.replace(Some(profile.clone()));
         ui.set_profile(profile.name.as_str().into());
         ui.set_name("".into());
-        self.load(false);
+        self.load(Load::Start);
     }
 
-    fn load(self: &Rc<Self>, retry: bool) {
+    pub(super) fn folders_changed(self: &Rc<Self>) {
+        if !self.unconfirmed.borrow().is_empty() {
+            self.load(Load::AfterSync);
+        }
+    }
+
+    fn load(self: &Rc<Self>, load: Load) {
         let Some(app) = self.app.upgrade() else {
             return;
         };
         let ui = app.global::<ProfileFolderUi>();
-        if ui.get_preparing() || (retry && (ui.get_stage() != "done" || !ui.get_can_retry())) {
+        if ui.get_preparing() {
             return;
         }
+        let refreshing = match load {
+            Load::AfterSync => {
+                let rows = ui.get_rows();
+                if ui.get_stage() != "review" || !rows.iter().any(|row| row.unconfirmed) {
+                    return;
+                }
+                Some(rows)
+            }
+            Load::Retry if ui.get_stage() != "done" || !ui.get_can_retry() => return,
+            _ => None,
+        };
         let (Some(profile), Some(source)) = (
             self.profile.borrow().clone(),
             self.state.borrow().core.clone(),
         ) else {
             return;
         };
-        ui.set_rows(ModelRc::default());
-        ui.set_available(0);
-        ui.set_selected(0);
-        ui.set_created(0);
-        ui.set_can_retry(false);
-        ui.set_error("".into());
-        ui.set_preparing(true);
-        ui.set_stage("review".into());
+        if refreshing.is_none() {
+            ui.set_rows(ModelRc::default());
+            update_counts(&ui);
+            ui.set_created(0);
+            ui.set_can_retry(false);
+            ui.set_error("".into());
+            ui.set_preparing(true);
+            ui.set_stage("review".into());
+        }
         let task = self.runtime.spawn(async move {
             source
                 .profile_folder_core()
@@ -102,6 +132,16 @@ impl Controller {
                 return;
             };
             let ui = app.global::<ProfileFolderUi>();
+            if let Some(rows) = refreshing {
+                // A different name, a new review or a closed dialog supersedes this read.
+                if ui.get_stage() == "review"
+                    && ui.get_rows() == rows
+                    && let Ok(Ok(requests)) = result
+                {
+                    this.show_found(&ui, requests);
+                }
+                return;
+            }
             ui.set_preparing(false);
             let Ok(Ok(requests)) = result else {
                 ui.set_error("accounts".into());
@@ -111,7 +151,7 @@ impl Controller {
             let choices = requests
                 .into_iter()
                 .map(|request| {
-                    let checked = if retry {
+                    let checked = if matches!(load, Load::Retry) {
                         failed.contains(&request.account_id())
                     } else {
                         request.availability() == Availability::Server
@@ -122,10 +162,40 @@ impl Controller {
             this.choices.replace(choices);
             this.review();
         });
-        if spawned.is_err() {
+        if spawned.is_err() && ui.get_preparing() {
             ui.set_preparing(false);
             ui.set_error("accounts".into());
         }
+    }
+
+    // Only replace an unresolved request when the listing now contains its
+    // folder. Keep every other choice and its original destination for validation.
+    fn show_found(&self, ui: &ProfileFolderUi<'_>, requests: Vec<Request>) {
+        let rows = ui.get_rows();
+        let name = ui.get_name();
+        let mut choices = self.choices.borrow_mut();
+        let mut previous = self.unconfirmed.borrow_mut();
+        let Some(ids) = previous.get_mut(name.trim()) else {
+            return;
+        };
+        for mut request in requests {
+            let id = request.account_id();
+            if !ids.contains(&id) {
+                continue;
+            }
+            request.set_name(&name);
+            if request.availability() == Availability::Exists
+                && let Some(i) = choices
+                    .iter()
+                    .position(|choice| choice.request.account_id() == id)
+            {
+                let choice = &mut choices[i];
+                choice.request = request;
+                choice.checked = false;
+                rows.set_row_data(i, choice.row(&name, Some(ids)));
+            }
+        }
+        update_counts(ui);
     }
 
     fn review(&self) {
@@ -145,22 +215,16 @@ impl Controller {
             }
             .into(),
         );
-        let mut choices = self.choices.borrow_mut();
-        let rows: Vec<_> = choices
+        let mut previous = self.unconfirmed.borrow_mut();
+        let mut unresolved = previous.get_mut(name.trim());
+        let rows: Vec<_> = self
+            .choices
+            .borrow_mut()
             .iter_mut()
-            .map(|choice| {
-                choice.request.set_name(&name);
-                choice.row()
-            })
+            .map(|choice| choice.row(&name, unresolved.as_deref_mut()))
             .collect();
-        ui.set_available(
-            choices
-                .iter()
-                .filter(|c| c.request.availability().selectable())
-                .count() as i32,
-        );
-        ui.set_selected(rows.iter().filter(|row| row.selected).count() as i32);
         ui.set_rows(ModelRc::new(VecModel::from(rows)));
+        update_counts(&ui);
     }
 
     fn choose(&self, index: Option<i32>, checked: bool) {
@@ -176,13 +240,14 @@ impl Controller {
             if index.is_none_or(|index| i as i32 == index)
                 && choice.request.availability().selectable()
                 && let Some(mut row) = rows.row_data(i)
+                && (!checked || index.is_some() || !row.unconfirmed)
             {
                 choice.checked = checked;
                 row.selected = checked;
                 rows.set_row_data(i, row);
             }
         }
-        ui.set_selected(rows.iter().filter(|row| row.selected).count() as i32);
+        update_counts(&ui);
     }
 
     fn back(&self) {
@@ -200,6 +265,7 @@ impl Controller {
         self.profile.take();
         self.choices.take();
         self.retry.take();
+        self.unconfirmed.take();
         ui.set_stage("".into());
         ui.set_profile("".into());
         ui.set_name("".into());
@@ -231,11 +297,14 @@ impl Controller {
             if choice.checked {
                 status(&rows, i, Status::Waiting, "");
                 selected.push((i, choice.request));
+            } else if rows.row_data(i).is_some_and(|row| row.unconfirmed) {
+                status(&rows, i, Status::Unconfirmed, "");
             } else {
                 status(&rows, i, Status::Skipped, "");
             }
         }
-        ui.set_name(ui.get_name().trim().into());
+        let name = ui.get_name().trim().to_owned();
+        ui.set_name(name.as_str().into());
         ui.set_stage("running".into());
         let this = self.clone();
         let spawned = slint::spawn_local(async move {
@@ -268,7 +337,14 @@ impl Controller {
                         status(&rows, i, Status::Failed, &reason);
                         continue;
                     }
-                    Ok(Outcome::Unconfirmed) | Err(_) => Status::Unconfirmed,
+                    Ok(Outcome::Unconfirmed) | Err(_) => {
+                        this.unconfirmed
+                            .borrow_mut()
+                            .entry(name.clone())
+                            .or_default()
+                            .insert(id);
+                        Status::Unconfirmed
+                    }
                 };
                 status(&rows, i, outcome, "");
             }
@@ -300,10 +376,24 @@ impl Controller {
 }
 
 impl Choice {
-    fn row(&self) -> ProfileFolderRow {
+    fn row(&mut self, name: &str, unresolved: Option<&mut HashSet<i64>>) -> ProfileFolderRow {
+        let changed = self.request.set_name(name);
         let request = &self.request;
         let availability = request.availability();
+        let unconfirmed = unresolved.is_some_and(|ids| {
+            if availability == Availability::Exists {
+                ids.remove(&request.account_id());
+                false
+            } else {
+                ids.contains(&request.account_id())
+            }
+        });
+        // A check for a different name cannot authorize repeating this request.
+        if changed && unconfirmed {
+            self.checked = false;
+        }
         ProfileFolderRow {
+            unconfirmed,
             label: request.label().into(),
             address: request.email().into(),
             detail: request.similar_name().unwrap_or_default().into(),
@@ -322,6 +412,22 @@ impl Choice {
     }
 }
 
+fn update_counts(ui: &ProfileFolderUi<'_>) {
+    let mut available = 0;
+    let mut selected = 0;
+    let mut bulk_selected = 0;
+    for row in ui.get_rows().iter() {
+        selected += i32::from(row.selected);
+        if !row.unconfirmed && matches!(row.status, Status::Server | Status::OnDevice) {
+            available += 1;
+            bulk_selected += i32::from(row.selected);
+        }
+    }
+    ui.set_available(available);
+    ui.set_selected(selected);
+    ui.set_bulk_selected(bulk_selected);
+}
+
 fn status(rows: &ModelRc<ProfileFolderRow>, i: usize, status: Status, detail: &str) {
     if let Some(mut row) = rows.row_data(i) {
         row.status = status;
@@ -329,12 +435,13 @@ fn status(rows: &ModelRc<ProfileFolderRow>, i: usize, status: Status, detail: &s
         rows.set_row_data(i, row);
     }
 }
+
 #[cfg(all(test, desktop))]
 mod tests {
     use super::*;
     use crate::reader_window_tests::{Inbox, inbox_with_events, until, write};
 
-    fn setup(inbox: &Inbox) {
+    fn setup(inbox: &Inbox) -> Rc<Controller> {
         write(
             inbox,
             "UPDATE accounts SET mail_protocol='pop3' WHERE id=1;
@@ -364,7 +471,7 @@ mod tests {
         });
         inbox.state.borrow_mut().account_presentation =
             AccountPresentationSettings::from_settings(&settings);
-        install(&inbox.app, &inbox.state, inbox.runtime.handle());
+        install(&inbox.app, &inbox.state, inbox.runtime.handle())
     }
 
     fn has_folder(inbox: &Inbox, id: i64) -> bool {
@@ -448,6 +555,63 @@ mod tests {
         assert!(has_folder(&inbox, 1));
         assert!(has_folder(&inbox, 2));
         assert!(!ui.get_can_retry());
+    }
+
+    #[test]
+    fn a_retry_needs_an_individual_check_until_sync_finds_the_folder() {
+        let (inbox, events) = inbox_with_events();
+        let controller = setup(&inbox);
+        let ui = inbox.app.global::<ProfileFolderUi>();
+        ui.invoke_start();
+        until(&inbox, &events, || !ui.get_preparing());
+        ui.set_name("Team news".into());
+        ui.invoke_review();
+
+        // Stand in for a lost reply on the first account and a refusal on
+        // the second. The form rereads both accounts when retrying.
+        controller
+            .unconfirmed
+            .borrow_mut()
+            .insert("Team news".into(), HashSet::from([1]));
+        controller.retry.borrow_mut().insert(2);
+        ui.set_can_retry(true);
+        ui.set_stage("done".into());
+        ui.invoke_retry();
+        until(&inbox, &events, || !ui.get_preparing());
+        let first = || ui.get_rows().row_data(0).unwrap();
+        assert!(first().unconfirmed && !first().selected);
+        assert_eq!(ui.get_selected(), 1);
+        ui.invoke_choose_all(true);
+        assert!(!first().selected);
+        ui.invoke_choose(0, true);
+        assert!(first().selected);
+        assert_eq!(ui.get_selected(), 2);
+        assert_eq!(ui.get_bulk_selected(), 1);
+        ui.invoke_choose_all(false);
+        assert_eq!(ui.get_selected(), 0);
+
+        ui.set_name("Another".into());
+        ui.invoke_review();
+        assert!(!first().unconfirmed);
+        ui.invoke_choose_all(true);
+        assert!(first().selected);
+        ui.set_name(" Team news ".into());
+        ui.invoke_review();
+        assert!(first().unconfirmed && !first().selected);
+        inbox
+            .runtime
+            .block_on(
+                inbox
+                    .core
+                    .profile_folder_core()
+                    .create_folder(1, None, "Team news".into()),
+            )
+            .unwrap();
+        controller.folders_changed();
+        until(&inbox, &events, || first().status == Status::Existing);
+        assert!(!first().unconfirmed && !first().selected);
+        assert!(ui.get_rows().row_data(1).unwrap().selected);
+        assert_eq!(ui.get_selected(), 1);
     }
 
     #[test]

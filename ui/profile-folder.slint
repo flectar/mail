@@ -9,6 +9,7 @@ export struct ProfileFolderRow {
     address: string,
     detail: string,
     selected: bool,
+    unconfirmed: bool,
     status: ProfileFolderState,
 }
 
@@ -21,7 +22,9 @@ export global ProfileFolderUi {
     in property <bool> preparing;
     in property <bool> stopping;
     in property <[ProfileFolderRow]> rows;
+    // Select all skips accounts that need an individual check.
     in property <int> available;
+    in property <int> bulk-selected;
     in property <int> selected;
     in property <int> created;
     in property <bool> can-retry;

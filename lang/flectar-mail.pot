@@ -12657,6 +12657,10 @@ msgid "Not selected"
 msgstr ""
 
 #: ui/dialogs/profile-folder-dialog.slint
+msgid "Couldn't confirm before. Check this account first."
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
 msgid "“{}” already exists"
 msgstr ""
 
@@ -12666,6 +12670,10 @@ msgstr ""
 
 #: ui/dialogs/profile-folder-dialog.slint
 msgid "Creating folders…"
+msgstr ""
+
+#: ui/dialogs/profile-folder-dialog.slint
+msgid "Results"
 msgstr ""
 
 #: ui/dialogs/profile-folder-dialog.slint
