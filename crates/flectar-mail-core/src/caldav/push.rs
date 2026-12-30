@@ -584,7 +584,7 @@ pub(crate) async fn put_occurrence(
     match resp.status {
         200..=299 => {}
         404 | 410 if is_away(t, calendar).await? => return Err(CoreError::Offline),
-        404 | 410 => return queued.series_gone(),
+        404 | 410 => return queued.series_gone(row),
         _ => return Err(super::err(format!("PUT: HTTP {}", resp.status))),
     }
     if resp.etag.is_none()
@@ -3502,8 +3502,8 @@ mod tests {
 
         // Changed on the server meanwhile: tried again once the pull brings
         // that version. Gone from it: a change is tried again after the pull
-        // that keeps its date, and a deletion has nothing left to do. While its calendar
-        // isn't found either, both wait.
+        // that keeps its date, and a deletion has nothing left to do. While
+        // its calendar isn't found either, both wait.
         let deleted = QueuedOccurrence {
             change: None,
             ..moved.clone()
@@ -3522,6 +3522,13 @@ mod tests {
             assert_eq!(offline, waits, "{answers:?}");
             assert_eq!(outcome.ok(), ended, "{answers:?}");
         }
+        // An edit of the series still to go up makes it anew, and the change
+        // waits for that.
+        let mut edited = kept.clone();
+        edited.server_raw = edited.ical_raw.clone();
+        let t = MockTransport::new(vec![put_answer(404), put_answer(403)]);
+        let outcome = put_occurrence(&db, &t, &edited, &calendar, &moved).await;
+        assert!(matches!(outcome, Err(CoreError::Offline)), "{outcome:?}");
         assert_eq!(
             db.read(move |c| repo::calendar::sync_row_for(c, id))
                 .await

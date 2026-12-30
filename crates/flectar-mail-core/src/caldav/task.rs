@@ -269,9 +269,12 @@ impl QueuedOccurrence {
     /// the series: a deletion has nothing left to do, and a change is tried
     /// again. The pull before that finds the series gone and keeps its date
     /// (see [`super::gone_dates::keep_deleted`]), unless the server goes on
-    /// naming it, where the change fails in the end.
-    pub(crate) fn series_gone(&self) -> Result<bool> {
+    /// naming it, where the change fails in the end. While an edit of the
+    /// series `row` waits here, no pull takes that away, as the edit makes the
+    /// series anew, and the change waits for it.
+    pub(crate) fn series_gone(&self, row: &repo::calendar::SyncRow) -> Result<bool> {
         match self.change {
+            Some(_) if row.server_raw.is_some() => Err(CoreError::Offline),
             Some(_) => Err(CoreError::Other(super::gone_dates::SERIES_GONE.into())),
             None => Ok(false),
         }
