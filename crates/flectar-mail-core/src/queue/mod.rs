@@ -720,12 +720,6 @@ fn mark_failed_and_rollback(
         && let Some(first) = not_moved_from(&tx, message_id, failed.id, place)?
     {
         place = (first.folder, first.uid);
-        // It would go with an Empty Trash that waits.
-        if repo::folders::get(&tx, place.0)?
-            .is_some_and(|folder| folder.role.as_deref() == Some(crate::models::roles::TRASH))
-        {
-            repo::actions::end_empty_trash_for_arrival(&tx, failed.account_id, None)?;
-        }
     }
     let (home, uid) = place;
     // The folder can be gone by now, here or only on the server. The next

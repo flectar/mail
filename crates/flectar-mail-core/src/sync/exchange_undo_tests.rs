@@ -463,3 +463,39 @@ async fn undo_asks_nothing_of_a_server_that_was_never_reached() {
     )));
     assert!(crate::queue::may_have_run(&CoreError::Offline));
 }
+
+/// The server refuses a move out of Trash, and the one after it is still to
+/// go. Emptying Trash waits for that one, and then leaves the message alone.
+#[tokio::test]
+async fn emptying_trash_waits_for_the_move_after_a_refused_one() {
+    let mailbox = Mailbox::new();
+    mailbox.add_folder("f-archive", ROOT, "Archive");
+    mailbox.add_item(Mail::message("m-1", "f-deleted", "Plan", &ago(1)));
+    mailbox.add_item(Mail::message("m-2", "f-deleted", "Old offer", &ago(1)));
+    let mut fixture = fixture(&mailbox).await;
+    let id = fixture.first().await;
+    let inbox = fixture.folder_id("Inbox").await;
+    fixture.act(id, ActionKind::Move, Some(inbox)).await;
+    fixture.act(id, ActionKind::Archive, None).await;
+    let later = fixture.ctx.db.write(|conn| {
+        let sql = "UPDATE pending_actions SET not_before = ?1 WHERE kind = 'archive'";
+        Ok(conn.execute(sql, [now_ms() + 60_000])?)
+    });
+    later.await.unwrap();
+    mailbox.refuse_item("m-1", "ErrorAccessDenied");
+    fixture.actions().await;
+    assert_eq!(fixture.failed().await, 1);
+    fixture.empty_trash().await;
+    fixture.actions().await;
+    assert_eq!(mailbox.items_in("f-deleted").len(), 2);
+
+    fixture.settle().await;
+    fixture.settle().await;
+    assert_eq!(fixture.failed().await, 1);
+    assert_eq!(mailbox.items_in("f-archive").len(), 1);
+    assert!(mailbox.items_in("f-deleted").is_empty());
+    assert_eq!(
+        fixture.messages().await,
+        [kept("Archive", "Plan", false, false)]
+    );
+}

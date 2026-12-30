@@ -77,15 +77,24 @@ pub const TRASH_GREW: &str =
 /// message left Trash here before Trash was emptied. Only moves `mv` that
 /// meet the SQL condition `moves` count.
 ///
+/// A move out of Trash that failed while a later one of the same message
+/// waited isn't taken back here, so the message is still in Trash there until
+/// that one is settled (see [`failed_move_before`]).
+///
 /// JMAP deletes message by message, so there Empty Trash leaves such mail
 /// alone instead (see [`filed_since`]).
 fn leaving_trash_sql(account: &str, moves: &str) -> String {
     format!(
         "({account} NOT IN {JMAP_ACCOUNTS} AND (
           EXISTS (SELECT 1 FROM pending_actions mv
-                  JOIN folders f ON f.id = json_extract(mv.payload, '$.srcFolderId')
+                  JOIN pending_actions leaving ON leaving.id = mv.id
+                    OR (leaving.message_id = mv.message_id AND leaving.id < mv.id
+                        AND leaving.state = 'failed')
+                  JOIN folders f ON f.id = json_extract(leaving.payload, '$.srcFolderId')
                   WHERE mv.account_id = {account} AND {moves}
                     AND mv.kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')
+                    AND leaving.kind
+                      IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')
                     AND f.role = 'trash')
           OR EXISTS (SELECT 1 FROM mail_transfers t JOIN messages m ON m.id = t.source_message_id
                      WHERE t.source_account_id = {account} AND {COPYING_FROM_TRASH})))"
@@ -901,26 +910,42 @@ pub fn get(conn: &Connection, id: i64) -> Result<Option<PendingAction>> {
 }
 
 /// End an action or put it in another state. When a move out of Trash fails
-/// for good, the Empty Trash waiting for it fails with it.
+/// for good, or the last of several in a row that began there, the Empty Trash
+/// waiting for it fails with it.
 pub fn set_state(conn: &Connection, id: i64, state: &str, error: Option<&str>) -> Result<()> {
     if state == "failed" {
         // Asked in two steps, as the calendar store has no folders.
-        let moved: Option<(i64, Option<i64>)> = conn
+        let moved: Option<(i64, Option<i64>, Option<i64>)> = conn
             .query_row(
-                "SELECT account_id, json_extract(payload, '$.srcFolderId') FROM pending_actions
+                "SELECT account_id, message_id, json_extract(payload, '$.srcFolderId')
+                 FROM pending_actions
                  WHERE id = ?1
                    AND kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')",
                 params![id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        if let Some((account_id, Some(source))) = moved
-            && super::folders::get(conn, source)?
-                .is_some_and(|folder| folder.role.as_deref() == Some(crate::models::roles::TRASH))
+        if let Some((account_id, message_id, mut source)) = moved
             && super::accounts::protocol(conn, account_id)?
                 != Some(crate::models::MailProtocol::Jmap)
         {
-            fail_empty_trash(conn, account_id, error)?;
+            let mut later = id;
+            while let Some(folder_id) = source {
+                if super::folders::get(conn, folder_id)?.is_some_and(|folder| {
+                    folder.role.as_deref() == Some(crate::models::roles::TRASH)
+                }) {
+                    fail_empty_trash(conn, account_id, error)?;
+                    break;
+                }
+                let before = match message_id {
+                    Some(message_id) => failed_move_before(conn, message_id, later, folder_id)?,
+                    None => None,
+                };
+                source = before.and_then(|(earlier, payload)| {
+                    later = earlier;
+                    payload["srcFolderId"].as_i64()
+                });
+            }
         }
     }
     conn.execute(

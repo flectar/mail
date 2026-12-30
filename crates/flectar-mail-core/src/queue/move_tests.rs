@@ -2787,3 +2787,36 @@ async fn undo_after_a_refused_move_shows_the_mail_where_the_server_has_it() {
         assert_eq!(folder_of(&core, plans).await, None);
     }
 }
+
+/// The server refuses a move out of Trash, and the user empties Trash while a
+/// later move of that message waits. Its mail is still in Trash there, so
+/// Empty Trash waits too, and ends when that move fails or is taken back.
+#[tokio::test]
+async fn empty_trash_ends_with_the_last_of_several_moves_out_of_trash() {
+    for undone in [false, true] {
+        let (_temp, core, config, server, (plans, first)) = taken_out_of_trash(10).await;
+        let second = moved_to(&core, plans, 1).await;
+        held(&core, second, false).await;
+        server.now(|ways| ways.answers = vec![("UID MOVE", "NO [NOPERM] Not here")]);
+        let mut session = server.connect().await;
+        run_queue(&core, &config, &mut session).await;
+        assert_eq!(outcome(&core, first).await.0, "failed");
+        let emptied = core.empty_trash(Some(1)).await.unwrap().action_ids[0];
+        run_queue(&core, &config, &mut session).await;
+        assert_eq!(server.mailbox("Trash").len(), 2, "undone: {undone}");
+        assert_eq!(outcome(&core, emptied).await.0, "pending");
+
+        if undone {
+            assert!(core.undo_actions(vec![second]).await.unwrap());
+        } else {
+            let now = core
+                .db
+                .write(move |conn| repo::actions::expedite(conn, second));
+            now.await.unwrap();
+        }
+        run_queue(&core, &config, &mut session).await;
+        assert_eq!(server.mailbox("Trash").len(), 2, "undone: {undone}");
+        assert_eq!(outcome(&core, emptied).await.0, "failed");
+        assert_eq!(folder_of(&core, plans).await, Some(3));
+    }
+}
