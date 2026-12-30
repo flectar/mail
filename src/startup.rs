@@ -35,10 +35,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
 use tokio::io::AsyncReadExt;
 
@@ -936,10 +933,14 @@ const IDLE_RELEASE_DELAY: std::time::Duration = std::time::Duration::from_secs(1
 /// The break between two goes at giving space back to the disk.
 const SPACE_BREAK: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// How long nobody may have used a window before a store is made anew. Its
+/// last part keeps everything that writes waiting for some seconds.
+const REST: std::time::Duration = std::time::Duration::from_secs(2 * 60);
+
 /// Giving space back to the disk, which goes on while the core is quiet.
 struct GivingSpace {
     task: tokio::task::JoinHandle<()>,
-    quiet: Arc<AtomicBool>,
+    quiet: tokio::sync::watch::Sender<bool>,
 }
 
 impl GivingSpace {
@@ -949,28 +950,58 @@ impl GivingSpace {
 
     /// Have it end with the go that is under way.
     fn stop(&self) {
-        self.quiet.store(false, Ordering::Relaxed);
+        self.quiet.send_replace(false);
+    }
+}
+
+/// How long to wait for the next go at giving space back after one that left
+/// this much to do, while no window was used for `unused`. `None` ends it.
+fn next_go(
+    left: flectar_mail_core::db::SpaceLeft,
+    unused: Option<std::time::Duration>,
+) -> Option<std::time::Duration> {
+    use flectar_mail_core::db::SpaceLeft;
+    match left {
+        SpaceLeft::Nothing => None,
+        SpaceLeft::More => Some(SPACE_BREAK),
+        // Where nothing tells when the app was used, it never counts as at
+        // rest.
+        SpaceLeft::ForARest => Some(REST.saturating_sub(unused?).max(SPACE_BREAK)),
     }
 }
 
 /// Give the space that deleted mail left in the stores back to the disk, a
 /// little at a time while the core is `quiet`. The core may close between two
 /// goes.
-async fn give_space_back(stores: &std::sync::Weak<flectar_mail_core::Core>, quiet: &AtomicBool) {
+async fn give_space_back(
+    stores: &std::sync::Weak<flectar_mail_core::Core>,
+    mut quiet: tokio::sync::watch::Receiver<bool>,
+) {
+    use flectar_mail_core::db::SpaceLeft;
     let mut gave = false;
-    while quiet.load(Ordering::Relaxed)
-        && let Some(core) = stores.upgrade()
-    {
-        match core.give_space_back().await {
-            Ok(true) => gave = true,
-            Ok(false) => break,
+    loop {
+        if !*quiet.borrow() {
+            break;
+        }
+        let Some(core) = stores.upgrade() else {
+            break;
+        };
+        let rested = crate::memory::unused_for().is_some_and(|unused| unused >= REST);
+        let left = match core.give_space_back(rested).await {
+            Ok(left) => left,
             Err(error) => {
                 tracing::debug!(%error, "could not give a store's free space back");
                 break;
             }
-        }
+        };
         drop(core);
-        tokio::time::sleep(SPACE_BREAK).await;
+        gave |= left == SpaceLeft::More;
+        let Some(wait) = next_go(left, crate::memory::unused_for()) else {
+            break;
+        };
+        // An event of the core ends the wait, so that the next quiet moment
+        // finds this over and begins again.
+        let _ = tokio::time::timeout(wait, quiet.wait_for(|quiet| !quiet)).await;
     }
     if gave {
         crate::memory::release_free_heap();
@@ -1142,15 +1173,14 @@ pub(crate) fn spawn_core_event_listener(
                     // still queued on a database thread.
                     let stores = stores.clone();
                     let gives_space = !giving_space.as_ref().is_some_and(GivingSpace::is_under_way);
-                    let quiet = Arc::new(AtomicBool::new(true));
-                    let still_quiet = quiet.clone();
+                    let (quiet, still_quiet) = tokio::sync::watch::channel(true);
                     let task = tokio::spawn(async move {
                         if let Some(core) = stores.upgrade() {
                             let _ = core.release_cache_memory().await;
                         }
                         crate::memory::release_free_heap();
                         if gives_space {
-                            give_space_back(&stores, &still_quiet).await;
+                            give_space_back(&stores, still_quiet).await;
                         }
                     });
                     if gives_space {
@@ -1719,7 +1749,22 @@ fn apply_theme(app: &AppWindow, settings: &Settings, change: SettingsChange) {
 
 #[cfg(test)]
 mod check_tests {
-    use super::{Checks, CoreEvent, Release};
+    use super::{Checks, CoreEvent, REST, Release, SPACE_BREAK, next_go};
+    use flectar_mail_core::db::SpaceLeft;
+    use std::time::Duration;
+
+    #[test]
+    fn a_store_is_made_anew_only_after_a_rest() {
+        let used = Some(Duration::ZERO);
+        assert_eq!(next_go(SpaceLeft::Nothing, used), None);
+        assert_eq!(next_go(SpaceLeft::More, used), Some(SPACE_BREAK));
+        assert_eq!(next_go(SpaceLeft::ForARest, used), Some(REST));
+        let unused = Some(REST - Duration::from_secs(30));
+        let rest = Some(Duration::from_secs(30));
+        assert_eq!(next_go(SpaceLeft::ForARest, unused), rest);
+        assert_eq!(next_go(SpaceLeft::ForARest, Some(REST)), Some(SPACE_BREAK));
+        assert_eq!(next_go(SpaceLeft::ForARest, None), None, "on a phone");
+    }
 
     fn state(state: &str) -> CoreEvent {
         CoreEvent::AccountState {

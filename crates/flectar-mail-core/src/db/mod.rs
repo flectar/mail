@@ -11,6 +11,9 @@ pub mod repo;
 pub mod snapshot;
 mod space;
 pub mod start_over;
+pub(crate) mod temporary;
+
+pub use space::SpaceLeft;
 
 use crate::{
     error::{CoreError, Result},

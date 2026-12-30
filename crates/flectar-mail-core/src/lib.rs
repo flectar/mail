@@ -1992,6 +1992,7 @@ impl Core {
                 paths.cache_dir.display()
             ))
         })?;
+        db::temporary::keep_beside_stores(&paths.data_dir);
         let mail_db_path = paths.db_file();
         tracing::info!(database = %mail_db_path.display(), "core startup: opening mail database");
         let db = Db::open(&mail_db_path).map_err(|error| match error {
@@ -4537,14 +4538,21 @@ impl Core {
     }
 
     /// Give the space that deleted mail, events and files left in the stores
-    /// back to the disk for a moment, and say whether there is more. For when
-    /// no work is under way; it stops for anything to write.
-    pub async fn give_space_back(&self) -> Result<bool> {
-        let mut more = false;
-        for db in [&self.db, &self.calendar_db, &self.files_db] {
-            more |= db.give_space_back(foreground::watch()).await?;
+    /// back to the disk for a moment, and say what is left to do. For when no
+    /// work is under way; it stops for anything to write. `rested` says that
+    /// nobody has used the app for a while, which making an older store anew
+    /// waits for.
+    pub async fn give_space_back(&self, rested: bool) -> Result<db::SpaceLeft> {
+        let mut left = db::SpaceLeft::Nothing;
+        for (name, store) in [
+            ("mail", &self.db),
+            ("calendar", &self.calendar_db),
+            ("files", &self.files_db),
+        ] {
+            let front = foreground::watch();
+            left = left.max(store.give_space_back(&self.db, name, rested, front).await?);
         }
-        Ok(more)
+        Ok(left)
     }
 
     /// Finish the rollback for an account whose process stopped after
