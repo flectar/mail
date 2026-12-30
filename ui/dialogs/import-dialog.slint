@@ -193,6 +193,9 @@ export global AccountImport {
 
 // Wording for codes produced by the core migration planner and reader.
 global ImportText {
+    // After an import. Some folders or files could not be opened, were nested too deep, or were too many. The original is the mail that was imported from.
+    out property <string> mail-missing: @tr("Not everything could be looked through, so some mail may be missing. Keep the original, and import a missing folder on its own.");
+
     public pure function finding(code: string, detail: string, count: int) -> string {
         if code == "missing-email" { return @tr("No valid email address was found."); }
         if code == "missing-incoming-server" { return @tr("No incoming mail server is configured."); }
@@ -1058,8 +1061,7 @@ export component ImportDialog inherits Rectangle {
                 }
                 if AccountImport.mail-incomplete : MissingMail {
                     font-size: TypeScale.secondary;
-                    // After an import. Some folders or files could not be opened, were nested too deep, or were too many. The original is the mail that was imported from.
-                    text: @tr("Not everything could be looked through, so some mail may be missing. Keep the original, and import a missing folder on its own.");
+                    text: ImportText.mail-missing;
                 }
                 if AccountImport.mail-stopped : Text {
                     text: @tr("The import was stopped. Importing the same mail again adds the rest.");
@@ -1196,6 +1198,7 @@ export component ImportActivity inherits Rectangle {
     background: AppTheme.accent-pale;
     accessible-role: text;
     accessible-label: root.title;
+    accessible-description: !root.running && AccountImport.mail-incomplete ? ImportText.mail-missing : "";
 
     Rectangle {
         y: parent.height - self.height;
