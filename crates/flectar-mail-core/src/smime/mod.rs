@@ -14,6 +14,8 @@ mod tests;
 /// MIME, including transfer encoding, before any parsing. Signed mail inside
 /// another message must never confer a result on the enclosing message.
 const MAX_MESSAGE: usize = 32 * 1024 * 1024;
+const MAX_HEADERS: usize = 128 * 1024;
+const PREVIEW_BYTES: usize = 512 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
@@ -47,9 +49,10 @@ pub enum Address {
 }
 
 /// Plain text for reading. Never use this rendering as signature input.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Preview {
     pub text: String,
+    pub partial: bool,
     pub attachments: Vec<String>,
 }
 
@@ -75,5 +78,6 @@ pub struct Signature {
 pub fn check(raw: &[u8]) -> Result<Signature> {
     let envelope = envelope::read(raw)?;
     let checked = signature::check(&envelope.cms, envelope.detached)?;
+    drop(envelope.cms);
     signer::describe(&envelope.headers, checked)
 }

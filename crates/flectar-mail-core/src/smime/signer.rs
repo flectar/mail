@@ -68,7 +68,7 @@ pub(super) fn describe(headers: &Message<'_>, checked: Checked) -> Result<Signat
         not_before: validity.not_before.to_unix_duration().as_secs() as i64,
         not_after: validity.not_after.to_unix_duration().as_secs() as i64,
         signing_time: checked.signing_time,
-        preview: super::content::preview(&checked.signed),
+        preview: super::content::preview(&checked.signed)?,
         signed: checked.signed,
     })
 }

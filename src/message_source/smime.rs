@@ -11,9 +11,8 @@ pub(super) fn show(ui: &MessageSource<'_>, checked: Result<Box<Signature>, Failu
             let preview = signature.preview.take();
             let mut report = describe(*signature, chrono::Utc::now().timestamp());
             if let Some(preview) = preview {
-                let (text, partial) = shown_text(preview.text.as_bytes());
-                ui.set_text(text.as_str().into());
-                ui.set_partial(partial);
+                ui.set_text(preview.text.into());
+                ui.set_partial(preview.partial);
                 report.attachments = preview.attachments.join("\n").into();
                 report.decoded = true;
             }

@@ -10,9 +10,10 @@ itself runs offline. It returns the signed MIME entity separately from the
 outer headers, which can change independently. Even when [protected
 headers](https://www.rfc-editor.org/rfc/rfc9788.html) occur inside the
 entity, the reader leaves the outer message as received. After a match,
-the reader decodes the signed part as plain text and lists its attachment
-names. The raw view keeps the MIME transfer encoding. Neither view loads
-remote content. Each shows up to 512 KiB of text.
+the reader joins the text parts, includes forwarded messages under their
+own headers and lists attachment names. The raw view keeps the MIME
+transfer encoding. Neither view loads remote content. Each shows up to
+512 KiB of text.
 
 ## What the check accepts
 
@@ -21,15 +22,18 @@ remote content. Each shows up to 512 KiB of text.
   can't cover the enclosing message.
 - At most 32 MiB of original mail, 128 KiB per envelope header block,
   16 certificate entries in 512 KiB and 64 KiB each for a certificate
-  or signer. Before building a MIME tree, the reader counts lines starting
-  with `--` or `Content-Type` and stops above 512.
+  or signer. The reader follows the message's own multipart boundaries
+  before building the MIME tree. The limit of 512 parts includes the
+  root and the parts inside forwarded messages, counted again after
+  transfer decoding.
 - The outer containers can use streamed BER. Definite lengths must use
   the shortest encoding. Constructed OCTET STRINGs need an indefinite
   length and primitive pieces. Certificates and the entire `SignerInfo`
   must use DER. This is stricter than [CMS](https://www.rfc-editor.org/rfc/rfc5652.html#section-5.3).
   For each, the decoder allows 16 nested levels and 128 entries per level.
 - The [issuer and serial number](https://www.rfc-editor.org/rfc/rfc8551.html#section-2.6)
-  must identify one certificate. For a subject key identifier, the check
+  must identify one certificate. Issuer names are compared as encoded.
+  For a subject key identifier, the check
   skips identical copies and tries each distinct candidate. Only one may
   succeed. Unrelated or unreadable certificates with well-formed outer
   lengths still count against the limits but can be skipped.

@@ -425,3 +425,56 @@ fn rfc9788_examples_match_openssl() {
         }
     }
 }
+
+fn detached_entity(entity: &str) -> String {
+    format!(
+        "Content-Type: multipart/signed; protocol=\"application/pkcs7-signature\"; boundary=outer\n\n\
+         --outer\n{entity}\n--outer\nContent-Type: application/pkcs7-signature\n\
+         Content-Transfer-Encoding: base64\n\nAQID\n--outer--\n"
+    )
+}
+
+#[test]
+fn the_reader_and_check_agree_on_nested_parts_with_either_line_ending() {
+    let mixed = "Content-Type: multipart/mixed; boundary=files\n\n\
+        --files\nContent-Type: multipart/alternative; boundary=alt\n\n\
+        --alt\nContent-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\nA=20note\n\
+        --alt\nContent-Type: text/html\nContent-Transfer-Encoding: base64\n\nPHA+QSBub3RlPC9wPg==\n\
+        --alt--\n--files\nContent-Type: message/rfc822\n\nFrom: a@example.test\n\
+        Subject: Forward\nContent-Type: text/plain\n\nEnclosed\n--files--\n";
+    for entity in [
+        mixed,
+        "Content-Type: message/rfc822\n\nSubject: Note\n\nInside",
+        "Content-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\nA=20note",
+        "Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\nQSBub3Rl",
+    ] {
+        let expected = entity.replace('\n', "\r\n");
+        let raw = detached_entity(entity);
+        for mail in [&raw, &raw.replace('\n', "\r\n")] {
+            let envelope = envelope::read(mail.as_bytes()).unwrap();
+            assert_eq!(envelope.detached.unwrap(), expected.as_bytes());
+            assert_eq!(envelope.cms, [1, 2, 3]);
+        }
+    }
+}
+
+#[test]
+fn content_lines_do_not_count_as_mime_parts() {
+    let text = "-- SQL comment\n--- file\nContent-Type: text/plain\n".repeat(600);
+    let entity = format!("Content-Type: text/plain\n\n{text}");
+    let mail = detached_entity(&entity);
+    assert!(envelope::read(mail.as_bytes()).is_ok());
+    assert_eq!(
+        content::preview(entity.as_bytes()).unwrap().unwrap().text,
+        text
+    );
+}
+
+#[test]
+fn too_many_mime_parts_are_reported_as_a_limit() {
+    let parts = "--item\nContent-Type: text/plain\n\nbody\n".repeat(513);
+    let entity = format!("Content-Type: multipart/mixed;\n boundary=item\n\n{parts}--item--\n");
+    for mail in [&entity, &detached_entity(&entity)] {
+        assert_eq!(check(mail.as_bytes()).unwrap_err(), Failure::Limit);
+    }
+}

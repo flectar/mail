@@ -1,7 +1,7 @@
 //! RFC 8551 §3.5. Preserve the signed entity, including header folding,
 //! transfer encoding and trailing spaces. Never guess at a second encoding.
 
-use super::{Failure, MAX_MESSAGE, Result, content};
+use super::{Failure, MAX_HEADERS, MAX_MESSAGE, Result, content};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use mail_parser::{ContentType, HeaderName, Message, MessageParser, MimeHeaders};
 
@@ -46,7 +46,7 @@ pub(super) fn read(raw: &[u8]) -> Result<Envelope<'_>> {
         let boundary = parameter(kind, "boundary")?.ok_or(Failure::Malformed)?;
         let (part, signature) = parts(body, boundary)?;
         // Use the same MIME parts as the reader, before canonicalization.
-        let parsed = content::parse(raw).ok_or(Failure::Malformed)?;
+        let parsed = content::parse(raw)?.ok_or(Failure::Malformed)?;
         let Some([first, second]) = parsed.root_part().sub_parts() else {
             return Err(Failure::Malformed);
         };
@@ -62,6 +62,7 @@ pub(super) fn read(raw: &[u8]) -> Result<Envelope<'_>> {
                 return Err(Failure::Malformed);
             }
         }
+        drop(parsed);
         let (headers, encoded) = split(signature)?;
         let sig_type = headers.content_type().ok_or(Failure::Malformed)?;
         if !sig_type.ctype().eq_ignore_ascii_case("application")
@@ -76,7 +77,7 @@ pub(super) fn read(raw: &[u8]) -> Result<Envelope<'_>> {
         (cms, Some(canonical(part)?))
     } else if (kind.ctype().eq_ignore_ascii_case("multipart")
         || kind.ctype().eq_ignore_ascii_case("message"))
-        && content::nested(raw)
+        && content::nested(raw)?
     {
         return Err(Failure::NestedSignature);
     } else {
@@ -103,7 +104,6 @@ fn parameter<'a>(kind: &'a ContentType<'_>, name: &str) -> Result<Option<&'a str
 }
 
 fn split(raw: &[u8]) -> Result<(Message<'_>, &[u8])> {
-    const MAX_HEADERS: usize = 128 * 1024;
     let mut offset = 0;
     for line in raw.split_inclusive(|&b| b == b'\n') {
         offset += line.len();

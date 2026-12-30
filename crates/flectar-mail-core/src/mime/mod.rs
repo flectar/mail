@@ -23,10 +23,14 @@ pub mod tnef;
 pub use seven_bit::{seven_bit, seven_bit_for_signing};
 
 pub(crate) use calendar_files::{CalendarPart, Calendars, calendar_part};
+#[cfg(desktop)]
+pub(crate) use embedded::MAX_DEPTH as MAX_EMBEDDED_DEPTH;
 pub use embedded::{
     EmbeddedHeaders, EmbeddedMessage, is_message_type, message_file_name, message_file_stem,
 };
 pub(crate) use embedded::{message_text, planned_messages, with_messages};
+#[cfg(desktop)]
+pub(crate) use html_text::html_description_prefix;
 pub(crate) use html_text::{description_is_html, html_description, html_to_text};
 #[cfg(desktop)]
 pub(crate) use parameters::attachment_name;
