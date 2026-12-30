@@ -1138,9 +1138,11 @@ mod tests {
             for _ in 0..3 {
                 slint::platform::update_timers_and_animations();
                 window.request_redraw();
+                let size = window.size();
                 window.draw_if_needed(|renderer| {
-                    let mut pixels = vec![slint::Rgb8Pixel::default(); 1280 * 900];
-                    renderer.render(&mut pixels, 1280);
+                    let pixels = (size.width * size.height) as usize;
+                    let mut pixels = vec![slint::Rgb8Pixel::default(); pixels];
+                    renderer.render(&mut pixels, size.width as usize);
                 });
             }
         };
@@ -1229,6 +1231,13 @@ mod tests {
         (app, state, stored, draw, asked)
     }
 
+    /// The window comes to a screen with twice the pixels, where it is as large.
+    fn show_on_a_finer_screen(app: &AppWindow) {
+        app.window()
+            .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
+        app.window().set_size(slint::PhysicalSize::new(2560, 1800));
+    }
+
     fn load_with_photos(
         app: &AppWindow,
         state: &Rc<RefCell<ContactDirectoryState>>,
@@ -1314,9 +1323,7 @@ mod tests {
         assert_eq!(form_width(&app), 52);
         assert!(taken(&asked).is_empty());
 
-        // The window comes to a screen with twice the pixels.
-        app.window()
-            .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
+        show_on_a_finer_screen(&app);
         draw();
         assert_eq!((row_widths(&app), form_width(&app)), (vec![38, 38], 52));
         let requests = taken(&asked);
@@ -1350,8 +1357,7 @@ mod tests {
         assert_eq!(form_width(&app), 52);
 
         // Pictures of all rows for another screen, after a new list came.
-        app.window()
-            .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
+        show_on_a_finer_screen(&app);
         draw();
         let rows = taken(&asked).remove(0);
         assert_eq!(rows.place, PhotoPlace::Rows);
