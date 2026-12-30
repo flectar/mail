@@ -583,7 +583,8 @@ pub(crate) fn tell_uncertain(ctx: &SyncCtx, send: i64) {
 /// visible location and must not be overwritten by an older failure. Should
 /// that one fail too, the message goes back to where the first of them took
 /// it from (see [`not_moved_from`]). A later mark on Exchange stays as well
-/// (see [`put_mark_back`]).
+/// (see [`put_mark_back`]). A move whose folder was deleted while it ran is
+/// taken back already (see [`take_back_moves_into`]), and nothing is said.
 pub(crate) async fn fail_action(
     ctx: &SyncCtx,
     action: &repo::actions::PendingAction,
@@ -592,16 +593,25 @@ pub(crate) async fn fail_action(
     let message = error.to_string();
     let failed = action.clone();
     let saved_message = message.clone();
-    let (changed_thread, newly_kept) = ctx
+    let ended = ctx
         .db
         .write(move |conn| {
+            if is_move_kind(&failed.kind)
+                && repo::actions::get(conn, failed.id)?
+                    .is_some_and(|action| action.state == "cancelled")
+            {
+                return Ok(None);
+            }
             let newly_kept = failed.kind == "delete_permanently"
                 && saved_message.contains(imap::NO_SAFE_DELETION)
                 && !crate::cleanup::refused_before(conn, failed.account_id)?;
             let changed = mark_failed_and_rollback(conn, &failed, &saved_message)?;
-            Ok((changed, newly_kept))
+            Ok(Some((changed, newly_kept)))
         })
         .await?;
+    let Some((changed_thread, newly_kept)) = ended else {
+        return Ok(());
+    };
 
     if let Some(thread_id) = changed_thread {
         ctx.bus.emit(CoreEvent::MailUpdated {

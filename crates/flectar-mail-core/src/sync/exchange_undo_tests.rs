@@ -623,6 +623,54 @@ async fn mail_on_its_way_to_a_folder_deleted_here_is_back_where_it_was() {
     }
 }
 
+/// The user deletes the folder that a message is on its way to, while the server
+/// is asked to make the move, or where the message is after an answer was lost.
+/// The move stays taken back whatever the server says, without a word.
+#[tokio::test]
+async fn a_move_into_a_folder_deleted_as_it_runs_stays_taken_back() {
+    for asks_again in [false, true] {
+        let mailbox = one();
+        mailbox.add_folder("f-trips", ROOT, "Trips");
+        let mut fixture = fixture(&mailbox).await;
+        let id = fixture.first().await;
+        let trips = fixture.folder_id("Trips").await;
+        fixture.act(id, ActionKind::Move, Some(trips)).await;
+        if asks_again {
+            mailbox.hang_up_on("MoveItem");
+            fixture.broken_off().await;
+            fixture.due_now().await;
+        } else {
+            mailbox.refuse_item("m-1", "ErrorAccessDenied");
+        }
+        fixture.events();
+        {
+            let mut misplaced = false;
+            let client = &fixture.session.client;
+            let work = run_actions(&fixture.ctx, &fixture.config, client, &mut misplaced);
+            let mut work = std::pin::pin!(work);
+            fixture.has_one_in_hand(work.as_mut()).await;
+            fixture.delete_folder("Trips").await;
+            work.await.unwrap();
+        }
+        assert_eq!(mailbox.requests("MoveItem").len(), 1, "{asks_again}");
+        let left = fixture.unfinished().await;
+        let left = left.iter().map(|(kind, state, _)| (&**kind, &**state));
+        let left = left.collect::<Vec<_>>();
+        assert_eq!(left, [("move", "cancelled")], "{asks_again}");
+        let told = fixture.events().into_iter().any(|event| match event {
+            CoreEvent::ChangeFailed { .. } => true,
+            CoreEvent::ActionState { state, .. } => state == "failed",
+            _ => false,
+        });
+        assert!(!told, "{asks_again}");
+        assert_eq!(
+            fixture.messages().await,
+            [kept("Inbox", "Plan", false, false)],
+            "{asks_again}"
+        );
+    }
+}
+
 /// Another device deletes the folder that a move is to take a message out of,
 /// and the message with it. Undo has nowhere to put it back, and the next sync
 /// finds that it is gone.
