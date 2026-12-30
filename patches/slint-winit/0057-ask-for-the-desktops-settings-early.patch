@@ -1,8 +1,8 @@
 diff --git a/crates/i-slint-backend-winit/lib.rs b/crates/i-slint-backend-winit/lib.rs
-index 0b8923bebb..0f3d11da75 100644
+index 027020acf4..f685d0adf0 100644
 --- a/crates/i-slint-backend-winit/lib.rs
 +++ b/crates/i-slint-backend-winit/lib.rs
-@@ -161,6 +161,8 @@ mod accesskit_pace;
+@@ -163,6 +163,8 @@ mod accesskit_pace;
  #[cfg(muda)]
  mod muda;
  #[cfg(xdg_desktop_settings)]
