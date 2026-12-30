@@ -227,30 +227,37 @@ fn containing(text: &str) -> String {
     format!("%{escaped}%")
 }
 
-/// Compare complete mailboxes, keeping the local part byte for byte (including
-/// dots and +tags) and ignoring ASCII case only in the domain. The stored
-/// address lists can contain a name that itself looks like another address.
+/// A receiving address keeps dots and plus tags, even at providers that
+/// deliver several spellings to the same mailbox. Use the same IDNA mapping
+/// as Reply for both the search and the addresses stored in the headers.
+pub(crate) fn recipient_key(address: &str) -> Option<String> {
+    let (local, domain) = address.rsplit_once('@')?;
+    if local.is_empty() || domain.is_empty() {
+        return None;
+    }
+    let domain = idna::domain_to_ascii(domain).ok()?;
+    (!domain.is_empty()).then(|| format!("{}@{domain}", local.to_lowercase()))
+}
+
 fn recipient_clause(address: &str, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>>) -> String {
-    let Some((local, domain)) = address.split_once('@') else {
+    let Some(key) = recipient_key(address) else {
         return "0".to_owned();
     };
-    if local.is_empty() || domain.is_empty() {
-        return "0".to_owned();
-    }
-    bind.push(Box::new(address.to_owned()));
-    let whole = bind.len();
-    bind.push(Box::new(format!("{local}@")));
+    let prefix = &key[..=key.rfind('@').unwrap()];
+    bind.push(Box::new(prefix.to_owned()));
     let prefix = bind.len();
-    // Most messages don't carry this address. Skip decoding their lists
-    // unless JSON escapes could hide the prefix.
+    bind.push(Box::new(key));
+    let whole = bind.len();
+    // Skip decoding most lists. SQLite lower() only handles ASCII, and a
+    // JSON escape can hide any character, so check both cases in full.
     let field = |column: &str| {
         format!(
-            "(m.{column} <> '[]' AND (instr(m.{column}, ?{prefix}) OR instr(m.{column}, '\\'))
+            "(m.{column} <> '[]' AND (instr(lower(m.{column}), ?{prefix})
+                OR instr(m.{column}, '\\') OR length(m.{column}) <> length(CAST(m.{column} AS BLOB)))
               AND EXISTS (
                SELECT 1 FROM json_each(CASE WHEN json_valid(m.{column}) THEN m.{column} END) r
                WHERE CASE WHEN r.type = 'object' AND typeof(r.key) = 'integer' THEN
-                   json_extract(r.value, '$.email') = ?{whole} COLLATE NOCASE
-                   AND instr(json_extract(r.value, '$.email'), ?{prefix}) = 1 END))"
+                   recipient_key(json_extract(r.value, '$.email')) = ?{whole} END))"
         )
     };
     format!(
@@ -1878,7 +1885,7 @@ mod tests {
         assert_eq!(matches(other, "[]", "[]"), 0);
         for near in [
             "Ana@example.test",
-            "ana+shop_1%@example.test",
+            "A.na+shop_1%@example.test",
             "xAna+shop_1%@example.test",
             "Ana+shop_1%@example.test.org",
             "Ana+shopZ1@example.test",
@@ -1889,7 +1896,7 @@ mod tests {
                 "{near}"
             );
         }
-        let list = r#"[{"email":"other@example.test"},{"email":"Ana+shop_1%@EXAMPLE.test"}]"#;
+        let list = r#"[{"email":"other@example.test"},{"email":"ana+SHOP_1%@EXAMPLE.test"}]"#;
         assert_eq!(matches(list, "[]", "[]"), 1);
         assert_eq!(matches(other, list, "[]"), 1);
         assert_eq!(matches("[]", "[]", list), 1);
@@ -1911,6 +1918,48 @@ mod tests {
         assert_eq!(unread_matches(&c, &nested, false).unwrap(), 0);
         assert_eq!(matches("[]", "[]", list), 1);
         assert_eq!(unread_matches(&c, &nested, false).unwrap(), 1);
+    }
+
+    #[test]
+    fn recipient_finds_both_spellings_of_an_international_domain() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let (thread, message) = testutil::seed_message(&c, "a@one.dev", "Plans", false);
+        for address in ["ANA+Shop@BÜCHER.example", "ana+shop@xn--bcher-kva.example"] {
+            let query = crate::search::parse(&format!("in:inbox recipient:{address}"));
+            for email in [
+                "ana+shop@bücher.example",
+                "Ana+Shop@BÜCHER.example",
+                "Ana+Shop@XN--BCHER-KVA.example",
+                "ana+shop@bu\u{308}cher.example",
+                "ana@bücher.example",
+                "ana+shop@bucher.example",
+            ] {
+                let bcc = serde_json::json!([{"email":email}]).to_string();
+                c.execute(
+                    "UPDATE messages SET bcc_json=?1 WHERE id=?2",
+                    params![bcc, message],
+                )
+                .unwrap();
+                let matches = !matches!(email, "ana@bücher.example" | "ana+shop@bucher.example");
+                assert_eq!(
+                    unread_matches(&c, &query, false).unwrap(),
+                    if matches { 1 } else { 0 },
+                    "{address} / {email}"
+                );
+                assert_eq!(
+                    lexical_thread_ids(&c, &query, 20).unwrap(),
+                    if matches { vec![thread] } else { Vec::new() }
+                );
+            }
+        }
+        let query = crate::search::parse("recipient:äna@example.test");
+        c.execute(
+            r#"UPDATE messages SET bcc_json='[{"email":"Äna@example.test"}]'"#,
+            [],
+        )
+        .unwrap();
+        assert_eq!(unread_matches(&c, &query, false).unwrap(), 1);
     }
 
     #[test]

@@ -653,6 +653,24 @@ pub(crate) fn add_search_text(conn: &Connection) -> rusqlite::Result<()> {
     )
 }
 
+/// Address comparisons only occur in queries issued by the app.
+fn add_recipient_key(conn: &Connection) -> rusqlite::Result<()> {
+    conn.create_scalar_function(
+        "recipient_key",
+        1,
+        FunctionFlags::SQLITE_UTF8
+            | FunctionFlags::SQLITE_DETERMINISTIC
+            | FunctionFlags::SQLITE_DIRECTONLY,
+        |ctx| {
+            Ok(ctx
+                .get_raw(0)
+                .as_str()
+                .ok()
+                .and_then(repo::search::recipient_key))
+        },
+    )
+}
+
 /// Set a connection to a store of `kind` up as every one of the app's is.
 fn configured(mut conn: Connection, kind: StoreKind) -> Result<Connection> {
     // Timing every statement costs two clock reads each, so only where
@@ -667,6 +685,9 @@ fn configured(mut conn: Connection, kind: StoreKind) -> Result<Connection> {
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
     add_search_text(&conn)?;
+    if kind == StoreKind::Mail {
+        add_recipient_key(&conn)?;
+    }
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -1308,6 +1329,7 @@ pub(crate) mod testutil {
         let mut c = Connection::open_in_memory().unwrap();
         c.pragma_update(None, "foreign_keys", "ON").unwrap();
         super::migrations::run(&mut c).unwrap();
+        super::add_recipient_key(&c).unwrap();
         c
     }
 
