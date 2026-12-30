@@ -292,6 +292,7 @@ fn opened(
     (received, unreadable, dropped): (usize, usize, usize),
 ) {
     if received + unreadable + dropped > 0 {
+        crate::whats_new::give_way(app);
         // Whether a link reached the application, without any of its
         // content, like the FLECTAR_RENDERER lines.
         eprintln!(

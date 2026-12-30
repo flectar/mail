@@ -320,6 +320,16 @@ counts up `DialogBack.presses`, or `DialogBack.view-presses` for a dialog that
 Mail or the calendar opens over itself, and the dialog closes when its count
 changes.
 
+**What's new** (`ui/dialogs/whats-new-dialog.slint`) tells once after an update
+what the release brought, and About shows it at any time. Its version and its
+points are in `ui/whats-new.slint`. A release with a page of its own changes the
+version there and puts its points in place of the last ones, so that their texts
+leave the catalog too. A release without one leaves the file as it is. Until the
+app has the page's version, the page stays hidden. A point is a short title and
+one sentence that is true on every system it shows on. Run
+`scripts/check-whats-new.py` before the tag, which names the languages that miss
+a text. `src/whats_new.rs` says when the page opens.
+
 **A question** (`ConfirmationDialog` in `confirmation-dialog.slint`) asks before
 something is done that can't be taken back, or that covers more than the user
 may think. Say in `title` what is about to happen and name the act on the button

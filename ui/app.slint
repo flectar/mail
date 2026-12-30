@@ -43,6 +43,9 @@ export { AndroidSigning } from "android-signing.slint";
 export { DefaultEmailApp } from "default-email-app.slint";
 export { SystemNotifications } from "system-notifications.slint";
 export { Updates } from "updates.slint";
+import { WhatsNew } from "whats-new.slint";
+export { WhatsNew }
+import { WhatsNewDialog } from "dialogs/whats-new-dialog.slint";
 export { Diagnostics } from "diagnostics.slint";
 export { LabelKey, MenuCommands, Shortcut, ShortcutCheck, Shortcuts } from "shortcuts.slint";
 export { DigitKey, LabelKeys } from "label-keys.slint";
@@ -1958,7 +1961,7 @@ export component AppWindow inherits Window {
     // focus goes back to the control that opened them. Settings takes it where
     // that is gone. The question before a folder is deleted does so itself.
     private property <bool> shared-form-open: AccountImport.open || CompanyDirectory.account-id > 0 || TemplateForm.from-message
-        || (root.folder-dialog-open && root.folder-dialog-mode != "delete");
+        || WhatsNew.open || (root.folder-dialog-open && root.folder-dialog-mode != "delete");
     private property <int> forms-closed-over-settings: 0;
     changed shared-form-open => {
         if !root.shared-form-open {
@@ -2425,6 +2428,14 @@ export component AppWindow inherits Window {
     // hold it back: it may be the one that can't be saved.
     private property <bool> store-damage-shown: StoreDamage.open && root.startup_ready
         && !root.question-open && !root.view-dialog.open;
+    // It opens by itself too, and gives way to anything else.
+    private property <bool> whats-new-shown: WhatsNew.open && root.startup_ready && !root.store-damage-shown
+        && !root.question-open && !root.view-dialog.open;
+    // It opens by itself only over a page that nothing lies on. What the user
+    // writes counts too, and a drawer that is out.
+    out property <bool> room-for-whats-new: root.startup_ready && root.has-mail && !root.dialog-open && !root.view-covered
+        && !StoreDamage.open && !SystemQuestion.open && !ComposerUi.open && !root.drawer-open
+        && !root.account_form_open && !root.oauth_setup_open;
     // The launch failure screen asks before the mail database starts over.
     private property <bool> startup-asks: false;
     private property <bool> startup-asks-to-start-over: root.startup-asks
@@ -2439,6 +2450,7 @@ export component AppWindow inherits Window {
     private property <bool> window-dialog-open: root.window-form-open
         || root.asking
         || root.store-damage-shown
+        || root.whats-new-shown
         || root.startup-asks-to-start-over;
     // The views report where their own dialogs open, and so do a phone's full
     // pages. Only what is on screen counts, since a view that goes away can't
@@ -2701,6 +2713,8 @@ export component AppWindow inherits Window {
         // The damaged database dialog lies over whatever it shows on. The
         // window's close button leaves it for the next time the window shows.
         if navigating && root.store-damage-shown { return "store-damage"; }
+        // It leaves the page about what is new too, if that opened by itself.
+        if root.whats-new-shown && (navigating || !WhatsNew.by-itself) { return "question"; }
         // The import dialog covers everything.
         if AccountImport.open { return "import"; }
         if MailAttachments.open { return "attachments"; }
@@ -3979,7 +3993,7 @@ export component AppWindow inherits Window {
             changed back-request => { if (self.back-request > 0) { self.back-requested(); } }
             compact: root.compact-layout;
             attachment-picker-supported: root.document_apis_supported;
-            covered: root.question-open || root.store-damage-shown || MailAttachments.open || AccountMailPreferences.reader-open;
+            covered: root.question-open || root.store-damage-shown || root.whats-new-shown || MailAttachments.open || AccountMailPreferences.reader-open;
             notice: I18n.ui-message(ComposerUi.message.key, ComposerUi.message.argument, ComposerUi.message.second_argument, ComposerUi.message.third_argument);
             x: 0px;
             y: 0px;
@@ -4018,6 +4032,15 @@ export component AppWindow inherits Window {
         width: root.content-width;
         height: root.content-height;
         z: 16000;
+    }
+
+    if root.whats-new-shown : WhatsNewDialog {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 16000;
+        compact: root.compact-layout;
     }
 
     if BlockSender.stage == "confirm" : BlockSenderDialog {

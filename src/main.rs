@@ -249,6 +249,7 @@ mod ui_message;
 mod undo;
 mod unsubscribe;
 mod updates;
+mod whats_new;
 mod when_picker;
 mod whole_list;
 mod window_chrome;
@@ -2820,7 +2821,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // Otherwise a notification can still start directly in the reader. The
     // click itself arrives through the platform later.
     #[cfg(desktop)]
-    let (start_in_background, start_for_reader) = {
+    let (start_in_background, start_for_reader, notification_launch) = {
         let settings = startup_presentation.background;
         let notification = launch_links.is_none() && notifications::launched_for_click();
         let launched_hidden = match background_launch {
@@ -2831,7 +2832,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let background = (launched_hidden || (notification && settings.keep_running_on_close))
             && window_controller::can_reopen(instance.as_deref());
         let reader = !background && notification && app.get_notification_open_in_window();
-        (background, reader)
+        (background, reader, notification)
     };
     #[cfg(mobile)]
     let (start_in_background, start_for_reader) = (false, false);
@@ -2945,6 +2946,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         #[cfg(desktop)]
         instance.clone(),
     )?;
+    // Before the links, which the page gives way to.
+    #[cfg(desktop)]
+    let opens_something = notification_launch;
+    #[cfg(mobile)]
+    let opens_something = false;
+    if !benchmark_disable_background {
+        whats_new::install(&app, &platform.paths.data_dir, opens_something);
+    }
     // They open once the mail store is ready and the composer connected.
     #[cfg(desktop)]
     mailto_links::open_noted(&app, "launch", launch_links.unwrap_or_default());
@@ -2996,6 +3005,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         window_chrome::launch_shown();
                         if let Some(app) = app.upgrade() {
                             mailto_links::open_pending_soon(&app);
+                            whats_new::try_soon(&app);
                         }
                     });
                 }
@@ -6444,6 +6454,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     app.set_startup_hydrated(true);
                     app.set_startup_ready(true);
                     mailto_links::open_pending_soon(&app);
+                    whats_new::store_opened(&app, app.get_has_mail());
                     block_sender::refresh();
                     mail_rules::refresh();
                     app.invoke_product_changed(app.get_active_view());
