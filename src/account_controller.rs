@@ -1127,7 +1127,11 @@ pub(super) fn open_shown_message_in_browser(
         .html
         .unwrap_or_else(|| preview_document(&message.preview));
     let page = crate::email_document::export_html(&html, shown_pictures(state, reader));
-    open_temporary_html(MESSAGE_FILE, &page).map_err(failed)
+    let opened = open_temporary_html(MESSAGE_FILE, &page).map_err(failed);
+    // Large pictures can take longer than a held key is given, and what it asked for meanwhile
+    // is only heard now.
+    ASKED_IN_BROWSER.set(Some((message.id, Instant::now())));
+    opened
 }
 
 /// How the names of the files start that a browser prints and opens messages from.
