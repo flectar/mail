@@ -488,6 +488,57 @@ mod tests {
     }
 
     #[test]
+    fn a_rename_carries_choices_from_a_name_seen_while_waiting_for_the_reply() {
+        let (mut conn, root, listing) = for_rename();
+        let mut settings = repo::accounts::get_config(&conn, 1)
+            .unwrap()
+            .unwrap()
+            .settings;
+        settings.unsynced_folders.insert("Work".into());
+        settings.favorite_folders.insert("Work".into(), 1);
+        settings
+            .hidden_folders
+            .insert("Work / Receipts [child]".into());
+        repo::accounts::set_settings(&conn, 1, &settings).unwrap();
+        let rename =
+            ServerRename::prepare(&conn, &root, MailProtocol::Jmap, "Team", Some(&listing))
+                .unwrap();
+
+        // A listing from another device arrives first. A different folder
+        // takes the old name and the user hides it.
+        let tx = conn.transaction().unwrap();
+        for (remote, path) in [
+            ("work", "Office"),
+            ("child", "Office / Receipts"),
+            ("new", "Work"),
+        ] {
+            repo::folders::upsert_jmap(&tx, 1, remote, path, None).unwrap();
+        }
+        let mut listed = repo::accounts::get_config(&tx, 1)
+            .unwrap()
+            .unwrap()
+            .settings;
+        assert_eq!(listed.unsynced_folders, ["Office".into()].into());
+        listed.hidden_folders.insert("Work".into());
+        repo::accounts::set_settings(&tx, 1, &listed).unwrap();
+        tx.commit().unwrap();
+
+        let tx = conn.transaction().unwrap();
+        rename.apply(&tx, "Team").unwrap();
+        tx.commit().unwrap();
+        let kept = repo::accounts::get_config(&conn, 1)
+            .unwrap()
+            .unwrap()
+            .settings;
+        assert_eq!(kept.unsynced_folders, ["Team".into()].into());
+        assert_eq!(kept.favorite_folders, [("Team".into(), 1)].into());
+        assert_eq!(
+            kept.hidden_folders,
+            ["Team / Receipts".into(), "Work".into()].into()
+        );
+    }
+
+    #[test]
     fn a_rename_moves_a_detached_row_aside_without_losing_its_mail() {
         for detached in ["missing_on_server=1", "jmap_id=NULL"] {
             let (mut conn, root, listing) = for_rename();
