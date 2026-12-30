@@ -843,21 +843,6 @@ fn imap_child_delimiter(parent: &repo::folders::Folder) -> Result<&str> {
         })
 }
 
-/// Why account `config` chooses no folders for its roles: its provider
-/// gives them (#252).
-/// A folder's name after its parents' names, outermost first: IMAP names
-/// are whole paths, as "Archive/2026".
-fn folder_names(folder: &FolderInfo) -> Vec<String> {
-    match folder.delimiter.as_deref().filter(|d| !d.is_empty()) {
-        Some(delimiter) => folder
-            .display_name
-            .split(delimiter)
-            .map(str::to_owned)
-            .collect(),
-        None => vec![folder.display_name.clone()],
-    }
-}
-
 /// Folder names to sort by, so parents come before the folders in them.
 fn lowercase_names(names: &[String]) -> Vec<String> {
     names.iter().map(|name| name.to_lowercase()).collect()
@@ -885,6 +870,8 @@ fn syncs_per_folder(protocol: MailProtocol) -> bool {
     )
 }
 
+/// Why account `config` chooses no folders for its roles: its provider
+/// gives them (#252).
 fn not_imap_folder_roles(config: &AccountConfig) -> CoreError {
     CoreError::Other(format!(
         "{} keeps the folders its provider gives each role",
@@ -3335,7 +3322,7 @@ impl Core {
                     .iter()
                     .map(|folder| FolderChoice {
                         id: folder.id,
-                        names: folder_names(folder),
+                        names: folder.names(),
                     })
                     .collect::<Vec<_>>();
                 folders.sort_by_cached_key(|folder| (lowercase_names(&folder.names), folder.id));
@@ -3455,7 +3442,7 @@ impl Core {
                         let always_synced = repo::folders::always_synced(&folder.path, role);
                         AccountFolder {
                             id: folder.id,
-                            names: folder_names(&folder),
+                            names: folder.names(),
                             always_shown,
                             hidden,
                             inside_hidden: !hidden && hidden_ids.contains(&folder.id),
