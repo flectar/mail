@@ -494,9 +494,9 @@ un administrador, como explica la
 [guía de instalación](../install.md#signing-in-to-gmail-and-outlook).
 
 Gmail, y Outlook en las compilaciones sin el registro de Flectar Mail,
-necesitan claves de aplicación propias. Usa el engranaje de **Ajustes de inicio
-de sesión** de la pantalla de bienvenida para añadir tu propio registro de
-aplicación de Google o Microsoft, o conecta una cuenta IMAP, POP3 o JMAP. En
+necesitan claves de aplicación propias. Usa **Ajustes de inicio de sesión**, en
+la pantalla de bienvenida o en Ajustes → Cuentas, para añadir tu propio registro
+de aplicación de Google o Microsoft, o conecta una cuenta IMAP, POP3 o JMAP. En
 Android, iniciar sesión en Gmail con tu propio proyecto de Google requiere una
 copia de la app firmada con tu propia clave, como explica la
 [guía de instalación](../install.md#using-your-own-google-cloud-project).
