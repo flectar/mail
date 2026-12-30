@@ -930,10 +930,7 @@ pub(super) fn render_current(
             list_projection,
             previous_email_id,
             next_email_id,
-            visible
-                .iter()
-                .map(|message| message.domain.clone())
-                .collect::<Vec<_>>(),
+            icon_domains(visible.iter().copied()),
             Rc::clone(&state.email_rows),
             Rc::clone(&state.mail_list_entries),
         )
@@ -2382,10 +2379,7 @@ pub(super) fn refresh_rows_only(
             projected_rows,
             list_projection,
             adjacent_message_ids(visible, selected_id),
-            visible
-                .iter()
-                .map(|message| message.domain.clone())
-                .collect::<Vec<_>>(),
+            icon_domains(visible.iter().copied()),
             Rc::clone(&state.email_rows),
             Rc::clone(&state.mail_list_entries),
             state.labels.clone(),
@@ -2558,6 +2552,16 @@ pub(super) fn sidebar_badge_text(count: usize) -> String {
     }
 }
 
+/// The domains whose icons `messages` show, but for mail in Spam and from
+/// blocked senders.
+fn icon_domains<'a>(messages: impl IntoIterator<Item = &'a MailMessage>) -> Vec<String> {
+    messages
+        .into_iter()
+        .filter(|message| !message.in_spam && !message.sender_blocked)
+        .map(|message| message.domain.clone())
+        .collect()
+}
+
 pub(super) fn schedule_favicon_fetches(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
@@ -2571,8 +2575,8 @@ pub(super) fn schedule_favicon_fetches(
     let (loader, tx, pending_count, generation) = {
         let mut state = state.borrow_mut();
         // Fetching a spam sender's icon would tell the icon service, and
-        // through it whoever watches, which spam the user looked at. The
-        // open conversation can hold such mail as well.
+        // through it whoever watches, which spam the user looked at. Such
+        // mail outside the Spam folder is left out by `icon_domains`.
         if !state.remote_images_enabled || is_spam_scope(state.scope) {
             return;
         }
@@ -2598,13 +2602,7 @@ pub(super) fn schedule_favicon_fetches(
         return;
     }
 
-    let conversation_domains = state
-        .borrow()
-        .conversation_messages
-        .iter()
-        .filter(|message| !message.in_spam && !message.sender_blocked)
-        .map(|message| message.domain.clone())
-        .collect::<Vec<_>>();
+    let conversation_domains = icon_domains(&state.borrow().conversation_messages);
     let mut to_fetch = Vec::new();
     {
         let mut state = state.borrow_mut();
@@ -3360,6 +3358,19 @@ mod tests {
             archivable: Default::default(),
             archive_list: Default::default(),
         }
+    }
+
+    /// A search can list mail in Spam next to other mail.
+    #[test]
+    fn icons_are_fetched_for_neither_spam_nor_blocked_senders() {
+        let mut rows = [message(1), message(2), message(3)];
+        for (row, domain) in rows.iter_mut().zip(["a.example", "b.example", "c.example"]) {
+            row.domain = domain.into();
+        }
+        assert_eq!(icon_domains(&rows), ["a.example", "b.example", "c.example"]);
+        rows[0].in_spam = true;
+        rows[1].sender_blocked = true;
+        assert_eq!(icon_domains(&rows), ["c.example"]);
     }
 
     #[test]

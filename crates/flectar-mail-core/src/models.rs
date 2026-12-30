@@ -2319,6 +2319,8 @@ pub struct ThreadSummary {
     pub rights: RowRights,
     pub in_trash: InTrash,
     pub archivable: Archivable,
+    /// Some of its mail is in Spam or from a blocked sender.
+    pub unwanted: bool,
 }
 
 /// What the user may do with the mail of a list row, as the folders it is in
@@ -2475,6 +2477,8 @@ pub struct MessageSummary {
     pub rights: RowRights,
     pub in_trash: InTrash,
     pub archivable: Archivable,
+    /// Some of its mail is in Spam or from a blocked sender.
+    pub unwanted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

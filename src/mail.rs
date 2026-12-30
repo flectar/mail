@@ -194,8 +194,8 @@ pub struct MailMessage {
     pub in_shared_mailbox: bool,
     /// Its sender is blocked: their mail goes to Spam.
     pub sender_blocked: bool,
-    /// It is in Spam. Only a message of the open conversation says so, not a
-    /// list row.
+    /// It is in Spam. For a list row, some of its mail is, or is from a blocked
+    /// sender.
     pub in_spam: bool,
     /// What its menu offers for the encoding of its text (#883).
     pub text_repair: flectar_mail_core::models::TextRepair,
@@ -6775,7 +6775,7 @@ fn summary_to_message(
         in_scheduled: false,
         in_shared_mailbox: false,
         sender_blocked: false,
-        in_spam: false,
+        in_spam: thread.unwanted,
         text_repair: Default::default(),
         invitation: None,
         receipt: None,
@@ -6920,7 +6920,7 @@ fn message_summary_to_message(
         in_scheduled: false,
         in_shared_mailbox: false,
         sender_blocked: false,
-        in_spam: false,
+        in_spam: message.unwanted,
         text_repair: Default::default(),
         invitation: None,
         receipt: None,
@@ -7981,6 +7981,7 @@ mod tests {
             rights: Default::default(),
             in_trash: Default::default(),
             archivable: Default::default(),
+            unwanted: false,
         }
     }
 
@@ -8136,6 +8137,7 @@ mod tests {
             rights: Default::default(),
             in_trash: Default::default(),
             archivable: Default::default(),
+            unwanted: false,
         };
         let row = summary_to_message(thread.clone(), &[test_account()], "Inbox").unwrap();
 
@@ -8154,6 +8156,13 @@ mod tests {
             "Shop"
         );
         assert_eq!(row.sender, "Maya, Alex +1");
+        assert!(!row.in_spam);
+        let unwanted = ThreadSummary {
+            unwanted: true,
+            ..thread.clone()
+        };
+        let unwanted = summary_to_message(unwanted, &[test_account()], "Search").unwrap();
+        assert!(unwanted.in_spam);
         assert_eq!(row.address, "maya@example.com");
         assert_eq!(MailTarget::of(&row), Some(MailTarget::Thread(22)));
         assert_eq!(row.subject, "Launch review");
