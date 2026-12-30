@@ -85,6 +85,7 @@ def event_defaults:
     | .subscribed_folders_only = (.subscribed_folders_only // false)
     | .check_interval = (.check_interval // "app")
     | .push = (if .push == null then true else .push end)
+    | .notifications = (if .notifications == null then true else .notifications end)
     | .server_timeout = (.server_timeout // "30")
     | .download = (.download // "messages")
     | .receive_only = (.receive_only // false)

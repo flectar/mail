@@ -126,6 +126,10 @@ impl Server {
         Self { port, state, task }
     }
 
+    pub(super) fn port(&self) -> u16 {
+        self.port
+    }
+
     pub(super) async fn connect(&self) -> Session {
         imap::connect_with_settings(
             "127.0.0.1",
@@ -160,6 +164,14 @@ impl Server {
     /// Changes how the server does things from now on.
     pub(super) fn now(&self, change: impl FnOnce(&mut Ways)) {
         change(&mut self.state().ways);
+    }
+
+    /// Returns once a command that starts this way came.
+    pub(super) async fn got(&self, start: &str) {
+        let came = |command: &String| command.starts_with(start);
+        while !self.state().commands.iter().any(came) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
     }
 
     /// The commands on mail since the last call: all but those that only look
@@ -279,7 +291,16 @@ fn respond(
         }
         mailboxes.insert(name.into(), (1, Vec::new()));
         String::new()
-    } else if command.starts_with("SUBSCRIBE ") {
+    } else if let Some(name) = command.strip_prefix("DELETE ") {
+        // Its mail goes with it (RFC 9051 section 6.3.5).
+        if mailboxes.remove(name.trim_matches('"')).is_none() {
+            return refuse("[NONEXISTENT] Unknown Mailbox");
+        }
+        String::new()
+    } else if ["SUBSCRIBE ", "UNSUBSCRIBE ", "LOGOUT"]
+        .iter()
+        .any(|start| command.starts_with(start))
+    {
         String::new()
     } else if let Some(name) = command.strip_prefix("SELECT ") {
         let name = name.trim_matches('"');

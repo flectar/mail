@@ -856,7 +856,7 @@ pub(crate) fn parse_gmail_identities_value(
 
 /// `copies` as they're kept: real addresses with clean names, each once,
 /// and no more than a list takes.
-fn checked_copies(copies: AutomaticCopies) -> Result<AutomaticCopies> {
+pub(crate) fn checked_copies(copies: AutomaticCopies) -> Result<AutomaticCopies> {
     for address in copies.cc.iter().chain(&copies.bcc) {
         let email = address.email.trim();
         if !valid_email(email) || email.starts_with("*@") {

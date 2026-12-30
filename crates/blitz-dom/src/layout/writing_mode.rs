@@ -20,6 +20,7 @@
 //! [`compute_child_layout_in_own_wm`]: LayoutPassState::compute_child_layout_in_own_wm
 //! [`physicalise_and_round_layout`]: LayoutPassState::physicalise_and_round_layout
 
+use super::round::RoundedBox;
 use super::{BlockContext, LayoutPassState};
 use crate::document::BaseDocument;
 use crate::dom_node_id;
@@ -197,9 +198,8 @@ impl LayoutPassState<'_> {
     }
 
     /// Convert every `unrounded_layout` (written in the writing mode of the box that placed it) to
-    /// physical coordinates and round it into `final_layout`. Mirrors `taffy::round_layout`,
-    /// which it replaces: rounding is applied to cumulative physical positions so that adjacent
-    /// boxes never gain gaps or overlaps.
+    /// physical coordinates and round it to whole device pixels into `final_layout`. Mirrors
+    /// `LayoutPassState::round_layout`, which it replaces.
     pub(crate) fn physicalise_and_round_layout(&mut self, root: NodeId) {
         let viewport = self.stylist.device().au_viewport_size();
         let viewport = Size {
@@ -207,7 +207,8 @@ impl LayoutPassState<'_> {
             height: viewport.height.to_f32_px(),
         };
         let root_wm = self.layout_wm_of(dom_node_id(root));
-        self.physicalise_and_round_inner(root, root_wm, viewport, Point::ZERO, Point::ZERO);
+        let scale = self.viewport.scale();
+        self.physicalise_and_round_inner(root, root_wm, viewport, &RoundedBox::default(), scale);
     }
 
     fn physicalise_and_round_inner(
@@ -215,60 +216,13 @@ impl LayoutPassState<'_> {
         node_id: NodeId,
         placer_wm: WritingMode,
         placer_size: Size<f32>,
-        parent_pos: Point<f32>,
-        rounded_parent_pos: Point<f32>,
+        parent: &RoundedBox,
+        scale: f32,
     ) {
         let unrounded = physical_layout(self.get_unrounded_layout(node_id), placer_wm, placer_size);
 
-        let pos = Point {
-            x: parent_pos.x + unrounded.location.x,
-            y: parent_pos.y + unrounded.location.y,
-        };
         let size = unrounded.size;
-        // As in `taffy::round_layout`: the box's outer edges are rounded in absolute coordinates and
-        // every inner edge is rounded relative to them, so adjacent boxes never overlap or gap.
-        let rounded_pos = Point {
-            x: pos.x.round(),
-            y: pos.y.round(),
-        };
-        let rounded_end = Point {
-            x: (pos.x + size.width).round(),
-            y: (pos.y + size.height).round(),
-        };
-        let from_left = |v: f32| (pos.x + v).round() - rounded_pos.x;
-        let from_top = |v: f32| (pos.y + v).round() - rounded_pos.y;
-        let from_right = |v: f32| rounded_end.x - (pos.x + size.width - v).round();
-        let from_bottom = |v: f32| rounded_end.y - (pos.y + size.height - v).round();
-
-        let mut layout = unrounded;
-        layout.location = Point {
-            x: rounded_pos.x - rounded_parent_pos.x,
-            y: rounded_pos.y - rounded_parent_pos.y,
-        };
-        layout.size = Size {
-            width: rounded_end.x - rounded_pos.x,
-            height: rounded_end.y - rounded_pos.y,
-        };
-        layout.scrollbar_size = unrounded.scrollbar_size.map(f32::round);
-        layout.border = taffy::Rect {
-            left: from_left(unrounded.border.left),
-            right: from_right(unrounded.border.right),
-            top: from_top(unrounded.border.top),
-            bottom: from_bottom(unrounded.border.bottom),
-        };
-        layout.padding = taffy::Rect {
-            left: from_left(unrounded.padding.left),
-            right: from_right(unrounded.padding.right),
-            top: from_top(unrounded.padding.top),
-            bottom: from_bottom(unrounded.padding.bottom),
-        };
-        let overflow = unrounded.scrollable_overflow_rect;
-        layout.scrollable_overflow_rect = taffy::Rect {
-            left: from_left(overflow.left),
-            right: from_left(overflow.right),
-            top: from_top(overflow.top),
-            bottom: from_top(overflow.bottom),
-        };
+        let (layout, rounded) = super::round::round_node_layout(unrounded, parent, scale);
 
         // `unrounded_layout` is left in the placer's writing mode: Taffy's cache may skip re-placing
         // this node on a later layout, and only `final_layout` is read downstream.
@@ -281,12 +235,12 @@ impl LayoutPassState<'_> {
         for index in 0..self.child_count(node_id) {
             let child = self.get_child_id(node_id, index);
             if !self.is_out_of_flow(child) {
-                self.physicalise_and_round_inner(child, wm, size, pos, rounded_pos);
+                self.physicalise_and_round_inner(child, wm, size, &rounded, scale);
             }
         }
         for index in 0..self.hoisted_child_count(node_id) {
             let child = self.get_hoisted_child_id(node_id, index);
-            self.physicalise_and_round_inner(child, wm, size, pos, rounded_pos);
+            self.physicalise_and_round_inner(child, wm, size, &rounded, scale);
         }
     }
 }

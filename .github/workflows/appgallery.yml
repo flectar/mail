@@ -43,8 +43,8 @@ jobs:
       - name: Fetch PDFium
         run: sh platform/ohos/scripts/fetch-pdfium.sh
       - name: Make room for the release build
-        # The app crate's release build peaks near all the memory a hosted
-        # runner has; see scripts/ci-swap.sh.
+        # The app crate's release build needs more memory than a hosted runner
+        # has; see scripts/ci-swap.sh.
         run: ./scripts/ci-swap.sh on
       - name: Build and check the package
         env:

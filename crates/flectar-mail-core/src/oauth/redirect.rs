@@ -5,8 +5,9 @@ use crate::{
 };
 use async_trait::async_trait;
 use std::{
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// Give people enough time to finish account selection, consent, and MFA.
@@ -349,6 +350,207 @@ impl Drop for LoopbackRedirectSession {
     }
 }
 
+/// What a callback to an address of the app's own did.
+#[derive(Debug, Eq, PartialEq)]
+pub enum Delivered {
+    /// It ended the sign-in that waits for it, well or not.
+    Answered,
+    /// It belongs to a sign-in that ended with the process that began it.
+    CutOff,
+}
+
+/// Browser sign-ins that come back to an address of the app's own, which the
+/// system hands to the app. One waits at a time.
+///
+/// The system can end the app while the browser is in front. What a callback
+/// needs is gone then, so `record` keeps the state of the sign-in on the
+/// device, and the next process can say why it didn't work. If it closes only the
+/// window, the sign-in ends with the window, and a late answer is refused
+/// without a word.
+pub struct AppRedirects {
+    waiting: Arc<Mutex<Option<Waiting>>>,
+    record: PathBuf,
+}
+
+struct Waiting {
+    redirect_uri: String,
+    guard: OAuthRedirectGuard,
+    sender: tokio::sync::oneshot::Sender<Result<AuthCode>>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct Record {
+    state: String,
+    expires_at_ms: u64,
+}
+
+struct AppRedirectSession {
+    waiting: Arc<Mutex<Option<Waiting>>>,
+    record: PathBuf,
+    redirect_uri: String,
+    expected_state: String,
+    answer: tokio::sync::oneshot::Receiver<Result<AuthCode>>,
+}
+
+impl AppRedirects {
+    pub fn new(record: PathBuf) -> Self {
+        Self {
+            waiting: Arc::default(),
+            record,
+        }
+    }
+
+    pub fn begin(
+        &self,
+        redirect_uri: String,
+        expected_state: &str,
+    ) -> Result<Box<dyn OAuthRedirectSession>> {
+        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        if waiting.is_some() {
+            return Err(CoreError::Auth(
+                "another browser authorization is already in progress".into(),
+            ));
+        }
+        write_record(&self.record, expected_state)?;
+        let (sender, answer) = tokio::sync::oneshot::channel();
+        *waiting = Some(Waiting {
+            redirect_uri: redirect_uri.clone(),
+            guard: OAuthRedirectGuard::new(expected_state, OAUTH_REDIRECT_TIMEOUT),
+            sender,
+        });
+        Ok(Box::new(AppRedirectSession {
+            waiting: self.waiting.clone(),
+            record: self.record.clone(),
+            redirect_uri,
+            expected_state: expected_state.to_owned(),
+            answer,
+        }))
+    }
+
+    /// Take a callback the system handed to the app. The state says whether it is
+    /// the answer to the sign-in that waits. Its address must then be the one
+    /// the provider was sent (RFC 8252, section 8.10), in whatever escapes, or
+    /// the sign-in ends without its code.
+    pub fn deliver(&self, uri: &str) -> Result<Delivered> {
+        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(current) = waiting.as_mut() else {
+            return self.cut_off(uri);
+        };
+        let mut answer = current.guard.accept(uri)?;
+        if !same_app_address(uri, &current.redirect_uri) {
+            answer = Err(unexpected_redirect(uri, &current.redirect_uri));
+        }
+        if let Some(current) = waiting.take() {
+            current
+                .sender
+                .send(answer)
+                .map_err(|_| CoreError::Auth("browser authorization is no longer active".into()))?;
+        }
+        Ok(Delivered::Answered)
+    }
+
+    /// Whether `uri` answers the sign-in of the process before this one, once.
+    fn cut_off(&self, uri: &str) -> Result<Delivered> {
+        let over = || CoreError::Auth("OAuth callback is expired or already used".into());
+        let record = std::fs::read(&self.record).map_err(|_| over())?;
+        let record: Record = serde_json::from_slice(&record).map_err(|_| over())?;
+        let left = Duration::from_millis(record.expires_at_ms.saturating_sub(now_ms()));
+        // Only the provider knows the state, so nothing else brings this up.
+        let _ = OAuthRedirectGuard::new(record.state, left).accept(uri)?;
+        let _ = std::fs::remove_file(&self.record);
+        Ok(Delivered::CutOff)
+    }
+}
+
+/// Whether two addresses of the app's own are the same but for their escapes
+/// and what follows the path. The hash in Microsoft's holds `/`, `+` and `=`,
+/// which can come back as they are or escaped.
+fn same_app_address(candidate: &str, expected: &str) -> bool {
+    let (Ok(candidate), Ok(expected)) = (url::Url::parse(candidate), url::Url::parse(expected))
+    else {
+        return false;
+    };
+    let path =
+        |uri: &url::Url| percent_encoding::percent_decode_str(uri.path()).collect::<Vec<_>>();
+    candidate.scheme() == expected.scheme()
+        && candidate.host_str() == expected.host_str()
+        && path(&candidate) == path(&expected)
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |now| now.as_millis() as u64)
+}
+
+fn write_record(path: &Path, state: &str) -> Result<()> {
+    let record = serde_json::to_vec(&Record {
+        state: state.to_owned(),
+        expires_at_ms: now_ms().saturating_add(OAUTH_REDIRECT_TIMEOUT.as_millis() as u64),
+    })?;
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let written = path.with_extension("tmp");
+    std::fs::write(&written, record)?;
+    std::fs::rename(written, path)?;
+    Ok(())
+}
+
+#[async_trait]
+impl OAuthRedirectSession for AppRedirectSession {
+    fn redirect_uri(&self) -> &str {
+        &self.redirect_uri
+    }
+
+    async fn wait(mut self: Box<Self>, timeout: Duration) -> Result<AuthCode> {
+        tokio::time::timeout(timeout, &mut self.answer)
+            .await
+            .map_err(|_| CoreError::Auth("sign-in timed out".into()))?
+            .map_err(|_| CoreError::Auth("browser authorization is no longer active".into()))?
+    }
+}
+
+/// However the sign-in ends, by Cancel as well, the next one can begin.
+impl Drop for AppRedirectSession {
+    fn drop(&mut self) {
+        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        if waiting
+            .as_ref()
+            .is_none_or(|waiting| waiting.guard.expected_state == self.expected_state)
+        {
+            *waiting = None;
+            let _ = std::fs::remove_file(&self.record);
+        }
+    }
+}
+
+/// Whether the provider's answer in `uri` came back to `redirect_uri`, an
+/// address in a scheme of the app's own. The two have to be the same
+/// (RFC 8252, section 8.10), but Microsoft adds a slash to a redirect address
+/// without a path.
+pub fn is_redirect_to(uri: &str, redirect_uri: &str) -> bool {
+    let address = uri.split(['?', '#']).next().unwrap_or_default();
+    address == redirect_uri
+        || (address.strip_suffix('/') == Some(redirect_uri)
+            && url::Url::parse(redirect_uri).is_ok_and(|redirect| redirect.path().is_empty()))
+}
+
+/// The error for an answer at another address than `redirect_uri`. The log
+/// gets what differs, but no part of the address, which can hold anything.
+pub fn unexpected_redirect(uri: &str, redirect_uri: &str) -> CoreError {
+    if let (Ok(uri), Ok(expected)) = (url::Url::parse(uri), url::Url::parse(redirect_uri)) {
+        tracing::warn!(
+            same_scheme = uri.scheme() == expected.scheme(),
+            same_host = uri.host_str() == expected.host_str(),
+            path_bytes = uri.path().len(),
+            expected_path_bytes = expected.path().len(),
+            "oauth: the sign-in page came back to an unexpected address"
+        );
+    }
+    CoreError::Auth("the sign-in page came back to an unexpected address; try again".into())
+}
+
 fn same_redirect_endpoint(candidate: &str, expected: &str) -> bool {
     let Ok(candidate) = url::Url::parse(candidate.trim()) else {
         return false;
@@ -397,6 +599,43 @@ mod tests {
             let ended = guard.accept(&format!("{callback}&state=right")).unwrap();
             let ended = ended.unwrap_err().to_string();
             assert!(ended.contains(said), "{ended}");
+        }
+    }
+
+    #[test]
+    fn a_redirect_without_a_path_may_come_back_with_a_slash() {
+        let microsoft = "msauth.com.flectar.mail://auth";
+        let google = "com.googleusercontent.apps.1-a:/oauth2redirect";
+        for (address, redirect_uri) in [
+            (microsoft, microsoft),
+            ("msauth.com.flectar.mail://auth/", microsoft),
+            (google, google),
+        ] {
+            for answer in ["", "?code=c&state=s", "#error=server_error", "?next=a/b"] {
+                let uri = format!("{address}{answer}");
+                assert!(is_redirect_to(&uri, redirect_uri), "{uri}");
+            }
+        }
+        for (address, redirect_uri) in [
+            ("msauth.com.flectar.mail://auth//", microsoft),
+            ("msauth.com.flectar.mail://auth/other", microsoft),
+            ("msauth.com.flectar.mail://auth/other/", microsoft),
+            ("msauth.com.flectar.mail://auth/.", microsoft),
+            ("msauth.com.flectar.mail://auth/%2F", microsoft),
+            ("msauth.com.flectar.mail://auth.example.com/", microsoft),
+            ("msauth.com.flectar.mail://other/", microsoft),
+            ("msauth.com.flectar.mail:///auth/", microsoft),
+            ("msauth.com.flectar.mail:auth", microsoft),
+            ("msauth.com.flectar.mail://user@auth/", microsoft),
+            ("msauth.com.flectar.mail://auth:443/", microsoft),
+            ("msauth.com.flectar.other://auth/", microsoft),
+            ("https://auth/", microsoft),
+            ("", microsoft),
+            ("com.googleusercontent.apps.1-a:/oauth2redirect/", google),
+            ("com.googleusercontent.apps.1-a://oauth2redirect", google),
+        ] {
+            let uri = format!("{address}?code=c&state=s");
+            assert!(!is_redirect_to(&uri, redirect_uri), "{uri}");
         }
     }
 
@@ -508,5 +747,105 @@ mod tests {
                 .to_string()
                 .contains("state mismatch")
         );
+    }
+
+    const APP_ADDRESS: &str = "msauth://com.flectar.mail/a%2Fb%3D";
+
+    #[tokio::test]
+    async fn an_answer_counts_however_its_address_is_escaped() {
+        let folder = tempfile::tempdir().unwrap();
+        let redirects = AppRedirects::new(folder.path().join("oauth/pending.json"));
+        for path in ["a%2Fb%3D", "a%2fb%3d", "a%2Fb=", "a/b="] {
+            let session = redirects.begin(APP_ADDRESS.into(), "right").unwrap();
+            assert_eq!(session.redirect_uri(), APP_ADDRESS);
+            let callback = format!("msauth://com.flectar.mail/{path}?code=c&state=");
+            assert!(redirects.deliver(&format!("{callback}wrong")).is_err());
+            assert_eq!(
+                redirects.deliver(&format!("{callback}right")).unwrap(),
+                Delivered::Answered,
+                "{path}"
+            );
+            let answer = session.wait(Duration::from_secs(1)).await.unwrap();
+            assert_eq!(answer.code, "c");
+            // Once only.
+            assert!(redirects.deliver(&format!("{callback}right")).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_to_another_address_ends_the_sign_in_with_a_reason() {
+        let folder = tempfile::tempdir().unwrap();
+        let redirects = AppRedirects::new(folder.path().join("pending.json"));
+        for address in [
+            "msauth://com.flectar.mail/other",
+            "msauth://com.flectar.mail/a%2Fb%3D/more",
+            "msauth://com.flectar.mail/A%2Fb%3D",
+            "msauth://com.flectar.mail",
+            "msauth://com.example.mail/a%2Fb%3D",
+            "other://com.flectar.mail/a%2Fb%3D",
+        ] {
+            let session = redirects.begin(APP_ADDRESS.into(), "right").unwrap();
+            // Without the state it is no answer, and the sign-in goes on.
+            let callback = format!("{address}?code=c&state=");
+            assert!(redirects.deliver(&format!("{callback}wrong")).is_err());
+            redirects.deliver(&format!("{callback}right")).unwrap();
+            let error = session.wait(Duration::from_secs(1)).await.unwrap_err();
+            assert!(
+                error.to_string().contains("unexpected address"),
+                "{address}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_answer_counts_as_long_as_the_sign_in_waits() {
+        let folder = tempfile::tempdir().unwrap();
+        let redirects = AppRedirects::new(folder.path().join("pending.json"));
+        let _session = redirects.begin(APP_ADDRESS.into(), "right").unwrap();
+        let waiting = redirects.waiting.lock().unwrap();
+        let ends = waiting.as_ref().unwrap().guard.expires_at;
+        let left = ends.saturating_duration_since(Instant::now());
+        assert!(
+            left > OAUTH_REDIRECT_TIMEOUT - Duration::from_secs(60),
+            "{left:?}"
+        );
+    }
+
+    #[test]
+    fn a_cancelled_sign_in_makes_room_for_the_next() {
+        let folder = tempfile::tempdir().unwrap();
+        let record = folder.path().join("pending.json");
+        let redirects = AppRedirects::new(record.clone());
+        let first = redirects.begin(APP_ADDRESS.into(), "first").unwrap();
+        assert!(redirects.begin(APP_ADDRESS.into(), "second").is_err());
+        assert!(record.exists());
+        drop(first);
+        assert!(!record.exists());
+        let _second = redirects.begin(APP_ADDRESS.into(), "second").unwrap();
+        let late = format!("{APP_ADDRESS}?code=c&state=first");
+        assert!(redirects.deliver(&late).is_err());
+        assert!(record.exists());
+    }
+
+    #[test]
+    fn a_sign_in_the_system_cut_off_is_told_once() {
+        let folder = tempfile::tempdir().unwrap();
+        let record = folder.path().join("pending.json");
+        let before = AppRedirects::new(record.clone());
+        // The process ends without the session's end.
+        std::mem::forget(before.begin(APP_ADDRESS.into(), "right").unwrap());
+
+        let after = AppRedirects::new(record.clone());
+        for foreign in ["", "?code=c", "?code=c&state=wrong"] {
+            assert!(after.deliver(&format!("{APP_ADDRESS}{foreign}")).is_err());
+        }
+        let answer = format!("{APP_ADDRESS}?code=c&state=right");
+        assert_eq!(after.deliver(&answer).unwrap(), Delivered::CutOff);
+        assert!(after.deliver(&answer).is_err());
+
+        // One from long ago is no news.
+        let old = r#"{"state":"right","expires_at_ms":1}"#;
+        std::fs::write(&record, old).unwrap();
+        assert!(after.deliver(&answer).is_err());
     }
 }

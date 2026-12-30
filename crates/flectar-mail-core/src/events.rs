@@ -141,6 +141,11 @@ pub enum CoreEvent {
     AutoReplyChanged {
         account_id: i64,
     },
+    /// An account's server can't delete single messages for good, so old mail
+    /// stays in its Trash and Junk (see [`crate::Core::keeps_old_mail`]).
+    OldMailKept {
+        account_id: i64,
+    },
     /// Where an account's rules run changed: on its server or in the app.
     ServerRulesChanged {
         account_id: i64,

@@ -2,8 +2,7 @@ name: Photographs
 
 # The README's photographs of the released app, each taken on a machine of the
 # system it shows (scripts/photographs). Run it by hand once a release is out,
-# with the release's tag, and put the pictures of its artifacts in
-# resources/screenshots.
+# with the release's tag, and put its pictures in with put-in.py from there.
 on:
   workflow_dispatch:
     inputs:
@@ -31,24 +30,13 @@ jobs:
             app: flectar-mail.exe
             requirements: requirements-windows.txt
             system: windows
-            pictures: ""
+          # The newest macOS, whose design the Apple-style look follows.
           - name: Mac
-            runner: macos-26-intel
-            package: macos-x64.zip
-            app: Flectar Mail.app
-            requirements: requirements-mac.txt
-            system: mac
-            pictures: >-
-              desktop frameless/macos desktop-minimal desktop-tabs desktop-thread desktop-profiles desktop-teal desktop-green
-              desktop-purple desktop-calendar desktop-contacts desktop-files desktop-storage
-          # The Apple-style look follows macOS 27. GitHub has few of these.
-          - name: Mac with the Apple-style look
             runner: xcode-27
             package: macos-arm64.zip
             app: Flectar Mail.app
             requirements: requirements-mac.txt
             system: mac
-            pictures: looks/apple
     defaults:
       run:
         shell: bash
@@ -83,12 +71,10 @@ jobs:
           APP: ${{ matrix.app }}
           REQUIREMENTS: ${{ matrix.requirements }}
           SYSTEM: ${{ matrix.system }}
-          PICTURES: ${{ matrix.pictures }}
           PYTHONUTF8: "1"
         run: |
-          read -ra pictures <<< "$PICTURES"
           python -m pip install --quiet --require-hashes --only-binary :all: -r "scripts/photographs/$REQUIREMENTS"
-          python -u scripts/photographs/photograph.py "target/release-package/app/$APP" target/photographs "$SYSTEM" "${pictures[@]}"
+          python -u scripts/photographs/photograph.py "target/release-package/app/$APP" target/photographs "$SYSTEM"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
@@ -299,10 +285,10 @@ jobs:
           if-no-files-found: error
 
   iphone:
-    name: iPhone
+    name: iPhone and iPad
     needs: iphone-parts
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -327,10 +313,14 @@ jobs:
       - name: Take the photographs
         run: |
           python -m pip install --quiet --require-hashes --only-binary :all: -r scripts/photographs/requirements-mac.txt
-          python -u scripts/photographs/photograph.py target/iphone-app/FlectarMail.app target/photographs iphone
+          status=0
+          for system in iphone ipad; do
+            python -u scripts/photographs/photograph.py target/iphone-app/FlectarMail.app "target/photographs/$system" "$system" || status=1
+          done
+          exit "$status"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: photographs-iPhone
+          name: photographs-iPhone and iPad
           path: target/photographs
           if-no-files-found: error

@@ -41,6 +41,32 @@ pub(super) fn failed(
     message
 }
 
+/// The browser came back with the answer to a sign-in, but the system had ended
+/// the app that waited for it. A host calls this from any thread, before the
+/// window is there as well.
+pub fn sign_in_cut_off() {
+    crate::notifications::sign_in_cut_off();
+}
+
+/// Tell of that sign-in where the app opens, and beside the accounts.
+pub(super) fn cut_off(app: &AppWindow) {
+    let message = UiMessage::detail(
+        "OAuth failed: {}",
+        "the app was closed while the browser was open; sign in again",
+    );
+    app.set_sync_status(message.clone());
+    app.set_sign_in_failed(None, message.clone());
+    undo::warn(app, message);
+}
+
+/// The mail is there. The start screen shows the status line alone, so what it
+/// says of a sign-in that was cut off stays.
+pub(super) fn data_ready(app: &AppWindow) {
+    if app.get_sign_in_failure().key.is_empty() {
+        app.set_sync_status(UiMessage::plain("Local data ready."));
+    }
+}
+
 /// The accounts changed from `before` to what the window has now. A failed
 /// sign-in is no news once its account was checked and works, says something
 /// newer or is gone, and the next account may get the number of the one that
@@ -167,6 +193,40 @@ mod tests {
     }
 
     #[test]
+    fn the_log_says_how_an_android_answer_went_astray() {
+        use flectar_mail_core::oauth::redirect::AppRedirects;
+        for in_full in [false, true] {
+            let folder = tempfile::tempdir().unwrap();
+            let (terminal, file) = crate::app_log::tests::logged(None, in_full, || {
+                let redirects = AppRedirects::new(folder.path().join("pending.json"));
+                let address = "msauth://com.flectar.mail/a%2Fb%3D";
+                let session = redirects.begin(address.into(), "s3cret").unwrap();
+                redirects
+                    .deliver("msauth://com.flectar.mail/else?code=c0de&state=s3cret")
+                    .unwrap();
+                let error = tokio::runtime::Builder::new_current_thread()
+                    .enable_time()
+                    .build()
+                    .unwrap()
+                    .block_on(session.wait(std::time::Duration::from_secs(5)))
+                    .unwrap_err();
+                tracing::warn!(%error, "signing in failed");
+            });
+            for log in [terminal, file] {
+                for said in [
+                    "same_scheme=true same_host=true path_bytes=5 expected_path_bytes=9",
+                    "came back to an unexpected address",
+                ] {
+                    assert!(log.contains(said), "{said}: {log}");
+                }
+                for held in ["c0de", "s3cret", "else", "msauth", "a%2F"] {
+                    assert!(!log.contains(held), "{held}: {log}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_failed_sign_in_goes_away_with_its_reason() {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Headless(window, Rc::default()))).unwrap();
@@ -233,6 +293,45 @@ mod tests {
         assert!(shown());
         accounts(vec![works()]);
         assert!(!shown());
+    }
+
+    #[test]
+    fn a_sign_in_that_was_cut_off_is_told_wherever_the_app_opens() {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window, Rc::default()))).unwrap();
+        let app = AppWindow::new().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (favicons, _) = bounded_ui_channel();
+        let (avatars, _) = bounded_ui_channel();
+        let state = Rc::new(RefCell::new(InboxState::empty(
+            None,
+            UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+            None,
+            UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+            false,
+            false,
+            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        )));
+        undo::install(&app, &state, runtime.handle(), ExternalUrlOpener::default());
+        data_ready(&app);
+        assert_eq!(app.get_sync_message().key, "Local data ready.");
+        cut_off(&app);
+        data_ready(&app);
+        let notice = app.global::<Notice>();
+        assert!(notice.get_shown());
+        for told in [
+            notice.get_message(),
+            app.get_sign_in_failure(),
+            app.get_sync_message(),
+        ] {
+            assert_eq!(told.key, "OAuth failed: {}");
+            assert!(told.argument.ends_with("sign in again"), "{}", told.argument);
+        }
+        assert_eq!(app.get_sign_in_failure_account(), -1);
     }
 
     #[test]

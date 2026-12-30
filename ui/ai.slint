@@ -38,7 +38,8 @@ export global Ai {
     // Saves the address, the model and a newly typed key.
     callback save(string);
     callback remove-key();
-    callback list-models();
+    // Lists the server's models with a newly typed key, else the saved one.
+    callback list-models(string);
     callback model-chosen(int);
     // The user's own prompts, as Settings edits them.
     in-out property <[AiPromptRow]> prompts;
@@ -178,7 +179,7 @@ export component AiPage inherits VerticalLayout {
                         height: LayoutMetrics.medium-control-height;
                         text: @tr("List models");
                         enabled: url-field.has-text && Ai.state != "checking";
-                        clicked => { Ai.list-models(); }
+                        clicked => { Ai.list-models(root.key); }
                     }
                 }
             }

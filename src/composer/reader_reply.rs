@@ -13,6 +13,8 @@ use flectar_mail_core::models::Address;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReplyStep {
     Send,
+    /// It is sent as with `Send`, and archives the conversation.
+    SendAndArchive,
     AskWhen,
     /// It waited to be sent, and goes to others now than the field said.
     ShowOthers,
@@ -156,6 +158,12 @@ pub(crate) fn answer_all(message: i64, all: bool) {
 pub(crate) fn answer(message: i64, step: ReplyStep) {
     with_composers(|composers| {
         if let Some(session) = composers.under(message) {
+            let archives = step == ReplyStep::SendAndArchive;
+            let step = if archives { ReplyStep::Send } else { step };
+            // One that waits in Send goes as it was asked to first.
+            if session.reply_step.get() != Some(ReplyStep::Send) {
+                session.archives.set(archives);
+            }
             // It may have been left before, and waits anew.
             if session.reply_step.replace(Some(step)).is_none() {
                 session.original_limit.stop();
@@ -196,7 +204,7 @@ impl Composers {
 
     /// The composer open with a reply to `message`: the one written under it
     /// first.
-    fn reply_to(&self, message: i64) -> Option<Rc<ComposeSession>> {
+    pub(super) fn reply_to(&self, message: i64) -> Option<Rc<ComposeSession>> {
         self.under(message).or_else(|| {
             let sessions = self.sessions.borrow();
             let answers = |session: &&Rc<ComposeSession>| {

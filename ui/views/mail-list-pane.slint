@@ -502,6 +502,7 @@ export component MailListPane inherits FocusScope {
     in property <bool> group_mail_by_date: true;
     in property <string> selected_scope: "Unified Inbox";
     in property <string> scope_title: selected_scope;
+    in property <string> profile-id;
     in property <MailboxRole> scope_role: MailboxRole.none;
     in-out property <string> search_query: "";
     in property <string> search_filter: "All mail";
@@ -574,6 +575,8 @@ export component MailListPane inherits FocusScope {
     out property <int> keyboard-email-id: -1;
     out property <bool> keyboard-focused: list-keyboard.has-focus;
     out property <bool> keyboard-focus-visible: list-keyboard.focus-visible;
+    // The keys go to the heads of a table's columns.
+    out property <bool> columns-focused: false;
     out property <length> scroll-y: mail-list-scroll.content-y;
     // The loaded rows end where the list asks for more, or sooner.
     out property <bool> near-end: pagination.near-end;
@@ -581,6 +584,24 @@ export component MailListPane inherits FocusScope {
     // follows them.
     out property <bool> bars-hidden: bars-scroll.hidden;
     private property <int> keyboard-entry-index: -1;
+    // Names the list that shows: the profile, mailbox, search and filter, and
+    // the last tab that came back to its place.
+    private property <string> list-name: root.profile-id + "\n" + root.selected_scope + "\n" + root.search_query + "\n"
+        + root.search_filter + "\n" + TabsUi.list-restore-request;
+    // The folders opened this list from the keyboard. It shows the cursor once,
+    // as soon as it is there (#1902). No other list does, and none after a key
+    // or a click has moved on.
+    private property <string> cursor-asked-for;
+    changed list-name => { if self.list-name != self.cursor-asked-for { self.cursor-asked-for = ""; } }
+    // After all that the new list changes, which takes the cursor away.
+    Timer {
+        interval: 0ms;
+        running: root.cursor-asked-for != "" && root.cursor-asked-for == root.list-name && list-keyboard.has-focus && !root.loading;
+        triggered => {
+            root.forget-cursor();
+            root.move-cursor("current", 1, false);
+        }
+    }
     // The list shows the cursor's row, as nothing has scrolled it since.
     private property <bool> cursor-in-view;
     // Message rows share one height, so the keyboard knows how many a page has.
@@ -600,6 +621,7 @@ export component MailListPane inherits FocusScope {
     // It fits, or would once the list is made wider.
     private property <bool> table-possible: root.table-fits || (!root.compact && root.widest >= 580px);
     private property <bool> table: root.table-fits && ListColumnsUi.columns.length > 0;
+    changed table => { if !root.table { root.columns-focused = false; } }
     // Before the first column, for the checkbox and the unread mark.
     private property <length> table-start: 32px;
     private property <length> table-width: max(0px, root.row-width - root.table-start - 12px);
@@ -653,6 +675,15 @@ export component MailListPane inherits FocusScope {
             ScrollBehavior.instant);
     }
 
+    // The place of the cursor's message in the list, which counts no headers.
+    // Mail that came since can have moved its row.
+    pure function cursor-place() -> int {
+        // Without rows nothing below would ask again once they are back.
+        if root.list_entries.length == 0 { return -1; }
+        let target = MailListNavigation.target(root.list_entries, root.keyboard-email-id, "kept", 1);
+        return target.id >= 0 && target.id == root.keyboard-email-id ? root.list_entries[target.entry_index].email_index : -1;
+    }
+
     // Puts the cursor on a row. The list stays where it is.
     function place-cursor(movement: string, step: int) {
         let target = MailListNavigation.target(root.list_entries, root.keyboard-email-id, movement, step);
@@ -663,7 +694,10 @@ export component MailListPane inherits FocusScope {
 
     function move-cursor(movement: string, step: int, preview: bool) {
         // Moving by keyboard ends a shown tab's scroll restore.
-        if movement != "current" { TabsUi.list-restore = -1px; }
+        if movement != "current" {
+            TabsUi.list-restore = -1px;
+            root.forget-cursor();
+        }
         root.place-cursor(movement, step);
         if root.keyboard-email-id < 0 { return; }
         root.reveal-cursor();
@@ -677,6 +711,7 @@ export component MailListPane inherits FocusScope {
     // chosen, as it could be out of view, and Delete acts on it.
     public function focus-list(show-focus: bool) {
         list-keyboard.focus();
+        if root.cursor-asked-for != "" { return; }
         if show-focus {
             root.move-cursor("current", 1, false);
         } else {
@@ -684,6 +719,15 @@ export component MailListPane inherits FocusScope {
             root.place-cursor("kept", 1);
         }
     }
+
+    // For a mailbox opened from the folders, whose list can still be to come.
+    // It starts at its top, also when a tab was still going back to its place
+    // in the same mailbox.
+    public function ask-for-cursor() {
+        TabsUi.list-restore = -1px;
+        root.cursor-asked-for = root.list-name;
+    }
+    public function forget-cursor() { root.cursor-asked-for = ""; }
 
     // The mail view is new, or the window's layout changed around the list. It
     // goes on from the open message, which reading on can have moved away from
@@ -696,7 +740,16 @@ export component MailListPane inherits FocusScope {
         if root.keyboard-entry-index >= 0 && (open >= 0 || root.cursor-in-view) { root.reveal-cursor(); }
     }
 
+    // Puts the cursor where another list had it, with or without its ring.
+    public function take-cursor(id: int, ring: bool) {
+        root.keyboard-email-id = id;
+        root.place-cursor("kept", 1);
+        list-keyboard.focus();
+        if !ring { list-keyboard.pointer-activated(); }
+    }
+
     public function focus-search() { search-toolbar.focus-search(); }
+    out property <bool> search-focused: search-toolbar.search-focused;
 
     // Shortcuts act on the checked rows, else the row under the focused
     // cursor, else the open conversation; never on a row nothing points at.
@@ -956,6 +1009,7 @@ export component MailListPane inherits FocusScope {
     }
 
     function pointer-focus(id: int) {
+        root.forget-cursor();
         root.keyboard-email-id = id;
         root.cursor-in-view = true;
         root.focus-list(false);
@@ -1130,6 +1184,7 @@ export component MailListPane inherits FocusScope {
         // re-arms a timer that has run before.
         restore-refine.start();
         restore-refine.restart();
+        root.settles-request = TabsUi.list-restore-request;
         restore-settle.start();
         restore-settle.restart();
         // A position past the loaded rows asks for the next page.
@@ -1151,7 +1206,9 @@ export component MailListPane inherits FocusScope {
         mail-list-scroll.content-y = -min(TabsUi.list-restore, bottom);
     }
     private property <int> restore-request: TabsUi.list-restore-request;
-    private property <length> list-content-height: mail-list-scroll.content-height;
+    // The request that the wait for its rows belongs to.
+    private property <int> settles-request;
+    out property <length> list-content-height: mail-list-scroll.content-height;
     // The last tab's wait for its rows does not end this one's.
     changed restore-request => {
         restore-settle.stop();
@@ -1172,7 +1229,11 @@ export component MailListPane inherits FocusScope {
         running: false;
         // The list, or a page the restore asked for, may still be on its way.
         triggered => {
-            if !root.loading && !root.loading_more {
+            // Timers come before `changed`, so the next tab can be there
+            // already, and the position is its own.
+            if root.settles-request != TabsUi.list-restore-request {
+                self.stop();
+            } else if !root.loading && !root.loading_more {
                 self.stop();
                 TabsUi.list-restore = -1px;
                 // Back at the list, keys act on the open message, which
@@ -1607,6 +1668,7 @@ export component MailListPane inherits FocusScope {
                             width: root.table-width;
                             height: parent.height;
                             room: column-room.room;
+                            changed has-focus => { root.columns-focused = self.has-focus; }
                         }
                         Rectangle {
                             y: parent.height - self.height;
@@ -1638,11 +1700,21 @@ export component MailListPane inherits FocusScope {
                             height: parent.height;
                             focus-on-tab-navigation: true;
                             focus-on-click: false;
-                            accessible-role: none;
+                            // The list to screen readers. They are told the row with
+                            // the cursor by what has the focus, so it is this and not
+                            // the view inside it (#1453).
+                            accessible-role: list;
+                            accessible-orientation: vertical;
+                            accessible-label: root.scope_title;
+                            accessible-item-count: root.emails.length;
+                            accessible-delegate-focus: self.has-focus ? root.cursor-place() : -1;
                             // Tab goes to the cursor's row. Back from another window
                             // or a menu, the list stays where it was scrolled to.
                             changed has-focus => {
-                                if !self.has-focus { return; }
+                                if !self.has-focus {
+                                    root.forget-cursor();
+                                    return;
+                                }
                                 if self.reached-by-tab { root.move-cursor("current", 1, false); }
                                 else { root.place-cursor("kept", 1); }
                             }
@@ -1723,9 +1795,7 @@ export component MailListPane inherits FocusScope {
                             height: parent.height;
                             horizontal-scrollbar-policy: always-off;
                             mouse-drag-pan-enabled: root.compact;
-                            accessible-label: root.scope_title;
-                            accessible-item-count: root.emails.length;
-                            accessible-delegate-focus: list-keyboard.has-focus ? root.keyboard-entry-index : -1;
+                            accessible-role: none;
                             // Its own would start behind the bars. The one
                             // below takes its place.
                             vertical-scrollbar-policy: root.bars-overlay ? always-off : as-needed;

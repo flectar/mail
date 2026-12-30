@@ -1,3 +1,4 @@
+use super::accounts::NOTIFIES;
 use crate::error::{CoreError, Result};
 use crate::models::{DownloadPolicy, Settings, now_ms, roles};
 use crate::sync::ingest::CHIME_RECENT_MS;
@@ -650,10 +651,10 @@ pub fn joinable_summaries(
 }
 
 /// Whether a due notification goes out. Nothing does while notifications are
-/// off, so turning them on later doesn't replay old mail. Mail stops counting
-/// as new after the window sync uses to queue it, or once it no longer
-/// waits in the Inbox (see [`still_new`]). A thread whose AI route is still
-/// pending waits.
+/// off, for all accounts or for its own, so turning them on later doesn't
+/// replay old mail. Mail stops counting as new after the window sync uses to
+/// queue it, or once it no longer waits in the Inbox (see [`still_new`]). A
+/// thread whose AI route is still pending waits.
 fn decide(
     conn: &Connection,
     settings: &Settings,
@@ -662,6 +663,9 @@ fn decide(
 ) -> Result<Decision> {
     if !settings.notifications_enabled {
         return Ok(Decision::Suppress("notifications are off"));
+    }
+    if super::accounts::quiet(conn)?.contains(&item.account_id) {
+        return Ok(Decision::Suppress("notifications are off for the account"));
     }
     if now - item.created_at >= CHIME_RECENT_MS {
         return Ok(Decision::Suppress("no longer new"));
@@ -755,8 +759,9 @@ pub fn next_due_at(conn: &Connection, now: i64) -> Result<Option<i64>> {
 }
 
 /// Shown notifications whose mail is no longer new (see [`STILL_NEW`]):
-/// read, moved out of the Inbox, snoozed or deleted, or its account removed.
-/// So is one shown [`KEEP_MS`] ago, before its row is forgotten.
+/// read, moved out of the Inbox, snoozed or deleted, or its account removed
+/// or without notifications now. So is one shown [`KEEP_MS`] ago, before its
+/// row is forgotten.
 pub fn stale(conn: &Connection, now: i64) -> Result<Withdrawal> {
     let mut stmt = conn.prepare(&format!(
         "SELECT o.id, o.account_id, o.notified_message_id, o.in_summary
@@ -765,7 +770,7 @@ pub fn stale(conn: &Connection, now: i64) -> Result<Withdrawal> {
            AND (COALESCE(o.delivered_at, o.created_at) < ?2
                 OR NOT EXISTS (
                   SELECT 1 FROM messages m JOIN accounts a ON a.id = m.account_id
-                  WHERE m.id = o.message_id AND {}))
+                  WHERE m.id = o.message_id AND {NOTIFIES} AND {}))
          ORDER BY o.id",
         still_new_condition(1)
     ))?;
@@ -1407,6 +1412,58 @@ mod tests {
         );
     }
 
+    /// Two accounts, each with new mail: the first turned off. It stays quiet
+    /// for good, also once it is turned on again.
+    #[test]
+    fn settle_suppresses_mail_of_an_account_without_notifications() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        c.execute_batch(
+            "INSERT INTO accounts (id, email, provider, auth_kind, username, incoming_host,
+               incoming_port, smtp_host, smtp_port, created_at, mail_protocol, settings_json)
+             SELECT 2, 'other@test.dev', provider, auth_kind, username, incoming_host,
+               incoming_port, smtp_host, smtp_port, created_at, mail_protocol, settings_json
+             FROM accounts WHERE id = 1;
+             INSERT INTO folders (id, account_id, path, role) VALUES (2, 2, 'INBOX', 'inbox');",
+        )
+        .unwrap();
+        let (_, quiet) = testutil::seed_message(&c, "a@test.dev", "Quiet", false);
+        let (thread, loud) = testutil::seed_message(&c, "b@test.dev", "Loud", false);
+        c.execute_batch(&format!(
+            "UPDATE threads SET account_id = 2 WHERE id = {thread};
+             UPDATE messages SET account_id = 2, folder_id = 2 WHERE id = {loud};"
+        ))
+        .unwrap();
+        let quiet = enqueue_at(&c, quiet, false, 1_000).unwrap();
+        let loud = enqueue_at(&c, loud, false, 1_000).unwrap();
+        notifies(&c, 1, false);
+
+        let settings = Settings::default();
+        let settled = settle_due(&c, &settings, 2_000, 10).unwrap();
+        let claimed = settled.claimed.iter().map(|(id, _)| *id);
+        assert_eq!(claimed.collect::<Vec<_>>(), [loud]);
+        assert_eq!(
+            suppression(&c, quiet).as_deref(),
+            Some("notifications are off for the account")
+        );
+
+        notifies(&c, 1, true);
+        let settled = settle_due(&c, &settings, 3_000, 10).unwrap();
+        assert!(settled.claimed.is_empty());
+    }
+
+    /// Turn the notifications of an account on or off.
+    fn notifies(c: &Connection, account_id: i64, on: bool) {
+        let config = super::super::accounts::get_config(c, account_id)
+            .unwrap()
+            .unwrap();
+        let settings = crate::models::AccountSettings {
+            notifications: on,
+            ..config.settings
+        };
+        super::super::accounts::set_settings(c, account_id, &settings).unwrap();
+    }
+
     /// Queue and deliver a notification for new mail from `from`, on its own
     /// or in its account's summary.
     fn delivered(c: &Connection, from: &str, in_summary: bool) -> (i64, i64) {
@@ -1572,6 +1629,34 @@ mod tests {
         )
         .unwrap();
         assert_eq!(stale(&c, 40).unwrap().messages.len(), 1);
+    }
+
+    #[test]
+    fn an_account_turned_off_takes_its_notifications_back() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let (_, message_id) = delivered(&c, "a@test.dev", false);
+        delivered(&c, "b@test.dev", true);
+        delivered(&c, "c@test.dev", true);
+        assert!(stale(&c, 40).unwrap().is_empty());
+
+        notifies(&c, 1, false);
+        let taken_back = stale(&c, 40).unwrap();
+        assert_eq!(
+            taken_back.messages,
+            [ShownNotification {
+                account_id: 1,
+                message_id,
+            }]
+        );
+        assert_eq!(taken_back.summaries, [1]);
+        assert_eq!(taken_back.ids.len(), 3);
+
+        // Turned on again, what came down stays down.
+        mark_withdrawn(&c, &taken_back.ids, 50).unwrap();
+        notifies(&c, 1, true);
+        let settled = settle_due(&c, &Settings::default(), 60, 10).unwrap();
+        assert!(settled.claimed.is_empty());
     }
 
     #[test]

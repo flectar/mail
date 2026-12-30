@@ -18,6 +18,8 @@ from pathlib import Path
 
 from PIL import Image
 
+from clearness import broken_edge, without_ground
+
 PICTURES = {"apple": ["looks/apple"], "flectar": [
     "desktop", "frameless/macos", "desktop-green", "desktop-purple", "desktop-teal", "desktop-minimal", "desktop-profiles", "desktop-tabs",
     "desktop-storage", "desktop-calendar", "desktop-contacts", "desktop-files", "desktop-thread"]}
@@ -37,6 +39,8 @@ KEYCHAIN = Path.home() / "Library/Keychains/photographs.keychain-db"
 class State:
     """What this module keeps from one call to the next."""
     app = work = display = backdrop = look = number = None
+    # The screen before the app started.
+    empty = None
     # Whether macOS draws no wallpaper of its own on the screen.
     bare = False
     # Whom the keychain lets at the passwords.
@@ -56,6 +60,12 @@ def desk(*words):
     return run(State.work / "desk", *words)
 
 
+def make_desk():
+    State.work = Path(tempfile.mkdtemp())
+    run("clang", "-fobjc-arc", "-Wall", "-Werror", "-framework", "Cocoa", "-framework", "ImageIO", "-framework", "QuartzCore",
+        "-o", State.work / "desk", Path(__file__).with_name("mac-desk.m"))
+
+
 def keep(*words):
     """Start the part of mac-desk.m that stays, and wait until it is ready."""
     program = subprocess.Popen([State.work / "desk", *map(str, words)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -70,9 +80,7 @@ def keep(*words):
 
 def prepare(app):
     State.app = app
-    State.work = Path(tempfile.mkdtemp())
-    run("clang", "-fobjc-arc", "-Wall", "-Werror", "-framework", "Cocoa", "-framework", "ImageIO", "-framework", "QuartzCore",
-        "-o", State.work / "desk", Path(__file__).with_name("mac-desk.m"))
+    make_desk()
     # While the clock is right: before the day of the signature macOS tells nothing of it.
     run("codesign", "--verify", "--deep", "--strict", app)
     signature = subprocess.run(["codesign", "-dvvv", str(app)], capture_output=True, text=True).stderr
@@ -140,20 +148,27 @@ def theme(name):
 def runner(signal):
     """GitHub's own programs wait while the clock is wrong. On that day no certificate
     of GitHub's is valid yet, and once a connection of theirs fails for that they don't
-    come back."""
-    run("sudo", "pkill", f"-{signal}", "-f", "Runner[.](Listener|Worker)", must=False)
+    come back. macOS's pkill leaves out the programs it was started from, which these
+    are, unless it has `-a`."""
+    run("sudo", "pkill", f"-{signal}", "-a", "-f", "Runner[.](Listener|Worker)", must=False)
 
 
 def clock(moment):
     if moment is None:
         if State.moved:
             right = time.localtime(State.moved[0] + time.monotonic() - State.moved[1])
-            run("sudo", "date", time.strftime("%m%d%H%M%Y.%S", right))
-            runner("CONT")
+            try:
+                run("sudo", "date", time.strftime("%m%d%H%M%Y.%S", right))
+            finally:
+                # Paused for good they would end the job without its pictures and its log.
+                runner("CONT")
         return
-    runner("STOP")
-    if not State.moved:
+    first = not State.moved
+    if first:
+        # Before the pause, so that whatever fails after it is followed by the end of it.
         State.moved = time.time(), time.monotonic()
+    runner("STOP")
+    if first:
         run("sudo", "systemsetup", "-setusingnetworktime", "off", must=False)
     run("sudo", "date", f"{moment:%m%d%H%M%Y.%S}")
 
@@ -181,6 +196,7 @@ def pid():
 def start(look):
     pointer()
     State.look, State.number = look, None
+    State.empty = screen()
     # As a double click starts it.
     run("open", "--env", f"FLECTAR_LOOK={look}", State.app)
     for _ in range(50):
@@ -299,13 +315,17 @@ def place():
 
 
 def cut(whole, place):
-    """macOS's own photograph of the window has its round corners, and no shadow.
-    What covers the desktop whole comes from the photograph of the screen, since
-    glass shows what is behind it only there."""
-    window = photograph("-o", f"-l{State.number}").convert("RGBA")
-    solid = window.getchannel("A").point(lambda v: 255 if v == 255 else 0)
-    left, top, right, bottom = solid.getbbox()
-    if (right - left, bottom - top) != SEEN:
-        sys.exit(f"macOS's photograph of the window has it at {(left, top, right, bottom)}, not {SEEN} large")
-    window.paste(whole.crop(place), (left, top), solid.crop((left, top, right, bottom)))
-    return window, (left, top)
+    """The window as the photograph of the screen has it, since glass shows what is
+    behind it only there. macOS's photographs of the window alone say how much of each
+    pixel it covers. Their colors aren't taken: without the shadow the light line
+    around the window is missing, which macOS draws with it."""
+    shape = photograph("-o", f"-l{State.number}").convert("RGBA").getchannel("A")
+    shadowed = photograph(f"-l{State.number}").convert("RGBA").getchannel("A")
+    boxes = [one.point(lambda value: 255 if value == 255 else 0).getbbox() for one in (shape, shadowed)]
+    for left, top, right, bottom in boxes:
+        if (right - left, bottom - top) != SEEN:
+            sys.exit(f"macOS's photograph of the window has it at {(left, top, right, bottom)}, not {SEEN} large")
+    window = without_ground(whole.crop(place), State.empty.crop(place), shape.crop(boxes[0]), shadowed.crop(boxes[1]))
+    if fault := broken_edge(window):
+        sys.exit(f"the window's edge isn't whole: {fault}")
+    return window, (0, 0)

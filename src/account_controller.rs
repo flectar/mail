@@ -505,6 +505,7 @@ pub(super) fn apply_connected_accounts(
                 subscribed_folders_only: config.settings.subscribed_folders_only,
                 check_interval: check_interval_choice(config.settings.check_interval).into(),
                 push: config.settings.push,
+                notifications: config.settings.notifications,
                 server_timeout: config
                     .settings
                     .connection

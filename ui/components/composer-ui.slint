@@ -183,6 +183,10 @@ export global ComposerUi {
     callback save-signature();
     callback pop-out();
     callback save(int, string, string, string, string, string, bool);
+    // The message answers a conversation that Archive takes where it was begun, and
+    // Settings show the button that sends and archives.
+    in property <bool> offers-archive: false;
+    callback send-and-archive();
     callback pick-attachments();
     // Pick when the message goes out, or reminds the user, in this window.
     callback schedule-send();
@@ -228,6 +232,8 @@ export global ComposerUi {
     callback improve(int, string, int, int);
     callback edit-prompts();
     callback edit-body(string, int, int, string);
+    // Text is being pasted, which stays as it is (src/rich_compose/as_you_type.rs).
+    in-out property <bool> pasting;
     callback update-selection(string, int, int);
     callback history(string);
     callback editor-pointer-event(float, float, string, bool, bool, bool, bool, bool, float, float);
@@ -420,6 +426,8 @@ export component BoundComposer inherits EmailComposer {
             send-now,
         );
     }
+    offers-archive: ComposerUi.offers-archive;
+    send-and-archive => { ComposerUi.send-and-archive(); }
     schedule-send => { ComposerUi.schedule-send(); }
     remind => { ComposerUi.remind(); }
     pick-attachments => { ComposerUi.pick-attachments(); }
@@ -434,7 +442,7 @@ export component BoundComposer inherits EmailComposer {
     layout-html-requested() => { return ComposerUi.layout-html(); }
     copy-requested(cut, body, anchor, cursor) => { return ComposerUi.copy-formatted(cut, body, anchor, cursor); }
     link-requested(url, body, anchor, cursor) => { ComposerUi.link(url, body, anchor, cursor); }
-    body-edited(body, anchor, cursor, key-text) => { ComposerUi.edit-body(body, anchor, cursor, key-text); }
+    body-edited(body, anchor, cursor, key-text) => { ComposerUi.pasting = root.pasting; ComposerUi.edit-body(body, anchor, cursor, key-text); }
     selection-changed(body, anchor, cursor) => { ComposerUi.update-selection(body, anchor, cursor); }
     history-requested(direction) => { ComposerUi.history(direction); }
     editor-pointer-event(x, y, kind, control, shift, alt, meta, touch, window-x, window-y) => {

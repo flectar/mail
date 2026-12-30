@@ -714,6 +714,11 @@ pub struct AccountSettings {
     /// listen either.
     #[serde(default = "push_default")]
     pub push: bool,
+    /// New mail in the account shows notifications and counts on the app icon,
+    /// as far as the app's own settings have them (#1926). Each device keeps
+    /// its own. Read in SQL too (`repo::accounts::NOTIFIES`).
+    #[serde(default = "notifications_default")]
+    pub notifications: bool,
     /// Copies every message written from the account starts with, whichever
     /// sender identity it's from (#252).
     #[serde(default)]
@@ -811,6 +816,10 @@ const fn push_default() -> bool {
     true
 }
 
+const fn notifications_default() -> bool {
+    true
+}
+
 impl AccountSettings {
     /// Settings of a newly created account. Connection security has no
     /// default: every account records the modes it was configured with.
@@ -835,6 +844,7 @@ impl AccountSettings {
             subscribed_folders_only: false,
             check_interval: CheckInterval::App,
             push: push_default(),
+            notifications: notifications_default(),
             folder_roles: std::collections::BTreeMap::new(),
             hidden_folders: std::collections::BTreeSet::new(),
             favorite_folders: std::collections::BTreeMap::new(),
@@ -1171,6 +1181,17 @@ mod account_settings_tests {
         }
         assert!(!CheckInterval::Minutes(0).is_offered());
         assert!(!CheckInterval::Minutes(7).is_offered());
+    }
+
+    /// Also from a backup made before there was a choice.
+    #[test]
+    fn accounts_notify_until_turned_off() {
+        let mut settings: AccountSettings = serde_json::from_str(MINIMAL_SETTINGS).unwrap();
+        assert!(settings.notifications);
+        settings.notifications = false;
+        let json = serde_json::to_string(&settings).unwrap();
+        let restored: AccountSettings = serde_json::from_str(&json).unwrap();
+        assert!(!restored.notifications);
     }
 
     #[test]
@@ -3861,8 +3882,9 @@ pub struct FolderInfo {
     /// Stable local id of the parent mailbox. `None` means a top-level mailbox
     /// or an older cached row whose hierarchy has not been rediscovered yet.
     pub parent_id: Option<i64>,
-    /// Unicode name suitable for display. `path` remains the exact remote
-    /// identifier used in SELECT and other protocol commands.
+    /// The whole path in Unicode, suitable for display. [`Self::names`] has
+    /// its parts. `path` remains the exact remote identifier used in SELECT
+    /// and other protocol commands.
     pub display_name: String,
     pub is_jmap: bool,
     /// Full hierarchical folder name, joined with `delimiter`.
@@ -3877,6 +3899,26 @@ pub struct FolderInfo {
     pub can_rename: bool,
     pub can_delete: bool,
     pub mail_rights: MailRights,
+}
+
+impl FolderInfo {
+    /// The folder's name after its parents' names, outermost first, as
+    /// "Archive" and "2026". `display_name` is the whole path.
+    pub fn names(&self) -> Vec<String> {
+        // JMAP's names are joined here, whatever separator is stored.
+        let delimiter = if self.is_jmap {
+            " / "
+        } else {
+            self.delimiter.as_deref().unwrap_or_default()
+        };
+        if delimiter.is_empty() {
+            return vec![self.display_name.clone()];
+        }
+        self.display_name
+            .split(delimiter)
+            .map(str::to_owned)
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -5007,9 +5049,15 @@ pub struct Settings {
     /// window of their own instead of over the mail (#254).
     #[serde(default)]
     pub compose_in_window: bool,
+    /// Marks such as `**bold**` turn into formatting while a message is written.
+    #[serde(default)]
+    pub compose_markdown: bool,
     /// On the desktop, a field under the open message takes a reply to it.
     #[serde(default)]
     pub reply_under_message: bool,
+    /// Replies and forwards have a button that also archives the conversation (#1862).
+    #[serde(default)]
+    pub send_and_archive: bool,
     /// The account new messages start from on this device (#571), or none
     /// for the account the mail view shows. Replies and forwards answer
     /// from the address the message reached either way. Account ids differ
@@ -5560,7 +5608,9 @@ impl Default for Settings {
             compose_font: default_compose_font(),
             compose_text_size: default_compose_text_size(),
             compose_in_window: false,
+            compose_markdown: false,
             reply_under_message: false,
+            send_and_archive: false,
             new_mail_account: None,
             link_expiry_days: default_link_expiry_days(),
             link_password: false,
@@ -6329,7 +6379,9 @@ mod tests {
         assert!(s.conversation_view);
         // Messages are written over the mail until Settings says otherwise.
         assert!(!s.compose_in_window);
+        assert!(!s.compose_markdown);
         assert!(!s.reply_under_message);
+        assert!(!s.send_and_archive);
         // New mail starts from the account the mail view shows.
         assert_eq!(s.new_mail_account, None);
         // One message is open at a time until Settings says otherwise.

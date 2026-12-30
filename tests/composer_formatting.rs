@@ -19,6 +19,7 @@ slint::slint! {
     import { EmailComposer } from "../ui/components/email-composer.slint";
     export { KeyChord, KeyboardKeys } from "../ui/components/kbd.slint";
     export { MotionSettings } from "../ui/design-system.slint";
+    export { NumberKeys } from "../ui/components/number-keys.slint";
 
     export component ComposerHarness inherits Window {
         preferred-width: 900px;
@@ -26,31 +27,48 @@ slint::slint! {
         in-out property <string> body: "Hello world";
         in-out property <int> start: 0;
         in-out property <int> end: 0;
+        in property <bool> plain-text;
         in-out property <string> formatted-kind;
         in-out property <int> formatted-start: -1;
         in-out property <int> formatted-end: -1;
+        in-out property <int> searches;
 
-        EmailComposer {
-            width: parent.width;
-            height: parent.height;
-            body <=> root.body;
-            selection-start: root.start;
-            selection-end: root.end;
-            // As the app does for a drag over the first word: it selects "Hello".
-            editor-pointer-event(x, y, kind, control, shift, alt, meta) => {
-                if (kind == "down") {
-                    root.start = 0;
-                    root.end = 5;
+        public function leave-text() {
+            around.focus();
+        }
+
+        // Search in the mail window, around a message written there.
+        around := FocusScope {
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            KeyBinding {
+                keys: @keys(Control + K);
+                activated => { root.searches += 1; }
+            }
+
+            EmailComposer {
+                width: root.width;
+                height: root.height;
+                body <=> root.body;
+                plain-text: root.plain-text;
+                selection-start: root.start;
+                selection-end: root.end;
+                // As the app does for a drag over the first word: it selects "Hello".
+                editor-pointer-event(x, y, kind, control, shift, alt, meta) => {
+                    if (kind == "down") {
+                        root.start = 0;
+                        root.end = 5;
+                    }
                 }
-            }
-            selection-changed(text, anchor, cursor) => {
-                root.start = min(anchor, cursor);
-                root.end = max(anchor, cursor);
-            }
-            format-requested(kind, text, anchor, cursor) => {
-                root.formatted-kind = kind;
-                root.formatted-start = min(anchor, cursor);
-                root.formatted-end = max(anchor, cursor);
+                selection-changed(text, anchor, cursor) => {
+                    root.start = min(anchor, cursor);
+                    root.end = max(anchor, cursor);
+                }
+                format-requested(kind, text, anchor, cursor) => {
+                    root.formatted-kind = kind;
+                    root.formatted-start = min(anchor, cursor);
+                    root.formatted-end = max(anchor, cursor);
+                }
             }
         }
     }
@@ -232,7 +250,7 @@ fn paragraph_menu_keeps_the_selection_for_direction_and_alignment() {
 fn the_link_button_links_the_selected_text() {
     let harness = Harness::new();
     harness.select_first_word();
-    harness.click("Add or edit link");
+    harness.click("Add or edit link · Ctrl+K");
     assert!(
         find(harness.ui.window(), "Add link").is_some(),
         "the link editor opens for the selected text"
@@ -251,6 +269,81 @@ fn shortcuts_format_what_the_message_has_selected() {
     harness.control("a");
     harness.control("i");
     assert_eq!(harness.take_format(), ("italic".to_owned(), 0, 11));
+}
+
+#[test]
+fn the_keys_for_lists_and_quotes_go_by_the_digit_on_them() {
+    let harness = Harness::new();
+    let keys = harness.ui.global::<NumberKeys>();
+    harness.select_first_word();
+    let press = |text: &str| {
+        let window = harness.ui.window();
+        let shift: slint::SharedString = Key::Shift.into();
+        window.dispatch_event(WindowEvent::KeyPressed {
+            text: shift.clone(),
+        });
+        harness.control(text);
+        window.dispatch_event(WindowEvent::KeyReleased { text: shift });
+        harness.take_format().0
+    };
+    // What Shift types on the keys of 7, 8 and 9 in English, German and Spanish, French,
+    // and Hungarian.
+    for typed in [
+        ["&", "*", "("],
+        ["/", "(", ")"],
+        ["7", "8", "9"],
+        ["=", "(", ")"],
+    ] {
+        for (digit, text, kind) in [
+            (7, typed[0], "number"),
+            (8, typed[1], "bullet"),
+            (9, typed[2], "quote"),
+        ] {
+            keys.on_printed_digit(move || digit);
+            assert_eq!(press(text), kind, "{text} on {digit}");
+        }
+    }
+    // The other digits, and a key that has none.
+    for (digit, text) in [(0, ")"), (6, "^"), (-1, "("), (-1, "/")] {
+        keys.on_printed_digit(move || digit);
+        assert_eq!(press(text), "", "{text} on {digit}");
+    }
+    // A system that only tells the character.
+    keys.on_printed_digit(|| -1);
+    assert_eq!(press("8"), "bullet");
+    // Without Shift they are the app's tabs.
+    keys.on_printed_digit(|| 8);
+    harness.control("8");
+    assert_eq!(harness.take_format().0, "");
+    assert_eq!(harness.ui.get_body(), "Hello world");
+}
+
+#[test]
+fn the_link_key_links_the_selected_text() {
+    let harness = Harness::new();
+    let form = || find(harness.ui.window(), "Add link").is_some();
+    harness.select_first_word();
+    harness.key(Key::End);
+    harness.control("k");
+    assert!(!form(), "nothing is selected");
+    assert_eq!(harness.ui.get_searches(), 0);
+    harness.control("a");
+    harness.ui.set_plain_text(true);
+    harness.control("k");
+    assert!(!form(), "plain text has no links");
+    harness.ui.set_plain_text(false);
+    harness.control("k");
+    assert!(form());
+    assert_eq!(harness.ui.get_searches(), 0);
+}
+
+#[test]
+fn the_link_key_searches_outside_the_text() {
+    let harness = Harness::new();
+    harness.select_first_word();
+    harness.ui.invoke_leave_text();
+    harness.control("k");
+    assert_eq!(harness.ui.get_searches(), 1);
 }
 
 #[test]

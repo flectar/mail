@@ -19,6 +19,7 @@ use flectar_mail_core::{
         loopback::AuthCode,
         redirect::{
             OAUTH_REDIRECT_TIMEOUT, OAuthRedirectBroker, OAuthRedirectGuard, OAuthRedirectSession,
+            is_redirect_to, unexpected_redirect,
         },
     },
 };
@@ -211,10 +212,8 @@ impl<P: SessionPresenter> WebAuthentication<P> {
 /// A session returns any URL in the redirect's scheme; the rest must match
 /// the redirect too.
 fn accept(pending: &mut Pending, uri: &str) -> Result<AuthCode> {
-    if uri.split(['?', '#']).next() != Some(pending.redirect_uri.as_str()) {
-        return Err(CoreError::Auth(
-            "sign-in returned to an unexpected address".into(),
-        ));
+    if !is_redirect_to(uri, &pending.redirect_uri) {
+        return Err(unexpected_redirect(uri, &pending.redirect_uri));
     }
     pending.guard.accept(uri)?
 }
@@ -335,14 +334,41 @@ mod tests {
     }
 
     #[test]
+    fn microsofts_slash_behind_the_redirect_completes_the_sign_in() {
+        let (broker, sheets) = sign_in();
+        let session = broker.begin_with(MICROSOFT_REDIRECT.into(), "s").unwrap();
+        broker.authorize(&address(MICROSOFT_REDIRECT)).unwrap();
+        // The code is redeemed with the address as it is registered.
+        assert_eq!(session.redirect_uri(), MICROSOFT_REDIRECT);
+        let id = sheets.started.lock().unwrap()[0].0;
+        broker.finished(
+            id,
+            Outcome::Redirected(format!("{MICROSOFT_REDIRECT}/?code=c0de&state=s")),
+        );
+        let code = runtime()
+            .block_on(Box::new(session).wait(Duration::from_secs(5)))
+            .unwrap();
+        assert_eq!(code.code, "c0de");
+    }
+
+    #[test]
     fn cancelled_failed_and_forged_sessions_end_the_sign_in() {
         let wrong_state = format!("{MICROSOFT_REDIRECT}?code=c0de&state=other");
+        let wrong_state_after_slash = format!("{MICROSOFT_REDIRECT}/?code=c0de&state=other");
         let wrong_address = "msauth.com.flectar.mail://elsewhere?code=c0de&state=s".to_owned();
+        let wrong_path = format!("{MICROSOFT_REDIRECT}/other?code=c0de&state=s");
+        let two_slashes = format!("{MICROSOFT_REDIRECT}//?code=c0de&state=s");
         for (outcome, error) in [
             (Outcome::Cancelled, "cancelled"),
             (Outcome::Failed("no network".into()), "no network"),
             (Outcome::Redirected(wrong_state), "state mismatch"),
+            (
+                Outcome::Redirected(wrong_state_after_slash),
+                "state mismatch",
+            ),
             (Outcome::Redirected(wrong_address), "unexpected address"),
+            (Outcome::Redirected(wrong_path), "unexpected address"),
+            (Outcome::Redirected(two_slashes), "unexpected address"),
         ] {
             let (broker, sheets) = sign_in();
             let session = broker.begin_with(MICROSOFT_REDIRECT.into(), "s").unwrap();
@@ -355,6 +381,28 @@ mod tests {
                 "{error}: {:?}",
                 result.err()
             );
+        }
+    }
+
+    #[test]
+    fn the_log_says_how_an_unexpected_address_differs_but_not_what_it_holds() {
+        for in_full in [false, true] {
+            let (terminal, file) = crate::app_log::tests::logged(None, in_full, || {
+                let (broker, _) = sign_in();
+                let _session = broker
+                    .begin_with(MICROSOFT_REDIRECT.into(), "s3cret")
+                    .unwrap();
+                let pending = &mut broker.state.pending.lock().unwrap();
+                let uri = format!("{MICROSOFT_REDIRECT}/else?code=c0de&state=s3cret");
+                assert!(accept(pending.as_mut().unwrap(), &uri).is_err());
+            });
+            for log in [terminal, file] {
+                let said = "same_scheme=true same_host=true path_bytes=5 expected_path_bytes=0";
+                assert!(log.contains(said), "{said}: {log}");
+                for held in ["c0de", "s3cret", "else", "msauth"] {
+                    assert!(!log.contains(held), "{held}: {log}");
+                }
+            }
         }
     }
 

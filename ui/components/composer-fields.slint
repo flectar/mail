@@ -782,6 +782,8 @@ export component ComposerRecipients inherits Rectangle {
     in property <color> title-color;
     // Which field owns the current query, for keyboard and pointer selection.
     in-out property <int> active-recipient: 0;
+    // An input method is at a word in one of them.
+    out property <bool> composing: to-row.composing || cc-row.composing || bcc-row.composing;
     // The field with the cursor, or -1. A tap into a field doesn't make it the
     // active one, typing does.
     private property <int> cursor-recipient: to-row.has-focus ? 0
@@ -1055,6 +1057,7 @@ export component ComposerSubject inherits Rectangle {
     in property <color> muted-color;
     in property <color> title-color;
     out property <bool> has-cursor: subject-input.has-focus;
+    out property <bool> composing: subject-input.preedit-text != "";
     // Return or Tab, which go on to the text.
     callback finished();
 

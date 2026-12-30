@@ -15,7 +15,7 @@ use core::ffi::c_void;
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::fs;
-use std::sync::atomic::{AtomicI32, AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -47,6 +47,8 @@ static SET_APP_LANGUAGE: AtomicUsize = AtomicUsize::new(0);
 static APP_LANGUAGE: OnceLock<flectar_mail::AppLanguage> = OnceLock::new();
 static SET_APP_ICON: AtomicUsize = AtomicUsize::new(0);
 static SHOW_MAGNIFIER: AtomicUsize = AtomicUsize::new(0);
+static MAGNIFIER_PENDING: Mutex<Option<MagnifierCall>> = Mutex::new(None);
+static MAGNIFIER_SCHEDULED: AtomicBool = AtomicBool::new(false);
 /// The last icon the shared app chose, replayed once the page installs its
 /// bridge: startup applies the saved icon before the page has loaded.
 static APP_ICON: Mutex<Option<String>> = Mutex::new(None);
@@ -911,20 +913,26 @@ struct MagnifierCall {
 }
 
 /// Show or hide the ArkTS `UIContext.getMagnifier` over the XComponent while
-/// the user drags a text selection. Callable from any thread.
+/// the user drags a text selection. Callable from any thread. Pointer moves
+/// coalesce to the latest coordinates, so at most one thread-safe call is
+/// queued at a time.
 pub(super) fn show_magnifier(visible: bool, x_px: f32, y_px: f32) -> Result<(), String> {
     if SHOW_MAGNIFIER.load(Ordering::SeqCst) == 0 {
         return Ok(());
     }
-    call_closure(
-        &SHOW_MAGNIFIER,
-        "showMagnifier",
-        MagnifierCall {
-            visible,
-            x_px,
-            y_px,
-        },
-    )
+    *MAGNIFIER_PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(MagnifierCall {
+        visible,
+        x_px,
+        y_px,
+    });
+    if MAGNIFIER_SCHEDULED.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    if let Err(error) = call_closure(&SHOW_MAGNIFIER, "showMagnifier", ()) {
+        MAGNIFIER_SCHEDULED.store(false, Ordering::SeqCst);
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Arguments of one `imeUpdateCursor` call.
@@ -1042,7 +1050,7 @@ pub(super) unsafe extern "C" fn clipboard_result(
                     html: read(3).filter(|html| {
                         html.len() <= flectar_mail::platform::MAX_CLIPBOARD_HTML_BYTES
                     }),
-                    image_png: image_png.map(Arc::new),
+                    image_png: image_png.map(Arc::from),
                 },
             ),
             Some(1) => slint_ohos_backend::clipboard::ReadOutcome::Refused,
@@ -1459,9 +1467,17 @@ unsafe extern "C" fn call_magnifier(
     _context: *mut c_void,
     data: *mut c_void,
 ) {
-    // SAFETY: `data` is the `MagnifierCall` boxed in `show_magnifier`; this
-    // callback owns it.
-    let call = unsafe { Box::from_raw(data.cast::<MagnifierCall>()) };
+    // SAFETY: `data` is the unit boxed by `show_magnifier`; this callback owns
+    // it.
+    unsafe { drop(Box::from_raw(data.cast::<()>())) };
+    MAGNIFIER_SCHEDULED.store(false, Ordering::SeqCst);
+    let call = MAGNIFIER_PENDING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    let Some(call) = call else {
+        return;
+    };
     let mut visible: napi_value = core::ptr::null_mut();
     // SAFETY: NAPI calls on the JS thread with live handles.
     unsafe {

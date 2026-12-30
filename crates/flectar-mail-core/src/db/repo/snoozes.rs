@@ -57,13 +57,26 @@ pub fn clear(conn: &Connection, thread_id: i64) -> Result<()> {
     Ok(())
 }
 
-/// End a conversation's snooze as its time `at` has come, on every device, and
-/// bring it back.
-pub fn wake(conn: &Connection, thread_id: i64, at: i64) -> Result<()> {
-    let ended = "SELECT sync_id FROM synced_snoozes WHERE thread_id = ?1";
-    crate::device_sync::leave_unreadable(conn, ended, params![thread_id])?;
-    clear(conn, thread_id)?;
-    mark_woken(conn, thread_id, at)
+/// Wake a conversation on every device. A cancellation or a new deadline
+/// since the scheduler read the due snoozes makes this wake a no-op.
+pub fn wake(conn: &Connection, thread_id: i64, at: i64) -> Result<bool> {
+    let tx = conn.unchecked_transaction()?;
+    let cleared = tx.execute(
+        "DELETE FROM snoozes WHERE thread_id = ?1 AND wake_at = ?2",
+        params![thread_id, at],
+    )?;
+    if cleared == 0 {
+        return Ok(false);
+    }
+    let ended = "SELECT sync_id FROM synced_snoozes WHERE thread_id = ?1 AND wake_at = ?2";
+    crate::device_sync::leave_unreadable(&tx, ended, params![thread_id, at])?;
+    tx.execute(
+        "DELETE FROM synced_snoozes WHERE thread_id = ?1 AND wake_at = ?2",
+        params![thread_id, at],
+    )?;
+    mark_woken(&tx, thread_id, at)?;
+    tx.commit()?;
+    Ok(true)
 }
 
 /// End a conversation's snooze on this device only.
@@ -212,7 +225,20 @@ pub fn attach(
     anchor: &Value,
     wake_at: i64,
 ) -> Result<Option<i64>> {
-    let Some(thread_id) = resolve(conn, account_id, anchor)? else {
+    // A rescheduled snooze can name a newer message that has yet to
+    // arrive here. Keep its known conversation within the same account.
+    let thread_id = match resolve(conn, account_id, anchor)? {
+        Some(id) => Some(id),
+        None => conn
+            .query_row(
+                "SELECT t.id FROM synced_snoozes s JOIN threads t ON t.id = s.thread_id
+                 WHERE s.sync_id = ?1 AND t.account_id = ?2",
+                params![sync_id, account_id],
+                |row| row.get(0),
+            )
+            .optional()?,
+    };
+    let Some(thread_id) = thread_id else {
         return Ok(None);
     };
     let holder: Option<String> = conn
@@ -299,6 +325,52 @@ mod tests {
         clear(&c, t1).unwrap();
         assert_eq!(next_wake_after(&c, 0).unwrap(), Some(6_000));
         assert_eq!(next_wake_after(&c, 6_000).unwrap(), None);
+    }
+
+    #[test]
+    fn queued_wake_respects_a_new_deadline_or_cancellation() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let (thread, message) = testutil::seed_message(&conn, "a@team.example", "Lunch", false);
+        crate::repo::messages::set_read(&conn, message, true).unwrap();
+        let state = || -> (Option<i64>, Option<i64>, bool, Option<i64>) {
+            conn.query_row(
+                "SELECT s.wake_at, shared.wake_at, m.is_read, t.resurfaced_at
+                 FROM threads t JOIN messages m ON m.thread_id = t.id
+                 LEFT JOIN snoozes s ON s.thread_id = t.id
+                 LEFT JOIN synced_snoozes shared ON shared.thread_id = t.id
+                 WHERE t.id = ?1",
+                [thread],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap()
+        };
+
+        set(&conn, thread, 1, 1_000, Some(1)).unwrap();
+        let (id, due) = woken(&conn, 1_500).unwrap()[0];
+        set(&conn, thread, 1, 9_000, Some(1)).unwrap();
+        assert!(!wake(&conn, id, due).unwrap());
+        assert_eq!(state(), (Some(9_000), Some(9_000), true, None));
+
+        let (id, due) = woken(&conn, 9_000).unwrap()[0];
+        clear(&conn, thread).unwrap();
+        assert!(!wake(&conn, id, due).unwrap());
+        assert_eq!(state(), (None, None, true, None));
+
+        set(&conn, thread, 1, 10_000, None).unwrap();
+        let (id, due) = woken(&conn, 10_000).unwrap()[0];
+        // An error after clearing both snoozes and marking the message
+        // unread must leave the entire wake available for a retry.
+        conn.execute_batch(
+            "CREATE TEMP TRIGGER fail_wake BEFORE UPDATE OF resurfaced_at ON threads
+             BEGIN SELECT RAISE(ABORT, 'cannot resurface'); END;",
+        )
+        .unwrap();
+        assert!(wake(&conn, id, due).is_err());
+        assert_eq!(state(), (Some(10_000), Some(10_000), true, None));
+        conn.execute_batch("DROP TRIGGER fail_wake").unwrap();
+        assert!(wake(&conn, id, due).unwrap());
+        assert_eq!(state(), (None, None, false, Some(10_000)));
     }
 
     #[test]

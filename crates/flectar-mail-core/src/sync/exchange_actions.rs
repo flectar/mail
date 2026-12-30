@@ -10,12 +10,13 @@
 //! receipt back keeps the message unread, and it is read only here.
 
 use super::exchange::{Mailbox, item_now};
-use crate::db::repo::{self, actions::PendingAction, ews::TreeFolder};
+use crate::db::repo::{self, actions::PendingAction, ews::TreeFolder, folders::ServerTree};
 use crate::error::{CoreError, Result};
 use crate::exchange::changes::{CHANGED_MOST, FolderRef, Marks, Saved};
 use crate::exchange::{BeforeSend, Client};
 use crate::models::{AccountConfig, roles};
 use crate::sync::engine::SyncCtx;
+use std::sync::Arc;
 
 /// What Exchange answers for an item it doesn't have under the id given.
 pub(crate) const ITEM_NOT_FOUND: &str = "ErrorItemNotFound";
@@ -471,11 +472,18 @@ pub(crate) async fn rename_folder(
     .await
 }
 
-/// Deletes the account's folder `id` from its server, with the folders and
-/// mail in it, unless it's gone already.
-pub(crate) async fn delete_folder(ctx: &SyncCtx, config: &AccountConfig, id: &str) -> Result<()> {
+/// Deletes the root of `tree` from the account's server, with the folders and
+/// mail in it, unless it's gone already. Nothing goes while mail is leaving.
+pub(crate) async fn delete_folder(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    tree: &ServerTree,
+) -> Result<()> {
     for_account(config, async {
-        let client = match Mailbox::open(ctx, config).await? {
+        let id = tree.root();
+        let mailbox = Mailbox::open(ctx, config).await?;
+        super::no_mail_is_leaving(&ctx.db, config.id, &Arc::new(tree.ids())).await?;
+        let client = match mailbox {
             Mailbox::Graph(graph) => return graph.delete_folder(id).await,
             Mailbox::Ews(client) => client,
         };

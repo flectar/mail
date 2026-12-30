@@ -5,7 +5,7 @@ use crate::recipient_field::{parse_address, recipient_entries};
 pub(crate) use flectar_mail_core::mime::own_html;
 use flectar_mail_core::repeated_text::RepeatedEnd;
 use flectar_mail_core::{
-    Core, DraftHold, ReminderChoice,
+    ArchiveAnswered, Core, DraftHold, NotArchived, ReminderChoice,
     calendar_subscriptions::{CalendarSubscription, Login},
     config::Paths,
     error::CoreError,
@@ -35,6 +35,8 @@ use std::pin::Pin;
 use std::slice;
 use std::sync::Arc;
 use std::time::Duration;
+
+pub(crate) mod backup;
 
 /// How long an opened message may wait to know which of its end repeats an
 /// earlier one: less than two frames on the screen.
@@ -3299,26 +3301,13 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    pub async fn delete_folder(&self, folder_id: i64) -> Result<(), String> {
-        self.core
-            .delete_folder(folder_id)
-            .await
-            .map_err(|error| error.to_string())
+    pub async fn delete_folder(&self, folder_id: i64) -> Result<(), CoreError> {
+        self.core.delete_folder(folder_id).await
     }
 
     pub async fn load_account_configs(&self) -> Result<Vec<AccountConfig>, String> {
         self.core
             .list_account_configs()
-            .await
-            .map_err(|error| error.to_string())
-    }
-
-    pub async fn import_account_configs(
-        &self,
-        configs: Vec<PortableAccountConfig>,
-    ) -> Result<usize, String> {
-        self.core
-            .import_account_configs(configs)
             .await
             .map_err(|error| error.to_string())
     }
@@ -3523,6 +3512,17 @@ impl CoreMailSource {
     pub async fn set_account_push(&self, account_id: i64, push: bool) -> Result<(), String> {
         self.core
             .set_account_push(account_id, push)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn set_account_notifications(
+        &self,
+        account_id: i64,
+        enabled: bool,
+    ) -> Result<(), String> {
+        self.core
+            .set_account_notifications(account_id, enabled)
             .await
             .map_err(|error| error.to_string())
     }
@@ -3825,8 +3825,18 @@ impl CoreMailSource {
             .await
     }
 
+    pub async fn set_compose_markdown(&self, enabled: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.compose_markdown = enabled)
+            .await
+    }
+
     pub async fn set_reply_under_message(&self, enabled: bool) -> Result<(), String> {
         self.update_settings(move |settings| settings.reply_under_message = enabled)
+            .await
+    }
+
+    pub async fn set_send_and_archive(&self, enabled: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.send_and_archive = enabled)
             .await
     }
 
@@ -4657,6 +4667,15 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// The accounts whose old mail stays in Trash and Junk, as their server
+    /// can't delete single messages.
+    pub async fn keeps_old_mail(&self) -> Result<Vec<i64>, String> {
+        self.core
+            .keeps_old_mail()
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     /// Where each account's rules run, as last checked.
     pub async fn server_rules(&self) -> Result<Vec<ServerRules>, String> {
         self.core
@@ -5393,8 +5412,21 @@ impl CoreMailSource {
         args: QueueSendArgs,
         as_opened: bool,
     ) -> Result<QueueSendResult, NotQueued> {
+        self.queue_send_and_archive(args, as_opened, None).await
+    }
+
+    /// [`Self::queue_send`], which also archives the conversation in `archive`.
+    async fn queue_send_and_archive(
+        &self,
+        args: QueueSendArgs,
+        as_opened: bool,
+        archive: Option<ArchiveAnswered>,
+    ) -> Result<QueueSendResult, NotQueued> {
         let draft_id = Some(args.draft_id);
-        let queued = self.core.queue_send_as_opened(args, as_opened).await;
+        let queued = self
+            .core
+            .queue_send_and_archive(args, as_opened, archive)
+            .await;
         queued.map_err(|error| NotQueued {
             error: error.into(),
             draft_id,
@@ -5505,13 +5537,14 @@ impl CoreMailSource {
     /// Save the message and queue it to leave once the user's undo delay
     /// has passed (`dispatch_at`), which is at once when it is off;
     /// `remind_at` reminds the user unless someone replies by then. `as_opened` is as for
-    /// [`Self::schedule_new_message`].
+    /// [`Self::schedule_new_message`]. The conversation in `archive` is archived with it.
     pub async fn send_new_message(
         &self,
         message: ComposeMessage<'_>,
         remind_at: Option<i64>,
         kept: Option<&str>,
         as_opened: bool,
+        archive: Option<ArchiveAnswered>,
     ) -> Result<QueueSendResult, NotQueued> {
         let draft_id = self.save_to_send(message, kept).await?;
         let args = QueueSendArgs {
@@ -5519,7 +5552,44 @@ impl CoreMailSource {
             send_at: None,
             remind_at,
         };
-        self.queue_send(args, as_opened).await
+        self.queue_send_and_archive(args, as_opened, archive).await
+    }
+
+    /// What archives with an answer that is begun now (see
+    /// [`flectar_mail_core::Core::archive_answered`]).
+    pub async fn archive_answered(
+        &self,
+        thread_id: i64,
+        message_id: Option<i64>,
+        alone: bool,
+        from: ArchiveFrom,
+    ) -> Result<Option<ArchiveAnswered>, String> {
+        self.core
+            .archive_answered(thread_id, message_id, alone, from)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// The actions that archived a conversation with the send `action_id`, or
+    /// None while it is where it was.
+    pub async fn archived_with(&self, action_id: i64) -> Result<Option<Vec<i64>>, String> {
+        self.core
+            .archived_with(action_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Why the conversation that was to go with the send `action_id` stays, as
+    /// Archive would say it.
+    pub async fn not_archived_with(&self, action_id: i64) -> Result<Option<Acted>, String> {
+        let why = self.core.not_archived_with(action_id).await;
+        why.map(|why| {
+            why.map(|why| match why {
+                NotArchived::NoArchive(address) => Acted::NoArchive(address),
+                NotArchived::NotAllowed => Acted::NotAllowed,
+            })
+        })
+        .map_err(|error| error.to_string())
     }
 
     /// Send a queued message without waiting for the rest of its delay.
@@ -7155,13 +7225,10 @@ fn folder_label(folder: &FolderInfo) -> String {
         Some("trash") => "Trash".to_owned(),
         Some("spam") => "Spam".to_owned(),
         _ => folder
-            .is_jmap
-            .then_some(" / ")
-            .or(folder.delimiter.as_deref())
-            .filter(|delimiter| !delimiter.is_empty())
-            .and_then(|delimiter| folder.display_name.rsplit_once(delimiter))
-            .map(|(_, leaf)| leaf.trim().to_owned())
-            .unwrap_or_else(|| folder.display_name.clone()),
+            .names()
+            .last()
+            .map(|name| name.trim().to_owned())
+            .unwrap_or_default(),
     }
 }
 

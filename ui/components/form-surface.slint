@@ -96,6 +96,10 @@ export component FormSurface inherits DialogSurface {
         height: 0px;
         enabled: false;
     }
+    // Keeps a click on a free part of the card from what lies behind, where it
+    // would close the form. The scope over it takes only a click that brings it
+    // the focus.
+    TouchArea { }
     scope := FocusScope {
         // It has the focus when the form gives it, and is no stop for Tab.
         focus-on-tab-navigation: false;

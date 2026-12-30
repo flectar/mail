@@ -527,7 +527,7 @@ fn save(app: &AppWindow, key: String) {
                 if !key.trim().is_empty() {
                     core.set_ai_key(key).await?;
                 }
-                core.ai_list_models(url).await
+                core.ai_list_models(url, String::new()).await
             })
         },
         move |app, result: Result<Vec<String>, CoreError>| {
@@ -556,13 +556,13 @@ fn save(app: &AppWindow, key: String) {
     );
 }
 
-fn list_models(app: &AppWindow) {
+fn list_models(app: &AppWindow, key: String) {
     let ui = app.global::<Ai>();
     let url = ui.get_url().trim().to_owned();
     let listed_url = url.clone();
     ui.set_state("checking".into());
     with_core(
-        move |core| Box::pin(async move { core.ai_list_models(url).await }),
+        move |core| Box::pin(async move { core.ai_list_models(url, key).await }),
         move |app, result: Result<Vec<String>, CoreError>| {
             let ui = app.global::<Ai>();
             match result {
@@ -659,9 +659,9 @@ pub(super) fn install(
     });
     ui.on_remove_key(remove_key);
     let weak = app.as_weak();
-    ui.on_list_models(move || {
+    ui.on_list_models(move |key| {
         if let Some(app) = weak.upgrade() {
-            list_models(&app);
+            list_models(&app, key.to_string());
         }
     });
     let weak = app.as_weak();

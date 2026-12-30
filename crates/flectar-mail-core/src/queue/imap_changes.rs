@@ -325,6 +325,16 @@ impl OnImap<'_> {
             }
             if numbered && self.takes_many(&change).await? {
                 self.change(&folder, &change, tries, mail).await?;
+            } else if numbered && change == Change::Delete {
+                // Without UIDPLUS each of them would be turned down by itself.
+                // What went to another account goes to Trash there.
+                let (refused, transferred) = mail.into_iter().partition::<Vec<_>, _>(|mail| {
+                    let mut actions = mail.actions.iter();
+                    actions.all(|action| action.kind == "delete_permanently")
+                });
+                let refused = actions_of(self.turn.claim(refused).await?);
+                self.turn.failed(refused, imap::no_safe_deletion()).await?;
+                alone.extend(actions_of(transferred));
             } else {
                 alone.extend(actions_of(mail));
             }

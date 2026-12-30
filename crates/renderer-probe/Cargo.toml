@@ -34,7 +34,7 @@ url = { version = "2", optional = true }
 [dev-dependencies]
 base64 = "0.22"
 cosmic-text = { version = "=0.19.0", default-features = false, features = ["std", "swash", "fontconfig"] }
-css-inline = { version = "0.23", default-features = false }
+css-inline = { version = "1.0.3", default-features = false }
 cssparser = "0.38"
 html5ever = "0.40"
 keyboard-types = "0.8"

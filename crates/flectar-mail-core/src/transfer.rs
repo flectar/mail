@@ -750,6 +750,9 @@ impl crate::Core {
                             |row| row.get(0),
                         )?;
                         if !queued {
+                            // The server may not have the message where it is
+                            // shown here before a move that waits is out.
+                            let not_before = repo::actions::moves_due(&tx, message_id)?;
                             repo::actions::enqueue(
                                 &tx,
                                 account_id,
@@ -757,7 +760,7 @@ impl crate::Core {
                                 Some(message_id),
                                 thread_id,
                                 &serde_json::json!({ "folderId": folder_id, "uid": uid }),
-                                None,
+                                not_before,
                             )?;
                         }
                         tx.commit()?;

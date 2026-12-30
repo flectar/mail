@@ -87,6 +87,83 @@ fn time_in_a_folder_counts_from_when_mail_went_there() {
     );
 }
 
+/// Thousands of deletions can fail one after another, each in a write that
+/// others wait for.
+#[test]
+fn a_failed_deletion_looks_only_at_the_refusals_of_its_account() {
+    let conn = conn();
+    assert!(!refused_before(&conn, 1).unwrap());
+    let fail = |kind: &str, error: &str| {
+        conn.execute(
+            "INSERT INTO pending_actions
+               (account_id, kind, payload, state, last_error, created_at, finished_at)
+             VALUES (1, ?1, '{}', 'failed', ?2, 1, 1)",
+            params![kind, error],
+        )
+        .unwrap();
+    };
+    let refusal = format!("imap error: {}", crate::imap::NO_SAFE_DELETION);
+    fail("delete_permanently", "imap error: something else");
+    fail("remove_transferred", &refusal);
+    assert!(!refused_before(&conn, 1).unwrap());
+    fail("delete_permanently", &refusal);
+    assert!(refused_before(&conn, 1).unwrap());
+    assert!(!refused_before(&conn, 2).unwrap());
+    let mut plan = conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {REFUSED_BEFORE}"))
+        .unwrap();
+    let plan = plan
+        .query_map(params![1, "x"], |row| row.get::<_, String>(3))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+        .join("\n");
+    assert!(plan.contains("(account_id=? AND state=?)"), "{plan}");
+}
+
+/// What a server refused says nothing of the one the account moves to.
+#[test]
+fn an_account_on_another_server_has_its_old_mail_deleted_again() {
+    let conn = conn();
+    let refuse = |account: i64| {
+        conn.execute(
+            "INSERT INTO pending_actions
+               (account_id, kind, payload, state, last_error, created_at, finished_at)
+             VALUES (?1, 'delete_permanently', '{}', 'failed', ?2, 1, 1)",
+            params![
+                account,
+                format!("imap error: {}", crate::imap::NO_SAFE_DELETION)
+            ],
+        )
+        .unwrap();
+    };
+    refuse(1);
+    let config = repo::accounts::get_config(&conn, 1).unwrap().unwrap();
+    let edit = |incoming_host: &str| {
+        let account = repo::accounts::NewAccount {
+            email: &config.email,
+            display_name: None,
+            avatar_url: None,
+            provider: config.provider,
+            auth_kind: config.auth_kind,
+            mail_protocol: config.mail_protocol,
+            username: &config.username,
+            jmap_url: "",
+            jmap_account_id: None,
+            ews_url: "",
+            incoming_host,
+            incoming_port: config.incoming_port,
+            smtp_host: &config.smtp_host,
+            smtp_port: config.smtp_port,
+        };
+        repo::accounts::update_password(&conn, 1, &account).unwrap();
+        keeps_old_mail(&conn).unwrap()
+    };
+    // A new password changes nothing.
+    assert_eq!(edit(&config.incoming_host), [1]);
+    assert!(edit("imap.new.test.dev").is_empty());
+}
+
 #[test]
 fn a_shared_mailbox_keeps_its_old_mail() {
     let conn = conn();

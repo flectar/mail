@@ -469,8 +469,7 @@ fn resources_ready(id: u64) {
     if !reader.window.get_render_suspended()
         && let Err(error) = paint_reader(&host, &reader.renderer)
     {
-        host.email().set_notice(error.into());
-        host.ui().set_text_mode(true);
+        show_as_text(&host, &reader.renderer, error);
     }
     sync_reader_metadata(&host, &reader.renderer);
     host.window().request_redraw();
@@ -964,6 +963,7 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     email.on_email_within(|address, room| email_within(&address, room).into());
     email.on_ensure_body(move |message_id| ensure_body(id, message_id));
     email.on_retry_images(move || show_again(id));
+    email.on_show_again(move || show_again(id));
     email.on_retry_body(move |message_id| {
         let (Some(windows), Some(reader)) = (registry(), find(id)) else {
             return;
@@ -1121,12 +1121,7 @@ fn minimized_changed(id: u64, minimized: bool) {
     let Some(app) = windows.app.upgrade() else {
         return;
     };
-    let host = reader.reader(&app);
-    if minimized {
-        release_email_tiles(&host);
-    } else {
-        let _ = paint_reader(&host, &reader.renderer);
-    }
+    reader_suspended(&reader.reader(&app), &reader.renderer, minimized, false);
 }
 
 /// The reader asks for a message of the conversation again, as "Reload

@@ -9,7 +9,7 @@
 # Omarchy, OMARCHY_PATH is a copy of its repository at its newest release.
 set -euo pipefail
 
-if [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hosted ]]; then
+if [ "${GITHUB_ACTIONS:-}" != true ] || [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
   echo "This changes the packages, the users and the settings of the computer. It runs only on GitHub's machines (.github/workflows/photographs.yml)." >&2
   exit 1
 fi
@@ -63,8 +63,7 @@ omarchy() {
 case $system in
   gnome)
     desktop=GNOME
-    # Fedora Workstation has these fonts with its office programs. Mail asks for Arial,
-    # and they stand in for it.
+    # Fedora Workstation has these fonts with its office programs.
     fedora gnome-shell gnome-backgrounds xdg-desktop-portal-gnome xdg-desktop-portal-gtk liberation-sans-fonts \
       liberation-serif-fonts liberation-mono-fonts
     ;;

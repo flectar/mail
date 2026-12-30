@@ -9,6 +9,7 @@ name in resources/screenshots. A picture that isn't here shows the open message.
 - `mail`: what arrives before it, a function of the demo's mailbox.
 - `before`: starts of the app before it, once for both themes. Each has `tabs` and
   `steps`, which are places to click and functions that are asked until they are true.
+- `themes`: the only ones it is taken in.
 - `turn`: 1 or more where it leaves something that other pictures would show. It
   comes after those of a lower turn in both themes.
 """
@@ -26,6 +27,14 @@ def first(place, title=""):
 
 def calendar(mode):
     return {"workspace": "calendar", "date": f"{TODAY:%Y-%m-%d}", "mode": mode}
+
+
+def last(place):
+    """This place is in the last tab, the calendar's own, and that tab shows."""
+    def tabs(kept):
+        kept["tabs"][-1]["location"] = place
+        return kept | {"active": len(kept["tabs"]) - 1}
+    return tabs
 
 
 def every_workspace(kept):
@@ -86,7 +95,7 @@ SCENES = {
     "desktop-minimal": {"settings": {"workspaceLayout": "minimal"}, "tabs": list_alone},
     "desktop-profiles": {"settings": {"showAccountBadges": True, "accountColors": {"1": "#8b5cf6", "2": "#f97316"}}},
     "desktop-tabs": {"tabs": every_workspace, "conversations": ["Invitation: Product review"]},
-    "desktop-calendar": {"tabs": first(calendar("week"), "Calendar")},
+    "desktop-calendar": {"tabs": last(calendar("week"))},
     # Maya Chen, the fourth, who has written and been answered.
     "desktop-contacts": {"mail": "letters", "turn": 2, "tabs": first({"workspace": "contacts"}, "Contacts"), "clicks": [(400, 388)]},
     "desktop-storage": {"mail": "letters", "turn": 3, "before": [ATTACHMENTS, OLD_MAIL], "tabs": storage},
@@ -97,6 +106,15 @@ SCENES = {
     # and the earlier ones stand above.
     "desktop-thread": {"mail": "answer", "turn": 1, "top": (960, 560)},
 }
+# The Linux app stores show these beside the inbox.
+SCENES |= {f"frameless/linux-gnome-{name}": SCENES[f"desktop-{name}"] | {"themes": ["light"]} for name in ("thread", "calendar", "contacts")}
+# The stores for an iPhone and an iPad show these.
+SCENES |= {name: {"themes": ["light"]} for name in ("iphone", "ipad")}
+# Without the folders the message has room, as it has on a computer.
+SCENES["ipad"]["clicks"] = [(316, 108)]
+SCENES["iphone-agenda"] = {"themes": ["light"], "tabs": first(calendar("agenda"), "Calendar")}
+# Without the column beside it, as the mail above.
+SCENES["ipad-agenda"] = {"themes": ["light"], "tabs": last(calendar("agenda")), "clicks": [(316, 108)]}
 
 
 def groups(paths):

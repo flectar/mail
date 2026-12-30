@@ -143,8 +143,11 @@ impl EmojiPicture {
         let [a, b, c, d, _, _] = ems.as_coeffs();
         let almost = |one: f64, other: f64| (one - other).abs() < 1e-3;
         if self.fitted && a > 0.0 && almost(a, d) && almost(b, 0.0) && almost(c, 0.0) {
-            // Pixel on pixel, which keeps it sharp.
-            return Affine::translate((ems * corner.to_point()).to_vec2().round());
+            // Pixel on pixel, which keeps it sharp. Halves go one way in every tile, or a picture
+            // across two of them is torn.
+            let whole = |at: f64| (at + 0.5 + 1e-3).floor();
+            let at = ems * corner.to_point();
+            return Affine::translate((whole(at.x), whole(at.y)));
         }
         ems * Affine::translate(corner)
             * Affine::scale_non_uniform(
