@@ -1,0 +1,530 @@
+diff --git a/crates/blitz-dom/src/layout/table.rs b/crates/blitz-dom/src/layout/table.rs
+index ad76a7c17b..0cc8a6fe27 100644
+--- a/crates/blitz-dom/src/layout/table.rs
++++ b/crates/blitz-dom/src/layout/table.rs
+@@ -27,6 +27,7 @@ use taffy::{
+ };
+ 
+ use crate::BaseDocument;
++use crate::node::SpecialElementData;
+ 
+ use super::damage::{CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC};
+ use super::resolve_calc_value;
+@@ -293,8 +294,8 @@ pub struct TableRow {
+     pub height: Option<f32>,
+     pub group: Option<NodeId>,
+     pub is_constrained: bool,
+-    /// Zero-based grid row. A table may also have an anonymous first row for
+-    /// cells outside any `<tr>`, which has no entry here.
++    /// Zero-based grid row. The anonymous rows of children outside any row have
++    /// no entry here.
+     pub index: u16,
+ }
+ 
+@@ -624,30 +625,23 @@ pub(crate) fn build_table_context(
+         columns: 0,
+         anonymous_cells: Vec::new(),
+     };
++    let parts = table_parts(doc, &children, false);
+     // Only the first header group renders before the other rows and only the
+     // first footer group after them; later ones are ordinary row groups in
+     // document order (CSS 2.1 §17.2).
+-    let first_group = |doc: &BaseDocument, inside: DisplayInside| {
+-        children
+-            .iter()
+-            .copied()
+-            .find(|&id| doc.nodes[id].display_style().map(|d| d.inside()) == Some(inside))
++    let first_group = |inside: DisplayInside| {
++        parts.iter().position(|part| {
++            matches!(part, TablePart::Child(_, ChildBox::RowGroup(group)) if *group == inside)
++        })
+     };
+-    let header = first_group(doc, DisplayInside::TableHeaderGroup);
+-    let footer = first_group(doc, DisplayInside::TableFooterGroup);
+-    for order in 0..3 {
+-        for child_id in children.iter().copied() {
+-            let child_order = if Some(child_id) == header {
+-                0
+-            } else if Some(child_id) == footer {
+-                2
+-            } else {
+-                1
+-            };
+-            if child_order == order {
+-                collector.collect(doc, child_id);
+-            }
+-        }
++    let header = first_group(DisplayInside::TableHeaderGroup);
++    let footer = first_group(DisplayInside::TableFooterGroup);
++    let order = header
++        .into_iter()
++        .chain((0..parts.len()).filter(|&part| Some(part) != header && Some(part) != footer))
++        .chain(footer);
++    for part in order {
++        collector.collect(doc, table_root_node_id, &parts[part]);
+     }
+     let TableCollector {
+         row: row_count,
+@@ -1012,27 +1006,148 @@ pub(crate) fn build_table_context(
+     )
+ }
+ 
+-/// Whether a row's child is in-flow content that isn't a cell, which the
+-/// table wraps in an anonymous cell.
+-fn is_stray_row_content(doc: &BaseDocument, node_id: NodeId) -> bool {
++/// What a child of a table, a row group or a row is to the table model.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum ChildBox {
++    /// No box: `display: none`, a comment.
++    Nothing,
++    /// White space, which counts only between other content.
++    Space,
++    OutOfFlow,
++    Caption,
++    Column,
++    RowGroup(DisplayInside),
++    Row,
++    Cell,
++    /// Any other content: text, blocks, whole tables.
++    Content,
++}
++
++fn child_box(doc: &BaseDocument, node_id: NodeId) -> ChildBox {
+     let node = &doc.nodes[node_id];
++    if node.is_text_node() {
++        return if node.is_whitespace_node() {
++            ChildBox::Space
++        } else {
++            ChildBox::Content
++        };
++    }
+     if !node.is_element() {
+-        return false;
++        return ChildBox::Nothing;
+     }
+     let Some(style) = node.primary_styles() else {
+-        return false;
++        return ChildBox::Nothing;
+     };
+     let display = style.clone_display();
+-    display.outside() != DisplayOutside::None
+-        && display.outside() != DisplayOutside::TableCaption
+-        && !style.clone_position().is_absolutely_positioned()
+-        && matches!(
+-            display.inside(),
+-            DisplayInside::Flow
+-                | DisplayInside::FlowRoot
+-                | DisplayInside::Flex
+-                | DisplayInside::Grid
+-        )
++    if display.inside() == DisplayInside::None {
++        return ChildBox::Nothing;
++    }
++    if style.clone_position().is_absolutely_positioned() {
++        return ChildBox::OutOfFlow;
++    }
++    if display.outside() == DisplayOutside::TableCaption {
++        return ChildBox::Caption;
++    }
++    match display.inside() {
++        DisplayInside::TableRowGroup
++        | DisplayInside::TableHeaderGroup
++        | DisplayInside::TableFooterGroup => ChildBox::RowGroup(display.inside()),
++        DisplayInside::TableRow => ChildBox::Row,
++        DisplayInside::TableCell => ChildBox::Cell,
++        DisplayInside::TableColumn | DisplayInside::TableColumnGroup => ChildBox::Column,
++        _ => ChildBox::Content,
++    }
++}
++
++/// Rows, row groups and `display: contents` have no box that is laid out: the
++/// table lays out their cells itself. One that had a box before, as a table or
++/// a block, lets go of what was made for it.
++fn release_box(doc: &mut BaseDocument, node_id: NodeId) {
++    let node = &mut doc.nodes[node_id];
++    node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
++    if node.layout_children.borrow_mut().take().is_none() {
++        return;
++    }
++    node.flags.reset_construction_flags();
++    let anonymous_blocks = std::mem::take(&mut node.anonymous_blocks);
++    if let Some(element) = node.element_data_mut() {
++        element.take_inline_layout();
++        if matches!(element.special_data, SpecialElementData::TableRoot(_)) {
++            element.special_data = SpecialElementData::None;
++        }
++    }
++    for anonymous_id in anonymous_blocks {
++        doc.deallocate_anonymous_block(anonymous_id);
++    }
++}
++
++/// The children that `node_ids` stand for: a `display: contents` element has
++/// no box, and its children take its place.
++fn boxes_of(doc: &mut BaseDocument, node_ids: &[NodeId], boxes: &mut Vec<(NodeId, ChildBox)>) {
++    for &node_id in node_ids {
++        let is_contents = doc.nodes[node_id].is_element()
++            && doc.nodes[node_id]
++                .display_style()
++                .is_some_and(|display| display.inside() == DisplayInside::Contents);
++        if is_contents {
++            release_box(doc, node_id);
++            let children = std::mem::take(&mut doc.nodes[node_id].children);
++            boxes_of(doc, &children, boxes);
++            doc.nodes[node_id].children = children;
++            continue;
++        }
++        let child = child_box(doc, node_id);
++        if child == ChildBox::Nothing {
++            doc.nodes[node_id].remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
++        } else {
++            boxes.push((node_id, child));
++        }
++    }
++}
++
++/// A part of a table or of a row group.
++enum TablePart {
++    Child(NodeId, ChildBox),
++    /// Consecutive children that don't belong there, which share one
++    /// anonymous row.
++    AnonymousRow(Vec<(NodeId, ChildBox)>),
++}
++
++/// The parts a table, or one of its row groups, has once its missing rows are
++/// generated (CSS 2.2 §17.2.1, CSS Tables 3 §2.2.1).
++fn table_parts(doc: &mut BaseDocument, children: &[NodeId], is_group: bool) -> Vec<TablePart> {
++    let mut boxes = Vec::with_capacity(children.len());
++    boxes_of(doc, children, &mut boxes);
++    let mut parts = Vec::with_capacity(boxes.len());
++    let mut run = Vec::new();
++    let end_run = |run: &mut Vec<_>, parts: &mut Vec<_>| {
++        if !run.is_empty() {
++            parts.push(TablePart::AnonymousRow(std::mem::take(run)));
++        }
++    };
++    for (node_id, child) in boxes {
++        let belongs = match child {
++            ChildBox::Row => true,
++            // Only a table has columns. Elsewhere one stands for nothing.
++            ChildBox::Column if is_group => continue,
++            // It takes no room, so it neither starts a run nor ends one.
++            ChildBox::OutOfFlow => {
++                parts.push(TablePart::Child(node_id, child));
++                continue;
++            }
++            ChildBox::Space if run.is_empty() => continue,
++            ChildBox::RowGroup(_) | ChildBox::Caption | ChildBox::Column => !is_group,
++            _ => false,
++        };
++        if belongs {
++            end_run(&mut run, &mut parts);
++            parts.push(TablePart::Child(node_id, child));
++        } else {
++            run.push((node_id, child));
++        }
++    }
++    end_run(&mut run, &mut parts);
++    parts
+ }
+ 
+ /// Collect `<col>` elements (and `display: table-column` elements) along with their
+@@ -1357,167 +1472,147 @@ impl TableCollector {
+         }
+     }
+ 
+-    fn collect(&mut self, doc: &mut BaseDocument, node_id: NodeId) {
+-        let node = &mut doc.nodes[node_id];
+-
+-        if !node.is_element() {
+-            return;
++    /// Take in a part of `parent_id`, the table or one of its row groups.
++    fn collect(&mut self, doc: &mut BaseDocument, parent_id: NodeId, part: &TablePart) {
++        match part {
++            TablePart::AnonymousRow(boxes) => {
++                self.start_row();
++                self.fill_row(doc, parent_id, boxes);
++            }
++            &TablePart::Child(node_id, child) => match child {
++                ChildBox::RowGroup(_) => self.collect_group(doc, node_id),
++                ChildBox::Row => self.collect_row(doc, node_id),
++                ChildBox::Caption => self.captions.push(node_id),
++                ChildBox::OutOfFlow => self.push_out_of_flow(doc, node_id),
++                // Columns, which `collect_columns` has taken in.
++                _ => doc.nodes[node_id]
++                    .remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX),
++            },
+         }
++    }
+ 
+-        let Some(display) = node.primary_styles().map(|s| s.clone_display()) else {
+-            #[cfg(feature = "tracing")]
+-            tracing::info!("Ignoring table descendent because it has no styles");
+-            return;
+-        };
+-
+-        if display.outside() == DisplayOutside::None {
+-            node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+-            return;
++    fn collect_group(&mut self, doc: &mut BaseDocument, node_id: NodeId) {
++        let group_borders = self
++            .collapse
++            .then(|| {
++                doc.nodes[node_id]
++                    .primary_styles()
++                    .map(|s| border_candidates(&s, 4, node_id))
++            })
++            .flatten();
++        release_box(doc, node_id);
++        let first_row = self.row;
++        let first_row_index = self.rows.len();
++        let first_cell = self.cells.len();
++        let children = std::mem::take(&mut doc.nodes[node_id].children);
++        for part in table_parts(doc, &children, true) {
++            self.collect(doc, node_id, &part);
++        }
++        doc.nodes[node_id].children = children;
++        for row in &mut self.rows[first_row_index..] {
++            row.group.get_or_insert(node_id);
++        }
++        // HTML's "ending a row group": rowspans stop at the group's last
++        // row, so the next group starts with no occupied slots.
++        for cell in &mut self.cells[first_cell..] {
++            cell.rowspan = cell.rowspan.min(self.row.saturating_sub(cell.row).max(1));
++        }
++        self.occupied.fill(0);
++        if let Some(borders) = group_borders {
++            if self.row > first_row {
++                self.groups.push((first_row, self.row - 1, borders));
++            }
+         }
++    }
+ 
+-        let position = node.primary_styles().unwrap().clone_position();
+-        if position.is_absolutely_positioned() {
+-            self.oof_children
+-                .push((node_id, stylo_taffy::convert::position(position)));
+-            return;
++    fn collect_row(&mut self, doc: &mut BaseDocument, node_id: NodeId) {
++        release_box(doc, node_id);
++        let node = &doc.nodes[node_id];
++        let row_borders = self
++            .collapse
++            .then(|| {
++                node.primary_styles()
++                    .map(|s| border_candidates(&s, 5, node_id))
++            })
++            .flatten();
++        let height = node.primary_styles().and_then(|s| {
++            let h = table_taffy_style(&s, self.wm).size.height;
++            (h.tag() == taffy::CompactLength::LENGTH_TAG).then(|| h.value())
++        });
++        self.start_row();
++        let index = self.row - 1;
++        self.rows.push(TableRow {
++            node_id,
++            height,
++            is_constrained: height.is_some(),
++            group: None,
++            index,
++        });
++        if let Some(borders) = row_borders {
++            self.row_borders.push((index, borders));
+         }
+-        match display.inside() {
+-            DisplayInside::TableRowGroup
+-            | DisplayInside::TableHeaderGroup
+-            | DisplayInside::TableFooterGroup
+-            | DisplayInside::Contents => {
+-                let group_borders = (self.collapse && display.inside() != DisplayInside::Contents)
+-                    .then(|| {
+-                        node.primary_styles()
+-                            .map(|s| border_candidates(&s, 4, node_id))
+-                    })
+-                    .flatten();
+-                let first_row = self.row;
+-                let first_row_index = self.rows.len();
+-                let first_cell = self.cells.len();
+-                let children = std::mem::take(&mut doc.nodes[node_id].children);
+-                for child_id in children.iter().copied() {
+-                    doc.nodes[child_id]
+-                        .remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+-                    self.collect(doc, child_id);
+-                }
+-                doc.nodes[node_id].children = children;
+-                if display.inside() != DisplayInside::Contents {
+-                    for row in &mut self.rows[first_row_index..] {
+-                        row.group.get_or_insert(node_id);
+-                    }
+-                    // HTML's "ending a row group": rowspans stop at the group's last
+-                    // row, so the next group starts with no occupied slots.
+-                    for cell in &mut self.cells[first_cell..] {
+-                        cell.rowspan = cell.rowspan.min(self.row.saturating_sub(cell.row).max(1));
+-                    }
+-                    self.occupied.fill(0);
+-                }
+-                if let Some(borders) = group_borders {
+-                    if self.row > first_row {
+-                        self.groups.push((first_row, self.row - 1, borders));
+-                    }
+-                }
+-            }
+-            DisplayInside::TableRow => {
+-                node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+-                let row_borders = self
+-                    .collapse
+-                    .then(|| {
+-                        node.primary_styles()
+-                            .map(|s| border_candidates(&s, 5, node_id))
+-                    })
+-                    .flatten();
+-                let height = node.primary_styles().and_then(|s| {
+-                    let h = table_taffy_style(&s, self.wm).size.height;
+-                    (h.tag() == taffy::CompactLength::LENGTH_TAG).then(|| h.value())
+-                });
+-                self.start_row();
+-                let index = self.row - 1;
+-                self.rows.push(TableRow {
+-                    node_id,
+-                    height,
+-                    is_constrained: height.is_some(),
+-                    group: None,
+-                    index,
+-                });
+-                if let Some(borders) = row_borders {
+-                    self.row_borders.push((index, borders));
+-                }
+ 
+-                let children = std::mem::take(&mut doc.nodes[node_id].children);
+-                // Consecutive children that aren't cells share one anonymous
+-                // cell (CSS 2.1 §17.2.1), in which they lay out as blocks: a
+-                // responsive email's `display: block` cells stack.
+-                let mut stray = Vec::new();
+-                for child_id in children.iter().copied() {
+-                    let child = &doc.nodes[child_id];
+-                    if is_stray_row_content(doc, child_id) {
+-                        stray.push(child_id);
+-                    } else if child.is_element()
+-                        || child.is_text_node() && !child.is_collapsible_whitespace_node()
+-                    {
+-                        self.push_stray_content(doc, node_id, &mut stray);
+-                        self.collect(doc, child_id);
+-                    }
+-                }
+-                self.push_stray_content(doc, node_id, &mut stray);
+-                doc.nodes[node_id].children = children;
+-            }
+-            DisplayInside::TableCell => self.push_cell(doc, node_id, true),
+-            DisplayInside::Flow
+-            | DisplayInside::FlowRoot
+-            | DisplayInside::Flex
+-            | DisplayInside::Grid => {
+-                if display.outside() == DisplayOutside::TableCaption {
+-                    self.captions.push(node_id);
+-                } else {
+-                    // CSS table fixup wraps an otherwise invalid child in
+-                    // anonymous row/cell boxes. Floats blockify `display:
+-                    // table-cell` elements into flow boxes, which is common in
+-                    // responsive email layouts. Treat the existing node as the
+-                    // anonymous grid cell so its complete subtree still lays out.
+-                    self.push_cell(doc, node_id, false);
++        let children = std::mem::take(&mut doc.nodes[node_id].children);
++        let mut boxes = Vec::with_capacity(children.len());
++        boxes_of(doc, &children, &mut boxes);
++        self.fill_row(doc, node_id, &boxes);
++        doc.nodes[node_id].children = children;
++    }
++
++    /// Fill the current row with the cells among `boxes`. Consecutive ones
++    /// that aren't cells share an anonymous cell, in which they lay out as
++    /// they would in any block: a responsive email's `display: block` cells
++    /// stack, and rows or cells there get the table they miss.
++    fn fill_row(
++        &mut self,
++        doc: &mut BaseDocument,
++        parent_id: NodeId,
++        boxes: &[(NodeId, ChildBox)],
++    ) {
++        let mut stray = Vec::new();
++        for &(node_id, child) in boxes {
++            match child {
++                ChildBox::Cell => {
++                    self.push_stray_content(doc, parent_id, &mut stray);
++                    self.push_cell(doc, node_id, true);
+                 }
+-            }
+-            DisplayInside::TableColumnGroup | DisplayInside::TableColumn | DisplayInside::Table => {
+-                node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+-                //Ignore
+-            }
+-            DisplayInside::None => {
+-                node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+-                // Ignore
++                ChildBox::OutOfFlow => self.push_out_of_flow(doc, node_id),
++                ChildBox::Column => {}
++                ChildBox::Space if stray.is_empty() => {}
++                _ => stray.push((node_id, child)),
+             }
+         }
++        self.push_stray_content(doc, parent_id, &mut stray);
+     }
+ 
+-    /// Lay out a row's run of `stray` children that aren't cells as one cell:
+-    /// the child itself when it is alone, else an anonymous block around them.
++    /// Put a run of `stray` content into an anonymous cell.
+     fn push_stray_content(
+         &mut self,
+         doc: &mut BaseDocument,
+-        row_id: NodeId,
+-        stray: &mut Vec<NodeId>,
++        parent_id: NodeId,
++        stray: &mut Vec<(NodeId, ChildBox)>,
+     ) {
+-        match stray.len() {
+-            0 => {}
+-            1 => self.collect(doc, stray[0]),
+-            _ => {
+-                let cell_id = super::construct::create_anonymous_box(doc, row_id);
+-                doc.nodes[cell_id].children = std::mem::take(stray).into();
+-                self.anonymous_cells.push(cell_id);
+-                self.push_cell(doc, cell_id, false);
+-            }
++        while stray
++            .pop_if(|(_, child)| *child == ChildBox::Space)
++            .is_some()
++        {}
++        if stray.is_empty() {
++            return;
+         }
+-        stray.clear();
++        let cell_id = super::construct::create_anonymous_box(doc, parent_id);
++        doc.nodes[cell_id].children = stray.drain(..).map(|(node_id, _)| node_id).collect();
++        self.anonymous_cells.push(cell_id);
++        self.push_cell(doc, cell_id, false);
+     }
+ 
+-    fn push_cell(&mut self, doc: &mut BaseDocument, node_id: NodeId, use_spans: bool) {
+-        // A table without an explicit row still gets an anonymous first row.
+-        if self.row == 0 {
+-            self.start_row();
++    fn push_out_of_flow(&mut self, doc: &BaseDocument, node_id: NodeId) {
++        if let Some(style) = doc.nodes[node_id].primary_styles() {
++            let position = stylo_taffy::convert::position(style.clone_position());
++            self.oof_children.push((node_id, position));
+         }
++    }
+ 
++    fn push_cell(&mut self, doc: &mut BaseDocument, node_id: NodeId, use_spans: bool) {
+         let node = &mut doc.nodes[node_id];
+         // https://html.spec.whatwg.org/multipage/tables.html#forming-a-table
+         let colspan: u16 = use_spans
+@@ -1589,7 +1684,8 @@ impl TableCollector {
+             end: style_helpers::span(rowspan),
+         };
+         if rowspan == 1 && style.size.height.tag() == taffy::CompactLength::LENGTH_TAG {
+-            if let Some(row) = self.rows.last_mut() {
++            // An anonymous row has no entry of its own.
++            if let Some(row) = self.rows.last_mut().filter(|last| last.index == row) {
+                 row.is_constrained = true;
+             }
+         }
