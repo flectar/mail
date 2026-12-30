@@ -8,7 +8,7 @@
 use super::*;
 use flectar_mail_core::Core;
 use flectar_mail_core::error::CoreError;
-use flectar_mail_core::models::{AiPrompt, AiSettings};
+use flectar_mail_core::models::{AiPrompt, AiSettings, AiStatus};
 use slint::SharedString;
 
 struct Env {
@@ -26,8 +26,9 @@ enum Request {
 
 thread_local! {
     static ENV: RefCell<Option<Env>> = const { RefCell::new(None) };
-    /// The settings as last loaded.
-    static SETTINGS: RefCell<AiSettings> = RefCell::new(AiSettings::default());
+    /// The settings as last loaded. None until they were, when nothing may be
+    /// saved over them.
+    static SETTINGS: RefCell<Option<AiSettings>> = const { RefCell::new(None) };
     /// The prompts Settings shows, as saved when they came in: a refresh
     /// keeps what the user is typing unless the saved ones changed.
     static SHOWN_PROMPTS: RefCell<Option<Vec<AiPrompt>>> = const { RefCell::new(None) };
@@ -39,6 +40,9 @@ thread_local! {
     /// Counts what the cards asked for, to tell an answer from those asked
     /// for before.
     static GENERATION: Cell<u64> = const { Cell::new(0) };
+    /// Counts how often the keyring was asked for the key, as its answers can
+    /// come in another order.
+    static KEY_ASKED: Cell<u64> = const { Cell::new(0) };
 }
 
 /// What a reader's card is about.
@@ -90,6 +94,7 @@ fn failure(error: &CoreError) -> (&'static str, String) {
     match error {
         CoreError::Offline => ("offline", String::new()),
         CoreError::AiNotConfigured => ("model", String::new()),
+        CoreError::CredentialStoreUnavailable(_) => ("keyring", String::new()),
         CoreError::Other(message)
             if message.contains("require HTTPS")
                 || message.contains("invalid AI endpoint URL")
@@ -121,6 +126,9 @@ pub(super) fn failure_notice(error: &CoreError) -> UiMessage {
             "The AI server's address in Settings has to start with https://, or with http://localhost for a server on this computer.",
         ),
         ("key", _) => UiMessage::plain("The AI server didn't accept the key in Settings."),
+        ("keyring", _) => UiMessage::plain(
+            "The system keyring is locked or can't be used, so the AI server's key can't be read or saved. Unlock it and try again.",
+        ),
         (_, detail) => UiMessage::detail(
             "The AI server didn't answer as expected. It said: {}",
             detail,
@@ -165,18 +173,22 @@ pub(super) fn open_settings(app: &AppWindow) {
 
 /// An AI server and model are set up.
 pub(super) fn ready() -> bool {
-    SETTINGS.with_borrow(AiSettings::ready)
+    SETTINGS.with_borrow(|settings| settings.as_ref().is_some_and(AiSettings::ready))
 }
 
 /// The names of the user's prompts, as menus list them.
 pub(super) fn prompt_names() -> ModelRc<SharedString> {
-    SETTINGS.with_borrow(|settings| strings(settings.prompts.iter().map(|prompt| &prompt.name)))
+    SETTINGS.with_borrow(|settings| {
+        let prompts = settings.iter().flat_map(|settings| &settings.prompts);
+        strings(prompts.map(|prompt| &prompt.name))
+    })
 }
 
 fn prompt(index: i32) -> Option<String> {
     let index = usize::try_from(index).ok()?;
     SETTINGS.with_borrow(|settings| {
         settings
+            .as_ref()?
             .prompts
             .get(index)
             .map(|prompt| prompt.instruction.clone())
@@ -423,12 +435,12 @@ pub(super) fn attach(reader: &ReaderRef) {
 // ---- Settings → AI ---------------------------------------------------------
 
 /// Settings and the reader show what the core has.
-fn project_settings(app: &AppWindow, settings: &AiSettings, key_saved: bool) {
+fn project_settings(app: &AppWindow, settings: &AiSettings) {
     let ui = app.global::<Ai>();
     ui.set_url(settings.url.as_str().into());
     ui.set_model(settings.model.as_str().into());
     ui.set_ready(settings.ready());
-    ui.set_key_saved(key_saved);
+    ui.set_loading(false);
 }
 
 fn project_prompts(app: &AppWindow, prompts: &[AiPrompt]) {
@@ -446,7 +458,7 @@ fn project_prompts(app: &AppWindow, prompts: &[AiPrompt]) {
 
 /// The saved settings changed: the reader's and composers' menus follow.
 fn settings_changed(app: &AppWindow, settings: AiSettings) {
-    SETTINGS.set(settings);
+    SETTINGS.set(Some(settings));
     crate::reader_host::for_each_reader(app, |reader| {
         reader.global::<AiSummary>().set_prompts(prompt_names());
     });
@@ -477,18 +489,10 @@ fn show_models(app: &AppWindow, url: String, models: Vec<String>) -> bool {
 
 fn refresh() {
     with_core(
-        |core| {
-            Box::pin(async move {
-                let settings = core.ai_settings().await;
-                let status = core.ai_status().await;
-                (settings, status)
-            })
-        },
-        |app, (settings, status)| {
-            let (Ok(settings), Ok(status)) = (settings, status) else {
-                return;
-            };
-            project_settings(app, &settings, status.key_saved);
+        |core| Box::pin(async move { core.ai_settings().await }),
+        |app, settings: Result<AiSettings, CoreError>| {
+            let Ok(settings) = settings else { return };
+            project_settings(app, &settings);
             // The models listed stay for the server saved, and go with
             // another.
             let (url, models) = MODELS.take();
@@ -501,6 +505,25 @@ fn refresh() {
                 project_prompts(app, &settings.prompts);
             }
             settings_changed(app, settings);
+            refresh_key();
+        },
+    );
+}
+
+/// Whether a key is saved, which only the keyring tells. It can stay locked,
+/// or ask the user first, and the settings don't wait for that.
+fn refresh_key() {
+    let asked = KEY_ASKED.get() + 1;
+    KEY_ASKED.set(asked);
+    with_core(
+        |core| Box::pin(async move { core.ai_status().await }),
+        move |app, status: Result<AiStatus, CoreError>| {
+            if KEY_ASKED.get() != asked {
+                return;
+            }
+            let ui = app.global::<Ai>();
+            ui.set_key_unknown(status.is_err());
+            ui.set_key_saved(status.is_ok_and(|status| status.key_saved));
         },
     );
 }
@@ -513,18 +536,19 @@ pub(super) fn core_ready() {
 
 fn save(app: &AppWindow, key: String) {
     let ui = app.global::<Ai>();
-    let mut settings = SETTINGS.with_borrow(Clone::clone);
-    settings.url = ui.get_url().trim().to_owned();
-    settings.model = ui.get_model().trim().to_owned();
+    if SETTINGS.with_borrow(Option::is_none) {
+        return;
+    }
+    let url = ui.get_url().trim().to_owned();
+    let model = ui.get_model().trim().to_owned();
     ui.set_state("checking".into());
-    let url = settings.url.clone();
-    let saved_url = url.clone();
-    let model = settings.model.clone();
+    let (saved_url, saved_model) = (url.clone(), model.clone());
+    let key_typed = !key.trim().is_empty();
     with_core(
         move |core| {
             Box::pin(async move {
-                core.set_ai_settings(settings).await?;
-                if !key.trim().is_empty() {
+                core.set_ai_server(url.clone(), model).await?;
+                if key_typed {
                     core.set_ai_key(key).await?;
                 }
                 core.ai_list_models(url).await
@@ -541,11 +565,15 @@ fn save(app: &AppWindow, key: String) {
                     } else {
                         ui.set_state("failed".into());
                         ui.set_failure("missing".into());
-                        ui.set_detail(model.into());
+                        ui.set_detail(saved_model.into());
                     }
                 }
                 Err(error) => {
-                    let (kind, detail) = failure(&error);
+                    let (kind, detail) = match failure(&error) {
+                        // Only the key needs it, the rest is saved by then.
+                        ("keyring", detail) if !key_typed => ("saved-keyring", detail),
+                        other => other,
+                    };
                     ui.set_state("failed".into());
                     ui.set_failure(kind.into());
                     ui.set_detail(detail.into());
@@ -607,8 +635,10 @@ fn edit_prompts(app: &AppWindow, change: impl FnOnce(&mut Vec<AiPromptRow>)) {
 }
 
 fn save_prompts(app: &AppWindow) {
-    let mut settings = SETTINGS.with_borrow(Clone::clone);
-    settings.prompts = app
+    if SETTINGS.with_borrow(Option::is_none) {
+        return;
+    }
+    let prompts = app
         .global::<Ai>()
         .get_prompts()
         .iter()
@@ -620,7 +650,7 @@ fn save_prompts(app: &AppWindow) {
     with_core(
         move |core| {
             Box::pin(async move {
-                core.set_ai_settings(settings).await?;
+                core.set_ai_prompts(prompts).await?;
                 core.ai_settings().await
             })
         },
@@ -650,6 +680,8 @@ pub(super) fn install(
     }));
     let ui = app.global::<Ai>();
     ui.set_offered(flectar_mail_core::ai::offered());
+    ui.set_loading(true);
+    ui.set_key_unknown(true);
     ui.on_refresh(refresh);
     let weak = app.as_weak();
     ui.on_save(move |key| {

@@ -1437,12 +1437,9 @@ fn nothing_read_at_the_start_outlives_deleting_all_data() {
         };
         core.save_mail_rule(rule).await.unwrap();
         core.block_sender("spam@example.test").await.unwrap();
-        let ai = flectar_mail_core::models::AiSettings {
-            url: "http://localhost:9/v1".into(),
-            model: "a-model".into(),
-            ..Default::default()
-        };
-        core.set_ai_settings(ai).await.unwrap();
+        core.set_ai_server("http://localhost:9/v1".into(), "a-model".into())
+            .await
+            .unwrap();
         let translation = flectar_mail_core::models::TranslationSettings {
             service: "libretranslate".into(),
             libretranslate_url: "http://localhost:9".into(),

@@ -6,6 +6,8 @@ mod address_books;
 #[cfg(any(desktop, http_agents))]
 pub mod agents;
 mod ai_features;
+#[cfg(test)]
+mod ai_features_tests;
 #[cfg(any(test, all(glibc, target_arch = "aarch64")))]
 pub mod allocator_restart;
 mod app_icon;

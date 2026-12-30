@@ -311,6 +311,13 @@ msgid ""
 msgstr ""
 
 #: ui/ai.slint
+#: ui/app.slint
+msgid ""
+"The system keyring is locked or can't be used, so the AI server's key can't "
+"be read or saved. Unlock it and try again."
+msgstr ""
+
+#: ui/ai.slint
 msgid "The server didn't answer as expected. It said: {}"
 msgstr ""
 
@@ -372,6 +379,12 @@ msgid "API key, if the server asks for one"
 msgstr ""
 
 #: ui/ai.slint
+#: ui/components/mail-security-fields.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Leave blank to keep the current one"
+msgstr ""
+
+#: ui/ai.slint
 #: ui/calendars.slint
 #: ui/components/account-mail-preferences.slint
 #: ui/components/composer-actions.slint
@@ -392,6 +405,12 @@ msgstr ""
 
 #: ui/ai.slint
 msgid "The server is ready."
+msgstr ""
+
+#: ui/ai.slint
+#: ui/app.slint
+#: ui/network.slint
+msgid "Saved."
 msgstr ""
 
 #: ui/ai.slint
@@ -4378,11 +4397,6 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Allow Flectar Mail to change Gmail settings in your browser."
-msgstr ""
-
-#: ui/app.slint
-#: ui/network.slint
-msgid "Saved."
 msgstr ""
 
 #: ui/app.slint
@@ -8997,11 +9011,6 @@ msgstr ""
 
 #: ui/components/mail-security-fields.slint
 msgid "SMTP password"
-msgstr ""
-
-#: ui/components/mail-security-fields.slint
-#: ui/dialogs/settings-dialog.slint
-msgid "Leave blank to keep the current one"
 msgstr ""
 
 #: ui/components/mail-security-fields.slint

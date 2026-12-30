@@ -22,14 +22,18 @@ export global Ai {
     in-out property <string> model;
     // A server and a model are saved.
     in property <bool> ready;
+    // The saved settings haven't come in, so there is nothing to save yet.
+    in property <bool> loading;
     in property <bool> key-saved;
+    // The keyring hasn't said whether a key is saved, as while it is locked.
+    in property <bool> key-unknown;
     // The models the server offers, once asked for.
     in property <[string]> models;
     in-out property <int> model-index;
     // "" until saved, "checking", "ready" once the server answered, or
     // "failed" with `failure` and `detail`: "key", "offline", "address",
-    // "model", "missing" with the model's name, or "service" with what the
-    // server said.
+    // "model", "missing" with the model's name, "keyring", "saved-keyring"
+    // when the rest was saved, or "service" with what the server said.
     in property <string> state;
     in property <string> failure;
     in property <string> detail;
@@ -57,6 +61,7 @@ export global AiWords {
             : failure == "address" ? @tr("The server address has to start with https://, or with http://localhost for a server on this computer.")
             : failure == "model" ? @tr("Choose a model first.")
             : failure == "missing" ? @tr("The server has no model called {}. Choose one of its models and save again.", detail)
+            : failure == "keyring" || failure == "saved-keyring" ? @tr("The system keyring is locked or can't be used, so the AI server's key can't be read or saved. Unlock it and try again.")
             : detail != "" ? @tr("The server didn't answer as expected. It said: {}", detail)
             : @tr("The server didn't answer as expected.");
     }
@@ -182,7 +187,8 @@ export component AiPage inherits VerticalLayout {
                     }
                 }
             }
-            if Ai.key-saved : HorizontalLayout {
+            // The keyring can answer while a key is being typed.
+            if Ai.key-saved && root.key == "" : HorizontalLayout {
                 spacing: 12px;
                 alignment: start;
                 Text {
@@ -197,9 +203,9 @@ export component AiPage inherits VerticalLayout {
                     clicked => { Ai.remove-key(); }
                 }
             }
-            if !Ai.key-saved : Field {
+            if !Ai.key-saved || root.key != "" : Field {
                 label: @tr("API key, if the server asks for one");
-                placeholder: "";
+                placeholder: Ai.key-unknown ? @tr("Leave blank to keep the current one") : "";
                 secret: true;
                 label-color: root.secondary-text;
                 text <=> root.key;
@@ -212,7 +218,7 @@ export component AiPage inherits VerticalLayout {
                     width: max(96px, self.content-width);
                     primary: true;
                     text: @tr("Save");
-                    enabled: Ai.state != "checking" && url-field.has-text && (Ai.model != "" || root.model-composing);
+                    enabled: !Ai.loading && Ai.state != "checking" && url-field.has-text && (Ai.model != "" || root.model-composing);
                     clicked => {
                         Ai.save(root.key);
                         root.key = "";
@@ -222,6 +228,7 @@ export component AiPage inherits VerticalLayout {
                 Text {
                     text: Ai.state == "checking" ? @tr("Checking the server…")
                         : Ai.state == "ready" && !root.changed ? @tr("The server is ready.")
+                        : Ai.state == "failed" && Ai.failure == "saved-keyring" && !root.changed ? @tr("Saved.")
                         : "";
                     color: root.faint-text;
                     font-size: TypeScale.secondary;
@@ -298,6 +305,7 @@ export component AiPage inherits VerticalLayout {
                     min-width: max(96px, self.content-width);
                     primary: true;
                     text: @tr("Save prompts");
+                    enabled: !Ai.loading;
                     clicked => { Ai.save-prompts(); }
                 }
                 if Ai.prompts-state == "saved" : Text {
