@@ -1814,13 +1814,15 @@ async fn old_message_in_a_new_folder(made_anew: bool, listed_before: bool) {
 /// A server that turns every search down, as one whose search index broke
 /// does, and opens INBOX with three messages up to UID 44.
 async fn refusing_search_server() -> (u16, tokio::task::JoinHandle<()>) {
-    server_answering_search("NO [SERVERBUG] Internal error occurred", "").await
+    server_answering_search("NO [SERVERBUG] Internal error occurred", "", 45).await
 }
 
-/// The same server with this answer to each search, after `found`.
+/// The same server with this answer to each search, after `found`, and with
+/// `next` as its UIDNEXT.
 async fn server_answering_search(
     answer: &'static str,
     found: &'static str,
+    next: u32,
 ) -> (u16, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -1836,7 +1838,7 @@ async fn server_answering_search(
                 "LOGIN" => format!("{tag} OK logged in\r\n"),
                 "CAPABILITY" => format!("* CAPABILITY IMAP4rev1\r\n{tag} OK capability\r\n"),
                 "SELECT" => format!(
-                    "* 3 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n* OK [UIDNEXT 45] next\r\n{tag} OK selected\r\n"
+                    "* 3 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n* OK [UIDNEXT {next}] next\r\n{tag} OK selected\r\n"
                 ),
                 "UID" if fields[2] == "SEARCH" => {
                     format!("{found}{tag} {answer}\r\n")
@@ -1920,7 +1922,7 @@ async fn a_draft_written_on_here_outlives_its_copy_on_the_server() {
 }
 
 async fn a_draft_loses_its_copy(thrown_away: bool) {
-    let (port, server) = server_answering_search("OK searched", "* SEARCH 44\r\n").await;
+    let (port, server) = server_answering_search("OK searched", "* SEARCH 44\r\n", 45).await;
     let (_dir, ctx, config, mut folder) = deleted_mail_context(port).await;
     folder.backfill_cursor = Some(1);
     let headers = [42, 43, 44].map(|uid| deletion_header(uid, false));
@@ -1982,10 +1984,13 @@ async fn a_draft_loses_its_copy(thrown_away: bool) {
 
 /// New mail the server won't search for isn't passed over: the UIDs past
 /// the last one seen wait for a search that answers. Taking the refusal for
-/// "nothing new" skipped them for good (#939).
+/// "nothing new" skipped them for good (#939). Only more UIDs than are asked
+/// for as they are take a search.
 #[tokio::test]
 async fn a_refused_search_for_new_mail_skips_none() {
-    let (port, server) = refusing_search_server().await;
+    let next = 43 + UNSEARCHED_MOST + 1;
+    let refusal = "NO [SERVERBUG] Internal error occurred";
+    let (port, server) = server_answering_search(refusal, "", next).await;
     let (_dir, ctx, config, folder) = deleted_mail_context(port).await;
     store_headers(
         &ctx,
@@ -6409,8 +6414,17 @@ async fn a_check_that_was_cut_short_keeps_no_mail_from_the_next() {
             account.check().await.unwrap();
             account.check().await.unwrap();
 
-            account.server().put("INBOX", "second", "");
-            account.server().put("Lists", "third", "");
+            // A few come without a search.
+            let more = if command == "SEARCH " {
+                UNSEARCHED_MOST
+            } else {
+                0
+            };
+            for number in 0..=more {
+                let mut server = account.server();
+                server.put("INBOX", &format!("second{number}"), "");
+                server.put("Lists", &format!("third{number}"), "");
+            }
             account.server().cut_at = Some((command, time));
             let cut = account.check().await.is_err();
             assert!(cut || (command, time) == ("LIST ", 2), "{command} {time}");
