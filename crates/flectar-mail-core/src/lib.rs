@@ -14292,9 +14292,9 @@ impl Core {
                         args.starts_at,
                         args.all_day,
                     );
-                    // Retarget every edit and deletion that waits, goes up now or
-                    // failed, not just the
-                    // occurrence from which the user opened the series.
+                    // Retarget every edit and deletion that waits, goes up now
+                    // or failed, not just the occurrence from which the user
+                    // opened the series.
                     let open = repo::actions::open_occurrences(&tx, event_id)?;
                     let old_length = before.ends_at.map(|end| end - before.starts_at);
                     let new_length = args.ends_at.map(|end| end - args.starts_at);

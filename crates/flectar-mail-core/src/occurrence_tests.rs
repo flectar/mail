@@ -686,45 +686,50 @@ async fn kept_apart(core: &Core) -> Vec<(String, i64)> {
 }
 
 /// The organizer can cancel a date with an entry of its own rather than leave
-/// it out of the series. A change of it made here meanwhile is kept too.
+/// it out of the series, or the whole series. A change of the date made here
+/// meanwhile is kept too.
 #[tokio::test]
 async fn a_change_of_a_date_cancelled_on_its_own_is_kept() {
-    let (_tmp, core) = core().await;
-    let id = made_here(&core, "/cal/planning.ics", planning("", "")).await;
-    let second = at(9, 9, 0);
-    let edit = planning_edit(id, second, "Planning (long)", second, second + HOUR);
-    core.update_event(edit).await.unwrap();
-    let cancelled = planning(
+    let own = planning(
         "",
         "BEGIN:VEVENT\r\nUID:planning@test\r\nSEQUENCE:2\r\nRECURRENCE-ID:20261109T090000Z\r\n\
          DTSTART:20261109T090000Z\r\nDTEND:20261109T100000Z\r\nSUMMARY:Called off\r\n\
          STATUS:CANCELLED\r\nEND:VEVENT\r\n",
     );
-    core.calendar_db
-        .write(move |conn| repo::calendar::set_server_copy(conn, id, Some("\"v2\""), &cancelled))
-        .await
-        .unwrap();
-    for ended in [true, false] {
-        let any = caldav::gone_dates::keep(&core.calendar_db, &core.bus, 1).await;
-        assert_eq!(any.unwrap(), ended);
-        assert_eq!(
-            kept_apart(&core).await,
-            [("Planning (long) (conflict copy)".to_owned(), second)]
+    for cancelled in [own, planning("STATUS:CANCELLED\r\n", "")] {
+        let (_tmp, core) = core().await;
+        let id = made_here(&core, "/cal/planning.ics", planning("", "")).await;
+        let second = at(9, 9, 0);
+        let edit = planning_edit(id, second, "Planning (long)", second, second + HOUR);
+        core.update_event(edit).await.unwrap();
+        core.calendar_db
+            .write(move |conn| {
+                repo::calendar::set_server_copy(conn, id, Some("\"v2\""), &cancelled)
+            })
+            .await
+            .unwrap();
+        for ended in [true, false] {
+            let any = caldav::gone_dates::keep(&core.calendar_db, &core.bus, 1).await;
+            assert_eq!(any.unwrap(), ended);
+            assert_eq!(
+                kept_apart(&core).await,
+                [("Planning (long) (conflict copy)".to_owned(), second)]
+            );
+        }
+        let raw = core
+            .calendar_db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT ical_raw FROM calendar_events WHERE calendar_id IS NULL",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert!(
+            !raw.contains("CANCELLED") && raw.contains("LOCATION:Room 1"),
+            "{raw}"
         );
     }
-    let raw = core
-        .calendar_db
-        .read(|conn| {
-            Ok(conn.query_row(
-                "SELECT ical_raw FROM calendar_events WHERE calendar_id IS NULL",
-                [],
-                |row| row.get::<_, String>(0),
-            )?)
-        })
-        .await
-        .unwrap();
-    assert!(
-        !raw.contains("CANCELLED") && raw.contains("LOCATION:Room 1"),
-        "{raw}"
-    );
 }

@@ -540,10 +540,12 @@ fn occurrence_at(
 
 /// Whether the occurrence `original` names of the repeating event `uid` in
 /// `raw` was cancelled by a VEVENT of its own, as an organizer cancels one
-/// (RFC 5546 §3.2.5) in a copy that doesn't leave it out.
+/// (RFC 5546 §3.2.5) in a copy that doesn't leave it out, or without one
+/// along with the whole series.
 pub(crate) fn occurrence_cancelled(raw: &str, uid: &str, original: i64) -> bool {
     let parts = CalendarParts::parse(raw);
     occurrence_index(&parts, &parts.zones(), uid, original)
+        .or_else(|| series_index(&parts, uid))
         .is_some_and(|index| parts.components[index].own_lines().any(cancels))
 }
 
@@ -554,7 +556,7 @@ fn cancels(line: &str) -> bool {
 }
 
 /// Whether the repeating event `uid` in `raw` has the occurrence `original`
-/// names, and it wasn't cancelled on its own.
+/// names, and it wasn't cancelled.
 pub(crate) fn occurrence_stands(raw: &str, uid: &str, original: i64) -> bool {
     occurrence_read(raw, uid, original).is_some() && !occurrence_cancelled(raw, uid, original)
 }
@@ -562,9 +564,9 @@ pub(crate) fn occurrence_stands(raw: &str, uid: &str, original: i64) -> bool {
 /// `raw`, a copy of the repeating event `uid` that no longer has the
 /// occurrence `original` names, with a VEVENT for it all the same, made from
 /// the series' at `stamp_ms`. `whole_day`: whether it was one as the series
-/// had it then, which its start tells when that isn't known. None when the
-/// series is the other now, as its length and the day it was on in the
-/// series' time zone aren't known.
+/// had it then. None when the series is the other now, as its length and the
+/// day it was on in the series' time zone aren't known. When that wasn't
+/// noted, only a start that no whole day has tells the two apart.
 pub(crate) fn with_lost_occurrence(
     raw: &str,
     uid: &str,
@@ -572,8 +574,6 @@ pub(crate) fn with_lost_occurrence(
     whole_day: Option<bool>,
     stamp_ms: i64,
 ) -> Option<String> {
-    // Whole days start at midnight UTC here.
-    let whole_day = whole_day.unwrap_or(original.rem_euclid(86_400_000) == 0);
     let mut parts = CalendarParts::parse(raw);
     let zones = parts.zones();
     // The one that cancels it.
@@ -581,7 +581,11 @@ pub(crate) fn with_lost_occurrence(
         parts.components.remove(index);
     }
     let master = series_index(&parts, uid)?;
-    let series = read_alone(&parts, master, false).filter(|now| now.all_day == whole_day)?;
+    let series = read_alone(&parts, master, false).filter(|now| match whole_day {
+        Some(whole_day) => now.all_day == whole_day,
+        // Whole days start at midnight UTC here.
+        None => !now.all_day || original.rem_euclid(86_400_000) == 0,
+    })?;
     let mut own = occurrence_component(&parts.components[master], &series, original, stamp_ms);
     own.lines.retain(|line| !cancels(line));
     parts.components.insert(master + 1, own);
