@@ -7,7 +7,12 @@ use crate::{
     models::Address,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::PathBuf, process::Stdio, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const MAX_CRYPTO_BYTES: usize = 100 * 1024 * 1024;
@@ -73,6 +78,16 @@ pub struct Gpg {
 }
 impl Gpg {
     async fn run(&self, args: &[String], input: Option<&[u8]>) -> Result<(Vec<u8>, String)> {
+        let flatpak = cfg!(target_os = "linux") && Path::new("/.flatpak-info").exists();
+        self.run_where(flatpak, args, input).await
+    }
+
+    async fn run_where(
+        &self,
+        flatpak: bool,
+        args: &[String],
+        input: Option<&[u8]>,
+    ) -> Result<(Vec<u8>, String)> {
         if cfg!(mobile) {
             return Err(error("OpenPGP requires desktop GnuPG"));
         }
@@ -81,6 +96,13 @@ impl Gpg {
         }
         let mut call = self.call(true, args, input).await?;
         if matches!(&call, Call::Failed(status) if no_home(status)) {
+            // A folder made in the Flatpak's sandbox goes when the app closes,
+            // with the keys in it.
+            if flatpak {
+                return Err(error(
+                    "The Flatpak can't reach your GnuPG keys. Use another package of the app for OpenPGP",
+                ));
+            }
             // GnuPG makes its folder the first time it runs, but never with
             // --no-options. Without the folder there are no options yet.
             self.call(false, &["--list-keys".into()], None).await?;
@@ -1255,7 +1277,7 @@ mod tests {
         let gpg = Gpg {
             home: Some(home.clone()),
         };
-        let keys = gpg.run(&list_keys_args(), None).await;
+        let keys = gpg.run_where(false, &list_keys_args(), None).await;
         let _ = std::process::Command::new("gpgconf")
             .arg("--homedir")
             .arg(&home)
@@ -1264,6 +1286,21 @@ mod tests {
         // A line on the trust database can stand there without any key.
         assert!(!String::from_utf8(keys.unwrap().0).unwrap().contains("pub:"));
         assert!(home.is_dir());
+    }
+
+    /// The sandbox forgets the folder when the app closes.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_flatpak_makes_no_folder_of_gnupg() {
+        let parent = tempfile::tempdir().unwrap();
+        let home = parent.path().join(".gnupg");
+        let gpg = Gpg {
+            home: Some(home.clone()),
+        };
+        let refused = gpg.run_where(true, &list_keys_args(), None).await;
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("The Flatpak can't reach"), "{refused}");
+        assert!(!home.exists());
     }
 
     /// GnuPG makes only a folder of its usual name.
@@ -1275,7 +1312,7 @@ mod tests {
         let gpg = Gpg {
             home: Some(home.clone()),
         };
-        let refused = gpg.run(&list_keys_args(), None).await;
+        let refused = gpg.run_where(false, &list_keys_args(), None).await;
         let refused = refused.unwrap_err().to_string();
         assert!(refused.contains("GnuPG has no folder"), "{refused}");
         assert!(!home.exists());
