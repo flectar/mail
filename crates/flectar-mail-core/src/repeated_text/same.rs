@@ -7,6 +7,7 @@
 use super::words::{ComparedText, PICTURE};
 use crate::link_safety::unwrapped;
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::ops::Range;
 use url::Url;
 
@@ -31,43 +32,111 @@ pub(super) enum Kind {
 pub(super) struct Word {
     kind: Kind,
     place: Range<usize>,
+    /// The address that it is, as [`address`] has it.
+    address: Box<str>,
     /// It begins a line or a cell, or stands behind quote marks that do.
     begins_line: bool,
 }
 
-/// Signs that programs add, change or leave out beside letters. A question mark,
-/// a full stop, a comma and brackets are none of them.
+/// Signs that programs can write otherwise. A question mark, a full stop, a
+/// comma and round brackets are none of them.
 fn is_loose(c: char) -> bool {
-    matches!(
-        c,
-        '"' | '\''
-            | '`'
-            | '*'
-            | '-'
-            | '/'
-            | '<'
-            | '>'
-            | '['
-            | ']'
-            | '_'
-            | '|'
-            | '„'
-            | '‚'
-            | '«'
-            | '»'
-            | '‹'
-            | '›'
-            | '•'
-            | '·'
-    )
+    is_quotation_mark(c)
+        || is_emphasis(c)
+        || is_bullet(c)
+        || matches!(c, '-' | '/' | '<' | '>' | '[' | ']' | '|')
 }
 
-/// Whether one of those stands within a word or belongs to a number.
-fn is_of_word(before: Option<char>, sign: char, after: Option<char>) -> bool {
-    let letter = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-    letter(after)
-        && (letter(before)
-            || matches!(sign, '-' | '<' | '>') && after.is_some_and(char::is_numeric))
+fn is_quotation_mark(c: char) -> bool {
+    matches!(c, '"' | '\'' | '`' | '„' | '‚' | '«' | '»' | '‹' | '›')
+}
+
+/// What programs write around bold and underlined words in plain text.
+fn is_emphasis(c: char) -> bool {
+    matches!(c, '*' | '_')
+}
+
+fn is_bullet(c: char) -> bool {
+    matches!(c, '•' | '·')
+}
+
+/// Whether the sign at `at` can change what is said, so that a quote without
+/// it says something else. Only where programs put one doesn't it: a quotation
+/// mark around letters, a pair of stars or lines around words (`emphasis`),
+/// and the sign before an item. In doubt it counts.
+fn counts(piece: &[char], at: usize, emphasis: bool) -> bool {
+    let sign = piece[at];
+    let (before, after) = (&piece[..at], &piece[at + 1..]);
+    let is_letter = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric());
+    if !is_loose(sign) || is_letter(before.last()) && is_letter(after.first()) {
+        return true;
+    }
+    if is_emphasis(sign) {
+        return !emphasis;
+    }
+    if is_bullet(sign) {
+        return !before.is_empty() || !after.first().is_some_and(|c| c.is_alphabetic());
+    }
+    if !is_quotation_mark(sign) {
+        return true;
+    }
+    let is_mark = |c: &&char| is_quotation_mark(**c) || is_emphasis(**c);
+    let last = before.iter().rev().find(|c| !is_mark(c));
+    let next = after.iter().find(|c| !is_mark(c));
+    // Feet, inches and minutes, or a name with a mark of its own.
+    let mut word = before.iter().rev().skip_while(is_mark);
+    let letters = word.by_ref().take_while(|c| c.is_alphanumeric()).count();
+    if last.is_some_and(|c| c.is_numeric()) || letters == 1 {
+        let opens = |c: &char| {
+            *c == sign
+                || matches!(
+                    (*c, sign),
+                    ('„', '"') | ('‚', '\'') | ('«', '»') | ('»', '«') | ('‹', '›') | ('›', '‹')
+                )
+        };
+        return !before
+            .iter()
+            .take_while(|c| !c.is_alphanumeric())
+            .any(opens);
+    }
+    let is_plain = |c: &char| c.is_alphanumeric() || ".,;:!?(){}。、，；：！？（）".contains(*c);
+    [last, next].into_iter().flatten().any(|c| !is_plain(c))
+}
+
+/// Where the signs stand that open and close bold or underlined words, both in
+/// the same line or the second in the next one, as programs break lines.
+fn emphasis(text: &ComparedText) -> HashSet<usize> {
+    let mut paired = HashSet::new();
+    let mut opened = [const { (0, Vec::new()) }; 2];
+    let mut ends = text.line_ends.iter().copied().peekable();
+    let (mut from, mut line) = (0, 0);
+    for piece in text.text.split(' ') {
+        while ends.next_if(|&end| end <= from).is_some() {
+            line += 1;
+        }
+        let is_letter = |c: char| c.is_alphanumeric();
+        if let (Some(first), Some(last)) = (piece.find(is_letter), piece.rfind(is_letter)) {
+            for (mark, (opened_in, open)) in ['*', '_'].into_iter().zip(&mut opened) {
+                let places = |range: Range<usize>| {
+                    let start = from + range.start;
+                    let marks = piece[range].match_indices(mark);
+                    marks.map(|(at, _)| start + at).collect::<Vec<_>>()
+                };
+                let (opens, closes) = (places(0..first), places(last..piece.len()));
+                if !opens.is_empty() {
+                    (*opened_in, *open) = (line, opens);
+                }
+                if !closes.is_empty() {
+                    let open = std::mem::take(open);
+                    if open.len() == closes.len() && line <= *opened_in + 1 {
+                        paired.extend(open.into_iter().chain(closes));
+                    }
+                }
+            }
+        }
+        from += piece.len() + 1;
+    }
+    paired
 }
 
 fn is_address(piece: &str) -> bool {
@@ -97,33 +166,40 @@ pub(super) fn address(written: &str) -> Cow<'_, str> {
 /// The words of a message, in order.
 pub(super) fn words(text: &ComparedText) -> Vec<Word> {
     let written = text.text.as_str();
+    let paired = emphasis(text);
     let mut all = Vec::new();
     let mut from = 0;
     for piece in written.split(' ') {
         let place = from..from + piece.len();
         from = place.end + 1;
         if !is_address(piece) {
-            add(&mut all, written, place);
+            add(&mut all, written, &paired, place);
             continue;
         }
         // Some programs write it right behind the words of its link.
         let edge = |c: char| matches!(c, '<' | '>' | '[' | ']' | '"');
         let mut at = place.start;
+        let mut other = at;
         for part in piece.split_inclusive(edge) {
             let inner = part.trim_end_matches(edge);
             let start = at + inner.len() - inner.trim_start_matches(is_loose).len();
             let end = at + inner.trim_end_matches(is_loose).len();
+            at += part.len();
             if is_address(inner) && start < end {
+                // Without the sign that opens the address.
+                let words = written[other..start].strip_suffix(edge);
+                let words = words.unwrap_or(&written[other..start]);
+                add_beside(&mut all, written, &paired, other..other + words.len());
                 all.push(Word {
                     kind: Kind::Address,
                     place: start..end,
+                    address: address(&written[start..end]).into(),
                     begins_line: false,
                 });
-            } else {
-                add(&mut all, written, at..at + inner.len());
+                other = at;
             }
-            at += part.len();
         }
+        add_beside(&mut all, written, &paired, other..place.end);
     }
     let mut ends = text.line_ends.iter().copied().peekable();
     let mut before = 0;
@@ -143,13 +219,21 @@ pub(super) fn words(text: &ComparedText) -> Vec<Word> {
     all
 }
 
+/// The words beside an address in the same piece.
+fn add_beside(all: &mut Vec<Word>, text: &str, paired: &HashSet<usize>, place: Range<usize>) {
+    if !text[place.clone()].chars().all(is_loose) {
+        add(all, text, paired, place);
+    }
+}
+
 /// The words in a piece without white space or an address.
-fn add(all: &mut Vec<Word>, text: &str, place: Range<usize>) {
+fn add(all: &mut Vec<Word>, text: &str, paired: &HashSet<usize>, place: Range<usize>) {
     let piece = &text[place.clone()];
     let mut push = |kind, place| {
         all.push(Word {
             kind,
             place,
+            address: Box::default(),
             begins_line: false,
         });
     };
@@ -158,12 +242,10 @@ fn add(all: &mut Vec<Word>, text: &str, place: Range<usize>) {
         return;
     }
     let mut start = None;
-    let mut before = None;
-    let mut chars = piece.char_indices().peekable();
-    while let Some((at, c)) = chars.next() {
+    let signs: Vec<char> = piece.chars().collect();
+    for (index, (at, c)) in piece.char_indices().enumerate() {
         let at = place.start + at;
-        let after = chars.peek().map(|&(_, c)| c);
-        if c != PICTURE && (!is_loose(c) || is_of_word(before, c, after)) {
+        if c != PICTURE && counts(&signs, index, paired.contains(&at)) {
             start.get_or_insert(at);
         } else if let Some(start) = start.take() {
             push(Kind::Letters, start..at);
@@ -171,7 +253,6 @@ fn add(all: &mut Vec<Word>, text: &str, place: Range<usize>) {
         if c == PICTURE {
             push(Kind::Picture, at..at + c.len_utf8());
         }
-        before = Some(c);
     }
     if let Some(start) = start {
         push(Kind::Letters, start..place.end);
@@ -212,18 +293,45 @@ impl<'a> Words<'a> {
         self.all.get(index).is_some_and(|word| word.kind == kind)
     }
 
-    /// Whether this address stands in the message or behind its words.
-    pub(super) fn knows(&self, sought: &str) -> bool {
-        let sought = address(sought);
-        self.text.links.iter().any(|(_, link)| **link == *sought)
-            || (0..self.all.len())
-                .any(|index| self.is(index, Kind::Address) && address(self.at(index)) == sought)
+    /// The address that this word is, or nothing.
+    pub(super) fn address(&self, index: usize) -> &'a str {
+        self.all.get(index).map_or("", |word| &word.address)
+    }
+
+    /// The addresses in the message and behind its words.
+    pub(super) fn addresses(&self) -> HashSet<&'a str> {
+        let links = self.text.links.iter().map(|(_, link)| &**link);
+        let words = self.all.iter().map(|word| &*word.address);
+        links.chain(words.filter(|word| !word.is_empty())).collect()
+    }
+
+    /// Where the lines of plain text begin as they are written.
+    pub(super) fn written_lines(&self) -> &'a [usize] {
+        &self.text.written_lines
+    }
+
+    /// Whether the line at `place` is one that programs put above a message.
+    pub(super) fn is_above_message(&self, place: usize) -> bool {
+        self.text.is_above_message(place)
+    }
+
+    /// Where this word begins.
+    pub(super) fn place(&self, index: usize) -> usize {
+        self.all.get(index).map_or(0, |word| word.place.start)
+    }
+
+    /// The words above its quote, without those in it.
+    pub(super) fn above_quote(self) -> Self {
+        let quote = self.text.quotes().next().unwrap_or(usize::MAX);
+        let all = &self.all[..self.from(quote)];
+        Self { all, ..self }
     }
 
     /// Whether it stands beside this word, or behind the words there. Two
     /// addresses that changed places are no longer the same.
     fn knows_at(&self, index: usize, sought: &str) -> bool {
-        let sought = address(sought);
+        // More links than that hold no words.
+        const MOST_LINKS: usize = 16;
         let beside = index.saturating_sub(1)..=index.min(self.all.len().saturating_sub(1));
         let (Some(first), Some(last)) =
             (self.all.get(*beside.start()), self.all.get(*beside.end()))
@@ -231,11 +339,16 @@ impl<'a> Words<'a> {
             return false;
         };
         let (from, to) = (first.place.start, last.place.end);
-        let mut links = self.text.links.iter();
-        links.any(|(link, page)| **page == *sought && link.start <= to && link.end >= from)
+        let links = &self.text.links;
+        let links = &links[..links.partition_point(|(link, _)| link.start <= to)];
+        links
+            .iter()
+            .rev()
+            .take(MOST_LINKS)
+            .any(|(link, page)| **page == *sought && link.end >= from)
             || beside
                 .into_iter()
-                .any(|index| self.is(index, Kind::Address) && address(self.at(index)) == sought)
+                .any(|index| self.address(index) == sought)
     }
 
     /// Whether signs begin a line there that mark it as quoted.
@@ -246,19 +359,28 @@ impl<'a> Words<'a> {
     }
 
     /// Whether a sign begins a line there as it does before an item.
-    pub(super) fn is_bullet(&self, index: usize) -> bool {
+    fn is_bullet(&self, index: usize) -> bool {
         self.is(index, Kind::Signs)
             && self.all[index].begins_line
             && self.at(index).chars().all(|c| "-*•·".contains(c))
+    }
+
+    /// Whether these are only signs that stand before an item, or rule off
+    /// what follows.
+    pub(super) fn is_rule(&self, index: usize) -> bool {
+        self.is(index, Kind::Signs) && self.at(index).chars().all(|c| "-*•·_".contains(c))
     }
 
     /// Whether a quote says the same without this: a picture, the sign before
     /// an item, or an address that it has at its word `at` in another way.
     fn can_be_left_out(&self, index: usize, quote: &Self, at: usize) -> bool {
         self.all.get(index).is_some_and(|word| match word.kind {
-            Kind::Address => quote.knows_at(at, self.at(index)),
+            Kind::Address => quote.knows_at(at, self.address(index)),
             Kind::Picture => true,
-            Kind::Signs => self.is_bullet(index),
+            // Before a number it can be a minus.
+            Kind::Signs => {
+                self.is_bullet(index) && self.at(index + 1).starts_with(char::is_alphabetic)
+            }
             Kind::Letters => false,
         })
     }
@@ -406,7 +528,7 @@ fn follow(
                         own.text.picture_at(word.place.start),
                         earlier.text.picture_at(other.place.start),
                     ),
-                    Kind::Address => address(own.at(at)) == address(earlier.at(there)),
+                    Kind::Address => own.address(at) == earlier.address(there),
                     Kind::Letters | Kind::Signs => own.at(at) == earlier.at(there),
                 }
         });
@@ -419,7 +541,7 @@ fn follow(
             same.earlier.push(earlier.all[there].place.clone());
             (at, there) = (at + 1, there + 1);
         } else if marked && own.is_quote_mark(at)
-            || word.kind == Kind::Address && earlier.knows_at(there, own.at(at))
+            || word.kind == Kind::Address && earlier.knows_at(there, own.address(at))
         {
             at += 1;
         } else if earlier.can_be_left_out(there, own, at) {

@@ -141,7 +141,7 @@ pub struct RepeatedEnd {
     /// The messages it quotes.
     pub messages: Vec<Quoted>,
     /// The conversation in which there is no such message.
-    pub missing_in: Option<MessagesBefore>,
+    pub missing_in: Option<OtherMessages>,
     /// The look that the app compared both in, in its own terms.
     pub look: u64,
     /// The body that ends so, as the app shows it, in its own terms.
@@ -154,11 +154,12 @@ impl RepeatedEnd {
     }
 }
 
-/// The messages of a conversation before one of them, as they were.
+/// The messages of a conversation beside one of them, as they were.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MessagesBefore {
+pub struct OtherMessages {
     thread_id: i64,
-    date: i64,
+    /// The one that isn't among them.
+    message: i64,
     /// Tells its messages from others.
     number: u64,
 }
@@ -283,7 +284,7 @@ pub struct QuotedMessages {
     pub others: Vec<(bool, QuotedEnd)>,
     /// The messages that these have with changes.
     pub changed: Vec<Quoted>,
-    pub missing_in: Option<MessagesBefore>,
+    pub missing_in: Option<OtherMessages>,
 }
 
 /// One version of the message, with what is compared of it.
@@ -308,6 +309,7 @@ impl Version {
             self.text.has_attribution(start)
                 && !self.text.begins_with_header(start)
                 && !self.text.can_hold_answers(start)
+                && !self.text.has_marked_words(start)
         })
     }
 }
@@ -342,13 +344,17 @@ impl Shown {
         }
     }
 
-    /// Only looks whether the message has to do with a quote here.
-    fn compare_other(&mut self, earlier: &Body) {
-        let Some(text) = earlier.shown().and_then(Written::words) else {
+    /// Only looks whether the message has to do with a quote here. One that is
+    /// `later` can quote the same message.
+    fn compare_other(&mut self, other: &Body, later: bool) {
+        let Some(text) = other.shown().and_then(Written::words) else {
             return;
         };
         let words = same::words(&text);
-        let other = same::Words::new(&text, &words);
+        let mut other = same::Words::new(&text, &words);
+        if later {
+            other = other.above_quote();
+        }
         for version in self.versions.iter_mut().filter(|version| version.missing) {
             let own = same::Words::new(&version.text, &version.words);
             version.missing = version
@@ -370,10 +376,12 @@ impl Shown {
             if self.found.iter().any(|found| found.plain == plain) {
                 continue;
             }
-            // Pictures that are only named here can be any.
+            // Pictures that are only named here can be any. The words that
+            // stand for one can be left out.
             let same_picture = |one, two| {
-                let (one, two) = (own.picture(one), text.picture(two));
-                one == two && !one.is_empty() && !one.starts_with("cid:")
+                let ((one, words), (two, others)) = (own.picture(one), text.picture(two));
+                let same_words = words.is_empty() || words == others;
+                one == two && same_words && !one.is_empty() && !one.starts_with("cid:")
             };
             let compared = same::Words::new(own, &version.words);
             let found = own.quotes().take(MOST_QUOTES).find_map(|start| {
@@ -414,9 +422,9 @@ impl Shown {
         }
     }
 
-    /// What was found, with what none of the messages `before` has, where all
-    /// of them were compared.
-    fn finish(mut self, before: Option<MessagesBefore>) -> QuotedMessages {
+    /// What was found, with what none of the `others` has, where all of them
+    /// were compared.
+    fn finish(mut self, others: Option<OtherMessages>) -> QuotedMessages {
         let mut quoted = QuotedMessages::default();
         for version in &self.versions {
             let candidate = self
@@ -443,9 +451,9 @@ impl Shown {
             } else if candidate.is_none()
                 && version.missing
                 && version.is_of_a_message()
-                && before.is_some()
+                && others.is_some()
             {
-                quoted.missing_in = before;
+                quoted.missing_in = others;
                 Quotes::NotHere
             } else {
                 continue;
@@ -537,38 +545,39 @@ fn lower(email: &str) -> String {
     email.trim().to_lowercase()
 }
 
-/// The messages of a conversation before another one.
+/// The messages of a conversation that another one may quote.
 struct EarlierMessages {
     /// Those that may be quoted, the newest first, and no more than may be
     /// read.
     quoted: Vec<i64>,
-    others: Vec<i64>,
+    /// The rest, and whether each is later. A clock can have been ahead.
+    others: Vec<(i64, bool)>,
     /// All of them, where each is on this device and can be read.
-    all: Option<MessagesBefore>,
+    all: Option<OtherMessages>,
 }
 
-/// The number of the messages in a conversation before `date`, and what tells
-/// them from others. Another one can come later, or its body.
-fn messages_before(
+/// The number of the messages in a conversation beside `message`, and what
+/// tells them from others. Another one can come later, or its body.
+fn other_messages(
     conn: &Connection,
     thread_id: i64,
-    date: i64,
-) -> Result<(usize, MessagesBefore)> {
+    message: i64,
+) -> Result<(usize, OtherMessages)> {
     let messages = conn
         .prepare_cached(
             "SELECT id, body_state = 'cached' FROM messages
-             WHERE thread_id = ?1 AND date < ?2 AND is_draft = 0 ORDER BY id",
+             WHERE thread_id = ?1 AND id <> ?2 AND is_draft = 0 ORDER BY id",
         )?
-        .query_map([thread_id, date], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .query_map([thread_id, message], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<Vec<(i64, bool)>>>()?;
     let mut hasher = DefaultHasher::new();
     messages.hash(&mut hasher);
-    let before = MessagesBefore {
+    let others = OtherMessages {
         thread_id,
-        date,
+        message,
         number: hasher.finish(),
     };
-    Ok((messages.len(), before))
+    Ok((messages.len(), others))
 }
 
 /// The earlier messages of the conversation, and which of them `recipients`
@@ -577,6 +586,7 @@ fn messages_before(
 fn earlier_messages(
     conn: &Connection,
     thread_id: i64,
+    message: i64,
     date: i64,
     recipients: &HashSet<String>,
 ) -> Result<EarlierMessages> {
@@ -587,39 +597,38 @@ fn earlier_messages(
             .map(|address| lower(&address.email))
             .collect()
     };
-    let mut statement = conn.prepare_cached(
-        "SELECT m.id, m.from_addr, m.reply_to, m.to_json, m.cc_json,
+    let read = |later: bool| {
+        let (which, order) = if later { (">=", "ASC") } else { ("<", "DESC") };
+        let mut statement = conn.prepare_cached(&format!(
+            "SELECT m.id, m.from_addr, m.reply_to, m.to_json, m.cc_json,
                 m.list_unsubscribe IS NOT NULL,
                 COALESCE(octet_length(b.html_body), 0) + COALESCE(octet_length(b.text_body), 0)
          FROM messages m JOIN message_bodies b ON b.message_id = m.id
-         WHERE m.thread_id = ?1 AND m.date < ?2 AND m.is_draft = 0 AND m.body_state = 'cached'
+         WHERE m.thread_id = ?1 AND m.date {which} ?2 AND m.id <> ?4 AND m.is_draft = 0
+           AND m.body_state = 'cached'
            AND NOT EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = 'spam')
            AND NOT EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
                            WHERE mf.message_id = m.id AND f.role = 'spam')
-         ORDER BY m.date DESC, m.id DESC LIMIT ?3",
-    )?;
-    let earlier = statement
-        .query_map(params![thread_id, date, EARLIER_MESSAGES], |row| {
-            let mut to = addresses(row.get(3)?);
-            to.extend(addresses(row.get(4)?));
-            Ok(Earlier {
-                id: row.get(0)?,
-                from: lower(&row.get::<_, Option<String>>(1)?.unwrap_or_default()),
-                reply_to: addresses(row.get(2)?),
-                recipients: to,
-                from_list: row.get(5)?,
-                bytes: usize::try_from(row.get::<_, i64>(6)?).unwrap_or(usize::MAX),
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let (count, all) = messages_before(conn, thread_id, date)?;
-    if earlier.is_empty() {
-        return Ok(EarlierMessages {
-            quoted: Vec::new(),
-            others: Vec::new(),
-            all: (count == 0).then_some(all),
-        });
-    }
+         ORDER BY m.date {order}, m.id {order} LIMIT ?3",
+        ))?;
+        let messages = statement
+            .query_map(params![thread_id, date, EARLIER_MESSAGES, message], |row| {
+                let mut to = addresses(row.get(3)?);
+                to.extend(addresses(row.get(4)?));
+                Ok(Earlier {
+                    id: row.get(0)?,
+                    from: lower(&row.get::<_, Option<String>>(1)?.unwrap_or_default()),
+                    reply_to: addresses(row.get(2)?),
+                    recipients: to,
+                    from_list: row.get(5)?,
+                    bytes: usize::try_from(row.get::<_, i64>(6)?).unwrap_or(usize::MAX),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok::<_, crate::error::CoreError>(messages)
+    };
+    let (earlier, later) = (read(false)?, read(true)?);
+    let (count, all) = other_messages(conn, thread_id, message)?;
     let writers: HashSet<String> = earlier
         .iter()
         .filter_map(|message| message.author().map(str::to_owned))
@@ -637,13 +646,15 @@ fn earlier_messages(
         .take(EARLIER_BODIES)
         .map(|message| message.id)
         .collect();
-    let bytes = earlier
-        .iter()
-        .fold(0_usize, |all, message| all.saturating_add(message.bytes));
-    let others = earlier.iter().map(|message| message.id);
+    let both = || earlier.iter().chain(&later);
+    let bytes = both().fold(0_usize, |all, message| all.saturating_add(message.bytes));
+    let others = both()
+        .enumerate()
+        .map(|(index, message)| (message.id, index >= earlier.len()))
+        .filter(|(id, _)| !quoted.contains(id));
     Ok(EarlierMessages {
-        others: others.filter(|id| !quoted.contains(id)).collect(),
-        all: (count == earlier.len() && bytes <= MOST_BYTES).then_some(all),
+        others: others.collect(),
+        all: (count == both().count() && bytes <= MOST_BYTES).then_some(all),
         quoted,
     })
 }
@@ -666,6 +677,7 @@ fn stored_body(conn: &Connection, message_id: i64) -> Result<Option<Body>> {
 /// A message whose end may repeat an earlier one, from
 /// [`ReplyBody::of`].
 pub struct ReplyBody {
+    id: i64,
     thread_id: i64,
     date: i64,
     recipients: HashSet<String>,
@@ -692,6 +704,7 @@ impl ReplyBody {
             && !is_forward_subject(&message.subject)
             && may_quote(body.text.as_deref(), body.html.as_deref());
         quotes.then(|| Self {
+            id: message.id,
             thread_id: message.thread_id,
             date: message.date,
             answers: has_reply_prefix(&message.subject),
@@ -759,10 +772,10 @@ impl Core {
     }
 
     /// Whether the conversation still has the messages that it had.
-    pub async fn is_as_before(&self, before: MessagesBefore) -> bool {
+    pub async fn is_as_before(&self, before: OtherMessages) -> bool {
         let now = self
             .db
-            .read(move |conn| messages_before(conn, before.thread_id, before.date))
+            .read(move |conn| other_messages(conn, before.thread_id, before.message))
             .await;
         now.is_ok_and(|(_, now)| now == before)
     }
@@ -778,6 +791,7 @@ impl Core {
     pub async fn quoted_messages(&self, reply: ReplyBody) -> QuotedMessages {
         let started = Instant::now();
         let ReplyBody {
+            id,
             thread_id,
             date,
             recipients,
@@ -786,14 +800,14 @@ impl Core {
         } = reply;
         let earlier = self
             .db
-            .read(move |conn| earlier_messages(conn, thread_id, date, &recipients))
+            .read(move |conn| earlier_messages(conn, thread_id, id, date, &recipients))
             .await;
         let Ok(earlier) = earlier else {
             return QuotedMessages::default();
         };
         // One that isn't on this device yet can be the one quoted.
-        let mut before = earlier.all.filter(|_| answers);
-        if earlier.quoted.is_empty() && before.is_none() {
+        let mut others = earlier.all.filter(|_| answers);
+        if earlier.quoted.is_empty() && others.is_none() {
             return QuotedMessages::default();
         }
         // Its pictures stand in it, and a stored body only names them.
@@ -806,12 +820,12 @@ impl Core {
         };
         for (compared, id) in earlier.quoted.into_iter().enumerate() {
             if compared > 0 && started.elapsed() > LONGEST_SEARCH {
-                before = None;
+                others = None;
                 break;
             }
             let Ok(Some(mut earlier)) = self.db.read(move |conn| stored_body(conn, id)).await
             else {
-                before = None;
+                others = None;
                 continue;
             };
             let number = earlier.number();
@@ -831,17 +845,17 @@ impl Core {
                 break;
             }
         }
-        for id in earlier.others {
-            if before.is_none() || !shown.can_be_missing() {
+        for (id, later) in earlier.others {
+            if others.is_none() || !shown.can_be_missing() {
                 break;
             }
             let body = self.db.read(move |conn| stored_body(conn, id)).await;
-            let (Ok(Some(earlier)), true) = (body, started.elapsed() < LONGEST_SEARCH) else {
-                before = None;
+            let (Ok(Some(other)), true) = (body, started.elapsed() < LONGEST_SEARCH) else {
+                others = None;
                 break;
             };
             let compared = tokio::task::spawn_blocking(move || {
-                shown.compare_other(&earlier);
+                shown.compare_other(&other, later);
                 shown
             });
             match compared.await {
@@ -849,7 +863,7 @@ impl Core {
                 Err(_) => return QuotedMessages::default(),
             }
         }
-        shown.finish(before)
+        shown.finish(others)
     }
 }
 

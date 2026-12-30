@@ -207,6 +207,24 @@ fn a_picture_that_the_message_did_not_have_is_new() {
     assert_eq!(repeated(&shown, QUESTION), words(QUESTION));
 }
 
+/// They show where the picture isn't loaded.
+#[test]
+fn the_words_of_a_picture_can_be_left_out_and_not_changed() {
+    let message = |words: &str| {
+        format!("<p>Dear Ana,</p><p><img src=\"https://example.com/a.png\"{words}></p><p>Ben</p>")
+    };
+    let [none, one, other] = ["", " alt=\"A garden\"", " alt=\"A river\""].map(message);
+    for (quoted, earlier, is) in [
+        (&none, &none, true),
+        (&one, &one, true),
+        (&none, &one, true),
+        (&one, &none, false),
+        (&other, &one, false),
+    ] {
+        assert_eq!(is_quote_of(quoted, earlier), is, "{quoted}");
+    }
+}
+
 #[test]
 fn the_data_of_a_picture_tells_it_from_others() {
     let message =
@@ -375,6 +393,28 @@ fn changed_numbers_and_signs_are_new() {
         ("1 000", "1000"),
         ("x&lt;5", "x&gt;5"),
         ("re-sent", "resent"),
+        ("$500", "-$500"),
+        ("€500", "-€500"),
+        ("£5", "-£5"),
+        (".5", "-.5"),
+        ("&gt;=5", "&lt;=5"),
+        ("n &gt;= 3", "n &lt;= 3"),
+        ("=&gt;", "="),
+        ("-=", "*="),
+        ("&lt;$500", "&gt;$500"),
+        ("$500", "&lt;$500"),
+        ("x &lt;y", "x &gt;y"),
+        ("6\"", "6'"),
+        ("6", "6\""),
+        ("6", "6'"),
+        ("100", "100-"),
+        ("A", "A-"),
+        ("A", "A'"),
+        ("km", "/km"),
+        ("**p", "p"),
+        ("p", "*p"),
+        ("5", "5*"),
+        ("$5", "$5\""),
         // Reads backwards from there on.
         ("12", "\u{202e}12"),
     ] {
@@ -410,6 +450,9 @@ fn what_programs_change_in_a_quote_is_the_same() {
         ("It is *fine*, really", "It is „fine“, really"),
         ("one two three", "one\n   two&nbsp;three"),
         ("soft hyphens", "soft hy\u{ad}phens\u{200b}\u{feff}"),
+        ("It is \"6\" or \"B\"", "It is „6“ or „B“"),
+        ("*bold words* and _both_", "bold words and both"),
+        ("**bold<br>words** here", "bold<br>words here"),
         ("Yes", "<span style=\"background:white\">Yes</span>"),
         ("Yes", "<font face=\"Arial\">Yes</font>"),
         (
@@ -427,6 +470,77 @@ fn what_programs_change_in_a_quote_is_the_same() {
     ] {
         let message = |value: &str| format!("<p>Dear Ana,</p><p>{value}</p><p>Ben</p>");
         assert!(is_quote_of(&message(after), &message(before)), "{after}");
+    }
+}
+
+/// Not every program writes the sign before an item, and before a number it
+/// can be a minus.
+#[test]
+fn a_sign_before_an_item_is_not_new_and_a_minus_is() {
+    let message = |line: &str| format!("<p>The balance</p><p>{line}</p>");
+    for (line, without, is) in [("- rent", "rent", true), ("- 500", "500", false)] {
+        assert_eq!(is_quote_of(&message(without), &message(line)), is, "{line}");
+        assert!(!is_quote_of(&message(line), &message(without)), "{line}");
+    }
+}
+
+/// Every pair of short texts of these words, signs and addresses is the same
+/// only where nothing but what programs write otherwise tells them apart.
+#[test]
+fn only_what_programs_write_otherwise_is_the_same() {
+    // Each with what is left of it.
+    let pieces = [
+        ("may", "may"),
+        ("\"may\"", "may"),
+        ("*may*", "may"),
+        ("may-", "may-"),
+        ("5", "5"),
+        ("-5", "-5"),
+        ("5-", "5-"),
+        ("$5", "$5"),
+        ("-$5", "-$5"),
+        ("<5", "<5"),
+        (">5", ">5"),
+        (">=5", ">=5"),
+        ("<=5", "<=5"),
+        ("5\"", "5\""),
+        ("5'", "5'"),
+        ("-", "-"),
+        ("ben@example.com", "ben@example.com"),
+        ("<ben@example.com>", "ben@example.com"),
+        ("ana@example.com", "ana@example.com"),
+    ];
+    let ones = pieces.iter().map(|&piece| vec![piece]);
+    let twos = pieces
+        .iter()
+        .flat_map(|&one| pieces.iter().map(move |&two| vec![one, two]));
+    let texts: Vec<_> = std::iter::once(Vec::new())
+        .chain(ones)
+        .chain(twos)
+        .map(|pieces| {
+            let written: Vec<&str> = pieces.iter().map(|&(written, _)| written).collect();
+            let mut left: Vec<&str> = pieces.iter().map(|&(_, left)| left).collect();
+            // One right behind itself is written as a link's address.
+            left.dedup_by(|one, two| one == two && one.contains('@'));
+            (words_of_text(&format!("We {}", written.join(" "))), left)
+        })
+        .collect();
+    let texts: Vec<_> = texts
+        .iter()
+        .map(|(text, left)| (text, same::words(text), left))
+        .collect();
+    for (one, own, left) in &texts {
+        for (other, others, left_there) in &texts {
+            let (own, others) = (same::Words::new(one, own), same::Words::new(other, others));
+            let same = same::same_words(&own, 0, &others, &mut 0, |_, _| true);
+            assert_eq!(
+                same.is_some(),
+                left == left_there,
+                "{} and {}",
+                one.text,
+                other.text
+            );
+        }
     }
 }
 
@@ -756,12 +870,12 @@ fn quotes(shown: &Body, earlier: &[&str]) -> Option<(String, Quotes)> {
     for (id, message) in (1..).zip(earlier) {
         shown.compare(id, 0, html(message));
     }
-    let before = MessagesBefore {
+    let others = OtherMessages {
         thread_id: 1,
-        date: 1,
+        message: 1,
         number: 1,
     };
-    let quoted = shown.finish(Some(before));
+    let quoted = shown.finish(Some(others));
     let (_, end) = quoted.others.into_iter().next()?;
     assert_eq!(quoted.missing_in.is_some(), end.quotes == Quotes::NotHere);
     Some((end.words.to_string(), end.quotes))
@@ -783,8 +897,13 @@ fn a_quote_with_changes_is_known() {
         QUESTION.replace("Wednesday", "Thursday"),
         QUESTION.replace("the station", "station"),
         QUESTION.replace("walk", "walk (or run)"),
-        QUESTION.replace("Hello Ana,", "Hello Ana 👋,"),
-        format!("<p>Caution, this mail came from outside.</p>{QUESTION}"),
+        QUESTION.replace("suit you?", "suit you 👋?"),
+        // What programs write above a message.
+        format!(
+            "<p>---- Original message ----</p>{HEADER}{}",
+            QUESTION.replace("Wednesday", "Thursday")
+        ),
+        format!("{ATTRIBUTION}{}", QUESTION.replace("Wednesday", "Thursday")),
         QUESTION.replace(
             "the station",
             "<a href=\"https://example.com\">https://example.com</a>",
@@ -825,6 +944,13 @@ fn new_lines_in_a_quote_keep_it_open() {
         QUESTION.replace(last, "<p>Ben</p><p>?</p>"),
         QUESTION.replace(last, "<p>Ben</p><p><img src=\"cid:a\"></p>"),
         QUESTION.replace("suit you?", "suit you? I can come on Tuesday only"),
+        // A short one behind a line, and one above the message.
+        QUESTION.replace("from there.", "from there. Yes, gladly"),
+        QUESTION.replace("Hello Ana,", "Hello Ana, yes"),
+        QUESTION.replace("Hello Ana,", "Hello Ana 👋,"),
+        format!("<p>Yes</p>{QUESTION}"),
+        format!("<p>Caution, this mail came from outside.</p>{QUESTION}"),
+        format!("<p>Note: yes</p>{QUESTION}"),
         QUESTION.replace(last, "<p>Ben</p><p>https://example.com/a</p>"),
         // Most of it is new, and the question is here.
         QUESTION.replace(
@@ -833,6 +959,27 @@ fn new_lines_in_a_quote_keep_it_open() {
         ),
     ] {
         assert_eq!(quotes(&quoting(&changed), &[QUESTION]), None, "{changed}");
+    }
+    // In plain text each line is one as it is written.
+    let text = |lines: &str| {
+        plain(&format!(
+            "See below\n\nAm 23.12.2026 um 10:05 schrieb Ben:\n{lines}"
+        ))
+    };
+    let earlier = "<p>Can you come at five on Tuesday?</p><p>We meet at the station.</p>";
+    let quoted = "> Can you come at five on Tuesday?\n> We meet at the station.\n";
+    let changed = quoted.replace("five", "six");
+    let words = "Can you come at six on Tuesday? We meet at the station.".to_owned();
+    assert_eq!(
+        quotes(&text(&changed), &[earlier]),
+        Some((words, Quotes::Changed))
+    );
+    for answered in [
+        quoted.replace("Tuesday?\n", "Tuesday?\n> Yes\n"),
+        quoted.replace("Tuesday?\n", "Tuesday? Yes\n"),
+        quoted.replace("station.\n", "station. Fine\n"),
+    ] {
+        assert_eq!(quotes(&text(&answered), &[earlier]), None, "{answered}");
     }
 }
 
@@ -856,6 +1003,29 @@ fn a_quote_of_no_message_here_is_known() {
     assert_eq!(quotes(&quote(ATTRIBUTION, &headed), &[OTHER]), None);
     let title = "<p>---------- Weitergeleitet ----------:</p>";
     assert_eq!(quotes(&quote(title, QUESTION), &[OTHER]), None);
+    // So do words that look other than the rest.
+    let marked = |words: &str| QUESTION.replace("<b>Tuesday</b>", words);
+    for (words, is_open) in [
+        ("<b>Tuesday</b>", false),
+        ("<span style=\"color:black\">Tuesday</span>", false),
+        (
+            "<a style=\"color:#1155cc\" href=\"https://example.com\">Tuesday</a>",
+            false,
+        ),
+        ("<span style=\"color: rgb(200, 0, 0)\">Tuesday</span>", true),
+        ("<font color=\"#c00000\">Tuesday</font>", true),
+        ("<font color=\"red\">Tuesday</font>", true),
+        (
+            "<span style=\"background-color:#ffff00\">Tuesday</span>",
+            true,
+        ),
+        ("<mark>Tuesday</mark>", true),
+    ] {
+        let quoted = quotes(&quoting(&marked(words)), &[OTHER]);
+        assert_eq!(quoted.is_none(), is_open, "{words}");
+    }
+    let blue = format!("<div style=\"color:#1f497d\">{QUESTION}</div>");
+    assert!(quotes(&quoting(&blue), &[OTHER]).is_some());
     // The answer can stand in it.
     let answered = format!("{QUESTION}<p>Yes, Tuesday.</p>");
     for shown in [
@@ -976,7 +1146,7 @@ impl Conversation {
 
     fn earlier(&self) -> EarlierMessages {
         let reply = self.reply();
-        earlier_messages(&self.conn, reply.0, reply.1, &reply.2).unwrap()
+        earlier_messages(&self.conn, reply.0, self.second, reply.1, &reply.2).unwrap()
     }
 
     /// The bodies compared with the second message's, the first one first.
@@ -1168,6 +1338,21 @@ fn little_is_read() {
     assert!(compared.contains(&conversation.first));
 }
 
+/// A later message can be the one quoted, and can quote the same one.
+#[test]
+fn a_later_message_counts_by_what_stands_above_its_quote() {
+    let missing = |later: &str| {
+        let mut shown = Shown::new(quoting(QUESTION));
+        shown.compare_other(&html(later), true);
+        shown.can_be_missing()
+    };
+    assert!(!missing(QUESTION));
+    assert!(missing(&format!(
+        "<p>Fine</p>{ATTRIBUTION}<blockquote>{QUESTION}</blockquote>"
+    )));
+    assert!(missing(OTHER));
+}
+
 /// Only then can a quote be told to be of none of them.
 #[test]
 fn a_conversation_is_known_where_all_of_it_is_here() {
@@ -1179,7 +1364,7 @@ fn a_conversation_is_known_where_all_of_it_is_here() {
     conversation.set(conversation.first, "from_addr", "mia@example.com");
     let earlier = conversation.earlier();
     assert!(earlier.quoted.is_empty());
-    assert_eq!(earlier.others, [conversation.first]);
+    assert_eq!(earlier.others, [(conversation.first, false)]);
     assert_eq!(earlier.all, first);
     // Another one comes, and its body is still on the server at first.
     let more = conversation.add(1500, "mia@example.com", OTHER);
@@ -1187,9 +1372,13 @@ fn a_conversation_is_known_where_all_of_it_is_here() {
     assert!(known.is_some() && known != first);
     conversation.set(more, "body_state", "none");
     assert_eq!(conversation.earlier().all, None);
-    // It is after the reply.
+    // One with a later date counts, as a clock can have been ahead.
     conversation.set(more, "date", "3000");
-    assert_eq!(conversation.earlier().all, first);
+    assert_eq!(conversation.earlier().all, None);
+    conversation.set(more, "body_state", "cached");
+    let earlier = conversation.earlier();
+    assert!(earlier.all.is_some() && earlier.all != first);
+    assert_eq!(earlier.others, [(conversation.first, false), (more, true)]);
     let long = "x".repeat(MOST_BYTES + 1);
     conversation.add(1501, "mia@example.com", &long);
     assert_eq!(conversation.earlier().all, None);

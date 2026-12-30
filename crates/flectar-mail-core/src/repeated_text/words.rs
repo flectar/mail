@@ -169,6 +169,39 @@ pub struct Opened {
     forward: Option<usize>,
     /// The number of a link.
     link: Option<usize>,
+    /// The look of the text around it.
+    around: Look,
+}
+
+/// The color of text and the one behind it, where they aren't black, white or
+/// gray.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+struct Look {
+    color: Option<u32>,
+    behind: Option<u32>,
+}
+
+impl Look {
+    /// What an element makes of it.
+    fn within(mut self, name: &str, style: &str, color: Option<&str>) -> Self {
+        if let Some(color) = color.and_then(own_color) {
+            self.color = color;
+        }
+        if name == "mark" {
+            self.behind = Some(u32::MAX);
+        }
+        for (property, value) in declarations(style) {
+            let of = match property.to_ascii_lowercase().as_str() {
+                "color" => &mut self.color,
+                "background" | "background-color" => &mut self.behind,
+                _ => continue,
+            };
+            if let Some(color) = own_color(value) {
+                *of = color;
+            }
+        }
+        self
+    }
 }
 
 /// The words of a message, and where its quotes begin. Any white space is one
@@ -199,8 +232,6 @@ pub struct ComparedText {
     beside: Vec<bool>,
     /// One opened, and has no text yet.
     beside_opened: bool,
-    /// Where the text of the last one of them begins.
-    beside_from: usize,
     /// How many of the open quotes have marks that programs put around nothing
     /// but the message quoted.
     clear: usize,
@@ -214,14 +245,23 @@ pub struct ComparedText {
     /// Where quotes begin, and where lines end.
     quote_starts: Vec<usize>,
     pub(super) line_ends: Vec<usize>,
+    /// Where the lines of plain text begin as they are written.
+    pub(super) written_lines: Vec<usize>,
+    written_line: bool,
     /// A header that some programs put before what they quote was read.
     after_header: bool,
     /// Where the last character that no quote holds ends.
     unquoted_end: usize,
     /// Where each forward's own element begins and ends.
     forwards: Vec<(usize, usize)>,
-    /// Where each picture is, and the address it is loaded from.
-    pictures: Vec<(usize, Box<str>)>,
+    /// Where each picture is, the address it is loaded from, and the words
+    /// that stand for it.
+    pictures: Vec<(usize, Box<str>, Box<str>)>,
+    look: Look,
+    /// How many links are open. Their words have a color of their own.
+    linked: usize,
+    /// The looks of the words in quotes, and where each begins.
+    looks: Vec<(usize, Look)>,
     /// Where its links stand, and where they lead.
     pub(super) links: Vec<(Range<usize>, Box<str>)>,
 }
@@ -245,6 +285,10 @@ impl ComparedText {
             } else if !invisible(c) {
                 let at = self.push(c);
                 first.get_or_insert(at);
+                let counts = self.quotes > 0 && self.linked == 0 && c.is_alphanumeric();
+                if counts && self.looks.last().is_none_or(|&(_, last)| last != self.look) {
+                    self.looks.push((at, self.look));
+                }
             }
         }
         first
@@ -271,6 +315,7 @@ impl ComparedText {
             self.quotes = depth;
             self.clear = depth;
         }
+        self.written_line = true;
         self.push_text(line);
     }
 
@@ -317,13 +362,13 @@ impl ComparedText {
         if self.line_start {
             self.line_from = at;
         }
-        if beside_opened {
-            self.beside_from = at;
-        }
         if self.clear > 0 {
             self.clear_from.get_or_insert(at);
         } else {
             self.clear_goes_on |= self.clear_from.is_some();
+        }
+        if std::mem::take(&mut self.written_line) {
+            self.written_lines.push(at);
         }
         self.text.push_str(written);
         self.last = Some(c);
@@ -356,8 +401,6 @@ impl ComparedText {
             Some(quote) if !*quote => {
                 *quote = true;
                 self.quotes += 1;
-                self.clear += 1;
-                self.clear_from.get_or_insert(self.beside_from);
             }
             Some(_) => {}
             None => self.after_header |= self.quotes == 0,
@@ -403,7 +446,12 @@ impl ComparedText {
                 self.links.push((at..at, address(link).into_owned().into()));
                 self.links.len() - 1
             }),
+            around: self.look,
         };
+        self.linked += usize::from(opened.link.is_some());
+        self.look = self
+            .look
+            .within(name, style, attribute("color").filter(|_| name == "font"));
         if opened.line {
             self.end_line();
         }
@@ -416,14 +464,17 @@ impl ComparedText {
         }
         let picture = is_picture(name).then(|| {
             let at = self.push(PICTURE);
-            let source = attribute("src").filter(|_| name == "img");
-            self.pictures.push((at, source.unwrap_or_default().into()));
+            let [source, words] = ["src", "alt"].map(|name| attribute(name).unwrap_or_default());
+            let source = if name == "img" { source } else { "" };
+            self.pictures.push((at, source.into(), words.trim().into()));
             at
         });
         (opened, picture)
     }
 
     pub fn close(&mut self, opened: Opened) {
+        self.linked -= usize::from(opened.link.is_some());
+        self.look = opened.around;
         if opened.line {
             self.end_line();
         }
@@ -436,7 +487,6 @@ impl ComparedText {
         if opened.beside {
             let quote = usize::from(self.beside.pop().unwrap_or_default());
             self.quotes -= quote;
-            self.clear -= quote;
             self.beside_opened = false;
             self.header_lines = None;
         }
@@ -454,12 +504,50 @@ impl ComparedText {
 
     /// Which of the pictures stands there.
     pub(super) fn picture_at(&self, place: usize) -> usize {
-        self.pictures.partition_point(|&(at, _)| at < place)
+        self.pictures.partition_point(|&(at, ..)| at < place)
     }
 
-    /// Where a picture is loaded from. Nothing where it isn't known.
-    pub(super) fn picture(&self, index: usize) -> &str {
-        self.pictures.get(index).map_or("", |(_, source)| source)
+    /// Where a picture is loaded from, and the words that stand for it.
+    /// Nothing where it isn't known.
+    pub(super) fn picture(&self, index: usize) -> (&str, &str) {
+        self.pictures
+            .get(index)
+            .map_or(("", ""), |(_, source, words)| (source, words))
+    }
+
+    /// Whether words from `start` on have a color or a marking of their own,
+    /// as people set off what they write in a quote. Links don't count.
+    pub(super) fn has_marked_words(&self, start: usize) -> bool {
+        let first = self.looks.partition_point(|&(at, _)| at <= start);
+        let mut looks = self.looks[first.saturating_sub(1)..].iter();
+        let first = looks.next().map(|&(_, look)| look);
+        looks.any(|&(_, look)| Some(look) != first)
+    }
+
+    /// Whether the line at `place` is one that programs put above a message:
+    /// a title, the line that says whom it is from, or a line of a header.
+    pub(super) fn is_above_message(&self, place: usize) -> bool {
+        let line = |starts: &[usize], index: usize| {
+            let from = index.checked_sub(1).map_or(0, |before| starts[before]);
+            let to = starts.get(index).copied().unwrap_or(self.text.len());
+            self.text[from..to].trim()
+        };
+        let number = |starts: &[usize]| starts.partition_point(|&start| start <= place);
+        // The line that names the writer can be broken.
+        if is_attribution(line(&self.line_ends, number(&self.line_ends))) {
+            return true;
+        }
+        let starts = if self.written_lines.is_empty() {
+            &self.line_ends
+        } else {
+            &self.written_lines
+        };
+        let index = number(starts);
+        let is_header = |index: &usize| is_header_line(line(starts, *index));
+        let header = (0..=index).rev().take_while(is_header).count()
+            + (index + 1..=starts.len()).take_while(is_header).count();
+        let own = line(starts, index);
+        is_title(own) || is_attribution(own) || is_header_line(own) && header >= 3
     }
 
     /// The places from which on all of the message is one quote. A forward
@@ -606,13 +694,60 @@ fn is_header_line(line: &str) -> bool {
 /// The line some programs draw above the header of what they quote, or beside
 /// all of it.
 fn has_line(style: &str, side: &str) -> bool {
+    declarations(style).any(|(property, value)| {
+        property.eq_ignore_ascii_case(side) && value.to_ascii_lowercase().contains("solid")
+    })
+}
+
+fn declarations(style: &str) -> impl Iterator<Item = (&str, &str)> {
     style
         .split(';')
         .filter_map(|declaration| declaration.split_once(':'))
-        .any(|(property, value)| {
-            property.trim().eq_ignore_ascii_case(side)
-                && value.to_ascii_lowercase().contains("solid")
-        })
+        .map(|(property, value)| (property.trim(), value.trim()))
+}
+
+/// The color that `value` sets, and none for black, white and gray. Nothing
+/// where it sets no color.
+fn own_color(value: &str) -> Option<Option<u32>> {
+    const MOST_GRAY: u8 = 24;
+    let value = value.to_ascii_lowercase();
+    let value = value.trim_end_matches("!important").trim();
+    let parts = if let Some(hex) = value.strip_prefix('#') {
+        let digit = |at: usize| u8::from_str_radix(hex.get(at..=at)?, 16).ok();
+        let pair = |at: usize| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok();
+        match hex.len() {
+            3 | 4 => [0, 1, 2].map(|at| digit(at).map(|digit| digit * 17)),
+            _ => [0, 2, 4].map(pair),
+        }
+    } else if let Some((name, parts)) = value.split_once('(') {
+        if !name.starts_with("rgb") {
+            return None;
+        }
+        let mut parts = parts
+            .split([',', ' ', '/', ')'])
+            .filter(|part| !part.is_empty())
+            .map(|part| part.parse().ok());
+        [(); 3].map(|()| parts.next().flatten())
+    } else {
+        return match value {
+            "inherit" | "" => None,
+            "black" | "white" | "gray" | "grey" | "silver" | "dimgray" | "darkgray"
+            | "lightgray" | "gainsboro" | "whitesmoke" | "windowtext" | "window" | "initial"
+            | "unset" | "auto" | "none" | "transparent" | "currentcolor" => Some(None),
+            name => {
+                let number = name.bytes().fold(0_u32, |number, byte| {
+                    number.wrapping_mul(31).wrapping_add(byte.into())
+                });
+                Some(Some(number | 1 << 31))
+            }
+        };
+    };
+    let [Some(red), Some(green), Some(blue)] = parts else {
+        return None;
+    };
+    let (least, most) = (red.min(green).min(blue), red.max(green).max(blue));
+    let number = u32::from_be_bytes([0, red, green, blue]);
+    Some((most - least > MOST_GRAY).then_some(number))
 }
 
 /// Whether the text right before a quote says that it is a forwarded

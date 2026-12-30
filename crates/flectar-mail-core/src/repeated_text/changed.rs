@@ -3,8 +3,7 @@
 //! them, or a message that isn't here. Where someone may have written between
 //! its lines it is neither, and stays open.
 
-use super::same::{Kind, Words, address};
-use std::borrow::Cow;
+use super::same::{Kind, Words};
 use std::collections::HashSet;
 
 /// Longer texts aren't compared word by word. The table for it takes two bytes
@@ -29,40 +28,48 @@ pub(super) enum Likeness {
     Mixed,
 }
 
-/// The words of a message that count here, with the number of their lines.
-/// `known` has the addresses that are no news.
-fn lines<'a>(words: &Words<'a>, start: usize, known: Option<&Words>) -> Vec<(usize, Cow<'a, str>)> {
+/// A word of a message that counts here.
+struct Counted<'a> {
+    /// The number of its line. In plain text that is a line as it is written.
+    line: usize,
+    word: &'a str,
+    place: usize,
+}
+
+/// The words of a message that count here. `known` has the addresses that are
+/// no news.
+fn lines<'a>(words: &Words<'a>, start: usize, known: Option<&HashSet<&str>>) -> Vec<Counted<'a>> {
     let (mut all, mut line) = (Vec::new(), 0);
     let mut index = words.from(start);
+    let mut written = words.written_lines().iter().peekable();
     while index < words.len() {
         if let Some(after) = words.after_footer(index) {
             index = after;
             continue;
         }
-        let word = words.at(index);
-        line += usize::from(words.begins_line(index));
+        let place = words.place(index);
+        let mut begins = words.begins_line(index);
+        while written.next_if(|&&start| start <= place).is_some() {
+            begins = true;
+        }
+        line += usize::from(begins);
+        let address = words.address(index);
         let is_address = words.is(index, Kind::Address);
-        let passes = is_address && known.is_some_and(|known| known.knows(word))
+        let passes = is_address && known.is_some_and(|known| known.contains(address))
             || words.is_quote_mark(index)
-            || words.is_bullet(index);
+            || begins && words.is_rule(index);
         if !passes {
-            all.push((
-                line,
-                if is_address {
-                    address(word)
-                } else {
-                    word.into()
-                },
-            ));
+            let word = if is_address { address } else { words.at(index) };
+            all.push(Counted { line, word, place });
         }
         index += 1;
     }
     all
 }
 
-/// Which of the words `quote` has in common with `earlier`, in the same order.
-/// None where that takes too much.
-fn in_common(quote: &[&str], earlier: &[&str]) -> Option<Vec<bool>> {
+/// Where `earlier` has the words that `quote` has in common with it, in the
+/// same order. None where that takes too much.
+fn in_common(quote: &[&str], earlier: &[&str]) -> Option<Vec<Option<usize>>> {
     let first = quote
         .iter()
         .zip(earlier)
@@ -87,7 +94,12 @@ fn in_common(quote: &[&str], earlier: &[&str]) -> Option<Vec<bool>> {
             };
         }
     }
-    let mut common = vec![true; quote.len()];
+    let behind = earlier.len() - last;
+    let mut common: Vec<_> = (0..first)
+        .chain(first..first + rest.len())
+        .chain(behind..earlier.len())
+        .map(Some)
+        .collect();
     let mut column = 0;
     for (row, word) in rest.iter().enumerate() {
         // The next place of the word that loses none of those after it.
@@ -97,17 +109,17 @@ fn in_common(quote: &[&str], earlier: &[&str]) -> Option<Vec<bool>> {
         }
         let found =
             others.get(column) == Some(word) && most == table[(row + 1) * width + column + 1] + 1;
-        common[first + row] = found;
+        common[first + row] = found.then_some(first + column);
         column += usize::from(found);
     }
     Some(common)
 }
 
 /// Whether the two have a line in common that hardly comes up by chance.
-fn share_a_line(quote: &[(usize, Cow<str>)], earlier: &[&str]) -> bool {
+fn share_a_line(quote: &[Counted], earlier: &[&str]) -> bool {
     let sets = [SAME_LINE, SAME_WORDS].map(|count| earlier.windows(count).collect::<HashSet<_>>());
-    quote.chunk_by(|one, two| one.0 == two.0).any(|line| {
-        let line: Vec<&str> = line.iter().map(|(_, word)| &**word).collect();
+    quote.chunk_by(|one, two| one.line == two.line).any(|line| {
+        let line: Vec<&str> = line.iter().map(|counted| counted.word).collect();
         if line.len() < SAME_WORDS {
             line.len() >= SAME_LINE
                 && sets[0].contains(&line[..SAME_LINE])
@@ -119,38 +131,60 @@ fn share_a_line(quote: &[(usize, Cow<str>)], earlier: &[&str]) -> bool {
     })
 }
 
+/// Whether a line, of whose words `found` tells where the message has them,
+/// ends with words that stand for none of the message's. `next` is where the
+/// message goes on in the quote's next line.
+fn ends_with_more(found: &[Option<usize>], next: Option<usize>, others: &[Counted]) -> bool {
+    let last = found.iter().rev().find_map(|&found| found);
+    let (Some(None), Some(last)) = (found.last(), last) else {
+        return false;
+    };
+    let replaced = last + 1;
+    next == Some(replaced)
+        || others
+            .get(replaced)
+            .is_none_or(|word| word.line != others[last].line)
+}
+
 /// What the quote that begins at `start` in `own` is beside `earlier`.
 pub(super) fn likeness(own: &Words, start: usize, earlier: &Words) -> Likeness {
-    let quote = lines(own, start, Some(earlier));
+    let quote = lines(own, start, Some(&earlier.addresses()));
     let others = lines(earlier, 0, None);
-    let others: Vec<&str> = others.iter().map(|(_, word)| &**word).collect();
-    let words: Vec<&str> = quote.iter().map(|(_, word)| &**word).collect();
-    let Some(common) = in_common(&words, &others) else {
+    let [words, other_words] =
+        [&quote, &others].map(|all| all.iter().map(|word| word.word).collect::<Vec<_>>());
+    let Some(common) = in_common(&words, &other_words) else {
         return Likeness::Mixed;
     };
-    let count = common.iter().filter(|&&found| found).count();
+    let count = common.iter().flatten().count();
     if count * 2 < words.len() {
         let is_part =
-            count >= SAME_LINE && count * 2 >= others.len() || share_a_line(&quote, &others);
+            count >= SAME_LINE && count * 2 >= others.len() || share_a_line(&quote, &other_words);
         return if is_part {
             Likeness::Mixed
         } else {
             Likeness::Unlike
         };
     }
-    // Something above can be a program's note, and answers stand below what
-    // they answer.
+    // Answers stand below what they answer or behind it. Above the message
+    // there is only what programs write there, as anything else can be one.
     let mut begun = false;
     let mut at = 0;
-    for line in quote.chunk_by(|one, two| one.0 == two.0) {
+    for line in quote.chunk_by(|one, two| one.line == two.line) {
         let found = &common[at..at + line.len()];
         at += line.len();
-        let known = found.iter().filter(|&&found| found).count();
+        let next = common[at..].iter().find_map(|&found| found);
+        let known = found.iter().flatten().count();
         let is_new = known * 2 < line.len();
         let answers = found
-            .chunk_by(|one, two| one == two)
-            .any(|run| !run[0] && run.len() > MOST_NEW);
-        if begun && is_new || !is_new && answers {
+            .chunk_by(|one, two| one.is_some() == two.is_some())
+            .any(|run| run[0].is_none() && run.len() > MOST_NEW)
+            || ends_with_more(found, next, &others);
+        let is_open = if is_new {
+            begun || !own.is_above_message(line[0].place)
+        } else {
+            answers
+        };
+        if is_open {
             return Likeness::Mixed;
         }
         begun |= !is_new;

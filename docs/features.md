@@ -63,8 +63,9 @@ address written out beside its link, or the footer of a list.
 Any other quote at the end of a reply folds behind a button that says so in
 words, **Quoted text with changes** or **Quoted text that isn't in this
 conversation**. A link that leads elsewhere than in the message counts as a
-change, too. Such a quote stays open where someone wrote below it or between its
-lines, or where nothing but a header stands above it.
+change, too. Such a quote stays open where someone may have written in it or
+below it, or where nothing but a header stands above it. Where the message isn't
+in the conversation, words with a color of their own keep it open as well.
 
 Forwarded messages are left open on purpose, as you may not have seen what they
 carry. A message you had not read yet when you opened the
