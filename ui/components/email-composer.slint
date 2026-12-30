@@ -2,7 +2,7 @@ import { AccountMailPreferences } from "account-mail-preferences.slint";
 import { SenderPicker } from "search-picker.slint";
 import { FontPicker, InstalledFonts } from "font-picker.slint";
 import { ScrollView } from "../scroll-view.slint";
-import { AccountRow, ComposeAttachment, ComposeLink, ComposeMissing, ComposeContact, ComposeEditorTile, EmailTemplateRow, SendCheckFiles } from "../models.slint";
+import { AccountRow, ComposeAttachment, ComposeLink, ComposeMissing, ComposeContact, ComposeEditorTile, EmailTemplateRow, RecipientChips, SendCheckFiles } from "../models.slint";
 import { ComposerContactMenu } from "composer-contact-menu.slint";
 import { ComposerFind, FindInText } from "composer-find.slint";
 import { FormFocus } from "../form-focus.slint";
@@ -361,8 +361,64 @@ export component EmailComposer inherits Rectangle {
         }
     }
 
+    // The keys for Send, and for Send and archive, from wherever the focus is in the message.
+    // The window it is in asks before a field or a button gets a key. Menus are outside of it
+    // and keep their keys. In a signature, Send's key saves it. `control` is Command on a Mac.
+    public function takes-send-key(event: KeyEvent) -> bool {
+        // Before Send, as people chose this key.
+        let archives = !root.signature-mode && SendAndArchive.is-asked-by(event);
+        if !archives && (!event.modifiers.control || event.modifiers.meta || event.text != Key.Return) {
+            return false;
+        }
+        // The input method finishes its word first, and the find bar keeps its keys.
+        if body-input.preedit-text != "" || subject-row.composing
+            || (!root.signature-mode && root.recipient-composing)
+            || (FindInText.open && FindInText.has-focus) {
+            return false;
+        }
+        // A form or a question over the message has the key. The text can still have the
+        // cursor under an alert of the system.
+        if root.asks || root.covered {
+            return body-input.has-focus;
+        }
+        // Held down it sends once, and doesn't go past what the first press was told.
+        if event.repeat {
+            return true;
+        }
+        if root.signature-mode {
+            root.save-signature();
+            return true;
+        }
+        if !root.can-send {
+            return true;
+        }
+        root.take-in-recipient();
+        if archives {
+            root.send-and-archive();
+        } else {
+            root.submit(true);
+        }
+        true
+    }
+
+    // What is still being typed in To, Cc or Bcc counts as typed, as when the field loses the
+    // cursor to the Send button. A suggestion is only taken by choosing it.
+    function take-in-recipient() {
+        if root.recipient-field == 1 {
+            root.cc = RecipientChips.commit("", root.cc);
+        } else if root.recipient-field == 2 {
+            root.bcc = RecipientChips.commit("", root.bcc);
+        } else {
+            root.to = RecipientChips.commit("", root.to);
+        }
+        root.contact-suggestions-dismissed = true;
+        root.contact-menu-open = false;
+    }
+
     private property <bool> contact-menu-open: false;
     private property <int> recipient-field: 0;
+    // An input method is at a word in To, Cc or Bcc.
+    private property <bool> recipient-composing: false;
     function complete-recipient(index: int) {
         if root.recipient-field == 1 {
             root.cc = root.select-contact(index, root.cc);
@@ -959,7 +1015,11 @@ export component EmailComposer inherits Rectangle {
                     // row starts the copy of its open state, and the menu reads its
                     // place and row height again whenever it opens, since suggestions
                     // found for a new From account can open it without a search from To.
-                    init => { root.contact-menu-open = self.contact-menu-open; }
+                    init => {
+                        root.contact-menu-open = self.contact-menu-open;
+                        root.recipient-composing = self.composing;
+                    }
+                    changed composing => { root.recipient-composing = self.composing; }
                     changed contact-menu-open => {
                         root.contact-menu-open = self.contact-menu-open;
                         root.contact-menu-y = self.menu-y;
@@ -1194,12 +1254,6 @@ export component EmailComposer inherits Rectangle {
                         root.pending-key-text = "";
                         // Let the input method finish composing before acting on the draft.
                         if self.preedit-text != "" { return reject; }
-                        // Before Send and everything else that has a key here, as
-                        // people chose this one.
-                        if !root.signature-mode && SendAndArchive.is-asked-by(event) {
-                            if root.can-send { root.send-and-archive(); }
-                            return accept;
-                        }
                         if (event.text == Key.Escape) {
                             if (FindInText.open) {
                                 root.close-find();
@@ -1294,14 +1348,6 @@ export component EmailComposer inherits Rectangle {
                         if ((event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "z") {
                             root.history-requested(event.modifiers.shift ? "redo" : "undo");
                             self.set-selection-offsets(root.selection-start, root.selection-end);
-                            return accept;
-                        }
-                        if ((event.modifiers.control || event.modifiers.meta) && event.text == Key.Return && root.signature-mode) {
-                            root.save-signature();
-                            return accept;
-                        }
-                        if ((event.modifiers.control || event.modifiers.meta) && event.text == Key.Return && root.can-send) {
-                            root.submit(true);
                             return accept;
                         }
                         // Tab and Shift+Tab move a list item in and out, as in

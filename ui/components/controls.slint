@@ -367,6 +367,7 @@ export component IconButton inherits Rectangle {
     in property <bool> active: false;
     in property <bool> interactive: true;
     out property <bool> focus-visible: keyboard.focus-visible;
+    out property <bool> has-focus: keyboard.has-focus;
     // The pointer is on it, for a parent that draws the help itself.
     out property <bool> hovered: hit-area.has-hover;
     // How wide the look draws it with its name.
