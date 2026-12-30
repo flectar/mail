@@ -274,9 +274,17 @@ jobs:
           # Checksum-verified release binary, never built from source.
           tool: cargo-nextest@0.9.152
           fallback: none
+      - name: Make room for the build of the app's tests
+        # They need about as much memory as a hosted runner has; see
+        # scripts/ci-swap.sh.
+        run: ./scripts/ci-swap.sh on
       - name: Build the app, the core and their own tests
-        # One at a time, because each can need 12 GB.
-        run: cargo test --workspace --lib --bins --locked --no-run
+        # One at a time, because the app's tests alone need 16 GB.
+        run: ./scripts/ci-build-scope.sh cargo test --workspace --lib --bins --locked --no-run
+      # Nothing after this compiles the app again, and the tests run on the
+      # machine as it was.
+      - name: Take the build's swap away again
+        run: ./scripts/ci-swap.sh off
       - name: Run the default test suite
         # The programs in tests/ need less than 6 GB each, so two of them
         # compile side by side.
@@ -644,11 +652,7 @@ jobs:
         # which the app uses for dates throughout, and humantime, which the
         # optional model download pulls in. Remove them when both move to a
         # maintained crate. These are maintenance notices, not vulnerability
-        # waivers. RUSTSEC-2026-0724 is a flaw in zbus 5: another program on the
-        # user's bus can end the app's connection to it. Only zbus 6.9 has the
-        # fix, and AccessKit has no release for zbus 6 yet. Remove it with a
-        # fixed zbus 5 (z-galaxy/zbus#2264) or the move to zbus 6. Deny every
-        # other warning and all other known vulnerabilities.
+        # waivers. Deny every other warning and all known vulnerabilities.
         # One withdrawn version passes as well: field-offset 0.3.6, which Slint
         # uses. Its author withdrew it because safe code can keep a reference
         # for too long through apply_mut. Only Slint's rtti.rs calls that, in a
@@ -675,7 +679,6 @@ jobs:
               --ignore RUSTSEC-2026-0441 \
               --ignore RUSTSEC-2026-0543 \
               --ignore RUSTSEC-2026-0542 \
-              --ignore RUSTSEC-2026-0724 \
               "$@"
           }
           for lockfile in $lockfiles; do

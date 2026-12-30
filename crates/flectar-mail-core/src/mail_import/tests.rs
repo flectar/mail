@@ -128,6 +128,15 @@ fn maildirs_are_listed_with_dovecot_and_thunderbird_subfolders() {
     write(&root.join("cur/1.M1.host:2,S"), message("a", "One", ""));
     write(&root.join("new/2.M2.host"), message("b", "Two", ""));
     write(&root.join("tmp/3.M3.host"), message("c", "Partial", ""));
+    write(&root.join("tmp/partial.eml"), message("p", "Partial", ""));
+    write(
+        &root.join("tmp/staging/partial.eml"),
+        message("q", "Still being written", ""),
+    );
+    write(
+        &root.join("tmp/staged.mbox"),
+        mbox(&[message("r", "Still being written", "")]),
+    );
     write(
         &root.join(".Sent/cur/4.M4.host:2,S"),
         message("d", "Three", ""),
@@ -161,6 +170,168 @@ fn maildirs_are_listed_with_dovecot_and_thunderbird_subfolders() {
     );
     let source = scan_folder(store.path()).unwrap();
     assert_eq!(paths(&source), ["Inbox", "Inbox/Sub"]);
+}
+
+#[test]
+fn maildir_names_keep_their_literal_suffixes() {
+    let store = tempfile::tempdir().unwrap();
+    let root = store.path();
+    write(
+        &root.join("Work.mbox/cur/1700000000000"),
+        message("a", "One", ""),
+    );
+    write(
+        &root.join("Work.mbox.sbd/Sub/cur/1700000000001"),
+        message("b", "Two", ""),
+    );
+    write(
+        &root.join("Work.sbd/cur/1700000000002"),
+        message("c", "Three", ""),
+    );
+
+    let source = scan_folder(root).unwrap();
+    assert_eq!(paths(&source), ["Work.mbox", "Work.mbox/Sub", "Work.sbd"]);
+    assert!(source.folders.iter().all(|folder| folder.parts.len() == 1));
+}
+
+#[test]
+fn maildir_deliveries_and_mailboxes_can_share_a_folder_in_an_archive() {
+    use std::io::Write as _;
+
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("Saved.zip");
+    let mut archive = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    let delivery = message("a", "Delivery", "");
+    let mailbox = mbox(&[message("b", "Two", ""), message("c", "Three", "")]);
+    for (name, bytes) in [
+        ("new/single.mbox", delivery.as_bytes()),
+        ("new/Work.mbox", mailbox.as_slice()),
+        ("Other.mbox", mbox(&[message("d", "Four", "")]).as_slice()),
+    ] {
+        archive
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        archive.write_all(bytes).unwrap();
+    }
+    archive.finish().unwrap();
+
+    let source = scan::scan_archive(&path, "").unwrap();
+    assert_eq!(paths(&source), ["new", "new/Work", "Other", "Saved"]);
+    assert!(matches!(
+        source.folders[1].parts.as_slice(),
+        [Part::Mbox(_)]
+    ));
+    assert_eq!(source.folders[1].size, mailbox.len() as u64);
+    assert!(matches!(
+        source.folders[3].parts.as_slice(),
+        [Part::Message(_)]
+    ));
+    assert_eq!(source.folders[3].size, delivery.len() as u64);
+}
+
+#[test]
+fn an_empty_mailbox_makes_no_maildir_of_the_folder_around_it() {
+    for name in ["new", "cur"] {
+        let export = tempfile::tempdir().unwrap();
+        let root = export.path();
+        write(&root.join(name).join("Empty.mbox"), "");
+        write(&root.join(name).join("Bare"), "");
+        write(
+            &root.join("tmp/Work.mbox"),
+            mbox(&[message("a", "One", "")]),
+        );
+        assert_eq!(paths(&scan_folder(root).unwrap()), ["tmp", "tmp/Work"]);
+    }
+}
+
+#[test]
+fn an_empty_delivery_is_no_message_and_leaves_the_maildir_one() {
+    let store = tempfile::tempdir().unwrap();
+    let root = store.path();
+    let lost = "cur/1700000000.M1.host:2,S";
+    write(&root.join(lost), "");
+    write(
+        &root.join("tmp/partial.eml"),
+        message("a", "Still being written", ""),
+    );
+    write(
+        &root.join(".Sent/cur/1700000001.M2.host:2,S"),
+        message("b", "One", ""),
+    );
+    let source = scan_folder(root).unwrap();
+    assert_eq!(source.folders.len(), 2);
+    assert!(source.folders[0].parts.is_empty());
+    assert!(source.folders[1].path.ends_with(&["Sent".to_owned()]));
+    assert_eq!(source.folders[1].parts.len(), 1);
+}
+
+/// The files as a folder on this device, and the same in a ZIP archive.
+fn scanned_both_ways(files: &[(&str, Vec<u8>)]) -> [MailSource; 2] {
+    use std::io::Write as _;
+
+    let store = tempfile::tempdir().unwrap();
+    let root = store.path().join("Saved");
+    let path = store.path().join("Saved.zip");
+    let mut archive = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    for (name, bytes) in files {
+        write(&root.join(name), bytes);
+        archive
+            .start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        archive.write_all(bytes).unwrap();
+    }
+    archive.finish().unwrap();
+    [
+        scan_folder(&root).unwrap(),
+        scan::scan_archive(&path, "").unwrap(),
+    ]
+}
+
+#[test]
+fn an_empty_file_with_any_name_hides_no_subfolder_of_a_maildir() {
+    // A program can name its deliveries as it likes.
+    let sent = message("a", "One", "").into_bytes();
+    for source in scanned_both_ways(&[
+        ("new/1700000000_0.123.host", Vec::new()),
+        (".Sent/cur/1700000001.M2.host:2,S", sent.clone()),
+        (".Work.2023/new/1700000002.M3.host", sent),
+    ]) {
+        assert_eq!(
+            paths(&source),
+            ["Saved", "Saved/Sent", "Saved/Work", "Saved/Work/2023"]
+        );
+        let messages = source.folders.iter().map(|folder| folder.parts.len());
+        assert_eq!(messages.collect::<Vec<_>>(), [0, 1, 0, 1]);
+    }
+}
+
+#[test]
+fn hidden_folders_beside_mailbox_folders_called_new_and_cur_stay_out() {
+    let mail = mbox(&[message("a", "One", "")]);
+    for source in scanned_both_ways(&[
+        ("new/Q1.mbox", mail.clone()),
+        ("cur/Q2.mbox", mail.clone()),
+        (".cache/Old.mbox", mail.clone()),
+        (".cache/deep/new/Old.mbox", mail),
+    ]) {
+        assert_eq!(paths(&source), ["cur", "cur/Q2", "new", "new/Q1"]);
+    }
+}
+
+#[test]
+fn a_file_named_as_one_message_is_one_beside_deliveries_too() {
+    let store = tempfile::tempdir().unwrap();
+    let root = store.path();
+    // Some programs save a message with the line that starts one in a mailbox.
+    for name in ["new/Saved.eml", "cur/Saved.MSG"] {
+        write(&root.join(name), mbox(&[message("a", "One", "")]));
+    }
+    let source = scan_folder(root).unwrap();
+    assert_eq!(source.folders.len(), 1);
+    assert!(matches!(
+        source.folders[0].parts.as_slice(),
+        [Part::Message(_), Part::Message(_)]
+    ));
 }
 
 #[test]
@@ -634,6 +805,33 @@ async fn a_stopped_import_keeps_nothing_it_did_not_finish() {
 }
 
 #[tokio::test]
+async fn deleting_a_local_folder_preserves_mail_under_a_case_distinct_name() {
+    let (_directory, core) = core().await;
+    let folder = tempfile::tempdir().unwrap();
+    // Only one tree comes from the filesystem, which may ignore case.
+    write(
+        &folder.path().join("Work/Receipts.mbox"),
+        mbox(&[message("kept", "Keep this receipt", "")]),
+    );
+    let source = scan_folder(folder.path()).unwrap();
+    let account = import(&core, &source, Destination::Local).await.account_id;
+    let before = messages(&core, account).await;
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].0, "Work/Receipts");
+
+    let other = core.create_device_folder("work".into()).await.unwrap();
+    core.create_folder(account, Some(other), "Receipts".into())
+        .await
+        .unwrap();
+    core.delete_folder(other).await.unwrap();
+
+    assert_eq!(messages(&core, account).await, before);
+    let export = folder.path().join("export");
+    let exported = core.export_account_mail(account, export).await.unwrap();
+    assert_eq!((exported.messages, exported.missing), (1, 0));
+}
+
+#[tokio::test]
 async fn local_mail_folders_trash_export_and_removal_work_without_a_server() {
     let (_directory, core) = core().await;
     let folder = tempfile::tempdir().unwrap();
@@ -707,6 +905,20 @@ async fn an_export_imports_back_with_its_folders_and_states() {
             message("b", "Unread", "X-Mozilla-Status: 0000\r\n"),
         ]),
     );
+    // Only cur has mail of its own. Its subfolder is also called new.
+    write(
+        &root.join("new.sbd/Q1"),
+        mbox(&[
+            message("c", "First", "Status: O\r\n"),
+            message("d", "Second", "X-Status: F\r\n"),
+        ]),
+    );
+    write(&root.join("cur"), mbox(&[message("e", "Parent", "")]));
+    write(
+        &root.join("cur.sbd/new.sbd/Q2"),
+        mbox(&[message("f", "Nested", "")]),
+    );
+    write(&root.join("tmp.sbd/Q3"), mbox(&[message("g", "Third", "")]));
     let source = scan_folder(&root).unwrap();
     let account_id = import(&core, &source, Destination::Local).await.account_id;
     let before = messages(&core, account_id).await;
@@ -716,10 +928,13 @@ async fn an_export_imports_back_with_its_folders_and_states() {
         .await
         .unwrap();
     assert!(export.join("Archives/2019.mbox").is_file());
+    assert!(export.join("new/Q1.mbox").is_file());
+    assert!(export.join("cur.mbox").is_file());
+    assert!(export.join("cur/new/Q2.mbox").is_file());
     core.remove_account(account_id).await.unwrap();
 
     let again = import(&core, &scan_folder(&export).unwrap(), Destination::Local).await;
-    assert_eq!(again.imported, 2);
+    assert_eq!(again.imported, 7);
     assert_eq!(messages(&core, again.account_id).await, before);
 }
 

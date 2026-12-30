@@ -9,7 +9,7 @@ import { notificationManager } from '@kit.NotificationKit';
 import { workScheduler } from '@kit.BackgroundTasksKit';
 import { preferences, unifiedDataChannel, uniformDataStruct, uniformTypeDescriptor } from '@kit.ArkData';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { window } from '@kit.ArkUI';
+import { Magnifier, window } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
 import { copyFileBounded } from './FileStaging';
 import { scanQr as scanWithKit } from './ScanQr';
@@ -184,6 +184,7 @@ struct Index {
   };
   private appBackgroundHandler: () => void = (): void => {
     this.setAppActive(false);
+    this.applyMagnifier(false, 0, 0);
     this.nativeModule?.suspendPreview?.();
   };
   private oauthRedirectHandler = (uri: string): void => {
@@ -238,6 +239,7 @@ struct Index {
   private wantedAppIcon: string = '';
   private switchingAppIcon: boolean = false;
   private dragHovering: boolean = false;
+  private magnifierInstance: Magnifier | undefined = undefined;
   private magnifierBound: boolean = false;
   // Animation reduction in the accessibility settings, which apps can read
   // from API 23.
@@ -296,6 +298,7 @@ struct Index {
 
   onPageHide(): void {
     this.setAppActive(false);
+    this.applyMagnifier(false, 0, 0);
     this.nativeModule?.suspendPreview?.();
   }
 
@@ -1076,11 +1079,12 @@ struct Index {
     }
     try {
       const ui = this.getUIContext();
-      const magnifier = ui.getMagnifier();
+      const magnifier = this.magnifierInstance ?? ui.getMagnifier();
+      this.magnifierInstance = magnifier;
       if (!visible) {
         if (this.magnifierBound) {
-          magnifier.unbind();
           this.magnifierBound = false;
+          magnifier.unbind();
         }
         return;
       }

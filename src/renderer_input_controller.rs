@@ -81,16 +81,9 @@ pub(super) fn paint_margin_later(host: &ReaderRef, renderer: &Rc<RefCell<GpuEmai
             if let (Some(host), Some(renderer)) = (reader.upgrade(), weak.upgrade())
                 && let Err(error) = paint_reader_extent(&host, &renderer, PaintExtent::Everything)
             {
-                show_as_text(&host, error);
+                show_as_text(&host, &renderer, error);
             }
         });
-}
-
-/// Show a message that couldn't be painted as text.
-fn show_as_text(host: &ReaderRef, error: String) {
-    host.email().set_notice(error.into());
-    host.email().set_reader_mode(false);
-    host.ui().set_text_mode(true);
 }
 
 /// The window of a reader was hidden, or shows again. A message can have been
@@ -111,7 +104,7 @@ pub(super) fn reader_suspended(
 
 fn repaint_reader(host: &ReaderRef, renderer: &Rc<RefCell<GpuEmailRenderer>>, gpu: bool) {
     if !gpu && let Err(error) = paint_reader(host, renderer) {
-        show_as_text(host, error);
+        show_as_text(host, renderer, error);
     }
     finish_repaint(host, renderer);
 }
@@ -120,7 +113,7 @@ fn repaint_reader(host: &ReaderRef, renderer: &Rc<RefCell<GpuEmailRenderer>>, gp
 fn repaint_scrolled(host: &ReaderRef, renderer: &Rc<RefCell<GpuEmailRenderer>>, gpu: bool) -> bool {
     let painted = gpu
         || paint_reader_extent(host, renderer, PaintExtent::ScrollStep)
-            .map_err(|error| show_as_text(host, error))
+            .map_err(|error| show_as_text(host, renderer, error))
             .is_ok();
     finish_repaint(host, renderer);
     !gpu && painted && needs_scroll_step(renderer)

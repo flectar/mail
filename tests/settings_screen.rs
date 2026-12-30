@@ -1227,6 +1227,30 @@ fn a_search_lists_what_it_found_on_every_general_tab() {
     app.hide().unwrap();
 }
 
+/// The search leads to the sign-in settings by their name, which the app's
+/// messages use, and by "oauth", a word of their earlier name.
+#[test]
+fn a_search_finds_the_sign_in_settings() {
+    let (app, window) = window(1320, 800);
+    app.on_settings_search_matches(|haystack, query| {
+        haystack
+            .to_lowercase()
+            .contains(&query.trim().to_lowercase())
+    });
+    let draw = show(&window, &app);
+    app.invoke_open_settings();
+    for query in ["Sign-in settings", "oauth"] {
+        search_settings(&app, "");
+        app.set_settings_tab("General".into());
+        draw();
+        search_settings(&app, query);
+        draw();
+        assert_eq!(app.get_settings_tab(), "Accounts", "{query}");
+        assert!(shown(&app, "Sign-in settings"), "{query}");
+    }
+    app.hide().unwrap();
+}
+
 /// The labels of the shown elements with `role`, in tree order. Assistive
 /// technology is told that the others are hidden.
 fn shown_with_role(app: &AppWindow, role: AccessibleRole) -> Vec<String> {
