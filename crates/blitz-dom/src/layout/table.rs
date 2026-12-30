@@ -1039,7 +1039,7 @@ fn child_box(doc: &BaseDocument, node_id: NodeId) -> ChildBox {
         return ChildBox::Nothing;
     };
     let display = style.clone_display();
-    if display.outside() == DisplayOutside::None {
+    if display.inside() == DisplayInside::None {
         return ChildBox::Nothing;
     }
     if style.clone_position().is_absolutely_positioned() {
