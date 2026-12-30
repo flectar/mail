@@ -327,6 +327,8 @@ impl StatisticsKeeper {
         self.looked = std::time::Instant::now();
         self.unseen = 0;
         let refreshed = refresh_statistics(conn);
+        // The look read far more pages than the next jobs need.
+        let _ = conn.release_memory();
         self.changes = conn.total_changes();
         self.wait = match refreshed {
             Ok(true) => STATISTICS_FIRST_LOOK,
@@ -1529,7 +1531,7 @@ mod slow_statement_tests {
 mod connection_profile_tests {
     use super::{
         Command, Damage, Db, LONGEST_LOG_LEFT, STATISTICS_FIRST_LOOK, STATISTICS_LOOK_ROWS,
-        StatisticsKeeper, StoreKind, refresh_statistics, repair, statistics,
+        StatisticsKeeper, StoreKind, refresh_statistics, repair, sqlite_cache_usage, statistics,
     };
     use rusqlite::config::DbConfig;
     use rusqlite::{Connection, StatementStatus};
@@ -2030,6 +2032,24 @@ mod connection_profile_tests {
         keeper.at_rest(&conn);
         assert!(keeper.looked > looked);
         assert_eq!(keeper.unseen, 0);
+    }
+
+    #[test]
+    fn a_look_at_the_statistics_keeps_none_of_the_pages_it_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let conn = Connection::open(temp.path().join("mail.db")).unwrap();
+        grow(&conn, 20_000);
+        conn.release_memory().unwrap();
+        let kept = || sqlite_cache_usage(&conn).unwrap().cache_bytes;
+
+        assert!(refresh_statistics(&conn).unwrap());
+        assert!(kept() > 64 << 10);
+
+        let mut keeper = StatisticsKeeper::new(None, Duration::ZERO, Damage::new(StoreKind::Mail));
+        let looked = keeper.looked;
+        keeper.after_job(&conn);
+        assert!(keeper.looked > looked);
+        assert!(kept() < 64 << 10);
     }
 
     #[tokio::test]
