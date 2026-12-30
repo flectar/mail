@@ -8525,15 +8525,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        match open_shown_message_in_browser(&app, &state_for_browser, ReaderKey::Main) {
-            Ok(()) => {
-                app.set_render_status(UiMessage::plain("Opened the message in your browser."))
-            }
-            Err(error) => app.set_render_status(UiMessage::detail(
-                "Could not open message in browser: {}",
-                error,
-            )),
-        }
+        open_in_browser(&app, &state_for_browser, ReaderKey::Main);
     });
 
     register_settings_preference_callbacks(&app, &state, &runtime);

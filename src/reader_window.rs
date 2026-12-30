@@ -1351,17 +1351,7 @@ fn open_in_browser(id: u64) {
     let Some(app) = windows.app.upgrade() else {
         return;
     };
-    match crate::account_controller::open_shown_message_in_browser(
-        &app,
-        &windows.state,
-        ReaderKey::Window(id),
-    ) {
-        Ok(()) => app.set_render_status(UiMessage::plain("Opened the message in your browser.")),
-        Err(error) => app.set_render_status(UiMessage::detail(
-            "Could not open message in browser: {}",
-            error,
-        )),
-    }
+    crate::account_controller::open_in_browser(&app, &windows.state, ReaderKey::Window(id));
 }
 
 /// Load once in the window showing this message.

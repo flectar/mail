@@ -1089,8 +1089,18 @@ pub(super) fn print_shown_message(
     open_temporary_html(PRINTED_FILE, &page, tell_later(app, failed)).map_err(failed)
 }
 
-/// Open the message `reader` shows in the browser.
-pub(super) fn open_shown_message_in_browser(
+/// Open the message `reader` shows in the browser, or tell why that failed.
+pub(super) fn open_in_browser(app: &AppWindow, state: &Rc<RefCell<InboxState>>, reader: ReaderKey) {
+    match open_shown_message_in_browser(app, state, reader) {
+        Ok(()) => app.set_render_status(UiMessage::plain("Opened the message in your browser.")),
+        Err(error) => crate::undo::tell(
+            app,
+            UiMessage::detail("Could not open message in browser: {}", error),
+        ),
+    }
+}
+
+fn open_shown_message_in_browser(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     reader: ReaderKey,
@@ -1190,9 +1200,9 @@ fn open_temporary_html(
         let (_file, path) = file.keep().map_err(|error| error.error.to_string())?;
         let url = reqwest::Url::from_file_path(&path)
             .map_err(|()| "could not convert the temporary HTML path to a URL".to_owned())?;
-        if let Err(error) = webbrowser::open(url.as_str()) {
+        if let Err(error) = start_browser(url.as_str()) {
             let _ = std::fs::remove_file(path);
-            return Err(error.to_string());
+            return Err(error);
         }
         let _ = std::thread::Builder::new()
             .name("flectar-mail-temp-cleanup".into())
@@ -1202,6 +1212,24 @@ fn open_temporary_html(
             });
         Ok(())
     }
+}
+
+#[cfg(test)]
+type Browser = fn(&str) -> Result<(), String>;
+
+#[cfg(test)]
+thread_local! {
+    /// What a test has in place of the browser.
+    static BROWSER: std::cell::Cell<Option<Browser>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(not(all(linux_desktop, feature = "flatpak")))]
+fn start_browser(url: &str) -> Result<(), String> {
+    #[cfg(test)]
+    if let Some(browser) = BROWSER.get() {
+        return browser(url);
+    }
+    webbrowser::open(url).map_err(|error| error.to_string())
 }
 
 /// What `write` writes in a new file that only its owner can read, in the first of `folders`
@@ -1478,8 +1506,10 @@ mod temporary_html_tests {
 #[cfg(all(test, desktop))]
 mod told_errors_tests {
     use super::*;
-    use crate::reader_window_tests::{inbox_with_events, until};
-    use crate::{ExternalUrlOpener, Notice};
+    use crate::mail_scope::Scope;
+    use crate::reader_host::ReaderRef;
+    use crate::reader_window_tests::{inbox_with_events, list, show_in_main, until};
+    use crate::{ExternalUrlOpener, Notice, ReaderWindows};
 
     #[test]
     fn what_goes_wrong_after_the_action_is_told_in_the_window() {
@@ -1493,6 +1523,37 @@ mod told_errors_tests {
         until(&inbox, &events, || notice.get_shown());
         assert_eq!(notice.get_message().key, "Could not print message: {}");
         assert_eq!(notice.get_message().argument, "no portal");
+    }
+
+    #[test]
+    fn both_windows_tell_when_no_browser_opens_a_message() {
+        let (inbox, _events) = inbox_with_events();
+        let opener = ExternalUrlOpener::new(|_| Ok(()));
+        crate::undo::install(&inbox.app, &inbox.state, inbox.runtime.handle(), opener);
+        BROWSER.set(Some(|_| Err("no browser".into())));
+        let row = list(&inbox, Scope::UNIFIED_INBOX);
+        show_in_main(&inbox, &row, 1);
+        inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+        crate::reader_window::load_now(1, &inbox.runtime);
+        let host = crate::reader_window::host(1).unwrap().upgrade();
+        let Some(ReaderRef::Window { window, .. }) = host else {
+            panic!("the message has no window");
+        };
+
+        let notice = inbox.app.global::<Notice>();
+        let told = || {
+            assert!(notice.get_shown());
+            let message = notice.get_message();
+            assert_eq!(message.key, "Could not open message in browser: {}");
+            assert_eq!(message.argument, "no browser");
+            notice.invoke_dismiss();
+            assert!(!notice.get_shown());
+        };
+        open_in_browser(&inbox.app, &inbox.state, ReaderKey::Main);
+        told();
+        window.invoke_open_message_in_browser();
+        told();
+        crate::reader_window::close_all();
     }
 }
 
