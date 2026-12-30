@@ -69,6 +69,8 @@ impl KeptMessage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LoadedImages {
     message: i32,
+    /// Tells it from a later message that was given its id.
+    sent: u64,
     /// Turning remote images on or off for every message ends the choice.
     setting: u32,
 }
@@ -85,6 +87,20 @@ pub(crate) struct KeptMessages {
     kept: Vec<KeptMessage>,
     runtime: Option<tokio::runtime::Handle>,
     notifier: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl LoadedImages {
+    fn sent(message: &MailMessage) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        (message.account_id, message.date_ms, &message.address).hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// Whether they are those of `message`, whose sender wasn't blocked
+    /// meanwhile.
+    fn shows(self, message: &MailMessage) -> bool {
+        self.message == message.id && self.sent == Self::sent(message) && !message.sender_blocked
+    }
 }
 
 impl KeptMessages {
@@ -104,11 +120,14 @@ impl KeptMessages {
         self.kept.clear();
     }
 
-    /// The active message, if its images were loaded once.
-    pub(crate) fn loaded_images(&self) -> Option<LoadedImages> {
-        let message = self.open.active()?;
-        self.open.images_loaded(message).then_some(LoadedImages {
-            message,
+    /// The active message of the conversation `messages`, if its images were
+    /// loaded once.
+    pub(crate) fn loaded_images(&self, messages: &[MailMessage]) -> Option<LoadedImages> {
+        let active = self.open.active()?;
+        let message = messages.iter().find(|message| message.id == active)?;
+        self.open.images_loaded(active).then(|| LoadedImages {
+            message: active,
+            sent: LoadedImages::sent(message),
             setting: self.images_setting,
         })
     }
@@ -266,7 +285,11 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
     }
     // Any other message opening instead forgets the choice.
     if let Some(images) = kept.restore_images.take()
-        && (images.message, images.setting) == (active, kept.images_setting)
+        && images.setting == kept.images_setting
+        && state
+            .conversation_messages
+            .iter()
+            .any(|message| message.id == active && images.shows(message))
     {
         kept.open.load_images(active);
     }
