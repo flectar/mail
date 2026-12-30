@@ -1082,9 +1082,10 @@ impl GivenBack {
 /// Gives the series `event_id` the server's copy back over the changes of
 /// its dates, as the user may not change them there, in a read-only calendar
 /// or a meeting someone else organizes, and couldn't take them back here: the
-/// server would refuse them every time, or did so for good before. Changed dates stay in a copy of the series that only
-/// this device has (see [`keep_conflict_copy`]), one for all of them, and
-/// deleted ones come back. None when no date has a change left.
+/// server would refuse them every time, or did so for good before. Changed
+/// dates stay in a copy of the series that only this device has (see
+/// [`keep_conflict_copy`]), one for all of them, and deleted ones come back.
+/// None when no date has a change left.
 fn give_dates_back(
     tx: &Connection,
     connection: &JmapConnection,
@@ -1519,35 +1520,32 @@ fn origin_takes(server: &Map<String, Value>, patch: &Map<String, Value>) -> bool
     server.get("isOrigin") != Some(&Value::Bool(false)) || changes::per_user_only(patch, server)
 }
 
-/// Whether the changes of dates of the series `event_id` that failed for good
-/// are only the organizer's to make (see [`origin_takes`]). The server has the
-/// series as `server`, and as `current` in iCalendar.
-fn failed_for_origin(
+/// What the changes of dates of the series `event_id` that failed for good
+/// change of it together, now that the server has it as `server`, and as
+/// `current` in iCalendar: nothing once it has them already, or lacks their
+/// dates. None when that can't be told.
+fn failed_patch(
     conn: &Connection,
     event_id: i64,
     server: &Map<String, Value>,
     current: Option<&str>,
-) -> Result<bool> {
-    if server.get("isOrigin") != Some(&Value::Bool(false)) {
-        return Ok(false);
-    }
+) -> Result<Option<Map<String, Value>>> {
     let (Some(row), Some(current)) = (repo::calendar::sync_row_for(conn, event_id)?, current)
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let uid = &row.ical_uid;
     let mut copy = current.to_owned();
     for payload in repo::actions::failed_occurrences(conn, event_id)? {
-        if let Ok(queued) = serde_json::from_value::<QueuedOccurrence>(payload)
-            && let Some(changed) = queued.applied(&copy, uid, false)
-        {
-            copy = changed;
-        }
+        let Ok(queued) = serde_json::from_value::<QueuedOccurrence>(payload) else {
+            return Ok(None);
+        };
+        copy = queued.applied(&copy, uid, false).unwrap_or(copy);
     }
-    Ok(matches!(
-        changes::edits(current, &copy, current, server, uid),
-        Ok(Edit::Patch(patch)) if !origin_takes(server, &patch)
-    ))
+    Ok(match changes::edits(current, &copy, current, server, uid) {
+        Ok(Edit::Patch(patch)) => Some(patch),
+        _ => None,
+    })
 }
 
 /// What uploading changes came to.
@@ -2457,8 +2455,9 @@ impl Source<'_> {
 
     /// Gives the series whose changed or deleted dates failed for good the
     /// server's copy back where the user may not make those changes (see
-    /// [`give_dates_back`]): no later one there would make up for them.
-    /// Whether there were any.
+    /// [`give_dates_back`]): no later one there would make up for them. Those
+    /// that change nothing of the server's any more end too. Whether there
+    /// were any.
     async fn give_failed_dates_back(&self, bus: &EventBus) -> Result<bool> {
         let connection_id = self.connection.id;
         let failed = self
@@ -2469,29 +2468,41 @@ impl Source<'_> {
             return Ok(false);
         }
         let connection = self.connection.clone();
-        let given = self
+        let (given, settled) = self
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
                 let known = repo::jmap_calendars::calendars(&tx, connection_id)?;
                 let mut given = Vec::new();
+                let mut settled = false;
                 for event_id in failed {
                     let events = repo::jmap_calendars::row_events(&tx, &connection, event_id)?;
                     let Some((_, object, current)) = events.series else {
                         continue;
                     };
                     let server: Map<String, Value> = serde_json::from_str(&object)?;
-                    if !all_writable(&calendar_ids(&server), &known)
-                        || failed_for_origin(&tx, event_id, &server, current.as_deref())?
-                    {
+                    if !all_writable(&calendar_ids(&server), &known) {
                         given.extend(give_dates_back(&tx, &connection, event_id)?);
+                        continue;
+                    }
+                    match failed_patch(&tx, event_id, &server, current.as_deref())? {
+                        // They end without a word, like ones that wait.
+                        Some(patch) if patch.is_empty() => {
+                            repo::actions::end_occurrences(&tx, event_id)?;
+                            repo::jmap_calendars::take_server_copy(&tx, &connection, event_id)?;
+                            settled = true;
+                        }
+                        Some(patch) if !origin_takes(&server, &patch) => {
+                            given.extend(give_dates_back(&tx, &connection, event_id)?);
+                        }
+                        _ => {}
                     }
                 }
                 tx.commit()?;
-                Ok(given)
+                Ok((given, settled))
             })
             .await?;
-        let any = !given.is_empty();
+        let any = settled || !given.is_empty();
         for given in given {
             given.tell(bus);
         }

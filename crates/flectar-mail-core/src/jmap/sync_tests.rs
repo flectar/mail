@@ -11686,7 +11686,7 @@ async fn jmap_dates_changed_in_a_meeting_someone_else_organizes_give_way() {
         });
         event
     };
-    let (server, _calendars) = calendars_server(
+    let (server, calendars) = calendars_server(
         vec![writable_calendar("work", "Work", 1)],
         vec![
             meeting("e1", "Standup"),
@@ -11781,6 +11781,23 @@ async fn jmap_dates_changed_in_a_meeting_someone_else_organizes_give_way() {
         .await
         .unwrap();
     assert_eq!(left.len(), 1);
+
+    // Once the server has the same, the failed change ends without a word.
+    let mut choir_there = meeting("e3", "Choir");
+    choir_there["recurrenceOverrides"] = json!({
+        "2026-12-28T09:00:00": {"keywords": {"Music": true}}
+    });
+    calendars.lock().unwrap().put_event(choir_there);
+    calendar_sync(&ctx, &mock, connection).await;
+    assert!(conflicts_told(&mut told).is_empty());
+    assert_eq!(told_in_settings(&ctx).await, None);
+    let left = ctx
+        .calendar_db
+        .read(move |conn| repo::actions::failed_occurrences(conn, choir))
+        .await
+        .unwrap();
+    assert!(left.is_empty());
+    assert!(copy("Choir").await.contains("Music"));
     assert!(mock.calls("CalendarEvent/set").is_empty());
     mock.task.abort();
 }
