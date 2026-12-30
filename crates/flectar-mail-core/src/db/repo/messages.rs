@@ -1083,6 +1083,20 @@ pub fn set_uid_and_folder(
     Ok(())
 }
 
+/// Whether another message than `id` has the UID `uid` in the folder.
+pub fn uid_is_anothers(
+    conn: &Connection,
+    id: i64,
+    folder_id: i64,
+    uid: Option<i64>,
+) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM messages WHERE folder_id = ?1 AND uid = ?2 AND id <> ?3)",
+        params![folder_id, uid, id],
+        |row| row.get(0),
+    )?)
+}
+
 /// The folders a message is in, each with its role: the one it is at home
 /// in first, then the others a Gmail or JMAP message is in besides.
 pub fn filed_in(conn: &Connection, id: i64) -> Result<Vec<(i64, Option<String>)>> {

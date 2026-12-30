@@ -2279,6 +2279,38 @@ pub fn next_move_source(
         .map(|folder_id| (folder_id, payload["srcUid"].as_i64())))
 }
 
+/// The move that was to bring `message_id` into `folder_id` for the move
+/// `later` to take it on from there, if it failed while that one waited: its
+/// id and payload. It wasn't taken back then, so the mail is still where it
+/// was to take it from.
+pub fn failed_move_before(
+    conn: &Connection,
+    message_id: i64,
+    later: i64,
+    folder_id: i64,
+) -> Result<Option<(i64, serde_json::Value)>> {
+    let earlier = conn
+        .query_row(
+            "SELECT earlier.id, earlier.payload,
+                    earlier.state = 'failed' AND earlier.finished_at >= later.created_at
+             FROM pending_actions earlier JOIN pending_actions later ON later.id = ?2
+             WHERE earlier.message_id = ?1 AND earlier.id < ?2 AND earlier.state != 'cancelled'
+               AND earlier.kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')
+             ORDER BY earlier.id DESC LIMIT 1",
+            params![message_id, later],
+            |row| {
+                let payload: serde_json::Value = parse_json_column(&row.get::<_, String>(1)?, 1)?;
+                Ok((row.get(0)?, payload, row.get::<_, bool>(2)?))
+            },
+        )
+        .optional()?;
+    Ok(earlier
+        .filter(|(_, payload, failed)| {
+            *failed && payload["targetFolderId"].as_i64() == Some(folder_id)
+        })
+        .map(|(id, payload, _)| (id, payload)))
+}
+
 /// Note that the server put the message of the move `done` into the folder
 /// `folder_id`, as `uid` there if it is known. The next move of the message
 /// takes it from there, if one waits, such as one that Undo queued meanwhile,
@@ -2316,11 +2348,7 @@ pub fn note_moved(
     if waits == 0 {
         // A search on the server can have listed it by that UID already. The
         // next sync tells whether the two are the same.
-        let listed = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM messages WHERE folder_id = ?1 AND uid = ?2 AND id <> ?3)",
-            params![folder_id, uid, message_id],
-            |row| row.get::<_, bool>(0),
-        )?;
+        let listed = super::messages::uid_is_anothers(conn, message_id, folder_id, uid)?;
         let uid = uid.filter(|_| !listed);
         super::messages::set_uid_and_folder(conn, message_id, folder_id, uid)?;
     }
@@ -2368,13 +2396,14 @@ pub fn note_source_uid(
 }
 
 /// Forget the UIDs that mail had in the folder `folder_id` when it was moved
-/// out of there, for the moves that wait. They name other mail there now, so
-/// each finds its message by Message-ID, and one that is taken back leaves
+/// out of there, for the moves that wait, and those that failed, as the mail
+/// may yet go back to where one took it from. They name other mail there now,
+/// so each finds its message by Message-ID, and one that is taken back leaves
 /// that to the next sync.
 pub fn forget_source_uids(conn: &Connection, account_id: i64, folder_id: i64) -> Result<()> {
     conn.execute(
         "UPDATE pending_actions SET payload = json_remove(payload, '$.srcUid')
-         WHERE account_id = ?1 AND state IN ('pending', 'inflight')
+         WHERE account_id = ?1 AND state IN ('pending', 'inflight', 'failed')
            AND kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')
            AND json_extract(payload, '$.srcFolderId') = ?2",
         params![account_id, folder_id],

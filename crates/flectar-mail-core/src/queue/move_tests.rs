@@ -2702,3 +2702,48 @@ async fn mail_that_leaves_between_two_folders_keeps_the_second() {
         .filter(|folder| folder.path.starts_with("Trips"));
     assert_eq!(ours.map(|folder| folder.id).collect::<Vec<_>>(), [trips]);
 }
+
+/// The server refuses to move a message out of its folder, and then doesn't
+/// find it where a later move was to take it from. It is shown where the
+/// server has it again, and not lost with a folder that looks empty.
+#[tokio::test]
+async fn mail_whose_moves_all_failed_is_back_where_the_server_has_it() {
+    let (_temp, core, config, server, [trips, plans, first]) = leaving_a_folder(10).await;
+    server.now(|ways| ways.answers = vec![("UID MOVE", "NO [NOPERM] Not here")]);
+    let second = moved_to(&core, plans, 1).await;
+    let before = server.mailboxes();
+    let mut session = server.connect().await;
+    run_queue(&core, &config, &mut session).await;
+    drop(session);
+    assert_eq!(outcome(&core, first).await.0, "failed");
+    assert_eq!(outcome(&core, second).await.0, "failed");
+    assert_eq!(server.mailboxes(), before);
+    let row = core
+        .db
+        .read(move |conn| repo::messages::get_row(conn, plans));
+    let row = row.await.unwrap().unwrap();
+    assert_eq!((row.folder_id, row.uid), (Some(7), Some(5)));
+
+    // Who deletes the folder now sees what is in it.
+    core.delete_folder(trips).await.unwrap();
+    assert_eq!(folder_of(&core, plans).await, None);
+}
+
+/// A later move that fails puts the mail back where the one before it, which
+/// went through, has brought it.
+#[tokio::test]
+async fn a_later_move_that_failed_goes_back_to_where_the_first_brought_it() {
+    let (_temp, core, config, server, [_, plans, first]) = leaving_a_folder(10).await;
+    server.now(|ways| ways.answers = vec![("UID MOVE 10 ", "NO [NOPERM] Not here")]);
+    let second = moved_to(&core, plans, 1).await;
+    let mut session = server.connect().await;
+    run_queue(&core, &config, &mut session).await;
+    drop(session);
+    assert_eq!(outcome(&core, first).await.0, "done");
+    assert_eq!(outcome(&core, second).await.0, "failed");
+    assert_eq!(
+        server.mailbox("Projects"),
+        [stored(10, "plans@test.dev", &[])]
+    );
+    assert_eq!(folder_of(&core, plans).await, Some(5));
+}

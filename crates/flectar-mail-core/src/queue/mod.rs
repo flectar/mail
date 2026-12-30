@@ -580,8 +580,10 @@ pub(crate) fn tell_uncertain(ctx: &SyncCtx, send: i64) {
 
 /// Mark an exhausted action failed and undo its optimistic move when it is
 /// still the newest intent for that message. A later queued move owns the
-/// visible location and must not be overwritten by an older failure. So it is
-/// with a mark on Exchange (see [`put_mark_back`]).
+/// visible location and must not be overwritten by an older failure. Should
+/// that one fail too, the message goes back to where the first of them took
+/// it from (see [`not_moved_from`]). A later mark on Exchange stays as well
+/// (see [`put_mark_back`]).
 pub(crate) async fn fail_action(
     ctx: &SyncCtx,
     action: &repo::actions::PendingAction,
@@ -707,12 +709,33 @@ fn mark_failed_and_rollback(
         |row| row.get::<_, Option<i64>>(0),
     )?;
     let source_uid = noted.or(failed.payload["srcUid"].as_i64());
-    repo::messages::set_uid_and_folder(&tx, message_id, home, source_uid)?;
     let protocol: crate::models::MailProtocol = tx.query_row(
         "SELECT mail_protocol FROM accounts WHERE id=?1",
         rusqlite::params![failed.account_id],
         |row| row.get(0),
     )?;
+    let mut place = (home, source_uid);
+    // JMAP and Gmail are asked where the mail is.
+    if !protocol.has_multi_mailbox_messages()
+        && let Some(first) = not_moved_from(&tx, message_id, failed.id, place)?
+    {
+        place = first;
+        // It would go with an Empty Trash that waits.
+        if repo::folders::get(&tx, place.0)?
+            .is_some_and(|folder| folder.role.as_deref() == Some(crate::models::roles::TRASH))
+        {
+            repo::actions::end_empty_trash_for_arrival(&tx, failed.account_id, None)?;
+        }
+    }
+    let (home, uid) = place;
+    // The folder can be gone by now. The next sync tells where the mail is.
+    if repo::folders::get(&tx, home)?.is_none() {
+        tx.commit()?;
+        return Ok(None);
+    }
+    let listed = repo::messages::uid_is_anothers(&tx, message_id, home, uid)?;
+    let uid = uid.filter(|_| !listed);
+    repo::messages::set_uid_and_folder(&tx, message_id, home, uid)?;
     if protocol.has_multi_mailbox_messages() {
         repo::gmail::set_message_folders(&tx, message_id, &before)?;
     }
@@ -721,6 +744,35 @@ fn mark_failed_and_rollback(
     }
     tx.commit()?;
     Ok(failed.thread_id)
+}
+
+/// Where the server still has a message whose move `failed` was to take it
+/// from `place`, a folder and its UID there: where the first of the moves
+/// before took it from, if those failed while the next one waited, and so
+/// never brought it to `place`. None when they did, when that folder is gone,
+/// or when a sync has the message there already as another one.
+fn not_moved_from(
+    tx: &rusqlite::Transaction,
+    message_id: i64,
+    failed: i64,
+    place: (i64, Option<i64>),
+) -> Result<Option<(i64, Option<i64>)>> {
+    let (mut later, mut first) = (failed, place);
+    // A UID says that the server has it there.
+    while first.1.is_none()
+        && let Some((id, payload)) =
+            repo::actions::failed_move_before(tx, message_id, later, first.0)?
+        && let Some(folder) = payload["srcFolderId"].as_i64()
+    {
+        (later, first) = (id, (folder, payload["srcUid"].as_i64()));
+    }
+    if later == failed
+        || repo::folders::get(tx, first.0)?.is_none()
+        || repo::messages::uid_is_anothers(tx, message_id, first.0, first.1)?
+    {
+        return Ok(None);
+    }
+    Ok(Some(first))
 }
 
 /// Puts the mark that `failed` gave a message on Exchange back to what the
@@ -2823,6 +2875,57 @@ mod tests {
             repo::actions::get(&conn, action.id).unwrap().unwrap().state,
             "failed"
         );
+    }
+
+    /// Three moves in a row fail, each while the next one waits. The mail is
+    /// still where the first took it from, if that folder is here.
+    #[test]
+    fn moves_that_failed_in_a_row_go_back_to_the_first() {
+        // The folders that are gone by then, whether the first two failed
+        // while the next one waited, and where the mail is shown.
+        for (gone, waited, shown) in [
+            ("0", true, (1, Some(1))),
+            ("1", true, (3, None)),
+            ("3", true, (1, Some(1))),
+            ("1, 3", true, (4, None)),
+            ("0", false, (3, None)),
+        ] {
+            let mut conn = crate::db::testutil::conn();
+            crate::db::testutil::seed_account(&conn);
+            conn.execute_batch(
+                "INSERT INTO folders (id, account_id, path)
+                   VALUES (2, 1, 'Trips'), (3, 1, 'Projects'), (4, 1, 'Later');",
+            )
+            .unwrap();
+            let (thread, message) =
+                crate::db::testutil::seed_message(&conn, "sender@test.dev", "Plans", false);
+            let moves = [(1, 2), (2, 3), (3, 4)].map(|(from, to)| {
+                let row = repo::messages::get_row(&conn, message).unwrap().unwrap();
+                let payload = serde_json::json!({
+                    "srcFolderId": from, "srcUid": row.uid, "targetFolderId": to,
+                });
+                repo::messages::set_uid_and_folder(&conn, message, to, None).unwrap();
+                let (message, thread) = (Some(message), Some(thread));
+                repo::actions::enqueue(&conn, 1, "move", message, thread, &payload, None).unwrap()
+            });
+            conn.execute_batch(&format!("DELETE FROM folders WHERE id IN ({gone})"))
+                .unwrap();
+            for id in moves {
+                let action = repo::actions::get(&conn, id).unwrap().unwrap();
+                mark_failed_and_rollback(&mut conn, &action, "refused").unwrap();
+                if !waited {
+                    conn.execute("UPDATE pending_actions SET finished_at = 0", [])
+                        .unwrap();
+                }
+            }
+            let row = repo::messages::get_row(&conn, message).unwrap().unwrap();
+            let (folder, uid) = shown;
+            assert_eq!(
+                (row.folder_id, row.uid),
+                (Some(folder), uid),
+                "without {gone}"
+            );
+        }
     }
 
     #[test]

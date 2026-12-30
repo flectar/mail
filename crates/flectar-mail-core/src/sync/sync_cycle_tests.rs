@@ -7738,3 +7738,90 @@ async fn a_repaired_message_stays_repaired_when_it_is_listed_anew() {
     assert_eq!(again.from.name.as_deref(), Some("Łucja"));
     assert_eq!(again.text_body.as_deref().map(str::trim), Some(POLISH));
 }
+
+/// A sync finds mail in the folder that a refused move was to take it out of,
+/// before the move after that one fails too, or after. It stays one message
+/// either way, with what was done to it here.
+#[tokio::test]
+async fn mail_found_between_two_failed_moves_stays_one_message() {
+    for found_between in [true, false] {
+        let (_dir, ctx, config, _) = deleted_mail_context(1).await;
+        let account_id = config.id;
+        let (trips, message_id, moves) = ctx
+            .db
+            .write(move |conn| {
+                let folder = |path| repo::folders::upsert(conn, account_id, path, Some("/"), None);
+                let folders = [folder("Trips")?, folder("Projects")?, folder("Later")?];
+                let thread_id = repo::threads::create(conn, account_id, None, "plans")?;
+                conn.execute(
+                    "INSERT INTO messages (thread_id, account_id, folder_id, message_id, subject,
+                       from_addr, date, is_read, is_starred)
+                     VALUES (?1, ?2, ?3, 'deletion-5@example.test', 'Message 5',
+                       'sender@example.test', 1000, 1, 1)",
+                    rusqlite::params![thread_id, account_id, folders[2]],
+                )?;
+                let message_id = conn.last_insert_rowid();
+                let mut moves = Vec::new();
+                for (from, to, uid) in [(0, 1, Some(5)), (1, 2, None)] {
+                    let payload = serde_json::json!({
+                        "srcFolderId": folders[from], "srcUid": uid,
+                        "targetFolderId": folders[to],
+                    });
+                    let (message, thread) = (Some(message_id), Some(thread_id));
+                    moves.push(repo::actions::enqueue(
+                        conn, account_id, "move", message, thread, &payload, None,
+                    )?);
+                }
+                for mark in ["mark_read", "star"] {
+                    let (message, thread) = (Some(message_id), Some(thread_id));
+                    let nothing = serde_json::json!({});
+                    repo::actions::enqueue(
+                        conn, account_id, mark, message, thread, &nothing, None,
+                    )?;
+                }
+                let trips = repo::folders::get(conn, folders[0])?.unwrap();
+                Ok((trips, message_id, moves))
+            })
+            .await
+            .unwrap();
+        let fail = async |id: i64| {
+            let failed = ctx.db.write(move |conn| {
+                let action = repo::actions::get(conn, id)?.unwrap();
+                crate::queue::rollback_failed_for_tests(conn, &action, "refused");
+                Ok(())
+            });
+            failed.await.unwrap();
+        };
+        let sync = async || {
+            let found = vec![deletion_header(5, false)];
+            store_headers(&ctx, &config, &trips, found, None, NewHeaders::Insert)
+                .await
+                .unwrap();
+        };
+        fail(moves[0]).await;
+        if found_between {
+            sync().await;
+        }
+        fail(moves[1]).await;
+        sync().await;
+        let here = ctx.db.read(|conn| {
+            let mut mail =
+                conn.prepare("SELECT id, folder_id, uid, is_read, is_starred FROM messages")?;
+            let mail = mail.query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })?;
+            Ok(mail.collect::<rusqlite::Result<Vec<(i64, i64, i64, bool, bool)>>>()?)
+        });
+        assert_eq!(
+            here.await.unwrap(),
+            [(message_id, trips.id, 5, true, true)],
+            "found between: {found_between}"
+        );
+    }
+}
