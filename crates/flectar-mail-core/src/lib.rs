@@ -34809,9 +34809,47 @@ mod contact_import_tests {
         assert_eq!(uids.len(), 5, "each copy has a UID of its own");
     }
 
+    const TEXT_UID_CARD: &str = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID;VALUE=text:external-42\r\n\
+        FN:Alex\r\nEMAIL:alex@people.example\r\nEND:VCARD\r\n";
+
     #[tokio::test]
-    async fn new_contacts_join_the_address_book_of_the_account_chosen() {
+    async fn repeated_cards_with_a_text_uid_get_distinct_local_uids() {
         let (_temp, core) = core().await;
+        let outcome = core
+            .import_contacts(
+                TEXT_UID_CARD.as_bytes().repeat(2),
+                None,
+                ImportedDuplicates::Add,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.added, 2);
+        let entries = core
+            .db
+            .read(|conn| {
+                let mut statement =
+                    conn.prepare("SELECT uid, document FROM contact_entries ORDER BY id")?;
+                Ok(statement
+                    .query_map([], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].0, "external-42");
+        assert_eq!(entries[0].1, TEXT_UID_CARD);
+        let (uid, document) = &entries[1];
+        assert!(uid.starts_with("urn:uuid:"));
+        assert_eq!(carddav::vcard::uid(document).as_ref(), Some(uid));
+        let copy = carddav::vcard::parse(document).unwrap();
+        assert_eq!(copy.name, "Alex");
+        assert_eq!(copy.email, "alex@people.example");
+    }
+
+    async fn core_with_book() -> (tempfile::TempDir, Core) {
+        let (temp, core) = core().await;
         core.db
             .write(|conn| {
                 db::testutil::seed_account(conn);
@@ -34826,6 +34864,48 @@ mod contact_import_tests {
             })
             .await
             .unwrap();
+        (temp, core)
+    }
+
+    #[tokio::test]
+    async fn copies_with_a_text_uid_get_distinct_carddav_resources() {
+        let (_temp, core) = core_with_book().await;
+        let outcome = core
+            .import_contacts(
+                TEXT_UID_CARD.as_bytes().repeat(2),
+                Some(1),
+                ImportedDuplicates::Add,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.added, 2);
+
+        // A later file matches the saved UID alone.
+        let other = TEXT_UID_CARD.replace("alex@", "other@");
+        let outcome = core
+            .import_contacts(other.into_bytes(), Some(1), ImportedDuplicates::Add)
+            .await
+            .unwrap();
+        assert_eq!(outcome.added, 1);
+        let uploads = core
+            .db
+            .read(|conn| repo::carddav::pending_uploads(conn, 1))
+            .await
+            .unwrap();
+        assert_eq!(uploads.len(), 3);
+        assert_eq!(uploads[0].document.as_deref(), Some(TEXT_UID_CARD));
+        assert_eq!(uploads[0].href, "/books/personal/external-42.vcf");
+        assert_ne!(uploads[1].href, uploads[2].href);
+        for upload in &uploads[1..] {
+            let uid = carddav::vcard::uid(upload.document.as_deref().unwrap()).unwrap();
+            let uuid = uid.strip_prefix("urn:uuid:").unwrap();
+            assert_eq!(upload.href, format!("/books/personal/{uuid}.vcf"));
+        }
+    }
+
+    #[tokio::test]
+    async fn new_contacts_join_the_address_book_of_the_account_chosen() {
+        let (_temp, core) = core_with_book().await;
         core.import_contacts(file(), Some(1), ImportedDuplicates::Skip)
             .await
             .unwrap();
@@ -34847,21 +34927,7 @@ mod contact_import_tests {
     /// alone would show no name for a contact made here.
     #[tokio::test]
     async fn an_imported_name_without_parts_stays_as_the_file_has_it() {
-        let (_temp, core) = core().await;
-        core.db
-            .write(|conn| {
-                db::testutil::seed_account(conn);
-                repo::carddav::upsert_addressbook(
-                    conn,
-                    1,
-                    "https://dav.example/books/personal/",
-                    Some("Personal"),
-                    false,
-                )?;
-                Ok(())
-            })
-            .await
-            .unwrap();
+        let (_temp, core) = core_with_book().await;
         let card =
             "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:acme\r\nFN:Acme Widgets\r\nN:;;;;\r\nEND:VCARD\r\n";
         core.import_contacts(card.into(), Some(1), ImportedDuplicates::Skip)
