@@ -618,7 +618,19 @@ struct StoredEvent {
 
 /// Make the calendar's events those of `file`. Whether anything changed.
 fn store(conn: &Connection, calendar_id: i64, file: &CalendarFile) -> Result<bool> {
-    let mut gone = conn
+    let digests: Vec<String> = file
+        .events
+        .iter()
+        .map(|(_, copy)| file::digest(copy.lines()))
+        .collect();
+    // The key and the digest of each event in the file, by its UID.
+    let sent: HashMap<&str, (&String, &String)> = file
+        .events
+        .iter()
+        .zip(file.keys.iter().zip(&digests))
+        .map(|((event, _), known)| (event.uid.as_str(), known))
+        .collect();
+    let stored = conn
         .prepare(
             "SELECT id, ical_uid, caldav_href, etag,
                     CASE WHEN caldav_href = ical_uid THEN ical_raw END
@@ -627,15 +639,22 @@ fn store(conn: &Connection, calendar_id: i64, file: &CalendarFile) -> Result<boo
         .query_map([calendar_id], |row| {
             let uid: String = row.get(1)?;
             let href: String = row.get(2)?;
-            let mut key = if href == uid {
+            let digest: Option<String> = row.get(3)?;
+            let next = sent.get(uid.as_str());
+            let mut key = if href != uid {
+                href.clone()
+            } else if let Some((next, _)) = next.filter(|(_, sent)| digest.as_ref() == Some(*sent))
+            {
+                // An older row that reads as before is the same event,
+                // wherever its UID is from.
+                (*next).clone()
+            } else {
                 let copy: Option<String> = row.get(4)?;
                 file::legacy_key(&uid, copy.as_deref().unwrap_or_default())
                     .unwrap_or_else(|| href.clone())
-            } else {
-                href.clone()
             };
             // A single event can move without becoming a different event.
-            if let Some(next) = file.keys.get(&uid)
+            if let Some((next, _)) = next
                 && file::single(&key, &uid)
                 && file::single(next, &uid)
             {
@@ -647,17 +666,31 @@ fn store(conn: &Connection, calendar_id: i64, file: &CalendarFile) -> Result<boo
                     id: row.get(0)?,
                     uid,
                     href,
-                    digest: row.get(3)?,
+                    digest,
                 },
             ))
         })?
-        .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut gone: HashMap<String, StoredEvent> = HashMap::new();
+    for (key, old) in stored {
+        // Two older rows can come to the same event. One of them becomes it,
+        // and the other keeps its old key, which no event has, and goes.
+        let key = if gone.contains_key(&key) {
+            old.href.clone()
+        } else {
+            key
+        };
+        gone.insert(key, old);
+    }
 
     // upsert_remote also matches by ical_uid. Free a UID that now belongs to
     // someone else before writing either event, regardless of file order.
     // Keep the row until the end so SQLite cannot reuse its reminder ID.
     for (key, old) in &gone {
-        if file.keys.get(&old.uid).is_some_and(|new| new != key) {
+        if sent
+            .get(old.uid.as_str())
+            .is_some_and(|(new, _)| *new != key)
+        {
             conn.execute(
                 "UPDATE calendar_events SET ical_uid = ?2 WHERE id = ?1",
                 params![old.id, format!("\n{}", old.id)],
@@ -666,9 +699,7 @@ fn store(conn: &Connection, calendar_id: i64, file: &CalendarFile) -> Result<boo
     }
 
     let mut changed = false;
-    for (event, copy) in &file.events {
-        let href = file.keys.get(&event.uid).ok_or(CoreError::NotACalendar)?;
-        let digest = file::digest(copy.lines());
+    for ((event, copy), (href, digest)) in file.events.iter().zip(file.keys.iter().zip(&digests)) {
         if let Some(old) = gone.remove(href) {
             if old.href != *href {
                 conn.execute(
@@ -676,11 +707,11 @@ fn store(conn: &Connection, calendar_id: i64, file: &CalendarFile) -> Result<boo
                     params![old.id, href],
                 )?;
             }
-            if old.uid == event.uid && old.digest.as_ref() == Some(&digest) {
+            if old.uid == event.uid && old.digest.as_ref() == Some(digest) {
                 continue;
             }
         }
-        repo::calendar::upsert_remote(conn, THIS_DEVICE, calendar_id, href, &digest, copy, event)?;
+        repo::calendar::upsert_remote(conn, THIS_DEVICE, calendar_id, href, digest, copy, event)?;
         changed = true;
     }
     for old in gone.values() {

@@ -27,8 +27,8 @@ pub(crate) struct CalendarFile {
     /// Each event with a calendar of it alone: its changed occurrences and
     /// the time zones they are in, but nothing the file says of itself.
     pub(crate) events: Vec<(IcsEvent, String)>,
-    /// Subscription resource keys by the UID of each rendered event.
-    pub(crate) keys: HashMap<String, String>,
+    /// What a subscription knows each of `events` by, in their order.
+    pub(crate) keys: Vec<String>,
 }
 
 /// Keep the published UID and DTSTART together even if the rendered UID
@@ -120,7 +120,6 @@ pub(crate) fn read(text: &str) -> Result<CalendarFile> {
         }
     }
     let mut events = Events::default();
-    let mut keys = HashMap::new();
     // Where the occurrences with a UID belong.
     let mut series: HashMap<String, (usize, String)> = HashMap::new();
     for (uid, start, mut component) in masters {
@@ -139,11 +138,10 @@ pub(crate) fn read(text: &str) -> Result<CalendarFile> {
         } else {
             uid.clone()
         };
-        keys.insert(own.clone(), resource(&uid, &start));
         let repeats = ["RRULE", "RDATE"]
             .iter()
             .any(|name| own_value(&component, name).is_some());
-        let place = events.put(own.clone(), component);
+        let place = events.put(own.clone(), resource(&uid, &start), component);
         if repeats || !shared {
             series.entry(uid).or_insert((place, own));
         }
@@ -157,12 +155,12 @@ pub(crate) fn read(text: &str) -> Result<CalendarFile> {
                 events.grouped[*place].push(occurrence);
             }
             None => {
-                let own = stand_alone(&mut occurrence, &uid, &mut keys);
-                events.put(own, occurrence);
+                let (own, key) = stand_alone(&mut occurrence, &uid, &events);
+                events.put(own, key, occurrence);
             }
         }
     }
-    let grouped = events.grouped;
+    let Events { grouped, keys, .. } = events;
     if grouped.len() > MAX_EVENTS {
         return Err(CoreError::CalendarTooLarge);
     }
@@ -176,16 +174,17 @@ pub(crate) fn read(text: &str) -> Result<CalendarFile> {
         }
         copies.push(copy);
     }
-    let events = copies
+    let (events, keys) = copies
         .into_iter()
-        .filter_map(|copy| {
+        .zip(keys)
+        .filter_map(|(copy, key)| {
             let mut parsed = parse_ics(&copy);
             let series = parsed
                 .iter()
                 .position(|event| event.recurrence_id_ms.is_none())?;
-            Some((parsed.swap_remove(series), copy))
+            Some(((parsed.swap_remove(series), copy), key))
         })
-        .collect();
+        .unzip();
     Ok(CalendarFile {
         name,
         refresh_ms,
@@ -198,17 +197,20 @@ pub(crate) fn read(text: &str) -> Result<CalendarFile> {
 #[derive(Default)]
 struct Events {
     grouped: Vec<Vec<Component>>,
+    /// The key of each, in the same order.
+    keys: Vec<String>,
     /// Where the event with a UID is.
     places: HashMap<String, usize>,
 }
 
 impl Events {
-    /// Put the event `uid` where it goes, which is returned. Of two versions
-    /// of it, the newer stays.
-    fn put(&mut self, uid: String, event: Component) -> usize {
+    /// Put the event `uid`, known by `key`, where it goes, which is returned.
+    /// Of two versions of it, the newer stays.
+    fn put(&mut self, uid: String, key: String, event: Component) -> usize {
         match self.places.entry(uid) {
             Entry::Vacant(place) => {
                 self.grouped.push(vec![event]);
+                self.keys.push(key);
                 *place.insert(self.grouped.len() - 1)
             }
             Entry::Occupied(place) => {
@@ -250,22 +252,31 @@ fn own_value(component: &Component, name: &str) -> Option<String> {
 }
 
 /// The event's UID. One without it gets one made of what it says, so that it
-/// has the same in the next copy of the file.
+/// has the same in the next copy of the file. No event may have several
+/// (RFC 5545 section 3.6.1), so only the first stays, and the event can't pass
+/// for another one.
 fn uid(component: &mut Component) -> String {
-    own_value(component, "UID").unwrap_or_else(|| {
+    let uids: Vec<String> = component
+        .own_lines()
+        .filter_map(split_prop)
+        .filter(|(key, _, _)| key == "UID")
+        .map(|(_, _, value)| value.trim().to_owned())
+        .collect();
+    let Some(uid) = uids.iter().find(|uid| !uid.is_empty()).or(uids.first()) else {
         let made = digest(component.lines.iter().map(String::as_str));
         component.lines.insert(1, format!("UID:{made}"));
-        made
-    })
+        return made;
+    };
+    if uids.len() > 1 {
+        set_uid(component, uid);
+    }
+    uid.clone()
 }
 
 /// Makes an occurrence of a series that isn't in the file, as when someone
-/// was invited to it alone, an event of its own, whose UID it returns.
-fn stand_alone(
-    occurrence: &mut Component,
-    series: &str,
-    keys: &mut HashMap<String, String>,
-) -> String {
+/// was invited to it alone, an event of its own beside `events`, whose UID and
+/// key it returns.
+fn stand_alone(occurrence: &mut Component, series: &str, events: &Events) -> (String, String) {
     let start = own_value(occurrence, "RECURRENCE-ID").unwrap_or_default();
     occurrence
         .lines
@@ -274,12 +285,13 @@ fn stand_alone(
     // occurrence still go together, even when its rendered UID must change.
     let key = format!("\noccurrence\n{series}\n{start}");
     let mut uid = format!("{series}/{start}");
-    while keys.get(&uid).is_some_and(|assigned| *assigned != key) {
+    while let Some(&place) = events.places.get(&uid)
+        && events.keys[place] != key
+    {
         uid.push('#');
     }
-    keys.insert(uid.clone(), key);
     set_uid(occurrence, &uid);
-    uid
+    (uid, key)
 }
 
 fn set_uid(component: &mut Component, uid: &str) {
