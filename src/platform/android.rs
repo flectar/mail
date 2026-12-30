@@ -6,7 +6,7 @@ use flectar_mail_core::models::AppIcon;
 use std::{
     path::PathBuf,
     sync::{
-        OnceLock,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -150,7 +150,7 @@ pub(crate) fn clipboard_html() -> Option<String> {
 
 /// The host does not read a picture from the clipboard; pictures paste as
 /// files picked through the document picker.
-pub(crate) fn clipboard_image_png() -> Option<Vec<u8>> {
+pub(crate) fn clipboard_image_png() -> Option<Arc<[u8]>> {
     None
 }
 

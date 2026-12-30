@@ -538,6 +538,50 @@ fn issue_342_bitmap_strikes_draw_from_outlines() {
     }
 }
 
+// Core Text doesn't hint, and the bytecode of Arial and Comic Sans leaves steps in their curves.
+#[cfg(all(feature = "gpu-renderer", target_vendor = "apple"))]
+#[test]
+fn text_on_apple_is_unhinted_with_its_baseline_on_a_whole_row() {
+    for scale in [1.0, 1.25, 2.0] {
+        let mut prepared = prepare_email_html(
+            "<body style='margin:0;font:15.3px/21.7px Arial'>One<br>Two\
+             <p style='margin:0;transform:scale(1.3);transform-origin:0 0'>Three<br>Four</p></body>",
+        )
+        .unwrap();
+        prepared.document.set_viewport(Viewport::new(
+            300,
+            200,
+            scale,
+            blitz_traits::shell::ColorScheme::Light,
+        ));
+        prepared.document.resolve(0.0);
+        let mut scene = vello::Scene::new();
+        paint_scene(
+            &mut VelloScenePainter::new(&mut scene),
+            &mut prepared.document,
+            scale.into(),
+            300,
+            200,
+            0,
+            0,
+        );
+        let resources = &scene.encoding().resources;
+        assert_eq!(resources.glyph_runs.len(), 4);
+        let scaled = resources
+            .glyph_runs
+            .iter()
+            .filter(|run| run.transform.matrix[3] > 1.0);
+        assert_eq!(scaled.count(), 2);
+        for run in &resources.glyph_runs {
+            assert!(!run.hint, "hinted at {scale}");
+            for glyph in &resources.glyphs[run.glyphs.clone()] {
+                let y = run.transform.translation[1] + run.transform.matrix[3] * glyph.y;
+                assert!((y - y.round()).abs() < 1e-3, "baseline {y} at {scale}");
+            }
+        }
+    }
+}
+
 #[cfg(feature = "gpu-renderer")]
 #[test]
 #[ignore = "requires a working WGPU adapter"]

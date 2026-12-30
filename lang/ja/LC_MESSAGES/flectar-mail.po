@@ -3627,6 +3627,14 @@ msgid "Could not rename folder: {}"
 msgstr "フォルダー名を変更できませんでした：{}"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Microsoft is limiting requests. Try again later."
+msgid "Mail is still being moved out of this folder. Try again later."
+msgstr ""
+"Microsoft がリクエストを制限しています。しばらくしてからもう一度お試しくださ"
+"い。"
+
+#: ui/app.slint
 msgid "Could not delete folder: {}"
 msgstr "フォルダーを削除できませんでした：{}"
 
@@ -6195,9 +6203,13 @@ msgstr ""
 "メールに署名したのが誰かを確認できます。"
 
 #: ui/components/account-mail-preferences.slint
+#, fuzzy
+#| msgid ""
+#| "Uses installed GnuPG 2.x and its secure key storage. Passphrases are "
+#| "entered in GnuPG's unlock dialog."
 msgid ""
-"Uses installed GnuPG 2.x and its secure key storage. Passphrases are entered "
-"in GnuPG's unlock dialog."
+"Uses installed GnuPG 2.x and its secure key storage. GnuPG asks for a key's "
+"passphrase when the key is first used, not when you import it."
 msgstr ""
 "インストール済みの GnuPG 2.x とその安全な鍵の保存を使用します。パスフレーズ"
 "は GnuPG のロック解除ダイアログで入力します。"
@@ -12423,7 +12435,8 @@ msgstr "フォルダーを検索"
 msgid "No matching folders"
 msgstr "一致するフォルダーはありません"
 
-#: ui/dialogs/oauth-setup-dialog.slint ui/views/onboarding-view.slint
+#: ui/dialogs/oauth-setup-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
 msgid "Sign-in settings"
 msgstr "サインイン設定"
 
@@ -14963,10 +14976,6 @@ msgid "Uses a generated account color"
 msgstr "生成されたアカウントカラーを使用"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "OAuth app credentials"
-msgstr "OAuth アプリの認証情報"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Your own app keys are set up on this device."
 msgstr "このデバイスには自分で登録したアプリキーが設定されています。"
 
@@ -14980,10 +14989,6 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Microsoft app registration."
 msgstr "詳細: 独自の Microsoft アプリ登録を使用します。"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Custom desktop app credentials are configured."
-msgstr "独自のデスクトップアプリの認証情報が設定されています。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
@@ -19339,6 +19344,12 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "元に戻す"
+
+#~ msgid "OAuth app credentials"
+#~ msgstr "OAuth アプリの認証情報"
+
+#~ msgid "Custom desktop app credentials are configured."
+#~ msgstr "独自のデスクトップアプリの認証情報が設定されています。"
 
 #~ msgid "Switch between list and message"
 #~ msgstr "メール一覧と本文の操作先を切り替え"

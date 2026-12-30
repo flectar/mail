@@ -1925,6 +1925,9 @@ anyway** sends the message as it is. Only what you wrote counts, so quoted
 text, your signature and links don't. Each language has its own words, and the
 English ones always count.
 
+Ctrl+Return (Cmd+Return on a Mac) does the same as **Send**, wherever the
+cursor is in the message. An address you are still typing is added first.
+
 ## Undo send
 
 When you send a message, its composer closes and the message waits ten seconds

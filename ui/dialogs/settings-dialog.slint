@@ -48,7 +48,7 @@ import { FittingTitle } from "../components/fitting-title.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { GmailAppPassword, GmailAppPasswordFields, GmailAppPasswordLink } from "../components/gmail-app-password.slint";
 import { GmailProviderButton, MailProviders, OtherProviderButton, OutlookProviderButton } from "../components/provider-button.slint";
-import { FormField, SettingsCard, SettingsLinkRow, SettingsNavItem, SettingsPickerRow, SettingsSelectRow, SettingsSidebarViewRow, SettingsSwitchRow, SettingsTextRow, FixedShortcutRow, ShortcutRow, ShortcutSection } from "../components/settings-components.slint";
+import { FormField, SettingsCard, SettingsLinkRow, SettingsNavItem, SettingsPickerRow, SettingsRowRoom, SettingsSelectRow, SettingsSidebarViewRow, SettingsSwitchRow, SettingsTextRow, FixedShortcutRow, ShortcutRow, ShortcutSection } from "../components/settings-components.slint";
 import { SidebarViewsUi } from "../sidebar-views.slint";
 import { SidebarGroupLabel, SidebarSearch } from "../components/sidebar-controls.slint";
 import { SidebarStyle } from "../components/sidebar-row.slint";
@@ -131,6 +131,14 @@ component AccountActions inherits HorizontalLayout {
         tooltip-text: @tr("Sync");
         clicked => { root.sync(); }
     }
+}
+
+// A select row of the Clean up card, whose texts start and whose select ends
+// 16px from the card's edges, in line with the list of rules above it.
+component CleanupRowInset inherits HorizontalLayout {
+    in property <bool> compact;
+    padding-left: 16px - (root.compact ? 8px : SettingsRowRoom.start);
+    padding-right: 16px - (root.compact ? 8px : SettingsRowRoom.end);
 }
 
 component SettingsPageTitle inherits Text {
@@ -1381,6 +1389,7 @@ export component SettingsDialog inherits Rectangle {
                 + " " + @tr("signature separator line dashes --")
                 + " " + @tr("sender name your name display name full name")
                 + " " + @tr("Connect Google Contacts") + " " + @tr("Connect Outlook Contacts")
+                + " " + @tr("Sign-in settings")
                 + (SystemNotifications.availability != "" ? " " + @tr("New mail notifications") : "")
                 + " Microsoft 365 Microsoft Graph"
             : section == "Sync"
@@ -3799,26 +3808,32 @@ export component SettingsDialog inherits Rectangle {
                                 cleanup-list := VerticalLayout {
                                     padding-top: 4px;
                                     padding-bottom: 4px;
-                                    SettingsSelectRow {
+                                    CleanupRowInset {
                                         compact: root.compact;
-                                        title: @tr("Empty Trash");
-                                        description: @tr("Deletes mail for good once it has been in Trash this long. Starred mail stays.");
-                                        choices: root.cleanup-options;
-                                        selected-index <=> MailRules.trash-days;
-                                        title-color: root.body-text;
-                                        description-color: root.faint-text;
-                                        selected(index, value) => { MailRules.choose-cleanup(index, MailRules.junk-days); }
+                                        SettingsSelectRow {
+                                            compact: root.compact;
+                                            title: @tr("Empty Trash");
+                                            description: @tr("Deletes mail for good once it has been in Trash this long. Starred mail stays.");
+                                            choices: root.cleanup-options;
+                                            selected-index <=> MailRules.trash-days;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            selected(index, value) => { MailRules.choose-cleanup(index, MailRules.junk-days); }
+                                        }
                                     }
                                     Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
-                                    SettingsSelectRow {
+                                    CleanupRowInset {
                                         compact: root.compact;
-                                        title: @tr("Empty Junk");
-                                        description: @tr("Deletes mail for good once it has been in Junk this long. Starred mail stays.");
-                                        choices: root.cleanup-options;
-                                        selected-index <=> MailRules.junk-days;
-                                        title-color: root.body-text;
-                                        description-color: root.faint-text;
-                                        selected(index, value) => { MailRules.choose-cleanup(MailRules.trash-days, index); }
+                                        SettingsSelectRow {
+                                            compact: root.compact;
+                                            title: @tr("Empty Junk");
+                                            description: @tr("Deletes mail for good once it has been in Junk this long. Starred mail stays.");
+                                            choices: root.cleanup-options;
+                                            selected-index <=> MailRules.junk-days;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            selected(index, value) => { MailRules.choose-cleanup(MailRules.trash-days, index); }
+                                        }
                                     }
                                 }
                             }
@@ -4139,6 +4154,11 @@ export component SettingsDialog inherits Rectangle {
                                 // from the card's right edge.
                                 private property <length> content-x: root.compact ? 16px : 40px;
                                 private property <length> text-x: self.content-x + 56px;
+                                // How far select and switch rows start left of their texts,
+                                // and how far they go on after their controls.
+                                private property <length> select-start: root.compact ? 8px : SettingsRowRoom.start;
+                                private property <length> switch-start: root.compact ? 16px : SettingsRowRoom.start;
+                                private property <length> row-end: root.compact ? 8px : SettingsRowRoom.end;
                                 // Between the texts or controls of one setting and the next.
                                 private property <length> gap: root.compact ? 24px : 26px;
                                 // How far a row's texts sit below its top, and how far its
@@ -4381,9 +4401,9 @@ export component SettingsDialog inherits Rectangle {
                                             visible: root.account-tab > 0;
                                             accessible-role: tab-panel;
                                             accessible-label: account-tabs.labels[root.account-tab];
-                                            x: drop-target.content-x - 16px;
+                                            x: drop-target.content-x - drop-target.switch-start;
                                             y: drop-target.tabs-end + (root.compact ? 10px : 12px);
-                                            width: parent.width - self.x - 8px;
+                                            width: parent.width - self.x - 16px + drop-target.row-end;
                                             height: self.preferred-height;
                                             section: !drop-target.mail-settings-shown ? ""
                                                 : root.account-tab == 1 ? "signatures"
@@ -4404,14 +4424,12 @@ export component SettingsDialog inherits Rectangle {
                                             visible: root.account-tab == 0;
                                             accessible-role: tab-panel;
                                             accessible-label: account-tabs.labels[0];
-                                            // Select rows pad their texts by `select-top` and 8px on
-                                            // a phone, 16px on a desktop; switch rows by 16px. Each
-                                            // row is placed so its texts start at `content-x` and its
+                                            // Each row is placed so its texts start at `content-x` and its
                                             // control ends 16px from the card's edge.
                                             name-row := SettingsTextRow {
-                                                x: drop-target.content-x - (root.compact ? 8px : 16px);
+                                                x: drop-target.content-x - drop-target.select-start;
                                                 y: drop-target.tabs-end + (root.compact ? 18px : 22px) - drop-target.select-top;
-                                                width: parent.width - self.x - 8px;
+                                                width: parent.width - self.x - 16px + drop-target.row-end;
                                                 compact: root.compact;
                                                 compact-description-height: 51px;
                                                 title: @tr("Account name");
@@ -4479,9 +4497,9 @@ export component SettingsDialog inherits Rectangle {
                                             }
                                             push-row := SettingsSwitchRow {
                                                 visible: drop-target.has-push;
-                                                x: drop-target.content-x - 16px;
+                                                x: drop-target.content-x - drop-target.switch-start;
                                                 y: drop-target.check-end + drop-target.gap - 16px;
-                                                width: parent.width - self.x - 8px;
+                                                width: parent.width - self.x - 16px + drop-target.row-end;
                                                 compact: root.compact;
                                                 title: @tr("Instant updates");
                                                 control-shift: drop-target.switch-shift;
@@ -5001,7 +5019,7 @@ export component SettingsDialog inherits Rectangle {
                             }
                             Rectangle {
                                 height: root.custom_oauth_open ? oauth-fields.y + oauth-fields.height + 8px : oauth-card.content-y + 60px;
-                                oauth-card := SettingsCard { title: @tr("OAuth app credentials"); description: root.phone-app ? (root.custom_oauth_configured ? @tr("Your own app keys are set up on this device.") : root.google-keys-help ? @tr("Advanced: use your own Gmail or Microsoft app registration on this device.") : @tr("Advanced: use your own Microsoft app registration.")) : root.custom_oauth_configured ? @tr("Custom desktop app credentials are configured.") : @tr("Advanced: use your own Gmail or Microsoft desktop app registration."); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading; secondary-text: root.faint-text; }
+                                oauth-card := SettingsCard { title: @tr("Sign-in settings"); description: root.custom_oauth_configured ? @tr("Your own app keys are set up on this device.") : root.phone-app ? (root.google-keys-help ? @tr("Advanced: use your own Gmail or Microsoft app registration on this device.") : @tr("Advanced: use your own Microsoft app registration.")) : @tr("Advanced: use your own Gmail or Microsoft desktop app registration."); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading; secondary-text: root.faint-text; }
                                 Button { x: parent.width - self.width - 20px; y: oauth-card.content-y + 12px; width: max(110px, self.content-width); height: LayoutMetrics.small-control-height; enabled: !root.oauth_settings_saving; text: root.custom_oauth_open ? @tr("Hide") : @tr("Configure"); clicked => { root.configure-app-keys(); } }
                                 oauth-fields := VerticalBox {
                                     x: 20px; y: oauth-card.content-y + 58px; width: parent.width - 40px; height: self.preferred-height; spacing: 8px;

@@ -1127,6 +1127,7 @@ export global I18n {
         if (key == "Folder deleted.") { return @tr("Folder deleted."); }
         if (key == "Could not create folder: {}") { return @tr("Could not create folder: {}", argument); }
         if (key == "Could not rename folder: {}") { return @tr("Could not rename folder: {}", argument); }
+        if (key == "Mail is still being moved out of this folder. Try again later.") { return @tr("Mail is still being moved out of this folder. Try again later."); }
         if (key == "Could not delete folder: {}") { return @tr("Could not delete folder: {}", argument); }
         if (key == "Folder hidden. Show it again in Settings → Accounts.") { return @tr("Folder hidden. Show it again in Settings → Accounts."); }
         if (key == "Could not hide folder: {}") { return @tr("Could not hide folder: {}", argument); }
@@ -1441,12 +1442,19 @@ export component ComposerWindow inherits Window {
             : ColorScheme.unknown;
     }
 
-    composer := BoundComposer {
-        width: parent.width;
-        height: parent.height;
-        windowed: true;
-        attachment-picker-supported: root.attachment-picker-supported;
-        notice: I18n.ui-message(ComposerUi.message.key, ComposerUi.message.argument, ComposerUi.message.second_argument, ComposerUi.message.third_argument);
+    // Send's keys work from every field and button of the message.
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => { composer.takes-send-key(event) ? accept : reject }
+
+        composer := BoundComposer {
+            width: parent.width;
+            height: parent.height;
+            windowed: true;
+            attachment-picker-supported: root.attachment-picker-supported;
+            notice: I18n.ui-message(ComposerUi.message.key, ComposerUi.message.argument, ComposerUi.message.second_argument, ComposerUi.message.third_argument);
+        }
     }
 
     // Schedule send and the reply reminder ask over the message they are for.

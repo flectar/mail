@@ -61,6 +61,10 @@ const KINDS: &[(&str, &str)] = &[
     ("not found: ", "not_found"),
     ("the folder does not allow ", "not_allowed"),
     ("the folders do not allow ", "not_allowed"),
+    (
+        "Mail is still being moved out of this folder. Try again later.",
+        "mail_is_leaving",
+    ),
     ("offline", "offline"),
     ("AI is not configured", "ai_not_configured"),
     ("no translation service is set up", "translation"),
@@ -365,6 +369,11 @@ const PHRASES: &[&str] = &[
     // Keys of OpenPGP.
     "Install GnuPG",
     "GnuPG could not complete the operation",
+    "GnuPG could not show its window for the passphrase",
+    "GnuPG's question was cancelled or timed out",
+    "GnuPG has no folder for its keys",
+    "Flatpak can't reach your GnuPG keys",
+    "passphrase or PIN is wrong",
     "GnuPG timed out",
     "Key files must be smaller",
     "File exceeds the size limit",
@@ -1013,6 +1022,7 @@ mod tests {
             CoreError::NoArchive(text()),
             CoreError::NotAllowed(crate::models::ActionKind::MarkRead),
             CoreError::NotAllowed(crate::models::ActionKind::Move),
+            CoreError::MailIsLeaving,
             CoreError::Offline,
             CoreError::NotConnected(Box::new(CoreError::Network(text()))),
             CoreError::RateLimited {
@@ -1082,6 +1092,7 @@ mod tests {
             | CoreError::NotFound(_)
             | CoreError::NoArchive(_)
             | CoreError::NotAllowed(_)
+            | CoreError::MailIsLeaving
             | CoreError::Offline
             | CoreError::NotConnected(_)
             | CoreError::RateLimited { .. }

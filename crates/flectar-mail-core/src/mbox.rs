@@ -8,9 +8,10 @@
 //! Thunderbird's `From - ` lines, messages without the empty line, CRLF line
 //! endings, and the dates Google Takeout adds a zone to.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, BufRead};
 use std::path::PathBuf;
+use unicode_normalization::UnicodeNormalization;
 
 /// The `From ` line that starts a message.
 pub(crate) fn separator(sender: &str, date_ms: i64) -> String {
@@ -100,34 +101,88 @@ fn is_state_field(line: &[u8]) -> bool {
 pub(crate) fn layout<'a>(folders: impl IntoIterator<Item = (i64, &'a str)>) -> Vec<(i64, PathBuf)> {
     let mut folders = folders.into_iter().collect::<Vec<_>>();
     folders.sort_by(|left, right| left.1.cmp(right.1));
-    let mut names = Names::default();
+    // A folder may need a file, a directory for its children, or both.
+    let mut names = BTreeMap::<&str, FolderName>::new();
+    for &(_, path) in &folders {
+        for (end, _) in path.match_indices('/') {
+            names.entry(&path[..end]).or_default().directory = true;
+        }
+        names.entry(path).or_default().mailbox = true;
+    }
+
+    // Give existing names (including numbered ones) priority over suffixes.
+    let mut siblings = HashMap::<&str, Names>::new();
+    let mut conflicts = Vec::new();
+    for (&path, folder) in &mut names {
+        let (parent, leaf) = path.rsplit_once('/').unwrap_or(("", path));
+        let base = Names::clean(leaf);
+        if siblings.entry(parent).or_default().reserve(&base, folder) {
+            folder.name = base;
+        } else {
+            conflicts.push((parent, folder, base));
+        }
+    }
+    for (parent, folder, base) in conflicts {
+        let taken = siblings.get_mut(parent).unwrap();
+        for number in 2.. {
+            let name = format!("{base} ({number})");
+            if taken.reserve(&name, folder) {
+                folder.name = name;
+                break;
+            }
+        }
+    }
+
     folders
         .into_iter()
         .map(|(id, path)| {
             let mut file = PathBuf::new();
             for (end, _) in path.match_indices('/') {
-                file.push(names.of(&path[..end]));
+                file.push(&names[&path[..end]].name);
             }
-            file.push(format!("{}.mbox", names.of(path)));
+            file.push(format!("{}.mbox", names[path].name));
             (id, file)
         })
         .collect()
 }
 
-/// The names given to the folder paths of an export.
+#[derive(Default)]
+struct FolderName {
+    name: String,
+    directory: bool,
+    mailbox: bool,
+}
+
+/// Sibling folders need distinct stems on import. On disk, their directories
+/// and mbox files also share a single namespace.
 #[derive(Default)]
 struct Names {
-    by_path: HashMap<String, String>,
-    /// Lowercase names already given, by the path of the folder they are in.
-    taken: HashMap<String, HashSet<String>>,
+    stems: HashSet<String>,
+    entries: HashSet<String>,
 }
 
 impl Names {
-    fn of(&mut self, path: &str) -> String {
-        if let Some(name) = self.by_path.get(path) {
-            return name.clone();
+    fn reserve(&mut self, name: &str, folder: &FolderName) -> bool {
+        // macOS and iOS also take an accent written as a character of its own
+        // for the same name.
+        let stem = name.nfc().collect::<String>().to_lowercase();
+        let file = format!("{stem}.mbox");
+        if self.stems.contains(&stem)
+            || (folder.directory && self.entries.contains(&stem))
+            || (folder.mailbox && self.entries.contains(&file))
+        {
+            return false;
         }
-        let (parent, leaf) = path.rsplit_once('/').unwrap_or(("", path));
+        if folder.mailbox {
+            self.entries.insert(file);
+        }
+        if folder.directory {
+            self.entries.insert(stem.clone());
+        }
+        self.stems.insert(stem)
+    }
+
+    fn clean(leaf: &str) -> String {
         let cleaned: String = leaf
             .chars()
             .map(|character| match character {
@@ -138,22 +193,12 @@ impl Names {
             .collect();
         // Windows drops trailing spaces and dots, so none are left at either
         // end, and it keeps device names for itself.
-        let base = match cleaned
-            .trim_matches(|character: char| character.is_whitespace() || character == '.')
+        match cleaned.trim_matches(|character: char| character.is_whitespace() || character == '.')
         {
             "" => "Folder".to_owned(),
             base if windows_device_name(base) => format!("{base}_"),
             base => base.to_owned(),
-        };
-        let taken = self.taken.entry(parent.to_owned()).or_default();
-        let mut name = base.clone();
-        let mut number = 2;
-        while !taken.insert(name.to_lowercase()) {
-            name = format!("{base} ({number})");
-            number += 1;
         }
-        self.by_path.insert(path.to_owned(), name.clone());
-        name
     }
 }
 
@@ -423,14 +468,13 @@ mod tests {
 
     #[test]
     fn folder_names_windows_keeps_for_devices_get_a_suffix() {
-        let mut names = Names::default();
-        assert_eq!(names.of("Con"), "Con_");
-        assert_eq!(names.of("aux.2026"), "aux.2026_");
-        assert_eq!(names.of("Archive/LPT1"), "LPT1_");
-        assert_eq!(names.of("Com\u{b9}"), "Com\u{b9}_");
-        assert_eq!(names.of("Console"), "Console");
-        assert_eq!(names.of("COM10"), "COM10");
-        assert_eq!(names.of("Notes ."), "Notes");
+        assert_eq!(Names::clean("Con"), "Con_");
+        assert_eq!(Names::clean("aux.2026"), "aux.2026_");
+        assert_eq!(Names::clean("LPT1"), "LPT1_");
+        assert_eq!(Names::clean("Com\u{b9}"), "Com\u{b9}_");
+        assert_eq!(Names::clean("Console"), "Console");
+        assert_eq!(Names::clean("COM10"), "COM10");
+        assert_eq!(Names::clean("Notes ."), "Notes");
     }
 
     #[test]
@@ -606,6 +650,62 @@ mod tests {
         assert_eq!(date(b"From x Thu Jan 32 00:00:00 1970\n"), None);
         assert_eq!(date(b"From x Thu Jan  1 00:00:00:00 1970\n"), None);
         assert_eq!(date(b"Subject: Thu Jan  1 00:00:00 1970\n"), None);
+    }
+
+    #[test]
+    fn mailbox_files_and_directories_share_their_parents_namespace() {
+        let folders = [
+            (1, "Bills"),
+            (2, "Bills.MBOX"),
+            (3, "Bills.MBOX/Q1"),
+            (4, "Bills.MBOX/Q2"),
+            (5, "Bills.mbox (2)"),
+            (6, "Work/BILLS.mbox/Jan"),
+            (7, "Work/bills"),
+            (8, "Work/bills (2)"),
+            (9, "Home/bills"),
+        ];
+        let files = layout(folders);
+        assert_eq!(files, layout(folders.into_iter().rev()));
+        let files = files.into_iter().collect::<HashMap<_, _>>();
+        assert_eq!(files[&1], PathBuf::from("Bills.mbox"));
+        assert_eq!(files[&2], PathBuf::from("Bills.MBOX (3).mbox"));
+        assert_eq!(files[&3], PathBuf::from("Bills.MBOX (3)/Q1.mbox"));
+        assert_eq!(files[&4], PathBuf::from("Bills.MBOX (3)/Q2.mbox"));
+        assert_eq!(files[&5], PathBuf::from("Bills.mbox (2).mbox"));
+        // Here the directory sorts before the file.
+        assert_eq!(files[&6], PathBuf::from("Work/BILLS.mbox/Jan.mbox"));
+        assert_eq!(files[&7], PathBuf::from("Work/bills (3).mbox"));
+        assert_eq!(files[&8], PathBuf::from("Work/bills (2).mbox"));
+        assert_eq!(files[&9], PathBuf::from("Home/bills.mbox"));
+    }
+
+    #[test]
+    fn names_that_differ_only_in_how_an_accent_is_written_are_kept_apart() {
+        let files = layout([(1, "Caf\u{e9}/Q1"), (2, "Cafe\u{301}/Q1"), (3, "Cafe/Q1")])
+            .into_iter()
+            .collect::<HashMap<_, _>>();
+        assert_eq!(files[&2], PathBuf::from("Cafe\u{301}/Q1.mbox"));
+        assert_eq!(files[&1], PathBuf::from("Caf\u{e9} (2)/Q1.mbox"));
+        assert_eq!(files[&3], PathBuf::from("Cafe/Q1.mbox"));
+    }
+
+    #[test]
+    fn similar_mailbox_names_without_a_collision_are_unchanged() {
+        assert_eq!(
+            layout([
+                (1, "Bills"),
+                (2, "Bills.mbox"),
+                (3, "Work/A/Q1"),
+                (4, "Work/A.mbox/Q2")
+            ]),
+            [
+                (1, PathBuf::from("Bills.mbox")),
+                (2, PathBuf::from("Bills.mbox.mbox")),
+                (4, PathBuf::from("Work/A.mbox/Q2.mbox")),
+                (3, PathBuf::from("Work/A/Q1.mbox")),
+            ]
+        );
     }
 
     #[test]

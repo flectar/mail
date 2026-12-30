@@ -2559,7 +2559,11 @@ fn sanitized_document(html: &str) -> Option<String> {
         Some(section) => clean(section.content)?,
         None => String::new(),
     };
-    let body_content = clean(body.content)?;
+    // No end tag ends the body: a parser puts what comes after one into the
+    // body, too (HTML, 13.2.6.4.17 and 13.2.6.4.20). The one that cleans it
+    // tells such tags from the same words elsewhere, and leaves them out.
+    let body_start = html_tag_end(html, body.start)? + 1;
+    let body_content = clean(&html[body_start..])?;
     let body_attributes = sanitize_container_attributes(body.attributes, &BODY_SANITIZER);
     let html_attributes = html_document_section(html, "html")
         .map(|section| sanitize_container_attributes(section.attributes, &SANITIZER))
@@ -2820,8 +2824,32 @@ pub(crate) fn collapse_whitespace(text: &str, max_chars: Option<usize>) -> Strin
     output
 }
 
+/// The start of `text` on one line. Words of nothing but invisible characters
+/// are left out: newsletters add a hundred of them after their preview text to
+/// keep the rest of the message out of mail lists.
 pub fn make_snippet(text: &str) -> String {
-    collapse_whitespace(text, Some(140))
+    const MAX_CHARS: usize = 140;
+    let invisible =
+        |c| crate::mailto::is_invisible_format(c) || crate::shapes_words(c) || crate::is_blank(c);
+    let mut snippet = String::new();
+    let mut room = MAX_CHARS;
+    for word in text.split_whitespace() {
+        if word.chars().all(invisible) {
+            continue;
+        }
+        if !snippet.is_empty() {
+            snippet.push(' ');
+            room -= 1;
+        }
+        for character in word.chars().take(room) {
+            snippet.push(character);
+            room -= 1;
+        }
+        if room == 0 {
+            break;
+        }
+    }
+    snippet
 }
 
 /// Convert HTML into readable preview text before applying the normal snippet
@@ -7925,6 +7953,42 @@ mod tests {
         );
     }
 
+    /// Newsletters follow their preview text with invisible characters, so
+    /// that a mail list shows nothing of what comes after it.
+    #[test]
+    fn snippets_leave_out_invisible_filler() {
+        let filler = "&#847; &zwnj; &nbsp; &#8199; &shy; &#65279; ".repeat(60);
+        let html =
+            format!("<div>Your order shipped</div><div>{filler}</div><p>It arrives on Friday.</p>");
+        assert_eq!(
+            make_html_snippet(&html),
+            "Your order shipped It arrives on Friday."
+        );
+        assert_eq!(make_snippet(" \u{200C} \u{FEFF}\u{A0}\u{34F} "), "");
+        // The Hangul filler, the empty Braille cell and a lone variation selector.
+        assert_eq!(
+            make_snippet("Sale \u{3164} \u{2800}\u{2800} \u{FE0F} today"),
+            "Sale today"
+        );
+        // Within a word they belong to it: Persian, an emoji, a soft hyphen.
+        for word in [
+            "می\u{200C}خواهم",
+            "👩\u{200D}💻",
+            "❤\u{FE0F}",
+            "🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}",
+            "한\u{3164}글",
+            "\u{200F}سلام!\u{200F}",
+            "news\u{AD}letter",
+        ] {
+            assert_eq!(
+                make_snippet(&format!("{word}  {word}")),
+                format!("{word} {word}")
+            );
+        }
+        assert_eq!(make_snippet(&"a ".repeat(200)).chars().count(), 140);
+        assert_eq!(make_snippet(&"a".repeat(200)).chars().count(), 140);
+    }
+
     #[test]
     fn html_snippets_extract_readable_text_without_double_decoding() {
         let html = "\n<div style=\"font-weight:bold\">Dear <b>Alice</b> &amp; Bob<br>Welcome</div><script>hidden()</script>";
@@ -8090,6 +8154,106 @@ mod tests {
     }
 
     #[test]
+    fn what_comes_after_the_end_of_the_body_is_kept() {
+        let body = |html: &str| {
+            let cleaned = sanitize_html(html);
+            let content = cleaned.strip_suffix("</body></html>").unwrap();
+            let (_, content) = content.split_once("<body>").unwrap();
+            assert!(!content.contains("body"), "cleaned: {cleaned}");
+            content.to_owned()
+        };
+        for (html, expected) in [
+            // A footer that a server added.
+            (
+                "<html><body><p>Hello</p></body></html><p>Sent to the list</p>",
+                "<p>Hello</p><p>Sent to the list</p>",
+            ),
+            (
+                "<html><body><p>Hello</p></body>Sent to the list</html>",
+                "<p>Hello</p>Sent to the list",
+            ),
+            // A whole document quoted in the middle.
+            (
+                "<html><body><p>Yes</p><blockquote><html><head></head><body><p>Lunch?</p></body>\
+                 </html></blockquote><p>Ana</p></body></html>",
+                "<p>Yes</p><blockquote><p>Lunch?</p></blockquote><p>Ana</p>",
+            ),
+            // One after the end.
+            (
+                "<html><body><p>Yes</p></body></html><!DOCTYPE html><html><head><style>p{margin:0}\
+                 </style></head><BODY class=\"mail\"><p>Lunch?</p></BODY></html>",
+                "<p>Yes</p><style>p{margin:0}</style><p>Lunch?</p>",
+            ),
+            // The words where they are no tag.
+            (
+                "<html><body><!-- </body> --><p>One</p></body></html><p>Two</p>",
+                "<p>One</p><p>Two</p>",
+            ),
+            (
+                "<html><body><p onclick=\"'</body>'\">One</p><script>'</body>'</script><p>Two</p>\
+                 </body></html>",
+                "<p>One</p><p>Two</p>",
+            ),
+            ("<html><body><p>One</p><p>Two</p>", "<p>One</p><p>Two</p>"),
+        ] {
+            assert_eq!(body(html), expected, "{html}");
+        }
+        // In the text of an attribute, and in a text.
+        let cleaned = sanitize_html(
+            "<html><body><img alt=\"</body>\"><p>&lt;/body&gt;</p><p>Two</p></body></html>",
+        );
+        assert!(cleaned.contains("<p>&lt;/body&gt;</p><p>Two</p></body></html>"));
+        assert_eq!(cleaned.matches("<p>").count(), 2, "cleaned: {cleaned}");
+    }
+
+    #[test]
+    fn what_comes_after_the_end_of_the_body_is_cleaned() {
+        let cleaned = sanitize_html(
+            "<html><body><p>Hello</p></body></html><script>go()</script>\
+             <p onclick=\"go()\">Footer</p><a href=\"javascript:go()\">Link</a>\
+             <iframe src=\"https://example.com\"></iframe>",
+        );
+        assert!(cleaned.contains("<p>Footer</p>"), "cleaned: {cleaned}");
+        for left_out in ["go()", "script", "iframe"] {
+            assert!(!cleaned.contains(left_out), "cleaned: {cleaned}");
+        }
+    }
+
+    #[test]
+    fn a_message_reads_to_its_end_after_the_end_of_the_body() {
+        let raw = "Subject: Lunch\r\nMIME-Version: 1.0\r\n\
+            Content-Type: text/html; charset=utf-8\r\n\r\n\
+            <html><head><title>Mail</title></head><body>Yes</body></html>\
+            <html><head><title>Mail</title></head><body><p>Lunch?</p></body></html>";
+        let parsed = parse_message(raw.as_bytes()).unwrap();
+        assert_eq!(parsed.snippet, "Yes Lunch?");
+        let html = parsed.html.unwrap();
+        assert_eq!(make_html_snippet(&html), "Yes Lunch?");
+        // Cleaned once more, as a quote is, it stays the same.
+        assert_eq!(sanitize_html(&html), html);
+    }
+
+    #[test]
+    fn many_ends_of_a_body_take_no_longer_than_other_tags() {
+        // The shortest of three, as other work can hold one of them up.
+        let time = |html: &str| {
+            let run = |_| {
+                let started = std::time::Instant::now();
+                let cleaned = sanitize_html(html);
+                assert_eq!(cleaned.matches("line").count(), 40_000);
+                started.elapsed()
+            };
+            (0..3).map(run).min().unwrap()
+        };
+        let long = |end: &str| {
+            let line = format!("<p>line</p>{end}");
+            format!("<html><body>{}", line.repeat(40_000))
+        };
+        let (other, ends) = (time(&long("</span></div>")), time(&long("</body></html>")));
+        assert!(ends < other * 8, "{ends:?} against {other:?}");
+    }
+
+    #[test]
     fn the_copy_of_a_body_a_head_left_open_held_is_found() {
         let html = "<html><head><title>Receipt</title><style>.total{font-weight:bold}</style>\n\
              <body class=\"mail\">\n<p class=\"total\">Total 12.00</p>\n</body>\n</html>\n";
@@ -8104,7 +8268,12 @@ mod tests {
         assert_eq!(kept.matches("Total 12.00").count(), 2, "{kept}");
         let mut repaired = kept.clone();
         repaired.replace_range(body_copied_into_head(&kept).unwrap(), "");
-        assert_eq!(repaired, sanitize_html(html));
+        // The line breaks after the end of the body are the body's as well now.
+        let without_end = |html: &str| {
+            let content = html.strip_suffix("</body></html>").unwrap();
+            content.trim_end().to_owned()
+        };
+        assert_eq!(without_end(&repaired), without_end(&sanitize_html(html)));
         // A head with its own content alone holds no copy.
         assert_eq!(body_copied_into_head(&repaired), None);
         assert_eq!(

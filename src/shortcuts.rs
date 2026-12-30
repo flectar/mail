@@ -357,7 +357,7 @@ fn tab_number(chord: &Chord) -> bool {
 /// Control+Return, with Shift or without, sends the message being written. Send
 /// has no row in Settings, and looks at the key after Send and archive did.
 fn sends(chord: &Chord) -> bool {
-    chord.key == RETURN && (chord.control || chord.meta)
+    chord.key == RETURN && chord.control && !chord.meta
 }
 
 /// Keys the text of a message uses itself, as `key-pressed` in
@@ -1570,6 +1570,21 @@ mod tests {
             check(SEND_AND_ARCHIVE, &control("&")),
             Outcome::Add(_)
         ));
+    }
+
+    /// The Windows key, Control on a Mac, makes it another key.
+    #[test]
+    fn send_has_return_with_control_alone() {
+        for (parts, expected) in [
+            (&["Control", "\n"][..], true),
+            (&["Control", "Shift", "\n"], true),
+            (&["Meta", "\n"], false),
+            (&["Control", "Meta", "\n"], false),
+            (&["\n"], false),
+        ] {
+            let chord = Chord::from_parts(parts.iter().copied());
+            assert_eq!(sends(&chord), expected, "{parts:?}");
+        }
     }
 
     /// Send's own key can go to Send and archive, and the question names Send.

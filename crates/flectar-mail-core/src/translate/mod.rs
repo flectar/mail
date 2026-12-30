@@ -30,7 +30,7 @@ mod languages;
 mod parts;
 mod service;
 #[cfg(test)]
-mod test_server;
+pub(crate) mod test_server;
 mod text;
 
 /// The services, as `TranslationSettings::service` names them.

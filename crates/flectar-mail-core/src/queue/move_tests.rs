@@ -2489,3 +2489,334 @@ async fn a_draft_written_here_is_not_looked_for_once_sent() {
     });
     assert_eq!(queued.await.unwrap(), 0);
 }
+
+/// An account that signs in to the server by itself, with the folder 2026 in
+/// Trips and Plans in the one of the two that `path` names. The next UID in
+/// Projects is `projects`. Returns Trips and Plans.
+async fn plans_in(
+    path: &'static str,
+    projects: u32,
+) -> (tempfile::TempDir, Core, AccountConfig, Server, [i64; 2]) {
+    use crate::accounts::credentials::{self, Slot};
+    let mut mailboxes = Mailboxes::from([
+        ("INBOX".into(), (1, vec![])),
+        ("Trips".into(), (1, vec![])),
+        ("Trips/2026".into(), (1, vec![])),
+        ("Projects".into(), (projects, vec![])),
+    ]);
+    mailboxes.insert(path.into(), (7, vec![stored(5, "plans@test.dev", &[])]));
+    let (temp, core, config, server) = draft_account(mailboxes).await;
+    let password = "password".to_owned();
+    credentials::store_async(core.credentials.clone(), 1, Slot::Password, password)
+        .await
+        .unwrap();
+    let port = server.port();
+    let plans = core
+        .db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE accounts SET incoming_host = '127.0.0.1', incoming_port = ?1,
+                        settings_json =
+                            json_set(settings_json, '$.connection.incomingSecurity', 'none')",
+                [port],
+            )?;
+            conn.execute_batch(
+                "INSERT INTO folders (id, account_id, path, delimiter, uidvalidity)
+                   VALUES (6, 1, 'Trips', '/', 7), (7, 1, 'Trips/2026', '/', 7);",
+            )?;
+            let (_, id) = testutil::seed_message(conn, "alice@test.dev", "Plans", false);
+            conn.execute(
+                "UPDATE messages SET uid = 5, message_id = 'plans@test.dev',
+                        folder_id = (SELECT id FROM folders WHERE path = ?2)
+                 WHERE id = ?1",
+                rusqlite::params![id, path],
+            )?;
+            Ok(id)
+        })
+        .await
+        .unwrap();
+    (temp, core, config, server, [6, plans])
+}
+
+/// Moves a message to another folder here, and returns the move that waits to
+/// tell the server.
+async fn moved_to(core: &Core, message: i64, folder: i64) -> i64 {
+    core.perform_action(PerformActionArgs {
+        kind: ActionKind::Move,
+        target: ActionTarget::Messages(vec![message]),
+        params: Some(ActionParams {
+            target_folder_id: Some(folder),
+            ..Default::default()
+        }),
+    })
+    .await
+    .unwrap()
+    .action_ids[0]
+}
+
+/// [`plans_in`] the folder 2026, with Plans on its way from there to Projects.
+/// The server has neither done nor refused the move yet. Returns Trips, Plans
+/// and its move.
+async fn leaving_a_folder(
+    projects: u32,
+) -> (tempfile::TempDir, Core, AccountConfig, Server, [i64; 3]) {
+    let (temp, core, config, server, [trips, plans]) = plans_in("Trips/2026", projects).await;
+    let moved = moved_to(&core, plans, 5).await;
+    (temp, core, config, server, [trips, plans, moved])
+}
+
+/// A folder looks empty here once its mail was moved out, while the server
+/// still has that mail in it and would delete it with the folder, or with one
+/// around it. So nothing is deleted until the mail is out.
+#[tokio::test]
+async fn a_folder_is_not_deleted_while_mail_is_leaving_it() {
+    let (_temp, core, config, server, [trips, plans, moved]) = leaving_a_folder(10).await;
+    core.db
+        .write(move |conn| {
+            repo::actions::bump_attempt(conn, moved, now_ms() + 60_000, "server busy")
+        })
+        .await
+        .unwrap();
+    let before = server.mailboxes();
+    let refused = core.delete_folder(trips).await;
+    assert!(
+        matches!(refused, Err(CoreError::MailIsLeaving)),
+        "{refused:?}"
+    );
+    assert_eq!(server.commands(), Vec::<String>::new());
+    assert_eq!(server.mailboxes(), before);
+    let kept = core.db.read(move |conn| repo::folders::get(conn, trips));
+    assert!(kept.await.unwrap().is_some());
+
+    core.db
+        .write(move |conn| repo::actions::expedite(conn, moved))
+        .await
+        .unwrap();
+    let mut session = server.connect().await;
+    run_queue(&core, &config, &mut session).await;
+    drop(session);
+    core.delete_folder(trips).await.unwrap();
+    let left = server.mailboxes().into_keys().collect::<Vec<_>>();
+    assert_eq!(left, ["INBOX", "Projects"]);
+    assert_eq!(
+        server.mailbox("Projects"),
+        [stored(10, "plans@test.dev", &[])]
+    );
+    assert_eq!(folder_of(&core, plans).await, Some(5));
+}
+
+/// A move that the server refuses puts the mail back in its folder, where it
+/// is seen again. It doesn't keep the folder from being deleted after that.
+#[tokio::test]
+async fn a_move_that_failed_does_not_keep_its_folder() {
+    let (_temp, core, config, server, [trips, plans, moved]) = leaving_a_folder(0).await;
+    let refused = core.delete_folder(trips).await;
+    assert!(
+        matches!(refused, Err(CoreError::MailIsLeaving)),
+        "{refused:?}"
+    );
+    let mut session = server.connect().await;
+    run_queue(&core, &config, &mut session).await;
+    drop(session);
+    assert_eq!(outcome(&core, moved).await.0, "failed");
+    assert_eq!(folder_of(&core, plans).await, Some(7));
+    core.delete_folder(trips).await.unwrap();
+    let left = server.mailboxes().into_keys().collect::<Vec<_>>();
+    assert_eq!(left, ["INBOX", "Projects"]);
+    assert_eq!(folder_of(&core, plans).await, None);
+}
+
+/// A move that failed while a later one of the message waited isn't taken
+/// back, so the server has the mail where it was at first. That folder looks
+/// empty here, and stays until the later move is settled.
+#[tokio::test]
+async fn a_folder_stays_while_mail_that_never_left_it_waits_to_move_on() {
+    let (_temp, core, config, server, [trips, plans, first]) = leaving_a_folder(0).await;
+    let second = moved_to(&core, plans, 1).await;
+    core.db
+        .write(move |conn| {
+            repo::actions::bump_attempt(conn, second, now_ms() + 60_000, "server busy")
+        })
+        .await
+        .unwrap();
+    let mut session = server.connect().await;
+    run_queue(&core, &config, &mut session).await;
+    drop(session);
+    assert_eq!(outcome(&core, first).await.0, "failed");
+    assert_eq!(outcome(&core, second).await.0, "pending");
+    assert_eq!(folder_of(&core, plans).await, Some(1));
+    let before = server.mailboxes();
+    let refused = core.delete_folder(trips).await;
+    assert!(
+        matches!(refused, Err(CoreError::MailIsLeaving)),
+        "{refused:?}"
+    );
+    assert_eq!(server.mailboxes(), before);
+}
+
+/// Signing in can take a while. Mail that starts to leave in that time keeps
+/// its folder too.
+#[tokio::test]
+async fn mail_that_leaves_while_the_app_signs_in_keeps_its_folder() {
+    let (_temp, core, _config, server, [trips, plans]) = plans_in("Trips/2026", 10).await;
+    let before = server.mailboxes();
+    let answer = Arc::new(tokio::sync::Semaphore::new(0));
+    server.now(|ways| ways.answers_late = Some(("LOGIN ", answer.clone())));
+    let leave = async {
+        server.got("LOGIN ").await;
+        moved_to(&core, plans, 5).await;
+        answer.add_permits(1);
+    };
+    let (refused, ()) = tokio::join!(core.delete_folder(trips), leave);
+    assert!(
+        matches!(refused, Err(CoreError::MailIsLeaving)),
+        "{refused:?}"
+    );
+    assert_eq!(server.mailboxes(), before);
+}
+
+/// Mail that starts to leave while the folders go one after the other keeps
+/// those that are still there. The ones that are gone go here too.
+#[tokio::test]
+async fn mail_that_leaves_between_two_folders_keeps_the_second() {
+    let (_temp, core, _config, server, [trips, plans]) = plans_in("Trips", 10).await;
+    let answer = Arc::new(tokio::sync::Semaphore::new(0));
+    server.now(|ways| ways.answers_late = Some(("DELETE ", answer.clone())));
+    let leave = async {
+        server.got("DELETE ").await;
+        moved_to(&core, plans, 5).await;
+        answer.add_permits(2);
+    };
+    let (refused, ()) = tokio::join!(core.delete_folder(trips), leave);
+    assert!(
+        matches!(refused, Err(CoreError::MailIsLeaving)),
+        "{refused:?}"
+    );
+    let left = server.mailboxes().into_keys().collect::<Vec<_>>();
+    assert_eq!(left, ["INBOX", "Projects", "Trips"]);
+    assert_eq!(server.mailbox("Trips"), [stored(5, "plans@test.dev", &[])]);
+    let folders = core.db.read(|conn| repo::folders::list(conn, Some(1)));
+    let folders = folders.await.unwrap();
+    let ours = folders
+        .iter()
+        .filter(|folder| folder.path.starts_with("Trips"));
+    assert_eq!(ours.map(|folder| folder.id).collect::<Vec<_>>(), [trips]);
+}
+
+/// The server refuses to move a message out of its folder, and then doesn't
+/// find it where a later move was to take it from. It is shown where the
+/// server has it again, and not lost with a folder that looks empty.
+#[tokio::test]
+async fn mail_whose_moves_all_failed_is_back_where_the_server_has_it() {
+    let (_temp, core, config, server, [trips, plans, first]) = leaving_a_folder(10).await;
+    server.now(|ways| ways.answers = vec![("UID MOVE", "NO [NOPERM] Not here")]);
+    let second = moved_to(&core, plans, 1).await;
+    let before = server.mailboxes();
+    let mut session = server.connect().await;
+    run_queue(&core, &config, &mut session).await;
+    drop(session);
+    assert_eq!(outcome(&core, first).await.0, "failed");
+    assert_eq!(outcome(&core, second).await.0, "failed");
+    assert_eq!(server.mailboxes(), before);
+    let row = core
+        .db
+        .read(move |conn| repo::messages::get_row(conn, plans));
+    let row = row.await.unwrap().unwrap();
+    assert_eq!((row.folder_id, row.uid), (Some(7), Some(5)));
+
+    // Who deletes the folder now sees what is in it.
+    core.delete_folder(trips).await.unwrap();
+    assert_eq!(folder_of(&core, plans).await, None);
+}
+
+/// A later move that fails puts the mail back where the one before it, which
+/// went through, has brought it.
+#[tokio::test]
+async fn a_later_move_that_failed_goes_back_to_where_the_first_brought_it() {
+    let (_temp, core, config, server, [_, plans, first]) = leaving_a_folder(10).await;
+    server.now(|ways| ways.answers = vec![("UID MOVE 10 ", "NO [NOPERM] Not here")]);
+    let second = moved_to(&core, plans, 1).await;
+    let mut session = server.connect().await;
+    run_queue(&core, &config, &mut session).await;
+    drop(session);
+    assert_eq!(outcome(&core, first).await.0, "done");
+    assert_eq!(outcome(&core, second).await.0, "failed");
+    assert_eq!(
+        server.mailbox("Projects"),
+        [stored(10, "plans@test.dev", &[])]
+    );
+    assert_eq!(folder_of(&core, plans).await, Some(5));
+}
+
+/// Lets the server hear of a move only later, or try it again when its answer
+/// was `lost`.
+async fn held(core: &Core, moved: i64, lost: bool) {
+    let write = core.db.write(move |conn| {
+        if lost {
+            repo::actions::note_may_have_run(conn, moved)?;
+        }
+        repo::actions::bump_attempt(conn, moved, now_ms() + 60_000, "server busy")
+    });
+    write.await.unwrap();
+}
+
+/// The server refuses to move a message out of its folder, and the user takes
+/// the move after that back while it waits. The message is shown where the
+/// server has it, and not lost with a folder that looks empty.
+#[tokio::test]
+async fn undo_after_a_refused_move_shows_the_mail_where_the_server_has_it() {
+    for lost in [false, true] {
+        let (_temp, core, config, server, [trips, plans, first]) = leaving_a_folder(10).await;
+        let second = moved_to(&core, plans, 1).await;
+        held(&core, second, lost).await;
+        server.now(|ways| ways.answers = vec![("UID MOVE", "NO [NOPERM] Not here")]);
+        let mut session = server.connect().await;
+        run_queue(&core, &config, &mut session).await;
+        assert_eq!(outcome(&core, first).await.0, "failed");
+        assert_eq!(outcome(&core, second).await.0, "pending");
+        server.now(|ways| ways.answers.clear());
+        assert!(core.undo_actions(vec![second]).await.unwrap());
+        run_queue(&core, &config, &mut session).await;
+        drop(session);
+
+        // Who deletes the folder now sees what is in it.
+        let shown = folder_of(&core, plans).await;
+        core.delete_folder(trips).await.unwrap();
+        let kept = server.mailboxes().into_values().flat_map(|(_, mail)| mail);
+        assert_eq!((shown, kept.count()), (Some(7), 0), "answer lost: {lost}");
+        assert_eq!(folder_of(&core, plans).await, None);
+    }
+}
+
+/// The server refuses a move out of Trash, and the user empties Trash while a
+/// later move of that message waits. Its mail is still in Trash there, so
+/// Empty Trash waits too, and ends when that move fails or is taken back.
+#[tokio::test]
+async fn empty_trash_ends_with_the_last_of_several_moves_out_of_trash() {
+    for undone in [false, true] {
+        let (_temp, core, config, server, (plans, first)) = taken_out_of_trash(10).await;
+        let second = moved_to(&core, plans, 1).await;
+        held(&core, second, false).await;
+        server.now(|ways| ways.answers = vec![("UID MOVE", "NO [NOPERM] Not here")]);
+        let mut session = server.connect().await;
+        run_queue(&core, &config, &mut session).await;
+        assert_eq!(outcome(&core, first).await.0, "failed");
+        let emptied = core.empty_trash(Some(1)).await.unwrap().action_ids[0];
+        run_queue(&core, &config, &mut session).await;
+        assert_eq!(server.mailbox("Trash").len(), 2, "undone: {undone}");
+        assert_eq!(outcome(&core, emptied).await.0, "pending");
+
+        if undone {
+            assert!(core.undo_actions(vec![second]).await.unwrap());
+        } else {
+            let now = core
+                .db
+                .write(move |conn| repo::actions::expedite(conn, second));
+            now.await.unwrap();
+        }
+        run_queue(&core, &config, &mut session).await;
+        assert_eq!(server.mailbox("Trash").len(), 2, "undone: {undone}");
+        assert_eq!(outcome(&core, emptied).await.0, "failed");
+        assert_eq!(folder_of(&core, plans).await, Some(3));
+    }
+}

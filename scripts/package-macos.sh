@@ -59,9 +59,11 @@ mkdir -p \
   "$app_dir/Contents/Resources/Licenses/PDFium"
 cp "$binary_path" "$app_dir/Contents/MacOS/flectar-mail"
 # Registered with Login Items through SMAppService for "Start automatically".
-cp "$project_dir/platform/macos/com.flectar.mail.login.plist" \
-  "$app_dir/Contents/Library/LaunchAgents/com.flectar.mail.login.plist"
-plutil -lint "$app_dir/Contents/Library/LaunchAgents/com.flectar.mail.login.plist"
+# The second one is the agent's former name, which the app moves away from.
+for agent in com.flectar.mail.start com.flectar.mail.login; do
+  cp "$project_dir/platform/macos/$agent.plist" "$app_dir/Contents/Library/LaunchAgents/$agent.plist"
+  plutil -lint "$app_dir/Contents/Library/LaunchAgents/$agent.plist"
+done
 
 python3 "$project_dir/scripts/stage-pdfium.py" \
   "$pdfium_target" "$app_dir/Contents/Frameworks" \
