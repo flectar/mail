@@ -9061,14 +9061,14 @@ impl Core {
         use sync::FolderTree;
 
         enum Delete {
-            Jmap(Box<AccountConfig>, ServerTree, String),
+            Jmap(Box<AccountConfig>, ServerTree),
             Exchange(Box<AccountConfig>, ServerTree),
             Gmail(Box<AccountConfig>, Vec<i64>),
             Imap(Box<AccountConfig>, Vec<String>, FolderTree),
             Device(FolderTree),
         }
 
-        // Bind the account, root, children and JMAP state to one listing.
+        // Bind the account, root and children to one listing.
         self.credentials.ask_again();
         let (account_id, delete) = self
             .db
@@ -9096,8 +9096,7 @@ impl Core {
                         let tree = ServerTree::load(&tx, account_id, protocol, folder_id)?;
                         let account = Box::new(config()?);
                         if protocol == MailProtocol::Jmap {
-                            let state = tree.mailbox_state(&tx)?;
-                            Delete::Jmap(account, tree, state)
+                            Delete::Jmap(account, tree)
                         } else {
                             Delete::Exchange(account, tree)
                         }
@@ -9149,31 +9148,24 @@ impl Core {
                 }
                 None // The account refreshes its own labels.
             }
-            Delete::Jmap(config, tree, before) => {
+            Delete::Jmap(config, mut tree) => {
                 let connected =
                     jmap::client::connect_signed_in(&self.db, &self.credentials, &config).await?;
-                // Mailbox/set refuses a parent with children (RFC 8621,
-                // section 2.5). Stop if another client moved a child since
-                // the listing or between two of our requests.
-                let mut state = before.clone();
-                for id in tree.children_first() {
-                    state = match connected.mailbox_destroy_if(id, true, Some(&state)).await {
-                        Err(jmap_client::Error::Method(error))
-                            if error.p_type
-                                == jmap_client::core::error::MethodErrorType::StateMismatch =>
-                        {
-                            return Err(CoreError::Jmap(
-                                "the folder list changed, sync the account and try again".into(),
-                            ));
-                        }
-                        result => result.map_err(jmap::client::map_error)?,
-                    };
+                let mut deleted = 0;
+                if let Err(error) =
+                    jmap::sync::delete_mailboxes(&connected, &tree, &mut deleted).await
+                {
+                    if deleted == 0 {
+                        return Err(error);
+                    }
+                    // No rollback is possible. Only clean up confirmed
+                    // children. Never replay a delete after a lost reply.
+                    tree.keep_deleted(deleted);
+                    sync::delete_folder_tree(&self.sync_ctx(), FolderTree::Server(tree)).await?;
+                    self.rules_changed(Some(account_id));
+                    return Err(error);
                 }
-                Some(FolderTree::Jmap {
-                    tree,
-                    before,
-                    after: state,
-                })
+                Some(FolderTree::Server(tree))
             }
             Delete::Imap(config, paths, local) => {
                 net::timeouts::scope(config.settings.connection.server_timeout(), async {
@@ -9197,7 +9189,7 @@ impl Core {
                 // The server removes the folder's children with it.
                 sync::exchange_actions::delete_folder(&self.sync_ctx(), &config, tree.root())
                     .await?;
-                Some(FolderTree::Exchange(tree))
+                Some(FolderTree::Server(tree))
             }
             Delete::Device(local) => Some(local),
         };

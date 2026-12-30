@@ -6,7 +6,7 @@ use super::{Folder, TreeMessage};
 use crate::db::repo;
 use crate::error::{CoreError, Result};
 use crate::models::MailProtocol;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use std::collections::{HashMap, HashSet};
 
 #[derive(PartialEq, Eq)]
@@ -24,6 +24,7 @@ pub(crate) struct ServerTree {
     // Root first. Each child comes after its parent, even if a name
     // collision has given the parent a longer path than its children.
     members: Vec<Member>,
+    root_parent: Option<String>,
 }
 
 fn changed() -> CoreError {
@@ -51,6 +52,15 @@ impl ServerTree {
         }
         let selected = selected.ok_or_else(changed)?;
         let parent = selected.parent_id;
+        let root_parent = match (protocol, parent) {
+            (MailProtocol::Jmap, Some(id)) => Some(
+                super::get(conn, id)?
+                    .filter(|f| f.account_id == account)
+                    .and_then(|f| f.jmap_id)
+                    .ok_or_else(changed)?,
+            ),
+            _ => None,
+        };
         let mut pending = vec![selected];
         let mut members = Vec::new();
         while let Some(folder) = pending.pop() {
@@ -85,6 +95,7 @@ impl ServerTree {
             account,
             protocol,
             members,
+            root_parent,
         })
     }
 
@@ -99,43 +110,98 @@ impl ServerTree {
             .map(|member| member.remote.as_str())
     }
 
-    pub(crate) fn mailbox_state(&self, conn: &Connection) -> Result<String> {
-        conn.query_row(
-            "SELECT mailbox_state FROM jmap_sync_state WHERE account_id=?1",
-            [self.account],
-            |row| row.get::<_, Option<String>>(0),
-        )
-        .optional()?
-        .flatten()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(changed)
-    }
-
-    // A second deletion before sync must use the state that the first
-    // returned. Leave a newer listing and the independent count state alone.
-    pub(crate) fn advance_mailbox_state(
-        &self,
-        conn: &Connection,
-        before: &str,
-        after: &str,
-    ) -> Result<()> {
-        conn.execute(
-            "UPDATE jmap_sync_state SET mailbox_state=?3 WHERE account_id=?1 AND mailbox_state=?2",
-            params![self.account, before, after],
-        )?;
-        Ok(())
-    }
-
-    /// Check the snapshot again inside the cleanup transaction. A sync
-    /// might already have removed the folder or put another one in its place.
-    pub(crate) fn messages(&self, conn: &Connection) -> Result<Vec<TreeMessage>> {
-        if *self != Self::load(conn, self.account, self.protocol, self.members[0].id)? {
-            return Err(changed());
+    pub(crate) fn jmap_parents(&self) -> Result<HashMap<&str, Option<&str>>> {
+        let mut ids = HashMap::new();
+        let mut parents = HashMap::new();
+        for member in &self.members {
+            let parent = if ids.is_empty() {
+                self.root_parent.as_deref()
+            } else {
+                Some(
+                    *ids.get(&member.parent.ok_or_else(changed)?)
+                        .ok_or_else(changed)?,
+                )
+            };
+            ids.insert(member.id, member.remote.as_str());
+            if parents.insert(member.remote.as_str(), parent).is_some() {
+                return Err(changed());
+            }
         }
+        Ok(parents)
+    }
+
+    /// The server confirmed the last members in reverse order.
+    pub(crate) fn keep_deleted(&mut self, count: usize) {
+        self.members.drain(..self.members.len() - count);
+    }
+
+    /// A sync can finish while a deletion is in flight. Work from the
+    /// confirmed IDs, never a new subtree or a reused local path. Both
+    /// steps of cleanup run in one transaction with the message deletes.
+    pub(crate) fn prepare_removal(&mut self, conn: &Connection) -> Result<Vec<TreeMessage>> {
+        if repo::accounts::protocol(conn, self.account)? != Some(self.protocol) {
+            self.members.clear();
+            return Ok(Vec::new());
+        }
+        let current = super::list(conn, Some(self.account))?
+            .into_iter()
+            .map(|f| (f.id, f))
+            .collect::<HashMap<_, _>>();
+        // Exchange deletes the root alone. Protect a child moved outside it
+        // and all its descendants. JMAP confirmed every ID individually.
+        let exchange = self.protocol != MailProtocol::Jmap;
+        let mut inside = HashSet::new();
+        if exchange {
+            let mut children = HashMap::<i64, Vec<i64>>::new();
+            for f in current.values() {
+                if let Some(parent) = f.parent_id {
+                    children.entry(parent).or_default().push(f.id);
+                }
+            }
+            let root = &self.members[0];
+            if repo::ews::folder_ews_id(conn, self.account, root.id)?.as_deref()
+                == Some(&root.remote)
+            {
+                let mut pending = vec![root.id];
+                while let Some(id) = pending.pop() {
+                    if inside.insert(id)
+                        && let Some(next) = children.remove(&id)
+                    {
+                        pending.extend(next);
+                    }
+                }
+            }
+        }
+        let mut forget = HashSet::new();
+        let mut remove = HashSet::new();
         let mut messages = Vec::new();
-        for folder in &self.members {
-            messages.extend(super::messages_in(conn, folder.id)?);
+        for member in &self.members {
+            let Some(folder) = current.get(&member.id) else {
+                // Already gone or detached by sync. Let the usual account
+                // cleanup handle any mail kept only on this device.
+                forget.insert(member.path.as_str());
+                continue;
+            };
+            let same = if exchange {
+                inside.contains(&member.id)
+                    && repo::ews::folder_ews_id(conn, self.account, member.id)?.as_deref()
+                        == Some(&member.remote)
+            } else {
+                folder.jmap_id.as_ref() == Some(&member.remote)
+            };
+            if same {
+                messages.extend(super::messages_in(conn, member.id)?);
+                remove.insert(member.id);
+                forget.insert(member.path.as_str());
+                forget.insert(folder.path.as_str());
+            }
         }
+        // A new mailbox can have taken a deleted mailbox's old path.
+        for folder in current.values().filter(|f| !remove.contains(&f.id)) {
+            forget.remove(folder.path.as_str());
+        }
+        super::forget_paths(conn, self.account, |path| forget.contains(path))?;
+        self.members.retain(|member| remove.contains(&member.id));
         Ok(messages)
     }
 
@@ -149,14 +215,10 @@ impl ServerTree {
             repo::ews::change_tree(conn, self.account, &[], &removed, false)?;
         }
         let mut delete = conn.prepare("DELETE FROM folders WHERE id=?1 AND account_id=?2")?;
-        let mut paths = HashSet::new();
         for folder in self.members.iter().rev() {
-            if delete.execute(params![folder.id, self.account])? != 1 {
-                return Err(changed());
-            }
-            paths.insert(folder.path.as_str());
+            delete.execute(params![folder.id, self.account])?;
         }
-        super::forget_paths(conn, self.account, |path| paths.contains(path))
+        Ok(())
     }
 }
 
@@ -189,7 +251,7 @@ mod tests {
     #[test]
     fn folders_follow_parents_even_when_display_paths_say_otherwise() {
         let conn = listed();
-        let selection = tree(&conn).unwrap();
+        let mut selection = tree(&conn).unwrap();
         assert_eq!(
             selection.children_first().collect::<Vec<_>>(),
             ["grandchild", "child", "work"]
@@ -204,6 +266,7 @@ mod tests {
             settings.favorite_folders.insert(path.into(), 1);
         }
         repo::accounts::set_settings(&conn, 1, &settings).unwrap();
+        selection.prepare_removal(&conn).unwrap();
         selection.remove(&conn).unwrap();
         assert!(repo::folders::get(&conn, 2).unwrap().is_none());
         assert!(repo::folders::get(&conn, 6).unwrap().is_none());
@@ -236,41 +299,78 @@ mod tests {
     }
 
     #[test]
-    fn a_sync_between_the_server_reply_and_cleanup_cannot_redirect_a_deletion() {
-        for sql in [
-            "UPDATE folders SET parent_id=NULL WHERE id=3",
-            "UPDATE folders SET parent_id=2 WHERE id=4",
-            "UPDATE folders SET jmap_id='replacement' WHERE id=2",
-            "UPDATE folders SET path='Later' WHERE id=6",
-            "UPDATE folders SET missing_on_server=1 WHERE id=6",
-        ] {
-            let conn = listed();
-            let selection = tree(&conn).unwrap();
-            conn.execute(sql, []).unwrap();
-            assert!(selection.messages(&conn).is_err(), "{sql}");
+    fn a_sync_between_the_server_reply_and_cleanup_keeps_replacements_and_their_choices() {
+        let conn = listed();
+        let mut selection = tree(&conn).unwrap();
+        let mut settings = repo::accounts::get_config(&conn, 1)
+            .unwrap()
+            .unwrap()
+            .settings;
+        for path in ["Work", "Work / Receipts", "Short"] {
+            settings.hidden_folders.insert(path.into());
+        }
+        repo::accounts::set_settings(&conn, 1, &settings).unwrap();
+        conn.execute_batch(&format!(
+            "UPDATE folders SET jmap_id='replacement' WHERE id=2;
+             UPDATE folders SET {} WHERE id=3;
+             DELETE FROM folders WHERE id=6;
+             UPDATE folders SET parent_id=2 WHERE id=4;",
+            repo::folders::OFF_SERVER
+        ))
+        .unwrap();
+        assert!(selection.prepare_removal(&conn).unwrap().is_empty());
+        selection.remove(&conn).unwrap();
+        let kept = repo::accounts::get_config(&conn, 1)
+            .unwrap()
+            .unwrap()
+            .settings;
+        assert_eq!(kept.hidden_folders, ["Work".to_owned()].into());
+        for id in ["replacement", "neighbor", "other-child"] {
+            assert!(repo::folders::by_jmap_id(&conn, 1, id).unwrap().is_some());
         }
     }
 
     #[test]
-    fn a_newer_mailbox_listing_wins_over_the_delete_response() {
+    fn only_confirmed_jmap_folders_are_removed_even_after_a_local_rename() {
         let conn = listed();
-        let selection = tree(&conn).unwrap();
-        assert!(selection.mailbox_state(&conn).is_err());
-        conn.execute(
-            "INSERT INTO jmap_sync_state(account_id,mailbox_state,count_state) VALUES(1,'newer','count')", []
-        ).unwrap();
-        selection
-            .advance_mailbox_state(&conn, "old", "response")
+        let mut selection = tree(&conn).unwrap();
+        selection.keep_deleted(1);
+        conn.execute("UPDATE folders SET path='Later' WHERE id=6", [])
             .unwrap();
-        assert_eq!(selection.mailbox_state(&conn).unwrap(), "newer");
-        let count: String = conn
-            .query_row(
-                "SELECT count_state FROM jmap_sync_state WHERE account_id=1",
-                [],
-                |row| row.get(0),
-            )
+        selection.prepare_removal(&conn).unwrap();
+        selection.remove(&conn).unwrap();
+        assert!(repo::folders::get(&conn, 6).unwrap().is_none());
+        assert!(repo::folders::get(&conn, 3).unwrap().is_some());
+        assert!(repo::folders::get(&conn, 2).unwrap().is_some());
+    }
+
+    #[test]
+    fn an_exchange_child_moved_elsewhere_keeps_its_subtree() {
+        let conn = listed();
+        conn.execute_batch(
+            "UPDATE accounts SET mail_protocol='exchange', ews_url='https://example.test/ews';
+             UPDATE folders SET ews_id=jmap_id, jmap_id=NULL;
+             INSERT INTO ews_folders(account_id,ews_id,name,mail,hidden)
+                SELECT account_id,ews_id,path,1,0 FROM folders;",
+        )
+        .unwrap();
+        let mut selection = ServerTree::load(&conn, 1, MailProtocol::Exchange, 2).unwrap();
+        conn.execute("UPDATE folders SET parent_id=4 WHERE id=3", [])
             .unwrap();
-        assert_eq!(count, "count");
+        selection.prepare_removal(&conn).unwrap();
+        selection.remove(&conn).unwrap();
+        assert!(repo::folders::get(&conn, 2).unwrap().is_none());
+        assert_eq!(repo::ews::by_ews_id(&conn, 1, "child").unwrap(), Some(3));
+        assert_eq!(
+            repo::ews::by_ews_id(&conn, 1, "grandchild").unwrap(),
+            Some(6)
+        );
+        assert!(
+            repo::ews::tree(&conn, 1)
+                .unwrap()
+                .iter()
+                .any(|f| f.ews_id == "child")
+        );
     }
 
     #[test]
@@ -283,8 +383,9 @@ mod tests {
                 SELECT account_id,ews_id,path,1,0 FROM folders;",
         )
         .unwrap();
-        let selection = ServerTree::load(&conn, 1, MailProtocol::Graph, 2).unwrap();
+        let mut selection = ServerTree::load(&conn, 1, MailProtocol::Graph, 2).unwrap();
         assert_eq!(selection.root(), "work");
+        selection.prepare_removal(&conn).unwrap();
         selection.remove(&conn).unwrap();
         let remaining = repo::ews::tree(&conn, 1)
             .unwrap()
