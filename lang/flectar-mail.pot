@@ -9586,6 +9586,10 @@ msgid "From or to a name or address"
 msgstr ""
 
 #: ui/components/search-tips.slint
+msgid "Exact address in To, Cc or Bcc on this device"
+msgstr ""
+
+#: ui/components/search-tips.slint
 msgid "A word in the subject or in the text"
 msgstr ""
 
@@ -10191,6 +10195,10 @@ msgstr ""
 
 #: ui/components/workspace-layout.slint
 msgid "Save search…"
+msgstr ""
+
+#: ui/components/workspace-layout.slint
+msgid "Inbox for an address…"
 msgstr ""
 
 #: ui/components/workspace-navigation.slint
@@ -12606,6 +12614,10 @@ msgid "Copy source"
 msgstr ""
 
 #: ui/dialogs/saved-search-dialog.slint
+msgid "Inbox for an address"
+msgstr ""
+
+#: ui/dialogs/saved-search-dialog.slint
 msgid "Save search"
 msgstr ""
 
@@ -12614,7 +12626,17 @@ msgid "Edit saved search"
 msgstr ""
 
 #: ui/dialogs/saved-search-dialog.slint
+msgid "Receiving address"
+msgstr ""
+
+#: ui/dialogs/saved-search-dialog.slint
 msgid "Search for"
+msgstr ""
+
+#: ui/dialogs/saved-search-dialog.slint
+msgid ""
+"Shows Inbox mail on this device that has this address in To, Cc or Bcc. You "
+"find it under Saved searches."
 msgstr ""
 
 #: ui/dialogs/saved-search-dialog.slint

@@ -95,7 +95,7 @@ pub(crate) enum Folders {
 /// The folders a search of `tree` looks in: those the query keeps every
 /// match to, every one for `in:anywhere`, or the usual ones.
 pub(crate) fn search_folders(tree: &Expr) -> Folders {
-    if names(tree, &|filter| *filter == Filter::Anywhere) {
+    if tree.any_filter(&|filter| *filter == Filter::Anywhere) {
         return Folders::All;
     }
     let parts: &[Expr] = match tree {
@@ -113,16 +113,6 @@ pub(crate) fn search_folders(tree: &Expr) -> Folders {
         Folders::Usual
     } else {
         Folders::Roles(roles)
-    }
-}
-
-/// Whether `tree` has a filter that `wanted` picks, anywhere in it.
-fn names(tree: &Expr, wanted: &dyn Fn(&Filter) -> bool) -> bool {
-    match tree {
-        Expr::Text(_) => false,
-        Expr::Filter(filter) => wanted(filter),
-        Expr::Not(inner) => names(inner, wanted),
-        Expr::And(parts) | Expr::Or(parts) => parts.iter().any(|part| names(part, wanted)),
     }
 }
 
@@ -214,7 +204,7 @@ fn imap_part<Tz: TimeZone>(
             )),
             // Every folder is every message, which a search of every folder finds.
             Filter::Anywhere => Part::All,
-            Filter::In(_) | Filter::HasAttachment | Filter::Filename(_) => {
+            Filter::In(_) | Filter::HasAttachment | Filter::Filename(_) | Filter::Recipient(_) => {
                 Part::unsearchable(widening)
             }
         },
@@ -265,9 +255,7 @@ pub(crate) fn jmap(tree: &Expr, mailboxes: &HashMap<&str, Vec<String>>) -> JmapS
         Part::Nothing => return JmapSearch::Nothing,
         Part::Some(filter) => Some(filter),
     };
-    if names(tree, &|filter| {
-        matches!(filter, Filter::In(_) | Filter::Anywhere)
-    }) {
+    if tree.names_folder() {
         return JmapSearch::Filter(filter);
     }
     // Mail lists leave Trash and Spam out unless a search names them.
@@ -323,7 +311,7 @@ fn jmap_part(
             Filter::MessageId(id) => {
                 condition(Condition::header("Message-ID", Some(format!("<{id}>"))))
             }
-            Filter::Filename(_) => Part::unsearchable(widening),
+            Filter::Filename(_) | Filter::Recipient(_) => Part::unsearchable(widening),
         },
         Expr::Not(inner) => {
             jmap_part(inner, mailboxes, !widening).not(|inner| JmapFilter::not([inner]))
@@ -387,7 +375,7 @@ fn gmail_part(expr: &Expr, nested: bool) -> String {
             Filter::To(to) => format!("to:{}", gmail_word(to)),
             Filter::In("archive") => "-in:inbox".to_owned(),
             Filter::In(role) => format!("in:{role}"),
-            Filter::Anywhere => "in:anywhere".to_owned(),
+            Filter::Anywhere | Filter::Recipient(_) => "in:anywhere".to_owned(),
             Filter::Unread => "is:unread".to_owned(),
             Filter::Starred => "is:starred".to_owned(),
             Filter::HasAttachment => "has:attachment".to_owned(),
@@ -655,6 +643,7 @@ fn keyword_part(expr: &Expr, negated: bool) -> Part<Keyword> {
             Filter::Anywhere if negated => Part::Nothing,
             Filter::Anywhere
             | Filter::In(_)
+            | Filter::Recipient(_)
             | Filter::Unread
             | Filter::Starred
             | Filter::MessageId(_) => Part::All,
@@ -711,6 +700,7 @@ fn graph_filter_part(expr: &Expr, negated: bool) -> Part<String> {
             Filter::Anywhere
             | Filter::In(_)
             | Filter::From(_)
+            | Filter::Recipient(_)
             | Filter::To(_)
             | Filter::Filename(_)
             | Filter::Larger(_)
@@ -772,6 +762,7 @@ fn matches(expr: &Expr, message: &Listed) -> Option<bool> {
         Expr::Filter(filter) => match filter {
             Filter::From(_)
             | Filter::To(_)
+            | Filter::Recipient(_)
             | Filter::Filename(_)
             | Filter::Larger(_)
             | Filter::Smaller(_) => None,

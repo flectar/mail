@@ -434,8 +434,7 @@ export component WorkspaceSearchToolbar inherits Rectangle {
     in property <bool> show-sort: false;
     in property <bool> sort-enabled: true;
     in property <bool> oldest-first: false;
-    // Save search… at the end of the menu, for fields whose searches can be
-    // kept in the sidebar.
+    // Saving a search or an address inbox in the sidebar.
     in property <bool> show-save-search: false;
     // Search tips at the end of the menu, for fields that take operators.
     in property <bool> show-search-tips: false;
@@ -461,6 +460,7 @@ export component WorkspaceSearchToolbar inherits Rectangle {
     callback filter-selected(string);
     callback sort-selected(/* oldest first */ bool);
     callback save-search;
+    callback address-inbox;
     callback search-tips;
     callback leading-clicked;
     callback refresh;
@@ -602,6 +602,7 @@ export component WorkspaceSearchToolbar inherits Rectangle {
                         checked: root.oldest-first,
                     },
                     { id: "save-search", title: @tr("Save search…"), group: 2, hidden: !root.show-save-search, disabled: root.text == "" },
+                    { id: "address-inbox", title: @tr("Inbox for an address…"), group: 2, hidden: !root.show-save-search },
                     { id: "search-tips", title: @tr("Search tips"), group: 3, hidden: !root.show-search-tips },
                     { id: "refresh", title: root.refresh-tooltip, group: 4, hidden: root.show-refresh, disabled: !root.refresh-enabled },
                 ];
@@ -614,6 +615,8 @@ export component WorkspaceSearchToolbar inherits Rectangle {
                         root.sort-selected(true);
                     } else if id == "save-search" {
                         root.save-search();
+                    } else if id == "address-inbox" {
+                        root.address-inbox();
                     } else if id == "search-tips" {
                         root.search-tips();
                     } else if id == "refresh" {

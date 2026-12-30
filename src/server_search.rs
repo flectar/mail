@@ -122,6 +122,7 @@ fn searchable_list(state: &InboxState) -> Option<(Scope, String)> {
     (state.using_core
         && !query.is_empty()
         && state.next_cursor.is_none()
+        && !flectar_mail_core::search::parse(query).local_only()
         && !searchable_accounts(state).is_empty())
     .then(|| (state.scope, query.to_owned()))
 }
@@ -155,7 +156,13 @@ pub(super) fn add_row(entries: &mut Vec<MailListEntry>, state: &InboxState) {
 /// Tells the UI where the search of the servers is for the list's search.
 pub(super) fn show(app: &AppWindow, state: &InboxState) {
     let ui = app.global::<ServerSearchUi>();
-    let Some(list) = searchable_list(state) else {
+    let list = searchable_list(state);
+    ui.set_local_only(
+        list.is_none()
+            && !state.query.is_empty()
+            && flectar_mail_core::search::parse(&state.query).local_only(),
+    );
+    let Some(list) = list else {
         ui.set_stage("".into());
         return;
     };
@@ -348,6 +355,10 @@ mod tests {
         state.scope = Scope::UNIFIED_INBOX;
         assert_eq!(searchable_accounts(&state), [1, 4]);
         assert_eq!(searchable_list(&state), Some(list()));
+
+        state.query = "in:inbox recipient:ana+shop@example.test".to_owned();
+        assert!(searchable_list(&state).is_none());
+        state.query = "invoice".to_owned();
 
         let inbox = |account_id| Scope::Account {
             account_id,

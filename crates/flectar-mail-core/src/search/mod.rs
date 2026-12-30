@@ -1,7 +1,7 @@
 //! Search query parser, in the syntax Gmail's search box uses.
 //!
 //! Words and `"quoted phrases"` become an FTS5 prefix query that every one of them has to
-//! match. Operators filter: `from:` / `to:` / `in:` / `is:` / `has:`, the dates of
+//! match. Operators filter: `from:` / `to:` / `recipient:` / `in:` / `is:` / `has:`, the dates of
 //! `before:` / `after:` / `older_than:` / `newer_than:`, the sizes of `larger:` (or `size:`)
 //! / `smaller:`, `filename:`, and `rfc822msgid:` for the message with that Message-ID.
 //! `exclude:term` and `-term` drop any thread whose messages match `term`.
@@ -78,6 +78,8 @@ pub struct ParsedQuery {
 pub enum Filter {
     From(String),
     To(String),
+    /// One complete address in To, Cc or Bcc, including any subaddress.
+    Recipient(String),
     /// A folder role, such as `inbox` or `trash`.
     In(&'static str),
     /// `in:anywhere`: every folder, Trash and Spam too. It keeps everything.
@@ -139,11 +141,21 @@ impl Expr {
 
     /// Whether the expression names a folder, `in:anywhere` included.
     pub fn names_folder(&self) -> bool {
+        self.any_filter(&|filter| matches!(filter, Filter::In(_) | Filter::Anywhere))
+    }
+
+    /// Servers may match just part of an address or even a display name.
+    /// Their results can't stand in for the exact check, even under OR or NOT.
+    pub fn local_only(&self) -> bool {
+        self.any_filter(&|filter| matches!(filter, Filter::Recipient(_)))
+    }
+
+    fn any_filter(&self, wanted: &dyn Fn(&Filter) -> bool) -> bool {
         match self {
             Expr::Text(_) => false,
-            Expr::Filter(filter) => matches!(filter, Filter::In(_) | Filter::Anywhere),
-            Expr::Not(inner) => inner.names_folder(),
-            Expr::And(parts) | Expr::Or(parts) => parts.iter().any(Expr::names_folder),
+            Expr::Filter(filter) => wanted(filter),
+            Expr::Not(inner) => inner.any_filter(wanted),
+            Expr::And(parts) | Expr::Or(parts) => parts.iter().any(|part| part.any_filter(wanted)),
         }
     }
 
@@ -172,6 +184,11 @@ impl Expr {
 }
 
 impl ParsedQuery {
+    /// Whether this search requires the stored messages' headers.
+    pub fn local_only(&self) -> bool {
+        self.tree.as_ref().is_some_and(Expr::local_only)
+    }
+
     /// Whether the query names a folder, `in:anywhere` included. One that
     /// doesn't leaves Trash and Spam out, as mail lists do.
     pub fn names_folder(&self) -> bool {
@@ -384,9 +401,8 @@ impl<'a, Tz: TimeZone> Parser<'a, Tz> {
         }
     }
 
-    /// A word: an operator with its value, or a term. Operators are
-    /// case-insensitive on both the key ("In:" == "in:") and the value
-    /// ("in:Sent" == "in:sent"); users type them however they like.
+    /// A word: an operator with its value, or a term. Operator names and
+    /// keywords ignore case. Addresses and Message-IDs keep their spelling.
     fn word(&self, token: &str) -> Option<Expr> {
         let (key, value) = match token.split_once(':') {
             Some((key, value)) => (key.to_ascii_lowercase(), value),
@@ -397,10 +413,11 @@ impl<'a, Tz: TimeZone> Parser<'a, Tz> {
         let value = value.trim_matches([',', ';']);
         let filter = |filter: Option<Filter>| filter.map(Expr::Filter);
         match key.as_str() {
-            // Address operators keep the value's original case (matched
-            // case-insensitively downstream); a bare "from:" is a no-op.
+            // From and To match parts of names and addresses ignoring case.
             "from" => filter((!value.is_empty()).then(|| Filter::From(value.to_owned()))),
             "to" => filter((!value.is_empty()).then(|| Filter::To(value.to_owned()))),
+            // An incomplete recipient mustn't widen an address inbox to all mail.
+            "recipient" => Some(Expr::Filter(Filter::Recipient(value.to_owned()))),
             "in" => filter(match value.to_ascii_lowercase().as_str() {
                 "inbox" => Some(Filter::In("inbox")),
                 "sent" => Some(Filter::In("sent")),

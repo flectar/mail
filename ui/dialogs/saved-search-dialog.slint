@@ -12,7 +12,10 @@ import { FormAnswers } from "../look-parts.slint";
 // Saving a search to the sidebar, or changing one. DeleteQuestion
 // (delete-question.slint) asks before one is taken out.
 export component SavedSearchDialog inherits Rectangle {
-    private property <string> heading: SavedSearchUi.stage == "save" ? @tr("Save search") : @tr("Edit saved search");
+    private property <bool> address: SavedSearchUi.stage == "address";
+    private property <string> heading: root.address ? @tr("Inbox for an address")
+        : SavedSearchUi.stage == "save" ? @tr("Save search") : @tr("Edit saved search");
+    private property <string> query-label: root.address ? @tr("Receiving address") : @tr("Search for");
 
     background: AppTheme.scrim;
     // Android's back and a mouse's back button close it as Escape does.
@@ -55,23 +58,35 @@ export component SavedSearchDialog inherits Rectangle {
                 name-field := LineEdit {
                     text <=> SavedSearchUi.name;
                     input-label: @tr("Name");
-                    accepted => { SavedSearchUi.submit(); }
+                    accepted => {
+                        if root.address && !query-field.has-text {
+                            query-field.focus();
+                        } else {
+                            SavedSearchUi.submit();
+                        }
+                    }
                 }
             }
 
             VerticalLayout {
                 spacing: 4px;
                 Text {
-                    text: @tr("Search for");
+                    text: root.query-label;
                     color: AppTheme.secondary;
                     font-size: TypeScale.secondary;
                 }
                 query-field := LineEdit {
                     text <=> SavedSearchUi.query;
-                    input-label: @tr("Search for");
+                    input-label: root.query-label;
                     show-leading-icon: true;
-                    leading-icon: Icons.search;
+                    leading-icon: root.address ? Icons.mail : Icons.search;
                     accepted => { SavedSearchUi.submit(); }
+                }
+                if root.address : Text {
+                    text: @tr("Shows Inbox mail on this device that has this address in To, Cc or Bcc. You find it under Saved searches.");
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.secondary;
+                    wrap: word-wrap;
                 }
             }
 

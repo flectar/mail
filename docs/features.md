@@ -262,10 +262,15 @@ the longer words it starts. Put words in quotes to find them as a phrase. When
 nothing has every word, the list shows mail with any of them. To start over,
 clear the field with the × at its end or with **Esc**.
 
-Operators narrow a search, as in Gmail:
+Use these operators to narrow a search.
 
 - `from:` and `to:` match a name or address, and `subject:` and `body:` a word
   in that part.
+- `recipient:ana+shop@example.com` matches a complete address in To, Cc or Bcc.
+  It ignores capitals and recognizes both spellings of an international
+  domain, such as `bücher.example` and `xn--bcher-kva.example`. Dots and
+  plus tags in the part before @ must match.
+  Searches with `recipient:` use only mail on this device.
 - `is:unread`, `is:starred` and `has:attachment` keep those messages, and
   `filename:pdf` messages with an attachment whose name has that text.
 - `in:inbox`, `in:sent`, `in:drafts`, `in:archive`, `in:spam` and `in:trash`
@@ -317,6 +322,16 @@ other search. Right-click a saved search, or hold a finger on it on a phone, to
 edit its name or what it searches for, move it up or down, or delete it.
 Deleting a saved search leaves its mail where it is. With mail profiles, a saved
 search can show in one profile or in all of them.
+
+**Inbox for an address…** in the same menu puts an inbox for an alias or a
+plus address under **Saved searches**. Give it a name, enter the receiving
+address and choose where it shows. For example, `ana+shop@example.com` opens
+the search `in:inbox recipient:ana+shop@example.com` across the accounts in
+view. It leaves mail in place and doesn't add a sending address.
+
+The address has to appear in the copy of the message you received. A sender
+may have used Bcc without leaving your address in the message, or a forwarder
+may have replaced it. In those cases the address inbox can't find it.
 
 ## Checking for mail
 

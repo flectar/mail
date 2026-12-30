@@ -4,6 +4,8 @@ export global ServerSearchUi {
     // Where the search of the list's search is: "" (no server to search),
     // "offer", "searching", "more", "done" or "failed".
     in property <string> stage;
+    // The query requires a match in mail on this device.
+    in property <bool> local-only;
     // How many conversations or messages the servers found that the list
     // didn't have.
     in property <int> found;

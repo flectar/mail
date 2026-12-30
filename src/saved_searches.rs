@@ -1,9 +1,18 @@
 //! Searches kept in the sidebar (#243). Opening one runs its query as a
-//! search of the accounts in view, so the list, its actions and Search on
-//! server work as for any search; its row in the sidebar stays selected while
-//! the list shows that search.
+//! search of the accounts in view. Its row in the sidebar stays selected
+//! while the list shows that search.
 
 use super::*;
+
+// An address inbox is a regular saved search, so it follows the current
+// profile and its unread count without creating a folder or a sending identity.
+const ADDRESS_INBOX: &str = "in:inbox recipient:";
+
+fn receiving_address(address: &str) -> bool {
+    // Keep the entire mailbox in one unquoted search token.
+    !address.contains(['"', '(', ')', ',', ';'])
+        && flectar_mail_core::carddav::vcard::usable_email(address)
+}
 
 pub(super) fn install(
     app: &AppWindow,
@@ -20,6 +29,8 @@ pub(super) fn install(
     ui.on_open(move |id| this.open(i64::from(id)));
     let this = Rc::clone(&controller);
     ui.on_start_save(move || this.start_save());
+    let this = Rc::clone(&controller);
+    ui.on_start_address(move || this.start_address());
     let this = Rc::clone(&controller);
     ui.on_start_edit(move |id| this.start_edit(i64::from(id)));
     let this = Rc::clone(&controller);
@@ -161,6 +172,19 @@ impl Controller {
         self.fill(&app, "save", -1, &name, &query, active.as_deref());
     }
 
+    fn start_address(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let active = self
+            .state
+            .borrow()
+            .account_presentation
+            .active_profile
+            .clone();
+        self.fill(&app, "address", -1, "", "", active.as_deref());
+    }
+
     fn start_edit(&self, id: i64) {
         let Some(app) = self.app.upgrade() else {
             return;
@@ -168,12 +192,16 @@ impl Controller {
         let Some(saved) = self.saved(id) else {
             return;
         };
+        let (stage, query) = match saved.query.strip_prefix(ADDRESS_INBOX) {
+            Some(address) if receiving_address(address) => ("address", address),
+            _ => ("edit", saved.query.as_str()),
+        };
         self.fill(
             &app,
-            "edit",
+            stage,
             id,
             &saved.name,
-            &saved.query,
+            query,
             saved.profile_id.as_deref(),
         );
     }
@@ -234,9 +262,20 @@ impl Controller {
             return;
         };
         let ui = app.global::<SavedSearchUi>();
-        let id = (ui.get_stage() == "edit").then(|| i64::from(ui.get_id()));
+        let id = (ui.get_id() != -1).then(|| i64::from(ui.get_id()));
         let name = ui.get_name().trim().to_owned();
-        let query = ui.get_query().to_string();
+        let input = ui.get_query();
+        let query = if ui.get_stage() == "address" {
+            let address = input.trim();
+            if !receiving_address(address) {
+                let message = UiMessage::detail("“{}” is not an email address.", address);
+                ui.set_error(translated(&app, &message));
+                return;
+            }
+            format!("{ADDRESS_INBOX}{address}")
+        } else {
+            input.to_string()
+        };
         let taken = self
             .state
             .borrow()
@@ -259,7 +298,12 @@ impl Controller {
                     .get(index)
                     .map(|profile| profile.id.clone())
             });
-        self.change(move |core| async move { core.save_search(id, name, query, profile_id).await });
+        // Open a new address inbox if it belongs to the profile in view.
+        // An ordinary saved search is already on screen.
+        let open = (id.is_none() && ui.get_stage() == "address").then(|| name.clone());
+        self.change(open, move |core| async move {
+            core.save_search(id, name, query, profile_id).await
+        });
     }
 
     fn confirm_delete(&self) {
@@ -270,7 +314,9 @@ impl Controller {
         // So that the same failure as before asks again too.
         ui.set_error("".into());
         let id = i64::from(ui.get_id());
-        self.change(move |core| async move { core.delete_saved_search(id).await });
+        self.change(None, move |core| async move {
+            core.delete_saved_search(id).await
+        });
     }
 
     /// Moves a saved search a place up or down the sidebar.
@@ -287,7 +333,9 @@ impl Controller {
         let Some(index) = index.checked_add_signed(step as isize) else {
             return;
         };
-        self.change(move |core| async move { core.move_saved_search(id, index).await });
+        self.change(None, move |core| async move {
+            core.move_saved_search(id, index).await
+        });
     }
 
     fn close(&self) {
@@ -298,7 +346,7 @@ impl Controller {
 
     /// Runs `work` against the core, then shows the saved searches as they
     /// are now. A failure keeps the dialog open with why.
-    fn change<F, Fut>(&self, work: F)
+    fn change<F, Fut>(&self, open: Option<String>, work: F)
     where
         F: FnOnce(CoreMailSource) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
@@ -323,9 +371,17 @@ impl Controller {
             match result {
                 Ok(saved_searches) => {
                     ui.set_stage("".into());
+                    let query = open.and_then(|name| {
+                        saved_searches
+                            .iter()
+                            .find(|search| search.name == name)
+                            .map(|search| search.query.clone())
+                    });
                     state.borrow_mut().saved_searches = saved_searches;
                     refresh_sidebar(&state);
-                    if let Err(error) = render_current(&app, &state, &runtime) {
+                    if let Some(query) = query {
+                        mail_view_model::go_to(&app, &state, Scope::UNIFIED_INBOX, &query, None);
+                    } else if let Err(error) = render_current(&app, &state, &runtime) {
                         app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));
                     }
                 }

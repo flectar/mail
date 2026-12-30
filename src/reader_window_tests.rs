@@ -2631,6 +2631,64 @@ fn a_search_saved_in_drafts_looks_there_again() {
     assert_eq!(saved(Scope::UNIFIED_INBOX, "plan"), pair("plan", "plan"));
 }
 
+#[test]
+fn an_address_inbox_saves_opens_and_edits_one_receiving_address() {
+    let (inbox, events) = inbox_with_events();
+    write(
+        &inbox,
+        r#"UPDATE messages SET to_json = '[{"email":"orders+work@example.test"}]' WHERE id = 1"#,
+    );
+    crate::saved_searches::install(&inbox.app, &inbox.state, inbox.runtime.handle());
+    let ui = inbox.app.global::<SavedSearchUi>();
+    ui.invoke_start_address();
+    assert_eq!(ui.get_stage(), "address");
+    ui.set_name("Orders".into());
+    for bad in [
+        "orders",
+        "orders@example.test OR in:anywhere",
+        "a@example.test,b@example.test",
+    ] {
+        ui.set_query(bad.into());
+        ui.invoke_submit();
+        assert!(!ui.get_error().is_empty(), "{bad}");
+        assert!(inbox.state.borrow().saved_searches.is_empty());
+    }
+
+    ui.set_query(" orders+work@example.test ".into());
+    ui.invoke_submit();
+    until(&inbox, &events, || ui.get_stage().is_empty());
+    let saved = inbox.state.borrow().saved_searches[0].clone();
+    assert_eq!(saved.name, "Orders");
+    assert_eq!(saved.query, "in:inbox recipient:orders+work@example.test");
+    assert_eq!(saved.unread, 1);
+    let id = i32::try_from(saved.id).unwrap();
+    assert_eq!(inbox.app.get_search_query(), saved.query.as_str());
+    list(&inbox, Scope::UNIFIED_INBOX);
+    assert_eq!(inbox.state.borrow().messages.len(), 1);
+    assert_eq!(ui.get_selected_id(), id);
+    let server = inbox.app.global::<ServerSearchUi>();
+    assert!(server.get_local_only());
+    assert!(server.get_stage().is_empty());
+
+    ui.invoke_start_edit(id);
+    assert_eq!(ui.get_stage(), "address");
+    assert_eq!(ui.get_query(), "orders+work@example.test");
+    ui.set_query("orders@example.test".into());
+    ui.invoke_submit();
+    until(&inbox, &events, || ui.get_stage().is_empty());
+    let state = inbox.state.borrow();
+    assert_eq!(state.saved_searches.len(), 1);
+    assert_eq!(state.saved_searches[0].id, saved.id);
+    assert_eq!(state.saved_searches[0].unread, 0);
+    drop(state);
+    ui.invoke_open(id);
+    mail_work::refresh(&inbox.app, &inbox.state, inbox.runtime.handle(), false, &[]).unwrap();
+    settle(&inbox.app, &inbox.runtime, &inbox.state);
+    assert!(inbox.state.borrow().messages.is_empty());
+    assert!(server.get_local_only());
+    assert!(server.get_stage().is_empty());
+}
+
 /// Delete in Drafts takes the drafts of a conversation and leaves the mail
 /// they answer, from the list and from a window of its own. Undo brings back
 /// what went.

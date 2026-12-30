@@ -151,11 +151,47 @@ async fn a_saved_search_counts_its_unread_mail_where_it_looks() {
         [(invoices.id, 1), (second.id, 1)]
     );
 
+    // Both accounts receive this alias. Only the second profile's copy counts.
+    core.db
+        .write(|conn| {
+            conn.execute(
+                r#"UPDATE messages SET cc_json = '[{"email":"orders+work@example.test"}]'
+               WHERE subject LIKE 'Invoice%'"#,
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let query = "in:inbox recipient:orders+work@example.test";
+    let (_, address) = core
+        .save_search(
+            None,
+            "Orders".into(),
+            query.into(),
+            Some(profile.id.clone()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        core.saved_search_counts(true, None).await.unwrap(),
+        [(invoices.id, 2), (second.id, 1), (address.id, 1)]
+    );
+    let page = core
+        .search_server(query.into(), vec![1, 2], vec![], 20)
+        .await
+        .unwrap();
+    assert_eq!(page.unsearchable, [1, 2]);
+    assert!(page.failed.is_empty());
+    let negated = "in:inbox -(recipient:orders+work@example.test OR is:unread)";
+    assert!(search::parse(negated).local_only());
+    assert!(!search::parse("in:inbox to:orders+work@example.test").local_only());
+
     // Without the profile, its search covers the accounts in view.
     let settings = core.delete_mail_profile(profile.id).await.unwrap();
     assert_eq!(settings.saved_searches[1].profile_id, None);
     assert_eq!(
         core.saved_search_counts(true, None).await.unwrap(),
-        [(invoices.id, 2), (second.id, 2)]
+        [(invoices.id, 2), (second.id, 2), (address.id, 2)]
     );
 }
