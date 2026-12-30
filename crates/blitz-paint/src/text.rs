@@ -454,20 +454,26 @@ fn snap_y(transform: Affine, y: f64) -> f64 {
     if b != 0.0 || c != 0.0 || (a - 1.0).abs() > 1e-6 || (d - 1.0).abs() > 1e-6 {
         return y;
     }
-    (y + ty + 0.5).floor() - ty
+    device_row(y + ty) - ty
+}
+
+/// The device pixel row nearest to `y`. Where the painter places the glyphs
+/// too, a line and its text go the same way from halfway between two rows,
+/// whatever the last digits of the tile's offset are.
+fn device_row(y: f64) -> f64 {
+    let room = if FONT_HINTING_ENABLED { 0.0 } else { 1e-3 };
+    (y + 0.5 + room).floor()
 }
 
 /// Where a glyph is drawn: on a whole device pixel row, which renderers see to
 /// themselves only for hinted glyphs. As there, text that is rotated or
-/// stretched is left alone. A baseline halfway between two rows goes to the
-/// lower one, whatever the last digits of the tile's offset are.
+/// stretched is left alone.
 fn glyph_y(transform: Affine, y: f32) -> f32 {
     let [a, b, c, d, _, ty] = transform.as_coeffs();
     if FONT_HINTING_ENABLED || b != 0.0 || c != 0.0 || d <= 0.0 || (a - d).abs() > 1e-6 {
         return y;
     }
-    let row = (f64::from(y) * d + ty + 0.5 + 1e-3).floor();
-    ((row - ty) / d) as f32
+    ((device_row(f64::from(y) * d + ty) - ty) / d) as f32
 }
 
 /// One decoration line to draw: its extent, the top of its (first) line and
