@@ -536,7 +536,14 @@ fn mail_is_chosen_imported_and_reported(ui: &ImportHarness, window: &MinimalSoft
         error: "unexpected end of file".into(),
     }])));
     state.set_stage("done".into());
-    render(window, 800, 700, "background-done");
+    let complete = render(window, 800, 700, "background-done");
+    state.set_mail_incomplete(true);
+    let incomplete = render(window, 800, 700, "background-done-incomplete");
+    assert!(
+        complete != incomplete,
+        "the row has no tick when mail may be missing"
+    );
+    state.set_mail_incomplete(false);
     state.set_open(true);
     let complete = render(window, 800, 700, "done-mail-desktop");
     state.set_mail_incomplete(true);

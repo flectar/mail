@@ -1210,7 +1210,7 @@ export component ImportActivity inherits Rectangle {
         Image {
             width: 16px;
             source: root.running ? Icons.download
-                : AccountImport.stage == "error" ? Icons.alert
+                : AccountImport.stage == "error" || AccountImport.mail-incomplete ? Icons.alert
                 : Icons.check-circle;
             colorize: AccountImport.stage == "error" ? AppTheme.destructive : AppTheme.accent;
             image-fit: contain;

@@ -14,6 +14,7 @@
 use super::{FolderKind, Location, MailSource, Part, SourceFolder};
 use crate::migration::SourceError;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
@@ -32,7 +33,8 @@ const NOT_MAIL: [&str; 25] = [
 ];
 
 /// Folders of a file system itself, which only the system may read. They hold
-/// no mail app's mail, so what can't be read in them is not missed.
+/// no mail app's mail, so a folder in them that can't be listed is not missed.
+/// A file in them that can't be opened still is.
 const SYSTEM_FOLDERS: [&str; 3] = ["lost+found", "System Volume Information", "$RECYCLE.BIN"];
 
 /// Where a source's files are read.
@@ -338,9 +340,33 @@ fn may_be_mail(name: &str) -> bool {
     !name.starts_with('.') && !NOT_MAIL.iter().any(|ext| has_extension(name, ext))
 }
 
-/// Lists a folder on this device. Links are left out: a link could lead
-/// anywhere, including back into the folder. So are hidden folders, except
-/// next to a maildir's `cur` and `new`, where they can be Dovecot's.
+/// Whether a hidden folder's name is one KDE's maildirs use: the subfolders of
+/// `inbox` are in `.inbox.directory` next to it.
+fn holds_subfolders(name: &str) -> bool {
+    name.strip_prefix('.')
+        .and_then(|name| name.strip_suffix(".directory"))
+        .is_some_and(|name| !name.is_empty())
+}
+
+/// Whether a hidden folder that is left out has mail in it, going by the
+/// folders mail apps make. One that can't be looked into is no reason to
+/// think so.
+fn hides_mail(name: &str, path: &Path) -> bool {
+    let holds_entries = |path: &Path| {
+        // Not through a link, which could lead to a network place.
+        std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
+            && std::fs::read_dir(path).map_or(true, |mut entries| entries.next().is_some())
+    };
+    (holds_subfolders(name) && holds_entries(path))
+        || ["cur", "new"]
+            .iter()
+            .any(|messages| holds_entries(&path.join(messages)))
+}
+
+/// Lists a folder on this device. Links are left out, without a mark: a link
+/// could lead anywhere, including back into the folder, and what it leads to
+/// stays where it is. Hidden folders are left out too, except next to a
+/// maildir's `cur` and `new`, where they can be Dovecot's.
 fn list_folder(path: &Path, depth: usize, listing: &mut Listing) -> io::Result<Vec<Node>> {
     let mut nodes = Vec::new();
     let mut hidden = Vec::new();
@@ -377,9 +403,12 @@ fn list_folder(path: &Path, depth: usize, listing: &mut Listing) -> io::Result<V
             });
         }
     }
-    if holds_maildir_dirs(&nodes) {
-        for (name, path) in hidden {
+    let in_maildir = holds_maildir_dirs(&nodes);
+    for (name, path) in hidden {
+        if in_maildir && !holds_subfolders(&name) {
             nodes.push(list_subfolder(name, &path, depth, listing));
+        } else {
+            listing.incomplete |= hides_mail(&name, &path);
         }
     }
     Ok(nodes)
@@ -423,20 +452,30 @@ fn entry_path<'a>(name: &'a str, prefix: &str) -> Option<Vec<&'a str>> {
     (!path.is_empty() && !path.contains(&"..")).then_some(path)
 }
 
-/// The folders of an archive below `prefix` that hold a `cur` or `new`.
+/// Stands for a folder of an archive. An archive can name far more and longer
+/// paths than it has bytes, so they are not kept themselves.
+fn folder_key(folders: &[&str]) -> u64 {
+    let mut hasher = std::hash::DefaultHasher::new();
+    folders.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The [`folder_key`]s of an archive's folders below `prefix` that hold a
+/// `cur` or `new`, no deeper than [`MAX_DEPTH`].
 fn maildirs_in_archive(
     archive: &zip::ZipArchive<io::BufReader<std::fs::File>>,
     prefix: &str,
-) -> HashSet<String> {
+) -> HashSet<u64> {
     let mut maildirs = HashSet::new();
     for name in archive.file_names().flatten() {
         let name = name.replace('\\', "/");
         let Some(path) = entry_path(&name, prefix) else {
             continue;
         };
-        for (index, folder) in path[..path.len() - 1].iter().enumerate() {
+        let folders = &path[..path.len() - 1];
+        for (index, folder) in folders.iter().take(MAX_DEPTH).enumerate() {
             if matches!(*folder, "cur" | "new") {
-                maildirs.insert(path[..index].join("/"));
+                maildirs.insert(folder_key(&folders[..index]));
             }
         }
     }
@@ -467,10 +506,14 @@ fn list_archive(
             continue;
         };
         let (file_name, folders) = parts.split_last().expect("an entry has a name");
-        let hidden = folders.iter().enumerate().any(|(depth, folder)| {
-            folder.starts_with('.') && !maildirs.contains(&folders[..depth].join("/"))
+        let is_maildir = |folders: &[&str]| maildirs.contains(&folder_key(folders));
+        let hidden = (0..folders.len().min(MAX_DEPTH)).find(|&depth| {
+            folders[depth].starts_with('.')
+                && (holds_subfolders(folders[depth]) || !is_maildir(&folders[..depth]))
         });
-        if hidden {
+        if let Some(depth) = hidden {
+            listing.incomplete |= may_be_mail(file_name)
+                && (holds_subfolders(folders[depth]) || is_maildir(&folders[..=depth]));
             continue;
         }
         if parts.len() > MAX_DEPTH {
@@ -977,6 +1020,56 @@ mod tests {
             list_archive(&mut zip, "", &mut listing);
             assert_eq!(listing.incomplete, incomplete);
         }
+    }
+
+    #[test]
+    fn mail_in_a_hidden_folder_left_out_is_marked() {
+        for (hidden, missed) in [
+            // KDE's subfolders of `inbox`, also next to a maildir's own.
+            ("Mail/.inbox.directory/Work/cur/2:2,S", true),
+            ("Mail/inbox/.Sent.directory/Work/cur/2:2,S", true),
+            // Dovecot's, without a `cur` or `new` in the chosen folder.
+            ("Mail/.Sent/cur/2:2,S", true),
+            ("Mail/.Sent/new/2", true),
+            ("Mail/.git/objects/two", false),
+            ("Mail/.directory/two", false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let names = ["Mail/inbox/cur/1:2,S", hidden];
+            for name in names {
+                file(dir.path().join("files").join(name));
+            }
+            let path = dir.path().join("mail.zip");
+            archive(&path, &names.map(|name| (name, MAIL)));
+            for source in [
+                scan_folder(&dir.path().join("files")).unwrap(),
+                scan_archive(&path, "").unwrap(),
+            ] {
+                assert!(has(&source, &["Mail", "inbox"]));
+                assert_eq!(source.folders.len(), 2, "{hidden}");
+                assert_eq!(source.incomplete, missed, "{hidden}");
+            }
+        }
+
+        // Empty ones have nothing to miss.
+        let dir = tempfile::tempdir().unwrap();
+        file(dir.path().join("inbox/cur/1:2,S"));
+        for name in [".inbox.directory", ".Sent/cur", ".Sent/new"] {
+            std::fs::create_dir_all(dir.path().join(name)).unwrap();
+        }
+        assert!(!scan_folder(dir.path()).unwrap().incomplete);
+    }
+
+    #[test]
+    fn a_long_name_in_an_archive_takes_little_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mail.zip");
+        let long = format!("{}one", "cur/".repeat(16_000));
+        archive(&path, &[("Top", MAIL), (&long, MAIL)]);
+        let zip = open_archive(&path).unwrap();
+        assert_eq!(maildirs_in_archive(&zip, "").len(), MAX_DEPTH);
+        let source = scan_archive(&path, "").unwrap();
+        assert!(has(&source, &["Top"]) && source.incomplete);
     }
 
     #[test]
