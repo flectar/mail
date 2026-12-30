@@ -3716,6 +3716,12 @@ msgid "Could not rename folder: {}"
 msgstr "Složku se nepodařilo přejmenovat: {}"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Microsoft is limiting requests. Try again later."
+msgid "Mail is still being moved out of this folder. Try again later."
+msgstr "Microsoft omezuje požadavky. Zkuste to znovu později."
+
+#: ui/app.slint
 msgid "Could not delete folder: {}"
 msgstr "Složku se nepodařilo smazat: {}"
 
@@ -6333,9 +6339,13 @@ msgstr ""
 "ověřit, kdo zprávu podepsal."
 
 #: ui/components/account-mail-preferences.slint
+#, fuzzy
+#| msgid ""
+#| "Uses installed GnuPG 2.x and its secure key storage. Passphrases are "
+#| "entered in GnuPG's unlock dialog."
 msgid ""
-"Uses installed GnuPG 2.x and its secure key storage. Passphrases are entered "
-"in GnuPG's unlock dialog."
+"Uses installed GnuPG 2.x and its secure key storage. GnuPG asks for a key's "
+"passphrase when the key is first used, not when you import it."
 msgstr ""
 "Používá nainstalovaný GnuPG 2.x a jeho zabezpečené úložiště klíčů. "
 "Přihlašovací fráze se zadávají v dialogu pro odemčení GnuPG."
@@ -12521,7 +12531,8 @@ msgid_plural ""
 "Check {n} restored sender addresses in Settings before using them."
 msgstr[0] ""
 "Před použitím zkontrolujte v Nastavení jednu obnovenou adresu odesílatele."
-msgstr[1] "Před použitím zkontrolujte v Nastavení {n} obnovené adresy odesílatelů."
+msgstr[1] ""
+"Před použitím zkontrolujte v Nastavení {n} obnovené adresy odesílatelů."
 msgstr[2] ""
 "Před použitím zkontrolujte v Nastavení {n} obnovených adres odesílatelů."
 
@@ -12655,7 +12666,8 @@ msgstr "Hledat složky"
 msgid "No matching folders"
 msgstr "Žádné odpovídající složky"
 
-#: ui/dialogs/oauth-setup-dialog.slint ui/views/onboarding-view.slint
+#: ui/dialogs/oauth-setup-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
 msgid "Sign-in settings"
 msgstr "Nastavení přihlášení"
 
@@ -15192,10 +15204,6 @@ msgid "Uses a generated account color"
 msgstr "Používá vygenerovanou barvu účtu"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "OAuth app credentials"
-msgstr "Přihlašovací údaje aplikace OAuth"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Your own app keys are set up on this device."
 msgstr "Na tomto zařízení jsou nastaveny Vaše vlastní klíče aplikace."
 
@@ -15209,10 +15217,6 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Microsoft app registration."
 msgstr "Pokročilé: použijte vlastní registraci aplikace u Microsoftu."
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Custom desktop app credentials are configured."
-msgstr "Jsou nakonfigurovány vlastní přihlašovací údaje desktopové aplikace."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
@@ -19648,6 +19652,13 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Obnovit"
+
+#~ msgid "OAuth app credentials"
+#~ msgstr "Přihlašovací údaje aplikace OAuth"
+
+#~ msgid "Custom desktop app credentials are configured."
+#~ msgstr ""
+#~ "Jsou nakonfigurovány vlastní přihlašovací údaje desktopové aplikace."
 
 #~ msgid "Switch between list and message"
 #~ msgstr "Přepínat mezi seznamem a zprávou"

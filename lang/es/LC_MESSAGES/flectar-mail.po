@@ -3689,6 +3689,13 @@ msgid "Could not rename folder: {}"
 msgstr "No se pudo renombrar la carpeta: {}"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Microsoft is limiting requests. Try again later."
+msgid "Mail is still being moved out of this folder. Try again later."
+msgstr ""
+"Microsoft está limitando las solicitudes. Inténtalo de nuevo más tarde."
+
+#: ui/app.slint
 msgid "Could not delete folder: {}"
 msgstr "No se pudo eliminar la carpeta: {}"
 
@@ -6310,9 +6317,13 @@ msgstr ""
 "firmas digitales permiten comprobar quién firmó un mensaje."
 
 #: ui/components/account-mail-preferences.slint
+#, fuzzy
+#| msgid ""
+#| "Uses installed GnuPG 2.x and its secure key storage. Passphrases are "
+#| "entered in GnuPG's unlock dialog."
 msgid ""
-"Uses installed GnuPG 2.x and its secure key storage. Passphrases are entered "
-"in GnuPG's unlock dialog."
+"Uses installed GnuPG 2.x and its secure key storage. GnuPG asks for a key's "
+"passphrase when the key is first used, not when you import it."
 msgstr ""
 "Utiliza GnuPG 2.x instalado y su almacenamiento seguro de claves. Las frases "
 "de contraseña se introducen en el diálogo de desbloqueo de GnuPG."
@@ -12623,7 +12634,8 @@ msgstr "Buscar carpetas"
 msgid "No matching folders"
 msgstr "No hay carpetas que coincidan"
 
-#: ui/dialogs/oauth-setup-dialog.slint ui/views/onboarding-view.slint
+#: ui/dialogs/oauth-setup-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
 msgid "Sign-in settings"
 msgstr "Ajustes de inicio de sesión"
 
@@ -15183,10 +15195,6 @@ msgid "Uses a generated account color"
 msgstr "Usa un color generado para la cuenta"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "OAuth app credentials"
-msgstr "Credenciales de la aplicación OAuth"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Your own app keys are set up on this device."
 msgstr ""
 "Tus propias claves de aplicación están configuradas en este dispositivo."
@@ -15201,10 +15209,6 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Microsoft app registration."
 msgstr "Avanzado: usa tu propio registro de aplicación de Microsoft."
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Custom desktop app credentials are configured."
-msgstr "Las credenciales personalizadas de escritorio están configuradas."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
@@ -19637,6 +19641,12 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Restaurar"
+
+#~ msgid "OAuth app credentials"
+#~ msgstr "Credenciales de la aplicación OAuth"
+
+#~ msgid "Custom desktop app credentials are configured."
+#~ msgstr "Las credenciales personalizadas de escritorio están configuradas."
 
 #~ msgid "Switch between list and message"
 #~ msgstr "Alternar entre la lista y el mensaje"
