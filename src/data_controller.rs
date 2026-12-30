@@ -509,6 +509,13 @@ fn restore_preferences(
     if let Some(choice) = exported_mark_read(preferences) {
         settings.mark_read = choice;
     }
+    if let Some(choice) = preferences
+        .get("afterRemoval")
+        .and_then(|value| value.as_str())
+        .and_then(flectar_mail_core::models::AfterRemoval::parse)
+    {
+        settings.after_removal = choice;
+    }
     // Nor does it start remembering the people mail comes from or goes
     // to, or suggest them anywhere new: a sender it remembered could be
     // offered in place of the person the user means to write to.
@@ -1437,6 +1444,7 @@ pub(super) fn register_data_management_callbacks(
                     "remoteImageSenders": settings.remote_image_senders.iter().collect::<Vec<_>>(),
                     "removeLinkTracking": settings.remove_link_tracking,
                     "markRead": settings.mark_read.as_str(),
+                    "afterRemoval": settings.after_removal.as_str(),
                     "singleKeyShortcuts": settings.single_key_shortcuts,
                     "keyboardShortcuts": settings.keyboard_shortcuts,
                     "collectOutgoingContacts": settings.collect_outgoing_contacts,
@@ -2075,6 +2083,24 @@ mod tests {
             None
         );
         assert_eq!(read("{}"), None);
+    }
+
+    /// What opens after a message leaves comes back with a backup. One from
+    /// before the choice, or with a choice this version doesn't know, changes
+    /// nothing.
+    #[test]
+    fn a_backup_brings_back_what_opens_after_a_message() {
+        use flectar_mail_core::models::{AfterRemoval, Settings};
+        let mut settings = Settings::default();
+        for (saved, choice) in [
+            (r#"{"afterRemoval":"list"}"#, AfterRemoval::List),
+            ("{}", AfterRemoval::List),
+            (r#"{"afterRemoval":"nextUnread"}"#, AfterRemoval::NextUnread),
+            (r#"{"afterRemoval":"oldest"}"#, AfterRemoval::NextUnread),
+        ] {
+            restore_preferences(&mut settings, &serde_json::from_str(saved).unwrap());
+            assert_eq!(settings.after_removal, choice, "{saved}");
+        }
     }
 
     #[test]

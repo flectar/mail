@@ -34,6 +34,7 @@ import { AccountCalendars } from "../components/account-calendars.slint";
 import { InviteDeviceDialog, JoinDeviceDialog, RecoveryWordsDialog, RedeemCodeDialog, SyncSettingsPage, SyncUi } from "../device-sync.slint";
 import { AccountStatusText } from "../components/account-status.slint";
 import { ReadReceipts } from "../read-receipts.slint";
+import { AfterRemoval } from "../after-removal.slint";
 import { Avatar } from "../components/avatar.slint";
 import { CertificateExceptionList, CertificateTrust, CertificateTrustPanel } from "../certificate-trust.slint";
 import { OlderEncryption, OlderEncryptionList, OlderEncryptionPanel } from "../older-encryption.slint";
@@ -1043,6 +1044,17 @@ export component SettingsDialog inherits Rectangle {
     private property <int> mark-read-index: root.mark_read == "never" ? 3
         : root.mark_read == "afterFiveSeconds" ? 2
         : root.mark_read == "afterTwoSeconds" ? 1 : 0;
+    // What the reader shows once the open message has left the list.
+    private property <[string]> after-removal-options: [
+        @tr("Open the next message"),
+        @tr("Open the previous message"),
+        @tr("Open the next unread message"),
+        @tr("Go back to the list"),
+    ];
+    private property <[string]> after-removal-values: ["next", "previous", "nextUnread", "list"];
+    private property <int> after-removal-index: AfterRemoval.choice == "list" ? 3
+        : AfterRemoval.choice == "nextUnread" ? 2
+        : AfterRemoval.choice == "previous" ? 1 : 0;
     // What a swipe across a message can do, by the names SwipeSettings keeps.
     private property <[string]> swipe-options: [
         @tr("Archive"),
@@ -1282,6 +1294,8 @@ export component SettingsDialog inherits Rectangle {
                 + " " + @tr("spam trash unread count collapsed account badge exclude")
             : card == 5 ? @tr("Inbox behavior") + " " + @tr("Unified Inbox") + " " + @tr("Group messages by date")
                 + " " + @tr("Conversation view") + " " + @tr("Keep messages open") + " " + @tr("Mark messages as read")
+                + " " + @tr("After deleting or archiving") + " " + @tr("Open the next message")
+                + " " + @tr("Open the previous message") + " " + @tr("Open the next unread message") + " " + @tr("Go back to the list")
                 + " " + @tr("Show messages as") + " " + @tr("Plain text in a fixed-width font") + " " + @tr("Read receipts")
                 + " " + @tr("mark read opened delay receipts")
                 + (root.compact ? " " + @tr("Swipe left") + " " + @tr("Swipe right")
@@ -2599,6 +2613,17 @@ export component SettingsDialog inherits Rectangle {
                                                 root.mark_read = root.mark-read-values[index];
                                                 root.save_mark_read(root.mark_read);
                                             }
+                                        }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        SettingsSelectRow {
+                                            compact: root.compact;
+                                            title: @tr("After deleting or archiving");
+                                            description: @tr("What opens when the open message leaves the list, also when you move it, snooze it or mark it as spam.");
+                                            choices: root.after-removal-options;
+                                            selected-index: root.after-removal-index;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            selected(index, value) => { AfterRemoval.choose(root.after-removal-values[index]); }
                                         }
                                         Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
                                         SettingsSelectRow {

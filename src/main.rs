@@ -10115,8 +10115,23 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         // Opening another message ends the wait for the one before, which
         // stays unread.
         read_marking::cancel();
+        match select_message(&app, &state_for_selection, &runtime_for_selection, id) {
+            Ok(_) => app.invoke_mark_opened(id),
+            Err(error) => {
+                app.set_render_status(UiMessage::detail("Message load failed: {}", error));
+            }
+        }
+    });
+
+    let app_weak = app.as_weak();
+    let state_for_marking = Rc::clone(&state);
+    app.on_mark_opened(move |id| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        read_marking::cancel();
         let read_target = {
-            let state = state_for_selection.borrow();
+            let state = state_for_marking.borrow();
             state
                 .mark_read
                 .delay()
@@ -10129,13 +10144,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         .find(|row| row.id == id && row.unread && row.rights.mark_read)
                         .and_then(MailTarget::of),
                 )
-        };
-        match select_message(&app, &state_for_selection, &runtime_for_selection, id) {
-            Ok(_) => {}
-            Err(error) => {
-                app.set_render_status(UiMessage::detail("Message load failed: {}", error));
-                return;
-            }
         };
         let Some(((delay, core), target)) = read_target else {
             return;
@@ -10161,7 +10169,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         }
         // Only a message still open when the wait ends counts as read.
-        let state = Rc::downgrade(&state_for_selection);
+        let state = Rc::downgrade(&state_for_marking);
         read_marking::after(delay, move || {
             if state
                 .upgrade()

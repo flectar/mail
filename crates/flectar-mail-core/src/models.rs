@@ -4782,6 +4782,41 @@ pub fn default_plain_text_fixed_width() -> bool {
     cfg!(desktop)
 }
 
+/// What the reader shows once the open message has left the list: deleted,
+/// archived, moved, marked as spam or snoozed (#1272).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AfterRemoval {
+    /// The message below it.
+    #[default]
+    Next,
+    /// The message above it.
+    Previous,
+    /// The nearest unread message, below or above it.
+    NextUnread,
+    /// No message, and on a phone the list.
+    List,
+}
+
+impl AfterRemoval {
+    pub const ALL: [Self; 4] = [Self::Next, Self::Previous, Self::NextUnread, Self::List];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Next => "next",
+            Self::Previous => "previous",
+            Self::NextUnread => "nextUnread",
+            Self::List => "list",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|choice| choice.as_str() == value)
+    }
+}
+
 /// When an unread message the user opens counts as read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -5054,6 +5089,9 @@ pub struct Settings {
     /// When an unread message the user opens counts as read.
     #[serde(default)]
     pub mark_read: MarkRead,
+    /// What the reader shows once the open message has left the list.
+    #[serde(default)]
+    pub after_removal: AfterRemoval,
     /// How messages show when they open.
     #[serde(default)]
     pub message_view: MessageView,
@@ -5592,6 +5630,7 @@ impl Default for Settings {
             load_remote_images: false,
             remote_image_senders: Default::default(),
             mark_read: MarkRead::Immediately,
+            after_removal: AfterRemoval::Next,
             message_view: MessageView::Original,
             plain_text_fixed_width: default_plain_text_fixed_width(),
             download_directory: String::new(),
@@ -6235,6 +6274,10 @@ mod tests {
         use std::time::Duration;
         for choice in MarkRead::ALL {
             assert_eq!(MarkRead::parse(choice.as_str()), Some(choice));
+            assert_eq!(serde_json::to_value(choice).unwrap(), choice.as_str());
+        }
+        for choice in AfterRemoval::ALL {
+            assert_eq!(AfterRemoval::parse(choice.as_str()), Some(choice));
             assert_eq!(serde_json::to_value(choice).unwrap(), choice.as_str());
         }
         for choice in MessageView::ALL {

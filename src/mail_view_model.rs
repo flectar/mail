@@ -207,6 +207,7 @@ pub(super) fn apply_background_mail_page(
         ..
     } = page;
     let end_out_of_sight = end_out_of_sight(app);
+    let mut beside = (None, None);
     let selection_removed = {
         let mut state = state.borrow_mut();
         state.labels = labels;
@@ -311,9 +312,13 @@ pub(super) fn apply_background_mail_page(
                 .filter(|_| found.read_since);
             match place {
                 Some(place) => {
-                    let at = old_ids[place + 1..]
+                    let now = |id: &i32| state.messages.iter().position(|row| row.id == *id);
+                    let (above, below) = (&old_ids[..place], &old_ids[place + 1..]);
+                    // Older rows can have come in below the last one.
+                    let at = below
                         .iter()
-                        .find_map(|id| state.messages.iter().position(|row| row.id == *id))
+                        .find_map(now)
+                        .or_else(|| above.iter().rev().find_map(now).map(|at| at + 1))
                         .unwrap_or(state.messages.len());
                     state.messages.insert(at, row);
                 }
@@ -347,17 +352,23 @@ pub(super) fn apply_background_mail_page(
                 open_conversation(&state),
             )
             .into_iter()
-            .map(|message| message.id)
-            .collect::<HashSet<_>>();
-            state.selected_id = successor_selection(&old_order, removed_id, &visible);
-            // With nothing left to move to, the reader closes rather than
-            // jumping to another conversation.
+            .map(|message| {
+                let unread = message.unread && !mail_work::leaving(&state, message.id);
+                (message.id, unread)
+            })
+            .collect::<HashMap<_, _>>();
+            let choice = app.global::<AfterRemoval>().get_choice();
+            let next = |choice: &str| successor_selection(choice, &old_order, removed_id, &visible);
+            state.selected_id = next(&choice);
+            // With nothing left to move to, or to go back to the list, the
+            // reader closes rather than jumping to another conversation.
             state.preview_closed = state.selected_id.is_none();
+            beside = (next("next"), next("previous"));
         }
-        removed.is_some()
+        removed
     };
 
-    if selection_removed {
+    if let Some(removed_id) = selection_removed {
         // Normal selection also reveals a successor in a collapsed date group.
         let selected_id = state.borrow().selected_id;
         let result = match selected_id {
@@ -369,6 +380,20 @@ pub(super) fn apply_background_mail_page(
                 "Background mail refresh failed: {}",
                 error,
             ));
+        }
+        match selected_id {
+            // What opens because the user took away the message before it is
+            // read like one they chose. What opens because another device did
+            // stays unread, and so does what opens behind another page.
+            Some(id) if acted_on_ids.contains(&removed_id) && mail_shows(app) => {
+                // The next unread one can be far from where the list is.
+                if app.global::<AfterRemoval>().get_choice() == "nextUnread" {
+                    app.invoke_reveal_open_row();
+                }
+                app.invoke_mark_opened(id);
+            }
+            Some(_) => {}
+            None => app.invoke_show_mail_list(beside.0.unwrap_or(-1), beside.1.unwrap_or(-1)),
         }
     } else {
         refresh_rows_only(app, state, runtime);
@@ -635,15 +660,21 @@ pub(super) fn prefetch_neighbours(
     crate::body_prefetch::load(core, runtime, rows);
 }
 
-/// The next surviving row below `removed_id` in the previous list order, or
-/// the nearest surviving row above it when it was the last one.
-fn successor_selection(old_order: &[i32], removed_id: i32, visible: &HashSet<i32>) -> Option<i32> {
+/// The row that `choice` goes on to from `removed_id`, of those around its
+/// place in the previous list order that are still there. `visible` says of
+/// each whether it is unread.
+fn successor_selection(
+    choice: &str,
+    old_order: &[i32],
+    removed_id: i32,
+    visible: &HashMap<i32, bool>,
+) -> Option<i32> {
     let index = old_order.iter().position(|id| *id == removed_id)?;
-    old_order[index + 1..]
-        .iter()
-        .chain(old_order[..index].iter().rev())
-        .find(|id| visible.contains(id))
-        .copied()
+    let there = |id: &&i32| visible.contains_key(id);
+    let (above, below) = (&old_order[..index], &old_order[index + 1..]);
+    let below: Vec<_> = below.iter().filter(there).copied().collect();
+    let above: Vec<_> = above.iter().rev().filter(there).copied().collect();
+    crate::mail_navigation::after_removal(choice, &below, &above, |id| visible[&id])
 }
 
 fn adjacent_message_ids<M: std::borrow::Borrow<MailMessage>>(
@@ -3868,15 +3899,45 @@ mod tests {
     #[test]
     fn removed_selection_advances_to_the_next_surviving_row() {
         let order = [10, 20, 30, 40];
-        let visible = |ids: &[i32]| ids.iter().copied().collect::<HashSet<_>>();
+        let visible = |ids: &[i32]| ids.iter().map(|id| (*id, false)).collect::<HashMap<_, _>>();
+        let next =
+            |removed, left: &[i32]| successor_selection("next", &order, removed, &visible(left));
 
-        assert_eq!(successor_selection(&order, 20, &visible(&[10, 30, 40])), Some(30));
+        assert_eq!(next(20, &[10, 30, 40]), Some(30));
         // Rows removed in the same batch are skipped.
-        assert_eq!(successor_selection(&order, 20, &visible(&[10, 40])), Some(40));
+        assert_eq!(next(20, &[10, 40]), Some(40));
         // The last row falls back to the nearest row above it.
-        assert_eq!(successor_selection(&order, 40, &visible(&[10, 20])), Some(20));
-        assert_eq!(successor_selection(&order, 20, &visible(&[])), None);
-        assert_eq!(successor_selection(&order, 99, &visible(&[10])), None);
+        assert_eq!(next(40, &[10, 20]), Some(20));
+        assert_eq!(next(20, &[]), None);
+        assert_eq!(next(99, &[10]), None);
+    }
+
+    #[test]
+    fn what_follows_a_removed_selection_is_as_chosen() {
+        let order = [10, 20, 30, 40, 50];
+        let after = |choice, removed, unread: &[i32]| {
+            let visible = order
+                .iter()
+                .filter(|id| **id != removed)
+                .map(|id| (*id, unread.contains(id)))
+                .collect::<HashMap<_, _>>();
+            successor_selection(choice, &order, removed, &visible)
+        };
+
+        assert_eq!(after("previous", 30, &[]), Some(20));
+        // The first row falls back to the one below it.
+        assert_eq!(after("previous", 10, &[]), Some(20));
+        assert_eq!(after("list", 30, &[20, 40]), None);
+
+        // The nearest unread row, on either side, and below when both are as
+        // far.
+        assert_eq!(after("nextUnread", 30, &[10, 40]), Some(40));
+        assert_eq!(after("nextUnread", 30, &[20, 50]), Some(20));
+        assert_eq!(after("nextUnread", 30, &[20, 40]), Some(40));
+        assert_eq!(after("nextUnread", 50, &[10]), Some(10));
+        // Without one it goes on as usual.
+        assert_eq!(after("nextUnread", 30, &[]), Some(40));
+        assert_eq!(after("nextUnread", 50, &[]), Some(40));
     }
 
     fn project_row(email: &MailMessage) -> EmailRow {
