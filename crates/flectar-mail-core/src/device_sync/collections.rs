@@ -137,6 +137,7 @@ pub(crate) const SYNCED_PREFERENCES: &[&str] = &[
     "firstWeekday",
     "undoSendSeconds",
     "loadRemoteImages",
+    "senderIcons",
     "remoteImageSenders",
     "removeLinkTracking",
     "markRead",

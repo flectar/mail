@@ -357,6 +357,27 @@ fn favicon_retry_delay(attempts: u8) -> Duration {
     Duration::from_secs((60_u64 << exponent).min(60 * 60))
 }
 
+/// Start or stop loading sender icons. A change forgets what was loaded.
+fn load_sender_icons(
+    state: &mut InboxState,
+    enabled: bool,
+    cache_root: &std::path::Path,
+) -> Result<(), String> {
+    if enabled == state.favicon_loader.is_some() {
+        return Ok(());
+    }
+    state.favicon_icons.clear();
+    state.favicon_pending.clear();
+    state.favicon_missing.clear();
+    state.favicon_retry.clear();
+    state.favicon_generation = state.favicon_generation.wrapping_add(1);
+    state.favicon_loader = None;
+    if enabled {
+        state.favicon_loader = Some(FaviconLoader::new(cache_root)?);
+    }
+    Ok(())
+}
+
 fn favicon_bytes(images: &FaviconImages) -> usize {
     images
         .small
@@ -841,6 +862,9 @@ struct InboxState {
     profile_avatar_pixel_sides: (u32, u32),
     profile_avatar_tx: UiSender<ProfileAvatarUpdate>,
     remote_images_enabled: bool,
+    /// What the user chose for sender icons, if anything: see
+    /// `Settings::sender_icons`. They are on while `favicon_loader` is set.
+    sender_icons_choice: Option<bool>,
     /// Senders and domains whose authenticated messages load remote images
     /// automatically, without asking.
     remote_image_senders: flectar_mail_core::remote_images::RemoteImageRules,
@@ -1887,6 +1911,7 @@ impl InboxState {
             profile_avatar_pixel_sides: (0, 0),
             profile_avatar_tx,
             remote_images_enabled,
+            sender_icons_choice: None,
             remote_image_senders: Default::default(),
             exclude_spam_trash_from_account_unread: false,
             mark_read: flectar_mail_core::models::MarkRead::Immediately,
@@ -6052,7 +6077,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 continue;
             }
             state.favicon_pending.remove(&update.domain);
-            if !state.remote_images_enabled {
+            if state.favicon_loader.is_none() {
                 continue;
             }
             let retry = match update.result {
@@ -6364,7 +6389,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             .map(|settings| settings.mark_read)
                             .unwrap_or_default();
                         state.grouping = core.grouping();
-                        state.favicon_loader = if allow_remote_images {
+                        state.sender_icons_choice =
+                            settings.as_ref().and_then(|settings| settings.sender_icons);
+                        let allow_sender_icons = state
+                            .sender_icons_choice
+                            .unwrap_or(remote_images_enabled)
+                            && cfg!(feature = "remote-content")
+                            && !startup_benchmark_disable_background;
+                        state.favicon_loader = if allow_sender_icons {
                             match FaviconLoader::new(&startup_paths_for_ui.cache_dir) {
                                 Ok(loader) => Some(loader),
                                 Err(error) => {
@@ -6415,7 +6447,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         if let Err(error) = configure_result {
                             tracing::warn!(%error, "email images unavailable");
                             state.remote_images_enabled = false;
-                            state.favicon_loader = None;
                         }
                     }
 
@@ -6437,6 +6468,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     app.set_remote_images_enabled(
                         startup_state.borrow().remote_images_enabled,
                     );
+                    app.set_sender_icons_enabled(startup_state.borrow().favicon_loader.is_some());
 
                     apply_local_mail(&app, &startup_state, local_mail);
                     refresh_rows_only(&app, &startup_state, &startup_runtime);
@@ -7813,27 +7845,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         }
 
-        let mut sender_icon_error = None;
+        let sender_icon_error;
         {
             let mut state = state_for_remote_images.borrow_mut();
             state.remote_images_enabled = enabled;
             state.kept.open.reset_images();
-            state.favicon_icons.clear();
-            state.favicon_pending.clear();
-            state.favicon_missing.clear();
-            state.favicon_retry.clear();
-            state.favicon_generation = state.favicon_generation.wrapping_add(1);
-            state.favicon_loader = if enabled {
-                match FaviconLoader::new(&remote_images_cache_dir) {
-                    Ok(loader) => Some(loader),
-                    Err(error) => {
-                        sender_icon_error = Some(error);
-                        None
-                    }
-                }
-            } else {
-                None
-            };
+            let icons = state.sender_icons_choice.unwrap_or(enabled);
+            sender_icon_error =
+                load_sender_icons(&mut state, icons, &remote_images_cache_dir).err();
+            app.set_sender_icons_enabled(state.favicon_loader.is_some());
 
             let renderer = Rc::clone(&state.email_renderer);
             let configure_result = renderer
@@ -7841,7 +7861,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .configure_resources(runtime_for_remote_images.clone(), enabled);
             if let Err(error) = configure_result {
                 state.remote_images_enabled = false;
-                state.favicon_loader = None;
+                let icons = state.sender_icons_choice.unwrap_or(false);
+                let _ = load_sender_icons(&mut state, icons, &remote_images_cache_dir);
+                app.set_sender_icons_enabled(state.favicon_loader.is_some());
                 if let Some(core) = core.as_ref() {
                     let _ = runtime_for_remote_images.block_on(core.set_load_remote_images(false));
                 }
@@ -7862,7 +7884,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.set_sync_status(if let Some(error) = sender_icon_error {
             UiMessage::detail("Remote sender icons unavailable: {}", error)
         } else if enabled {
-            UiMessage::plain("Remote body images and sender favicons enabled.")
+            UiMessage::plain("Remote body images enabled.")
         } else if !state_for_remote_images.borrow().remote_image_senders.is_empty() {
             UiMessage::plain("Remote images blocked except for allowed senders.")
         } else {
@@ -7876,6 +7898,60 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 error,
             ));
         }
+    });
+
+    // Saved settings apply without being saved again, so that a choice the
+    // user never made stays unmade.
+    let app_weak = app.as_weak();
+    let state_for_sender_icons = Rc::clone(&state);
+    let runtime_for_sender_icons = runtime.clone();
+    let sender_icons_cache_dir = platform.paths.cache_dir.clone();
+    app.on_apply_sender_icons(move |enabled| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let loaded = load_sender_icons(
+            &mut state_for_sender_icons.borrow_mut(),
+            enabled && cfg!(feature = "remote-content"),
+            &sender_icons_cache_dir,
+        );
+        app.set_sender_icons_enabled(state_for_sender_icons.borrow().favicon_loader.is_some());
+        if let Err(error) = loaded {
+            app.set_sync_status(UiMessage::detail(
+                "Remote sender icons unavailable: {}",
+                error,
+            ));
+        }
+        refresh_rows_only(&app, &state_for_sender_icons, &runtime_for_sender_icons);
+        if let Err(error) = render_current(&app, &state_for_sender_icons, &runtime_for_sender_icons)
+        {
+            app.set_render_status(UiMessage::detail(
+                "Could not refresh message images: {}",
+                error,
+            ));
+        }
+    });
+
+    let app_weak = app.as_weak();
+    let state_for_sender_icons = Rc::clone(&state);
+    let runtime_for_sender_icons = runtime.clone();
+    app.on_set_sender_icons(move |enabled| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let core = state_for_sender_icons.borrow().core.clone();
+        if let Some(core) = core
+            && let Err(error) = runtime_for_sender_icons.block_on(core.set_sender_icons(enabled))
+        {
+            app.set_sender_icons_enabled(!enabled);
+            app.set_sync_status(UiMessage::detail(
+                "Could not save sender-icon setting: {}",
+                error,
+            ));
+            return;
+        }
+        state_for_sender_icons.borrow_mut().sender_icons_choice = Some(enabled);
+        app.invoke_apply_sender_icons(enabled);
     });
 
     let retry_body_app = app.as_weak();

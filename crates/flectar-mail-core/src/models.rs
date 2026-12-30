@@ -5069,6 +5069,11 @@ pub struct Settings {
     pub link_password: bool,
     #[serde(default)]
     pub load_remote_images: bool,
+    /// Whether sender and company icons load from the icon service, which
+    /// learns their domains. None until the user chooses, and then icons
+    /// follow `load_remote_images`, which used to decide both.
+    #[serde(default)]
+    pub sender_icons: Option<bool>,
     /// Exceptions to blocking remote images, shared by all accounts.
     #[serde(default)]
     pub remote_image_senders: crate::remote_images::RemoteImageRules,
@@ -5565,6 +5570,13 @@ fn default_swipe_right() -> SwipeAction {
     SwipeAction::ToggleRead
 }
 
+impl Settings {
+    /// Whether sender and company icons are on.
+    pub fn shows_sender_icons(&self) -> bool {
+        self.sender_icons.unwrap_or(self.load_remote_images)
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -5611,6 +5623,7 @@ impl Default for Settings {
             link_expiry_days: default_link_expiry_days(),
             link_password: false,
             load_remote_images: false,
+            sender_icons: None,
             remote_image_senders: Default::default(),
             mark_read: MarkRead::Immediately,
             message_view: MessageView::Original,
