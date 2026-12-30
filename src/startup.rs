@@ -7,7 +7,7 @@ use crate::{
     avatar_initials,
     calendar::{
         LocalCalendarAccount, LocalCalendarEvent, LocalCalendarSource, calendar_accounts,
-        calendar_range_millis, calendar_sources, core_calendar_event,
+        calendar_sources, load_shown_events,
     },
     list_columns,
     mail::{self, CoreMailSource, MailCursor, MailMessage, MailboxEntry},
@@ -206,6 +206,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             invitation: None,
             receipt: None,
             returned_receipts: Vec::new(),
+            refused_recipients: Vec::new(),
             verification_code: None,
             account_uses_labels: message.account_uses_labels,
             rights: message.rights,
@@ -706,6 +707,7 @@ pub(crate) enum StartupUpdate {
     Calendar {
         generation: u64,
         month: chrono::NaiveDate,
+        date: chrono::NaiveDate,
         snapshot: StartupCalendarSnapshot,
     },
     Connections {
@@ -749,6 +751,8 @@ pub(crate) struct PendingCoreUpdates {
     pub(crate) failed_changes: Option<FailedChanges>,
     /// A send ended without the mail server confirming it.
     pub(crate) send_uncertain: bool,
+    /// The server refused some of a message's recipients.
+    pub(crate) recipients_refused: bool,
     /// A send was tried, so the Scheduled view shows how it went.
     pub(crate) send_tried: bool,
     pub(crate) send_permissions: Option<Vec<flectar_mail_core::SendPermissionRequest>>,
@@ -896,18 +900,13 @@ pub(crate) async fn load_startup_calendar_snapshot(
     core: &CoreMailSource,
     accounts: &[Account],
     visible_month: chrono::NaiveDate,
+    selected_date: chrono::NaiveDate,
 ) -> StartupCalendarSnapshot {
-    let calendar_range = calendar_range_millis(visible_month);
     let (connections, carddav_connections, jmap_contacts, events, calendars, hidden) = tokio::join!(
         core.load_calendar_connections(),
         core.load_carddav_connections(),
         core.load_jmap_contacts(),
-        async {
-            match calendar_range {
-                Ok((start_ms, end_ms)) => core.load_events(start_ms, end_ms).await,
-                Err(error) => Err(error),
-            }
-        },
+        load_shown_events(core, visible_month, selected_date),
         core.load_calendars(None),
         core.hidden_calendars(),
     );
@@ -916,11 +915,7 @@ pub(crate) async fn load_startup_calendar_snapshot(
         calendar_connections: connections.unwrap_or_default(),
         carddav_connections: carddav_connections.unwrap_or_default(),
         jmap_contacts: jmap_contacts.unwrap_or_default(),
-        calendar_events: events
-            .unwrap_or_default()
-            .into_iter()
-            .map(core_calendar_event)
-            .collect(),
+        calendar_events: events.unwrap_or_default(),
         calendar_accounts: calendar_accounts(accounts),
         calendar_sources: calendar_sources(calendars.unwrap_or_default()),
         hidden_calendars: hidden
@@ -1054,6 +1049,15 @@ pub(crate) fn spawn_core_event_listener(
                 }
                 Err(error) => tracing::warn!(%error, "could not read which sends may be out"),
             }
+            match core.untold_refused_recipients().await {
+                Ok(messages) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .recipients_refused |= !messages.is_empty()
+                }
+                Err(error) => tracing::warn!(%error, "could not read whom the server refused"),
+            }
         }
         // So does what a mailbox left that is no longer shared, until the user
         // has closed the notice of it.
@@ -1156,6 +1160,13 @@ pub(crate) fn spawn_core_event_listener(
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     pending.send_uncertain = true;
                     pending.send_tried = true;
+                    true
+                }
+                Ok(CoreEvent::ActionState { state, .. }) if state == "partly-refused" => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .recipients_refused = true;
                     true
                 }
                 // An action failed or waits to be tried again, as a send after
@@ -1299,6 +1310,7 @@ pub(crate) fn spawn_core_event_listener(
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     pending.record_damaged(damaged);
+                    pending.recipients_refused = true;
                     pending.changed_threads.clear();
                     pending.all_mail_changed = true;
                     pending.calendar_changed = true;
@@ -1502,7 +1514,9 @@ pub(crate) fn apply_settings(
     app.set_undo_send_seconds(i32::try_from(settings.undo_send_seconds.clamp(0, 30)).unwrap_or(10));
     app.set_compose_font(settings.compose_font.as_str().into());
     app.set_compose_in_window(settings.compose_in_window);
+    app.set_compose_markdown(settings.compose_markdown);
     crate::quick_reply::offer(app, settings.reply_under_message);
+    crate::composer::offer_archive(app, settings.send_and_archive);
     app.set_compose_text_size(settings.compose_text_size.as_str().into());
     app.set_mark_read(settings.mark_read.as_str().into());
     app.global::<crate::ReadReceipts>()
@@ -2100,12 +2114,18 @@ mod warm_start_tests {
             }],
             "preferences": {"notificationsEnabled": false}
         });
-        crate::data_controller::restore_account_backup(
+        let source =
+            crate::mail::backup::AccountBackup::parse(backup.to_string().as_bytes()).unwrap();
+        let restored = core_runtime
+            .block_on(crate::data_controller::restore_account_backup(
+                source, &core,
+            ))
+            .unwrap();
+        crate::data_controller::show_restored_backup(
             app,
-            backup.to_string().as_bytes(),
-            &core,
             &harness.state,
             core_runtime.handle(),
+            restored,
         )
         .unwrap();
         assert_eq!(app.get_connected_accounts().row_count(), 1);
@@ -2319,6 +2339,7 @@ mod warm_start_tests {
             invitation: None,
             receipt: None,
             returned_receipts: Vec::new(),
+            refused_recipients: Vec::new(),
             verification_code: Some("48291375".into()),
             account_uses_labels: true,
             first_attachment: Some(flectar_mail_core::models::AttachmentMeta {

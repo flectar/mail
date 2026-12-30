@@ -831,8 +831,12 @@ where
     }
 }
 
-/// Read the greeting, and the capabilities it announces if it does (RFC 9051
-/// 7.1 lets a greeting carry a CAPABILITY response code).
+/// What to tell when the first line isn't an IMAP greeting, as on the port of
+/// an SMTP or POP3 server (#1812). It shows for a new account, and for one
+/// whose server has a problem after years with the right port.
+const NOT_IMAP: &str = "The server didn't answer as an IMAP server does. If this account worked \
+     before, the server may have a problem. Otherwise check the server port and security mode.";
+
 /// The longest line read before TLS: the greeting and the answer to
 /// STARTTLS.
 const MAX_PRE_TLS_LINE: u64 = 8 * 1024;
@@ -868,6 +872,9 @@ async fn start_tls(tcp: TcpStream) -> Result<TcpStream> {
     // A PREAUTH greeting is refused too: STARTTLS isn't allowed once signed
     // in, and nothing should go unencrypted.
     let greeting = line(&mut reader).await?;
+    if !greeting.starts_with("* ") {
+        return Err(CoreError::Imap(NOT_IMAP.into()));
+    }
     if !starts_with(&greeting, "* OK") {
         return Err(CoreError::Imap(format!(
             "The server didn't greet as IMAP expects: {}",
@@ -906,6 +913,8 @@ async fn start_tls(tcp: TcpStream) -> Result<TcpStream> {
     Ok(reader.into_inner())
 }
 
+/// Read the greeting, and the capabilities it announces if it does (RFC 9051
+/// 7.1 lets a greeting carry a CAPABILITY response code).
 async fn read_greeting<T>(client: &mut async_imap::Client<T>) -> Result<Option<SignInCapabilities>>
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
@@ -914,19 +923,25 @@ where
     let greeting = client
         .read_response()
         .await
-        .map_err(|e| CoreError::Imap(e.to_string()))?
+        .map_err(|error| match error.kind() {
+            // async-imap reports a line it can't parse this way, with the
+            // bytes of the line in the text.
+            std::io::ErrorKind::Other => CoreError::Imap(NOT_IMAP.into()),
+            _ => CoreError::Imap(error.to_string()),
+        })?
         .ok_or_else(|| CoreError::Imap("Server closed before the IMAP greeting.".into()))?;
-    Ok(match greeting.parsed() {
-        Response::Data { outcome, .. } => match &outcome.code {
+    match greeting.parsed() {
+        Response::Data { outcome, .. } => Ok(match &outcome.code {
             Some(ResponseCode::Capabilities(capabilities)) => {
                 let mut announced = SignInCapabilities::default();
                 announced.add(capabilities);
                 Some(announced)
             }
             _ => None,
-        },
-        _ => None,
-    })
+        }),
+        // A POP3 server's "+OK" parses as IMAP, but doesn't greet.
+        _ => Err(CoreError::Imap(NOT_IMAP.into())),
+    }
 }
 
 /// Identify Flectar Mail to servers that implement RFC 2971. Some services
@@ -2698,6 +2713,17 @@ pub async fn expunge_all(session: &mut Session) -> Result<()> {
     with_deadline("EXPUNGE", METADATA_TIMEOUT, expunge_all_inner(session)).await
 }
 
+/// How the refusal to delete one message for good starts, on a server without
+/// UIDPLUS.
+pub(crate) const NO_SAFE_DELETION: &str =
+    "this IMAP server does not support safe permanent deletion";
+
+pub(crate) fn no_safe_deletion() -> CoreError {
+    CoreError::Imap(format!(
+        "{NO_SAFE_DELETION} of individual messages (UIDPLUS)"
+    ))
+}
+
 /// Expunge only the selected UID. A mailbox-wide EXPUNGE could also erase
 /// messages another client has marked deleted, so UIDPLUS is required.
 pub async fn uid_delete_permanently(session: &mut Session, uid: u32) -> Result<()> {
@@ -2705,16 +2731,14 @@ pub async fn uid_delete_permanently(session: &mut Session, uid: u32) -> Result<(
         if uid == 0 {
             return Err(CoreError::Imap("IMAP UID must be greater than zero".into()));
         }
-        let capabilities = session.capabilities().await
-            .map_err(command_error)?;
+        let capabilities = session.capabilities().await.map_err(command_error)?;
         if !capabilities.has_str("UIDPLUS") {
-            return Err(CoreError::Imap(
-                "this IMAP server does not support safe permanent deletion of individual messages (UIDPLUS)".into(),
-            ));
+            return Err(no_safe_deletion());
         }
         store_flag_inner(session, uid, "\\Deleted", true).await?;
         uid_expunge_checked(session, uid).await
-    }).await
+    })
+    .await
 }
 
 /// Expunges the UID set `uids` from the selected folder. async-imap's expunge
@@ -3277,6 +3301,78 @@ mod idle_tests {
         session.noop().await.unwrap();
         for verb in ["LOGIN", "IDLE", "DONE", "NOOP"] {
             assert_eq!(asked.recv().await.as_deref(), Some(verb));
+        }
+    }
+}
+
+#[cfg(test)]
+mod greeting_tests {
+    use super::{ImapCredentials, connect_as};
+    use crate::models::{ConnectionSecurity, MailConnectionSettings};
+    use crate::net::proxy::Owner;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// The error of signing in to a server that says only `greeting`, and
+    /// what it was sent.
+    async fn sign_in(security: ConnectionSecurity, greeting: &'static str) -> (String, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            tcp.write_all(greeting.as_bytes()).await.unwrap();
+            tcp.shutdown().await.unwrap();
+            let mut sent = String::new();
+            tcp.read_to_string(&mut sent).await.unwrap();
+            sent
+        });
+        let credentials = ImapCredentials::Password {
+            user: "ana@example.com".into(),
+            password: "secret".into(),
+        };
+        let settings = MailConnectionSettings::new(security, security);
+        let Err(error) = connect_as(Owner::App, "127.0.0.1", port, credentials, &settings).await
+        else {
+            panic!("signed in after {greeting:?}");
+        };
+        (error.to_string(), server.await.unwrap())
+    }
+
+    /// A port that another protocol answers on is told in words, not as the
+    /// bytes that couldn't be parsed (#1812), and is sent nothing.
+    #[tokio::test]
+    async fn another_protocols_greeting_asks_to_check_the_port() {
+        for greeting in [
+            "220 mail.example.com ESMTP\r\n",
+            "220-mail.example.com ESMTP\r\n220 Welcome\r\n",
+            "220 OK\r\n",
+            "+OK POP3 ready\r\n",
+            "\"IMPLEMENTATION\" \"Example\"\r\nOK\r\n",
+            "SSH-2.0-Example\r\n",
+        ] {
+            for security in [ConnectionSecurity::None, ConnectionSecurity::Starttls] {
+                let (error, sent) = sign_in(security, greeting).await;
+                assert!(
+                    error.contains("didn't answer as an IMAP server does"),
+                    "{security:?} {greeting:?}: {error}"
+                );
+                assert!(error.contains("check the server port"), "{error}");
+                assert!(!error.contains("input: ["), "{error}");
+                assert!(!error.contains(greeting.trim_end()), "{error}");
+                assert_eq!(sent, "", "{security:?} {greeting:?}");
+            }
+        }
+    }
+
+    /// An IMAP server that turns the connection away is still an IMAP server.
+    #[tokio::test]
+    async fn an_imap_server_that_says_bye_isnt_blamed_on_the_port() {
+        for security in [ConnectionSecurity::None, ConnectionSecurity::Starttls] {
+            let (error, _) = sign_in(security, "* BYE Too busy\r\n").await;
+            assert!(
+                !error.contains("didn't answer as an IMAP server does"),
+                "{security:?}: {error}"
+            );
         }
     }
 }

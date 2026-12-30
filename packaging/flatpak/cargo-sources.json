@@ -2049,14 +2049,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/css-inline/css-inline-0.23.1.crate",
-        "sha256": "c357d136b76b660cf6024f37871b9c39f4f31e63cc7e548c81579cae22bbd45b",
-        "dest": "cargo/vendor/css-inline-0.23.1"
+        "url": "https://static.crates.io/crates/css-inline/css-inline-1.0.3.crate",
+        "sha256": "7ff7188e9fe80bf1e37d315758a1399a27c6e7209cd61509206f0037885365f7",
+        "dest": "cargo/vendor/css-inline-1.0.3"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"c357d136b76b660cf6024f37871b9c39f4f31e63cc7e548c81579cae22bbd45b\", \"files\": {}}",
-        "dest": "cargo/vendor/css-inline-0.23.1",
+        "contents": "{\"package\": \"7ff7188e9fe80bf1e37d315758a1399a27c6e7209cd61509206f0037885365f7\", \"files\": {}}",
+        "dest": "cargo/vendor/css-inline-1.0.3",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -8590,6 +8590,19 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/selectors/selectors-0.44.0.crate",
+        "sha256": "d6845295259c08120cd6e56c8f4e1ac45b121c9ea348ab7d437dda0cd9917a4a",
+        "dest": "cargo/vendor/selectors-0.44.0"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"d6845295259c08120cd6e56c8f4e1ac45b121c9ea348ab7d437dda0cd9917a4a\", \"files\": {}}",
+        "dest": "cargo/vendor/selectors-0.44.0",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/self_cell/self_cell-1.3.0.crate",
         "sha256": "2ab42ca02749e120097e328d91d415325bdf43b1c72c4c8badf37375fe40a813",
         "dest": "cargo/vendor/self_cell-1.3.0"
@@ -8754,6 +8767,19 @@
         "type": "inline",
         "contents": "{\"package\": \"b4eceb519ec34d8290aaf6e46f435102f2bfa63f22b05a144fb16ab266d3b198\", \"files\": {}}",
         "dest": "cargo/vendor/servo_arc-0.5.0",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/servo_arc/servo_arc-0.7.0.crate",
+        "sha256": "826e62d583cf9fb7bdd724d1ec07db694839b807a20cf343fe3a7fb9b1fdfe82",
+        "dest": "cargo/vendor/servo_arc-0.7.0"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"826e62d583cf9fb7bdd724d1ec07db694839b807a20cf343fe3a7fb9b1fdfe82\", \"files\": {}}",
+        "dest": "cargo/vendor/servo_arc-0.7.0",
         "dest-filename": ".cargo-checksum.json"
     },
     {

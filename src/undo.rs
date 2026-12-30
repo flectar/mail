@@ -88,6 +88,8 @@ enum Shown {
     Permission(Request),
     /// A message that may have been sent already, and its draft.
     Uncertain { action_id: i64, draft_id: i64 },
+    /// A message that went out to some, as the server refused the others.
+    NotDelivered { message_id: i64 },
     /// Unsent messages moved to Drafts, as their mailbox is no longer shared.
     Moved(MovedDrafts),
     /// An action on a lot of mail still runs.
@@ -102,6 +104,8 @@ enum Shown {
     Failed,
     /// An event saved in a calendar that the calendar's filter hides.
     SavedOutOfView(i64),
+    /// A conversation wasn't archived with the answer to it, for this reason.
+    Stayed(mail::Acted),
     /// News with nothing to take back.
     Note,
 }
@@ -118,9 +122,14 @@ struct Undo {
     /// The core may know of sends that may have gone out. Their notices come
     /// back after others too, until the user closes each.
     uncertain: Cell<bool>,
+    /// The same for messages whose recipients the server refused in part.
+    refused: Cell<bool>,
     /// The moved drafts the user hasn't closed the notice of. It comes back
     /// after others too, as nothing else tells of them.
     moved: RefCell<Vec<MovedDrafts>>,
+    /// Why conversations weren't archived with their answers. It is told once
+    /// the notices of other things are gone.
+    stayed: RefCell<Vec<mail::Acted>>,
     /// The browser asks for one now.
     consenting: Cell<Option<Request>>,
     cancel_consent: RefCell<Option<tokio::sync::oneshot::Sender<()>>>,
@@ -164,7 +173,9 @@ pub(super) fn install(
             opener,
             asking: RefCell::default(),
             uncertain: Cell::new(false),
+            refused: Cell::new(false),
             moved: RefCell::default(),
+            stayed: RefCell::default(),
             consenting: Cell::new(None),
             cancel_consent: RefCell::default(),
             pending: RefCell::default(),
@@ -222,8 +233,14 @@ pub(super) fn holds(queued: &QueueSendResult) -> bool {
     queued.dispatch_at > chrono::Utc::now().timestamp_millis()
 }
 
-/// A message left its composer and waits out its delay.
-pub(super) fn sending(app: &AppWindow, queued: QueueSendResult, own: Option<composer::OwnSave>) {
+/// A message left its composer and waits out its delay. The conversation in
+/// `archived` left with it, and Undo brings both back.
+pub(super) fn sending(
+    app: &AppWindow,
+    queued: QueueSendResult,
+    own: Option<composer::OwnSave>,
+    archived: Option<composer::Archived>,
+) {
     with_undo(|undo| {
         if !undo.watch(queued.action_id, queued.draft_id, own) {
             return;
@@ -238,6 +255,27 @@ pub(super) fn sending(app: &AppWindow, queued: QueueSendResult, own: Option<comp
             "undo",
             None,
         );
+        // Another device may have archived it before.
+        if let Some(archived) = archived.filter(|archived| !archived.action_ids.is_empty()) {
+            app.global::<Notice>()
+                .set_note(gesture_message(&archived.batch));
+        }
+    });
+}
+
+/// A message is out, and the conversation it answered was archived with it.
+pub(super) fn archived(app: &AppWindow, archived: composer::Archived) {
+    if !archived.action_ids.is_empty() {
+        gesture(app, archived.action_ids, archived.batch);
+    }
+}
+
+/// A message is out, but the conversation it answered wasn't archived: say
+/// both, why as Archive does, now or once the notice of something else is gone.
+pub(super) fn stayed(app: &AppWindow, why: mail::Acted) {
+    with_undo(|undo| {
+        let free = undo.shown.borrow().is_none();
+        undo.tell_stayed(app, why, free);
     });
 }
 
@@ -370,10 +408,11 @@ pub(super) fn back_in_view(id: Option<i64>) {
 /// Mail stays as it was, as the folders it is in don't let the user do what
 /// they asked for.
 pub(super) fn not_allowed(app: &AppWindow) {
-    tell(
-        app,
-        UiMessage::plain("You don't have permission to change this mail."),
-    );
+    tell(app, not_allowed_message());
+}
+
+fn not_allowed_message() -> UiMessage {
+    UiMessage::plain("You don't have permission to change this mail.")
 }
 
 /// Why mail wasn't archived in the account `address`, which has no folder for
@@ -481,11 +520,11 @@ pub(super) fn changes_failed(app: &AppWindow, changes: startup::FailedChanges) {
 
 /// The most characters of a server's words that show, as many as of an AI
 /// server's answer.
-const MAX_WORDS: usize = 400;
+pub(super) const MAX_WORDS: usize = 400;
 
 /// Words from elsewhere, `most` characters of them, without those that would
 /// change how the rest of the text reads.
-fn shown_words(words: &str, most: usize) -> String {
+pub(super) fn shown_words(words: &str, most: usize) -> String {
     let words = flectar_mail_core::mime::without_bidi_controls(words);
     let mut words = words.replace(char::is_control, " ");
     if let Some((end, _)) = words.char_indices().nth(most) {
@@ -679,6 +718,14 @@ pub(super) fn send_before_exit(runtime: &tokio::runtime::Handle, limit: Duration
     });
 }
 
+/// Whether a message is still on its way.
+#[cfg(all(test, desktop))]
+pub(super) fn sending_any() -> bool {
+    let mut any = false;
+    with_undo(|undo| any = !undo.pending.borrow().is_empty());
+    any
+}
+
 pub(super) fn handed_over_finished(action_id: i64, result: Result<(), mail::NotSent>) {
     with_undo(|undo| undo.finished(action_id, result));
 }
@@ -694,20 +741,38 @@ pub(super) fn sends_uncertain(app: &AppWindow) {
     });
 }
 
+/// The server refused some of the people messages go to, now or before the app
+/// started: tell of each message until the user closes its notice.
+pub(super) fn recipients_refused(app: &AppWindow) {
+    with_undo(|undo| {
+        undo.refused.set(true);
+        if undo.shown.borrow().is_none() {
+            undo.ask_again(app);
+        }
+    });
+}
+
 /// A composer tells that its message may have been sent.
 pub(super) fn told_of_uncertain(action_id: i64) {
     with_undo(|undo| undo.told_of_uncertain(action_id));
 }
 
 /// Mail, a send or the accounts changed: the notice of a message that may have
-/// been sent goes once that is over, as when it was sent again or deleted.
+/// been sent goes once that is over, as when it was sent again or deleted. So
+/// does that of people the server refused.
 pub(super) fn sends_changed() {
     with_undo(|undo| {
-        let Some(Shown::Uncertain { action_id, .. }) = undo.shown.borrow().clone() else {
-            return;
+        let shown = undo.shown.borrow().clone();
+        let over = match shown {
+            Some(Shown::Uncertain { action_id, .. }) => undo
+                .untold_uncertain()
+                .is_some_and(|sends| sends.iter().all(|send| send.action_id != action_id)),
+            Some(Shown::NotDelivered { message_id }) => undo
+                .untold_refused()
+                .is_some_and(|all| all.iter().all(|one| one.message_id != message_id)),
+            _ => false,
         };
-        let untold = undo.untold_uncertain();
-        if untold.is_some_and(|sends| sends.iter().all(|send| send.action_id != action_id)) {
+        if over {
             undo.hide_notice();
         }
     });
@@ -785,11 +850,20 @@ impl Undo {
         if shown != Shown::Failed && *self.shown.borrow() == Some(Shown::Failed) {
             self.untold.set(true);
         }
+        // So does why a conversation stayed.
+        if let Some(Shown::Stayed(why)) = self.shown.borrow().as_ref()
+            && shown != Shown::Stayed(why.clone())
+        {
+            let mut stayed = self.stayed.borrow_mut();
+            if !stayed.contains(why) {
+                stayed.insert(0, why.clone());
+            }
+        }
         let notice = app.global::<Notice>();
         notice.set_text(message);
         notice.set_note(UiMessage::EMPTY);
         notice.set_action(action.into());
-        notice.set_error(action == "open-draft");
+        notice.set_error(matches!(action, "open-draft" | "edit-as-new"));
         notice.set_shown(true);
         *self.shown.borrow_mut() = Some(shown);
         let serial = self.serial.get().wrapping_add(1);
@@ -854,8 +928,38 @@ impl Undo {
                 self.failed.borrow_mut().action_ids.clear();
                 self.ask_again(&app);
                 self.show_saves();
+                let why = self.stayed.borrow().first().cloned();
+                if let Some(why) = why.filter(|_| self.shown.borrow().is_none()) {
+                    self.tell_stayed(&app, why, true);
+                }
             }
         }
+    }
+
+    /// Say why a conversation wasn't archived with the answer to it, or with
+    /// `now` unset keep that for later.
+    fn tell_stayed(self: &Rc<Self>, app: &AppWindow, why: mail::Acted, now: bool) {
+        let shown = Shown::Stayed(why.clone());
+        self.stayed.borrow_mut().retain(|other| *other != why);
+        if !now {
+            if self.shown.borrow().as_ref() != Some(&shown) {
+                self.stayed.borrow_mut().push(why);
+            }
+            return;
+        }
+        // Each stays as long as the one Archive shows.
+        let (reason, hide_after) = match &why {
+            mail::Acted::NoArchive(address) => (no_archive(address), None),
+            _ => (not_allowed_message(), Some(ANSWER_NOTICE_FOR)),
+        };
+        self.show(
+            app,
+            shown,
+            UiMessage::plain("Message sent."),
+            "",
+            hide_after,
+        );
+        app.global::<Notice>().set_note(reason);
     }
 
     /// The notice's Close button.
@@ -867,6 +971,7 @@ impl Undo {
             }
             Some(Shown::Permission(request)) => self.decline(request),
             Some(Shown::Uncertain { action_id, .. }) => self.told_of_uncertain(action_id),
+            Some(Shown::NotDelivered { message_id }) => self.told_of_refused(message_id),
             Some(Shown::Moved(moved)) => self.told_of(moved),
             Some(Shown::Saving) => self.close_saves(),
             _ => self.hide_notice(),
@@ -925,6 +1030,11 @@ impl Undo {
             ) => {
                 if composer::reopen_draft(draft_id) {
                     self.told_of_uncertain(action_id);
+                }
+            }
+            ("edit-as-new", Shown::NotDelivered { message_id }) => {
+                if composer::edit_refused(message_id) {
+                    self.told_of_refused(message_id);
                 }
             }
             ("show-calendar", Shown::SavedOutOfView(id)) => {
@@ -992,6 +1102,48 @@ impl Undo {
             Some(Shown::Uncertain { action_id: shown, .. }) if *shown == action_id
         );
         if shows {
+            self.hide_notice();
+        }
+    }
+
+    /// The messages the user hasn't been told that the server refused some
+    /// people of, oldest first.
+    fn untold_refused(&self) -> Option<Vec<flectar_mail_core::models::PartlyRefused>> {
+        let core = self.state.borrow().core.clone()?;
+        self.runtime
+            .block_on(core.file_core().untold_refused_recipients())
+            .inspect_err(|error| tracing::warn!(%error, "could not read whom the server refused"))
+            .ok()
+    }
+
+    /// The oldest of them.
+    fn show_refused(self: &Rc<Self>, app: &AppWindow) {
+        let Some(messages) = self.untold_refused() else {
+            return;
+        };
+        let Some(message) = messages.into_iter().next() else {
+            self.refused.set(false);
+            return;
+        };
+        let shown = Shown::NotDelivered {
+            message_id: message.message_id,
+        };
+        let text = crate::refused_recipients::notice(&message.recipients);
+        self.show(app, shown, text, "edit-as-new", None);
+    }
+
+    /// The user has read whom the server refused of this message.
+    fn told_of_refused(self: &Rc<Self>, message_id: i64) {
+        if let Some(core) = self.state.borrow().core.clone()
+            && let Err(error) = self
+                .runtime
+                .block_on(core.file_core().told_of_refused_recipients(message_id))
+        {
+            tracing::warn!(%error, "the notice of refused recipients comes back");
+            // Not right away, or its Close button would do nothing.
+            self.refused.set(false);
+        }
+        if *self.shown.borrow() == Some(Shown::NotDelivered { message_id }) {
             self.hide_notice();
         }
     }
@@ -1157,12 +1309,51 @@ impl Undo {
             return;
         }
         let _ = refresh_from_source(&app, &self.state, &self.runtime, true, &[]);
+        let archived = result
+            .is_ok()
+            .then(|| composer::sent(ended.draft_id, action_id))
+            .flatten()
+            .filter(|archived| !archived.action_ids.is_empty());
+        let stayed = (result.is_ok() && archived.is_none())
+            .then(|| composer::not_archived(action_id))
+            .flatten();
         let shown = Shown::Send {
             action_id,
             draft_id: ended.draft_id,
         };
         let showing = asked || self.shown.borrow().as_ref() == Some(&shown);
         match result {
+            // Not to everyone, which the notice that comes now says.
+            Ok(())
+                if showing
+                    && self.untold_refused().is_some_and(|all| {
+                        all.iter().any(|one| one.message_id == ended.draft_id)
+                    }) =>
+            {
+                self.refused.set(true);
+                self.stayed.borrow_mut().extend(stayed);
+                self.hide_notice();
+            }
+            // As for a message that had no delay.
+            Ok(()) if showing && archived.is_some() => {
+                if let Some(archived) = archived {
+                    let message = gesture_message(&archived.batch);
+                    let action_ids = archived.action_ids;
+                    self.show(
+                        &app,
+                        Shown::Gesture { action_ids },
+                        message,
+                        "undo",
+                        Some(GESTURE_NOTICE_FOR),
+                    );
+                }
+            }
+            Ok(()) if stayed.is_some() => {
+                if let Some(why) = stayed {
+                    let free = showing || self.shown.borrow().is_none();
+                    self.tell_stayed(&app, why, free);
+                }
+            }
             Ok(()) if showing => self.show(
                 &app,
                 shown,

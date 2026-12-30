@@ -229,6 +229,7 @@ This table shows how some clients are built and how they render email.
 | [Frameless window](docs/features.md#frameless-window) | Window controls in the toolbar that keep each platform's behavior. |
 | [Calendar, contacts, and files](docs/features.md#calendar-contacts-and-files) | CalDAV and CardDAV sync, JMAP and WebDAV files, attachment search, offline files and previews. |
 | [Signatures and OpenPGP](docs/features.md#signatures-and-openpgp) | Named signatures, and OpenPGP/MIME signing and encryption on desktop through GnuPG. |
+| [Translation](docs/features.md#translation) | Translates messages with a service you choose, such as Google Translate through the [Cloud Translation API](https://cloud.google.com/translate). |
 | [Storage and backups](docs/features.md#storage-and-backups) | Space used per type, database snapshots, account backups and POP3 server rules. |
 | [Importing accounts and mail](docs/features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, Outlook `.msg`, maildir, Apple Mail and ZIP archives. |
 | [HTML rendering](docs/features.md#html-rendering) | Email HTML rendered in Rust with Blitz, on the CPU or the GPU. |
@@ -468,9 +469,9 @@ Flectar Mail is in development and not yet stable. Preview builds are on
 
 | Platform | Download | Notes |
 | --- | --- | --- |
-| Linux x64 and arm64 | AppImage, Debian/Ubuntu `.deb`, Fedora/openSUSE/RHEL 10 `.rpm`, a Flatpak bundle, or the [snap](https://snapcraft.io/flectar-mail) | Needs a Secret Service keyring. The Flatpak is a sideloaded preview, not on Flathub yet. |
+| Linux x64 and arm64 | AppImage, Debian/Ubuntu `.deb`, Fedora/openSUSE/RHEL 10 `.rpm`, a Flatpak bundle, the [snap](https://snapcraft.io/flectar-mail), or [Homebrew](https://formulae.brew.sh/cask/flectar-mail) | Needs a Secret Service keyring. The Flatpak is a sideloaded preview, not on Flathub yet. |
 | Windows x64 and arm64 | Setup `.exe` or ZIP | Unsigned previews |
-| macOS 14+ (Apple silicon or Intel) | DMG or application ZIP | Signed with a Developer ID and notarized by Apple |
+| macOS 14+ (Apple silicon or Intel) | DMG, application ZIP, or [Homebrew](https://formulae.brew.sh/cask/flectar-mail) | Signed with a Developer ID and notarized by Apple |
 | Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) or signed APK | Previews, stable releases and Google Play share one app identity. |
 | iOS 17+ (iPhone and iPad) | Unsigned `.ipa` | Sideload it with AltStore, SideStore, or Sideloadly and your Apple ID. |
 | HarmonyOS and OpenHarmony | [Community port](platform/ohos/README.md) by [springmin](https://github.com/springmin) | Not part of GitHub releases; build it from source. |
@@ -486,8 +487,9 @@ When Google sign-in isn't configured, **Use a Gmail app password** on the
 welcome screen and **Add Gmail** in Settings → Accounts ask for an app password
 instead. Google requires 2-Step Verification for
 [app passwords](https://support.google.com/accounts/answer/185833).
-Use the **Sign-in settings** cog to add your own Google or Microsoft app
-registration, or **Connect another provider** for IMAP, POP3 or JMAP.
+Use **Sign-in settings**, on the welcome screen or in Settings → Accounts, to
+add your own Google or Microsoft app registration, or **Connect another
+provider** for IMAP, POP3 or JMAP.
 On Android, Gmail sign-in through your own Google project needs a copy of
 the app signed with your own key, as the
 [installation guide](docs/install.md#using-your-own-google-cloud-project) describes.

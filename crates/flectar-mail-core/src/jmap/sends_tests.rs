@@ -27,8 +27,10 @@ fn held_page_and_submission(method: &str, args: &Value) -> Option<Duration> {
 
 /// `server` with the draft of [`with_draft`] and one more message, `E2`.
 fn two(server: MockJmap) -> MockJmap {
+    let mut plans = plans_draft("E1");
+    plans["to"] = json!([{"name": "Alice", "email": "alice@mail.example"}]);
     MockJmap {
-        emails: vec![plans_draft("E1"), email("E2", "T2")],
+        emails: vec![plans, email("E2", "T2")],
         places: draft_e1(),
         mail_log: Some(Arc::default()),
         ..server
@@ -42,7 +44,7 @@ async fn with_mail(server: MockJmap) -> (tempfile::TempDir, SyncCtx, AccountConf
 }
 
 /// [`with_mail`] in a whole core, whose worker is the test.
-async fn core_with_mail(
+pub(super) async fn core_with_mail(
     server: MockJmap,
 ) -> (
     tempfile::TempDir,
@@ -69,7 +71,7 @@ async fn core_with_mail(
 
 /// The part of a pass that sends go out beside. Returns whether another one
 /// follows at once.
-async fn pass(
+pub(super) async fn pass(
     ctx: &SyncCtx,
     config: &AccountConfig,
     mock: &Mock,
@@ -124,7 +126,7 @@ async fn is_here(ctx: &SyncCtx, email: &'static str) -> bool {
 }
 
 /// The message is one that was sent, and shows as that.
-async fn shows_as_sent(ctx: &SyncCtx, message: i64) {
+pub(super) async fn shows_as_sent(ctx: &SyncCtx, message: i64) {
     assert!(!is_draft(ctx, message).await);
     let role = folder_role_of(ctx, message).await;
     assert_eq!(role.as_deref(), Some(roles::SENT));
@@ -472,7 +474,8 @@ async fn busy_worker(core: &crate::Core) -> (mpsc::Receiver<SyncCmd>, mpsc::Rece
     (taken, wake)
 }
 
-/// Taking back a message that the server holds doesn't wait for the pass.
+/// Taking back a message that the server holds doesn't wait for the pass, though
+/// the worker has no room for another command.
 #[tokio::test]
 async fn issue_1704_a_held_message_is_cancelled_during_a_long_pass() {
     let (_dir, core, ctx, config, mock, draft) = core_with_mail(MockJmap {
@@ -482,6 +485,7 @@ async fn issue_1704_a_held_message_is_cancelled_during_a_long_pass() {
     .await;
     let send = held_send(&ctx, &config, &mock, draft).await;
     let (_taken, mut wake) = busy_worker(&core).await;
+    core.handles.read().await[&1].send(SyncCmd::SyncNow { complete: None });
     let cancel = async {
         asked(&mock, "Email/get", whole_page).await;
         core.unhold_send(send).await.unwrap();

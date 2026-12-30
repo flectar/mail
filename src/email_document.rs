@@ -1214,7 +1214,7 @@ impl TakenPictures {
 
 /// `html` with its style sheets' rules copied onto the elements they match,
 /// or `None` when it has no sheet or is too big to do that as a reply opens.
-fn inline_style_sheets(html: &str) -> Option<String> {
+pub(crate) fn inline_style_sheets(html: &str) -> Option<String> {
     if !contains_ascii_case_insensitive(html, b"<style") {
         return None;
     }
@@ -1230,15 +1230,16 @@ fn inline_style_sheets(html: &str) -> Option<String> {
 }
 
 fn with_styles_inlined(html: &str) -> Option<String> {
-    // css-inline writes its result out with a call per nested element, on
-    // the thread the composer opens on. Markup the reader shows as text, such
-    // as thousands of nested elements, would overflow that thread's stack.
+    // The composer waits for this as it opens. Markup the reader shows as
+    // text, such as thousands of nested elements, isn't worth that time.
     if scan(html, false, false).excessive {
         return None;
     }
-    css_inline::CSSInliner::options()
+    css_inline::CssInliner::options()
         // Only the message's own sheets: linked ones are never fetched.
-        .load_remote_stylesheets(false)
+        .link_tags(css_inline::TagHandling::Remove)
+        // An element can't have rules such as those of `@media` or `:hover`.
+        .keep_uninlined_css(css_inline::KeepUninlinedCss::None)
         // The sheets that define custom properties are left out of the quote.
         .resolve_css_variables(true)
         .minify_css(true)
@@ -1497,9 +1498,21 @@ mod tests {
         );
     }
     #[test]
+    fn style_sheets_leave_only_the_styles_of_elements() {
+        let html = "<html><head><link rel=\"stylesheet\" href=\"https://test.dev/a.css\"><style>\
+            :root{--gap:4px}p{color:red;margin:var(--gap)}p.big{color:green!important}\
+            a:hover{color:blue}@media (max-width:600px){p{margin:0}}</style>\
+            <style media=\"only screen and (max-width:600px)\">p{color:blue}</style></head><body>\
+            <p class=\"big\" style=\"color:gray\">One</p><p>Two <a href=\"#\">three</a></p></body></html>";
+        assert_eq!(
+            inline_style_sheets(html).unwrap(),
+            "<html><head></head><body>\
+            <p class=\"big\" style=\"margin:4px;color:green !important\">One</p>\
+            <p style=\"color:red;margin:4px\">Two <a href=\"#\">three</a></p></body></html>"
+        );
+    }
+    #[test]
     fn deeply_nested_quotes_keep_their_sheets_out() {
-        // css-inline would write each level out with another call and
-        // overflow the stack.
         let depth = 50_000;
         let html = format!(
             "<style>p {{ color: red }}</style>{}<p>Deep</p>{}",

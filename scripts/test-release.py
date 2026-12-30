@@ -1259,6 +1259,105 @@ else:
                     self.assertIn(f"{name} is missing", result.stderr)
                     (layout / name).write_text(name)
 
+    def test_managed_windows_bundle_uses_the_organizations_identity(self):
+        msix = load_script("build-msix")
+        publisher = 'CN="Reyes, Ana", O=Salt & Co, C=ES'
+        display_name = "Salt & Co"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "mail.msixbundle"
+            archives = {}
+            for arch in ("x64", "arm64"):
+                archives[arch] = root / f"{arch}.zip"
+                with zipfile.ZipFile(archives[arch], "w") as archive:
+                    archive.writestr("flectar-mail.exe", arch)
+
+            def pack(archive, text, package):
+                arch = archive.read("flectar-mail.exe").decode()
+                # The exact certificate subject survives XML quoting. All
+                # extensions and their original namespace prefixes survive too.
+                original = msix.manifest("1.100.1002.0", arch)
+                expected = ET.fromstring(original)
+                identity = expected.find(f"{msix.MANIFEST}Identity")
+                self.assertNotEqual(identity.get("Name"), "Flectar.FlectarMail.Managed")
+                identity.set("Name", "Flectar.FlectarMail.Managed")
+                identity.set("Publisher", publisher)
+                expected.find(f"{msix.MANIFEST}Properties/{msix.MANIFEST}PublisherDisplayName").text = display_name
+                self.assertEqual(ET.tostring(ET.fromstring(text)), ET.tostring(expected))
+                for prefix in expected.get("IgnorableNamespaces").split():
+                    self.assertIn(f"xmlns:{prefix}=", text)
+                package.write_text(arch)
+
+            def bundle(version, packages, staged):
+                self.assertEqual(version, "1.100.1002.0")
+                self.assertEqual(sorted(path.read_text() for path in packages), ["arm64", "x64"])
+                staged.write_text("bundle")
+
+            with (patch.object(msix, "sdk_tool") as sdk,
+                  patch.object(msix, "release_archives", return_value=archives) as download,
+                  patch.object(msix, "pack", pack), patch.object(msix, "bundle", bundle)):
+                for subject, label in (("", display_name), (msix.PLACEHOLDER_PUBLISHER, display_name), (publisher, " ")):
+                    with self.subTest(subject=subject, label=label), self.assertRaises(ValueError):
+                        msix.managed("0.1.0-beta.2", subject, label, output)
+                with self.assertRaises(ValueError):
+                    msix.managed("../version", publisher, display_name, output)
+                for missing in ("makeappx.exe", "makepri.exe"):
+                    def find_tool(name):
+                        if name == missing:
+                            raise FileNotFoundError(name)
+                        return name
+
+                    sdk.side_effect = find_tool
+                    with self.assertRaisesRegex(FileNotFoundError, missing):
+                        msix.managed("0.1.0-beta.2", publisher, display_name, output)
+                sdk.side_effect = None
+                download.assert_not_called()
+                version = msix.managed("0.1.0-beta.2", publisher, display_name, output)
+                self.assertEqual(version, "1.100.1002.0")
+                self.assertEqual(output.read_text(), "bundle")
+                with self.assertRaises(ValueError):
+                    msix.managed("0.1.0-beta.2", publisher, display_name, output)
+                download.assert_called_once()
+
+                def interrupted(version, packages, staged):
+                    staged.write_text("partial bundle")
+                    raise subprocess.CalledProcessError(1, "makeappx")
+
+                with patch.object(msix, "bundle", interrupted), self.assertRaises(subprocess.CalledProcessError):
+                    msix.managed("0.1.0-beta.2", publisher, display_name, root / "interrupted.msixbundle")
+                self.assertEqual(set(root.iterdir()), {output, *archives.values()})
+
+    def test_managed_windows_downloads_must_match_the_attested_release(self):
+        msix = load_script("build-msix")
+        with (tempfile.TemporaryDirectory() as directory, patch.object(msix, "run") as run,
+              patch.object(msix.shutil, "which", return_value=None) as which):
+            root = Path(directory)
+            with self.assertRaisesRegex(FileNotFoundError, "GitHub CLI"):
+                msix.release_archives("0.1.0-beta.2", root)
+            run.assert_not_called()
+            which.return_value = "gh"
+            archives = {arch: root / f"flectar-mail-0.1.0-beta.2-windows-{arch}.zip" for arch in ("x64", "arm64")}
+            checksums = root / "SHA256SUMS"
+            lines = []
+            for arch, path in archives.items():
+                path.write_bytes(arch.encode())
+                lines.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n")
+            checksums.write_text("".join(lines))
+            self.assertEqual(msix.release_archives("0.1.0-beta.2", root), archives)
+            run.assert_called_with(
+                "gh", "attestation", "verify", checksums, "--hostname", "github.com", "--repo", "flectar/mail",
+                "--signer-workflow", "flectar/mail/.github/workflows/native-platforms.yml",
+                "--source-ref", "refs/tags/v0.1.0-beta.2", "--deny-self-hosted-runners",
+            )
+            # Even two genuine downloads can't trade names.
+            archives["arm64"].write_bytes(archives["x64"].read_bytes())
+            with self.assertRaisesRegex(ValueError, "arm64"):
+                msix.release_archives("0.1.0-beta.2", root)
+            archives["arm64"].write_bytes(b"arm64")
+            run.side_effect = [None, subprocess.CalledProcessError(1, "gh attestation verify")]
+            with self.assertRaises(subprocess.CalledProcessError):
+                msix.release_archives("0.1.0-beta.2", root)
+
     def test_windows_packages_stage_the_pinned_shader_compiler(self):
         stage_dxc = load_script("stage-dxc")
         package = io.BytesIO()
@@ -2206,6 +2305,22 @@ for name in {ios_release.LICENSE_FILES!r}:
             (source / "flectar-mail-linux-x64/startup-benchmark/benchmark.json").parent.mkdir()
             (source / "flectar-mail-linux-x64/startup-benchmark/benchmark.json").write_text("{}")
             dist = root / "dist"
+            # Every release needs both signing records, even if a job
+            # left the original ad-hoc build under the expected file name.
+            records = [source / f"flectar-mail-macos-{arch}/macos-signing.txt" for arch in ("arm64", "x64")]
+            for values in (("ad-hoc", "ad-hoc"), ("developer-id", "ad-hoc"), ("ad-hoc", "developer-id"),
+                           ("throwaway", "throwaway"), (None, "developer-id"), ("developer-id", None)):
+                with self.subTest(records=values):
+                    for record, value in zip(records, values, strict=True):
+                        if value is None:
+                            record.unlink(missing_ok=True)
+                        else:
+                            record.write_text(value + "\n")
+                    with self.assertRaisesRegex(ValueError, "Developer ID"):
+                        prepare(source, dist, "0.1.0-beta.1", "example/mail", "2026-11-20T10:00:00Z")
+                    self.assertFalse(dist.exists())
+            for record in records:
+                record.write_text("developer-id\n")
             prepare(source, dist, "0.1.0-beta.1", "flectar/mail", "2026-11-20T10:00:00Z")
             self.assertEqual(len(list(dist.iterdir())), 20)
             self.assertTrue((dist / "flectar-mail-0.1.0-beta.1-android-arm64.apk").is_file())
@@ -2282,52 +2397,59 @@ for name in {ios_release.LICENSE_FILES!r}:
 
     def test_notes_distinguish_android_preview(self):
         for version in ("0.1.0-beta.1", "0.1.0"):
-            self.assertIn("previews and stable releases share one signing", release_assets.release_notes(version, "ad-hoc"))
-        self.assertIn("does not receive Flathub updates", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
-        self.assertIn("build-provenance attestations", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
-        self.assertIn("Apple silicon and Intel", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
-        self.assertIn("Linux and Windows on x64 and arm64", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
-        self.assertIn("-linux-arm64.rpm", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
-        self.assertIn("sudo apt install ./flectar-mail-0.1.0-beta.1-linux-x64.deb", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
-        self.assertIn("Sideload it with AltStore", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
-        self.assertIn(ios_release.source_address("flectar/mail"), release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
+            self.assertIn("previews and stable releases share one signing", release_assets.release_notes(version))
+        notes = release_assets.release_notes("0.1.0-beta.1")
+        self.assertIn("does not receive Flathub updates", notes)
+        self.assertIn("build-provenance attestations", notes)
+        self.assertIn("Apple silicon and Intel", notes)
+        self.assertIn("Linux and Windows on x64 and arm64", notes)
+        self.assertIn("-linux-arm64.rpm", notes)
+        self.assertIn("sudo apt install ./flectar-mail-0.1.0-beta.1-linux-x64.deb", notes)
+        self.assertIn("Sideload it with AltStore", notes)
+        self.assertIn(ios_release.source_address("flectar/mail"), notes)
+        self.assertIn("macOS downloads are signed with a Developer ID and notarized by Apple", notes)
+        self.assertIn("macOS requires version 14 or later", notes)
 
-    def test_notes_say_how_macos_downloads_are_signed(self):
-        adhoc = release_assets.release_notes("0.1.0-beta.1", "ad-hoc")
-        self.assertIn("macOS downloads are ad-hoc signed, not Developer ID signed or notarized", adhoc)
-        notarized = release_assets.release_notes("0.1.0-beta.1", "developer-id")
-        self.assertIn("macOS downloads are signed with a Developer ID and notarized by Apple", notarized)
-        self.assertNotIn("ad-hoc", notarized)
-        for notes in (adhoc, notarized):
-            self.assertIn("macOS requires version 14 or later", notes)
-        with self.assertRaises(ValueError):
-            release_assets.release_notes("0.1.0-beta.1", "throwaway")
+    def test_tag_requires_the_team_before_checkout_and_every_signing_setting(self):
+        workflow = (SCRIPTS.parent / ".github/workflows/native-platforms.yml").read_text()
+        preflight = workflow.split("\n  metadata:\n", 1)[1].split("      - uses: actions/checkout@", 1)[0]
+        self.assertIn("if: github.ref_type == 'tag' && vars.FLECTAR_MACOS_TEAM_ID == ''", preflight)
+        self.assertIn("          exit 1\n", preflight)
 
-    def test_macos_signing_comes_from_both_builds(self):
+        # Run the signing step itself, with a stub for the only command
+        # that touches signing material. A dispatch on main can still test
+        # the ad-hoc builds when nothing is configured.
+        step = workflow.split("\n  macos-release:\n", 1)[1].split("        id: sign\n", 1)[1]
+        env, script = step.split("        run: |\n", 1)
+        script = script.split("\n\n", 1)[0].replace("${{ matrix.architecture }}", "arm64")
+        names = re.findall(r"^          (FLECTAR_MACOS_\w+):", env, re.MULTILINE)
+        self.assertEqual(len(names), 6)
         with tempfile.TemporaryDirectory() as directory:
-            source = Path(directory)
-            for architecture in ("arm64", "x64"):
-                (source / f"flectar-mail-macos-{architecture}").mkdir()
-
-            def sign(arm64, x64):
-                for architecture, value in (("arm64", arm64), ("x64", x64)):
-                    path = source / f"flectar-mail-macos-{architecture}/macos-signing.txt"
-                    if value is None:
-                        path.unlink(missing_ok=True)
-                    else:
-                        path.write_text(value + "\n")
-
-            sign("ad-hoc", "ad-hoc")
-            self.assertEqual(release_assets.macos_signing(source), "ad-hoc")
-            sign("developer-id", "developer-id")
-            self.assertEqual(release_assets.macos_signing(source), "developer-id")
-            # One notarized build and one ad-hoc build can't share one note,
-            # and a CI test signing or a missing record never ships.
-            for arm64, x64 in (("developer-id", "ad-hoc"), ("throwaway", "throwaway"), ("ad-hoc", None)):
-                with self.subTest(arm64=arm64, x64=x64):
-                    sign(arm64, x64)
-                    with self.assertRaises(ValueError):
-                        release_assets.macos_signing(source)
+            root = Path(directory)
+            (root / "scripts").mkdir()
+            (root / "scripts/sign-macos-release.sh").write_text("echo called > signed\n")
+            output = root / "output"
+            signed = root / "signed"
+            for ref in ("tag", "branch"):
+                for missing in ([], names, *([name] for name in names)):
+                    with self.subTest(ref=ref, missing=missing):
+                        signed.unlink(missing_ok=True)
+                        output.write_text("")
+                        settings = {name: "" if name in missing else "configured" for name in names}
+                        result = subprocess.run(
+                            ["bash", "-ec", script], cwd=root, text=True, capture_output=True,
+                            env={"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(output),
+                                 "GITHUB_REF_TYPE": ref, **settings},
+                        )
+                        fallback = ref == "branch" and missing == names
+                        self.assertEqual(result.returncode, 0 if not missing or fallback else 1, result.stderr)
+                        self.assertEqual(signed.exists(), not missing)
+                        self.assertEqual(output.read_text(), "signed=false\n" if fallback else
+                                         "" if missing else "signed=true\n")
+                        if result.returncode:
+                            for name in missing:
+                                self.assertIn(name, result.stdout)
+                            self.assertNotIn("configured", result.stdout)
 
     def test_metadata_rejects_stale_android_lockfile(self):
         with tempfile.TemporaryDirectory() as directory:

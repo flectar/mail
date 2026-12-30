@@ -6,16 +6,14 @@
 //! credential-exclusion and destructive-reset behavior reviewable together.
 
 use super::*;
-use chrono::Utc;
+use crate::mail::backup::{AccountBackup, account_backup_bytes};
 use flectar_mail_core::accounts::{backup as account_backup, mailbox_key};
 use flectar_mail_core::models::{
-    MailExport, PortableAccountConfig, Settings, normalized_workspace_list_pane_width,
-    normalized_workspace_sidebar_width,
+    MailExport, Settings, normalized_workspace_list_pane_width, normalized_workspace_sidebar_width,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-const MAX_ACCOUNT_BACKUP_BYTES: u64 = 1024 * 1024;
 const STORAGE_CATEGORY_COUNT: usize = 5;
 const STORAGE_MAIL: usize = 0;
 const STORAGE_ATTACHMENTS: usize = 1;
@@ -25,14 +23,14 @@ const STORAGE_OTHER: usize = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct PortableMailProfile {
+pub(crate) struct PortableMailProfile {
     name: String,
     color: String,
     #[serde(default)]
     account_emails: Vec<String>,
 }
 
-fn portable_account_colors(
+pub(crate) fn portable_account_colors(
     backup: &serde_json::Value,
     imported_emails: &HashSet<String>,
 ) -> Result<Option<HashMap<String, String>>, String> {
@@ -68,7 +66,7 @@ fn portable_account_colors(
     Ok(Some(normalized))
 }
 
-fn portable_mail_profiles(
+pub(crate) fn portable_mail_profiles(
     backup: &serde_json::Value,
     imported_emails: &HashSet<String>,
 ) -> Result<Option<Vec<PortableMailProfile>>, String> {
@@ -319,7 +317,7 @@ fn storage_rows(scan: &StorageScan) -> Vec<StorageUsageRow> {
 
 /// Outcome of restoring a Flectar account backup.
 pub(super) struct BackupRestore {
-    pub(super) imported: usize,
+    pub(super) report: account_backup::Report,
     /// Accounts in the backup that this device already had.
     pub(super) already_present: usize,
     /// The backup carried preferences, which replaced the current ones.
@@ -631,146 +629,141 @@ fn receipt_eagerness(policy: flectar_mail_core::models::ReadReceiptPolicy) -> u8
     }
 }
 
-/// Restores a Flectar Mail account backup: account settings, profiles,
-/// colors, and preferences. Existing accounts are kept unchanged.
-pub(super) fn restore_account_backup(
-    app: &AppWindow,
-    bytes: &[u8],
+/// The result of the writes is independent of the window's final refresh.
+pub(super) struct RestoredBackup {
+    outcome: Result<BackupRestore, String>,
+    snapshot: Result<(Settings, mail::AccountSnapshot), String>,
+}
+
+/// The entire database part runs on the runtime, including waits for a
+/// busy writer. No window state is held during the restore.
+pub(super) async fn restore_account_backup(
+    source: AccountBackup,
     core: &CoreMailSource,
+) -> Result<RestoredBackup, String> {
+    let AccountBackup {
+        restore,
+        imported_emails,
+        preferences,
+        profiles,
+        colors,
+    } = source;
+    let backup_accounts = restore.accounts().len();
+    let report = core.import_account_backup(restore).await?;
+    let outcome = BackupRestore {
+        already_present: backup_accounts.saturating_sub(report.accounts),
+        report,
+        preferences: preferences.is_some(),
+    };
+    let outcome = apply_backup_preferences(core, imported_emails, preferences, profiles, colors)
+        .await
+        .map(|()| outcome);
+    // Refresh even on a partial restore. An account may have changed
+    // while the window was available during the preference writes.
+    let snapshot = tokio::try_join!(core.load_settings(), core.load_account_snapshot());
+    Ok(RestoredBackup { outcome, snapshot })
+}
+
+async fn apply_backup_preferences(
+    core: &CoreMailSource,
+    imported_emails: HashSet<String>,
+    preferences: Option<serde_json::Value>,
+    profiles: Option<Vec<PortableMailProfile>>,
+    colors: Option<HashMap<String, String>>,
+) -> Result<(), String> {
+    if let Some(preferences) = preferences {
+        core.update_settings(move |settings| restore_preferences(settings, &preferences))
+            .await?;
+    }
+    if colors.is_none() && profiles.is_none() {
+        return Ok(());
+    }
+    let accounts = core.load_accounts().await?;
+    // A backup address can be another spelling of an account's Gmail
+    // address, which the restore kept instead of adding it again. As
+    // there, the account stored with the exact address comes first.
+    let exact_ids = accounts
+        .iter()
+        .map(|account| (account.email.trim().to_ascii_lowercase(), account.id))
+        .collect::<HashMap<_, _>>();
+    let mut mailbox_ids = HashMap::new();
+    for account in &accounts {
+        mailbox_ids
+            .entry(mailbox_key(&account.email))
+            .and_modify(|id: &mut i64| *id = (*id).min(account.id))
+            .or_insert(account.id);
+    }
+    let account_for = |email: &str| {
+        exact_ids
+            .get(&email.trim().to_ascii_lowercase())
+            .or_else(|| mailbox_ids.get(&mailbox_key(email)))
+            .copied()
+    };
+    if let Some(portable_colors) = colors {
+        for email in &imported_emails {
+            if let Some(account_id) = account_for(email) {
+                core.set_account_color(account_id, None).await?;
+            }
+        }
+        for (email, color) in portable_colors {
+            if let Some(account_id) = account_for(&email) {
+                core.set_account_color(account_id, Some(color)).await?;
+            }
+        }
+    }
+    if profiles.is_some() {
+        for email in &imported_emails {
+            if let Some(account_id) = account_for(email) {
+                core.assign_account_profile(account_id, None).await?;
+            }
+        }
+    }
+    for profile in profiles.unwrap_or_default() {
+        let current = core.load_settings().await?;
+        let existing_id = current
+            .mail_profiles
+            .iter()
+            .find(|candidate| candidate.name.eq_ignore_ascii_case(profile.name.trim()))
+            .map(|candidate| candidate.id.clone());
+        let (_, saved) = core
+            .save_mail_profile(existing_id, profile.name, profile.color)
+            .await?;
+        for email in profile.account_emails {
+            if let Some(account_id) = account_for(&email) {
+                core.assign_account_profile(account_id, Some(saved.id.clone()))
+                    .await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn show_restored_backup(
+    app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
+    restored: RestoredBackup,
 ) -> Result<BackupRestore, String> {
-    if bytes.len() as u64 > MAX_ACCOUNT_BACKUP_BYTES {
-        return Err("backup is larger than the 1 MB safety limit".into());
-    }
-    type Restored = (BackupRestore, Settings, Vec<Account>, Vec<AccountConfig>);
-    let result = (|| -> Result<Restored, String> {
-        let backup: serde_json::Value =
-            serde_json::from_slice(bytes).map_err(|error| format!("invalid JSON: {error}"))?;
-        if backup.get("format").and_then(|value| value.as_str()) != Some(account_backup::FORMAT) {
-            return Err("this is not a Flectar Mail account backup".into());
-        }
-        let Some(version) = backup.get("version").and_then(|value| value.as_u64()) else {
-            return Err("this backup version is not supported".into());
-        };
-        if backup
-            .get("includesCredentials")
-            .and_then(|value| value.as_bool())
-            == Some(true)
-        {
-            return Err("backups containing credentials are not accepted".into());
-        }
-        let configs = account_backup::parse_accounts(
-            version,
-            backup
-                .get("accounts")
-                .cloned()
-                .ok_or_else(|| "backup has no accounts list".to_owned())?,
-        )?;
-        if configs.len() > 100 {
-            return Err("backup contains more than 100 accounts".into());
-        }
-        let imported_emails = configs
-            .iter()
-            .map(|config| config.email.trim().to_ascii_lowercase())
-            .collect::<HashSet<_>>();
-        let portable_profiles = portable_mail_profiles(&backup, &imported_emails)?;
-        let has_portable_profiles = portable_profiles.is_some();
-        let portable_profiles = portable_profiles.unwrap_or_default();
-        let portable_colors = portable_account_colors(&backup, &imported_emails)?;
-        let has_portable_colors = portable_colors.is_some();
-        let portable_colors = portable_colors.unwrap_or_default();
-
-        let preferences = backup.get("preferences").cloned();
-        let has_preferences = preferences.is_some();
-
-        let backup_accounts = configs.len();
-        let imported = runtime.block_on(core.import_account_configs(configs))?;
-        if let Some(preferences) = preferences {
-            runtime.block_on(
-                core.update_settings(move |settings| restore_preferences(settings, &preferences)),
-            )?;
-        }
-        let accounts = runtime.block_on(core.load_accounts())?;
-        let configs = runtime.block_on(core.load_account_configs())?;
-        // A backup address can be another spelling of an account's Gmail
-        // address, which the restore kept instead of adding it again. As
-        // there, the account stored with the exact address comes first.
-        let exact_ids = accounts
-            .iter()
-            .map(|account| (account.email.trim().to_ascii_lowercase(), account.id))
-            .collect::<HashMap<_, _>>();
-        let mut mailbox_ids = HashMap::new();
-        for account in &accounts {
-            mailbox_ids
-                .entry(mailbox_key(&account.email))
-                .and_modify(|id: &mut i64| *id = (*id).min(account.id))
-                .or_insert(account.id);
-        }
-        let account_for = |email: &str| {
-            exact_ids
-                .get(&email.trim().to_ascii_lowercase())
-                .or_else(|| mailbox_ids.get(&mailbox_key(email)))
-                .copied()
-        };
-        if has_portable_colors {
-            for email in &imported_emails {
-                if let Some(account_id) = account_for(email) {
-                    runtime.block_on(core.set_account_color(account_id, None))?;
-                }
+    let (settings, snapshot) = match restored.snapshot {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            tracing::warn!(%error, "reloading the window after a backup restore failed");
+            let core = state.borrow().core.clone();
+            if let Some(core) = core {
+                crate::import_controller::refresh_accounts(app, &core, state, runtime);
             }
-            for (email, color) in portable_colors {
-                if let Some(account_id) = account_for(&email) {
-                    runtime.block_on(core.set_account_color(account_id, Some(color)))?;
-                }
-            }
+            return restored.outcome;
         }
-        if has_portable_profiles {
-            for email in &imported_emails {
-                if let Some(account_id) = account_for(email) {
-                    runtime.block_on(core.assign_account_profile(account_id, None))?;
-                }
-            }
-        }
-        for profile in portable_profiles {
-            let current = runtime.block_on(core.load_settings())?;
-            let existing_id = current
-                .mail_profiles
-                .iter()
-                .find(|candidate| candidate.name.eq_ignore_ascii_case(profile.name.trim()))
-                .map(|candidate| candidate.id.clone());
-            let (_, saved) = runtime.block_on(core.save_mail_profile(
-                existing_id,
-                profile.name,
-                profile.color,
-            ))?;
-            for email in profile.account_emails {
-                if let Some(account_id) = account_for(&email) {
-                    runtime.block_on(
-                        core.assign_account_profile(account_id, Some(saved.id.clone())),
-                    )?;
-                }
-            }
-        }
-        let settings = runtime.block_on(core.load_settings())?;
-        let restore = BackupRestore {
-            imported,
-            already_present: backup_accounts.saturating_sub(imported),
-            preferences: has_preferences,
-        };
-        Ok((restore, settings, accounts, configs))
-    })();
-
-    let (restore, settings, accounts, configs) = result?;
+    };
     state.borrow_mut().account_presentation = AccountPresentationSettings::from_settings(&settings);
     // Imported profiles can change which accounts the mail view shows.
     app.invoke_mail_profile_changed();
     // Showing accounts can make a phone ask about notifications.
     app.set_notifications_enabled(settings.notifications_enabled);
-    update_connected_accounts(app, state, runtime, accounts, configs);
+    update_connected_accounts(app, state, runtime, snapshot.accounts, snapshot.configs);
     refresh_rows_only(app, state, runtime);
     apply_settings(app, state, runtime, &settings, SettingsChange::Restored);
-    Ok(restore)
+    restored.outcome
 }
 
 fn backup_dialog(app: &AppWindow, title: UiMessage) -> documents::DocumentDialog {
@@ -1375,20 +1368,28 @@ pub(super) fn register_data_management_callbacks(
         if exporting_backup.get() {
             return;
         }
-        let (core, configs) = {
-            let state = state_for_backup.borrow();
-            (state.core.clone(), state.account_configs.clone())
+        let Some(core) = state_for_backup.borrow().core.clone() else {
+            app.set_sync_status(UiMessage::plain(
+                "Local data storage is unavailable. Retry startup.",
+            ));
+            return;
         };
-        if configs.is_empty() {
+        if state_for_backup.borrow().account_configs.is_empty() {
             app.set_sync_status(UiMessage::plain(
                 "Connect an account before creating a backup.",
             ));
             return;
         }
-        let preferences = core
-            .as_ref()
-            .and_then(|core| runtime_for_backup.block_on(core.load_settings()).ok())
-            .map(|settings| {
+        let dialog = backup_dialog(&app, UiMessage::plain("Export Flectar Mail account backup"));
+        let documents = documents_for_backup.clone();
+        let staging = paths_for_backup.temp_dir();
+        let request: documents::DocumentFuture<bool> = Box::pin(async move {
+            let account_backup::Contents {
+                configs,
+                settings,
+                composer,
+            } = core.account_backup().await?;
+            let preferences = {
                 let mail_profiles = settings
                     .mail_profiles
                     .iter()
@@ -1463,39 +1464,14 @@ pub(super) fn register_data_management_callbacks(
                     "accountColors": account_colors,
                     "mailProfiles": mail_profiles
                 })
-            })
-            .unwrap_or_else(|| serde_json::json!({}));
-        let accounts = configs
-            .iter()
-            .map(PortableAccountConfig::from)
-            .collect::<Vec<_>>();
-        let backup = serde_json::json!({
-            "format": account_backup::FORMAT,
-            "version": account_backup::VERSION,
-            "createdAt": Utc::now().to_rfc3339(),
-            "includesCredentials": false,
-            "accounts": accounts,
-            "preferences": preferences
+            };
+            let bytes = account_backup_bytes(&configs, preferences, composer)?;
+            let name = format!(
+                "flectar-mail-backup-{}.json",
+                Local::now().format("%Y-%m-%d")
+            );
+            documents::export_bytes(documents, staging, bytes, name, dialog).await
         });
-        let bytes = match serde_json::to_vec_pretty(&backup) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                app.set_sync_status(UiMessage::failed("Could not export backup: {}", error));
-                return;
-            }
-        };
-        let name = format!(
-            "flectar-mail-backup-{}.json",
-            Local::now().format("%Y-%m-%d")
-        );
-        let dialog = backup_dialog(&app, UiMessage::plain("Export Flectar Mail account backup"));
-        let request = documents::export_bytes(
-            documents_for_backup.clone(),
-            paths_for_backup.temp_dir(),
-            bytes,
-            name,
-            dialog,
-        );
         let app_weak = app.as_weak();
         let exporting = Rc::clone(&exporting_backup);
         exporting.set(true);

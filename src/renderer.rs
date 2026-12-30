@@ -191,6 +191,8 @@ pub struct PreparedEmail {
     pub notice: Option<String>,
     abort: Option<blitz_traits::net::AbortController>,
     resolved_size: (u32, u32, u32, u32, u32),
+    /// A section was opened or closed since the message was prepared.
+    sections_changed: bool,
 }
 
 impl Drop for PreparedEmail {
@@ -303,6 +305,9 @@ pub struct GpuEmailRenderer {
     pub loaded_key: Option<(u64, bool)>,
     /// What the message shown repeats, once its body is in.
     pub repeated_end: Option<flectar_mail_core::repeated_text::RepeatedEnd>,
+    /// The same of the message that a hidden window let go of, by its number.
+    /// It comes back as it was, whatever is found meanwhile.
+    pub left_end: Option<(i32, flectar_mail_core::repeated_text::RepeatedEnd)>,
     pub zoom: f32,
     pub auto_fit: bool,
     fit_viewport: Option<(f32, f32)>,
@@ -396,6 +401,7 @@ impl GpuEmailRenderer {
             appearance: EmailAppearance::default(),
             loaded_key: None,
             repeated_end: None,
+            left_end: None,
             zoom: 1.0,
             auto_fit: false,
             fit_viewport: None,
@@ -2364,11 +2370,11 @@ fn measure_email(email: &mut PreparedEmail, size: (u32, u32, u32, u32, u32), zoo
 }
 
 fn content_surface_width(document: &HtmlDocument, viewport: f32) -> f32 {
-    // The page is a whole number of device pixels wide. At a fractional scale
-    // that can be enough more than the viewport for its boxes, which end on
-    // whole logical pixels, to reach one past it.
+    // The page is a whole number of device pixels wide, which at a fractional
+    // scale can be a little more than the viewport. Its boxes end on whole
+    // device pixels, so one that is wider than the page is so by at least one.
     let page = document.viewport();
-    let page = (page.window_size.0 as f32 / page.scale()).round();
+    let page = (page.window_size.0 as f32 + 0.5) / page.scale();
     let mut width = viewport;
     // Only laid out boxes count. A section closed again keeps the geometry its
     // content had while open, and the document's own children still reach it.
@@ -2759,26 +2765,37 @@ fn create_email_font_ctx_with_han_fallback(system_fonts: bool) -> EmailFontCtx {
         .collection
         .set_generic_families(GenericFamily::Monospace, mono_families.into_iter());
 
-    // Runs with only an unavailable named family resolve through script
-    // fallback. Cover Latin plus Common, which contains digits and punctuation.
-    for script in [*b"Latn", *b"Zyyy"] {
-        let key = FallbackKey::new(Script::from_bytes(script), None);
-        let mut fallbacks: Vec<_> = font_ctx.collection.fallback_families(key).collect();
-        fallbacks.retain(|family| *family != bundled_sans);
-        fallbacks.push(bundled_sans);
-        fallbacks.extend(crate::emoji_font::symbols(&mut font_ctx.collection));
-        font_ctx
-            .collection
-            .set_fallbacks(key, fallbacks.into_iter());
-    }
+    let symbols = crate::emoji_font::symbols(&mut font_ctx.collection);
+    fall_back_to(&mut font_ctx.collection, bundled_sans, symbols);
 
     let han = han_fonts.map(|fonts| {
         crate::han_fallback::HanFallback::install_discovered(fonts, &mut font_ctx.collection)
     });
-    if let Some(symbols) = crate::emoji_font::symbols(&mut font_ctx.collection) {
-        crate::emoji_font::ask_last(&mut font_ctx.collection, [symbols]);
+    let last = crate::emoji_font::last_symbols(&mut font_ctx.collection);
+    if !last.is_empty() {
+        crate::emoji_font::ask_last(&mut font_ctx.collection, last);
     }
     EmailFontCtx { font_ctx, han }
+}
+
+/// Runs with only an unavailable named family resolve through script
+/// fallback. Cover Latin plus Common, which contains digits and punctuation,
+/// with the bundled font, and what that lacks with the system's font for `symbols`.
+fn fall_back_to(
+    fonts: &mut parley::fontique::Collection,
+    bundled_sans: parley::fontique::FamilyId,
+    symbols: Option<parley::fontique::FamilyId>,
+) {
+    use parley::fontique::{FallbackKey, Script};
+
+    for script in [*b"Latn", *b"Zyyy"] {
+        let key = FallbackKey::new(Script::from_bytes(script), None);
+        let mut fallbacks: Vec<_> = fonts.fallback_families(key).collect();
+        fallbacks.retain(|family| *family != bundled_sans);
+        fallbacks.push(bundled_sans);
+        fallbacks.extend(symbols);
+        fonts.set_fallbacks(key, fallbacks.into_iter());
+    }
 }
 
 /// Render a complete message the way the reader paints it, using only the
@@ -2921,6 +2938,7 @@ fn prepare_email_html_at_with_font_ctx(
         notice,
         abort: abort.0.take(),
         resolved_size: size,
+        sections_changed: false,
     })
 }
 
@@ -3217,6 +3235,101 @@ mod tests {
             .generic_families(GenericFamily::SansSerif)
             .next();
         assert_eq!(first, Some(helvetica_neue));
+    }
+
+    #[test]
+    fn symbols_are_text_unless_they_are_or_ask_to_be_emoji() {
+        use parley::fontique::{
+            Blob, Collection, CollectionOptions, FallbackKey, FontInfoOverride, GenericFamily,
+            Script, SourceCache,
+        };
+        use std::sync::Arc;
+
+        const CHINESE: &[u8] =
+            include_bytes!("../resources/fonts/noto-sans-sc/NotoSansSC-Regular.otf");
+        const EMOJI: &[u8] = crate::emoji_font::NOTO_EMOJI;
+
+        let register = |fonts: &mut Collection, name: &str, font: &'static [u8]| {
+            let blob = Blob::new(Arc::new(font) as _);
+            let id = blob.id();
+            let named = FontInfoOverride {
+                family_name: Some(name),
+                ..FontInfoOverride::default()
+            };
+            (fonts.register_fonts(blob, Some(named))[0].0, id)
+        };
+        // As on a Mac. The outline emoji font stands in for the system's fonts, as it has all
+        // these symbols, and the bundled Chinese one for the font of Chinese, which has some too.
+        let mut collection = Collection::new(CollectionOptions {
+            shared: false,
+            system_fonts: false,
+        });
+        let (text, _) = register(&mut collection, "Text", crate::compose_editor::UI_FONT_DATA);
+        let (chinese, in_chinese) = register(&mut collection, "Heiti SC", CHINESE);
+        let (color, in_color) = register(&mut collection, "Apple Color Emoji", EMOJI);
+        let (second, _) = register(&mut collection, "Apple Symbols", EMOJI);
+        let (first, as_text) = register(&mut collection, "Zapf Dingbats", EMOJI);
+        collection.set_generic_families(GenericFamily::Emoji, [color].into_iter());
+        let han = FallbackKey::new(Script::from_bytes(*b"Hani"), None);
+        collection.set_fallbacks(han, [chinese].into_iter());
+
+        let symbols = crate::emoji_font::symbols_on("macos", &mut collection);
+        super::fall_back_to(&mut collection, text, symbols);
+        // In the order of the list, without those that aren't installed.
+        let last = crate::emoji_font::last_symbols_on("macos", &mut collection);
+        assert_eq!(last, [first, second, color]);
+        crate::emoji_font::ask_last(&mut collection, last);
+
+        let mut fonts = parley::FontContext {
+            source_cache: SourceCache::new_shared(),
+            collection,
+        };
+        let mut layouts = parley::LayoutContext::<[u8; 4]>::new();
+        // After letters of these scripts a symbol takes their fallback.
+        for before in ["", "a ", "愛", "ש ", "Да "] {
+            for (symbol, font) in [
+                ("❤", as_text),
+                ("❤\u{fe0e}", as_text),
+                ("❤\u{fe0f}", in_color),
+                ("✔", as_text),
+                ("✔\u{fe0f}", in_color),
+                ("⌚", in_color),
+                ("⌚\u{fe0e}", as_text),
+                ("⌚\u{fe0f}", in_color),
+                ("1\u{fe0f}\u{20e3}", in_color),
+                // What the font for Chinese has keeps its look.
+                ("☎", in_chinese),
+                ("㊗", in_chinese),
+                ("。", in_chinese),
+            ] {
+                let shown = format!("{before}{symbol}");
+                let mut layout = layouts
+                    .ranged_builder(&mut fonts, &shown, 1.0, true)
+                    .build(&shown);
+                layout.break_all_lines(None);
+                let run = layout
+                    .lines()
+                    .flat_map(|line| line.runs())
+                    .find(|run| run.text_range().contains(&before.len()))
+                    .unwrap_or_else(|| panic!("no font for {shown:?}"));
+                assert_eq!(run.font().data.id(), font, "the font of {shown:?}");
+            }
+        }
+    }
+
+    /// GitHub runs these tests on Linux. Run this one by hand, for example with a new macOS.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_has_every_font_for_symbols() {
+        use parley::fontique::{Collection, CollectionOptions};
+
+        let mut fonts = Collection::new(CollectionOptions {
+            shared: false,
+            system_fonts: true,
+        });
+        for name in crate::emoji_font::SYMBOLS_ON_MACOS {
+            assert!(fonts.family_id(name).is_some(), "no font named {name}");
+        }
     }
 
     #[test]

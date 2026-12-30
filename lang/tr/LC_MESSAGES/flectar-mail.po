@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-22 07:59+0000\n"
+"PO-Revision-Date: 2026-12-27 18:18+0000\n"
 "Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Turkish <https://translate.flectar.com/projects/flectar-mail/"
 "mail/tr/>\n"
@@ -129,26 +129,21 @@ msgstr "Sunucu adresi {} için kendi yapılandırmasından dolduruldu."
 msgid "I checked this server and trust it"
 msgstr "Bu sunucuyu kontrol ettim ve güveniyorum"
 
+#: ui/address-books.slint
+msgid "Address books of {}"
+msgstr "{} adres defterleri"
+
 #: ui/address-books.slint ui/dialogs/settings-dialog.slint
 msgid "Address books"
 msgstr "Adres defterleri"
 
-#: ui/address-books.slint ui/calendars.slint
-#: ui/components/account-mail-preferences.slint ui/components/calendar.slint
-#: ui/components/composer-fields.slint ui/components/email-templates.slint
-#: ui/components/notice-toast.slint ui/components/profile-controls.slint
-#: ui/components/rule-editor.slint ui/components/search-picker.slint
-#: ui/device-sync.slint ui/dialogs/attachment-preview-dialog.slint
-#: ui/dialogs/calendar-details-dialog.slint
-#: ui/dialogs/company-directory-dialog.slint ui/dialogs/compose-dialog.slint
-#: ui/dialogs/import-dialog.slint ui/dialogs/move-dialog.slint
-#: ui/dialogs/rendering-info-dialog.slint ui/dialogs/settings-dialog.slint
-#: ui/dialogs/shortcut-editor.slint ui/dialogs/store-damage-dialog.slint
-#: ui/dialogs/unsubscribe-dialog.slint ui/dialogs/when-dialog.slint
-#: ui/folder-roles.slint ui/folder-visibility.slint ui/shared-mailboxes.slint
-#: ui/views/files-view.slint ui/window-chrome.slint
-msgid "Close"
-msgstr "Kapat"
+#: ui/address-books.slint
+msgid ""
+"The address books shared along with this mailbox. Contacts only in address "
+"books that don't sync stay on the server."
+msgstr ""
+"Bu posta kutusuyla paylaşılan adres defterleri. Yalnızca eşitlenmeyen adres "
+"defterlerindeki kişiler sunucuda kalır."
 
 #: ui/address-books.slint
 msgid ""
@@ -166,6 +161,14 @@ msgstr "Adres defterleri okunuyor…"
 #: ui/dialogs/settings-dialog.slint ui/folder-visibility.slint
 msgid "Sync"
 msgstr "Eşitle"
+
+#: ui/address-books.slint
+msgid "No address books"
+msgstr "Adres defteri yok"
+
+#: ui/address-books.slint ui/dialogs/folder-dialog.slint
+msgid "New address book"
+msgstr "Yeni adres defteri"
 
 #: ui/address-books.slint
 msgctxt "address book"
@@ -186,17 +189,9 @@ msgstr "Salt okunur"
 msgid "Sync {}"
 msgstr "{} için eşitle"
 
-#: ui/address-books.slint ui/calendars.slint
+#: ui/address-books.slint ui/calendars.slint ui/views/mail-reading-pane.slint
 msgid "Actions for {}"
 msgstr "{} için eylemler"
-
-#: ui/address-books.slint
-msgid "No address books"
-msgstr "Adres defteri yok"
-
-#: ui/address-books.slint ui/dialogs/folder-dialog.slint
-msgid "New address book"
-msgstr "Yeni adres defteri"
 
 #: ui/address-books.slint ui/calendars.slint
 msgid "Rename…"
@@ -245,6 +240,7 @@ msgid "AI settings"
 msgstr "AI ayarları"
 
 #: ui/ai-summary.slint ui/components/account-status.slint
+#: ui/components/composer-actions.slint ui/components/email-composer.slint
 #: ui/dialogs/settings-dialog.slint ui/folder-refusals.slint
 #: ui/translation.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
@@ -426,18 +422,18 @@ msgstr "Ne istediği"
 msgid "Make it shorter, keeping what matters."
 msgstr "Önemli olanı koruyarak daha kısa yap."
 
-#: ui/ai.slint ui/certificate-trust.slint
-#: ui/components/account-mail-preferences.slint
+#: ui/ai.slint ui/app.slint ui/calendar-subscriptions.slint
+#: ui/certificate-trust.slint ui/components/account-mail-preferences.slint
 #: ui/components/composer-actions.slint ui/components/composer-controls.slint
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 #: ui/dialogs/shortcut-editor.slint ui/link-services.slint
 #: ui/older-encryption.slint ui/remote-images.slint ui/translation.slint
-#: ui/views/contacts-view.slint
 msgid "Remove"
 msgstr "Kaldır"
 
-#: ui/ai.slint ui/certificate-trust.slint ui/components/composer-controls.slint
-#: ui/older-encryption.slint ui/remote-images.slint ui/translation.slint
+#: ui/ai.slint ui/calendar-subscriptions.slint ui/certificate-trust.slint
+#: ui/components/composer-controls.slint ui/older-encryption.slint
+#: ui/remote-images.slint ui/translation.slint
 msgid "Remove {}"
 msgstr "Kaldır: {}"
 
@@ -470,8 +466,7 @@ msgstr ""
 "yanlış olabilir, bu yüzden Flectar Mail onu işaretler ve yazdığı hiçbir şey "
 "sen gönderene kadar çıkmaz."
 
-#: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
-#: ui/menu-bar.slint
+#: ui/app-icon.slint ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Orange"
 msgstr "Turuncu"
 
@@ -484,18 +479,18 @@ msgstr "Grafit"
 msgid "Light"
 msgstr "Açık"
 
-#: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
-#: ui/menu-bar.slint ui/views/mail-reading-pane.slint
+#: ui/app-icon.slint ui/components/composer-actions.slint ui/menu-bar.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Blue"
 msgstr "Mavi"
 
-#: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
+#: ui/app-icon.slint ui/components/composer-actions.slint
 #: ui/components/theme-editor.slint ui/menu-bar.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Green"
 msgstr "Yeşil"
 
-#: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
+#: ui/app-icon.slint ui/components/composer-actions.slint
 #: ui/components/theme-editor.slint ui/menu-bar.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Purple"
@@ -874,6 +869,11 @@ msgstr "Henüz yanıtlanmadı"
 msgid "(untitled event)"
 msgstr "(başlıksız etkinlik)"
 
+#. Someone else's, of which only the time shows.
+#: ui/app.slint
+msgid "Private event"
+msgstr "Özel etkinlik"
+
 #: ui/app.slint
 msgid "Recovered mail"
 msgstr "Kurtarılan e-posta"
@@ -882,6 +882,11 @@ msgstr "Kurtarılan e-posta"
 msgctxt "title of a collapsible section in a message"
 msgid "Details"
 msgstr "Detaylar"
+
+#: ui/app.slint ui/components/email-composer.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Quoted text"
+msgstr "Alıntılanan metin"
 
 #: ui/app.slint
 msgid "No conversation history"
@@ -918,8 +923,8 @@ msgstr[1] "{n} etkileşim"
 msgid "New message"
 msgstr "Yeni ileti"
 
-#: ui/app.slint ui/reader-window.slint ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/app.slint ui/list-columns.slint ui/reader-window.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "(No subject)"
 msgstr "(Konu yok)"
 
@@ -965,10 +970,10 @@ msgstr[1] "{n} okunmamış görüşme"
 msgid "Archive"
 msgstr "Arşivle"
 
+#. OneDrive keeps what is deleted in its recycle bin.
 #: ui/app.slint ui/components/account-mail-preferences.slint
 #: ui/components/email-templates.slint ui/dialogs/calendar-details-dialog.slint
-#: ui/dialogs/delete-question.slint ui/views/contacts-view.slint
-#: ui/views/files-view.slint
+#: ui/dialogs/delete-question.slint ui/views/files-view.slint
 msgid "Delete"
 msgstr "Sil"
 
@@ -1153,6 +1158,10 @@ msgid "Link preference saved."
 msgstr "Bağlantı tercihi kaydedildi."
 
 #: ui/app.slint
+msgid "Reply preference saved."
+msgstr "Yanıt tercihi kaydedildi."
+
+#: ui/app.slint
 msgid "Shortcut preference saved."
 msgstr "Kısayol tercihi kaydedildi."
 
@@ -1235,6 +1244,32 @@ msgstr "Etiketlenen iletiler"
 #: ui/app.slint
 msgid "Asked to send a draft"
 msgstr "Bir taslak gönderilmesini istedi"
+
+#: ui/app.slint
+msgid "Listed rules"
+msgstr "Listelenen kurallar"
+
+#: ui/app.slint
+msgid "Counted the mail a rule matches"
+msgstr "Bir kuralın eşleştirdiği postayı saydı"
+
+#: ui/app.slint
+msgid "Wrote a rule for you to check"
+msgstr "Kontrol etmen için bir kural yazdı"
+
+#: ui/app.slint
+msgid "Wrote a change to a rule for you to check"
+msgstr "Kontrol etmen için bir kural değişikliği yazdı"
+
+#: ui/app.slint
+msgid "{} wrote this rule. Check it, and save it only if it's right."
+msgstr "Bu kuralı {} yazdı. Kontrol et ve yalnızca doğruysa kaydet."
+
+#: ui/app.slint
+msgid ""
+"{} wrote changes to this rule. Check it, and save it only if it's right."
+msgstr ""
+"Bu kuraldaki değişiklikleri {} yazdı. Kontrol et ve yalnızca doğruysa kaydet."
 
 #: ui/app.slint
 msgid ""
@@ -1403,6 +1438,10 @@ msgstr "Güncelleme tercihi kaydedilemedi: {}"
 #: ui/app.slint
 msgid "Could not save the link preference: {}"
 msgstr "Bağlantı tercihi kaydedilemedi: {}"
+
+#: ui/app.slint
+msgid "Could not save the reply preference: {}"
+msgstr "Yanıt tercihi kaydedilemedi: {}"
 
 #: ui/app.slint
 msgid "Could not save the shortcut preference: {}"
@@ -1730,6 +1769,10 @@ msgid "Could not save the order of this list: {}"
 msgstr "Bu listenin sırası kaydedilemedi: {}"
 
 #: ui/app.slint
+msgid "Could not save the columns of this list: {}"
+msgstr "Bu listenin sütunları kaydedilemedi: {}"
+
+#: ui/app.slint
 msgid "Profile changes require local mail data."
 msgstr "Profil değişiklikleri için yerel posta verileri gereklidir."
 
@@ -1818,8 +1861,32 @@ msgid "Too many email links are waiting to open."
 msgstr "Açılmayı bekleyen çok fazla e-posta bağlantısı var."
 
 #: ui/app.slint
-msgid "The email link will open when you close this message."
-msgstr "E-posta bağlantısı, bu iletiyi kapattığında açılacak."
+msgid "The email link will open when you close this."
+msgstr "Bunu kapattığında e-posta bağlantısı açılacak."
+
+#: ui/app.slint
+msgid "The email link will open once this message's files are in."
+msgstr "Bu iletinin dosyaları geldiğinde e-posta bağlantısı açılacak."
+
+#: ui/app.slint
+msgid "What you shared will open when you close this."
+msgstr "Bunu kapattığında paylaştığın şey açılacak."
+
+#: ui/app.slint
+msgid "What you shared will open once this message's files are in."
+msgstr "Bu iletinin dosyaları geldiğinde paylaştığın şey açılacak."
+
+#: ui/app.slint
+msgid "Attaching what you shared…"
+msgstr "Paylaştığın şey ekleniyor…"
+
+#: ui/app.slint
+msgid "Nothing you shared could be added to this message."
+msgstr "Paylaştığın hiçbir şey bu iletiye eklenemedi."
+
+#: ui/app.slint ui/dialogs/import-dialog.slint
+msgid "Add at most {} files at a time."
+msgstr "Tek seferde en fazla {} dosya ekle."
 
 #: ui/app.slint
 msgid "The message you were writing was saved to Drafts."
@@ -2295,6 +2362,31 @@ msgstr "İleti kaynağı okunamadı: {}"
 msgid "Could not save the message: {}"
 msgstr "İleti kaydedilemedi: {}"
 
+#: ui/app.slint ui/components/account-mail-preferences.slint
+#: ui/dialogs/oauth-setup-dialog.slint ui/network.slint
+msgid "Saving…"
+msgstr "Kaydediliyor…"
+
+#: ui/app.slint
+msgid "{0} message saved."
+msgid_plural "{0} messages saved."
+msgstr[0] "{0} ileti kaydedildi."
+msgstr[1] "{0} ileti kaydedildi."
+
+#: ui/app.slint
+msgid "{0} message could not be fetched: {1}"
+msgid_plural "{0} messages could not be fetched: {1}"
+msgstr[0] "{0} ileti alınamadı: {1}"
+msgstr[1] "{0} ileti alınamadı: {1}"
+
+#: ui/app.slint
+msgid "Could not save the rest: {}"
+msgstr "Gerisi kaydedilemedi: {}"
+
+#: ui/app.slint
+msgid "This name is too long. Use up to {} characters."
+msgstr "Bu ad çok uzun. En fazla {} karakter kullan."
+
 #: ui/app.slint
 msgid "Copies saved."
 msgstr "Kopyalar kaydedildi."
@@ -2497,6 +2589,14 @@ msgid "Saved to contacts."
 msgstr "Kişilere kaydedildi."
 
 #: ui/app.slint
+msgid "This contact no longer exists."
+msgstr "Bu kişi artık yok."
+
+#: ui/app.slint
+msgid "Could not open contact: {}"
+msgstr "Kişi açılamadı: {}"
+
+#: ui/app.slint
 msgid "Could not delete: contact storage is unavailable."
 msgstr "Silinemedi: kişi deposu kullanılamıyor."
 
@@ -2517,17 +2617,80 @@ msgid "Local contact storage is still starting…"
 msgstr "Yerel kişi deposu hâlâ başlıyor…"
 
 #: ui/app.slint
+msgid "This contact was deleted meanwhile. Save it to add it as a new contact."
+msgstr "Bu kişi bu arada silindi. Yeni bir kişi olarak eklemek için kaydet."
+
+#: ui/app.slint
 msgid "Loading contacts…"
 msgstr "Kişiler yükleniyor…"
 
 #: ui/app.slint ui/components/calendar-agenda.slint
+#: ui/components/calendar.slint
 msgid "Local calendar"
 msgstr "Yerel takvim"
 
-#: ui/app.slint ui/components/calendar.slint ui/components/tab-overview.slint
-#: ui/components/workspace-navigation.slint
-#: ui/dialogs/calendar-event-dialog.slint ui/dialogs/settings-dialog.slint
-#: ui/menu-bar.slint
+#: ui/app.slint ui/dialogs/calendar-files-dialog.slint
+msgid "Import events"
+msgstr "Etkinlikleri içe aktar"
+
+#: ui/app.slint ui/dialogs/calendar-files-dialog.slint
+msgid "Export a calendar"
+msgstr "Takvimi dışa aktar"
+
+#: ui/app.slint
+msgid "Calendar files"
+msgstr "Takvim dosyaları"
+
+#: ui/app.slint
+msgid "No new events to import."
+msgstr "İçe aktarılacak yeni etkinlik yok."
+
+#: ui/app.slint
+msgid "Imported one event."
+msgid_plural "Imported {0} events."
+msgstr[0] "Bir etkinlik içe aktarıldı."
+msgstr[1] "{0} etkinlik içe aktarıldı."
+
+#: ui/app.slint ui/dialogs/calendar-files-dialog.slint
+msgid "{n} event can't be read and is left out"
+msgid_plural "{n} events can't be read and are left out"
+msgstr[0] "{n} etkinlik okunamıyor ve atlanıyor"
+msgstr[1] "{n} etkinlik okunamıyor ve atlanıyor"
+
+#: ui/app.slint
+msgid "No events found in this file."
+msgstr "Bu dosyada etkinlik bulunamadı."
+
+#: ui/app.slint ui/dialogs/import-dialog.slint
+msgid "This file is larger than {} MB."
+msgstr "Bu dosya {} MB'tan büyük."
+
+#: ui/app.slint
+msgid "Could not read the calendar file: {}"
+msgstr "Takvim dosyası okunamadı: {}"
+
+#: ui/app.slint
+msgid "This calendar has no events."
+msgstr "Bu takvimde etkinlik yok."
+
+#: ui/app.slint
+msgid "Calendar exported."
+msgstr "Takvim dışa aktarıldı."
+
+#: ui/app.slint
+msgid "Could not import events: {}"
+msgstr "Etkinlikler içe aktarılamadı: {}"
+
+#: ui/app.slint
+msgid "Could not export the calendar: {}"
+msgstr "Takvim dışa aktarılamadı: {}"
+
+#: ui/app.slint ui/calendar-subscriptions.slint ui/components/calendar.slint
+#: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
+#: ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint
 msgid "Calendar"
 msgstr "Takvim"
 
@@ -2588,6 +2751,10 @@ msgid "Removed from your calendar."
 msgstr "Takviminden kaldırıldı."
 
 #: ui/app.slint
+msgid "Removed from the shared calendar."
+msgstr "Paylaşılan takvimden kaldırıldı."
+
+#: ui/app.slint
 msgid "Could not answer: {}"
 msgstr "Yanıt verilemedi: {}"
 
@@ -2630,6 +2797,10 @@ msgstr "Okundu bilgisi isteği yanıtlanamadı: {}"
 #: ui/app.slint
 msgid "Could not show the message: {}"
 msgstr "İleti gösterilemedi: {}"
+
+#: ui/app.slint
+msgid "No better text encoding was found."
+msgstr "Daha iyi bir metin kodlaması bulunamadı."
 
 #: ui/app.slint
 msgid "Could not load the message: {}"
@@ -2693,6 +2864,13 @@ msgid "The AI server found nothing to change."
 msgstr "AI sunucusu değiştirilecek bir şey bulamadı."
 
 #: ui/app.slint
+msgid ""
+"Translated into {}. Check it before you send it. Undo restores your text."
+msgstr ""
+"{} diline çevrildi. Göndermeden önce kontrol et. Geri al, metnini geri "
+"yükler."
+
+#: ui/app.slint
 msgid "System language"
 msgstr "Sistem dili"
 
@@ -2729,6 +2907,10 @@ msgid "Event saved on this device only. It will not sync to a calendar server."
 msgstr ""
 "Etkinlik yalnızca bu cihaza kaydedildi. Bir takvim sunucusuyla "
 "eşitlenmeyecek."
+
+#: ui/app.slint
+msgid "Event saved in a calendar you've hidden."
+msgstr "Etkinlik, gizlediğin bir takvime kaydedildi."
 
 #: ui/app.slint
 msgid "Event saved. Changes are queued for its calendar server."
@@ -2997,16 +3179,32 @@ msgstr ""
 "Kalıcı silme sıraya alındı. E-posta, sunucu onayladıktan sonra kaybolacak."
 
 #: ui/app.slint
-msgid "Message action failed: {}"
-msgstr "İleti işlemi başarısız: {}"
+msgid "The mail server didn't make the change. It said: {}"
+msgstr "Posta sunucusu değişikliği yapmadı. Şunu söyledi: {}"
+
+#: ui/app.slint
+msgid "The mail server didn't make the change."
+msgstr "Posta sunucusu değişikliği yapmadı."
 
 #: ui/app.slint
 msgid ""
-"Your message may have gone out, but the mail server didn't confirm it. Check "
-"Sent before you send it again."
+"The mail server didn't answer, so the change may not have been made. Try "
+"again later."
 msgstr ""
-"İletin çıkmış olabilir, ancak e-posta sunucusu onu onaylamadı. Yeniden "
-"göndermeden önce Gönderilenler'i denetle."
+"Posta sunucusu yanıt vermedi, bu yüzden değişiklik yapılmamış olabilir. Daha "
+"sonra tekrar dene."
+
+#: ui/app.slint
+msgid ""
+"Trash wasn't emptied, because mail was moved there in the meantime. Empty "
+"Trash again to delete everything in it."
+msgstr ""
+"Çöp Kutusu boşaltılmadı, çünkü bu arada posta oraya taşındı. İçindeki her "
+"şeyi silmek için Çöp Kutusu'nu yeniden boşalt."
+
+#: ui/app.slint
+msgid "Message action failed: {}"
+msgstr "İleti işlemi başarısız: {}"
 
 #: ui/app.slint
 msgid "Message action failed: message is no longer available"
@@ -3019,6 +3217,13 @@ msgstr "Bu değişiklik için iznin yok."
 #: ui/app.slint
 msgid "You don't have permission to change some of this mail."
 msgstr "Bu iletilerin bazılarını değiştirme iznin yok."
+
+#: ui/app.slint
+msgid ""
+"{} has no archive folder. To archive mail, create a folder named “{}” there."
+msgstr ""
+"{} için arşiv klasörü yok. Postayı arşivlemek için orada “{}” adlı bir "
+"klasör oluştur."
 
 #: ui/app.slint
 msgid "Label added."
@@ -3135,13 +3340,9 @@ msgstr "Metin dosyaları"
 msgid "No folder to copy this mail to."
 msgstr "Bu e-postayı kopyalamak için klasör yok."
 
-#: ui/app.slint
+#: ui/app.slint ui/components/composer-actions.slint
 msgid "Attaching the original's files…"
 msgstr "Özgün iletinin dosyaları ekleniyor…"
-
-#: ui/app.slint
-msgid "Could not attach the original's files: {}"
-msgstr "Özgün iletinin dosyaları eklenemedi: {}"
 
 #: ui/app.slint
 msgid "Some of the original's files are over the 25 MB limit for attachments."
@@ -3260,6 +3461,10 @@ msgid "This can no longer be undone."
 msgstr "Bu artık geri alınamaz."
 
 #: ui/app.slint
+msgid "Could not undo. The mail was moved or deleted in the meantime."
+msgstr "Geri alınamadı. Posta bu arada taşındı veya silindi."
+
+#: ui/app.slint
 msgid "Could not undo: {}"
 msgstr "Geri alınamadı: {}"
 
@@ -3294,6 +3499,20 @@ msgstr "Engellenemedi: {}"
 #: ui/app.slint
 msgid "Could not unblock: {}"
 msgstr "Engel kaldırılamadı: {}"
+
+#: ui/app.slint
+msgid "Could not save the choice: {}"
+msgstr "Seçim kaydedilemedi: {}"
+
+#: ui/app.slint
+msgid "Conversation ignored."
+msgid_plural "{0} conversations ignored."
+msgstr[0] "Görüşme yoksayıldı."
+msgstr[1] "{0} görüşme yoksayıldı."
+
+#: ui/app.slint
+msgid "Replies to this message are ignored."
+msgstr "Bu iletiye verilen yanıtlar yoksayılır."
 
 #: ui/app.slint
 msgid "You can allow up to {} senders and domains."
@@ -3376,6 +3595,26 @@ msgid "Could not update label: {}"
 msgstr "Etiket güncellenemedi: {}"
 
 #: ui/app.slint
+msgid "Label added: {}"
+msgstr "Etiket eklendi: {}"
+
+#: ui/app.slint
+msgid "Labels added: {}"
+msgstr "Etiketler eklendi: {}"
+
+#: ui/app.slint
+msgid "Label removed: {}"
+msgstr "Etiket kaldırıldı: {}"
+
+#: ui/app.slint
+msgid "Labels removed: {}"
+msgstr "Etiketler kaldırıldı: {}"
+
+#: ui/app.slint
+msgid "A label was deleted in the meantime and can't be put back."
+msgstr "Bu arada bir etiket silindi ve geri konamaz."
+
+#: ui/app.slint
 msgid "Could not save label: {}"
 msgstr "Etiket kaydedilemedi: {}"
 
@@ -3448,6 +3687,14 @@ msgid "Could not print message: {}"
 msgstr "İleti yazdırılamadı: {}"
 
 #: ui/app.slint
+msgid "This message is still loading. Print it again in a moment."
+msgstr "Bu ileti hâlâ yükleniyor. Birazdan yeniden yazdır."
+
+#: ui/app.slint ui/views/mail-reading-pane.slint
+msgid "This message couldn't be downloaded."
+msgstr "Bu ileti indirilemedi."
+
+#: ui/app.slint
 msgid "Opened the message in your browser."
 msgstr "İleti tarayıcınızda açıldı."
 
@@ -3470,6 +3717,20 @@ msgstr "Yalnızca taslaklar düzenlenmek üzere yeniden açılabilir."
 #: ui/app.slint
 msgid "Could not open draft: {}"
 msgstr "Taslak açılamadı: {}"
+
+#: ui/app.slint ui/views/mail-reading-pane.slint
+msgid ""
+"This message couldn't be downloaded. Check the connection and try again."
+msgstr "Bu ileti indirilemedi. Bağlantıyı denetle ve yeniden dene."
+
+#: ui/app.slint ui/components/account-status.slint
+#: ui/components/composer-actions.slint
+msgid "Sign in again on this device to keep getting mail."
+msgstr "Posta almaya devam etmek için bu cihazda yeniden oturum açın."
+
+#: ui/app.slint
+msgid "Could not discard the draft: {}"
+msgstr "Taslak atılamadı: {}"
 
 #: ui/app.slint
 msgid "Could not open draft: invalid account identifier"
@@ -3541,7 +3802,7 @@ msgctxt "forwarded message header"
 msgid "Subject: {}"
 msgstr "Konu: {}"
 
-#: ui/app.slint
+#: ui/app.slint ui/list-columns.slint
 msgctxt "forwarded message header"
 msgid "To: {}"
 msgstr "Kime: {}"
@@ -3579,6 +3840,14 @@ msgstr ""
 "Eklenen ekler: {}. Atlananlar: {} (yinelenen, okunamayan veya toplam 25 MB "
 "sınırını aşan)."
 
+#: ui/app.slint ui/device-sync.slint
+msgid "Could not save the file: {}"
+msgstr "Dosya kaydedilemedi: {}"
+
+#: ui/app.slint ui/dialogs/import-dialog.slint
+msgid "The file could not be read: {}"
+msgstr "Dosya okunamadı: {}"
+
 #: ui/app.slint
 msgid "Attachment removed."
 msgstr "Ek kaldırıldı."
@@ -3602,12 +3871,13 @@ msgstr[0] "İleti ekleniyor…"
 msgstr[1] "{0} ileti ekleniyor…"
 
 #: ui/app.slint
-msgid "Could not attach a forwarded message: {}"
-msgstr "İletilen ileti eklenemedi: {}"
-
-#: ui/app.slint
 msgid "{} isn't a PNG, JPEG, GIF or WebP image."
 msgstr "{} bir PNG, JPEG, GIF ya da WebP görseli değil."
+
+#. {} is one or more email addresses, separated by commas.
+#: ui/app.slint ui/dialogs/import-dialog.slint ui/views/mail-reading-pane.slint
+msgid "Replies go to {}"
+msgstr "Yanıtlar {} adresine gider"
 
 #: ui/app.slint
 msgid "Images and attachments can take up to 25 MB in all."
@@ -3687,8 +3957,48 @@ msgid "Message sent."
 msgstr "İleti gönderildi."
 
 #: ui/app.slint
+msgid ""
+"{} is no longer shared with you. Unsent messages that were only on this "
+"device are now in Drafts."
+msgstr ""
+"{} artık seninle paylaşılmıyor. Yalnızca bu cihazda olan gönderilmemiş "
+"iletiler artık Taslaklar'da."
+
+#: ui/app.slint
+msgid ""
+"{} is no longer shared with you. Unsent messages that were only on this "
+"device are now in Drafts. One of them may have been sent already."
+msgstr ""
+"{} artık seninle paylaşılmıyor. Yalnızca bu cihazda olan gönderilmemiş "
+"iletiler artık Taslaklar'da. Bunlardan biri zaten gönderilmiş olabilir."
+
+#: ui/app.slint ui/refused-recipients.slint
+msgid "Not delivered to {}"
+msgstr "{} için teslim edilemedi"
+
+#: ui/app.slint ui/refused-recipients.slint
+msgid "Not delivered to {}: {}"
+msgstr "{} için teslim edilemedi: {}"
+
+#: ui/app.slint
 msgid "Message was not sent: {} Your draft is preserved."
 msgstr "İleti gönderilemedi: {} Taslağınız korunuyor."
+
+#: ui/app.slint
+msgid ""
+"This message may already have been sent. If you send it again, it may arrive "
+"twice. Your draft is kept."
+msgstr ""
+"Bu ileti zaten gönderilmiş olabilir. Yeniden gönderirsen iki kez ulaşabilir. "
+"Taslağın korunur."
+
+#: ui/app.slint
+msgid ""
+"“{}” may already have been sent. If you send it again, it may arrive twice. "
+"Your draft is kept."
+msgstr ""
+"“{}” zaten gönderilmiş olabilir. Yeniden gönderirsen iki kez ulaşabilir. "
+"Taslağın korunur."
 
 #: ui/app.slint
 msgid ""
@@ -3753,6 +4063,18 @@ msgid "Add a subject or message to the template."
 msgstr "Şablona bir konu veya ileti ekleyin."
 
 #: ui/app.slint
+msgid "Save or close the template you're editing first."
+msgstr "Önce düzenlediğin şablonu kaydet veya kapat."
+
+#: ui/app.slint
+msgid ""
+"An encrypted message can't be saved as a template, as templates are stored "
+"unencrypted."
+msgstr ""
+"Şifreli bir ileti şablon olarak kaydedilemez, çünkü şablonlar şifrelenmemiş "
+"olarak saklanır."
+
+#: ui/app.slint
 msgid "Email template saved."
 msgstr "E-posta şablonu kaydedildi."
 
@@ -3814,10 +4136,6 @@ msgstr "{} tarihine kadar kullanılabilir"
 #: ui/app.slint
 msgid "password protected"
 msgstr "parola korumalı"
-
-#: ui/app.slint
-msgid "Remove {} to send the message."
-msgstr "İletiyi göndermek için {} kaldır."
 
 #: ui/app.slint
 msgid "Files over the 25 MB limit go as links."
@@ -4095,6 +4413,15 @@ msgstr ""
 "Bu uygulama kopyasında Gmail Google ile oturum açamaz. Bunun yerine bir "
 "Google uygulama parolasıyla ekleyin."
 
+#: ui/app.slint ui/dialogs/settings-dialog.slint
+msgid ""
+"Gmail can’t sign in with Google in this copy of the app. To use this account "
+"here, remove it and add it again with a Google app password."
+msgstr ""
+"Bu uygulama kopyasında Gmail Google ile oturum açamaz. Bu hesabı burada "
+"kullanmak için hesabı kaldırın ve bir Google uygulama parolasıyla yeniden "
+"ekleyin."
+
 #: ui/app.slint
 msgid "Choose Gmail or Outlook OAuth."
 msgstr "Gmail veya Outlook OAuth seçin."
@@ -4218,8 +4545,12 @@ msgstr[0] "{n} öğe"
 msgstr[1] "{n} öğe"
 
 #: ui/app.slint
-msgid "Queued operation #{}. Reconnect and review it in Transfers."
-msgstr "Kuyruktaki işlem #{}. Yeniden bağlan ve Aktarımlar'da incele."
+msgid ""
+"This change waits for a connection. Once you are online again, resume it in "
+"Transfers."
+msgstr ""
+"Bu değişiklik bir bağlantı bekliyor. Yeniden çevrimiçi olduğunda "
+"Aktarımlar'da sürdür."
 
 #: ui/app.slint
 msgid ""
@@ -4261,6 +4592,11 @@ msgid "File selection cancelled."
 msgstr "Dosya seçimi iptal edildi."
 
 #: ui/app.slint
+msgid ""
+"The change was made, but the list couldn't be read again. Refresh to see it."
+msgstr "Değişiklik yapıldı, ancak liste yeniden okunamadı. Görmek için yenile."
+
+#: ui/app.slint
 msgid "File copied to the selected storage space."
 msgstr "Dosya seçilen depolama alanına kopyalandı."
 
@@ -4275,6 +4611,34 @@ msgid ""
 msgstr ""
 "İptal edildi. Yeniden denemeden önce depolamayı yenile; sunucudaki bir "
 "değişiklik tamamlanmış olabilir."
+
+#: ui/app.slint
+msgid ""
+"The storage has changed in the meantime. Dismiss this and make the change "
+"again."
+msgstr ""
+"Depolama bu arada değişti. “Yoksay” seçeneğini seç ve değişikliği yeniden "
+"yap."
+
+#: ui/app.slint
+msgid ""
+"Files couldn't check what is in this folder now. Dismiss this and delete the "
+"folder while connected."
+msgstr ""
+"Dosyalar bu klasörde şu anda ne olduğunu kontrol edemedi. “Yoksay” "
+"seçeneğini seç ve bağlıyken klasörü sil."
+
+#: ui/app.slint
+msgid "The app was closed before the server answered."
+msgstr "Sunucu yanıt vermeden önce uygulama kapatıldı."
+
+#: ui/app.slint
+msgid "Cancelled before the server answered."
+msgstr "Sunucu yanıt vermeden önce iptal edildi."
+
+#: ui/app.slint
+msgid "The upload was interrupted before it was sent. Choose the file again."
+msgstr "Yükleme gönderilmeden önce kesildi. Dosyayı yeniden seç."
 
 #: ui/app.slint
 msgid "Mail is still starting. Try again shortly."
@@ -4427,6 +4791,7 @@ msgstr "Resimler metne girer, diğer dosyalar ek olarak eklenir."
 msgid "Empty Trash?"
 msgstr "Çöp Kutusu boşaltılsın mı?"
 
+#. OneDrive keeps what is deleted in its recycle bin.
 #: ui/app.slint ui/reader-window.slint ui/views/files-view.slint
 msgid "Delete permanently?"
 msgstr "Kalıcı olarak silinsin mi?"
@@ -4450,7 +4815,8 @@ msgid "Permanently delete this conversation from Trash?"
 msgstr "Bu görüşme Çöp Kutusu'ndan kalıcı olarak silinsin mi?"
 
 #: ui/app.slint ui/components/calendar.slint
-#: ui/components/confirmation-dialog.slint ui/reader-window.slint
+#: ui/components/confirmation-dialog.slint ui/dialogs/delete-question.slint
+#: ui/reader-window.slint
 msgid "This action cannot be undone."
 msgstr "Bu işlem geri alınamaz."
 
@@ -4589,6 +4955,22 @@ msgid "Add the label {} to selected mail?"
 msgstr "Seçili e-postaya {} etiketi eklensin mi?"
 
 #: ui/app.slint
+msgid "Add the labels {} to selected mail?"
+msgstr "Seçili e-postalara {} etiketleri eklensin mi?"
+
+#: ui/app.slint
+msgid "Remove the label {} from selected mail?"
+msgstr "Seçili e-postalardan {} etiketi kaldırılsın mı?"
+
+#: ui/app.slint
+msgid "Remove the labels {} from selected mail?"
+msgstr "Seçili e-postalardan {} etiketleri kaldırılsın mı?"
+
+#: ui/app.slint
+msgid "Remove all labels from selected mail?"
+msgstr "Seçili e-postalardan tüm etiketler kaldırılsın mı?"
+
+#: ui/app.slint
 msgid "Move selected mail to {}?"
 msgstr "Seçili e-posta {} konumuna taşınsın mı?"
 
@@ -4627,7 +5009,7 @@ msgstr "Çöp kutusuna taşı"
 #: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "Move to spam"
-msgstr "İstenmeyene taşı"
+msgstr "Spam'e taşı"
 
 #: ui/app.slint ui/components/swipe-row.slint ui/menu-bar.slint
 #: ui/shortcuts.slint ui/views/mail-list-pane.slint
@@ -4653,6 +5035,10 @@ msgstr "Kopyala"
 #: ui/app.slint ui/components/rule-editor.slint
 msgid "Add label"
 msgstr "Etiket ekle"
+
+#: ui/app.slint ui/remote-images.slint ui/shared-mailboxes.slint
+msgid "Add"
+msgstr "Ekle"
 
 #: ui/app.slint
 msgid "Move"
@@ -4722,6 +5108,22 @@ msgstr "Parolayı gönder"
 #: ui/app.slint
 msgid "Don't send"
 msgstr "Gönderme"
+
+#: ui/app.slint
+msgid "Remove this suggestion?"
+msgstr "Bu öneri kaldırılsın mı?"
+
+#: ui/app.slint
+msgid "Delete this contact?"
+msgstr "Bu kişi silinsin mi?"
+
+#: ui/app.slint
+msgid ""
+"A template keeps only text. The message's formatting, pictures and files "
+"aren't included."
+msgstr ""
+"Bir şablon yalnızca metni korur. İletinin biçimlendirmesi, resimleri ve "
+"dosyaları dahil edilmez."
 
 #: ui/app.slint
 msgid "Mailbox startup failed"
@@ -4842,14 +5244,31 @@ msgstr "Baştan başla"
 msgid "Retry"
 msgstr "Yeniden dene"
 
-#: ui/app.slint ui/device-sync.slint ui/dialogs/store-damage-dialog.slint
+#: ui/app.slint ui/device-sync.slint ui/dialogs/settings-dialog.slint
+#: ui/dialogs/store-damage-dialog.slint
 msgid "Copied"
 msgstr "Kopyalandı"
 
 #: ui/app.slint ui/components/copyable-diagnostic.slint
-#: ui/dialogs/store-damage-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/dialogs/store-damage-dialog.slint
 msgid "Copy diagnostics"
 msgstr "Tanılama bilgilerini kopyala"
+
+#: ui/archive-by-date.slint
+msgid "Folders in the Archive"
+msgstr "Arşivdeki klasörler"
+
+#: ui/archive-by-date.slint ui/translation.slint
+msgid "None"
+msgstr "Yok"
+
+#: ui/archive-by-date.slint
+msgid "One for each year"
+msgstr "Her yıl için bir tane"
+
+#: ui/archive-by-date.slint
+msgid "One for each month, inside its year"
+msgstr "Yılının içinde her ay için bir tane"
 
 #: ui/auto-replies.slint
 msgid "Automatic replies are on"
@@ -4860,10 +5279,238 @@ msgstr "Otomatik yanıtlar açık"
 msgid "Turn off"
 msgstr "Kapat"
 
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Radicchio"
+msgstr "Radika"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Cherry blossom"
+msgstr "Kiraz Çiçeği"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Tomato"
+msgstr "Domates"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Flamingo"
+msgstr "Flamingo"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Tangerine"
+msgstr "Mandalina"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Pumpkin"
+msgstr "Kabak"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Mango"
+msgstr "Mango"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Banana"
+msgstr "Muz"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Citron"
+msgstr "Sitron"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Avocado"
+msgstr "Avokado"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Pistachio"
+msgstr "Antep Fıstığı"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Sage"
+msgstr "Adaçayı"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Basil"
+msgstr "Fesleğen"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Eucalyptus"
+msgstr "Okaliptüs"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Peacock"
+msgstr "Tavuskuşu"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Cobalt"
+msgstr "Kobalt"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Blueberry"
+msgstr "Yaban Mersini"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Lavender"
+msgstr "Lavanta"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Wisteria"
+msgstr "Morsalkım"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Amethyst"
+msgstr "Ametist"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Grape"
+msgstr "Üzüm"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Cocoa"
+msgstr "Kakao"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Birch"
+msgstr "Huş"
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Graphite"
+msgstr "Grafit"
+
+#: ui/calendar-subscriptions.slint
+msgid "Published on the web"
+msgstr "Web'de yayınlandı"
+
+#: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "The server did not accept the username or app password."
+msgstr "Sunucu, kullanıcı adını veya uygulama parolasını kabul etmedi."
+
+#: ui/calendar-subscriptions.slint
+msgid "This address doesn't lead to a calendar."
+msgstr "Bu adres bir takvime götürmüyor."
+
+#: ui/calendar-subscriptions.slint
+msgid ""
+"This calendar is too large for Flectar Mail. Look for one with fewer events."
+msgstr ""
+"Bu takvim Flectar Mail için çok büyük. Daha az etkinliği olan bir takvim ara."
+
+#: ui/calendar-subscriptions.slint
+msgid "The file of this calendar isn't complete. Try again later."
+msgstr "Bu takvimin dosyası eksik. Daha sonra yeniden dene."
+
+#: ui/calendar-subscriptions.slint
+msgid "The calendar's server didn't send the calendar. Try again later."
+msgstr "Takvimin sunucusu takvimi göndermedi. Daha sonra yeniden dene."
+
+#: ui/calendar-subscriptions.slint
+msgid ""
+"This address leads into a local network. Subscribe in Settings with the "
+"server's own address."
+msgstr ""
+"Bu adres yerel bir ağa açılıyor. Ayarlar'dan sunucunun kendi adresiyle abone "
+"ol."
+
+#: ui/calendar-subscriptions.slint
+msgid "This calendar can't be reached over a secure connection (https)."
+msgstr "Bu takvime güvenli bir bağlantı (https) üzerinden ulaşılamıyor."
+
+#: ui/calendar-subscriptions.slint
+msgid "You already subscribe to this calendar."
+msgstr "Bu takvime zaten abonesin."
+
+#: ui/calendar-subscriptions.slint
+msgid ""
+"The address of this calendar isn't on this device any more. Remove the "
+"calendar and subscribe again."
+msgstr ""
+"Bu takvimin adresi artık bu cihazda değil. Takvimi kaldır ve yeniden abone "
+"ol."
+
+#: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Offline · retrying automatically"
+msgstr "Çevrimdışı · otomatik yeniden deneniyor"
+
+#: ui/calendar-subscriptions.slint ui/components/account-calendars.slint
+msgid "Calendar sync error: {}"
+msgstr "Takvim eşitleme hatası: {}"
+
+#: ui/calendar-subscriptions.slint ui/components/account-status.slint
+#: ui/components/composer-actions.slint
+#: ui/dialogs/calendar-subscription-dialog.slint ui/views/files-view.slint
+msgid "Sign in again"
+msgstr "Yeniden oturum aç"
+
+#: ui/calendar-subscriptions.slint
+msgid "Show the reminders in this calendar"
+msgstr "Bu takvimdeki hatırlatıcıları göster"
+
+#: ui/calendar-subscriptions.slint ui/dialogs/settings-dialog.slint
+msgid "Calendar subscriptions"
+msgstr "Takvim abonelikleri"
+
+#: ui/calendar-subscriptions.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid ""
+"Calendars published on the web, such as a team's games. They're read-only "
+"and stay on this device."
+msgstr ""
+"Web'de yayınlanan takvimler; örneğin bir takımın maçları. Salt okunurdur ve "
+"bu cihazda kalır."
+
+#: ui/calendar-subscriptions.slint ui/components/calendar.slint
+msgid "Subscribe to a calendar…"
+msgstr "Takvime abone ol…"
+
+#: ui/calendar-subscriptions.slint ui/dialogs/settings-dialog.slint
+msgid "Check now"
+msgstr "Şimdi denetle"
+
+#: ui/calendar-subscriptions.slint ui/calendars.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Reading the calendars…"
+msgstr "Takvimler okunuyor…"
+
+#: ui/calendars.slint
+msgid "Calendars of {}"
+msgstr "{} takvimleri"
+
 #: ui/calendars.slint ui/components/account-calendars.slint
 #: ui/components/calendar.slint
 msgid "Calendars"
 msgstr "Takvimler"
+
+#: ui/calendars.slint
+msgid ""
+"The calendars shared along with this mailbox. Events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+"Bu posta kutusuyla paylaşılan takvimler. Yalnızca eşitlenmeyen takvimlerdeki "
+"etkinlikler sunucuda kalır."
 
 #: ui/calendars.slint
 msgid ""
@@ -4874,21 +5521,17 @@ msgstr ""
 "gider; yalnızca eşitlenmeyen takvimlerdeki etkinlikler sunucuda kalır."
 
 #: ui/calendars.slint
-msgid "Reading the calendars…"
-msgstr "Takvimler okunuyor…"
-
-#: ui/calendars.slint
-msgctxt "calendar"
-msgid "Default"
-msgstr "Varsayılan"
-
-#: ui/calendars.slint
 msgid "No calendars"
 msgstr "Takvim yok"
 
 #: ui/calendars.slint ui/dialogs/folder-dialog.slint
 msgid "New calendar"
 msgstr "Yeni takvim"
+
+#: ui/calendars.slint
+msgctxt "calendar"
+msgid "Default"
+msgstr "Varsayılan"
 
 #: ui/calendars.slint
 msgid "Color…"
@@ -4913,6 +5556,8 @@ msgstr "“{}” öğesinin görüneceği rengi seç."
 #: ui/components/notice-toast.slint ui/components/rule-editor.slint
 #: ui/device-sync.slint ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
 #: ui/dialogs/company-directory-dialog.slint
 #: ui/dialogs/contact-import-dialog.slint ui/dialogs/folder-dialog.slint
 #: ui/dialogs/import-dialog.slint ui/dialogs/oauth-setup-dialog.slint
@@ -4920,8 +5565,8 @@ msgstr "“{}” öğesinin görüneceği rengi seç."
 #: ui/dialogs/shortcut-editor.slint ui/dialogs/store-damage-dialog.slint
 #: ui/dialogs/unsubscribe-dialog.slint ui/link-services.slint ui/network.slint
 #: ui/older-encryption.slint ui/remote-images.slint ui/shared-mailboxes.slint
-#: ui/views/contacts-view.slint ui/views/files-view.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/translation.slint ui/views/files-view.slint
+#: ui/views/mail-reading-pane.slint ui/views/transfers-page.slint
 msgid "Cancel"
 msgstr "İptal"
 
@@ -5090,7 +5735,6 @@ msgstr[1] "{n} takvim"
 msgid "JMAP"
 msgstr "JMAP"
 
-#. The longest label, kept whole in one row.
 #: ui/components/account-calendars.slint
 #: ui/dialogs/calendar-details-dialog.slint ui/dialogs/settings-dialog.slint
 #: ui/views/onboarding-view.slint
@@ -5103,21 +5747,10 @@ msgid "Paused"
 msgstr "Duraklatıldı"
 
 #: ui/components/account-calendars.slint ui/components/account-status.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "Sign-in required"
 msgstr "Oturum açma gerekli"
-
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
-msgid "The server did not accept the username or app password."
-msgstr "Sunucu, kullanıcı adını veya uygulama parolasını kabul etmedi."
-
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
-msgid "Offline · retrying automatically"
-msgstr "Çevrimdışı · otomatik yeniden deneniyor"
-
-#: ui/components/account-calendars.slint
-msgid "Calendar sync error: {}"
-msgstr "Takvim eşitleme hatası: {}"
 
 #: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
 msgid "Switch to JMAP"
@@ -5136,13 +5769,30 @@ msgid "Connect Outlook calendar"
 msgstr "Outlook takvimini bağla"
 
 #: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
+msgid "Add CalDAV calendar"
+msgstr "CalDAV takvimi ekle"
+
+#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
 msgid "Invitations for events you create here are sent from {}."
 msgstr ""
 "Burada oluşturduğun etkinliklerin davetiyeleri {} adresinden gönderilir."
 
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
-msgid "Add CalDAV calendar"
-msgstr "CalDAV takvimi ekle"
+#: ui/components/account-list-card.slint
+#: ui/components/account-mail-preferences.slint ui/components/calendar.slint
+#: ui/components/composer-fields.slint ui/components/email-templates.slint
+#: ui/components/notice-toast.slint ui/components/picker-card.slint
+#: ui/components/profile-controls.slint ui/components/rule-editor.slint
+#: ui/device-sync.slint ui/dialogs/attachment-preview-dialog.slint
+#: ui/dialogs/calendar-details-dialog.slint
+#: ui/dialogs/company-directory-dialog.slint ui/dialogs/compose-dialog.slint
+#: ui/dialogs/import-dialog.slint ui/dialogs/rendering-info-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/dialogs/shortcut-editor.slint
+#: ui/dialogs/store-damage-dialog.slint ui/dialogs/unsubscribe-dialog.slint
+#: ui/dialogs/when-dialog.slint ui/folder-roles.slint ui/shared-mailboxes.slint
+#: ui/views/files-view.slint ui/views/transfers-page.slint
+#: ui/window-chrome.slint
+msgid "Close"
+msgstr "Kapat"
 
 #: ui/components/account-mail-preferences.slint
 #: ui/components/composer-fields.slint ui/views/mail-reading-pane.slint
@@ -5177,6 +5827,19 @@ msgstr "Sağlayıcının belirlediği Bcc {}"
 #: ui/components/account-mail-preferences.slint
 msgid "Server allows any address at this domain"
 msgstr "Sunucu bu etki alanındaki tüm adreslere izin veriyor"
+
+#: ui/components/account-mail-preferences.slint
+msgid ""
+"Restored from a backup. Replies will go to {}. Edit and save this address to "
+"use it."
+msgstr ""
+"Bir yedekten geri yüklendi. Yanıtlar {} adresine gidecek. Kullanmak için bu "
+"adresi düzenleyip kaydet."
+
+#: ui/components/account-mail-preferences.slint
+msgid "Restored from a backup. Edit and save this address to use it."
+msgstr ""
+"Bir yedekten geri yüklendi. Kullanmak için bu adresi düzenleyip kaydet."
 
 #: ui/components/account-mail-preferences.slint
 msgid "Awaiting verification by the provider; cannot be selected yet"
@@ -5321,9 +5984,9 @@ msgstr ""
 "etmediğini gösterir."
 
 #: ui/components/account-mail-preferences.slint
-#: ui/dialogs/settings-dialog.slint ui/remote-images.slint
-#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
-#: ui/views/onboarding-view.slint
+#: ui/components/gmail-app-password.slint ui/dialogs/settings-dialog.slint
+#: ui/remote-images.slint ui/shared-mailboxes.slint
+#: ui/views/contacts-view.slint ui/views/onboarding-view.slint
 msgid "Email address"
 msgstr "E-posta adresi"
 
@@ -5331,11 +5994,11 @@ msgstr "E-posta adresi"
 msgid "alias@example.com"
 msgstr "alias@example.com"
 
-#: ui/components/account-mail-preferences.slint
+#: ui/components/account-mail-preferences.slint ui/new-sender-name.slint
 msgid "Sender name"
 msgstr "Gönderen adı"
 
-#: ui/components/account-mail-preferences.slint
+#: ui/components/account-mail-preferences.slint ui/new-sender-name.slint
 msgid "Name shown to recipients (optional)"
 msgstr "Alıcılara görünen ad (isteğe bağlı)"
 
@@ -5400,7 +6063,7 @@ msgstr "İmzayı düzenle"
 msgid "New signature"
 msgstr "Yeni imza"
 
-#: ui/components/account-mail-preferences.slint
+#: ui/components/account-mail-preferences.slint ui/dialogs/import-dialog.slint
 msgid "New messages"
 msgstr "Yeni iletiler"
 
@@ -5408,7 +6071,7 @@ msgstr "Yeni iletiler"
 msgid "Signature inserted when you start a message."
 msgstr "İleti yazmaya başladığınızda imza eklenir."
 
-#: ui/components/account-mail-preferences.slint
+#: ui/components/account-mail-preferences.slint ui/dialogs/import-dialog.slint
 msgid "Replies & forwards"
 msgstr "Yanıtlar ve iletmeler"
 
@@ -5543,11 +6206,6 @@ msgstr "Yalnızca kuruluşum içinde yanıt ver"
 #: ui/components/account-mail-preferences.slint
 msgid "Senders from other domains get no reply."
 msgstr "Diğer etki alanlarından gelen gönderenler yanıt almaz."
-
-#: ui/components/account-mail-preferences.slint
-#: ui/dialogs/oauth-setup-dialog.slint ui/network.slint
-msgid "Saving…"
-msgstr "Kaydediliyor…"
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
@@ -5711,10 +6369,6 @@ msgstr "Yarın {} saatinde yeniden denetlenecek"
 msgid "Checking again {}"
 msgstr "{} yeniden denetlenecek"
 
-#: ui/components/account-status.slint
-msgid "Sign in again on this device to keep getting mail."
-msgstr "Posta almaya devam etmek için bu cihazda yeniden oturum açın."
-
 #: ui/components/account-status.slint ui/dialogs/settings-dialog.slint
 msgctxt "two parts of a status line"
 msgid "{0} · {1}"
@@ -5731,10 +6385,6 @@ msgstr "{} · otomatik yeniden deneniyor"
 #: ui/components/account-status.slint ui/components/sidebar-controls.slint
 msgid "Account settings"
 msgstr "Hesap ayarları"
-
-#: ui/components/account-status.slint
-msgid "Sign in again"
-msgstr "Yeniden oturum aç"
 
 #: ui/components/account-status.slint
 msgid "Try now"
@@ -5766,11 +6416,11 @@ msgstr "AI ajanlarının e-postalarını okumasına izin ver"
 
 #: ui/components/agent-access-page.slint
 msgid ""
-"Agents can read the accounts and folders you choose, your contacts and your "
-"calendars, and nothing more unless you allow it below."
+"Agents can read the accounts and folders you choose, their rules, your "
+"contacts and your calendars, and nothing more unless you allow it below."
 msgstr ""
-"Ajanlar, seçtiğin hesapları ve klasörleri, kişilerini ve takvimlerini "
-"okuyabilir; aşağıda izin vermediğin sürece daha fazlasını yapamaz."
+"Ajanlar seçtiğin hesapları ve klasörleri, bunların kurallarını, kişilerini "
+"ve takvimlerini okuyabilir; aşağıda izin vermedikçe daha fazlasını yapamaz."
 
 #: ui/components/agent-access-page.slint
 msgid "What agents can read"
@@ -5876,6 +6526,18 @@ msgid ""
 msgstr ""
 "Ajanlar bir taslağın gönderilmesini isteyebilir. İleti denetlemen için "
 "açılır ve yalnızca sen gönderebilirsin."
+
+#: ui/components/agent-access-page.slint
+msgid "Write rules"
+msgstr "Kural yaz"
+
+#: ui/components/agent-access-page.slint
+msgid ""
+"Agents can write new rules and changes to your rules. Each one opens for you "
+"to check, and it runs only after you save it."
+msgstr ""
+"Ajanlar yeni kurallar ve kurallarında değişiklikler yazabilir. Her biri "
+"kontrol etmen için açılır ve yalnızca sen kaydettikten sonra çalışır."
 
 #: ui/components/agent-access-page.slint
 msgid "Connect an app"
@@ -6003,15 +6665,20 @@ msgid "Show calendars"
 msgstr "Takvimleri göster"
 
 #: ui/components/calendar-agenda.slint ui/components/theme-editor.slint
-#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/calendar-details-dialog.slint ui/dialogs/settings-dialog.slint
 msgid "Reset"
 msgstr "Sıfırla"
 
 #: ui/components/calendar-agenda.slint
-msgid "Filters only affect this agenda."
-msgstr "Filtreler yalnızca bu ajandayı etkiler."
+msgid "Hidden calendars still sync and remind you."
+msgstr "Gizli takvimler yine de eşitlenir ve hatırlatma yapar."
 
 #: ui/components/calendar-agenda.slint ui/components/calendar.slint
+msgid "View details for {}"
+msgstr "{} ayrıntılarını görüntüle"
+
+#: ui/components/calendar-agenda.slint ui/components/calendar.slint
+#: ui/dialogs/calendar-files-dialog.slint
 msgid "{n} event"
 msgid_plural "{n} events"
 msgstr[0] "{n} etkinlik"
@@ -6021,10 +6688,6 @@ msgstr[1] "{n} etkinlik"
 msgid "Cancelled"
 msgstr "İptal edildi"
 
-#: ui/components/calendar-agenda.slint ui/components/calendar.slint
-msgid "View details for {}"
-msgstr "{} ayrıntılarını görüntüle"
-
 #: ui/components/calendar-agenda.slint
 msgid "Now · {}"
 msgstr "Şimdi · {}"
@@ -6033,7 +6696,7 @@ msgstr "Şimdi · {}"
 msgid "Nothing else is scheduled this month."
 msgstr "Bu ay için başka etkinlik planlanmamış."
 
-#: ui/components/calendar-agenda.slint
+#: ui/components/calendar-agenda.slint ui/components/calendar.slint
 msgid "No events match your filters"
 msgstr "Filtrelerinle eşleşen etkinlik yok"
 
@@ -6461,7 +7124,7 @@ msgstr "Yinelenen bir etkinlikte hatırlatıcı seçenekleri tüm seriye uygulan
 msgid "DESCRIPTION"
 msgstr "AÇIKLAMA"
 
-#: ui/components/calendar.slint
+#: ui/components/calendar.slint ui/components/email-composer.slint
 msgid "+{n} more"
 msgid_plural "+{n} more"
 msgstr[0] "+{n} daha"
@@ -6522,6 +7185,14 @@ msgstr "Seç: {}"
 #: ui/components/calendar.slint
 msgid "MY CALENDARS"
 msgstr "TAKVİMLERİM"
+
+#: ui/components/calendar.slint
+msgid "SUBSCRIPTIONS"
+msgstr "ABONELİKLER"
+
+#: ui/components/calendar.slint
+msgid "Subscriptions"
+msgstr "Abonelikler"
 
 #: ui/components/calendar.slint
 msgid "Hide {}"
@@ -6600,6 +7271,10 @@ msgid "Next period"
 msgstr "Sonraki dönem"
 
 #: ui/components/calendar.slint
+msgid "Day"
+msgstr "Gün"
+
+#: ui/components/calendar.slint
 msgid "Week"
 msgstr "Hafta"
 
@@ -6612,6 +7287,10 @@ msgid "Agenda"
 msgstr "Ajanda"
 
 #: ui/components/calendar.slint
+msgid "More calendar actions"
+msgstr "Diğer takvim işlemleri"
+
+#: ui/components/calendar.slint
 msgid "Local time · {}"
 msgstr "Yerel saat · {}"
 
@@ -6622,6 +7301,14 @@ msgstr "Ajanda · {}"
 #: ui/components/calendar.slint
 msgid "No events for this date"
 msgstr "Bu tarihte etkinlik yok"
+
+#: ui/components/calendar.slint
+msgid "Import events…"
+msgstr "Etkinlikleri içe aktar…"
+
+#: ui/components/calendar.slint
+msgid "Export a calendar…"
+msgstr "Takvimi dışa aktar…"
 
 #. One event of a repeating series goes alone, or with all the others.
 #: ui/components/calendar.slint
@@ -6636,6 +7323,10 @@ msgstr "Bu etkinlik silinsin mi?"
 #: ui/components/calendar.slint
 msgid "Delete only this event, or every event in the series?"
 msgstr "Yalnızca bu etkinlik mi silinsin, yoksa serideki tüm etkinlikler mi?"
+
+#: ui/components/calendar.slint
+msgid "This event will be removed from the shared calendar."
+msgstr "Bu etkinlik paylaşılan takvimden kaldırılacak."
 
 #: ui/components/calendar.slint
 msgid "This event will be removed from your calendar."
@@ -6705,6 +7396,43 @@ msgstr "{0}, açık {1}"
 #: ui/components/composer-actions.slint
 msgid "{0}, dark {1}"
 msgstr "{0}, koyu {1}"
+
+#. Menu for the current paragraph in the message being written.
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Alignment and direction"
+msgstr "Hizalama ve yön"
+
+#. Align the paragraph to the edge where its writing starts.
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Automatic alignment"
+msgstr "Otomatik hizalama"
+
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Align left"
+msgstr "Sola hizala"
+
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Align center"
+msgstr "Ortala"
+
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Align right"
+msgstr "Sağa hizala"
+
+#. Detect the writing direction from the paragraph's text.
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Automatic direction"
+msgstr "Otomatik yön"
+
+#. Set the paragraph's writing direction, as in English.
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Left to right"
+msgstr "Soldan sağa"
+
+#. Set the paragraph's writing direction, as in Arabic.
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Right to left"
+msgstr "Sağdan sola"
 
 #: ui/components/composer-actions.slint
 msgid "Improving the text…"
@@ -6818,22 +7546,6 @@ msgstr "Vurgulama yok"
 #: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Remove formatting"
 msgstr "Biçimlendirmeyi kaldır"
-
-#: ui/components/composer-actions.slint ui/menu-bar.slint
-msgid "Align"
-msgstr "Hizala"
-
-#: ui/components/composer-actions.slint ui/menu-bar.slint
-msgid "Align left"
-msgstr "Sola hizala"
-
-#: ui/components/composer-actions.slint ui/menu-bar.slint
-msgid "Align center"
-msgstr "Ortala"
-
-#: ui/components/composer-actions.slint ui/menu-bar.slint
-msgid "Align right"
-msgstr "Sağa hizala"
 
 #: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Paragraph style"
@@ -6950,8 +7662,59 @@ msgid "Remove attachment"
 msgstr "Eki kaldır"
 
 #: ui/components/composer-actions.slint
+msgid "No longer available"
+msgstr "Artık kullanılamıyor"
+
+#: ui/components/composer-actions.slint
+msgid "Not downloaded"
+msgstr "İndirilmedi"
+
+#: ui/components/composer-actions.slint ui/views/files-view.slint
 msgid "Remove link"
 msgstr "Bağlantıyı kaldır"
+
+#: ui/components/composer-actions.slint
+msgid "Loading the original message…"
+msgstr "Özgün ileti yükleniyor…"
+
+#: ui/components/composer-actions.slint
+msgid ""
+"The original message couldn't be downloaded. Check the connection and try "
+"again."
+msgstr "Özgün ileti indirilemedi. Bağlantıyı denetle ve yeniden dene."
+
+#: ui/components/composer-actions.slint
+msgid "The original message couldn't be downloaded. Try again later."
+msgstr "Özgün ileti indirilemedi. Daha sonra yeniden dene."
+
+#: ui/components/composer-actions.slint
+msgid "The original message is no longer available."
+msgstr "Özgün ileti artık kullanılamıyor."
+
+#: ui/components/composer-actions.slint
+msgid "One file couldn't be downloaded. Check the connection and try again."
+msgid_plural ""
+"{n} files couldn't be downloaded. Check the connection and try again."
+msgstr[0] "Bir dosya indirilemedi. Bağlantıyı denetle ve yeniden dene."
+msgstr[1] "{n} dosya indirilemedi. Bağlantıyı denetle ve yeniden dene."
+
+#: ui/components/composer-actions.slint
+msgid "One file couldn't be downloaded. Try again later."
+msgid_plural "{n} files couldn't be downloaded. Try again later."
+msgstr[0] "Bir dosya indirilemedi. Daha sonra yeniden dene."
+msgstr[1] "{n} dosya indirilemedi. Daha sonra yeniden dene."
+
+#: ui/components/composer-actions.slint
+msgid "One file is no longer available and can't be added."
+msgid_plural "{n} files are no longer available and can't be added."
+msgstr[0] "Bir dosya artık kullanılamıyor ve eklenemiyor."
+msgstr[1] "{n} dosya artık kullanılamıyor ve eklenemiyor."
+
+#: ui/components/composer-actions.slint
+msgid "One file was added."
+msgid_plural "{n} files were added."
+msgstr[0] "Bir dosya eklendi."
+msgstr[1] "{n} dosya eklendi."
 
 #: ui/components/composer-actions.slint
 msgid "Shrink photos"
@@ -6977,16 +7740,22 @@ msgstr[1] "{n} fotoğraf, {0}"
 msgid "Save signature"
 msgstr "İmzayı kaydet"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/quick-reply.slint
 msgid "Sending…"
 msgstr "Gönderiliyor…"
 
 #: ui/components/composer-actions.slint ui/dialogs/calendar-event-dialog.slint
-#: ui/menu-bar.slint
+#: ui/menu-bar.slint ui/quick-reply.slint ui/shortcuts.slint
 msgid "Send"
 msgstr "Gönder"
 
+#: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/quick-reply.slint ui/shortcuts.slint
+msgid "Send and archive"
+msgstr "Gönder ve arşivle"
+
 #: ui/components/composer-actions.slint ui/dialogs/when-dialog.slint
+#: ui/quick-reply.slint
 msgid "Schedule send"
 msgstr "Gönderim planla"
 
@@ -7018,10 +7787,15 @@ msgid "Remind me if no reply…"
 msgstr "Yanıt gelmezse hatırlat…"
 
 #: ui/components/composer-actions.slint
+msgid "Find and replace…"
+msgstr "Bul ve değiştir…"
+
+#: ui/components/composer-actions.slint
 msgid "Request a read receipt"
 msgstr "Okundu bilgisi iste"
 
-#: ui/components/composer-actions.slint ui/views/mail-list-pane.slint
+#: ui/components/composer-actions.slint ui/list-columns.slint
+#: ui/views/mail-list-pane.slint
 msgid "High importance"
 msgstr "Yüksek önem"
 
@@ -7148,6 +7922,11 @@ msgstr "Şuna çevir"
 msgid "Translating…"
 msgstr "Çevriliyor…"
 
+#: ui/components/composer-actions.slint ui/translation.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Translate with Google"
+msgstr "Google ile çevir"
+
 #: ui/components/composer-contact-menu.slint
 msgid "Directory"
 msgstr "Dizin"
@@ -7160,13 +7939,13 @@ msgstr "Şirket dizininden {} seç"
 msgid "Edit address"
 msgstr "Adresi düzenle"
 
-#: ui/components/composer-fields.slint ui/menu-bar.slint ui/shortcuts.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint ui/quick-reply.slint
+#: ui/shortcuts.slint ui/views/mail-reading-pane.slint
 msgid "Reply"
 msgstr "Yanıtla"
 
-#: ui/components/composer-fields.slint ui/menu-bar.slint ui/shortcuts.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint ui/quick-reply.slint
+#: ui/shortcuts.slint ui/views/mail-reading-pane.slint
 msgid "Reply all"
 msgstr "Tümünü yanıtla"
 
@@ -7179,8 +7958,8 @@ msgstr "İlet"
 msgid "Edit draft"
 msgstr "Taslağı düzenle"
 
-#: ui/components/composer-fields.slint ui/menu-bar.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/components/composer-fields.slint ui/components/notice-toast.slint
+#: ui/menu-bar.slint ui/views/mail-reading-pane.slint
 msgid "Edit as new"
 msgstr "Yeni olarak düzenle"
 
@@ -7197,6 +7976,7 @@ msgid "Maximize"
 msgstr "Ekranı kapla"
 
 #: ui/components/composer-fields.slint ui/dialogs/settings-dialog.slint
+#: ui/quick-reply.slint
 msgid "Open in a new window"
 msgstr "Yeni pencerede aç"
 
@@ -7209,7 +7989,7 @@ msgid "Choose another address…"
 msgstr "Başka bir adres seç…"
 
 #: ui/components/composer-fields.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/quick-reply.slint ui/views/mail-reading-pane.slint
 msgid "From"
 msgstr "Kimden"
 
@@ -7226,7 +8006,7 @@ msgid "OpenPGP: digitally signed, not encrypted"
 msgstr "OpenPGP: dijital olarak imzalanmış, şifrelenmemiş"
 
 #: ui/components/composer-fields.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/quick-reply.slint ui/views/mail-reading-pane.slint
 msgid "To"
 msgstr "Kime"
 
@@ -7255,6 +8035,49 @@ msgstr "İmza adı, örneğin İş"
 #: ui/components/composer-fields.slint
 msgid "What is this email about?"
 msgstr "Bu e-posta ne hakkında?"
+
+#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
+msgid "Previous match"
+msgstr "Önceki eşleşme"
+
+#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
+msgid "Next match"
+msgstr "Sonraki eşleşme"
+
+#: ui/components/composer-find.slint ui/views/mail-reading-pane.slint
+msgid "Close find"
+msgstr "Aramayı kapat"
+
+#: ui/components/composer-find.slint
+msgid "No matches"
+msgstr "Eşleşme yok"
+
+#: ui/components/composer-find.slint
+msgid "Find and replace"
+msgstr "Bul ve değiştir"
+
+#: ui/components/composer-find.slint
+msgid "One match replaced"
+msgid_plural "{n} matches replaced"
+msgstr[0] "Bir eşleşme değiştirildi"
+msgstr[1] "{n} eşleşme değiştirildi"
+
+#: ui/components/composer-find.slint ui/menu-bar.slint ui/shortcuts.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Find in message"
+msgstr "İletide bul"
+
+#: ui/components/composer-find.slint
+msgid "Replace with"
+msgstr "Şununla değiştir"
+
+#: ui/components/composer-find.slint
+msgid "Replace"
+msgstr "Değiştir"
+
+#: ui/components/composer-find.slint
+msgid "Replace all"
+msgstr "Tümünü değiştir"
 
 #: ui/components/confirmation-dialog.slint
 msgid "Confirm"
@@ -7391,10 +8214,6 @@ msgid "No dictionaries installed"
 msgstr "Kurulu sözlük yok"
 
 #: ui/components/email-composer.slint
-msgid "Quoted text"
-msgstr "Alıntılanan metin"
-
-#: ui/components/email-composer.slint
 msgid "Hide the quoted message"
 msgstr "Alıntılanan iletiyi gizle"
 
@@ -7423,12 +8242,43 @@ msgid "Add the quoted text back"
 msgstr "Alıntılanan metni geri ekle"
 
 #: ui/components/email-composer.slint
+msgctxt "the original message"
+msgid "Send without it"
+msgstr "Özgün ileti olmadan gönder"
+
+#: ui/components/email-composer.slint
+msgid "Send without it"
+msgid_plural "Send without them"
+msgstr[0] "Dosya olmadan gönder"
+msgstr[1] "Dosyalar olmadan gönder"
+
+#: ui/components/email-composer.slint
+msgid "Send without this file?"
+msgid_plural "Send without these {n} files?"
+msgstr[0] "Bu dosya olmadan gönderilsin mi?"
+msgstr[1] "Bu {n} dosya olmadan gönderilsin mi?"
+
+#: ui/components/email-composer.slint
+msgid "Send without the original message?"
+msgstr "Özgün ileti olmadan gönderilsin mi?"
+
+#: ui/components/email-composer.slint
 msgid "Send without a subject?"
 msgstr "Konu olmadan gönderilsin mi?"
 
 #: ui/components/email-composer.slint
 msgid "Did you mean to attach a file?"
 msgstr "Bir dosya eklemek mi istedin?"
+
+#: ui/components/email-composer.slint
+msgid "It couldn't be added to the message."
+msgid_plural "They couldn't be added to the message."
+msgstr[0] "İletiye eklenemedi."
+msgstr[1] "İletiye eklenemedi."
+
+#: ui/components/email-composer.slint
+msgid "It couldn't be added to your message."
+msgstr "İletine eklenemedi."
 
 #: ui/components/email-composer.slint
 msgid "People see the subject first, in their list of mail."
@@ -7455,16 +8305,8 @@ msgid "Attach files…"
 msgstr "Dosya ekle…"
 
 #: ui/components/email-composer.slint
-msgid "Discard changes to this signature?"
-msgstr "Bu imzadaki değişiklikler atılsın mı?"
-
-#: ui/components/email-composer.slint
 msgid "Discard this draft?"
 msgstr "Bu taslak atılsın mı?"
-
-#: ui/components/email-composer.slint
-msgid "What you changed since it was last saved won't be kept."
-msgstr "Son kaydedilmesinden sonra yaptığın değişiklikler korunmayacak."
 
 #: ui/components/email-composer.slint
 msgid "The message and its attachments will be removed from this composer."
@@ -7648,6 +8490,26 @@ msgstr "Yazı tiplerini ara"
 #: ui/components/font-picker.slint
 msgid "No matching fonts"
 msgstr "Eşleşen yazı tipi yok"
+
+#: ui/components/gmail-app-password.slint
+msgid "Connect Gmail"
+msgstr "Gmail'i bağla"
+
+#: ui/components/gmail-app-password.slint
+msgid ""
+"Use an app password created in your Google Account. Keep your regular Google "
+"password private."
+msgstr ""
+"Google Hesabında oluşturduğun bir uygulama parolasını kullan. Normal Google "
+"parolanı gizli tut."
+
+#: ui/components/gmail-app-password.slint
+msgid "How to get an app password"
+msgstr "Uygulama parolası nasıl alınır"
+
+#: ui/components/gmail-app-password.slint
+msgid "Google app password"
+msgstr "Google uygulama parolası"
 
 #: ui/components/invitation-card.slint
 msgid "You sent this invitation"
@@ -7837,6 +8699,10 @@ msgid ""
 msgstr "Konuk listesinde değilsin, bu yüzden düzenleyen yanıtını saymayabilir."
 
 #: ui/components/invitation-card.slint
+msgid "{} isn't on the guest list, so the organizer may not count the answer."
+msgstr "{} konuk listesinde değil, bu yüzden düzenleyen yanıtı saymayabilir."
+
+#: ui/components/invitation-card.slint
 msgid "Not in your calendar yet. Answering adds it."
 msgstr "Henüz takviminde değil. Yanıt vermek onu ekler."
 
@@ -7849,6 +8715,10 @@ msgid "At the same time as {} and one other event"
 msgid_plural "At the same time as {} and {n} other events"
 msgstr[0] "{} ile ve bir başka etkinlikle aynı zamanda"
 msgstr[1] "{} ile ve {n} başka etkinlikle aynı zamanda"
+
+#: ui/components/invitation-card.slint
+msgid "You can't answer this invitation for {}."
+msgstr "{} adına bu daveti yanıtlayamazsın."
 
 #: ui/components/invitation-card.slint ui/dialogs/calendar-details-dialog.slint
 msgid "Accept"
@@ -7972,6 +8842,25 @@ msgctxt "Keyboard key"
 msgid "Print Screen"
 msgstr "Print Screen"
 
+#: ui/components/label-row.slint
+msgid "Smart category"
+msgstr "Akıllı kategori"
+
+#. A screen reader hears which file it is for.
+#: ui/components/label-row.slint ui/components/settings-components.slint
+#: ui/components/sidebar.slint ui/views/mail-list-pane.slint
+#: ui/views/transfers-page.slint
+msgid "{}, {}"
+msgstr "{}, {}"
+
+#: ui/components/label-row.slint ui/dialogs/shortcut-editor.slint
+msgid "Keyboard shortcut"
+msgstr "Klavye kısayolu"
+
+#: ui/components/label-row.slint ui/views/mail-reading-pane.slint
+msgid "Edit label"
+msgstr "Etiketi düzenle"
+
 #: ui/components/mail-security-fields.slint
 msgid "Manage trusted certificate"
 msgstr "Güvenilir sertifikayı yönet"
@@ -8090,6 +8979,35 @@ msgstr "Geçerli olanı korumak için boş bırak"
 msgid "Leave blank to use the account's"
 msgstr "Hesabınkini kullanmak için boş bırak"
 
+#: ui/components/mail-table.slint
+msgctxt "the head of a column in the mail list"
+msgid "{} column"
+msgstr "{} sütunu"
+
+#: ui/components/mail-table.slint ui/views/mail-list-pane.slint
+msgid "Columns"
+msgstr "Sütunlar"
+
+#: ui/components/mail-table.slint
+msgid "Move left"
+msgstr "Sola taşı"
+
+#: ui/components/mail-table.slint
+msgid "Move right"
+msgstr "Sağa taşı"
+
+#: ui/components/mail-table.slint
+msgid "Wider"
+msgstr "Daha geniş"
+
+#: ui/components/mail-table.slint
+msgid "Narrower"
+msgstr "Daha dar"
+
+#: ui/components/mail-table.slint
+msgid "Hide column"
+msgstr "Sütunu gizle"
+
 #: ui/components/notice-toast.slint
 msgid "Open draft"
 msgstr "Taslağı aç"
@@ -8098,6 +9016,11 @@ msgstr "Taslağı aç"
 #: ui/remote-images.slint
 msgid "Allow"
 msgstr "İzin ver"
+
+#: ui/components/notice-toast.slint ui/dialogs/import-dialog.slint
+#: ui/folder-visibility.slint
+msgid "Show"
+msgstr "Göster"
 
 #: ui/components/oauth-browser-help.slint
 msgid "Browser did not open — show sign-in help"
@@ -8175,6 +9098,10 @@ msgstr "{} · {} konumundan taşınır"
 #: ui/components/profile-controls.slint
 msgid "{} · in {}"
 msgstr "{} · {} içinde"
+
+#: ui/components/profile-controls.slint
+msgid "Choose a profile for {}"
+msgstr "{} için bir profil seçin"
 
 #: ui/components/profile-controls.slint
 msgid "Choose profile"
@@ -8470,7 +9397,7 @@ msgstr "bu koşullardan herhangi biri"
 msgid "New rule"
 msgstr "Yeni kural"
 
-#: ui/components/rule-editor.slint ui/dialogs/settings-dialog.slint
+#: ui/components/rule-editor.slint
 msgid "Edit rule"
 msgstr "Kuralı düzenle"
 
@@ -8717,10 +9644,6 @@ msgstr "veya"
 msgid "{0}, no shortcut"
 msgstr "{0}, kısayol yok"
 
-#: ui/components/settings-components.slint ui/views/mail-list-pane.slint
-msgid "{}, {}"
-msgstr "{}, {}"
-
 #: ui/components/settings-components.slint
 msgid "Change shortcut"
 msgstr "Kısayolu değiştir"
@@ -8740,6 +9663,22 @@ msgstr "{} öğesini varsayılana sıfırla"
 #: ui/components/sidebar-controls.slint ui/menu-bar.slint
 msgid "Mark all as read…"
 msgstr "Tümünü okundu olarak işaretle…"
+
+#: ui/components/sidebar-controls.slint
+msgid "Add to Favorites"
+msgstr "Sık kullanılanlara ekle"
+
+#: ui/components/sidebar-controls.slint
+msgid "Remove from Favorites"
+msgstr "Sık kullanılanlardan kaldır"
+
+#: ui/components/sidebar-controls.slint
+msgid "Move up"
+msgstr "Yukarı taşı"
+
+#: ui/components/sidebar-controls.slint
+msgid "Move down"
+msgstr "Aşağı taşı"
 
 #: ui/components/sidebar-controls.slint
 msgid "New subfolder"
@@ -8792,14 +9731,6 @@ msgstr "{} içindeki etiketi sil"
 #: ui/components/sidebar-controls.slint
 msgid "Edit saved search…"
 msgstr "Kayıtlı aramayı düzenle…"
-
-#: ui/components/sidebar-controls.slint
-msgid "Move up"
-msgstr "Yukarı taşı"
-
-#: ui/components/sidebar-controls.slint
-msgid "Move down"
-msgstr "Aşağı taşı"
 
 #: ui/components/sidebar-controls.slint
 msgid "Delete saved search…"
@@ -8876,6 +9807,17 @@ msgstr "Klasör veya etiket bul"
 msgid "Clear folder filter"
 msgstr "Klasör filtresini temizle"
 
+#: ui/components/sidebar.slint ui/dialogs/move-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/folder-visibility.slint
+#: ui/views/files-view.slint
+msgid "Folders"
+msgstr "Klasörler"
+
+#: ui/components/sidebar.slint
+msgctxt "favorite folders"
+msgid "Favorites"
+msgstr "Sık Kullanılanlar"
+
 #: ui/components/sidebar.slint ui/views/contacts-view.slint
 #: ui/views/files-view.slint
 msgid "ALL ACCOUNTS"
@@ -8885,7 +9827,8 @@ msgstr "TÜM HESAPLAR"
 msgid "All Inboxes"
 msgstr "Tüm Gelen Kutuları"
 
-#: ui/components/sidebar.slint ui/views/mail-reading-pane.slint
+#: ui/components/sidebar.slint ui/dialogs/settings-dialog.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Labels"
 msgstr "Etiketler"
 
@@ -9077,26 +10020,6 @@ msgid "Dark · Primary button text"
 msgstr "Koyu · Birincil düğme metni"
 
 #: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
-msgid "Theme"
-msgstr "Tema"
-
-#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
-msgid "Color scheme"
-msgstr "Renk şeması"
-
-#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
-msgid "System"
-msgstr "Sistem"
-
-#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
-msgid "Dark"
-msgstr "Koyu"
-
-#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
-msgid "Palette"
-msgstr "Palet"
-
-#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
 #: ui/menu-bar.slint
 msgid "Default"
 msgstr "Varsayılan"
@@ -9112,6 +10035,10 @@ msgstr "Özel"
 #: ui/components/theme-editor.slint
 msgid "Custom palette"
 msgstr "Özel palet"
+
+#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
+msgid "Dark"
+msgstr "Koyu"
 
 #: ui/components/theme-editor.slint
 msgid "Unsaved changes"
@@ -9141,6 +10068,22 @@ msgstr "Metin"
 msgid "Border"
 msgstr "Kenarlık"
 
+#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
+msgid "Theme"
+msgstr "Tema"
+
+#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
+msgid "Color scheme"
+msgstr "Renk şeması"
+
+#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
+msgid "System"
+msgstr "Sistem"
+
+#: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
+msgid "Palette"
+msgstr "Palet"
+
 #: ui/components/theme-editor.slint
 msgid "Checked text contrast meets 4.5:1 · minimum {}:1"
 msgstr "Kontrol edilen metin kontrastı 4.5:1 düzeyinde · en az {}:1"
@@ -9162,16 +10105,20 @@ msgid "Reset this palette"
 msgstr "Bu paleti sıfırla"
 
 #: ui/components/theme-editor.slint
-msgid "Revert"
-msgstr "Eski haline dön"
-
-#: ui/components/theme-editor.slint
 msgid "Save palette"
 msgstr "Paleti kaydet"
+
+#: ui/components/theme-editor.slint
+msgid "Revert"
+msgstr "Eski haline dön"
 
 #: ui/components/time-field.slint
 msgid "Enter a time such as {}"
 msgstr "{} gibi bir saat girin"
+
+#: ui/components/workspace-layout.slint
+msgid "Sidebar width"
+msgstr "Kenar çubuğu genişliği"
 
 #: ui/components/workspace-layout.slint
 msgid "Newest first"
@@ -9221,10 +10168,22 @@ msgstr "Sığdıracak şekilde yakınlaştır"
 msgid "Fit to width"
 msgstr "Genişliğe sığdır"
 
-#. The words on a scanner the app draws itself, as on iOS.
+#. The words on a scanner or a scan menu the app shows itself.
 #: ui/device-sync.slint
 msgid "Scan the QR code your other device shows."
 msgstr "Diğer cihazının gösterdiği QR kodunu tara."
+
+#: ui/device-sync.slint
+msgid "Scan QR code"
+msgstr "QR kodu tara"
+
+#: ui/device-sync.slint
+msgid "Take a photo"
+msgstr "Fotoğraf çek"
+
+#: ui/device-sync.slint
+msgid "Choose a picture"
+msgstr "Resim seç"
 
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "Unnamed device"
@@ -9441,10 +10400,6 @@ msgstr ""
 #: ui/device-sync.slint
 msgid "Enter code"
 msgstr "Kod gir"
-
-#: ui/device-sync.slint
-msgid "Scan QR code"
-msgstr "QR kodu tara"
 
 #: ui/device-sync.slint
 msgid "Show QR code"
@@ -9671,6 +10626,11 @@ msgstr ""
 "kullanın."
 
 #: ui/device-sync.slint
+msgid ""
+"There's no QR code in that picture. Try again with the whole code in view."
+msgstr "Bu resimde QR kodu yok. Kodun tamamı görünür şekilde tekrar dene."
+
+#: ui/device-sync.slint
 msgid "Code redeemed"
 msgstr "Kod kullanıldı"
 
@@ -9772,10 +10732,6 @@ msgstr ""
 #: ui/device-sync.slint
 msgid "Save as file"
 msgstr "Dosya olarak kaydet"
-
-#: ui/device-sync.slint
-msgid "Could not save the file: {}"
-msgstr "Dosya kaydedilemedi: {}"
 
 #: ui/device-sync.slint
 msgid "I saved it"
@@ -9984,6 +10940,10 @@ msgstr "Engelle"
 msgid "Join meeting"
 msgstr "Toplantıya katıl"
 
+#: ui/dialogs/calendar-details-dialog.slint
+msgid "COLOR"
+msgstr "RENK"
+
 #: ui/dialogs/calendar-details-dialog.slint ui/views/contacts-view.slint
 msgid "EMAIL"
 msgstr "E-POSTA"
@@ -10007,10 +10967,6 @@ msgid "Reminders are for every event in the series."
 msgstr "Hatırlatıcılar serideki her etkinlik için geçerlidir."
 
 #: ui/dialogs/calendar-details-dialog.slint
-msgid "MY RESPONSE"
-msgstr "YANITIM"
-
-#: ui/dialogs/calendar-details-dialog.slint
 msgid "Answer for only this event, or for every event in the series?"
 msgstr ""
 "Yalnızca bu etkinlik için mi, yoksa serideki her etkinlik için mi yanıt "
@@ -10025,6 +10981,14 @@ msgstr "Bu etkinlik"
 #: ui/dialogs/calendar-event-dialog.slint
 msgid "All events"
 msgstr "Tüm etkinlikler"
+
+#: ui/dialogs/calendar-details-dialog.slint
+msgid "RESPONSE"
+msgstr "YANIT"
+
+#: ui/dialogs/calendar-details-dialog.slint
+msgid "MY RESPONSE"
+msgstr "YANITIM"
 
 #: ui/dialogs/calendar-details-dialog.slint
 msgid "Close calendar details"
@@ -10049,6 +11013,11 @@ msgstr "Outlook"
 #: ui/dialogs/calendar-details-dialog.slint
 msgid "Local"
 msgstr "Yerel"
+
+#: ui/dialogs/calendar-details-dialog.slint
+msgctxt "a calendar on the web"
+msgid "Subscription"
+msgstr "Abonelik"
 
 #: ui/dialogs/calendar-details-dialog.slint
 msgid "CalDAV"
@@ -10157,6 +11126,10 @@ msgstr ""
 "açana kadar bekler."
 
 #: ui/dialogs/calendar-event-dialog.slint
+msgid "You don't have permission to invite people in this calendar."
+msgstr "Bu takvimde kişileri davet etme iznin yok."
+
+#: ui/dialogs/calendar-event-dialog.slint
 msgid "FROM"
 msgstr "BAŞLANGIÇ"
 
@@ -10229,21 +11202,100 @@ msgstr ""
 msgid "Events changed on their own keep those changes."
 msgstr "Kendiliğinden değişen etkinlikler bu değişiklikleri korur."
 
-#: ui/dialogs/calendar-event-dialog.slint
-msgid "Discard event changes?"
-msgstr "Etkinlik değişiklikleri atılsın mı?"
+#: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/contact-import-dialog.slint
+msgid "Importing…"
+msgstr "İçe aktarılıyor…"
 
-#: ui/dialogs/calendar-event-dialog.slint
-msgid "The event has not been saved."
-msgstr "Etkinlik kaydedilmedi."
+#: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/contact-import-dialog.slint ui/dialogs/import-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Import"
+msgstr "İçe aktar"
 
-#: ui/dialogs/calendar-event-dialog.slint
-msgid "Discard changes"
-msgstr "Değişiklikleri at"
+#: ui/dialogs/calendar-files-dialog.slint
+msgid "Exporting…"
+msgstr "Dışa aktarılıyor…"
 
-#: ui/dialogs/calendar-event-dialog.slint
-msgid "Keep editing"
-msgstr "Düzenlemeye devam et"
+#: ui/dialogs/calendar-files-dialog.slint ui/dialogs/settings-dialog.slint
+msgid "Export"
+msgstr "Dışa aktar"
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid "{n} event can't go to Outlook and stays on this device"
+msgid_plural "{n} events can't go to Outlook and stay on this device"
+msgstr[0] "{n} etkinlik Outlook'a gidemiyor ve bu cihazda kalıyor"
+msgstr[1] "{n} etkinlik Outlook'a gidemiyor ve bu cihazda kalıyor"
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid ""
+"Events the calendar already has stay as they are. Guests aren't imported, so "
+"nobody gets an email."
+msgstr ""
+"Takvimde zaten olan etkinlikler olduğu gibi kalır. Konuklar içe aktarılmaz, "
+"bu yüzden kimse e-posta almaz."
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid ""
+"This device has an Outlook calendar's events from about 3 months before you "
+"added it to about a year ahead. These are saved to an ICS file, with their "
+"guests and notes."
+msgstr ""
+"Bu cihazda bir Outlook takviminin, eklediğin tarihten yaklaşık 3 ay "
+"öncesinden yaklaşık bir yıl sonrasına kadarki etkinlikleri var. Bunlar, "
+"konukları ve notlarıyla birlikte bir ICS dosyasına kaydedilir."
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid ""
+"The events of this calendar are saved to an ICS file, with their guests and "
+"notes."
+msgstr ""
+"Bu takvimin etkinlikleri, konukları ve notlarıyla birlikte bir ICS dosyasına "
+"kaydedilir."
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Subscribe to a calendar"
+msgstr "Takvime abone ol"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Address, such as webcal://… or https://…"
+msgstr "Adres, örn. webcal://… veya https://…"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Public holidays in…"
+msgstr "Ülkelere göre resmî tatiller…"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Public holidays come from Google."
+msgstr "Resmî tatiller Google'dan gelir."
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Name (optional)"
+msgstr "Ad (isteğe bağlı)"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Username"
+msgstr "Kullanıcı adı"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/network.slint
+#: ui/views/onboarding-view.slint
+msgid "Password"
+msgstr "Parola"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Couldn't reach the calendar's server. Try again later."
+msgstr "Takvimin sunucusuna ulaşılamadı. Daha sonra yeniden dene."
+
+#: ui/dialogs/calendar-subscription-dialog.slint ui/link-services.slint
+msgid "Sign in"
+msgstr "Oturum aç"
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgctxt "a calendar on the web"
+msgid "Subscribe"
+msgstr "Abone ol"
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Copy the sign-in link and open it in your browser."
@@ -10342,7 +11394,7 @@ msgstr "Dizin aramasını etkinleştir"
 msgid "Write email"
 msgstr "E-posta yaz"
 
-#: ui/dialogs/company-directory-dialog.slint
+#: ui/dialogs/company-directory-dialog.slint ui/views/mail-reading-pane.slint
 msgid "Add to contacts"
 msgstr "Kişilere ekle"
 
@@ -10392,15 +11444,6 @@ msgstr "Yeni kişiler {} konumuna gider."
 msgid "New contacts are saved on this device."
 msgstr "Yeni kişiler bu cihaza kaydedilir."
 
-#: ui/dialogs/contact-import-dialog.slint
-msgid "Importing…"
-msgstr "İçe aktarılıyor…"
-
-#: ui/dialogs/contact-import-dialog.slint ui/dialogs/import-dialog.slint
-#: ui/dialogs/settings-dialog.slint
-msgid "Import"
-msgstr "İçe aktar"
-
 #: ui/dialogs/delete-question.slint
 msgid "Delete label?"
 msgstr "Etiket silinsin mi?"
@@ -10416,6 +11459,10 @@ msgstr "Takvim silinsin mi?"
 #: ui/dialogs/delete-question.slint
 msgid "Delete saved search?"
 msgstr "Kayıtlı arama silinsin mi?"
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete signature?"
+msgstr "İmza silinsin mi?"
 
 #: ui/dialogs/delete-question.slint
 msgid "Delete folder?"
@@ -10466,12 +11513,63 @@ msgid "“{}” leaves the sidebar. The mail it finds stays where it is."
 msgstr "“{}” kenar çubuğundan ayrılır. Bulduğu e-posta yerinde kalır."
 
 #: ui/dialogs/delete-question.slint
+msgid ""
+"“{}” will be deleted from this account. Messages you have already written "
+"keep it."
+msgstr "“{}” bu hesaptan silinecek. Zaten yazdığın iletilerde imza korunur."
+
+#: ui/dialogs/delete-question.slint
 msgid "Delete “{}” and its contents from this device? This can't be undone."
 msgstr "“{}” ve içeriği bu cihazdan silinsin mi? Bu işlem geri alınamaz."
 
 #: ui/dialogs/delete-question.slint
 msgid "Delete “{}” and its contents from the mail server?"
 msgstr "“{}” ve içeriği e-posta sunucusundan silinsin mi?"
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard event changes?"
+msgstr "Etkinlik değişiklikleri atılsın mı?"
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this contact?"
+msgstr "Bu kişideki değişiklikler atılsın mı?"
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this template?"
+msgstr "Bu şablondaki değişiklikler atılsın mı?"
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this profile?"
+msgstr "Bu profildeki değişiklikler atılsın mı?"
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this rule?"
+msgstr "Bu kuraldaki değişiklikler atılsın mı?"
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this signature?"
+msgstr "Bu imzadaki değişiklikler atılsın mı?"
+
+#: ui/dialogs/discard-question.slint
+msgid "The event has not been saved."
+msgstr "Etkinlik kaydedilmedi."
+
+#. An AI agent wrote the rule, and it is stored nowhere yet.
+#: ui/dialogs/discard-question.slint
+msgid "The rule has not been saved."
+msgstr "Kural kaydedilmedi."
+
+#: ui/dialogs/discard-question.slint
+msgid "What you changed since it was last saved won't be kept."
+msgstr "Son kaydedilmesinden sonra yaptığın değişiklikler korunmayacak."
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes"
+msgstr "Değişiklikleri at"
+
+#: ui/dialogs/discard-question.slint
+msgid "Keep editing"
+msgstr "Düzenlemeye devam et"
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Rename label"
@@ -10737,20 +11835,16 @@ msgstr[1] ""
 "kullandığı için içe aktarılmadı."
 
 #: ui/dialogs/import-dialog.slint
+msgid "Replies will come to this address, not to {}."
+msgstr "Yanıtlar {} adresine değil, bu adrese gelecek."
+
+#: ui/dialogs/import-dialog.slint
 msgid "A signature stored in a file outside the profile was not imported."
 msgstr "Profil dışındaki bir dosyada saklanan imza içe aktarılmadı."
 
 #: ui/dialogs/import-dialog.slint
-msgid "A signature larger than 32 KB was not imported."
-msgstr "32 KB'tan büyük bir imza içe aktarılmadı."
-
-#: ui/dialogs/import-dialog.slint
-msgid "The file could not be read: {}"
-msgstr "Dosya okunamadı: {}"
-
-#: ui/dialogs/import-dialog.slint
-msgid "The settings file is too large."
-msgstr "Ayar dosyası çok büyük."
+msgid "A signature larger than {} KiB was not imported."
+msgstr "{} KiB'tan büyük bir imza içe aktarılmadı."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -10803,6 +11897,14 @@ msgstr ""
 "klasörünü seçin."
 
 #: ui/dialogs/import-dialog.slint
+msgid ""
+"Accounts, signatures and templates were restored, but not all preferences: "
+"{}. Restore the same backup again to add the rest."
+msgstr ""
+"Hesaplar, imzalar ve şablonlar geri yüklendi ama bazı tercihler geri "
+"yüklenemedi: {}. Kalanını eklemek için aynı yedeği yeniden geri yükle."
+
+#: ui/dialogs/import-dialog.slint
 msgid "The backup could not be restored: {}"
 msgstr "Yedek geri yüklenemedi: {}"
 
@@ -10817,6 +11919,10 @@ msgstr ""
 #: ui/dialogs/import-dialog.slint
 msgid "Import failed: {}"
 msgstr "İçe aktarma başarısız oldu: {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Backup partly restored"
+msgstr "Yedek kısmen geri yüklendi"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Could not import accounts"
@@ -10897,6 +12003,10 @@ msgid "Choose file…"
 msgstr "Dosya seç…"
 
 #: ui/dialogs/import-dialog.slint
+msgid "Restore backup"
+msgstr "Yedeği geri yükle"
+
+#: ui/dialogs/import-dialog.slint
 msgid "Next"
 msgstr "İleri"
 
@@ -10919,12 +12029,20 @@ msgid "Choose accounts to import"
 msgstr "İçe aktarılacak hesapları seçin"
 
 #: ui/dialogs/import-dialog.slint
+msgid "Review outgoing mail"
+msgstr "Giden e-postaları gözden geçir"
+
+#: ui/dialogs/import-dialog.slint
 msgid "Choose mail to import"
 msgstr "İçe aktarılacak e-postayı seç"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Import stopped"
 msgstr "İçe aktarma durduruldu"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Backup restored"
+msgstr "Yedek geri yüklendi"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Import complete"
@@ -10994,6 +12112,104 @@ msgid "One message · {1} of {2}"
 msgid_plural "{0} messages · {1} of {2}"
 msgstr[0] "Bir ileti · {2} iletiden {1}"
 msgstr[1] "{0} ileti · {2} iletiden {1}"
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Review which sender addresses to import and where replies go. You can add "
+"others later in Settings → Accounts."
+msgstr ""
+"Hangi gönderen adreslerinin içe aktarılacağını ve yanıtların nereye "
+"gideceğini gözden geçir. Diğerlerini daha sonra Ayarlar → Hesaplar bölümünde "
+"ekleyebilirsin."
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Choose what to add automatically to mail you send. Copies you leave "
+"unchecked aren't restored."
+msgstr ""
+"Gönderdiğin e-postalara otomatik olarak nelerin ekleneceğini seç. "
+"İşaretlemediğin kopyalar geri yüklenmez."
+
+#: ui/dialogs/import-dialog.slint
+msgid "Choose what to add automatically to mail you send."
+msgstr "Gönderdiğin e-postalara otomatik olarak nelerin ekleneceğini seç."
+
+#: ui/dialogs/import-dialog.slint
+msgid "Send automatic copies from {}"
+msgstr "{} adresinden gönderilen e-postaların otomatik kopyalarını gönder"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Copies of every message"
+msgstr "Her iletinin kopyaları"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Copies when sending from {}"
+msgstr "{} adresinden gönderirken kopyalar"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Cc: {}"
+msgstr "Cc: {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Bcc: {}"
+msgstr "Bcc: {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Display name: {}"
+msgstr "Görünen ad: {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Otherwise mail is sent from {}"
+msgstr "Aksi halde e-postalar {} adresinden gönderilir"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} as the default sender for {1}"
+msgstr "{0} adresini {1} için varsayılan gönderen olarak kullan"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Import {0} as a sender for {1}"
+msgstr "{0} adresini {1} için gönderen olarak içe aktar"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Default sender: {}"
+msgstr "Varsayılan gönderen: {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Sender: {}"
+msgstr "Gönderen: {}"
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Signatures are saved even if you leave them off. Pictures and formatting "
+"don't show here."
+msgstr ""
+"İmzalar, işaretlemesen de kaydedilir. Resimler ve biçimlendirme burada "
+"gösterilmez."
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} for all messages from {1}"
+msgstr "{1} adresinden gönderilen tüm iletilerde {0} imzasını kullan"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} for new messages from {1}"
+msgstr "{1} adresinden gönderilen yeni iletilerde {0} imzasını kullan"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} for replies and forwards from {1}"
+msgstr ""
+"{1} adresinden gönderilen yanıtlarda ve iletmelerde {0} imzasını kullan"
+
+#: ui/dialogs/import-dialog.slint
+msgid "All messages"
+msgstr "Tüm iletiler"
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"This signature is too long to show in full. It will be saved, and you can "
+"turn it on in Settings → Accounts → Signatures."
+msgstr ""
+"Bu imza tamamı gösterilemeyecek kadar uzun. Kaydedilecek ve Ayarlar → "
+"Hesaplar → İmzalar bölümünde açabilirsin."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -11069,6 +12285,12 @@ msgid "No accounts were imported."
 msgstr "Hiçbir hesap içe aktarılmadı."
 
 #: ui/dialogs/import-dialog.slint
+msgid "One existing account kept its settings."
+msgid_plural "{n} existing accounts kept their settings."
+msgstr[0] "Mevcut bir hesap ayarlarını korudu."
+msgstr[1] "Mevcut {n} hesap ayarlarını korudu."
+
+#: ui/dialogs/import-dialog.slint
 msgid "One account was already in Flectar Mail and was left unchanged."
 msgid_plural ""
 "{n} accounts were already in Flectar Mail and were left unchanged."
@@ -11114,6 +12336,45 @@ msgstr ""
 "İçe aktarma durduruldu. Aynı e-postayı yeniden içe aktarmak kalanı ekler."
 
 #: ui/dialogs/import-dialog.slint
+msgid "Added one signature."
+msgid_plural "Added {n} signatures."
+msgstr[0] "Bir imza eklendi."
+msgstr[1] "{n} imza eklendi."
+
+#: ui/dialogs/import-dialog.slint
+msgid "Check one restored sender address in Settings before using it."
+msgid_plural ""
+"Check {n} restored sender addresses in Settings before using them."
+msgstr[0] ""
+"Geri yüklenen bir gönderen adresini kullanmadan önce Ayarlar'da kontrol et."
+msgstr[1] ""
+"Geri yüklenen {n} gönderen adresini kullanmadan önce Ayarlar'da kontrol et."
+
+#: ui/dialogs/import-dialog.slint
+msgid "Added one email template."
+msgid_plural "Added {n} email templates."
+msgstr[0] "Bir e-posta şablonu eklendi."
+msgstr[1] "{n} e-posta şablonu eklendi."
+
+#: ui/dialogs/import-dialog.slint
+msgid "One signature wasn't added because its account has 20 already."
+msgid_plural ""
+"{n} signatures weren't added because their accounts have 20 already."
+msgstr[0] "Hesabında zaten 20 imza olduğu için bir imza eklenmedi."
+msgstr[1] ""
+"Hesaplarının her birinde zaten 20 imza olduğu için {n} imza eklenmedi."
+
+#: ui/dialogs/import-dialog.slint
+msgid "One sender address wasn't added because its account has 1,000 already."
+msgid_plural ""
+"{n} sender addresses weren't added because their accounts have 1,000 already."
+msgstr[0] ""
+"Hesabında zaten 1.000 adres olduğu için bir gönderen adresi eklenmedi."
+msgstr[1] ""
+"Hesaplarının her birinde zaten 1.000 adres olduğu için {n} gönderen adresi "
+"eklenmedi."
+
+#: ui/dialogs/import-dialog.slint
 msgid "{} could not be imported: {}"
 msgstr "{} içe aktarılamadı: {}"
 
@@ -11125,12 +12386,8 @@ msgstr "{} içindeki bazı e-postalar okunamadı: {}"
 msgid "Importing mail… {}%"
 msgstr "E-posta içe aktarılıyor… %{}"
 
-#: ui/dialogs/import-dialog.slint ui/folder-visibility.slint
-msgid "Show"
-msgstr "Göster"
-
-#: ui/dialogs/import-dialog.slint ui/views/files-view.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/dialogs/import-dialog.slint ui/views/mail-reading-pane.slint
+#: ui/views/transfers-page.slint
 msgid "Dismiss"
 msgstr "Yoksay"
 
@@ -11209,14 +12466,10 @@ msgstr "Şuraya kopyala"
 msgid "Move to"
 msgstr "Şuraya taşı"
 
+#. Many folders are found by searching, as the Move to list finds them.
 #: ui/dialogs/move-dialog.slint ui/folder-visibility.slint
 msgid "Search folders"
 msgstr "Klasörlerde ara"
-
-#: ui/dialogs/move-dialog.slint ui/dialogs/settings-dialog.slint
-#: ui/folder-visibility.slint ui/views/files-view.slint
-msgid "Folders"
-msgstr "Klasörler"
 
 #: ui/dialogs/move-dialog.slint ui/folder-visibility.slint
 msgid "No matching folders"
@@ -11385,6 +12638,14 @@ msgid ""
 msgstr ""
 "Microsoft Entra'da Flectar Mail için yönlendirme URI'si http://localhost "
 "olan bir masaüstü uygulaması kaydet. İstemci gizli anahtarını boş bırak."
+
+#: ui/dialogs/oauth-setup-dialog.slint
+msgid ""
+"To connect your calendar, enable the Google Calendar API and the CalDAV API "
+"too."
+msgstr ""
+"Takvimini bağlamak için Google Calendar API'sini ve CalDAV API'sini de "
+"etkinleştir."
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid "Package name"
@@ -12102,6 +13363,10 @@ msgid "Add invitations to my calendar"
 msgstr "Davetiyeleri takvimime ekle"
 
 #: ui/dialogs/settings-dialog.slint
+msgid "subscribe calendar address webcal ics public holidays"
+msgstr "abone ol takvim adres webcal ics resmî tatiller"
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Remote images"
 msgstr "Uzak görseller"
 
@@ -12136,6 +13401,14 @@ msgstr "Yüklü yazı tipi"
 #: ui/dialogs/settings-dialog.slint
 msgid "Write in a new window"
 msgstr "Yeni pencerede yaz"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Reply under the open message"
+msgstr "Açık iletinin altında yanıtla"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Format Markdown as you type"
+msgstr "Yazarken Markdown biçimlendir"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "spelling spell check dictionary misspelled words"
@@ -12208,6 +13481,10 @@ msgstr "Arka planda çalışmayı sürdür"
 #: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/shortcuts.slint
 msgid "Quit Flectar Mail"
 msgstr "Flectar Mail'den çık"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Hide Dock icon in the background"
+msgstr "Arka planda Dock simgesini gizle"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Start automatically"
@@ -12309,11 +13586,11 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
-"translation translate languages foreign deepl libretranslate ai model ollama "
-"lm studio always never"
+"translation translate languages foreign deepl google microsoft azure "
+"libretranslate ai model ollama lm studio always never"
 msgstr ""
-"çeviri çevir diller yabancı deepl libretranslate ai model ollama lm studio "
-"her zaman asla"
+"çeviri çevir diller yabancı deepl google microsoft azure libretranslate ai "
+"model ollama lm studio her zaman asla"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12736,6 +14013,26 @@ msgstr ""
 "açılır, böylece e-postanız görünür kalır."
 
 #: ui/dialogs/settings-dialog.slint
+msgid "A field below the message takes a short reply and sends it."
+msgstr "İletinin altındaki bir alan kısa bir yanıt alır ve gönderir."
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"In replies and forwards, shows a button next to Send that also archives the "
+"conversation."
+msgstr ""
+"Yanıtlarda ve iletilen iletilerde, Gönder düğmesinin yanında görüşmeyi de "
+"arşivleyen bir düğme gösterir."
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Turns marks such as **bold**, # Heading and [text](link) into formatting "
+"while you write."
+msgstr ""
+"Sen yazarken **kalın**, # Başlık ve [metin](bağlantı) gibi işaretleri "
+"biçimlendirmeye dönüştürür."
+
+#: ui/dialogs/settings-dialog.slint
 msgid ""
 "Add a language in Windows Settings, under Time & language, to check spelling."
 msgstr ""
@@ -12834,6 +14131,14 @@ msgid ""
 msgstr ""
 "Pencereyi kapatmak, posta eşitlenmeye devam ederken Flectar Mail'i gizler. "
 "Pencereyi geri getirmek için Flectar Mail'i yeniden açın."
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Removes Flectar Mail from the Dock and app switcher while its windows are "
+"closed. Requires the menu bar icon."
+msgstr ""
+"Pencereleri kapalıyken Flectar Mail'i Dock'tan ve uygulama değiştiriciden "
+"kaldırır. Menü çubuğu simgesi gerekir."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -13247,14 +14552,14 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Empty Junk"
-msgstr "İstenmeyenleri Boşalt"
+msgstr "Spam'i Boşalt"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Deletes mail for good once it has been in Junk this long. Starred mail stays."
 msgstr ""
-"İstenmeyenler'de bu kadar süre kalan e-postayı kalıcı olarak siler. Yıldızlı "
-"e-posta kalır."
+"Spam'de bu kadar süre kalan e-postayı kalıcı olarak siler. Yıldızlı e-posta "
+"kalır."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -13264,6 +14569,14 @@ msgstr ""
 "Flectar Mail, açıkken onları boşaltır; e-postanın her klasöre ne zaman "
 "girdiğinden sayar. Gmail ve Outlook.com her ikisini de 30 gün sonra "
 "kendileri boşaltır."
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Old mail stays in Trash and Junk of {}: the mail server can't delete single "
+"messages."
+msgstr ""
+"{} için eski e-postalar Çöp Kutusu ve Spam klasörlerinde kalır: e-posta "
+"sunucusu iletileri tek tek silemiyor."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -13306,16 +14619,16 @@ msgid "Delete profile"
 msgstr "Profili sil"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "For Gmail with an app password, use Add mail account."
-msgstr "Uygulama parolalı Gmail için E-posta hesabı ekle'yi kullanın."
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Add mail account"
 msgstr "E-posta hesabı ekle"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Cancel sign-in"
 msgstr "Oturum açmayı iptal et"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Mail synchronization error: {}"
+msgstr "E-posta eşitleme hatası: {}"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Couldn't check mail · Retrying automatically"
@@ -13389,10 +14702,6 @@ msgstr "Hesap ayarlarını gizle"
 #: ui/dialogs/settings-dialog.slint
 msgid "Show account settings"
 msgstr "Hesap ayarlarını göster"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Mail synchronization error: {}"
-msgstr "E-posta eşitleme hatası: {}"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Signatures"
@@ -13487,6 +14796,18 @@ msgstr "Hesap yalnızca sen istediğinde denetlediğinde kapalıdır."
 #: ui/dialogs/settings-dialog.slint
 msgid "The server tells Flectar Mail of new mail as soon as it arrives."
 msgstr "Sunucu, yeni e-postayı gelir gelmez Flectar Mail'e bildirir."
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"With this switch off, the account's mail still arrives but counts only in "
+"the sidebar."
+msgstr ""
+"Bu seçenek kapalıyken hesabın e-postaları gelmeye devam eder, ancak "
+"okunmamış sayısı yalnızca kenar çubuğunda görünür."
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Notifications are off for all accounts."
+msgstr "Bildirimler tüm hesaplar için kapalı."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Server timeout"
@@ -13622,7 +14943,7 @@ msgstr "Outlook Kişileri"
 msgid "Google Contacts"
 msgstr "Google Kişiler"
 
-#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/views/files-view.slint
 msgid "Disconnect"
 msgstr "Bağlantıyı kes"
 
@@ -13801,15 +15122,12 @@ msgstr[1] ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
-"Passwords and OAuth tokens stay in the system keyring. A restored device "
-"asks you to sign in securely."
+"The backup is unencrypted and includes signatures, sender addresses and "
+"email templates. Passwords and OAuth tokens stay in the system keyring."
 msgstr ""
-"Parolalar ve OAuth belirteçleri sistem anahtarlığında kalır. Geri yüklenen "
-"bir cihaz sizden güvenli oturum açmanızı ister."
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Export"
-msgstr "Dışa aktar"
+"Yedek şifrelenmemiştir ve imzaları, gönderen adreslerini ve e-posta "
+"şablonlarını içerir. Parolalar ve OAuth belirteçleri sistem anahtarlığında "
+"kalır."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Delete all local data"
@@ -13973,10 +15291,6 @@ msgid "It asks GitHub, without any account or mail details."
 msgstr "GitHub'a, hiçbir hesap ya da e-posta bilgisi olmadan sorar."
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Check now"
-msgstr "Şimdi denetle"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Credits"
 msgstr "Emeği geçenler"
 
@@ -13991,6 +15305,10 @@ msgstr "Flectar"
 #: ui/dialogs/settings-dialog.slint
 msgid "Company website"
 msgstr "Şirket web sitesi"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Contact us"
+msgstr "Bize ulaş"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Open-source contributors"
@@ -14081,10 +15399,6 @@ msgstr ""
 "takvimin kendi adresini gir."
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Username"
-msgstr "Kullanıcı adı"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Usually your email address"
 msgstr "Genellikle e-posta adresiniz"
 
@@ -14145,11 +15459,6 @@ msgstr "E-posta adresi veya DOMAIN\\name"
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Password, app password, or API token"
 msgstr "Parola, uygulama parolası veya API belirteci"
-
-#: ui/dialogs/settings-dialog.slint ui/network.slint
-#: ui/views/onboarding-view.slint
-msgid "Password"
-msgstr "Parola"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Password or app password"
@@ -14268,30 +15577,6 @@ msgstr "Profili kaydet"
 #: ui/dialogs/settings-dialog.slint
 msgid "Could not save this profile. Check the name and try again."
 msgstr "Bu profil kaydedilemedi. Adı kontrol edip tekrar deneyin."
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Choose a profile for {}"
-msgstr "{} için bir profil seçin"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Folders of {}"
-msgstr "{} klasörleri"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Shortcut for {}"
-msgstr "{} için kısayol"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Special folders of {}"
-msgstr "{} hesabının özel klasörleri"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Address books of {}"
-msgstr "{} adres defterleri"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Calendars of {}"
-msgstr "{} takvimleri"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Delete all local data?"
@@ -14414,6 +15699,14 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid "Messages on the mail server will not be deleted."
 msgstr "E-posta sunucusundaki iletiler silinmez."
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Drafts that are only on this device and messages waiting to be sent will be "
+"deleted."
+msgstr ""
+"Yalnızca bu cihazda olan taslaklar ve gönderilmeyi bekleyen iletiler "
+"silinecek."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Remove account"
@@ -14541,15 +15834,6 @@ msgstr ""
 "Gmail'in bu cihazda oturum açması için uygulama anahtarlarınız gerekir. "
 "Oturum açmak için kaydedin."
 
-#: ui/dialogs/settings-dialog.slint
-msgid ""
-"Gmail can’t sign in with Google in this copy of the app. To use this account "
-"here, remove it and add it again with a Google app password."
-msgstr ""
-"Bu uygulama kopyasında Gmail Google ile oturum açamaz. Bu hesabı burada "
-"kullanmak için hesabı kaldırın ve bir Google uygulama parolasıyla yeniden "
-"ekleyin."
-
 #: ui/dialogs/shortcut-editor.slint
 msgid "Remove {0}"
 msgstr "{0} öğesini kaldır"
@@ -14573,6 +15857,10 @@ msgstr "Bu tuş listelerde ve metinde gezinir. Ctrl veya Alt ile dene."
 #: ui/dialogs/shortcut-editor.slint
 msgid "Text fields copy, cut, paste and select all with this key."
 msgstr "Metin alanları bu tuşla kopyalar, keser, yapıştırır ve tümünü seçer."
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "This key already does something while you write a message."
+msgstr "Bu tuşun ileti yazarken zaten bir işlevi var."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid ""
@@ -14626,8 +15914,8 @@ msgid "The system uses this key."
 msgstr "Bu tuşu sistem kullanıyor."
 
 #: ui/dialogs/shortcut-editor.slint
-msgid "Keyboard shortcut"
-msgstr "Klavye kısayolu"
+msgid "Shortcut for {}"
+msgstr "{} için kısayol"
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Press the keys for {0}"
@@ -15486,16 +16774,20 @@ msgstr "İptal edildi"
 
 #: ui/file-words.slint
 msgctxt ""
-"a change to stored files in the list of transfers: its number, what it is, "
-"the file, and where it stands"
-msgid "#{0} · {1} · {2} · {3}"
-msgstr "#{0} · {1} · {2} · {3}"
+"a change to stored files in the list of transfers: what it is, the folder, "
+"and where it stands"
+msgid "{0} · {1} · {2}"
+msgstr "{0} · {1} · {2}"
 
 #: ui/file-words.slint
 msgctxt ""
 "a change's line in the list of transfers, then how much of it was sent"
 msgid "{0} · {1}"
 msgstr "{0} – {1}"
+
+#: ui/folder-roles.slint
+msgid "Special folders of {}"
+msgstr "{} hesabının özel klasörleri"
 
 #: ui/folder-roles.slint
 msgid ""
@@ -15508,6 +16800,10 @@ msgstr ""
 #: ui/folder-roles.slint ui/folder-visibility.slint
 msgid "Reading the folders…"
 msgstr "Klasörler okunuyor…"
+
+#: ui/folder-visibility.slint
+msgid "Folders of {}"
+msgstr "{} klasörleri"
 
 #: ui/folder-visibility.slint
 msgid ""
@@ -15557,7 +16853,7 @@ msgstr "Aç: {} ({})"
 msgid "Stop turning on {} ({})"
 msgstr "{} ({}) açmayı bırak"
 
-#: ui/link-services.slint
+#: ui/link-services.slint ui/views/files-view.slint
 msgid "Finish signing in in your browser."
 msgstr "Oturum açmayı tarayıcında tamamla."
 
@@ -15572,10 +16868,6 @@ msgstr "cloud.example.com gibi bir sunucu adresi"
 #: ui/link-services.slint
 msgid "Name you sign in with"
 msgstr "Oturum açarken kullandığın ad"
-
-#: ui/link-services.slint
-msgid "Sign in"
-msgstr "Oturum aç"
 
 #: ui/link-services.slint
 msgid "Sign in in the browser"
@@ -15618,13 +16910,82 @@ msgstr ""
 "Her Nextcloud ya da ownCloud bağlantısının kendi parolası olur; ileti bu "
 "parolayı dışarıda bırakır, böylece sen onu başka bir yolla iletirsin."
 
+#: ui/list-columns.slint ui/views/mail-list-pane.slint
+msgctxt "state of one message"
+msgid "Unread"
+msgstr "Okunmamış"
+
+#: ui/list-columns.slint ui/mailbox-words.slint ui/views/mail-list-pane.slint
+msgid "Starred"
+msgstr "Yıldızlı"
+
+#: ui/list-columns.slint ui/views/mail-list-pane.slint
+msgid "Has attachments"
+msgstr "Ek içeriyor"
+
+#: ui/list-columns.slint
+msgctxt "a column and what it says"
+msgid "{}: {}"
+msgstr "{}: {}"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Star"
+msgstr "Yıldız"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Importance"
+msgstr "Önem"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Attachments"
+msgstr "Ekler"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Sender"
+msgstr "Gönderen"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Recipient"
+msgstr "Alıcı"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Subject"
+msgstr "Konu"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Date"
+msgstr "Tarih"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Size"
+msgstr "Boyut"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Account"
+msgstr "Hesap"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Folder"
+msgstr "Klasör"
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Labels"
+msgstr "Etiketler"
+
 #: ui/mailbox-words.slint
 msgid "Inbox"
 msgstr "Gelen Kutusu"
-
-#: ui/mailbox-words.slint ui/views/mail-list-pane.slint
-msgid "Starred"
-msgstr "Yıldızlı"
 
 #: ui/mailbox-words.slint
 msgctxt "mailbox"
@@ -15745,6 +17106,11 @@ msgstr "Yeni pencerede aç"
 msgid "Close window"
 msgstr "Pencereyi kapat"
 
+#: ui/menu-bar.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Save as .eml…"
+msgstr ".eml olarak kaydet…"
+
 #: ui/menu-bar.slint
 msgid "Print…"
 msgstr "Yazdır…"
@@ -15753,10 +17119,6 @@ msgstr "Yazdır…"
 msgctxt "menu in a Mac's menu bar"
 msgid "Edit"
 msgstr "Düzen"
-
-#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-reading-pane.slint
-msgid "Find in message"
-msgstr "İletide bul"
 
 #: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
 msgid "Search mail"
@@ -15797,6 +17159,14 @@ msgstr "Posta kutusu"
 msgctxt "menu in a Mac's menu bar"
 msgid "Message"
 msgstr "İleti"
+
+#: ui/menu-bar.slint ui/quick-reply.slint ui/views/mail-reading-pane.slint
+msgid "Continue editing"
+msgstr "Düzenlemeye devam et"
+
+#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-reading-pane.slint
+msgid "Reply to list"
+msgstr "Listeye yanıtla"
 
 #: ui/menu-bar.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
@@ -15842,6 +17212,11 @@ msgstr "Tümünü öne getir"
 msgctxt "menu in a Mac's menu bar"
 msgid "Help"
 msgstr "Yardım"
+
+#. {} is one or more email addresses, separated by commas.
+#: ui/models.slint ui/views/mail-reading-pane.slint
+msgid "Reply to {}"
+msgstr "{} adresine yanıtla"
 
 #: ui/network.slint
 msgid "Kind of proxy"
@@ -16110,6 +17485,14 @@ msgstr ""
 "destekliyor ve bunun için onlara izin verdin. Bağlantılar güncel "
 "şifrelemenin bazı korumaları olmadan şifreli kalır."
 
+#: ui/quick-reply.slint
+msgid "Your reply"
+msgstr "Yanıtın"
+
+#: ui/quick-reply.slint
+msgid "Write a reply"
+msgstr "Bir yanıt yaz"
+
 #: ui/read-receipts.slint
 msgid "{} asked to be notified when you read this message."
 msgstr "{} bu iletiyi okuduğunda haber verilmesini istedi."
@@ -16207,10 +17590,6 @@ msgid ""
 msgstr ""
 "İzin verilen gönderenler tüm hesaplarında geçerlidir ve bir etki alanı "
 "oradaki her adrese izin verir."
-
-#: ui/remote-images.slint ui/shared-mailboxes.slint
-msgid "Add"
-msgstr "Ekle"
 
 #: ui/remote-images.slint
 msgid ""
@@ -16319,6 +17698,14 @@ msgid "Check every account for new mail"
 msgstr "Tüm hesapları yeni e-posta için denetle"
 
 #: ui/shortcuts.slint
+msgid "Add or remove label {}"
+msgstr "{} etiketini ekle veya kaldır"
+
+#: ui/shortcuts.slint
+msgid "Remove all labels"
+msgstr "Tüm etiketleri kaldır"
+
+#: ui/shortcuts.slint
 msgid "Previous message"
 msgstr "Önceki ileti"
 
@@ -16339,8 +17726,12 @@ msgid "Select message"
 msgstr "İletiyi seç"
 
 #: ui/shortcuts.slint
-msgid "Switch between list and message"
-msgstr "Liste ile ileti arasında geçiş yap"
+msgid "Go to next pane"
+msgstr "Sonraki bölmeye git"
+
+#: ui/shortcuts.slint
+msgid "Go to previous pane"
+msgstr "Önceki bölmeye git"
 
 #: ui/shortcuts.slint
 msgid "Reset zoom"
@@ -16382,6 +17773,10 @@ msgstr "Bu ileti çevrilmek için çok uzun."
 #: ui/translation.slint
 msgid "This message is already in {}."
 msgstr "Bu ileti zaten {} dilinde."
+
+#: ui/translation.slint
+msgid "Parts of this message weren't translated."
+msgstr "Bu iletinin bazı bölümleri çevrilmedi."
 
 #: ui/translation.slint
 msgid "The text changed while it was being translated. Translate it again."
@@ -16437,13 +17832,13 @@ msgstr "Çeviri ayarları…"
 
 #: ui/translation.slint
 msgid ""
-"Translate messages in other languages with a service you choose. Nothing is "
-"sent until you translate a message, or ask for a language to be translated "
-"always."
+"Translate messages in other languages with a service you choose. None of "
+"your mail is sent until you translate a message, or ask for a language to be "
+"translated always."
 msgstr ""
 "Diğer dillerdeki iletileri, seçtiğin bir hizmetle çevir. Bir iletiyi "
-"çevirene ya da bir dili her zaman çevrilmesini isteyene kadar hiçbir şey "
-"gönderilmez."
+"çevirene veya bir dilin her zaman çevrilmesini isteyene kadar e-"
+"postalarından hiçbiri gönderilmez."
 
 #: ui/translation.slint
 msgid "Service"
@@ -16468,6 +17863,24 @@ msgstr ""
 
 #: ui/translation.slint
 msgid ""
+"Microsoft Translator translates with your Azure Translator key and receives "
+"the text you translate. It doesn't store the text or use it for training."
+msgstr ""
+"Microsoft Translator, Azure Translator anahtarınla çeviri yapar ve "
+"çevirdiğin metni alır. Metni saklamaz veya eğitim için kullanmaz."
+
+#: ui/translation.slint
+msgid ""
+"Google Translate works with your Cloud Translation API key and receives the "
+"text you translate. Google holds it in memory only while it translates, and "
+"doesn't share it or use it for training."
+msgstr ""
+"Google Translate, Cloud Translation API anahtarınla çalışır ve çevirdiğin "
+"metni alır. Google bunu yalnızca çeviri sırasında bellekte tutar; paylaşmaz "
+"veya eğitim için kullanmaz."
+
+#: ui/translation.slint
+msgid ""
 "Your LibreTranslate server, or libretranslate.com with a key, receives the "
 "text you translate."
 msgstr ""
@@ -16487,12 +17900,16 @@ msgid "Messages aren't translated."
 msgstr "İletiler çevrilmiyor."
 
 #: ui/translation.slint
-msgid "None"
-msgstr "Yok"
+msgid "Google Translate"
+msgstr "Google Translate"
 
 #: ui/translation.slint
 msgid "AI model"
 msgstr "AI modeli"
+
+#: ui/translation.slint
+msgid "Region, if your resource is regional"
+msgstr "Bölge, kaynağın bölgesel ise"
 
 #: ui/translation.slint
 msgid "Translates with {} on {}."
@@ -16513,6 +17930,10 @@ msgstr "Hizmet denetleniyor…"
 #: ui/translation.slint
 msgid "The service is ready."
 msgstr "Hizmet hazır."
+
+#: ui/translation.slint
+msgid "The translation service didn't accept the key or the region."
+msgstr "Çeviri hizmeti anahtarı veya bölgeyi kabul etmedi."
 
 #: ui/translation.slint
 msgid "The language translations are written in."
@@ -16657,14 +18078,6 @@ msgid "Add to favorites"
 msgstr "Sık kullanılanlara ekle"
 
 #: ui/views/contacts-view.slint
-msgid "Remove this suggestion?"
-msgstr "Bu öneri kaldırılsın mı?"
-
-#: ui/views/contacts-view.slint
-msgid "Delete this contact?"
-msgstr "Bu kişi silinsin mi?"
-
-#: ui/views/contacts-view.slint
 msgid "Remove suggestion"
 msgstr "Öneriyi kaldır"
 
@@ -16719,12 +18132,42 @@ msgid "Keep server version"
 msgstr "Sunucudaki sürümü tut"
 
 #: ui/views/contacts-view.slint
+msgid "LAST NAME"
+msgstr "SOYAD"
+
+#: ui/views/contacts-view.slint
+msgid "FIRST NAME"
+msgstr "AD"
+
+#: ui/views/contacts-view.slint
+msgid "MIDDLE NAME"
+msgstr "İKİNCİ AD"
+
+#: ui/views/contacts-view.slint
+msgid "SECOND LAST NAME"
+msgstr "İKİNCİ SOYAD"
+
+#. What comes before a person's name, such as "Dr."
+#: ui/views/contacts-view.slint
+msgid "PREFIX"
+msgstr "ÖN EK"
+
+#. What comes after a person's name, such as "Jr."
+#: ui/views/contacts-view.slint
+msgid "SUFFIX"
+msgstr "SON EK"
+
+#: ui/views/contacts-view.slint
 msgid "NAME"
 msgstr "AD"
 
 #: ui/views/contacts-view.slint
 msgid "Full name"
 msgstr "Tam ad"
+
+#: ui/views/contacts-view.slint
+msgid "More name fields"
+msgstr "Daha fazla ad alanı"
 
 #: ui/views/contacts-view.slint
 msgid "Label"
@@ -16834,6 +18277,7 @@ msgstr "E-posta ekleri"
 msgid "Connect storage"
 msgstr "Depolama bağla"
 
+#. A mailbox shared with the account has no OneDrive.
 #: ui/views/files-view.slint
 msgid "Server storage"
 msgstr "Sunucu depolaması"
@@ -16895,8 +18339,16 @@ msgid "Upload a file or create a folder to get started."
 msgstr "Başlamak için bir dosya karşıya yükleyin veya bir klasör oluşturun."
 
 #: ui/views/files-view.slint
+msgid "Connect OneDrive to browse and manage your files."
+msgstr "Dosyalarına göz atmak ve onları yönetmek için OneDrive'ı bağla."
+
+#: ui/views/files-view.slint
 msgid "Select an account and connect its storage."
 msgstr "Bir hesap seçin ve depolamasını bağlayın."
+
+#: ui/views/files-view.slint
+msgid "Connect OneDrive"
+msgstr "OneDrive'ı bağla"
 
 #: ui/views/files-view.slint
 msgid "Upload or create a folder"
@@ -16910,7 +18362,7 @@ msgstr "Daha fazla yükle"
 msgid "File list width"
 msgstr "Dosya listesi genişliği"
 
-#: ui/views/files-view.slint
+#: ui/views/files-view.slint ui/views/transfers-page.slint
 msgid "Back to files"
 msgstr "Dosyalara dön"
 
@@ -16942,6 +18394,22 @@ msgstr "Görseller ve metinler burada görünür. Diğer biçimler indirilebilir
 #: ui/views/files-view.slint
 msgid "Clear displayed activity"
 msgstr "Gösterilen etkinliği temizle"
+
+#: ui/views/files-view.slint
+msgid "This deletes the shortcut “{}”. What it leads to stays."
+msgstr "Bu, “{}” kısayolunu siler. İşaret ettiği öğe kalır."
+
+#: ui/views/files-view.slint
+msgid ""
+"This deletes “{}” from a folder shared with you. Only its owner may be able "
+"to restore it."
+msgstr ""
+"Bu, seninle paylaşılan bir klasörden “{}” öğesini siler. Belki yalnızca "
+"sahibi geri yükleyebilir."
+
+#: ui/views/files-view.slint
+msgid "“{}” moves to the OneDrive recycle bin."
+msgstr "“{}” OneDrive geri dönüşüm kutusuna taşınır."
 
 #: ui/views/files-view.slint
 msgid ""
@@ -17054,6 +18522,14 @@ msgstr ""
 #: ui/views/files-view.slint
 msgid "Destination folder"
 msgstr "Hedef klasör"
+
+#: ui/views/files-view.slint
+msgid ""
+"Enter an email address to invite someone. Without one, you get a link that "
+"anyone can open without signing in until you remove it."
+msgstr ""
+"Birini davet etmek için bir e-posta adresi gir. Adres girmezsen, sen "
+"kaldırana kadar herkesin oturum açmadan açabileceği bir bağlantı alırsın."
 
 #: ui/views/files-view.slint
 msgid "Enter the recipient’s principal URL on this server."
@@ -17176,6 +18652,10 @@ msgid "Subscription changes are unavailable on this server version."
 msgstr "Abonelik değişiklikleri bu sunucu sürümünde kullanılamıyor."
 
 #: ui/views/files-view.slint
+msgid "Create link"
+msgstr "Bağlantı oluştur"
+
+#: ui/views/files-view.slint
 msgid "Uses the selected account’s saved credentials."
 msgstr "Seçili hesabın kayıtlı kimlik bilgilerini kullanır."
 
@@ -17184,24 +18664,16 @@ msgid "Storage URL"
 msgstr "Depolama URL'si"
 
 #: ui/views/files-view.slint
-msgid "Transfers and operations"
-msgstr "Aktarımlar ve işlemler"
+msgid "Disconnect OneDrive?"
+msgstr "OneDrive bağlantısı kesilsin mi?"
 
 #: ui/views/files-view.slint
-msgid ""
-"Interrupted changes need review before retrying. Refresh storage and inspect "
-"the destination first."
-msgstr ""
-"Kesintiye uğrayan değişikliklerin yeniden denenmeden önce incelenmesi "
-"gerekir. Önce depolamayı yenileyin ve hedefi inceleyin."
-
-#: ui/views/files-view.slint
-msgid "Resume"
-msgstr "Sürdür"
-
-#: ui/views/files-view.slint
-msgid "Reviewed as completed"
-msgstr "Tamamlandı olarak incelendi"
+msgid "One waiting change will be dropped. Nothing changes in OneDrive."
+msgid_plural "{} waiting changes will be dropped. Nothing changes in OneDrive."
+msgstr[0] ""
+"Bekleyen bir değişiklik iptal edilecek. OneDrive'da hiçbir şey değişmez."
+msgstr[1] ""
+"Bekleyen {} değişiklik iptal edilecek. OneDrive'da hiçbir şey değişmez."
 
 #: ui/views/mail-list-pane.slint
 msgid "Copied verification code {}"
@@ -17296,10 +18768,6 @@ msgid "Unread"
 msgstr "Okunmamış"
 
 #: ui/views/mail-list-pane.slint
-msgid "Has attachments"
-msgstr "Ek içeriyor"
-
-#: ui/views/mail-list-pane.slint
 msgid "Show folders"
 msgstr "Klasörleri göster"
 
@@ -17310,6 +18778,18 @@ msgstr "Klasörleri gizle"
 #: ui/views/mail-list-pane.slint
 msgid "An account can't check mail"
 msgstr "Bir hesap e-postayı denetleyemiyor"
+
+#: ui/views/mail-list-pane.slint
+msgid "Show as table"
+msgstr "Tablo olarak göster"
+
+#: ui/views/mail-list-pane.slint
+msgid "Needs a wider window"
+msgstr "Daha geniş bir pencere gerekiyor"
+
+#: ui/views/mail-list-pane.slint
+msgid "Show every folder like this"
+msgstr "Her klasörü böyle göster"
 
 #: ui/views/mail-list-pane.slint
 msgid "Filter and sort mail"
@@ -17347,11 +18827,13 @@ msgstr "Yeni sekmelerde aç"
 msgid "Open in new tab"
 msgstr "Yeni sekmede aç"
 
-#. Read out first for an unread message, as its dot comes first in the row.
-#: ui/views/mail-list-pane.slint
-msgctxt "state of one message"
-msgid "Unread"
-msgstr "Okunmamış"
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Stop ignoring conversation"
+msgstr "Görüşmeyi yoksaymayı bırak"
+
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Ignore conversation"
+msgstr "Görüşmeyi yoksay"
 
 #: ui/views/mail-list-pane.slint
 msgid "Profile: {}"
@@ -17372,6 +18854,11 @@ msgstr "Yanıtlandı"
 #: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "No reply yet"
 msgstr "Henüz yanıt yok"
+
+#: ui/views/mail-list-pane.slint
+msgctxt "conversation"
+msgid "Ignored"
+msgstr "Yoksayıldı"
 
 #: ui/views/mail-list-pane.slint
 msgid "{} messages in this conversation"
@@ -17409,6 +18896,18 @@ msgstr "Bu cihazda eşleşen e-posta yok."
 msgid "Rendering message…"
 msgstr "İleti görüntüleniyor…"
 
+#: ui/views/mail-reading-pane.slint
+msgid "Open in contacts"
+msgstr "Kişilerde aç"
+
+#: ui/views/mail-reading-pane.slint
+msgid "Copy email address"
+msgstr "E-posta adresini kopyala"
+
+#: ui/views/mail-reading-pane.slint
+msgid "Copy name and email address"
+msgstr "Adı ve e-posta adresini kopyala"
+
 #. A label: the addresses Reply sends an answer to.
 #: ui/views/mail-reading-pane.slint
 msgid "Reply to"
@@ -17421,6 +18920,11 @@ msgstr "Gönderen: {}"
 #: ui/views/mail-reading-pane.slint
 msgid "You"
 msgstr "Siz"
+
+#. On the card of a message that was written and not sent.
+#: ui/views/mail-reading-pane.slint
+msgid "Draft"
+msgstr "Taslak"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Show who it was sent to"
@@ -17456,34 +18960,16 @@ msgstr ""
 
 #. {} is one or more email addresses, separated by commas.
 #: ui/views/mail-reading-pane.slint
-msgid "Replies go to {}"
-msgstr "Yanıtlar {} adresine gider"
-
-#. {} is one or more email addresses, separated by commas.
-#: ui/views/mail-reading-pane.slint
 msgid "Replies go to another domain: {}"
 msgstr "Yanıtlar başka bir etki alanına gidiyor: {}"
-
-#. {} is one or more email addresses, separated by commas.
-#: ui/views/mail-reading-pane.slint
-msgid "Reply to {}"
-msgstr "{} adresine yanıtla"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Copy email address"
-msgstr "E-posta adresini kopyala"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Copy name and email address"
-msgstr "Adı ve e-posta adresini kopyala"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Close message"
 msgstr "İletiyi kapat"
 
 #: ui/views/mail-reading-pane.slint
-msgid "May have gone out. Check Sent first."
-msgstr "Çıkmış olabilir. Önce Gönderilenler'i denetle."
+msgid "May already have been sent"
+msgstr "Zaten gönderilmiş olabilir"
 
 #. The send is tried again later. {} says why it hasn't gone out yet.
 #: ui/views/mail-reading-pane.slint
@@ -17501,10 +18987,6 @@ msgstr "{} gönderir"
 #: ui/views/mail-reading-pane.slint
 msgid "Reminds you {}"
 msgstr "{} hatırlatır"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Continue editing"
-msgstr "Düzenlemeye devam et"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Manage labels"
@@ -17539,6 +19021,14 @@ msgid "View plain text"
 msgstr "Düz metni görüntüle"
 
 #: ui/views/mail-reading-pane.slint
+msgid "Undo text encoding repair"
+msgstr "Metin kodlaması onarımını geri al"
+
+#: ui/views/mail-reading-pane.slint
+msgid "Repair text encoding"
+msgstr "Metin kodlamasını onar"
+
+#: ui/views/mail-reading-pane.slint
 msgid "Use message appearance"
 msgstr "İleti görünümünü kullan"
 
@@ -17563,8 +19053,20 @@ msgid "Create event…"
 msgstr "Etkinlik oluştur…"
 
 #: ui/views/mail-reading-pane.slint
+msgid "Save as template…"
+msgstr "Şablon olarak kaydet…"
+
+#: ui/views/mail-reading-pane.slint
 msgid "Unsubscribe…"
 msgstr "Abonelikten çık…"
+
+#: ui/views/mail-reading-pane.slint
+msgid "Open sender in contacts"
+msgstr "Göndereni kişilerde aç"
+
+#: ui/views/mail-reading-pane.slint
+msgid "Add sender to contacts"
+msgstr "Göndereni kişilere ekle"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Unblock sender"
@@ -17573,6 +19075,10 @@ msgstr "Gönderenin engelini kaldır"
 #: ui/views/mail-reading-pane.slint
 msgid "Block sender…"
 msgstr "Göndereni engelle…"
+
+#: ui/views/mail-reading-pane.slint
+msgid "Ignore replies to this message"
+msgstr "Bu iletiye verilen yanıtları yoksay"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Create rule…"
@@ -17603,32 +19109,12 @@ msgid "Available labels"
 msgstr "Kullanılabilir etiketler"
 
 #: ui/views/mail-reading-pane.slint
-msgid "Smart category"
-msgstr "Akıllı kategori"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Edit label"
-msgstr "Etiketi düzenle"
-
-#: ui/views/mail-reading-pane.slint
 msgid "No matching labels"
 msgstr "Eşleşen etiket yok"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Create label…"
 msgstr "Etiket oluştur…"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Previous match"
-msgstr "Önceki eşleşme"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Next match"
-msgstr "Sonraki eşleşme"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Close find"
-msgstr "Aramayı kapat"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Some images could not be loaded."
@@ -17639,17 +19125,13 @@ msgid "Retry images"
 msgstr "Görselleri yeniden dene"
 
 #: ui/views/mail-reading-pane.slint
+msgid "Some images can't be shown here because of their size or number."
+msgstr ""
+"Bazı görseller boyutları veya sayıları nedeniyle burada gösterilemiyor."
+
+#: ui/views/mail-reading-pane.slint
 msgid "Reload message"
 msgstr "İletiyi yeniden yükle"
-
-#: ui/views/mail-reading-pane.slint
-msgid ""
-"This message couldn't be downloaded. Check the connection and try again."
-msgstr "Bu ileti indirilemedi. Bağlantıyı denetle ve yeniden dene."
-
-#: ui/views/mail-reading-pane.slint
-msgid "This message couldn't be downloaded."
-msgstr "Bu ileti indirilemedi."
 
 #: ui/views/mail-reading-pane.slint
 msgid "Remote images were blocked to protect your privacy."
@@ -17676,8 +19158,8 @@ msgid "Blocked image"
 msgstr "Engellenmiş görsel"
 
 #: ui/views/mail-reading-pane.slint
-msgid "Image exceeds limits"
-msgstr "Görsel sınırları aşıyor"
+msgid "Image can't be shown here"
+msgstr "Görsel burada gösterilemiyor"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Image unavailable"
@@ -17711,7 +19193,7 @@ msgstr "İletinin geldiği hali"
 msgid "Save…"
 msgstr "Kaydet…"
 
-#. A picture in the message, opened or saved like an attachment.
+#. A picture opens and saves like an attachment, or opens in the browser.
 #: ui/views/mail-reading-pane.slint
 msgid "Open image"
 msgstr "Görseli aç"
@@ -17852,18 +19334,6 @@ msgid "Sync with another device"
 msgstr "Başka bir cihazla eşitle"
 
 #: ui/views/onboarding-view.slint
-msgid "Connect Gmail"
-msgstr "Gmail'i bağla"
-
-#: ui/views/onboarding-view.slint
-msgid ""
-"Use an app password created in your Google Account. Keep your regular Google "
-"password private."
-msgstr ""
-"Google Hesabında oluşturduğun bir uygulama parolasını kullan. Normal Google "
-"parolanı gizli tut."
-
-#: ui/views/onboarding-view.slint
 msgid "Connect using JMAP for mail sync and sending."
 msgstr "Eşitleme ve gönderme için JMAP kullanarak bağlanın."
 
@@ -17886,16 +19356,8 @@ msgid "Enter your email address to look up IMAP and SMTP settings."
 msgstr "IMAP ve SMTP ayarlarını bulmak için e-posta adresini gir."
 
 #: ui/views/onboarding-view.slint
-msgid "How to get an app password"
-msgstr "Uygulama parolası nasıl alınır"
-
-#: ui/views/onboarding-view.slint
 msgid "Username (defaults to email)"
 msgstr "Kullanıcı adı (varsayılanı e-posta)"
-
-#: ui/views/onboarding-view.slint
-msgid "Google app password"
-msgstr "Google uygulama parolası"
 
 #: ui/views/onboarding-view.slint
 msgid "Server address (optional)"
@@ -17909,9 +19371,87 @@ msgstr "E-posta etki alanınızdan /.well-known/jmap keşfi için boş bırakın
 msgid "Leave blank to find it with Autodiscover from your email domain."
 msgstr "E-posta etki alanınızdan Autodiscover ile bulmak için boş bırakın."
 
+#: ui/views/transfers-page.slint
+msgid "Resume"
+msgstr "Sürdür"
+
+#: ui/views/transfers-page.slint
+msgid "Reviewed as completed"
+msgstr "Tamamlandı olarak incelendi"
+
+#: ui/views/transfers-page.slint
+msgid "Transfers and operations"
+msgstr "Aktarımlar ve işlemler"
+
+#: ui/views/transfers-page.slint
+msgid "No transfers yet"
+msgstr "Henüz aktarım yok"
+
+#: ui/views/transfers-page.slint
+msgid ""
+"A change that needs review may have gone through. Look in your storage "
+"before you make it again."
+msgstr ""
+"İnceleme gerektiren bir değişiklik uygulanmış olabilir. Yeniden yapmadan "
+"önce depolamana bak."
+
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Önceki boyuta getir"
+
+#~ msgid "Switch between list and message"
+#~ msgstr "Liste ile ileti arasında geçiş yap"
+
+#~ msgid "The settings file is too large."
+#~ msgstr "Ayar dosyası çok büyük."
+
+#~ msgid ""
+#~ "Passwords and OAuth tokens stay in the system keyring. A restored device "
+#~ "asks you to sign in securely."
+#~ msgstr ""
+#~ "Parolalar ve OAuth belirteçleri sistem anahtarlığında kalır. Geri "
+#~ "yüklenen bir cihaz sizden güvenli oturum açmanızı ister."
+
+#~ msgid "Could not attach the original's files: {}"
+#~ msgstr "Özgün iletinin dosyaları eklenemedi: {}"
+
+#~ msgid "Could not attach a forwarded message: {}"
+#~ msgstr "İletilen ileti eklenemedi: {}"
+
+#~ msgid "Remove {} to send the message."
+#~ msgstr "İletiyi göndermek için {} kaldır."
+
+#~ msgid "Queued operation #{}. Reconnect and review it in Transfers."
+#~ msgstr "Kuyruktaki işlem #{}. Yeniden bağlan ve Aktarımlar'da incele."
+
+#~ msgid "Filters only affect this agenda."
+#~ msgstr "Filtreler yalnızca bu ajandayı etkiler."
+
+#~ msgid "For Gmail with an app password, use Add mail account."
+#~ msgstr "Uygulama parolalı Gmail için E-posta hesabı ekle'yi kullanın."
+
+#~ msgid ""
+#~ "Interrupted changes need review before retrying. Refresh storage and "
+#~ "inspect the destination first."
+#~ msgstr ""
+#~ "Kesintiye uğrayan değişikliklerin yeniden denenmeden önce incelenmesi "
+#~ "gerekir. Önce depolamayı yenileyin ve hedefi inceleyin."
+
+#~ msgid ""
+#~ "Your message may have gone out, but the mail server didn't confirm it. "
+#~ "Check Sent before you send it again."
+#~ msgstr ""
+#~ "İletin çıkmış olabilir, ancak e-posta sunucusu onu onaylamadı. Yeniden "
+#~ "göndermeden önce Gönderilenler'i denetle."
+
+#~ msgid "May have gone out. Check Sent first."
+#~ msgstr "Çıkmış olabilir. Önce Gönderilenler'i denetle."
+
+#~ msgid "Image exceeds limits"
+#~ msgstr "Görsel sınırları aşıyor"
+
+#~ msgid "Align"
+#~ msgstr "Hizala"
 
 #~ msgid "Bold · Ctrl+B"
 #~ msgstr "Kalın · Ctrl+B"
@@ -18113,9 +19653,6 @@ msgstr "Önceki boyuta getir"
 
 #~ msgid "Connect a domain you already own"
 #~ msgstr "Sahip olduğun bir etki alanını bağla"
-
-#~ msgid "Create and manage mailboxes for your team"
-#~ msgstr "Ekibin için posta kutuları oluştur ve yönet"
 
 #~ msgid "New mailboxes appear in Flectar Mail automatically"
 #~ msgstr "Yeni posta kutuları Flectar Mail'de otomatik olarak görünür"

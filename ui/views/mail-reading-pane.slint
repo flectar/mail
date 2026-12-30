@@ -37,6 +37,7 @@ import { HideOnScroll, SlidingBars } from "../components/hide-on-scroll.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { QuickReply, QuickReplyCard } from "../quick-reply.slint";
 import { ReadReceipts, ReceiptRequestBar, ReturnedReceiptList } from "../read-receipts.slint";
+import { RefusedRecipients, RefusedRecipientList } from "../refused-recipients.slint";
 import { GoogleTranslateBadge, Translation, TranslationBar } from "../translation.slint";
 import { AiSummary, SummaryCard } from "../ai-summary.slint";
 import { BlockSender } from "../block-sender.slint";
@@ -1430,7 +1431,9 @@ export component MailReadingPane inherits FocusScope {
         bars-height: root.heading-height;
         content-y: root.accordion-scroll-y;
         keep-near-top: root.heading-height;
+        returns-hidden: root.returning-hidden;
     }
+    out property <bool> heading-hidden: heading-scroll.hidden;
     // The message and the edge fade start below the visible heading.
     private property <length> heading-cover: heading-scroll.bars-cover;
     // Moving the keyboard into the heading brings it back, here for the
@@ -1452,16 +1455,21 @@ export component MailReadingPane inherits FocusScope {
         // the layout's 6px spacing before it.
         ? 8px + root.attachment-heading-line + MailAttachments.rows.length * (root.attachment-card-height + 10px)
         : 0px;
-    // The read receipts that came back for a message the user sent follow
-    // its attachments, one line each and a button past three.
+    // Whom the server refused of a message the user sent follows its
+    // attachments.
+    private property <length> refused-section-height: RefusedRecipients.groups.length > 0 ? refused-section.preferred-height : 0px;
+    private property <length> refused-section-y: root.attachment-flow-y + root.attachment-section-height
+        + (MailAttachments.rows.length > 0 ? 12px : 0px);
+    // The read receipts that came back for it come next, one line each and a
+    // button past three.
     private property <length> returned-row-height: max(root.compact ? 32px : 26px, returned-row-probe.preferred-height + 8px);
     private property <length> returned-button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
     private property <length> returned-section-height: ReadReceipts.returned.length > 0
         ? 8px + root.attachment-heading-line + ReadReceipts.returned.length * root.returned-row-height
             + (ReadReceipts.more-returned > 0 ? root.returned-button-height + 8px : 0px)
         : 0px;
-    private property <length> returned-section-y: root.attachment-flow-y + root.attachment-section-height
-        + (MailAttachments.rows.length > 0 ? 12px : 0px);
+    private property <length> returned-section-y: root.refused-section-y + root.refused-section-height
+        + (RefusedRecipients.groups.length > 0 ? 12px : 0px);
     // Normal HTML uses its intrinsic rendered height. Alternate surfaces own
     // their scrolling. Fit their body, footer and the scroll's end gap in the
     // outer viewport when possible so a short reader view cannot scroll its
@@ -1469,6 +1477,7 @@ export component MailReadingPane inherits FocusScope {
     private property <length> message-body-content-height: root.alternate-body-active
         ? max(40px, root.email-viewport-height - root.scroll-end-gap - root.attachment-section-height
             - (MailAttachments.rows.length > 0 ? 12px : 0px)
+            - root.refused-section-height - (RefusedRecipients.groups.length > 0 ? 12px : 0px)
             - root.returned-section-height - (ReadReceipts.returned.length > 0 ? 12px : 0px)
             - root.message-actions-height)
         : root.rendered-email-height;
@@ -1585,12 +1594,22 @@ export component MailReadingPane inherits FocusScope {
     callback select-email-text();
     callback load-remote-images-for-message();
 
+    // The message's source is made when it shows, so it is told to take the
+    // keyboard by a new number, and says itself whether it has it.
+    private property <int> message-source-asked: 0;
+    private property <bool> message-source-focused: false;
     public function focus-content() {
-        if root.source_mode { source-editor.focus(); }
+        if MessageSource.shown { root.message-source-asked += 1; }
+        else if root.source_mode { source-editor.focus(); }
         else if root.text_mode { plain-text-editor.focus(); }
         else if EmailReader.reader-mode { reader-focus.focus(); }
         else { email-focus.focus(); }
     }
+
+    // The message itself has the keyboard, not a button around it.
+    out property <bool> content-focused: source-editor.has-focus || plain-text-editor.has-focus
+        || reader-focus.has-focus || email-focus.has-focus
+        || (MessageSource.shown && root.message-source-focused);
 
     // Moves the focus to the message for a control that goes away. As a
     // moved focus shows where the control's did, reader mode's ring shows
@@ -1806,6 +1825,8 @@ export component MailReadingPane inherits FocusScope {
     private property <int> transition-message-id: EmailReader.message-id;
 
     changed transition-message-id => {
+        root.returning = false;
+        root.returning-hidden = false;
         root.show-message-header();
         // The labels were those of the message before.
         root.close-labels();
@@ -1838,13 +1859,27 @@ export component MailReadingPane inherits FocusScope {
         // when a page step lands on a fraction of a pixel.
         root.accordion-scroll-y = email-scroll.content-y;
     }
+    // A pane that takes the place of another one goes back to where that one
+    // was, within the sender and toolbar or an earlier reply. It aims there
+    // while the message loads, until the user scrolls. The body's offset is
+    // restored as for a tab (src/tabs.rs).
+    private property <bool> returning: false;
+    private property <length> returning-past: 0px;
+    private property <bool> returning-hidden: false;
+    out property <length> past-header: root.applied-email-scroll-y == 0px ? root.scrolled-past-header : 0px;
+    public function return-to(past: length, heading-hidden: bool) {
+        root.returning-hidden = heading-hidden;
+        root.returning = past != 0px;
+        root.returning-past = past;
+        root.aim-scroll();
+    }
     function aim-scroll() {
         root.follows-aimed-scroll = true;
-        root.scrolled-past-header = 0px;
+        root.scrolled-past-header = root.returning ? root.returning-past : 0px;
         root.adjust-scroll-to-layout();
     }
     function adjust-scroll-to-layout() {
-        let y = root.scrolled-past-header < 0px ? root.accordion-scroll-y : root.aimed-scroll-y;
+        let y = root.scrolled-past-header < 0px && !root.returning ? root.accordion-scroll-y : root.aimed-scroll-y;
         let position = max(-root.email-scroll-range, y);
         if root.follows-aimed-scroll || position != root.accordion-scroll-y {
             root.set-card-scroll(position);
@@ -1902,6 +1937,7 @@ export component MailReadingPane inherits FocusScope {
             // The app moved it, for a find match, a link or the caret, and
             // asked to paint the part below the heading. A slid-away heading
             // shows more.
+            root.returning = false;
             root.aim-scroll();
         }
     }
@@ -1930,6 +1966,8 @@ export component MailReadingPane inherits FocusScope {
         // A pending app move takes precedence over an old scroll frame.
         if root.shown && root.email-scroll-y == root.applied-email-scroll-y {
             root.follows-aimed-scroll = false;
+            root.returning = false;
+            root.returning-hidden = false;
             root.scrolled-past-header = root.header-scroll-y - root.accordion-scroll-y;
             root.apply-email-scroll(min(0px, root.accordion-scroll-y + root.message-body-y));
             root.report-email-scroll();
@@ -2034,6 +2072,25 @@ export component MailReadingPane inherits FocusScope {
     private property <bool> label-editor-open: false;
     // The rendering info, the labels and the label editor cover this pane.
     out property <bool> dialog-open: root.rendering_info_open || root.labels-open || root.label-editor-open;
+    // The message shows as it opens, with nothing over it, marked in it,
+    // changed or open beside it that goes when this pane does.
+    out property <bool> at-rest: !root.dialog-open && !root.alternate-body-active && !root.has_selection
+        && !EmailReader.find-open && !EmailReader.caret-mode && !EmailReader.reader-mode && !EmailReader.opens-in-reader-mode
+        && EmailReader.auto-fit && !EmailReader.sections-changed && email-scroll.content-x == 0px && root.translation-at-rest
+        && ReadReceipts.returned.length <= 3 && !Invitation.working && !MessageColors.original && AiSummary.state == "" && AiSummary.replies-state == ""
+        && root.kept-open-total <= 0px && root.reply-at-rest && !TextEncoding.working;
+    // The reply under the message is empty and says who it goes to by itself.
+    // One that is written goes to Drafts once its message goes.
+    private property <bool> reply-at-rest: QuickReply.written == "" && QuickReply.recipients == 0
+        && !QuickReply.sending && !QuickReply.continues;
+    // A translation is asked for again when the message opens in a language
+    // that is always translated, even after the user went back to the original.
+    private property <bool> translation-at-rest: Translation.state != "translating" && Translation.state != "failed"
+        && !(Translation.state == "offer" && Translation.always);
+    // The keys go to the message.
+    out property <bool> message-focused: email-focus.has-focus;
+    // They go to the reply under it.
+    out property <bool> reply-focused: root.quick-reply && root.writing-reply;
     private property <int> back-presses: DialogBack.view-presses;
     changed back-presses => {
         root.rendering_info_open = false;
@@ -3445,6 +3502,10 @@ export component MailReadingPane inherits FocusScope {
                                                         }
                                                     }
                                                     message-source-editor := TextEdit {
+                                                        private property <int> asked: root.message-source-asked;
+                                                        changed asked => { self.focus(); }
+                                                        init => { root.message-source-focused = false; }
+                                                        changed has-focus => { root.message-source-focused = self.has-focus; }
                                                         x: 16px;
                                                         y: message-source-bar.y + message-source-bar.height + 14px;
                                                         width: parent.width - 32px;
@@ -3679,8 +3740,18 @@ export component MailReadingPane inherits FocusScope {
                                                 }
                                             }
 
-                                            // Then the read receipts that came back for a message
-                                            // the user sent, lined up with the attachments.
+                                            // Then whom the server refused of a message the user
+                                            // sent, lined up with the attachments.
+                                            refused-section := RefusedRecipientList {
+                                                visible: RefusedRecipients.groups.length > 0;
+                                                x: -email-scroll.content-x + root.message-card-inset + root.message-card-border-width + root.card-padding;
+                                                y: root.message-body-y + root.refused-section-y;
+                                                width: max(0px, root.email-viewport-width - 2 * root.card-padding);
+                                                height: root.refused-section-height;
+                                                text-color: root.heading;
+                                            }
+
+                                            // And the read receipts that came back for it.
                                             if ReadReceipts.returned.length > 0 : ReturnedReceiptList {
                                                 x: -email-scroll.content-x + root.message-card-inset + root.message-card-border-width + root.card-padding;
                                                 y: root.message-body-y + root.returned-section-y;

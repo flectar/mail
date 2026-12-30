@@ -163,6 +163,7 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     crate::sender_contact::clear(host);
     crate::invitation::clear(host);
     crate::read_receipts::clear(host);
+    crate::refused_recipients::clear(host);
     let reader = host.email();
     reader.set_available(false);
     reader.set_body_pending(false);
@@ -178,13 +179,12 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     reader.set_limited_images(0);
     reader.set_items(ModelRc::default());
     reader.set_images(ModelRc::default());
-    reader.set_selection_start(Default::default());
-    reader.set_selection_end(Default::default());
-    reader.set_selection_rects(ModelRc::default());
+    hide_selection(&reader);
     ui.set_email_tiles(ModelRc::default());
     ui.set_email_links(ModelRc::default());
     ui.set_selected_text("".into());
     ui.set_has_selection(false);
+    ui.set_remote_images_shown(false);
 }
 
 /// Ask again for a body that couldn't be downloaded. The reader shows it
@@ -378,6 +378,7 @@ pub(super) fn apply_email(
     crate::text_encoding::project(host, &email);
     crate::invitation::project(host, &email);
     crate::read_receipts::project(host, &email);
+    crate::refused_recipients::project(host, &email);
     crate::quick_reply::project(host, &email);
     crate::translation::project(host, &email);
     crate::ai_features::project(host, &email);
@@ -417,10 +418,11 @@ pub(super) fn apply_email(
         .flatten();
     reader.set_plain_text(translation.is_none() && crate::plain_text_view::shows_plain(&email));
     reader.set_html_part(email.html_part);
+    reader.set_opens_in_reader_mode(crate::plain_text_view::opens_in_reader_mode(&email));
     // Once its body is in, the message opens the way messages show.
     if email.html.is_some() && !email.body_pending && !reader.get_default_view_applied() {
         reader.set_default_view_applied(true);
-        reader.set_reader_mode(crate::plain_text_view::opens_in_reader_mode(&email));
+        reader.set_reader_mode(reader.get_opens_in_reader_mode());
     }
     let html = translation
         .as_deref()
@@ -456,6 +458,7 @@ pub(super) fn apply_email(
     // The source is the message's own, translated or not.
     ui.set_selected_source(email.html.as_deref().unwrap_or(&fallback_html).into());
     ui.set_remote_images_blocked(blocked);
+    ui.set_remote_images_shown(allow_remote_images && scanned.has_remote_images());
     ui.set_email_scroll_y(scroll);
     let (viewport_width, viewport_height) = email_viewport_size(host);
     let scale = host.window().scale_factor();
@@ -469,14 +472,36 @@ pub(super) fn apply_email(
         .borrow()
         .repeated_end
         .clone()
-        .filter(|_| same_message)
-        .unwrap_or_else(|| email.repeated_end.clone());
+        .filter(|_| same_message);
     let look = email_renderer.borrow().appearance();
+    let left_end = email_renderer
+        .borrow()
+        .left_end
+        .clone()
+        .filter(|(id, _)| *id == email.id)
+        .map(|(_, end)| end)
+        .filter(|end| {
+            let compared = end.messages.is_empty() || end.look == look.number();
+            if !compared {
+                // Other colors open what is folded, as in a message that shows.
+                renderer::set_quote_opened(email.id, true);
+            }
+            compared
+        });
+    let repeated_end = left_end
+        .or(repeated_end)
+        .unwrap_or_else(|| email.repeated_end.clone());
     let repeated = renderer::Repeated {
         end: kept_messages::shown_end(&email, &repeated_end, look),
         open: renderer::quote_is_opened(email.id),
     };
-    email_renderer.borrow_mut().repeated_end = loaded.then_some(repeated_end);
+    {
+        let mut renderer = email_renderer.borrow_mut();
+        renderer.repeated_end = loaded.then_some(repeated_end);
+        if loaded {
+            renderer.left_end = None;
+        }
+    }
     let bookmark = if same_message {
         email_renderer.borrow().selection_bookmark()
     } else {
@@ -493,13 +518,14 @@ pub(super) fn apply_email(
         (-scroll, ui.get_email_viewport_height())
     };
     // Drop the old DOM, decoded images and tiles before allocating the
-    // replacement. Selection offsets above are small and can be restored.
+    // replacement. The selection above can be restored.
     email_renderer.borrow_mut().clear();
     release_email_tiles(host);
     ui.set_email_links(ModelRc::default());
     reader.set_items(ModelRc::default());
     reader.set_images(ModelRc::default());
     reader.set_quote(ReaderQuote::default());
+    hide_selection(&reader);
     let prepare_result =
         email_renderer
             .borrow()
@@ -530,7 +556,14 @@ pub(super) fn apply_email(
         let rendered =
             match renderer.render_cpu(width, height, scale, renderer::PaintExtent::InView) {
                 Ok(Some(frame)) => frame,
-                Ok(None) => return Ok(()),
+                // Nothing is painted while the window is hidden. What is
+                // selected is still that of this message.
+                Ok(None) => {
+                    publish_selection(&reader, &renderer);
+                    drop(renderer);
+                    update_email_selection(host, email_renderer);
+                    return Ok(());
+                }
                 Err(error) => {
                     clear_reader_projection(host);
                     reader.set_notice(error.into());
@@ -547,6 +580,7 @@ pub(super) fn apply_email(
         }
         publish_reader_items(host, &renderer);
         publish_quote(host, &renderer);
+        publish_selection(&reader, &renderer);
         reader.set_images(ModelRc::new(VecModel::from(renderer.image_placeholders())));
         let missing_images = renderer.missing_image_counts();
         reader.set_failed_images(missing_images.failed);
@@ -702,12 +736,32 @@ fn publish_quote(host: &ReaderRef, renderer: &GpuEmailRenderer) {
     reader.set_quote(quote.unwrap_or_default());
 }
 
+/// Show the selection, also that of a found word, where the text is now.
+fn publish_selection(reader: &EmailReader, renderer: &GpuEmailRenderer) {
+    let (start, end) = renderer.selection_carets();
+    reader.set_selection_start(start);
+    reader.set_selection_end(end);
+    if renderer.overlay_selection() {
+        reader.set_selection_rects(ModelRc::new(VecModel::from(renderer.selection_rects())));
+    } else {
+        reader.set_selection_rects(ModelRc::default());
+    }
+}
+
+/// The text the selection was drawn over is gone.
+fn hide_selection(reader: &EmailReader) {
+    reader.set_selection_start(Default::default());
+    reader.set_selection_end(Default::default());
+    reader.set_selection_rects(ModelRc::default());
+}
+
 pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEmailRenderer>>) {
     let ui = host.ui();
     let renderer = renderer.borrow();
     let reader = host.email();
     reader.set_zoom(renderer.zoom);
     reader.set_auto_fit(renderer.auto_fit);
+    reader.set_sections_changed(renderer.sections_changed());
     reader.set_available(renderer.has_document());
     if !renderer.has_document() {
         clear_reader_projection(host);
@@ -722,14 +776,7 @@ pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEm
     // hundreds, showing only their first pixel.
     let (width, _) = email_viewport_size(host);
     reader.set_width_ratio((renderer.layout_width / width).max(1.0));
-    let (start, end) = renderer.selection_carets();
-    reader.set_selection_start(start);
-    reader.set_selection_end(end);
-    if renderer.overlay_selection() {
-        reader.set_selection_rects(ModelRc::new(VecModel::from(renderer.selection_rects())));
-    } else {
-        reader.set_selection_rects(ModelRc::default());
-    }
+    publish_selection(&reader, &renderer);
     if reader.get_revision() == renderer.metadata_revision as i32 {
         return;
     }

@@ -1,13 +1,14 @@
 import { ScrollFade } from "scroll-fade.slint";
 import { VerticalBox } from "std-widgets.slint";
 import { ListView } from "../scroll-view.slint";
-import { LabelListing, MailboxRole, MailProfileRow, SidebarRow, SidebarRowKind } from "../models.slint";
+import { LabelListing, MailboxRole, MailProfileRow, SidebarNavigation, SidebarRow, SidebarRowKind, SidebarTarget } from "../models.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { DrawerSettingsItem, SidebarGroupLabel, SidebarItem, SidebarSearch, SidebarSectionHeader } from "sidebar-controls.slint";
 import { SidebarStyle } from "sidebar-row.slint";
 import { IconButton } from "controls.slint";
 import { ProfileSwitcher } from "profile-switcher.slint";
 import { CollapsibleWorkspaceSidebar } from "workspace-layout.slint";
+import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics, SidebarMetrics } from "../design-system.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { SavedSearchUi } from "../saved-searches.slint";
@@ -165,6 +166,18 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
     // Gmail's label list shows a Gmail label, or not (#253).
     callback request-set-label-listed(int, bool);
 
+    // The rows are one stop for the keyboard, and the cursor goes from row to
+    // row. A key names its row, as rows come and go above it.
+    private property <string> cursor-key;
+    private property <string> cursor-within;
+    private property <int> cursor-index: SidebarNavigation.index(root.rows, root.cursor-key);
+    // The rows have the keyboard.
+    in-out property <bool> rows-focused: false;
+    // Each new number gives it to them.
+    in property <int> focus-asked: 0;
+    // A row opened its mailbox from the keyboard, which goes on in the list.
+    callback opened-by-keyboard();
+
     // Whether the row at `index` is the first or the last of the favorites.
     pure function first-favorite(index: int) -> bool {
         index > 0 && root.rows[index - 1].kind == SidebarRowKind.favorites-section
@@ -199,6 +212,10 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
     private property <bool> action-folded: MailListMetrics.titled-head && !root.touch-mode && LocalMailUi.can-send;
     private property <length> content-top: MailListMetrics.titled-head && root.action-folded
         ? LayoutMetrics.sidebar-action-top - 8px : LayoutMetrics.sidebar-action-top;
+
+    // Keeps a click on a free part of a phone's drawer from what lies behind,
+    // where it would close the drawer.
+    if root.touch-mode : TouchArea { }
 
     if !root.collapsed: VerticalBox {
         x: SidebarMetrics.action-inset;
@@ -257,13 +274,15 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
         }
 
 
-        SidebarSearch {
+        folder-search := SidebarSearch {
             query <=> root.filter-query;
             placeholder: @tr("Find folder or label");
             clear-tooltip: @tr("Clear folder filter");
             muted-color: root.muted-color;
             hover-background: root.hover-background;
             edited(value) => { root.filter-folders(value); }
+            leads-to-rows: root.rows.length > 0;
+            go-to-rows => { folder-keys.take(root.filter-query != "" ? "found" : "first"); }
         }
 
         Rectangle {
@@ -271,7 +290,136 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
             width: parent.width;
             background: transparent;
 
+            folder-keys := FocusVisibleScope {
+                width: parent.width;
+                height: parent.height;
+                enabled: root.rows.length > 0;
+                focus-on-click: false;
+                focus-on-tab-navigation: true;
+                // The list below leaves its part to this one, which has the
+                // focus.
+                accessible-role: list;
+                accessible-label: @tr("Folders");
+                accessible-item-count: root.rows.length;
+                accessible-delegate-focus: self.has-focus ? root.cursor-index : -1;
+
+                private property <int> asked: root.focus-asked;
+                changed asked => { self.take("open"); }
+                // A row that is gone leaves the cursor to the one that was
+                // closed around it, or to the open mailbox, also when the rows
+                // come back later, as for another profile.
+                private property <int> lost: self.has-focus && root.cursor-index < 0 ? root.rows.length : 0;
+                changed lost => {
+                    if self.lost == 0 { return; }
+                    self.awaits-opened = self.find("opened").index < 0 && !self.find("lost").turns;
+                    self.move("lost");
+                }
+                // The open mailbox can come after the accounts. It takes the
+                // cursor then, unless a key has moved it.
+                private property <bool> awaits-opened: false;
+                private property <bool> arrived: self.awaits-opened && self.find("opened").index >= 0;
+                changed arrived => {
+                    if self.arrived {
+                        self.awaits-opened = false;
+                        self.move("opened");
+                    }
+                }
+                // It follows a mailbox opened in another way, as by a click.
+                private property <string> opened: SavedSearchUi.selected-id >= 0 ? "\{SavedSearchUi.selected-id}" : root.selected-scope;
+                changed opened => { if self.has-focus { self.move("open"); } }
+                init => { root.rows-focused = false; }
+                changed has-focus => {
+                    root.rows-focused = self.has-focus;
+                    self.awaits-opened = false;
+                    if self.has-focus && self.reached-by-tab { self.move("open"); }
+                }
+
+                // Another place gives the keyboard to the rows.
+                function take(movement: string) {
+                    self.move(movement);
+                    self.focus();
+                }
+
+                // How many rows a movement goes.
+                private property <int> step: 1;
+                pure function find(movement: string) -> SidebarTarget {
+                    SidebarNavigation.target(root.rows, movement == "lost" ? root.cursor-within : root.cursor-key, movement, self.step, root.selected-scope, SavedSearchUi.selected-id)
+                }
+
+                // What was searched for shows open whatever is folded, so
+                // nothing would show that a row is folded then.
+                function turn(target: SidebarTarget) {
+                    if root.filter-query != "" { return; }
+                    let entry = root.rows[target.index];
+                    if entry.kind == SidebarRowKind.folder {
+                        root.toggle-folder(entry.mailbox.folder_id, !target.open);
+                    } else {
+                        root.toggle-section(entry.key, !target.open);
+                    }
+                }
+
+                // Goes to a row, or with "in" and "out" opens or closes one.
+                function move(movement: string) {
+                    let target = self.find(movement);
+                    if target.index < 0 {
+                        // Above the first row is the field. On a phone it
+                        // would bring up the keyboard.
+                        if movement == "previous" && !root.touch-mode { folder-search.focus(); }
+                        return;
+                    }
+                    root.cursor-key = target.key;
+                    root.cursor-within = target.within;
+                    if (movement == "in" || movement == "out") && target.turns { self.turn(target); }
+                    mailbox-scroll.ensure-row-visible(target.index, ScrollBehavior.instant);
+                }
+
+                // By the rows that show, but one, so that none is passed unseen.
+                function page(movement: string) {
+                    self.step = max(1, floor(mailbox-scroll.visible-height / (root.touch-row + SidebarStyle.row-gap)) - 1);
+                    self.move(movement);
+                    self.step = 1;
+                }
+
+                // Does what a click on the row does.
+                function press() {
+                    self.move("current");
+                    let target = self.find("current");
+                    if target.index < 0 { return; }
+                    let entry = root.rows[target.index];
+                    if entry.kind == SidebarRowKind.saved-search {
+                        SavedSearchUi.open(entry.label.id);
+                        root.opened-by-keyboard();
+                    } else if target.scope != "" {
+                        root.select-scope(target.scope);
+                        root.opened-by-keyboard();
+                    } else if entry.kind == SidebarRowKind.new-folder {
+                        root.request-create-folder(entry.mailbox.account_id, -1, "", entry.mailbox.context);
+                    } else if entry.kind == SidebarRowKind.new-label {
+                        root.request-create-label(entry.mailbox.account_id, entry.mailbox.context, -1, "");
+                    } else if target.turns {
+                        self.turn(target);
+                    }
+                }
+
+                key-pressed(event) => {
+                    // The buttons in the rows keep their keys.
+                    if !self.has-focus || event.modifiers.control || event.modifiers.alt
+                        || event.modifiers.meta || event.modifiers.shift { return reject; }
+                    self.awaits-opened = false;
+                    if event.text == Key.UpArrow { self.move("previous"); return accept; }
+                    if event.text == Key.DownArrow { self.move("next"); return accept; }
+                    if event.text == Key.Home { self.move("first"); return accept; }
+                    if event.text == Key.End { self.move("last"); return accept; }
+                    if event.text == Key.PageUp { self.page("previous"); return accept; }
+                    if event.text == Key.PageDown { self.page("next"); return accept; }
+                    if event.text == Key.LeftArrow { self.move("out"); return accept; }
+                    if event.text == Key.RightArrow { self.move("in"); return accept; }
+                    if event.text == Key.Return || event.text == Key.Space { self.press(); return accept; }
+                    reject
+                }
+
             mailbox-scroll := ListView {
+                accessible-role: none;
                 // Keep a direct ListView repeater; Slint does not
                 // virtualize through a wrapper or inherited ListView.
                 content-width: self.visible-width;
@@ -288,7 +436,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
 
                 // The repeater must be a direct ListView child: nesting it in
                 // a layout disables virtualization. Rust supplies only expanded rows.
-                for entry[index] in root.rows: Rectangle {
+                for entry[index] in root.rows: line := Rectangle {
+                    private property <bool> at-cursor: folder-keys.focus-visible && entry.key == root.cursor-key;
                     private property <bool> reveal-ready: !entry.reveal_row;
                     private property <length> open-height: entry.kind == SidebarRowKind.unified-heading
                         ? (index == 0 ? 0px : SidebarStyle.group-gap) + SidebarStyle.group-label-height
@@ -316,6 +465,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     if entry.kind == SidebarRowKind.favorites-section: SidebarSectionHeader {
                         x: 0px;
                         interactive: entry.show_row;
+                        cursor: line.at-cursor;
+                        item-index: index;
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
@@ -342,6 +493,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     if entry.kind == SidebarRowKind.unified-section: SidebarSectionHeader {
                         x: 0px;
                         interactive: entry.show_row;
+                        cursor: line.at-cursor;
+                        item-index: index;
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
@@ -360,6 +513,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     if entry.kind == SidebarRowKind.unified-inbox: SidebarItem {
                         x: 0px;
                         interactive: entry.show_row;
+                        cursor: line.at-cursor;
+                        item-index: index;
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
@@ -386,6 +541,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     if entry.kind == SidebarRowKind.unified-mailbox: SidebarItem {
                         x: 0px;
                         interactive: entry.show_row;
+                        cursor: line.at-cursor;
+                        item-index: index;
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
@@ -431,6 +588,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     if entry.kind == SidebarRowKind.snoozed: SidebarItem {
                         x: 0px;
                         interactive: entry.show_row;
+                        cursor: line.at-cursor;
+                        item-index: index;
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
@@ -451,6 +610,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     if entry.kind == SidebarRowKind.scheduled: SidebarItem {
                         x: 0px;
                         interactive: entry.show_row;
+                        cursor: line.at-cursor;
+                        item-index: index;
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
@@ -471,6 +632,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     if entry.kind == SidebarRowKind.categories-section: SidebarSectionHeader {
                         x: 0px;
                         interactive: entry.show_row;
+                        cursor: line.at-cursor;
+                        item-index: index;
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
@@ -491,6 +654,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     if entry.kind == SidebarRowKind.important: SidebarItem {
                         x: 0px;
                         interactive: entry.show_row;
+                        cursor: line.at-cursor;
+                        item-index: index;
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
@@ -515,6 +680,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     if entry.kind == SidebarRowKind.other: SidebarItem {
                         x: 0px;
                         interactive: entry.show_row;
+                        cursor: line.at-cursor;
+                        item-index: index;
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
@@ -539,6 +706,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     if entry.kind == SidebarRowKind.category: SidebarItem {
                         x: 0px;
                         interactive: entry.show_row;
+                        cursor: line.at-cursor;
+                        item-index: index;
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
@@ -565,6 +734,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     if entry.kind == SidebarRowKind.global-labels-section: SidebarSectionHeader {
                         x: 0px;
                         interactive: entry.show_row;
+                        cursor: line.at-cursor;
+                        item-index: index;
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
@@ -585,6 +756,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     if entry.kind == SidebarRowKind.global-label: SidebarItem {
                         x: 0px;
                         interactive: entry.show_row;
+                        cursor: line.at-cursor;
+                        item-index: index;
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
@@ -621,6 +794,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     if entry.kind == SidebarRowKind.saved-searches-section: SidebarSectionHeader {
                         x: 0px;
                         interactive: entry.show_row;
+                        cursor: line.at-cursor;
+                        item-index: index;
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
@@ -641,6 +816,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     if entry.kind == SidebarRowKind.saved-search: SidebarItem {
                         x: 0px;
                         interactive: entry.show_row;
+                        cursor: line.at-cursor;
+                        item-index: index;
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
@@ -685,6 +862,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         private property <bool> local: entry.mailbox.account_id == LocalMailUi.account-id;
                         x: 0px;
                         interactive: entry.show_row;
+                        cursor: line.at-cursor;
+                        item-index: index;
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
@@ -724,6 +903,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                             : entry.mailbox.account_id == LocalMailUi.account-id ? @tr("On this device") : entry.mailbox.context;
                         x: 0px;
                         interactive: entry.show_row;
+                        cursor: line.at-cursor;
+                        item-index: index;
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
@@ -810,6 +991,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     if entry.kind == SidebarRowKind.account-labels-section: SidebarSectionHeader {
                         x: 0px;
                         interactive: entry.show_row;
+                        cursor: line.at-cursor;
+                        item-index: index;
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
@@ -830,6 +1013,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     if entry.kind == SidebarRowKind.account-label || entry.kind == SidebarRowKind.favorite-label: SidebarItem {
                         x: 0px;
                         interactive: entry.show_row;
+                        cursor: line.at-cursor;
+                        item-index: index;
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
@@ -889,6 +1074,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     if entry.kind == SidebarRowKind.account-labels-more: SidebarItem {
                         x: 0px;
                         interactive: entry.show_row;
+                        cursor: line.at-cursor;
+                        item-index: index;
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
@@ -914,6 +1101,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     if entry.kind == SidebarRowKind.mailboxes-more: SidebarItem {
                         x: 0px;
                         interactive: entry.show_row;
+                        cursor: line.at-cursor;
+                        item-index: index;
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
@@ -936,6 +1125,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     if entry.kind == SidebarRowKind.new-folder: SidebarItem {
                         x: 0px;
                         interactive: entry.show_row;
+                        cursor: line.at-cursor;
+                        item-index: index;
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
@@ -954,6 +1145,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     if entry.kind == SidebarRowKind.new-label: SidebarItem {
                         x: 0px;
                         interactive: entry.show_row;
+                        cursor: line.at-cursor;
+                        item-index: index;
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
@@ -971,6 +1164,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     }
 
                 }
+            }
             }
 
             if root.filter-query != "" && root.rows.length == 0 : Text {

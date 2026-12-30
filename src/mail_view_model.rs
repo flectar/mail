@@ -312,9 +312,14 @@ pub(super) fn apply_background_mail_page(
         // not `selected_id`: callers are free to clear or redirect the latter
         // before refreshing, and doing so must not be able to make this look
         // like "nothing needs repainting" when the previously-rendered
-        // message is in fact gone.
-        let removed = state
-            .rendered_id
+        // message is in fact gone. A hidden window without its mail view has
+        // yet to show the message that took the place of one that is gone.
+        let shown = if app.get_view_released() {
+            kept_conversation(&state)
+        } else {
+            state.rendered_id
+        };
+        let removed = shown
             .filter(|rendered_id| !state.messages.iter().any(|row| row.id == *rendered_id));
         if let Some(removed_id) = removed {
             // Archiving or trashing the open message should advance to the
@@ -590,12 +595,15 @@ pub(super) fn select_message(
 }
 
 /// Reads ahead the stored conversations of the rows above and below the
-/// selected one, for `select_message` to open at once.
+/// selected one, for `select_message` to open at once, while mail shows.
 pub(super) fn prefetch_neighbours(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
 ) {
+    if !mail_shows(app) {
+        return;
+    }
     let ids = [app.get_next_email_id(), app.get_previous_email_id()];
     let Ok(state) = state.try_borrow() else {
         return;
@@ -651,6 +659,12 @@ fn adjacent_message_ids<M: std::borrow::Borrow<MailMessage>>(
     (previous_id, next_id)
 }
 
+/// Whether there is a mail view: another view can show, and a hidden window
+/// lets go of its own.
+pub(crate) fn mail_shows(app: &AppWindow) -> bool {
+    app.get_active_view() == "mail" && !app.get_view_released()
+}
+
 /// Mail gives way to another view. Its reader lets go of the message, thus
 /// the next one shows together with the list.
 pub(super) fn leave_mail(app: &AppWindow, state: &mut InboxState) {
@@ -670,7 +684,7 @@ pub(super) fn render_current(
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
 ) -> Result<(), String> {
-    if app.get_active_view() != "mail" {
+    if !mail_shows(app) {
         crate::body_prefetch::clear();
         next_reader_generation();
         OPENING.set(None);
@@ -678,6 +692,34 @@ pub(super) fn render_current(
         mail_work::stop_keeping(&state);
         state.email_renderer.borrow_mut().clear();
         release_unselected_bodies(&mut state.messages, None);
+        // The window comes back to the message of the conversation it left.
+        if app.get_view_released()
+            && let Some(owner) = state.conversation_owner_id
+            && let Some(message) = state
+                .conversation_messages
+                .get(state.conversation_selected_index)
+        {
+            let shown = message.id;
+            state.restore_thread_message =
+                message_to_reopen(&state, owner).map(|message| (owner, message));
+            let mut renderer = state.email_renderer.borrow_mut();
+            // Mail that comes meanwhile gets here again, with nothing to take.
+            if let Some(end) = renderer.repeated_end.take() {
+                renderer.left_end = Some((shown, end));
+            }
+        }
+        // The message shown last is gone, and the one after it opens when the
+        // window shows.
+        if app.get_view_released() && state.rendered_id != state.selected_id {
+            state.rendered_id = None;
+            // What to reopen in it went with it.
+            if state
+                .restore_thread_message
+                .is_some_and(|(conversation, _)| Some(conversation) != state.selected_id)
+            {
+                state.restore_thread_message = None;
+            }
+        }
         state.conversation_owner_id = None;
         state.conversation_messages.clear();
         state.conversation_selected_index = 0;
@@ -3302,6 +3344,7 @@ mod tests {
             invitation: None,
             receipt: None,
             returned_receipts: Vec::new(),
+            refused_recipients: Vec::new(),
             verification_code: None,
             account_uses_labels: false,
             first_attachment: None,

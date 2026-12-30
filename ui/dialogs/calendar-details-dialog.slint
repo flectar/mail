@@ -499,7 +499,7 @@ export component CalendarDetailsDialog inherits Rectangle {
         flat: true;
         clip: true;
 
-        // Consume clicks so the backdrop never closes a dialog interaction.
+        // A click on a free part leaves the keyboard where it is.
         TouchArea { }
 
         details-header := Rectangle {

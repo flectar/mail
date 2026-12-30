@@ -210,6 +210,7 @@ Esta outra tabela mostra como alguns clientes são feitos e como renderizam os e
 | [Janela sem moldura](../features.md#frameless-window) | Controles de janela na barra de ferramentas que mantêm o comportamento de cada plataforma. |
 | [Calendário, contatos e arquivos](../features.md#calendar-contacts-and-files) | Sincronização CalDAV e CardDAV, arquivos JMAP e WebDAV, pesquisa de anexos, arquivos offline e pré-visualizações. |
 | [Assinaturas e OpenPGP](../features.md#signatures-and-openpgp) | Assinaturas com nome, além de assinatura e criptografia OpenPGP/MIME no desktop por meio do GnuPG. |
+| [Tradução](../features.md#translation) | Traduz mensagens com o serviço que você escolher, como o Google Tradutor por meio da [Cloud Translation API](https://cloud.google.com/translate). |
 | [Armazenamento e backups](../features.md#storage-and-backups) | Espaço usado por tipo, instantâneos dos bancos de dados, backups das contas e regras de remoção de e-mails POP3 do servidor. |
 | [Importação de contas e e-mails](../features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, `.msg` do Outlook, maildir, Apple Mail e arquivos ZIP. |
 | [Renderização HTML](../features.md#html-rendering) | O HTML dos e-mails é renderizado em Rust com o Blitz, na CPU ou na GPU. |
@@ -436,16 +437,16 @@ O Flectar Mail está em desenvolvimento e ainda não é estável. As versões de
 
 | Plataforma | Download | Observações |
 | --- | --- | --- |
-| Linux x64 e arm64 | AppImage, `.deb` para Debian/Ubuntu, `.rpm` para Fedora/openSUSE/RHEL 10, pacote Flatpak ou o [snap](https://snapcraft.io/flectar-mail) | Requer um chaveiro compatível com o Secret Service. O Flatpak é uma versão de teste para instalação manual e ainda não está no Flathub. |
+| Linux x64 e arm64 | AppImage, `.deb` para Debian/Ubuntu, `.rpm` para Fedora/openSUSE/RHEL 10, pacote Flatpak, o [snap](https://snapcraft.io/flectar-mail) ou [Homebrew](https://formulae.brew.sh/cask/flectar-mail) | Requer um chaveiro compatível com o Secret Service. O Flatpak é uma versão de teste para instalação manual e ainda não está no Flathub. |
 | Windows x64 e arm64 | Instalador `.exe` ou ZIP | Versões de teste não assinadas |
-| macOS 14+ (Apple silicon ou Intel) | DMG ou ZIP do aplicativo | Assinado com Developer ID e notarizado pela Apple |
+| macOS 14+ (Apple silicon ou Intel) | DMG, ZIP do aplicativo ou [Homebrew](https://formulae.brew.sh/cask/flectar-mail) | Assinado com Developer ID e notarizado pela Apple |
 | Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) ou APK assinado | Versões de teste, versões estáveis e o Google Play compartilham uma identidade de aplicativo. |
 | iOS 17+ (iPhone e iPad) | `.ipa` sem assinatura | Instale com AltStore, SideStore ou Sideloadly usando seu ID Apple. |
 | HarmonyOS e OpenHarmony | [Adaptação comunitária](../../platform/ohos/README.md) de [springmin](https://github.com/springmin) | Não faz parte dos lançamentos no GitHub; compile a partir do código-fonte. |
 
 A partir da 0.1.0-beta.2, os downloads do GitHub Releases e do Google Play fazem login no Outlook e no Microsoft 365 com o registro de aplicativo da Microsoft do próprio Flectar Mail. A Microsoft ainda não verificou a Flectar como editora, então a página de login dela marca o aplicativo como não verificado, e uma conta corporativa ou de estudante pode precisar primeiro da aprovação de um administrador, como explica o [guia de instalação](../install.md#signing-in-to-gmail-and-outlook).
 
-O Gmail, e o Outlook em compilações sem o registro do Flectar Mail, precisam de chaves de aplicativo próprias. Use a engrenagem de **Configurações de login** na tela de boas-vindas para adicionar seu próprio registro de aplicativo do Google ou da Microsoft, ou conecte uma conta IMAP, POP3 ou JMAP. No Android, o login do Gmail pelo seu próprio projeto do Google precisa de uma cópia do aplicativo assinada com a sua própria chave, como explica o [guia de instalação](../install.md#using-your-own-google-cloud-project).
+O Gmail, e o Outlook em compilações sem o registro do Flectar Mail, precisam de chaves de aplicativo próprias. Use **Configurações de login**, na tela de boas-vindas ou em Configurações → Contas, para adicionar seu próprio registro de aplicativo do Google ou da Microsoft, ou conecte uma conta IMAP, POP3 ou JMAP. No Android, o login do Gmail pelo seu próprio projeto do Google precisa de uma cópia do aplicativo assinada com a sua própria chave, como explica o [guia de instalação](../install.md#using-your-own-google-cloud-project).
 
 O [guia de instalação](../install.md) aborda os comandos de instalação, o chaveiro e o portal do desktop no Linux, observações sobre Flatpak e RPM, a verificação de downloads, a assinatura do Android, a instalação no iOS e a compilação a partir do código-fonte com `cargo run --bin flectar-mail`.
 

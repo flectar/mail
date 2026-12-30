@@ -13,12 +13,14 @@ export { ReaderUi, ReaderWindows } from "reader-ui.slint";
 export { ReaderWindow } from "reader-window.slint";
 export { ZoomApi } from "components/zoom-controls.slint";
 export { ReadReceipts, ReturnedReceipt } from "read-receipts.slint";
+export { RefusedRecipients, RefusedForReason } from "refused-recipients.slint";
 export { FolderRoles, FolderRoleRow } from "folder-roles.slint";
 export { SharedMailboxes } from "shared-mailboxes.slint";
 import { SharedMailboxes } from "shared-mailboxes.slint";
 export { MessageSource } from "message-source.slint";
 export { MessageFiles } from "message-files.slint";
 export { QuickReply } from "quick-reply.slint";
+export { SendAndArchive } from "send-and-archive.slint";
 export { FolderVisibility, FolderShownRow } from "folder-visibility.slint";
 export { ArchiveByDate } from "archive-by-date.slint";
 export { AddressBooksUi, AddressBookRow } from "address-books.slint";
@@ -44,6 +46,7 @@ export { Updates } from "updates.slint";
 export { Diagnostics } from "diagnostics.slint";
 export { LabelKey, MenuCommands, Shortcut, ShortcutCheck, Shortcuts } from "shortcuts.slint";
 export { DigitKey, LabelKeys } from "label-keys.slint";
+export { NumberKeys } from "components/number-keys.slint";
 import { Shortcuts } from "shortcuts.slint";
 export { AgentAccess, AgentAccount, AgentActivityEntry, AgentFolder } from "agent-access.slint";
 export { Notice } from "notice.slint";
@@ -113,6 +116,7 @@ import { LoadingSkeletonBlock } from "components/loading-skeleton.slint";
 import { AccountRow, CalendarAgendaRow, CalendarAgendaFilterRow, CalendarBar, CalendarDay, CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposeAttachment, ComposeContact, ComposeEditorTile, ContactSidebarRow, ContactRow, ContactSyncState, ContactValueRow, EmailLink, EmailRow, EmailTemplateRow, EmailTile, LocalizedMessage, MailListEntry, MailProfileRow, ProfileMemberRow, SidebarRow, MailLabelRow, MessageDetails, StorageUsageRow, ThreadMessageRow } from "models.slint";
 export { EmailReader, OpenMessages, ReaderCaret, ReaderImage, ReaderItem, MailDragApi } from "models.slint";
 export { MailListNavigation, MailNavigationTarget } from "models.slint";
+export { SidebarNavigation, SidebarTarget } from "models.slint";
 export { MessageDetails, MessagePerson, ThreadMessageRow, StorageUsageRow, RecipientChip, RecipientChips } from "models.slint";
 export { CalendarAgendaNavigation } from "components/calendar-agenda.slint";
 export { KeyboardKeys, KeyChord } from "components/kbd.slint";
@@ -175,7 +179,7 @@ export { TextLinks } from "text-links.slint";
 import { LocalMailUi } from "local-mail.slint";
 import { MailLimitsUi } from "mail-limits.slint";
 import { JoinDeviceDialog, SyncUi } from "device-sync.slint";
-export { AccountImport, ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportMailRow, ImportProfileRow } from "dialogs/import-dialog.slint";
+export { AccountImport, ImportAccountRow, ImportBackupReport, ImportCopiesRow, ImportCopyRecipients, ImportFailureRow, ImportFindingRow, ImportMailRow, ImportProfileRow, ImportSenderRow, ImportSignatureRow } from "dialogs/import-dialog.slint";
 export { AutoReplies } from "auto-replies.slint";
 export { FolderRefusals } from "folder-refusals.slint";
 export { WholeListUi } from "whole-list.slint";
@@ -1163,12 +1167,15 @@ export global I18n {
         if (key == "Added 1 attachment.") { return @tr("Added 1 attachment."); }
         if (key == "Added {} attachments.") { return @tr("Added {} attachments.", argument); }
         if (key == "Attachments added: {}. Skipped: {} (duplicate, unreadable, or over the 25 MB total limit).") { return @tr("Attachments added: {}. Skipped: {} (duplicate, unreadable, or over the 25 MB total limit).", argument, second-argument); }
+        if (key == "Could not save the file: {}") { return @tr("Could not save the file: {}", argument); }
+        if (key == "The file could not be read: {}") { return @tr("The file could not be read: {}", argument); }
         if (key == "Attachment removed.") { return @tr("Attachment removed."); }
         if (key == "Insert images in this email") { return @tr("Insert images in this email"); }
         if (key == "Images") { return @tr("Images"); }
         if (key == "Could not add images: {}") { return @tr("Could not add images: {}", argument); }
         if (key == "Attaching {} messages…") { return @tr("Attaching the message…" | "Attaching {0} messages…" % round(argument.to-float()), argument); }
         if (key == "{} isn't a PNG, JPEG, GIF or WebP image.") { return @tr("{} isn't a PNG, JPEG, GIF or WebP image.", argument); }
+        if (key == "Replies go to {}") { return @tr("Replies go to {}", argument); }
         if (key == "Images and attachments can take up to 25 MB in all.") { return @tr("Images and attachments can take up to 25 MB in all."); }
         if (key == "At full size, the photos would take the message over 25 MB.") { return @tr("At full size, the photos would take the message over 25 MB."); }
         if (key == "Formatting and pictures removed. Undo restores them.") { return @tr("Formatting and pictures removed. Undo restores them."); }
@@ -1189,6 +1196,8 @@ export global I18n {
         if (key == "Message sent.") { return @tr("Message sent."); }
         if (key == "{} is no longer shared with you. Unsent messages that were only on this device are now in Drafts.") { return @tr("{} is no longer shared with you. Unsent messages that were only on this device are now in Drafts.", argument); }
         if (key == "{} is no longer shared with you. Unsent messages that were only on this device are now in Drafts. One of them may have been sent already.") { return @tr("{} is no longer shared with you. Unsent messages that were only on this device are now in Drafts. One of them may have been sent already.", argument); }
+        if (key == "Not delivered to {}") { return @tr("Not delivered to {}", argument); }
+        if (key == "Not delivered to {}: {}") { return @tr("Not delivered to {}: {}", argument, second-argument); }
         if (key == "Message was not sent: {} Your draft is preserved.") { return @tr("Message was not sent: {} Your draft is preserved.", argument); }
         if (key == "This message may already have been sent. If you send it again, it may arrive twice. Your draft is kept.") { return @tr("This message may already have been sent. If you send it again, it may arrive twice. Your draft is kept."); }
         if (key == "“{}” may already have been sent. If you send it again, it may arrive twice. Your draft is kept.") { return @tr("“{}” may already have been sent. If you send it again, it may arrive twice. Your draft is kept.", argument); }
@@ -1573,6 +1582,7 @@ export component AppWindow inherits Window {
     callback save_undo_send(int);
     callback save_compose_text_style(string, string);
     callback save_compose_in_window(bool);
+    callback save_compose_markdown(bool);
     // The index of new_mail_account_choices new mail starts from (#571).
     callback save_new_mail_account(int);
     callback save_mark_read(string);
@@ -1612,6 +1622,7 @@ export component AppWindow inherits Window {
     callback save_account_subscribed_folders_only(int, bool);
     callback save_account_check_interval(int, string);
     callback save_account_push(int, bool);
+    callback save_account_notifications(int, bool);
     callback save_account_server_timeout(int, int);
     callback save_account_name(int, string);
     callback save_account_download(int, string);
@@ -1749,6 +1760,36 @@ export component AppWindow inherits Window {
     private property <int> compose-back-request: 0;
     in property <bool> render-suspended: false;
     callback suspend-rendering(bool);
+    // The window is hidden and has let go of its mail view, which is built
+    // again when the window shows (src/window_controller.rs).
+    out property <bool> view-released: false;
+    public function release-view() {
+        root.mail-comes-back = true;
+        root.view-released = true;
+    }
+    public function restore-view() {
+        root.view-released = false;
+        // Mail that shows after another view starts at its own place.
+        if root.active_view != "mail" { root.mail-comes-back = false; }
+    }
+    private property <bool> mail-comes-back: false;
+    private property <string> mail-keys-place: "list";
+    private property <bool> mail-cursor-ring: false;
+    private property <int> mail-cursor-id: -1;
+    private property <length> mail-past-header: 0px;
+    private property <bool> mail-heading-hidden: false;
+    // Mail shows with nothing in it that a new mail view couldn't bring back:
+    // nothing over it, no message being written or Undo, the reader and the list as they
+    // open, and no images that would be downloaded again.
+    private property <bool> mail-at-rest;
+    out property <bool> view-releasable: root.has-mail && root.startup_ready && root.active_view == "mail"
+        && root.mail-at-rest && !root.dialog-open && !root.view-covered && !ComposerUi.open && !root.calendar_editor_open
+        && !TabsUi.overview-open && !root.mail-folders-open && !ReaderUi.remote-images-shown
+        && !Notice.shown && !root.view-released;
+    // What kept it can end while the window is hidden, as a translation that
+    // comes in or an Undo that runs out.
+    changed view-releasable => { if root.view-releasable { root.view-at-rest(); } }
+    callback view-at-rest();
     in property <bool> startup_ready: false;
     in property <bool> startup_failed: false;
     // A damaged database stopped the launch, which no retry opens (#869).
@@ -1831,6 +1872,7 @@ export component AppWindow inherits Window {
     in property <int> contact_suggestion_count: 0;
     in property <string> calendar_month_title: "";
     in property <string> calendar_period_title: "";
+    in property <string> calendar_date_samples: "Wed, May 20, 2026";
     in property <string> calendar_week_label: "";
     in property <string> calendar_selected_date: "";
     in property <string> calendar_selected_date_label: "";
@@ -1868,6 +1910,7 @@ export component AppWindow inherits Window {
     out property <string> display_scope_title: MailboxWords.title(root.selected_scope_mailbox, root.selected_scope_title);
     in property <bool> trash_view: false;
     in-out property <bool> mail_sidebar_collapsed: false;
+    private property <length> mail-sidebar-scroll-y: 0px;
     in-out property <bool> contacts_sidebar_collapsed: false;
     in-out property <bool> files_sidebar_collapsed: false;
     in property <string> unified_count: "";
@@ -1910,9 +1953,11 @@ export component AppWindow inherits Window {
     // so a screen kept from the last run holds its place until the store is
     // open.
     private property <bool> settings-pages-shown: root.settings-open && root.startup_ready;
-    // These open from Settings and from elsewhere, and the focus goes back to
-    // the control that opened them. Settings takes it where that is gone.
-    private property <bool> shared-form-open: AccountImport.open || CompanyDirectory.account-id > 0 || TemplateForm.from-message;
+    // These open from Settings and from elsewhere, such as the folders, and the
+    // focus goes back to the control that opened them. Settings takes it where
+    // that is gone. The question before a folder is deleted does so itself.
+    private property <bool> shared-form-open: AccountImport.open || CompanyDirectory.account-id > 0 || TemplateForm.from-message
+        || (root.folder-dialog-open && root.folder-dialog-mode != "delete");
     private property <int> forms-closed-over-settings: 0;
     changed shared-form-open => {
         if !root.shared-form-open {
@@ -2077,6 +2122,10 @@ export component AppWindow inherits Window {
     // they are when it's shown.
     private property <bool> agents-page-open: root.settings-pages-shown && root.settings_tab == "Agents";
     changed agents-page-open => { AgentAccess.page-shown(root.agents-page-open); }
+    // Settings → Rules says which accounts keep old mail as it is when it's
+    // shown.
+    private property <bool> rules-page-open: root.settings-pages-shown && root.settings_tab == "Rules";
+    changed rules-page-open => { if root.rules-page-open { MailRules.page-shown(); } }
     private property <bool> storage-page-open: root.settings-pages-shown && root.settings_tab == "Data";
     changed storage-page-open => {
         if root.storage-page-open { root.load_storage_usage(); }
@@ -2134,6 +2183,7 @@ export component AppWindow inherits Window {
     in-out property <string> compose_font: "default";
     // On the desktop, messages are written in a window of their own (#254).
     in-out property <bool> compose_in_window: false;
+    in-out property <bool> compose_markdown: false;
     in-out property <string> compose_text_size: "normal";
     in-out property <string> mark_read: "immediately";
     in-out property <string> message_view: "original";
@@ -2805,8 +2855,14 @@ export component AppWindow inherits Window {
             root.compose-back-request = 0;
             ComposerUi.editor-scroll-y = 0px;
             ComposerUi.editor-preedit-text = "";
+            // The page behind it has the keyboard again.
+            let mail = root.active_view == "mail";
+            if !FormFocus.composer-closed(mail) && mail { Notice.keys-back += 1; }
         }
     }
+    // Follows only once a message is up, so not in one go with its opening.
+    private property <bool> composer-covers: ComposerUi.open && !ComposerUi.minimized;
+    changed composer-covers => { FormFocus.composer-covers = root.composer-covers; }
 
     changed theme-mode => {
         Palette.color-scheme = root.theme-mode == "dark" ? ColorScheme.dark
@@ -2995,7 +3051,7 @@ export component AppWindow inherits Window {
 
         // The phone's navigation goes over the mail list, which keeps clear
         // of it, so that it can slide away while the list scrolls.
-        if root.active_view == "mail" : WorkspaceFrame {
+        if root.active_view == "mail" && !root.view-released : WorkspaceFrame {
             compact: root.compact-layout;
             available-width: parent.width;
             available-height: parent.height;
@@ -3010,7 +3066,23 @@ export component AppWindow inherits Window {
                 ReaderUi.email-banner-height = self.email-banner-height;
                 root.mail-dialog = self.dialog-area;
                 root.view-bars-hidden("mail", self.list-bars-hidden);
+                if root.mail-comes-back {
+                    root.mail-comes-back = false;
+                    self.take-place(root.mail-keys-place, root.mail-cursor-id, root.mail-cursor-ring,
+                        root.mail-past-header, root.mail-heading-hidden);
+                } else {
+                    // Back from the calendar, the keys are where a new view
+                    // has them, whatever the last one noted.
+                    self.note-keys();
+                }
+                root.mail-at-rest = self.at-rest;
             }
+            keys-place <=> root.mail-keys-place;
+            cursor-ring <=> root.mail-cursor-ring;
+            cursor-id <=> root.mail-cursor-id;
+            past-header <=> root.mail-past-header;
+            heading-hidden <=> root.mail-heading-hidden;
+            changed at-rest => { root.mail-at-rest = self.at-rest; }
             changed dialog-area => { root.mail-dialog = self.dialog-area; }
             changed list-bars-hidden => { root.view-bars-hidden("mail", self.list-bars-hidden); }
             navigation-height: root.compact-nav-room;
@@ -3049,6 +3121,7 @@ export component AppWindow inherits Window {
                 root.new_profile_requested = true;
             }
             folder_filter_query <=> root.folder_filter_query;
+            sidebar-scroll-y <=> root.mail-sidebar-scroll-y;
             active_view: root.active_view;
             selected_scope: root.selected_scope;
             selected_scope_title: root.display_scope_title;
@@ -3206,6 +3279,7 @@ export component AppWindow inherits Window {
             sources: root.calendar_sources;
             month-title: root.calendar_month_title;
             period-title: root.calendar_period_title;
+            date-samples: root.calendar_date_samples;
             week-label: root.calendar_week_label;
             selected-date: root.calendar_selected_date;
             selected-date-label: root.calendar_selected_date_label;
@@ -3531,6 +3605,7 @@ export component AppWindow inherits Window {
             undo_send_seconds <=> root.undo_send_seconds;
             compose_font <=> root.compose_font;
             compose_in_window <=> root.compose_in_window;
+            compose_markdown <=> root.compose_markdown;
             new_mail_account_choices: root.new_mail_account_choices;
             new_mail_account_index <=> root.new_mail_account_index;
             compose_text_size <=> root.compose_text_size;
@@ -3659,6 +3734,7 @@ export component AppWindow inherits Window {
             save_undo_send(seconds) => { root.save_undo_send(seconds); }
             save_compose_text_style(font, size) => { root.save_compose_text_style(font, size); }
             save_compose_in_window(enabled) => { root.save_compose_in_window(enabled); }
+            save_compose_markdown(enabled) => { root.save_compose_markdown(enabled); }
             save_new_mail_account(index) => { root.save_new_mail_account(index); }
             save_mark_read(choice) => { root.save_mark_read(choice); }
             save_message_view(choice) => { root.save_message_view(choice); }
@@ -3708,6 +3784,7 @@ export component AppWindow inherits Window {
             save_account_subscribed_folders_only(account-id, enabled) => { root.save_account_subscribed_folders_only(account-id, enabled); }
             save_account_check_interval(account-id, value) => { root.save_account_check_interval(account-id, value); }
             save_account_push(account-id, enabled) => { root.save_account_push(account-id, enabled); }
+            save_account_notifications(account-id, enabled) => { root.save_account_notifications(account-id, enabled); }
             save_account_server_timeout(account-id, seconds) => { root.save_account_server_timeout(account-id, seconds); }
             save_account_name(account-id, name) => { root.save_account_name(account-id, name); }
             save_account_download(account-id, value) => { root.save_account_download(account-id, value); }
@@ -3901,6 +3978,7 @@ export component AppWindow inherits Window {
             changed back-request => { if (self.back-request > 0) { self.back-requested(); } }
             compact: root.compact-layout;
             attachment-picker-supported: root.document_apis_supported;
+            covered: root.question-open || root.store-damage-shown || MailAttachments.open || AccountMailPreferences.reader-open;
             notice: I18n.ui-message(ComposerUi.message.key, ComposerUi.message.argument, ComposerUi.message.second_argument, ComposerUi.message.third_argument);
             x: 0px;
             y: 0px;

@@ -149,7 +149,9 @@ pub(crate) const SYNCED_PREFERENCES: &[&str] = &[
     "composeFont",
     "composeTextSize",
     "composeInWindow",
+    "composeMarkdown",
     "replyUnderMessage",
+    "sendAndArchive",
     "emptyTrashAfterDays",
     "emptyJunkAfterDays",
     "linkExpiryDays",
@@ -306,7 +308,8 @@ fn entry(collection: &str, body: Value) -> Entry {
 /// Account settings each device keeps to itself: how much mail it keeps,
 /// for POP3 what it leaves on the server, how often it checks for mail and
 /// whether it listens for it, which go with the device's battery and network,
-/// and its OpenPGP settings, whose keys only that device has.
+/// whether it shows notifications, and its OpenPGP settings, whose keys only
+/// that device has.
 const PER_DEVICE_ACCOUNT_SETTINGS: &[&str] = &[
     "mailHistory",
     "download",
@@ -315,6 +318,7 @@ const PER_DEVICE_ACCOUNT_SETTINGS: &[&str] = &[
     "keepOnServer",
     "checkInterval",
     "push",
+    "notifications",
     "security",
     "archiveRefused",
 ];
@@ -1888,6 +1892,7 @@ fn merged_account_settings(current: &AccountSettings, synced: &AccountSettings) 
         keep_on_server: current.keep_on_server,
         check_interval: current.check_interval,
         push: current.push,
+        notifications: current.notifications,
         security: current.security.clone(),
         receives_only: current.receives_only,
         archive_refused: current.archive_refused.clone(),
@@ -5072,7 +5077,7 @@ mod tests {
     }
 
     #[test]
-    fn checking_and_proxy_settings_stay_on_their_device() {
+    fn checking_notification_and_proxy_settings_stay_on_their_device() {
         use crate::models::CheckInterval;
         use crate::net::proxy::AccountProxy;
         let conn = testutil::conn();
@@ -5080,6 +5085,7 @@ mod tests {
         let mut config = repo::accounts::get_config(&conn, id).unwrap().unwrap();
         config.settings.check_interval = CheckInterval::Minutes(30);
         config.settings.push = false;
+        config.settings.notifications = false;
         config.settings.connection.proxy = AccountProxy::Direct;
         config.settings.connection.server_timeout_secs = Some(120);
         config.settings.download = crate::models::DownloadPolicy::Everything;
@@ -5091,6 +5097,7 @@ mod tests {
         assert!(body["settings"].get("unsyncedFolders").is_none(), "{body}");
         assert!(body["settings"].get("companyDirectory").is_none());
         assert!(body["settings"].get("push").is_none(), "{body}");
+        assert!(body["settings"].get("notifications").is_none(), "{body}");
         assert!(
             body["settings"]["connection"].get("proxy").is_none(),
             "{body}"
@@ -5106,6 +5113,7 @@ mod tests {
         let mut synced = config.settings.clone();
         synced.check_interval = CheckInterval::App;
         synced.push = true;
+        synced.notifications = true;
         synced.connection.proxy = AccountProxy::App;
         synced.connection.server_timeout_secs = None;
         synced.download = crate::models::DownloadPolicy::Headers;
@@ -5121,6 +5129,7 @@ mod tests {
         assert!(!merged_account_settings(&synced, &config.settings).company_directory);
         assert_eq!(merged.check_interval, CheckInterval::Minutes(30));
         assert!(!merged.push);
+        assert!(!merged.notifications);
         assert_eq!(merged.connection.proxy, AccountProxy::Direct);
         assert_eq!(merged.connection.server_timeout_secs, Some(120));
     }

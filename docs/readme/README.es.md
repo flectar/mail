@@ -237,6 +237,7 @@ correo.
 | [Ventana sin marco](../features.md#frameless-window) | Controles de ventana en la barra de herramientas que conservan el comportamiento de cada plataforma. |
 | [Calendario, contactos y archivos](../features.md#calendar-contacts-and-files) | Sincronización CalDAV y CardDAV, archivos JMAP y WebDAV, búsqueda de adjuntos, archivos sin conexión y vistas previas. |
 | [Firmas y OpenPGP](../features.md#signatures-and-openpgp) | Firmas con nombre, además de firma y cifrado OpenPGP/MIME en el escritorio mediante GnuPG. |
+| [Traducción](../features.md#translation) | Traduce mensajes con el servicio que elijas, como el Traductor de Google a través de la [Cloud Translation API](https://cloud.google.com/translate). |
 | [Almacenamiento y copias de seguridad](../features.md#storage-and-backups) | Espacio ocupado por tipo, instantáneas de las bases de datos, copias de seguridad de cuentas y reglas para eliminar del servidor el correo POP3. |
 | [Importación de cuentas y correo](../features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, `.msg` de Outlook, maildir, Apple Mail y archivos ZIP. |
 | [Renderizado HTML](../features.md#html-rendering) | El HTML del correo se renderiza en Rust con Blitz, por CPU o por GPU. |
@@ -477,9 +478,9 @@ se publican en [GitHub Releases](https://github.com/flectar/mail/releases/latest
 
 | Plataforma | Descarga | Notas |
 | --- | --- | --- |
-| Linux x64 y arm64 | AppImage, `.deb` para Debian/Ubuntu, `.rpm` para Fedora/openSUSE/RHEL 10, un paquete Flatpak o el [snap](https://snapcraft.io/flectar-mail) | Necesita un llavero compatible con Secret Service. El Flatpak es una versión de prueba para instalar manualmente y todavía no está en Flathub. |
+| Linux x64 y arm64 | AppImage, `.deb` para Debian/Ubuntu, `.rpm` para Fedora/openSUSE/RHEL 10, un paquete Flatpak, el [snap](https://snapcraft.io/flectar-mail) o [Homebrew](https://formulae.brew.sh/cask/flectar-mail) | Necesita un llavero compatible con Secret Service. El Flatpak es una versión de prueba para instalar manualmente y todavía no está en Flathub. |
 | Windows x64 y arm64 | Instalador `.exe` o ZIP | Versiones de prueba sin firmar |
-| macOS 14+ (Apple silicon o Intel) | DMG o ZIP de la aplicación | Firmado con Developer ID y notarizado por Apple |
+| macOS 14+ (Apple silicon o Intel) | DMG, ZIP de la aplicación o [Homebrew](https://formulae.brew.sh/cask/flectar-mail) | Firmado con Developer ID y notarizado por Apple |
 | Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) o APK firmado | Las versiones de prueba, las estables y Google Play comparten una misma identidad de aplicación. |
 | iOS 17+ (iPhone y iPad) | `.ipa` sin firmar | Se instala con AltStore, SideStore o Sideloadly usando tu ID de Apple. |
 | HarmonyOS y OpenHarmony | [Adaptación comunitaria](../../platform/ohos/README.md) de [springmin](https://github.com/springmin) | No forma parte de las publicaciones de GitHub; compílala desde el código fuente. |
@@ -493,9 +494,9 @@ un administrador, como explica la
 [guía de instalación](../install.md#signing-in-to-gmail-and-outlook).
 
 Gmail, y Outlook en las compilaciones sin el registro de Flectar Mail,
-necesitan claves de aplicación propias. Usa el engranaje de **Ajustes de inicio
-de sesión** de la pantalla de bienvenida para añadir tu propio registro de
-aplicación de Google o Microsoft, o conecta una cuenta IMAP, POP3 o JMAP. En
+necesitan claves de aplicación propias. Usa **Ajustes de inicio de sesión**, en
+la pantalla de bienvenida o en Ajustes → Cuentas, para añadir tu propio registro
+de aplicación de Google o Microsoft, o conecta una cuenta IMAP, POP3 o JMAP. En
 Android, iniciar sesión en Gmail con tu propio proyecto de Google requiere una
 copia de la app firmada con tu propia clave, como explica la
 [guía de instalación](../install.md#using-your-own-google-cloud-project).

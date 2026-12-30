@@ -597,31 +597,35 @@ impl ElementCx<'_, '_> {
         }
 
         let rtl = table.rtl;
-        // Grid line positions in the table's border box. Vertical lines are
+        // Grid line positions in the table's border box, in device pixels. Vertical lines are
         // numbered in column order, which runs right to left in RTL tables.
-        // Layout rounds each cell's position within the table, so rounding the
-        // lines the same way keeps borders on the cells' edges instead of
-        // smearing them across two pixels.
+        // Layout rounds the cells' edges to device pixels where they are in the
+        // document, so rounding the lines the same way keeps borders on the
+        // cells' edges instead of smearing them across two pixels.
+        let scale = self.scale as f32;
+        let device_edge = self.context.dom.device_edges(self.node.id);
         let column_line = |line: usize| -> f64 {
-            f64::from(match (rtl, line < column_count) {
+            let line = match (rtl, line < column_count) {
                 (false, true) => columns[line].start,
                 (false, false) => columns[column_count - 1].end,
                 (true, true) => columns[line].end,
                 (true, false) => columns[column_count - 1].start,
-            })
-            .round()
+            };
+            f64::from(device_edge(taffy::Point { x: line, y: 0.0 }).x)
         };
         let row_line = |line: usize| -> f64 {
-            f64::from(if line < row_count {
+            let line = if line < row_count {
                 rows[line].start
             } else {
                 rows[row_count - 1].end
-            })
-            .round()
+            };
+            f64::from(device_edge(taffy::Point { x: 0.0, y: line }).y)
         };
+        let before = |edge: &CollapsedEdge| f64::from(borders.device_extent(edge, scale).0);
+        let after = |edge: &CollapsedEdge| f64::from(borders.device_extent(edge, scale).1);
         // The physical extent of a vertical edge to the left and right of its line.
         let vertical_extent = |edge: &CollapsedEdge| -> (f64, f64) {
-            let (before, after) = (f64::from(edge.before()), f64::from(edge.after()));
+            let (before, after) = (before(edge), after(edge));
             if rtl {
                 (after, before)
             } else {
@@ -685,12 +689,7 @@ impl ElementCx<'_, '_> {
                     }
                     (finished, next) => {
                         if let Some(((edge, color), x0, x1)) = finished {
-                            let rect = Rect::new(
-                                x0,
-                                y - f64::from(edge.before()),
-                                x1,
-                                y + f64::from(edge.after()),
-                            );
+                            let rect = Rect::new(x0, y - before(&edge), x1, y + after(&edge));
                             self.fill_collapsed_edge(scene, &edge, color, rect, true);
                         }
                         next
@@ -732,11 +731,9 @@ impl ElementCx<'_, '_> {
                     .then(|| borders.vertical(row, line))
                     .flatten()
                     .and_then(|edge| {
-                        let y0 = row_line(row)
-                            + horizontal_owner(row, line).map_or(0.0, |h| f64::from(h.after()));
-                        let y1 = row_line(row + 1)
-                            - horizontal_owner(row + 1, line)
-                                .map_or(0.0, |h| f64::from(h.before()));
+                        let y0 = row_line(row) + horizontal_owner(row, line).map_or(0.0, after);
+                        let y1 =
+                            row_line(row + 1) - horizontal_owner(row + 1, line).map_or(0.0, before);
                         (y1 > y0).then(|| (painted(edge), y0, y1))
                     });
                 run = match (run, segment) {
@@ -761,7 +758,7 @@ impl ElementCx<'_, '_> {
     /// Fill one merged collapsed edge the way Blink paints collapsed borders
     /// (`table_painters.cc`): each edge is a top (horizontal) or left
     /// (vertical) box side, `inset` paints as `ridge` and `outset` as `groove`
-    /// (CSS 2.1 §17.6.3), and patterns are laid out in device pixels.
+    /// (CSS 2.1 §17.6.3), and patterns are laid out in device pixels, as `rect` is.
     fn fill_collapsed_edge(
         &self,
         scene: &mut impl PaintScene,
@@ -771,7 +768,6 @@ impl ElementCx<'_, '_> {
         horizontal: bool,
     ) {
         let color = color.as_srgb_color();
-        let rect = rect.scale_from_origin(self.scale);
         if color.components[3] <= 0.0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
             return;
         }

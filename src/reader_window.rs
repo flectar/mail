@@ -1086,10 +1086,11 @@ fn watch(window: &ReaderWindow, id: u64) {
                 .unwrap_or(false);
             minimized_changed(id, minimized);
         }
-        #[cfg(appkit_look)]
         if let WindowEvent::Focused(focused) = event
             && let Some(window) = help.upgrade()
         {
+            window.global::<crate::WindowChrome>().set_active(*focused);
+            #[cfg(appkit_look)]
             crate::look::apple::settings::set_in_front(&window, *focused);
         }
         #[cfg(system_material)]
@@ -1120,12 +1121,7 @@ fn minimized_changed(id: u64, minimized: bool) {
     let Some(app) = windows.app.upgrade() else {
         return;
     };
-    let host = reader.reader(&app);
-    if minimized {
-        release_email_tiles(&host);
-    } else {
-        let _ = paint_reader(&host, &reader.renderer);
-    }
+    reader_suspended(&reader.reader(&app), &reader.renderer, minimized, false);
 }
 
 /// The reader asks for a message of the conversation again, as "Reload

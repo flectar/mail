@@ -210,6 +210,7 @@ Flectar Mail — лёгкое нативное приложение для по�
 | [Окно без рамки](../features.md#frameless-window) | Кнопки окна на панели инструментов с привычным поведением каждой платформы. |
 | [Календарь, контакты и файлы](../features.md#calendar-contacts-and-files) | Синхронизация CalDAV и CardDAV, файлы JMAP и WebDAV, поиск по вложениям, офлайн-файлы и предпросмотр. |
 | [Подписи и OpenPGP](../features.md#signatures-and-openpgp) | Именованные подписи, а также подписание и шифрование OpenPGP/MIME на компьютере через GnuPG. |
+| [Перевод](../features.md#translation) | Письма переводит выбранный вами сервис, например Google Переводчик через [Cloud Translation API](https://cloud.google.com/translate). |
 | [Хранилище и резервные копии](../features.md#storage-and-backups) | Занятое место по типам данных, снимки баз данных, резервные копии аккаунтов и правила удаления почты POP3 с сервера. |
 | [Импорт аккаунтов и почты](../features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, `.msg` из Outlook, maildir, Apple Mail и ZIP-архивы. |
 | [Отображение HTML](../features.md#html-rendering) | HTML писем отображается движком Blitz на Rust — на CPU или GPU. |
@@ -436,16 +437,16 @@ Flectar Mail находится в разработке и пока не явл�
 
 | Платформа | Загрузка | Примечания |
 | --- | --- | --- |
-| Linux x64 и arm64 | AppImage, `.deb` для Debian/Ubuntu, `.rpm` для Fedora/openSUSE/RHEL 10, пакет Flatpak или [snap](https://snapcraft.io/flectar-mail) | Нужно хранилище ключей с поддержкой Secret Service. Пакет Flatpak — предварительная версия для ручной установки; во Flathub его пока нет. |
+| Linux x64 и arm64 | AppImage, `.deb` для Debian/Ubuntu, `.rpm` для Fedora/openSUSE/RHEL 10, пакет Flatpak, [snap](https://snapcraft.io/flectar-mail) или [Homebrew](https://formulae.brew.sh/cask/flectar-mail) | Нужно хранилище ключей с поддержкой Secret Service. Пакет Flatpak — предварительная версия для ручной установки; во Flathub его пока нет. |
 | Windows x64 и arm64 | Установщик `.exe` или ZIP | Предварительные сборки без подписи |
-| macOS 14+ (Apple silicon или Intel) | DMG или ZIP приложения | С подписью Developer ID и нотарификацией Apple |
+| macOS 14+ (Apple silicon или Intel) | DMG, ZIP приложения или [Homebrew](https://formulae.brew.sh/cask/flectar-mail) | С подписью Developer ID и нотарификацией Apple |
 | Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) или подписанный APK | Предварительные и стабильные выпуски, а также Google Play используют одну идентичность приложения. |
 | iOS 17+ (iPhone и iPad) | Неподписанный `.ipa` | Устанавливается через AltStore, SideStore или Sideloadly с вашим Apple ID. |
 | HarmonyOS и OpenHarmony | [Порт сообщества](../../platform/ohos/README.md) от [springmin](https://github.com/springmin) | Не входит в выпуски на GitHub; соберите его из исходного кода. |
 
 Начиная с 0.1.0-beta.2, загрузки с GitHub Releases и Google Play входят в Outlook и Microsoft 365 через собственную регистрацию приложения Microsoft от Flectar Mail. Microsoft ещё не подтвердила Flectar как издателя, поэтому страница входа помечает приложение как непроверенное, а для рабочей или учебной учётной записи сначала может понадобиться одобрение администратора, как объясняет [руководство по установке](../install.md#signing-in-to-gmail-and-outlook).
 
-Для Gmail, а также для Outlook в сборках без регистрации Flectar Mail нужны собственные ключи приложения. Используйте значок шестерёнки **Настройки входа** на экране приветствия, чтобы добавить собственную регистрацию приложения Google или Microsoft, либо подключите аккаунт IMAP, POP3 или JMAP. На Android для входа в Gmail через собственный проект Google нужна копия приложения, подписанная вашим ключом, как описано в [руководстве по установке](../install.md#using-your-own-google-cloud-project).
+Для Gmail, а также для Outlook в сборках без регистрации Flectar Mail нужны собственные ключи приложения. Используйте **Настройки входа** на экране приветствия или в разделе «Настройки → Учётные записи», чтобы добавить собственную регистрацию приложения Google или Microsoft, либо подключите аккаунт IMAP, POP3 или JMAP. На Android для входа в Gmail через собственный проект Google нужна копия приложения, подписанная вашим ключом, как описано в [руководстве по установке](../install.md#using-your-own-google-cloud-project).
 
 В [руководстве по установке](../install.md) описаны команды установки, хранилище ключей и портал рабочего стола в Linux, особенности Flatpak и RPM, проверка загрузок, подпись сборок Android, установка на iOS и сборка из исходного кода командой `cargo run --bin flectar-mail`.
 

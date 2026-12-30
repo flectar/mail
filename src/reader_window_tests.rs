@@ -118,6 +118,96 @@ fn mixed_message_actions_stay_in_their_reader_window() {
     }
 }
 
+#[test]
+fn a_found_word_is_marked_in_its_own_message_alone() {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let app = AppWindow::new().unwrap();
+    let main = ReaderRef::main(&app);
+    let detached = ReaderRef::Window {
+        window: ReaderWindow::new().unwrap(),
+        app: app.clone_strong(),
+        id: 1,
+    };
+    for host in [&main, &detached] {
+        let renderer = Rc::new(RefCell::new(GpuEmailRenderer::default()));
+        renderer.borrow_mut().set_overlay_selection(true);
+        register_renderer_input_callbacks(
+            host,
+            &renderer,
+            false,
+            ExternalUrlOpener::new(|_| Ok(())),
+        );
+        let reader = host.email();
+        let open = |id, html: &str, allow_remote_images| {
+            let mut message = mail::fixture_messages().remove(0);
+            message.id = id;
+            message.html_part = true;
+            message.body_pending = false;
+            message.html = Some(html.to_owned());
+            apply_email(host, message, &renderer, false, allow_remote_images).unwrap();
+        };
+        let find = |status: &str| {
+            reader.set_query("harbor".into());
+            reader.invoke_find("harbor".into(), 0);
+            // The pane tells what the match scrolled to, which paints it.
+            let ui = host.ui();
+            ui.invoke_email_scroll(-ui.get_email_scroll_y(), ui.get_email_viewport_height());
+            std::thread::sleep(Duration::from_millis(25));
+            slint::platform::update_timers_and_animations();
+            assert_eq!(reader.get_find_status(), status);
+            assert_eq!(host.ui().get_selected_text(), "harbor");
+            assert!(reader.get_selection_start().valid && reader.get_selection_end().valid);
+            assert_eq!(reader.get_selection_rects().row_count(), 1);
+        };
+        // The find bar stays open, empty, for the next message.
+        let nothing_marked = || {
+            assert!(reader.get_find_open());
+            assert_eq!(reader.get_query(), "");
+            assert_eq!(reader.get_find_status(), "");
+            assert_eq!(host.ui().get_selected_text(), "");
+            assert!(!reader.get_selection_start().valid && !reader.get_selection_end().valid);
+            assert_eq!(reader.get_selection_rects().row_count(), 0);
+        };
+        let first = "<p>The harbor opens at nine.</p>";
+        let second = "<p>Two walks this week.</p><p>One by the harbor, one to the harbor.</p>";
+
+        open(1, first, false);
+        reader.set_find_open(true);
+        find("1 / 1");
+        // The same message drawn anew keeps what is selected.
+        open(1, first, true);
+        assert_eq!(host.ui().get_selected_text(), "harbor");
+        assert!(reader.get_selection_start().valid && reader.get_selection_end().valid);
+        assert_eq!(reader.get_selection_rects().row_count(), 1);
+
+        open(2, second, false);
+        nothing_marked();
+        find("1 / 2");
+        open(1, first, false);
+        nothing_marked();
+        find("1 / 1");
+        // The same message with other words there, as after it was translated.
+        open(1, "<p>Der Hafen macht um neun auf.</p>", true);
+        assert_eq!(host.ui().get_selected_text(), "");
+        assert!(!host.ui().get_has_selection());
+        assert!(!reader.get_selection_start().valid && !reader.get_selection_end().valid);
+        assert_eq!(reader.get_selection_rects().row_count(), 0);
+
+        // Nothing is painted while the window is hidden, but what is selected
+        // still follows the message.
+        open(1, first, false);
+        find("1 / 1");
+        renderer.borrow_mut().set_suspended(true);
+        open(1, first, true);
+        assert_eq!(host.ui().get_selected_text(), "harbor");
+        assert!(reader.get_selection_start().valid && reader.get_selection_end().valid);
+        open(2, second, false);
+        nothing_marked();
+        assert!(!host.ui().get_has_selection());
+        renderer.borrow_mut().set_suspended(false);
+    }
+}
+
 /// Conversations 1 and 2 in one account's inbox, a message each.
 /// Conversation 1 is unread.
 fn seed_inbox(runtime: &tokio::runtime::Runtime, core: &CoreMailSource) {
@@ -1998,7 +2088,8 @@ fn an_unsent_reply_leaves_its_conversation_to_the_mail() {
     let source = inbox
         .runtime
         .block_on(inbox.core.load_compose_source(&row, None))
-        .unwrap();
+        .unwrap()
+        .source;
     assert_eq!(source.message_id, 1);
 }
 
@@ -2223,7 +2314,7 @@ fn a_reply_that_may_be_out_opens_from_the_inbox() {
     let marked = messages.iter().filter(|message| message.is_unsent_draft());
     assert!(marked.map(|message| message.id).eq([4]));
     let source = inbox.core.load_compose_source(&row, None);
-    let source = inbox.runtime.block_on(source).unwrap();
+    let source = inbox.runtime.block_on(source).unwrap().source;
     assert_eq!(source.message_id, 1);
 
     // Thrown away, it leaves the conversation to the mail.
@@ -3609,6 +3700,176 @@ fn a_reply_folds_the_message_it_repeats_and_a_forward_does_not() {
     ));
 }
 
+/// A hidden window lets go of the message it shows. A reply that showed whole
+/// comes back so, although what it repeats was found meanwhile, and folds when
+/// it is opened another time.
+#[test]
+fn a_hidden_window_brings_a_reply_back_as_it_showed() {
+    let inbox = inbox();
+    let (app, state) = (&inbox.app, &inbox.state);
+    let row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    let colors = crate::message_appearance::EmailAppearance::from_app(app);
+    let ends = &inbox.core.repeated_ends;
+    ends.show(row.thread_id.unwrap(), None, &[], colors);
+    let found = inbox
+        .runtime
+        .block_on(
+            inbox
+                .core
+                .load_stored_conversation(&row, std::time::Duration::from_secs(20)),
+        )
+        .unwrap()
+        .unwrap()
+        .messages
+        .remove(0);
+    assert!(found.repeated_end.html.is_some());
+    let whole = MailMessage {
+        repeated_end: RepeatedEnd::default(),
+        ..found.clone()
+    };
+    let reader = ReaderRef::main(app);
+    let renderer = Rc::clone(&state.borrow().email_renderer);
+    let folds = |message: &MailMessage| {
+        reader.email().set_message_id(-1);
+        apply_email(&reader, message.clone(), &renderer, false, false).unwrap();
+        renderer.borrow().quote_button().is_some()
+    };
+    let hide_and_show = |shown: &MailMessage| {
+        {
+            let mut state = state.borrow_mut();
+            state.messages = vec![row.clone()];
+            state.conversation_owner_id = Some(row.id);
+            state.conversation_messages = vec![shown.clone()];
+            state.conversation_selected_index = 0;
+        }
+        app.set_active_view("mail".into());
+        app.invoke_release_view();
+        render_current(app, state, inbox.runtime.handle()).unwrap();
+        // As when more mail comes while the window is hidden.
+        render_current(app, state, inbox.runtime.handle()).unwrap();
+        app.invoke_restore_view();
+        state.borrow_mut().restore_thread_message.take()
+    };
+
+    assert!(!folds(&whole));
+    assert_eq!(hide_and_show(&whole), Some((row.id, found.id)));
+    assert!(!folds(&found));
+    assert!(folds(&found));
+    // One that was folded comes back folded, whatever is found by then.
+    assert_eq!(hide_and_show(&found), Some((row.id, found.id)));
+    assert!(folds(&whole));
+    assert!(!folds(&whole));
+}
+
+/// A message loaded while its window is hidden shows as one loaded in sight, in
+/// the main reader and in a window of its own.
+#[test]
+fn a_message_loaded_while_hidden_shows_whole_when_the_window_returns() {
+    let inbox = inbox();
+    let app = &inbox.app;
+    let ben = "<p>Would Tuesday or Wednesday suit you? We meet at the station.</p>";
+    let ana = format!(
+        "<p>Tuesday!</p><img src='https://images.invalid/a.png' width='300' height='100'>\
+         <div style='width:1400px'>Timetable</div>\
+         <blockquote>{ben}</blockquote>"
+    );
+    let html = |html: &str| (Some(html.to_owned()), None);
+    let row = reply_row(&inbox, 0, "Re: Plan", [html(ben), html(&ana)]);
+    show(&inbox, &row);
+    let mut reply = inbox
+        .runtime
+        .block_on(
+            inbox
+                .core
+                .load_stored_conversation(&row, Duration::from_secs(20)),
+        )
+        .unwrap()
+        .unwrap()
+        .messages
+        .remove(0);
+    assert!(reply.repeated_end.html.is_some());
+    let mut other = mail::fixture_messages().remove(0);
+    other.id = reply.id + 1;
+    other.html_part = true;
+    other.body_pending = false;
+    other.html = Some("<p>See you there.</p>".into());
+
+    let main = ReaderRef::main(app);
+    let detached = ReaderRef::Window {
+        window: ReaderWindow::new().unwrap(),
+        app: app.clone_strong(),
+        id: 1,
+    };
+    for host in [&main, &detached] {
+        // The end is folded in the colors it was compared in.
+        reply.repeated_end.look =
+            crate::message_appearance::EmailAppearance::of(&host.colors()).number();
+        let renderer = Rc::new(RefCell::new(GpuEmailRenderer::default()));
+        renderer.borrow_mut().set_overlay_selection(true);
+        let open = |message: &MailMessage| {
+            apply_email(host, message.clone(), &renderer, false, false).unwrap();
+        };
+        let suspend = |suspended| {
+            renderer.borrow_mut().set_suspended(suspended);
+            reader_suspended(host, &renderer, suspended, false);
+        };
+        let reader = host.email();
+        let shows = || {
+            (
+                reader.get_quote(),
+                reader.get_images().iter().collect::<Vec<_>>(),
+                reader.get_zoom(),
+                reader.get_width_ratio(),
+            )
+        };
+        open(&reply);
+        let in_sight = shows();
+        assert!(in_sight.0.shown);
+        assert_eq!(in_sight.1.len(), 1);
+        assert!(in_sight.2 < 1.0, "{}", in_sight.2);
+
+        open(&other);
+        assert_eq!(shows(), (ReaderQuote::default(), Vec::new(), 1.0, 1.0));
+        suspend(true);
+        assert_eq!(host.ui().get_email_tiles().row_count(), 0);
+        open(&reply);
+        suspend(false);
+        assert_eq!(shows(), in_sight);
+        assert!(host.ui().get_email_tiles().row_count() > 0);
+    }
+}
+
+/// The draft that Drafts opened by itself can be sent before the window shows
+/// again, which then opens the draft there is by then.
+#[test]
+fn a_hidden_window_comes_back_to_the_draft_there_is_then() {
+    let inbox = inbox();
+    let (app, state) = (&inbox.app, &inbox.state);
+    let message = |id: i32, label: &str| MailMessage {
+        id,
+        label: label.into(),
+        ..MailMessage::default()
+    };
+    app.set_active_view("mail".into());
+    app.invoke_release_view();
+    let reopens = |shown| {
+        {
+            let mut state = state.borrow_mut();
+            state.messages = vec![message(7, "DRAFT")];
+            state.conversation_owner_id = Some(7);
+            state.conversation_messages = vec![
+                message(69, "MAIL"),
+                message(70, "DRAFT"),
+                message(71, "DRAFT"),
+            ];
+            state.conversation_selected_index = shown;
+        }
+        render_current(app, state, inbox.runtime.handle()).unwrap();
+        state.borrow_mut().restore_thread_message.take()
+    };
+    assert_eq!([0, 1, 2].map(reopens), [Some((7, 69)), Some((7, 70)), None]);
+}
+
 /// The core and the reader read the same message the same way, whatever its
 /// quote holds, so that what the one finds the other folds.
 #[test]
@@ -4145,7 +4406,8 @@ fn reply_to_list_answers_older_mail_from_its_kept_original() {
     let source = inbox
         .runtime
         .block_on(inbox.core.load_compose_source(&listed, Some(3)))
-        .unwrap();
+        .unwrap()
+        .source;
     assert_eq!(source.reply_list.as_deref(), Some(list));
 
     // A message that isn't to the list, and one's own to it, which Reply

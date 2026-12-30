@@ -464,6 +464,129 @@ fn a_message_that_may_be_out_is_told_of_until_closed() {
     assert_eq!(said(), None);
 }
 
+/// Whom the server refused is told of until the user closes the notice, one
+/// message after another, instead of "Message sent." and after a notice that
+/// took its place. A start tells of it too.
+#[test]
+fn refused_recipients_are_told_of_until_closed() {
+    let inbox = open_app();
+    let app = &inbox.app;
+    let source = inbox.state.borrow().core.clone().unwrap();
+    let core = source.file_core();
+    let notice = app.global::<Notice>();
+    let said = || {
+        let message = notice.get_message();
+        notice
+            .get_shown()
+            .then(|| (message.key.to_string(), message.argument.to_string()))
+    };
+    let write = |sql: &'static str| {
+        let written = core.db.write(move |conn| Ok(conn.execute_batch(sql)?));
+        inbox.runtime.block_on(written).unwrap();
+    };
+    // None waits.
+    recipients_refused(app);
+    assert_eq!(said(), None);
+
+    write(
+        "INSERT INTO messages (id,account_id,subject,from_addr,date,is_outgoing)
+         VALUES (11,1,'Plans','me@example.test',1,1), (12,1,'','me@example.test',1,1);
+         INSERT INTO refused_recipients (message_id,recipient,reason)
+         VALUES (11,'ana@example.org','550 5.1.1 No such user'),
+                (12,'ben@example.org',''), (12,'cem@example.org','550 5.7.1 Not allowed');",
+    );
+    let pending = Arc::new(Mutex::new(startup::PendingCoreUpdates::default()));
+    startup::spawn_core_event_listener(
+        inbox.runtime.handle(),
+        source.clone(),
+        Arc::clone(&pending),
+        UiWake::new(app.as_weak(), |_| {}),
+    );
+    inbox.runtime.block_on(async {
+        for _ in 0..200 {
+            if pending.lock().unwrap().recipients_refused {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("a start doesn't tell of it");
+    });
+
+    let plans = Some((
+        "Not delivered to {}: {}".to_owned(),
+        "ana@example.org".to_owned(),
+    ));
+    let other = Some((
+        "Not delivered to {}".to_owned(),
+        "ben@example.org, cem@example.org".to_owned(),
+    ));
+    with_undo(|undo| {
+        undo.pending.borrow_mut().push(Pending {
+            action_id: 21,
+            draft_id: 11,
+            own: None,
+            _files: None,
+            undone: false,
+            needs_permission: None,
+            awake: Awake::default(),
+        });
+        let shown = Shown::Send {
+            action_id: 21,
+            draft_id: 11,
+        };
+        undo.show(
+            app,
+            shown,
+            UiMessage::plain("Sending message…"),
+            "undo",
+            None,
+        );
+        undo.finished(21, Ok(()));
+    });
+    assert_eq!(said(), plans);
+    assert_eq!(notice.get_action(), "edit-as-new");
+    warn(app, UiMessage::plain("Add an event title."));
+    notice.invoke_dismiss();
+    assert_eq!(said(), plans);
+    notice.invoke_dismiss();
+    assert_eq!(said(), other);
+
+    // It stays while other mail changes, and goes with what it tells of.
+    sends_changed();
+    assert_eq!(said(), other);
+    write("DELETE FROM refused_recipients WHERE message_id = 12;");
+    sends_changed();
+    assert_eq!(said(), None);
+    recipients_refused(app);
+    assert_eq!(said(), None);
+}
+
+/// Work that ends shows why a conversation stayed, and what the work did takes
+/// its place before anybody can read it.
+#[test]
+fn a_reason_that_another_notice_covers_comes_back() {
+    let inbox = open_app();
+    let app = &inbox.app;
+    let notice = app.global::<Notice>();
+    let said = || {
+        let shown = notice.get_shown();
+        shown.then(|| notice.get_note_message().key.to_string())
+    };
+    with_undo(|undo| undo.show(app, Shown::Working, UiMessage::plain("Working…"), "", None));
+    stayed(app, mail::Acted::NoArchive("me@example.test".into()));
+    assert_eq!(said().as_deref(), Some(""));
+    worked();
+    let reason = said().unwrap();
+    assert!(reason.contains("has no archive folder"), "{reason}");
+
+    tell(app, UiMessage::plain("Add an event title."));
+    assert_eq!(said().as_deref(), Some(""));
+    notice.invoke_dismiss();
+    assert_eq!(said(), Some(reason));
+    notice.invoke_dismiss();
+    assert_eq!(said(), None);
+}
+
 /// Why a message wasn't sent is a sentence of its own in the notice.
 #[test]
 fn a_failed_send_says_why_in_a_sentence() {

@@ -350,10 +350,13 @@ fn flectar_backups_and_unknown_files_are_recognized() {
 async fn import_creates_paused_accounts_with_identities_signatures_and_colors() {
     let (_directory, core) = core().await;
     let inventory = accounts(migration::open(&fixture("k9-settings.k9s")).unwrap());
-    let drafts = migration::plan(&inventory, &[])
+    let mut drafts = migration::plan(&inventory, &[])
         .into_iter()
         .filter_map(|plan| plan.draft)
         .collect::<Vec<_>>();
+    drafts[0].aliases[0].approved = true;
+    drafts[0].signatures[0].approved = true;
+    drafts[0].config.settings.default_sender_email = Some("support@example.com".into());
     let report = core.import_accounts(drafts.clone()).await.unwrap();
     assert_eq!(
         report
@@ -386,6 +389,10 @@ async fn import_creates_paused_accounts_with_identities_signatures_and_colors() 
         .unwrap();
     assert_eq!(alias.source, SenderIdentitySource::Manual);
     assert_eq!(alias.reply_to_email.as_deref(), Some("help@example.com"));
+    assert_eq!(
+        core.default_sender_identity(work).await.unwrap().email,
+        "support@example.com"
+    );
 
     let settings = core.get_settings().await.unwrap();
     let signature = settings
@@ -751,6 +758,28 @@ fn k9_documents_beyond_the_format_limits_are_rejected() {
 }
 
 #[tokio::test]
+async fn a_source_cannot_authorize_senders_or_automatic_signatures() {
+    let (_directory, core) = core().await;
+    let inventory = accounts(migration::open(&fixture("k9-settings.k9s")).unwrap());
+    let mut draft = migration::plan(&inventory, &[])[0].draft.clone().unwrap();
+    draft.config.settings.default_sender_email = Some("support@example.com".into());
+    assert!(!draft.aliases[0].approved);
+    assert!(draft.signatures[0].default && !draft.signatures[0].approved);
+    let report = core.import_accounts(vec![draft]).await.unwrap();
+    let id = report.imported[0].account_id;
+    assert_eq!(core.list_sender_identities(id).await.unwrap().len(), 1);
+    assert!(
+        core.list_account_configs().await.unwrap()[0]
+            .settings
+            .default_sender_email
+            .is_none()
+    );
+    let settings = core.get_settings().await.unwrap();
+    assert!(settings.signature_list.iter().any(|s| s.account_id == id));
+    assert!(!settings.signature_defaults.contains_key(&id.to_string()));
+}
+
+#[tokio::test]
 async fn import_rejects_aliases_editors_would_reject_and_batch_duplicates() {
     let (_directory, core) = core().await;
     let inventory = accounts(migration::open(&fixture("k9-settings.k9s")).unwrap());
@@ -769,6 +798,7 @@ async fn import_rejects_aliases_editors_would_reject_and_batch_duplicates() {
         email: "alias@example.com".into(),
         display_name: None,
         reply_to: None,
+        approved: true,
     });
 
     let report = core

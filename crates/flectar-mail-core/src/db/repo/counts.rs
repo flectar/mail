@@ -7,7 +7,7 @@ use crate::error::Result;
 use crate::models::{MailGrouping, MailboxBadgeCounts, NonEmptyMailboxes, Settings, roles};
 use rusqlite::Connection;
 use rusqlite::types::ValueRef;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Every unread conversation's messages, one conversation after another
 /// (`CROSS JOIN` keeps the conversations the outer loop), with the extra
@@ -654,15 +654,21 @@ pub fn mailbox_badge_counts(
 /// The unread mail in the Inboxes that new-mail notifications cover, as the
 /// sidebar counts it, for the badge on the app icon: all of it with the
 /// "all" scope, the chosen tabs' with "tabs", and otherwise the Important
-/// tab's, as notifications fall back to.
-pub fn notified_unread(badges: &[MailboxBadgeCounts], settings: &Settings) -> i64 {
+/// tab's, as notifications fall back to. The accounts in `quiet` show no
+/// notifications and don't count.
+pub fn notified_unread(
+    badges: &[MailboxBadgeCounts],
+    settings: &Settings,
+    quiet: &BTreeSet<i64>,
+) -> i64 {
     let tabs = settings
         .notification_tabs
         .iter()
         .map(String::as_str)
-        .collect::<std::collections::BTreeSet<_>>();
+        .collect::<BTreeSet<_>>();
     badges
         .iter()
+        .filter(|counts| !quiet.contains(&counts.account_id))
         .map(|counts| match settings.notification_scope.as_str() {
             "all" => counts.inbox,
             "tabs" => tabs.iter().map(|tab| tab_unread(counts, tab)).sum(),
@@ -722,12 +728,15 @@ pub(super) mod tests {
             ..Default::default()
         };
         let badges = [counts(1, 10, 6, 1), counts(2, 20, 5, 2)];
+        let none = BTreeSet::new();
         let mut settings = Settings::default();
         assert_eq!(settings.notification_scope, "important");
-        assert_eq!(notified_unread(&badges, &settings), 11);
+        assert_eq!(notified_unread(&badges, &settings, &none), 11);
 
         settings.notification_scope = "all".into();
-        assert_eq!(notified_unread(&badges, &settings), 30);
+        assert_eq!(notified_unread(&badges, &settings, &none), 30);
+        // An account without notifications is left out.
+        assert_eq!(notified_unread(&badges, &settings, &[2].into()), 10);
 
         // A tab chosen twice counts once; unknown keys count nothing.
         settings.notification_scope = "tabs".into();
@@ -736,13 +745,13 @@ pub(super) mod tests {
         ]
         .map(String::from)
         .to_vec();
-        assert_eq!(notified_unread(&badges, &settings), 2 * 4 + 1 + 2);
+        assert_eq!(notified_unread(&badges, &settings, &none), 2 * 4 + 1 + 2);
 
         // A scope from a newer version falls back to Important, as
         // notifications do.
         settings.notification_scope = "starred".into();
-        assert_eq!(notified_unread(&badges, &settings), 11);
-        assert_eq!(notified_unread(&[], &settings), 0);
+        assert_eq!(notified_unread(&badges, &settings, &none), 11);
+        assert_eq!(notified_unread(&[], &settings, &none), 0);
     }
 
     fn test_db() -> Connection {

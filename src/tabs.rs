@@ -12,7 +12,9 @@ use super::*;
 use crate::mail_scope::{LabelKind, category_named};
 use chrono::NaiveDate;
 use flectar_mail_core::autolabel::Category;
+use i_slint_core::model::{ModelChangeListener, ModelChangeListenerContainer};
 use std::path::Path;
+use std::pin::Pin;
 use std::rc::Weak;
 
 /// Tabs beyond this many are refused; each inactive mail tab keeps its rows.
@@ -81,6 +83,15 @@ impl Location {
             filter: default_filter(),
             conversation: None,
         }
+    }
+
+    /// The same place in mail with `open` as its conversation.
+    fn with_conversation(&self, open: Option<i32>) -> Self {
+        let mut location = self.clone();
+        if let Self::Mail { conversation, .. } = &mut location {
+            *conversation = open;
+        }
+        location
     }
 
     fn workspace(&self) -> &'static str {
@@ -691,6 +702,8 @@ struct Tabs {
     /// Where the mail view was when another screen, such as Settings,
     /// replaced it in this tab. Showing mail again returns there.
     mail_return: RefCell<Option<Place>>,
+    /// The list's top row while the hidden window has no mail view.
+    away_row: RefCell<Option<Pin<Box<ModelChangeListenerContainer<AwayRow>>>>>,
     /// The screen a shown tab switched to. The window reports mail hidden or
     /// shown for that switch after the tab has set where mail is, so that
     /// report is skipped.
@@ -803,6 +816,8 @@ pub(crate) fn register(app: &AppWindow, context: TabContext) {
     let owner = Rc::clone(&tabs);
     global.on_mail_shown(move || owner.mail_shown());
     let owner = Rc::clone(&tabs);
+    global.on_mail_released(move || owner.mail_released());
+    let owner = Rc::clone(&tabs);
     global.on_restore_active(move || {
         owner.restored.set(true);
         let active = owner.strip.borrow().active;
@@ -830,6 +845,7 @@ impl Tabs {
             reader_timer: slint::Timer::default(),
             reader_restore: Cell::new(None),
             mail_return: RefCell::new(None),
+            away_row: RefCell::default(),
             restored_view: RefCell::new(None),
             restored: Cell::new(false),
             weak: weak.clone(),
@@ -864,7 +880,8 @@ impl Tabs {
             let mut calendar = self.context.calendar.borrow_mut();
             calendar.selected_date = date;
             calendar.visible_month = first_of_month(date);
-            calendar.view_mode = mode;
+            // A view this version doesn't know opens the week.
+            calendar.set_view(&mode);
         }
         if screen != "mail" {
             // The window reports mail hidden for this switch, as it does for
@@ -1143,7 +1160,7 @@ impl Tabs {
                 place.settings = settings;
                 // A hidden mail view has no positions of its own; it returns
                 // to where it was.
-                if shown != "mail"
+                if !mail_view_model::mail_shows(app)
                     && let Some(saved) = self.mail_return.borrow().as_ref()
                     && saved.location == place.location
                 {
@@ -1311,7 +1328,8 @@ impl Tabs {
             let mut calendar = self.context.calendar.borrow_mut();
             calendar.selected_date = date;
             calendar.visible_month = first_of_month(date);
-            calendar.view_mode = mode;
+            // A view this version doesn't know opens the week.
+            calendar.set_view(&mode);
         }
         // Showing the calendar later loads its month.
         if !show {
@@ -1457,6 +1475,10 @@ impl Tabs {
         if show {
             // The list scrolls back once its rows are laid out.
             request_list_restore(app, scroll.list, view);
+            // It is another list than the last tab's, also of the same
+            // mailbox, so the cursor there isn't for it.
+            let list = app.global::<TabsUi>();
+            list.set_list_replaced(list.get_list_replaced().wrapping_add(1));
             app.set_active_view("mail".into());
             let result = match conversation {
                 // Showing a background tab opens its conversation, which marks
@@ -1508,10 +1530,43 @@ impl Tabs {
         }
         let (place, ..) = self.live_mail(&app, false);
         *self.mail_return.borrow_mut() = Some(place);
+        self.away_row.take();
         // A position still being restored belongs to the view that is gone.
         app.global::<TabsUi>().set_list_restore(-1.0);
         self.reader_timer.stop();
         self.reader_restore.set(None);
+    }
+
+    /// The hidden window lets go of the mail view. No tab was shown meanwhile,
+    /// so mail returns to where it is now.
+    fn mail_released(&self) {
+        self.restored_view.take();
+        self.mail_hidden();
+        let (Some(app), Some(offset)) = (
+            self.app(),
+            self.mail_return
+                .borrow()
+                .as_ref()
+                .map(|place| place.scroll.list),
+        ) else {
+            return;
+        };
+        let entries = Rc::clone(&self.context.state.borrow().mail_list_entries);
+        let height =
+            app.global::<TabsUi>().get_list_content_height() / entries.row_count().max(1) as f32;
+        if height <= 0.0 {
+            return;
+        }
+        let was = (offset / height) as usize;
+        let row = Box::pin(ModelChangeListenerContainer::new(AwayRow {
+            was,
+            height,
+            now: Cell::new(was),
+        }));
+        entries
+            .model_tracker()
+            .attach_peer(row.as_ref().model_peer());
+        *self.away_row.borrow_mut() = Some(row);
     }
 
     /// Mail shows again: return to where it was, unless it was sent
@@ -1521,6 +1576,7 @@ impl Tabs {
             return;
         };
         let restored = self.restored_view.take();
+        let moved = self.away_row.take().map_or(0.0, |row| row.moved());
         let Some(saved) = self.mail_return.borrow_mut().take() else {
             return;
         };
@@ -1529,15 +1585,28 @@ impl Tabs {
             return;
         }
         let (place, ..) = self.live_mail(&app, false);
-        if place.location != saved.location {
+        // The conversation that was open can be gone by now, and the next one
+        // is open. The list stays where it was then, and the reader starts at
+        // the top.
+        let gone = place.location != saved.location
+            && saved.conversation().is_some_and(|open| {
+                let state = self.context.state.borrow();
+                !state.messages.iter().any(|row| row.id == open)
+            });
+        let expected = if gone {
+            saved.location.with_conversation(place.conversation())
+        } else {
+            saved.location.clone()
+        };
+        if place.location != expected {
             return;
         }
         let view = {
             let state = self.context.state.borrow();
             format!("{}\n{}\n{}", state.scope, state.query, state.search_filter)
         };
-        request_list_restore(&app, saved.scroll.list, view);
-        if let Some(conversation) = saved.conversation() {
+        request_list_restore(&app, (saved.scroll.list + moved).max(0.0), view);
+        if !gone && let Some(conversation) = saved.conversation() {
             self.restore_reader(conversation, saved.thread_message, saved.scroll.reader);
         }
     }
@@ -1571,7 +1640,7 @@ impl Tabs {
         let (Some(app), Some(mut restore)) = (self.app(), self.reader_restore.get()) else {
             return false;
         };
-        if restore.started.elapsed() > READER_DEADLINE || app.get_active_view() != "mail" {
+        if restore.started.elapsed() > READER_DEADLINE || !mail_view_model::mail_shows(&app) {
             return false;
         }
         {
@@ -1853,6 +1922,42 @@ struct MailPlace {
     conversation: Option<i32>,
     thread_message: Option<i32>,
     scroll: Scroll,
+}
+
+/// Follows the list's top row while no list shows it. A list that shows keeps
+/// that row in place when rows above it come and go, and one that is built
+/// anew is scrolled by as much.
+struct AwayRow {
+    /// The number of the row when the list went, and the height of a row.
+    was: usize,
+    height: f32,
+    now: Cell<usize>,
+}
+
+impl AwayRow {
+    /// How much further down the row is by now.
+    fn moved(&self) -> f32 {
+        (self.now.get() as f32 - self.was as f32) * self.height
+    }
+}
+
+impl ModelChangeListener for AwayRow {
+    fn row_changed(self: Pin<&Self>, _row: usize) {}
+
+    fn row_added(self: Pin<&Self>, index: usize, count: usize) {
+        if index < self.now.get() {
+            self.now.set(self.now.get() + count);
+        }
+    }
+
+    fn row_removed(self: Pin<&Self>, index: usize, count: usize) {
+        let now = self.now.get();
+        if index < now {
+            self.now.set(now.saturating_sub(count).max(index));
+        }
+    }
+
+    fn reset(self: Pin<&Self>) {}
 }
 
 /// Scroll the list to `offset` once the rows of `view`, its mailbox, search
@@ -2973,6 +3078,10 @@ mod tests {
         app.set_active_view("mail".into());
         {
             let mut state = state.borrow_mut();
+            state.messages = vec![MailMessage {
+                id: 7,
+                ..MailMessage::default()
+            }];
             state.selected_id = Some(7);
             state.preview_closed = false;
         }
@@ -3026,6 +3135,110 @@ mod tests {
         tabs.mail_shown();
         assert_eq!(ui.get_list_restore(), -1.0);
         assert!(tabs.reader_restore.get().is_none());
+    }
+
+    /// A hidden window lets go of the mail view and comes back to it, although
+    /// mail stays the view that is chosen.
+    #[test]
+    fn a_hidden_window_comes_back_to_where_mail_was() {
+        let (app, context, _dir, _) = headless();
+        let state = Rc::clone(&context.state);
+        let tabs = Tabs::new(&app, context);
+        let ui = app.global::<TabsUi>();
+        app.set_active_view("mail".into());
+        {
+            let mut state = state.borrow_mut();
+            state.selected_id = Some(7);
+            state.preview_closed = false;
+        }
+        ui.set_list_offset(640.0);
+        app.global::<ReaderUi>().set_email_scroll_y(-300.0);
+        // A tab that was just shown had mail on it already.
+        *tabs.restored_view.borrow_mut() = Some("mail".into());
+
+        app.invoke_release_view();
+        tabs.mail_released();
+        app.global::<ReaderUi>().set_email_scroll_y(0.0);
+        ui.set_list_offset(0.0);
+        let scroll = Scroll {
+            list: 640.0,
+            reader: 300.0,
+        };
+        // What is saved while the window is hidden, as when the app ends.
+        let (place, ..) = tabs.live(&app, false);
+        assert_eq!((place.conversation(), place.scroll), (Some(7), scroll));
+
+        app.invoke_restore_view();
+        tabs.mail_shown();
+        assert_eq!(ui.get_list_restore(), 640.0);
+        let reader = tabs.reader_restore.get().expect("the reader scrolls back");
+        assert_eq!((reader.conversation, reader.offset), (7, 300.0));
+
+        // The open message went while the window was hidden, and the next one
+        // is open: the list stays, and that message starts at its top.
+        ui.set_list_offset(640.0);
+        app.invoke_release_view();
+        tabs.mail_released();
+        assert_eq!(ui.get_list_restore(), -1.0);
+        ui.set_list_offset(0.0);
+        {
+            let mut state = state.borrow_mut();
+            state.messages = vec![MailMessage {
+                id: 8,
+                ..MailMessage::default()
+            }];
+            state.selected_id = Some(8);
+        }
+        app.invoke_restore_view();
+        tabs.mail_shown();
+        assert_eq!(ui.get_list_restore(), 640.0);
+        assert!(tabs.reader_restore.get().is_none());
+
+        // The list goes on at the row it showed, whatever comes and goes above
+        // it meanwhile.
+        let entries = Rc::clone(&state.borrow().mail_list_entries);
+        entries.set_vec(vec![MailListEntry::default(); 20]);
+        let change = |change: &dyn Fn()| {
+            ui.set_list_content_height(100.0 * entries.row_count() as f32);
+            ui.set_list_restore(-1.0);
+            ui.set_list_offset(640.0);
+            app.invoke_release_view();
+            tabs.mail_released();
+            change();
+            app.invoke_restore_view();
+            tabs.mail_shown();
+            ui.get_list_restore()
+        };
+        let row = MailListEntry::default;
+        assert_eq!(change(&|| drop(entries.remove(0))), 540.0);
+        assert_eq!(change(&|| entries.insert(0, row())), 740.0);
+        assert_eq!(change(&|| entries.insert(6, row())), 640.0);
+        assert_eq!(change(&|| drop(entries.remove(7))), 640.0);
+        // A reply takes a conversation from below to the top.
+        let email = |id| MailListEntry {
+            email: crate::EmailRow {
+                id,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        entries.set_vec((0..20).map(email).collect::<Vec<_>>());
+        let replied = || {
+            let mut rows: Vec<_> = (0..20).map(email).collect();
+            rows[..=9].rotate_right(1);
+            let key = |row: &MailListEntry| row.email.id;
+            crate::reconcile_model_rows_by(&entries, rows, key, PartialEq::eq);
+        };
+        assert_eq!(change(&replied), 740.0);
+        // At its top it shows what is new.
+        ui.set_list_restore(-1.0);
+        ui.set_list_offset(0.0);
+        app.invoke_release_view();
+        tabs.mail_released();
+        entries.insert(0, row());
+        app.invoke_restore_view();
+        tabs.mail_shown();
+        assert_eq!(ui.get_list_restore(), 0.0);
     }
 
     /// A tab shown with Settings open goes back to its own mail place when
@@ -3164,6 +3377,27 @@ mod tests {
         assert_eq!(shown.selected_date, date);
         assert_eq!(shown.visible_month, first_of_month(date));
         assert_eq!(shown.view_mode, "month");
+    }
+
+    /// A view saved by a version that had others opens the week.
+    #[test]
+    fn a_saved_view_this_version_does_not_know_opens_the_week() {
+        let (app, context, _dir, _) = headless();
+        let (mut saved, date) = mail_and_calendar_tabs(1);
+        let place = Place {
+            location: Location::Calendar {
+                date,
+                mode: "year".into(),
+            },
+            ..Place::default()
+        };
+        saved.tabs[1] = SavedTab::new(&place, &MailTitle::default());
+        write_file(&context.path, &saved).unwrap();
+
+        let tabs = Tabs::new(&app, context);
+        let shown = tabs.context.calendar.borrow();
+        assert_eq!(shown.view_mode, "week");
+        assert_eq!(shown.selected_date, date);
     }
 
     #[test]
@@ -3378,6 +3612,28 @@ mod tests {
         tabs.activate(1);
         assert_eq!(tabs.context.state.borrow().scope, Scope::UNIFIED_INBOX);
         assert_eq!(app.global::<TabsUi>().get_list_restore(), 0.0);
+    }
+
+    /// The cursor in one tab's list could be out of view in another's, so the
+    /// list starts without one in a tab of the same mailbox too.
+    #[test]
+    fn a_tab_of_the_same_mailbox_has_a_list_of_its_own() {
+        let (app, context, _dir, _) = headless();
+        let tabs = Tabs::new(&app, context);
+        let place = Place {
+            scroll: Scroll {
+                list: 900.0,
+                reader: 0.0,
+            },
+            ..mail(Scope::UNIFIED_INBOX)
+        };
+        let title = MailTitle::Text("Inbox".into());
+        tabs.strip.borrow_mut().open(place, title, None);
+        let ui = app.global::<TabsUi>();
+        let lists = ui.get_list_replaced();
+        tabs.activate(1);
+        assert_eq!(ui.get_list_replaced(), lists + 1);
+        assert_eq!(ui.get_list_restore(), 900.0);
     }
 
     /// The list a tab was still loading is dropped as another tab shows, thus

@@ -1,5 +1,5 @@
 import { TypeScale } from "../typography.slint";
-import { AppTheme, LayoutMetrics, SidebarMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, SidebarMetrics } from "../design-system.slint";
 import { SidebarRowFace } from "../look.slint";
 
 // One set of measures for every sidebar: Mail, Calendar, Files, Contacts and
@@ -52,6 +52,9 @@ export component SidebarRowSurface inherits Rectangle {
     in property <bool> on-accent: false;
     in property <length> face-border-width: 0px;
     in property <color> face-border-color: transparent;
+    // The keyboard is on the row, which shows it inside its edge: the rows
+    // stand too close together for a ring around one.
+    in property <bool> cursor: false;
 
     height: SidebarStyle.row-height;
 
@@ -68,7 +71,8 @@ export component SidebarRowSurface inherits Rectangle {
         press-x: root.press-x;
         press-y: root.press-y;
         on-accent: root.on-accent;
-        border-width: root.face-border-width;
-        border-color: root.face-border-color;
+        border-width: root.cursor ? 2px : root.face-border-width;
+        border-color: !root.cursor ? root.face-border-color
+            : root.on-accent ? ControlMetrics.contrast-ink : AppTheme.accent;
     }
 }

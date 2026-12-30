@@ -56,6 +56,7 @@ import { Shortcuts } from "../shortcuts.slint";
 import { ShortcutEditor } from "shortcut-editor.slint";
 import { LinkTracking } from "../link-tracking.slint";
 import { QuickReply } from "../quick-reply.slint";
+import { SendAndArchive } from "../send-and-archive.slint";
 import { ReaderWindows } from "../reader-ui.slint";
 import { TabsUi } from "../components/workspace-navigation.slint";
 import { AccountProfilePicker, ProfileColorChoice, ProfileMemberChoice, ProfilePalette } from "../components/profile-controls.slint";
@@ -657,6 +658,7 @@ export component SettingsDialog inherits Rectangle {
     // The font and size new messages start in.
     in-out property <string> compose_font: "default";
     in-out property <bool> compose_in_window: false;
+    in-out property <bool> compose_markdown: false;
     // Where new mail starts: the account the mail view shows, then each
     // account that sends (#571).
     in property <[string]> new_mail_account_choices;
@@ -843,6 +845,7 @@ export component SettingsDialog inherits Rectangle {
     callback save_undo_send(int);
     callback save_compose_text_style(string, string);
     callback save_compose_in_window(bool);
+    callback save_compose_markdown(bool);
     callback save_new_mail_account(int);
     callback save_mark_read(string);
     callback save_message_view(string);
@@ -926,6 +929,7 @@ export component SettingsDialog inherits Rectangle {
     callback save_account_subscribed_folders_only(int, bool);
     callback save_account_check_interval(int, string);
     callback save_account_push(int, bool);
+    callback save_account_notifications(int, bool);
     callback save_account_server_timeout(int, int);
     callback save_account_name(int, string);
     callback save_account_download(int, string);
@@ -1290,6 +1294,8 @@ export component SettingsDialog inherits Rectangle {
             : card == 9 ? @tr("Send new messages from") + " " + @tr("Font") + " " + @tr("Text size")
                 + (InstalledFonts.offered ? " " + @tr("Installed font") : "")
                 + (WindowChrome.available ? " " + @tr("Write in a new window") + " " + @tr("Reply under the open message") : "")
+                + " " + @tr("Send and archive")
+                + " " + @tr("Format Markdown as you type")
                 + (root.spelling_available ? " " + @tr("Check spelling") + " " + @tr("spelling spell check dictionary misspelled words") : "")
                 + " " + @tr("writing default text style font typeface text size")
                 + " " + @tr("send new messages from account sender address")
@@ -1375,6 +1381,8 @@ export component SettingsDialog inherits Rectangle {
                 + " " + @tr("signature separator line dashes --")
                 + " " + @tr("sender name your name display name full name")
                 + " " + @tr("Connect Google Contacts") + " " + @tr("Connect Outlook Contacts")
+                + " " + @tr("Sign-in settings")
+                + (SystemNotifications.availability != "" ? " " + @tr("New mail notifications") : "")
                 + " Microsoft 365 Microsoft Graph"
             : section == "Sync"
             ? @tr("sync devices phone computer pair qr code recovery code encrypted backup setup server subscription billing trial plan price redeem passwords sign-ins")
@@ -2833,6 +2841,32 @@ export component SettingsDialog inherits Rectangle {
                                                 QuickReply.set-offered(checked);
                                             }
                                         }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        SettingsSwitchRow {
+                                            compact: root.compact;
+                                            title: @tr("Send and archive");
+                                            description: @tr("In replies and forwards, shows a button next to Send that also archives the conversation.");
+                                            checked: SendAndArchive.offered;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            toggled(checked) => {
+                                                SendAndArchive.offered = checked;
+                                                SendAndArchive.set-offered(checked);
+                                            }
+                                        }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        SettingsSwitchRow {
+                                            compact: root.compact;
+                                            title: @tr("Format Markdown as you type");
+                                            description: @tr("Turns marks such as **bold**, # Heading and [text](link) into formatting while you write.");
+                                            checked: root.compose_markdown;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            toggled(checked) => {
+                                                root.compose_markdown = checked;
+                                                root.save_compose_markdown(checked);
+                                            }
+                                        }
                                         if root.spelling_available : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
                                         if root.spelling_available : SettingsSwitchRow {
                                             compact: root.compact;
@@ -3796,6 +3830,13 @@ export component SettingsDialog inherits Rectangle {
                                 font-size: TypeScale.secondary;
                                 wrap: word-wrap;
                             }
+                            if MailRules.keeps-old-mail != "" && (MailRules.trash-days > 0 || MailRules.junk-days > 0) : Text {
+                                height: self.preferred-height;
+                                text: @tr("Old mail stays in Trash and Junk of {}: the mail server can't delete single messages.", MailRules.keeps-old-mail);
+                                color: root.body-text;
+                                font-size: TypeScale.secondary;
+                                wrap: word-wrap;
+                            }
                         }
                     }
 
@@ -4060,6 +4101,8 @@ export component SettingsDialog inherits Rectangle {
                                 // Exchange account for its server's streaming notifications
                                 // (#809). POP3 servers don't push.
                                 private property <bool> has-push: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "gmail" || account.mail_protocol == "exchange";
+                                // Not where the app shows no notifications.
+                                private property <bool> has-notifications: SystemNotifications.availability != "";
                                 // IMAP and JMAP accounts download messages ahead of time
                                 // in the background, which this turns down or up (#253).
                                 private property <bool> has-download: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "gmail" || account.mail_protocol == "exchange" || account.mail_protocol == "graph";
@@ -4130,7 +4173,8 @@ export component SettingsDialog inherits Rectangle {
                                 private property <length> download-end: self.has-download ? download-row.y + download-row.height - self.select-end : self.history-end;
                                 private property <length> check-end: check-row.y + check-row.height - self.select-end;
                                 private property <length> checks-end: self.has-push ? push-row.y + push-row.height - self.switch-end : self.check-end;
-                                private property <length> timeout-end: self.has-timeout ? timeout-row.y + timeout-row.height - self.select-end : self.checks-end;
+                                private property <length> notifications-end: self.has-notifications ? notifications-row.y + notifications-row.height - self.switch-end : self.checks-end;
+                                private property <length> timeout-end: self.has-timeout ? timeout-row.y + timeout-row.height - self.select-end : self.notifications-end;
                                 private property <length> sent-copy-end: self.has-sent-copy ? sent-copy-row.y + sent-copy-row.height - self.select-end : self.timeout-end;
                                 // Where the settings of the account's kind end.
                                 private property <length> kind-end: self.has-subscriptions
@@ -4167,6 +4211,8 @@ export component SettingsDialog inherits Rectangle {
                                     // buttons keep their own clicks.
                                     TouchArea {
                                         enabled: !drop-target.single;
+                                        // Slint centers what has a height and no place.
+                                        y: 0px;
                                         width: parent.width;
                                         height: drop-target.collapsed-height;
                                         mouse-cursor: self.enabled ? ControlMetrics.press-cursor : MouseCursor.default;
@@ -4449,10 +4495,32 @@ export component SettingsDialog inherits Rectangle {
                                                 description-color: root.faint-text;
                                                 toggled(checked) => { root.save_account_push(account.id, checked); }
                                             }
+                                            notifications-row := SettingsSwitchRow {
+                                                // The app icon counts the mail that notifies, also
+                                                // while no notifications show.
+                                                private property <bool> counts: SystemNotifications.badge-supported && root.unread_badge_enabled;
+                                                private property <string> when-off: @tr("With this switch off, the account's mail still arrives but counts only in the sidebar.");
+                                                private property <string> all-off: @tr("Notifications are off for all accounts.");
+                                                visible: drop-target.has-notifications;
+                                                x: push-row.x;
+                                                y: drop-target.checks-end + drop-target.gap - 16px;
+                                                width: push-row.width;
+                                                compact: root.compact;
+                                                title: @tr("New mail notifications");
+                                                control-shift: drop-target.switch-shift;
+                                                description: root.notifications_enabled ? self.when-off
+                                                    : self.counts ? self.all-off + " " + self.when-off
+                                                    : self.all-off;
+                                                checked: account.notifications && self.enabled;
+                                                enabled: root.notifications_enabled || self.counts;
+                                                title-color: root.body-text;
+                                                description-color: root.faint-text;
+                                                toggled(checked) => { root.save_account_notifications(account.id, checked); }
+                                            }
                                             timeout-row := SettingsSelectRow {
                                                 visible: drop-target.has-timeout;
                                                 x: history-row.x;
-                                                y: drop-target.checks-end + drop-target.gap - drop-target.select-top;
+                                                y: drop-target.notifications-end + drop-target.gap - drop-target.select-top;
                                                 width: history-row.width;
                                                 compact: root.compact;
                                                 title: @tr("Server timeout");
@@ -4934,7 +5002,7 @@ export component SettingsDialog inherits Rectangle {
                             }
                             Rectangle {
                                 height: root.custom_oauth_open ? oauth-fields.y + oauth-fields.height + 8px : oauth-card.content-y + 60px;
-                                oauth-card := SettingsCard { title: @tr("OAuth app credentials"); description: root.phone-app ? (root.custom_oauth_configured ? @tr("Your own app keys are set up on this device.") : root.google-keys-help ? @tr("Advanced: use your own Gmail or Microsoft app registration on this device.") : @tr("Advanced: use your own Microsoft app registration.")) : root.custom_oauth_configured ? @tr("Custom desktop app credentials are configured.") : @tr("Advanced: use your own Gmail or Microsoft desktop app registration."); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading; secondary-text: root.faint-text; }
+                                oauth-card := SettingsCard { title: @tr("Sign-in settings"); description: root.custom_oauth_configured ? @tr("Your own app keys are set up on this device.") : root.phone-app ? (root.google-keys-help ? @tr("Advanced: use your own Gmail or Microsoft app registration on this device.") : @tr("Advanced: use your own Microsoft app registration.")) : @tr("Advanced: use your own Gmail or Microsoft desktop app registration."); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading; secondary-text: root.faint-text; }
                                 Button { x: parent.width - self.width - 20px; y: oauth-card.content-y + 12px; width: max(110px, self.content-width); height: LayoutMetrics.small-control-height; enabled: !root.oauth_settings_saving; text: root.custom_oauth_open ? @tr("Hide") : @tr("Configure"); clicked => { root.configure-app-keys(); } }
                                 oauth-fields := VerticalBox {
                                     x: 20px; y: oauth-card.content-y + 58px; width: parent.width - 40px; height: self.preferred-height; spacing: 8px;
@@ -5049,7 +5117,7 @@ export component SettingsDialog inherits Rectangle {
                                 vertical-stretch: 0;
                                 transfer-card := SettingsCard { title: @tr("Transfer account setup"); description: @tr("Import accounts and mail from Thunderbird, K-9 Mail, mail files, or a backup, or export one connected account and your preferences." | "Import accounts and mail from Thunderbird, K-9 Mail, mail files, or a backup, or export {n} connected accounts and your preferences." % root.connected_accounts.length); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading; secondary-text: root.faint-text; }
                                 Image { x: 20px; y: transfer-note.y + (transfer-note.height - self.height) / 2; width: LayoutMetrics.icon-size; height: LayoutMetrics.icon-size; source: Icons.check-circle; colorize: root.accent; image-fit: contain; accessible-role: none; }
-                                transfer-note := Text { x: 48px; y: transfer-card.content-y + 14px; width: root.compact ? parent.width - 68px : parent.width - 88px - transfer-buttons.width; height: max(42px, self.preferred-height); text: @tr("Passwords and OAuth tokens stay in the system keyring. A restored device asks you to sign in securely."); color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
+                                transfer-note := Text { x: 48px; y: transfer-card.content-y + 14px; width: root.compact ? parent.width - 68px : parent.width - 88px - transfer-buttons.width; height: max(42px, self.preferred-height); text: @tr("The backup is unencrypted and includes signatures, sender addresses and email templates. Passwords and OAuth tokens stay in the system keyring."); color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
                                 // Unpadded, so the buttons line up with the other cards'.
                                 transfer-buttons := HorizontalLayout {
                                     x: root.compact ? 20px : parent.width - self.width - 20px;
@@ -5278,7 +5346,7 @@ export component SettingsDialog inherits Rectangle {
                             // Each action's row opens the editor for its keys. The
                             // order is the one `src/shortcuts.rs` lists them in.
                             ShortcutSection { vertical-stretch: 0; title: @tr("Mail"); surface: TabStripMetrics.layered ? TabStripMetrics.content : root.surface; card-border-color: root.border-subtle; heading: root.heading;
-                                for action in ["compose", "reply", "reply-all", "reply-list", "forward", "edit-as-new", "message-source", "undo",
+                                for action in ["compose", "reply", "reply-all", "reply-list", "forward", "edit-as-new", "message-source", "undo", "send-and-archive",
                                     "check-mail", "check-all-mail", "search", "toggle-read", "mark-read", "mark-unread", "toggle-star",
                                     "archive", "move-to", "copy-to", "spam", "trash"] : ShortcutRow {
                                     action: action;
@@ -5308,8 +5376,8 @@ export component SettingsDialog inherits Rectangle {
                             }
                             ShortcutSection { vertical-stretch: 0; title: @tr("Navigation"); surface: TabStripMetrics.layered ? TabStripMetrics.content : root.surface; card-border-color: root.border-subtle; heading: root.heading;
                                 for action in ReaderWindows.available
-                                    ? ["previous-message", "next-message", "open-message", "open-message-in-window", "select-message", "switch-pane"]
-                                    : ["previous-message", "next-message", "open-message", "select-message", "switch-pane"] : ShortcutRow {
+                                    ? ["previous-message", "next-message", "open-message", "open-message-in-window", "select-message", "switch-pane", "switch-pane-back"]
+                                    : ["previous-message", "next-message", "open-message", "select-message", "switch-pane", "switch-pane-back"] : ShortcutRow {
                                     action: action;
                                     compact: root.compact;
                                     title-color: root.body-text;
@@ -5834,6 +5902,9 @@ export component SettingsDialog inherits Rectangle {
                 animate x { duration: 260ms; easing: spring(0.08); enabled: MotionSettings.movement; }
                 animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
                 animate drop-shadow-blur { duration: 180ms; easing: ease-out; enabled: MotionSettings.movement; }
+                // Keeps a click on a free part of the drawer from what lies behind,
+                // where it would close the drawer.
+                TouchArea { }
                 VerticalBox {
                     padding-top: 18px;
                     padding-right: 12px;
@@ -6025,9 +6096,6 @@ export component SettingsDialog inherits Rectangle {
                 least-height: carddav-column.min-height;
                 form-foot: carddav-answers.foot;
                 edge: root.border-subtle;
-
-                // Catches clicks on the card so they don't close it.
-                TouchArea {}
 
                     carddav-column := VerticalBox {
                         padding: 0px;

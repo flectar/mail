@@ -89,7 +89,7 @@ impl Writing {
     }
 
     /// The field's own selection, which the document has too.
-    fn cursor(&self) -> (i32, i32) {
+    pub(super) fn cursor(&self) -> (i32, i32) {
         let input = self.field.downcast::<TextInput>().unwrap();
         let input = input.as_pin_ref();
         let cursor = (

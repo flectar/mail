@@ -16,6 +16,10 @@
       Flectar Mail is a native Rust and Slint mail client with offline-first
       storage, Gmail and Microsoft account support, contacts, and calendars.
     </p>
+    <p>
+      You can translate messages with a service you choose, such as Google
+      Translate through the Cloud Translation API (cloud.google.com/translate).
+    </p>
   </description>
   <content_rating type="oars-1.1">
     <content_attribute id="social-chat">intense</content_attribute>
@@ -26,32 +30,24 @@
   <url type="bugtracker">https://github.com/flectar/mail/issues</url>
   <screenshots>
     <screenshot type="default">
-      <image type="source" width="2640" height="1600">https://raw.githubusercontent.com/flectar/mail/main/resources/screenshots/desktop-light.png</image>
-      <caption>Unified inbox and message workspace in the light theme</caption>
+      <image type="source" width="2640" height="1600">https://raw.githubusercontent.com/flectar/mail/main/resources/screenshots/frameless/linux-gnome-light.png</image>
+      <caption>The inbox with a message open</caption>
     </screenshot>
     <screenshot>
-      <image type="source" width="2640" height="1600">https://raw.githubusercontent.com/flectar/mail/main/resources/screenshots/desktop-dark.png</image>
-      <caption>Unified inbox and message workspace in the dark theme</caption>
+      <image type="source" width="2640" height="1600">https://raw.githubusercontent.com/flectar/mail/main/resources/screenshots/frameless/linux-gnome-dark.png</image>
+      <caption>The inbox in the dark theme</caption>
     </screenshot>
     <screenshot>
-      <image type="source" width="2640" height="1600">https://raw.githubusercontent.com/flectar/mail/main/resources/screenshots/desktop-thread-light.png</image>
-      <caption>Conversation with incoming and replied messages</caption>
+      <image type="source" width="2640" height="1600">https://raw.githubusercontent.com/flectar/mail/main/resources/screenshots/frameless/linux-gnome-thread-light.png</image>
+      <caption>A conversation with your own answer in it</caption>
     </screenshot>
     <screenshot>
-      <image type="source" width="2640" height="1600">https://raw.githubusercontent.com/flectar/mail/main/resources/screenshots/desktop-minimal-light.png</image>
-      <caption>Minimal desktop inbox in the light theme</caption>
+      <image type="source" width="2640" height="1600">https://raw.githubusercontent.com/flectar/mail/main/resources/screenshots/frameless/linux-gnome-calendar-light.png</image>
+      <caption>A week of all calendars</caption>
     </screenshot>
     <screenshot>
-      <image type="source" width="2640" height="1600">https://raw.githubusercontent.com/flectar/mail/main/resources/screenshots/desktop-minimal-dark.png</image>
-      <caption>Minimal desktop inbox in the dark theme</caption>
-    </screenshot>
-    <screenshot>
-      <image type="source" width="1206" height="2622">https://raw.githubusercontent.com/flectar/mail/main/resources/screenshots/mobile-light.png</image>
-      <caption>Compact mobile inbox in the light theme</caption>
-    </screenshot>
-    <screenshot>
-      <image type="source" width="1206" height="2622">https://raw.githubusercontent.com/flectar/mail/main/resources/screenshots/mobile-dark.png</image>
-      <caption>Compact mobile inbox in the dark theme</caption>
+      <image type="source" width="2640" height="1600">https://raw.githubusercontent.com/flectar/mail/main/resources/screenshots/frameless/linux-gnome-contacts-light.png</image>
+      <caption>All contacts and the details of one</caption>
     </screenshot>
   </screenshots>
   <provides>

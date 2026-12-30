@@ -230,6 +230,7 @@
 | [نافذة بلا إطار](../features.md#frameless-window) | عناصر التحكم في النافذة داخل شريط الأدوات، مع الحفاظ على سلوك كل منصة. |
 | [التقويم وجهات الاتصال والملفات](../features.md#calendar-contacts-and-files) | مزامنة CalDAV وCardDAV، وملفات JMAP وWebDAV، والبحث في المرفقات، والاحتفاظ بالملفات دون اتصال ومعاينتها. |
 | [التوقيعات وOpenPGP](../features.md#signatures-and-openpgp) | توقيعات مسماة، وتوقيع OpenPGP/MIME وتشفيره على سطح المكتب عبر GnuPG. |
+| [الترجمة](../features.md#translation) | تترجم الرسائل عبر خدمة تختارها، مثل ترجمة Google من خلال [Cloud Translation API](https://cloud.google.com/translate). |
 | [التخزين والنسخ الاحتياطية](../features.md#storage-and-backups) | المساحة المستخدمة حسب النوع، ولقطات قواعد البيانات، والنسخ الاحتياطية للحسابات، وقواعد إزالة البريد من خادم POP3. |
 | [استيراد الحسابات والبريد](../features.md#importing-accounts-and-mail) | من Thunderbird وK-9 Mail وmbox و‎`.eml` و‎`.msg` من Outlook وmaildir وApple Mail وأرشيفات ZIP. |
 | [عرض HTML](../features.md#html-rendering) | عرض شيفرة HTML في الرسائل بلغة Rust عبر Blitz، باستخدام CPU أو GPU. |
@@ -474,9 +475,9 @@
 
 | المنصة | التنزيل | ملاحظات |
 | --- | --- | --- |
-| Linux x64 و arm64 | AppImage، أو ‎`.deb` لـ Debian/Ubuntu، أو ‎`.rpm` لـ Fedora/openSUSE/RHEL 10، أو حزمة Flatpak، أو [حزمة snap](https://snapcraft.io/flectar-mail) | يتطلب مخزن مفاتيح يدعم Secret Service. حزمة Flatpak نسخة معاينة للتثبيت اليدوي، وليست متاحة على Flathub بعد. |
+| Linux x64 و arm64 | AppImage، أو ‎`.deb` لـ Debian/Ubuntu، أو ‎`.rpm` لـ Fedora/openSUSE/RHEL 10، أو حزمة Flatpak، أو [حزمة snap](https://snapcraft.io/flectar-mail)، أو [Homebrew](https://formulae.brew.sh/cask/flectar-mail) | يتطلب مخزن مفاتيح يدعم Secret Service. حزمة Flatpak نسخة معاينة للتثبيت اليدوي، وليست متاحة على Flathub بعد. |
 | Windows x64 و arm64 | مثبّت ‎`.exe` أو ملف ZIP | نسخ معاينة غير موقعة |
-| macOS 14+‎ (بمعالج Apple silicon أو Intel) | ملف DMG أو ZIP للتطبيق | تحمل توقيع Developer ID وخضعت للتوثيق لدى Apple |
+| macOS 14+‎ (بمعالج Apple silicon أو Intel) | ملف DMG أو ZIP للتطبيق، أو [Homebrew](https://formulae.brew.sh/cask/flectar-mail) | تحمل توقيع Developer ID وخضعت للتوثيق لدى Apple |
 | Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) أو ملف APK موقّع | تشترك نسخ المعاينة والإصدارات المستقرة وGoogle Play في هوية تطبيق واحدة. |
 | iOS 17+‎ (iPhone وiPad) | ملف ‎`.ipa` غير موقّع | ثبّته تثبيتًا جانبيًا عبر AltStore أو SideStore أو Sideloadly باستخدام Apple ID الخاص بك. |
 | HarmonyOS وOpenHarmony | [نسخة مجتمعية منقولة](../../platform/ohos/README.md) يطوّرها [springmin](https://github.com/springmin) | ليست ضمن إصدارات GitHub؛ ابنِها من المصدر. |
@@ -485,7 +486,7 @@
 
 بدءًا من 0.1.0-beta.2، تسجّل التنزيلات من GitHub Releases وGoogle Play الدخول إلى Outlook وMicrosoft 365 باستخدام تسجيل تطبيق Microsoft الخاص بـ Flectar Mail. لم تتحقق Microsoft من Flectar كناشر حتى الآن، لذا تُظهر صفحة تسجيل الدخول التطبيق على أنه غير موثَّق، وقد يحتاج حساب العمل أو المؤسسة التعليمية إلى موافقة مسؤول أولًا، كما يشرح [دليل التثبيت](../install.md#signing-in-to-gmail-and-outlook).
 
-يحتاج Gmail، وOutlook في النسخ المبنية دون تسجيل Flectar Mail، إلى مفاتيح تطبيق خاصة بك. استخدم ترس **إعدادات تسجيل الدخول** في شاشة الترحيب لإضافة تسجيل تطبيق Google أو Microsoft الخاص بك، أو اربط حساب IMAP أو POP3 أو JMAP. على Android، يتطلب تسجيل الدخول إلى Gmail عبر مشروع Google الخاص بك نسخةً من التطبيق موقّعة بمفتاحك الخاص، كما يشرح [دليل التثبيت](../install.md#using-your-own-google-cloud-project).
+يحتاج Gmail، وOutlook في النسخ المبنية دون تسجيل Flectar Mail، إلى مفاتيح تطبيق خاصة بك. استخدم **إعدادات تسجيل الدخول**، في شاشة الترحيب أو في قسم الحسابات ضمن الإعدادات، لإضافة تسجيل تطبيق Google أو Microsoft الخاص بك، أو اربط حساب IMAP أو POP3 أو JMAP. على Android، يتطلب تسجيل الدخول إلى Gmail عبر مشروع Google الخاص بك نسخةً من التطبيق موقّعة بمفتاحك الخاص، كما يشرح [دليل التثبيت](../install.md#using-your-own-google-cloud-project).
 
 يشرح [دليل التثبيت](../install.md) أوامر التثبيت، ومخزن المفاتيح وبوابة سطح المكتب على Linux، وملاحظات Flatpak وRPM، والتحقق من التنزيلات، وتوقيع Android، والتثبيت الجانبي على iOS، والبناء من المصدر باستخدام `cargo run --bin flectar-mail`.
 

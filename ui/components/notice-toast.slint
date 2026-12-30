@@ -38,7 +38,8 @@ component NoticeButton inherits Rectangle {
 // Undo (src/undo.rs).
 export component NoticeToast inherits NoticeSurface {
     in property <string> text;
-    // A second line under that, if any.
+    // A second text under that, if any. Its end can say what to do, so it has
+    // room for that in the largest text on a phone too.
     in property <string> note;
 
     private property <string> action-label: Notice.action == "undo" ? @tr("Undo")
@@ -46,6 +47,7 @@ export component NoticeToast inherits NoticeSurface {
         : Notice.action == "allow-send" ? @tr("Allow")
         : Notice.action == "cancel-allow" || Notice.action == "cancel-save" ? @tr("Cancel")
         : Notice.action == "show-calendar" ? @tr("Show")
+        : Notice.action == "edit-as-new" ? @tr("Edit as new")
         : "";
 
     height: max(48px, layout.preferred-height);
@@ -81,7 +83,7 @@ export component NoticeToast inherits NoticeSurface {
                 font-size: TypeScale.caption;
                 wrap: word-wrap;
                 overflow: elide;
-                max-lines: 4;
+                max-lines: 8;
             }
         }
         if root.action-label != "" : NoticeButton {

@@ -6,8 +6,9 @@ work is ongoing while the app is in development.
 
 ## Current features
 
-- Keyboard navigation for the message list and reader, including arrow keys,
-  Home/End, Page Up/Page Down, Enter, Space, and F6.
+- Keyboard navigation for the folders, the message list and the reader,
+  including arrow keys, Home/End, Page Up/Page Down, Enter, Space, F6, and
+  Shift+F6.
 - Keyboard shortcuts for tabs, with the available shortcuts listed in Settings.
 - Search fields clear with Escape as well as with their clear button, which
   screen readers announce.

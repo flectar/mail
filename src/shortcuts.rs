@@ -48,6 +48,7 @@ actions! {
     "edit-as-new" => get_edit_as_new set_edit_as_new,
     "message-source" => get_message_source set_message_source,
     "undo" => get_undo set_undo,
+    "send-and-archive" => get_send_and_archive set_send_and_archive,
     "check-mail" => get_check_mail set_check_mail,
     "check-all-mail" => get_check_all_mail set_check_all_mail,
     "search" => get_search set_search,
@@ -76,6 +77,7 @@ actions! {
     "open-message-in-window" => get_open_message_in_window set_open_message_in_window,
     "select-message" => get_select_message set_select_message,
     "switch-pane" => get_switch_pane set_switch_pane,
+    "switch-pane-back" => get_switch_pane_back set_switch_pane_back,
     "find" => get_find set_find,
     "zoom-in" => get_zoom_in set_zoom_in,
     "zoom-out" => get_zoom_out set_zoom_out,
@@ -100,6 +102,9 @@ const RUST_HANDLED: &[&str] = &[
     "previous-tab",
     "quit",
 ];
+
+/// It works while a message is written, where a character is text.
+const SEND_AND_ARCHIVE: &str = "send-and-archive";
 
 /// The most keys an action has, as `most-keys` in ui/shortcuts.slint:
 /// menus, the rows in Settings and what screen readers say of them show
@@ -146,6 +151,7 @@ const TAB: &str = "\t";
 const RETURN: &str = "\n";
 const ESCAPE: &str = "\u{1b}";
 const BACKTAB: &str = "\u{19}";
+const BACKSPACE: &str = "\u{8}";
 const DELETE: &str = "\u{7f}";
 const SPACE: &str = " ";
 const UP: &str = "\u{F700}";
@@ -227,7 +233,6 @@ impl Chord {
 
     /// Whether a press runs it, as Slint's `KeyBinding` matches: the text
     /// lowercased, and the same modifiers but those that may be either.
-    #[cfg(any(desktop, test))]
     pub(crate) fn matches(&self, press: &Press) -> bool {
         !self.key.is_empty()
             && press
@@ -349,6 +354,57 @@ fn tab_number(chord: &Chord) -> bool {
         && ('1'..='9').contains(&chord.key.chars().next().unwrap_or_default())
 }
 
+/// Control+Return, with Shift or without, sends the message being written. Send
+/// has no row in Settings, and looks at the key after Send and archive did.
+fn sends(chord: &Chord) -> bool {
+    chord.key == RETURN && (chord.control || chord.meta)
+}
+
+/// Keys the text of a message uses itself, as `key-pressed` in
+/// ui/components/email-composer.slint has them, with those Slint's text input
+/// takes after it. Send and archive looks at a key before the text does.
+fn writing_key(chord: &Chord) -> bool {
+    if !chord.has_command_modifier() {
+        return false;
+    }
+    let command = chord.control || chord.meta;
+    let shift = chord.shift || chord.any_shift;
+    match chord.key.as_str() {
+        // Formats, pasting, undo and redo, and moving a paragraph in and out.
+        "b" | "i" | "u" | "v" | "x" | "z" | "\\" | "[" | "]" => command,
+        "c" => command && !chord.shift,
+        "l" | "e" | "r" => command && shift,
+        "y" => cfg!(windows) && command,
+        // Finding, and a link.
+        "f" | "k" => chord.control && !chord.shift && !chord.alt,
+        // Headings.
+        "0" | "1" | "2" | "3" => command && chord.alt,
+        // Lists and quotes.
+        "7" | "8" | "9" => list_key(chord.control, chord.alt, shift, chord.meta),
+        F10 | INSERT => shift,
+        UP | DOWN | LEFT | RIGHT | HOME | END | PAGE_UP | PAGE_DOWN | BACKSPACE | DELETE => true,
+        _ => false,
+    }
+}
+
+/// The modifiers that make a list or a quote with the keys 7, 8 and 9.
+fn list_key(control: bool, alt: bool, shift: bool, meta: bool) -> bool {
+    control && shift && !alt && !meta
+}
+
+/// Whether the key pressed last has 7, 8 or 9 printed on it. With Shift most
+/// keyboards type something else on those.
+#[cfg(desktop)]
+fn on_list_digit() -> bool {
+    matches!(crate::label_keys::digit_on_key(), Some('7'..='9'))
+}
+
+/// The digit in what it types is all a phone's system tells of a key.
+#[cfg(mobile)]
+fn on_list_digit() -> bool {
+    false
+}
+
 /// Why a key can't be one of an action's keys, as Settings explains it, or
 /// `None` when it can. An action's own defaults are always allowed.
 fn refusal(action: &str, chord: &Chord, defaults: &[Chord]) -> Option<&'static str> {
@@ -386,7 +442,13 @@ fn refusal(action: &str, chord: &Chord, defaults: &[Chord]) -> Option<&'static s
     if NAVIGATION.contains(&key) && !chord.has_command_modifier() {
         return Some("navigation");
     }
-    if RUST_HANDLED.contains(&action) && !chord.has_command_modifier() && !function_key(key) {
+    if action == SEND_AND_ARCHIVE && writing_key(chord) {
+        return Some("writing");
+    }
+    if (RUST_HANDLED.contains(&action) || action == SEND_AND_ARCHIVE)
+        && !chord.has_command_modifier()
+        && !function_key(key)
+    {
         return Some("typing");
     }
     None
@@ -651,8 +713,8 @@ enum Outcome {
     Refused(&'static str),
     /// The action has the key already.
     Same,
-    /// The action at this index has it.
-    Taken(usize, Keys),
+    /// This action has it, or "send".
+    Taken(&'static str, Keys),
     Add(Keys),
 }
 
@@ -672,6 +734,12 @@ fn check(action: &str, press: &Press) -> Outcome {
         if let Some(reason) = refusal(action, &chord, &defaults) {
             return Outcome::Refused(reason);
         }
+        if action == SEND_AND_ARCHIVE
+            && list_key(press.control, press.alt, press.shift, press.meta)
+            && on_list_digit()
+        {
+            return Outcome::Refused("writing");
+        }
         if state.keys[index]
             .iter()
             .any(|key| Chord::of(key).overlaps(&chord))
@@ -684,7 +752,8 @@ fn check(action: &str, press: &Press) -> Outcome {
         match state.keys.iter().enumerate().find(|(other, keys)| {
             *other != index && keys.iter().any(|key| Chord::of(key).overlaps(&chord))
         }) {
-            Some((other, _)) => Outcome::Taken(other, keys),
+            Some((other, _)) => Outcome::Taken(ACTIONS[other], keys),
+            None if action == SEND_AND_ARCHIVE && sends(&chord) => Outcome::Taken("send", keys),
             None => Outcome::Add(keys),
         }
     })
@@ -695,7 +764,7 @@ fn check_for_slint(action: &str, press: &Press) -> ShortcutCheck {
         Outcome::Waiting => ("waiting", Keys::default(), "", ""),
         Outcome::Refused(reason) => ("refused", Keys::default(), "", reason),
         Outcome::Same => ("same", record(press).unwrap_or_default(), "", ""),
-        Outcome::Taken(other, keys) => ("taken", keys, ACTIONS[other], ""),
+        Outcome::Taken(other, keys) => ("taken", keys, other, ""),
         Outcome::Add(keys) => ("add", keys, "", ""),
     };
     ShortcutCheck {
@@ -992,7 +1061,6 @@ pub(crate) fn pressed<'a>(press: &Press, actions: &[&'a str]) -> Option<&'a str>
 
 /// Whether a press runs `action` as its key bindings would: a key that types
 /// a character waits for the Single-key switch, `single_keys`.
-#[cfg(desktop)]
 pub(crate) fn runs(press: &Press, action: &str, single_keys: bool) -> bool {
     STATE.with_borrow(|state| {
         let keys = state.as_ref().zip(index_of(action));
@@ -1409,6 +1477,132 @@ mod tests {
         );
     }
 
+    /// What formats, moves or finds in the text of a message goes on doing so.
+    #[test]
+    fn send_and_archive_leaves_the_keys_of_the_text_alone() {
+        let refused = |action: &str, parts: &[&str]| refusal(action, &Chord::of(&keys(parts)), &[]);
+        for parts in [
+            &["Control", "B"][..],
+            &["Control", "I"],
+            &["Control", "U"],
+            &["Control", "Shift", "B"],
+            &["Control", "Shift", "X"],
+            &["Control", "Shift", "L"],
+            &["Control", "Shift", "E"],
+            &["Control", "Shift", "R"],
+            &["Control", "Shift?", "\\"],
+            &["Control", "Shift?", "["],
+            &["Control", "Shift?", "]"],
+            &["Control", "F"],
+            &["Control", "K"],
+            &["Control", "Shift", "V"],
+            &["Control", "Z"],
+            &["Control", "Shift", "Z"],
+            &["Control", "\u{F702}"],
+            &["Alt", "\u{F700}"],
+            &["Control", "\u{F72B}"],
+            &["Control", "\u{8}"],
+            &["Control", "\u{7f}"],
+            &["Control", "Shift", INSERT],
+        ] {
+            assert_eq!(
+                refused(SEND_AND_ARCHIVE, parts),
+                Some("writing"),
+                "{parts:?}"
+            );
+            assert_eq!(refused("archive", parts), None, "{parts:?}");
+        }
+        for parts in [
+            &["Control", "E"][..],
+            &["Control", "R"],
+            &["Control", "Shift", "A"],
+            &["Control", "Shift", "K"],
+            &["Control", "Return"],
+            &["Alt", "S"],
+            &["F2"],
+        ] {
+            assert_eq!(refused(SEND_AND_ARCHIVE, parts), None, "{parts:?}");
+        }
+        assert_eq!(
+            refused(SEND_AND_ARCHIVE, &["Control", "C"]),
+            Some("editing")
+        );
+        if apple() {
+            assert_eq!(
+                refused(SEND_AND_ARCHIVE, &["Control", "Alt", "Shift?", "1"]),
+                Some("writing")
+            );
+        }
+    }
+
+    /// Those for lists and quotes go by the digit printed on the key.
+    #[cfg(desktop)]
+    #[test]
+    fn send_and_archive_leaves_the_keys_of_lists_alone() {
+        use crate::label_keys::{forget_digit, note_printed};
+
+        STATE.set(Some(state(defaults(&[]), Saved::new())));
+        let press = Press {
+            shift: true,
+            ..control("&")
+        };
+        for (digit, refused) in [
+            (Some('6'), false),
+            (Some('7'), true),
+            (Some('8'), true),
+            (Some('9'), true),
+            (None, false),
+        ] {
+            match digit {
+                Some(digit) => note_printed(digit),
+                None => forget_digit(),
+            }
+            let expected = if refused {
+                Outcome::Refused("writing")
+            } else {
+                Outcome::Add(record(&press).unwrap())
+            };
+            assert_eq!(check(SEND_AND_ARCHIVE, &press), expected, "{digit:?}");
+            assert!(matches!(check("archive", &press), Outcome::Add(_)));
+        }
+        note_printed('7');
+        assert!(matches!(
+            check(SEND_AND_ARCHIVE, &control("&")),
+            Outcome::Add(_)
+        ));
+    }
+
+    /// Send's own key can go to Send and archive, and the question names Send.
+    #[test]
+    fn send_and_archive_can_have_the_key_of_send() {
+        STATE.set(Some(state(
+            defaults(&[("reply", &[&["Control", "R"]])]),
+            Saved::new(),
+        )));
+        let with_shift = Press {
+            shift: true,
+            ..control("\n")
+        };
+        for (press, parts) in [
+            (control("\n"), &["Control", "\n"][..]),
+            (with_shift, &["Control", "Shift", "\n"][..]),
+        ] {
+            assert_eq!(
+                check(SEND_AND_ARCHIVE, &press),
+                Outcome::Taken("send", keys(parts))
+            );
+            assert_eq!(check("reply", &press), Outcome::Add(keys(parts)));
+        }
+        assert_eq!(
+            check(SEND_AND_ARCHIVE, &control("r")),
+            Outcome::Taken("reply", keys(&["Control", "R"]))
+        );
+        assert_eq!(
+            check(SEND_AND_ARCHIVE, &control("e")),
+            Outcome::Add(keys(&["Control", "E"]))
+        );
+    }
+
     #[test]
     fn keys_back_to_the_defaults_are_not_saved() {
         let defaults = defaults(&[("reply", &[&["Control", "R"]]), ("archive", &[&["A"]])]);
@@ -1447,10 +1641,14 @@ mod tests {
         assert_eq!(check("archive", &press("a")), Outcome::Same);
         assert_eq!(
             check("archive", &control("r")),
-            Outcome::Taken(index_of("reply").unwrap(), keys(&["Control", "R"]))
+            Outcome::Taken("reply", keys(&["Control", "R"]))
         );
         assert_eq!(check("archive", &press("e")), Outcome::Add(keys(&["E"])));
         assert_eq!(check("new-tab", &press("e")), Outcome::Refused("typing"));
+        assert_eq!(
+            check(SEND_AND_ARCHIVE, &press("e")),
+            Outcome::Refused("typing")
+        );
 
         // The tab keys and Quit match what the editor shows.
         assert_eq!(

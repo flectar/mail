@@ -35,7 +35,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   # Slint's generated application is large; simultaneous lib/test rustc jobs
-  # can exhaust runner memory before any tests start.
+  # can exhaust runner memory before any tests start. Only the programs in
+  # tests/ are small enough to compile side by side, once the rest is built.
   CARGO_BUILD_JOBS: "1"
 
 jobs:
@@ -154,6 +155,7 @@ jobs:
           python3 scripts/test-wait-for-first-macs.py
           python3 scripts/test-pdf-packaging.py
           python3 scripts/test-android-jni.py
+          python3 scripts/test-thread-keys.py
           python3 scripts/test-android-oauth.py
           python3 scripts/test-android-signing.py
           python3 scripts/test-macos-signing-setup.py
@@ -195,7 +197,7 @@ jobs:
       # Clippy reports every error cargo check does, so this is the only check
       # of the default targets. The feature builds have a job of their own.
       - name: Lint without warnings
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: bash scripts/lint-workspace.sh
       - name: Validate translations
         shell: bash
         run: |
@@ -272,10 +274,24 @@ jobs:
           # Checksum-verified release binary, never built from source.
           tool: cargo-nextest@0.9.152
           fallback: none
+      - name: Make room for the build of the app's tests
+        # They need about as much memory as a hosted runner has; see
+        # scripts/ci-swap.sh.
+        run: ./scripts/ci-swap.sh on
+      - name: Build the app, the core and their own tests
+        # One at a time, because the app's tests alone need 16 GB.
+        run: ./scripts/ci-build-scope.sh cargo test --workspace --lib --bins --locked --no-run
+      # Nothing after this compiles the app again, and the tests run on the
+      # machine as it was.
+      - name: Take the build's swap away again
+        run: ./scripts/ci-swap.sh off
       - name: Run the default test suite
+        # The programs in tests/ need less than 6 GB each, so two of them
+        # compile side by side.
+        #
         # Nextest runs each test in a process of its own, and the tests of
         # different binaries at the same time. Cargo runs one binary at a time.
-        run: cargo nextest run --workspace --all-targets --locked --no-fail-fast
+        run: cargo nextest run --workspace --all-targets --locked --no-fail-fast --build-jobs 2
       - name: Test the vendored Blitz patches
         run: cargo test -p blitz-dom --lib --locked
       - name: Exercise the mobile PDF renderer with bundled PDFium on the host
@@ -344,7 +360,7 @@ jobs:
           - name: Windows
             runner: windows-2025
             timeout: 80
-            command: cargo clippy --workspace --all-targets --locked -- -D warnings
+            command: bash scripts/lint-workspace.sh
           - name: Android
             runner: ubuntu-24.04
             timeout: 30
@@ -491,8 +507,29 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Lint the opt-in model runtime
         run: cargo clippy -p flectar-mail-core --all-targets --locked --features local-embeddings -- -D warnings
+      # The feature changes how the search finds mail by meaning, which the
+      # assistant and the writing samples use too, and the features of some
+      # shared libraries. A pull request, a merge group or a run started by hand
+      # runs only the search's tests with it, and the Test job runs all tests
+      # without it. Only main and a release, which calls this workflow from
+      # another, run all of them with it, so a failure elsewhere shows there.
       - name: Test the opt-in model runtime
-        run: cargo test -p flectar-mail-core --lib --locked --features local-embeddings
+        shell: bash
+        env:
+          SEARCH_ONLY: ${{ github.event_name != 'push' && contains(github.workflow_ref, '/quality.yml@') }}
+        run: |
+          set -euo pipefail
+          filter=()
+          if [[ $SEARCH_ONLY == true ]]; then filter=(-- embed search); fi
+          cargo test -p flectar-mail-core --lib --locked --features local-embeddings "${filter[@]}" \
+            | tee "$RUNNER_TEMP/model-tests.txt"
+          # Cargo passes too when these names find nothing. Today they find 134.
+          # Without a count the sum is 0, which fails with the message below.
+          passed=$(grep -oE '[0-9]+ passed' "$RUNNER_TEMP/model-tests.txt" | awk '{ all += $1 } END { print all + 0 }' || true)
+          if (( passed < 120 )); then
+            echo "::error::Only $passed tests ran, so the names no longer find the search's tests."
+            exit 1
+          fi
 
   flatpak-secrets:
     if: github.event_name != 'schedule'
@@ -532,9 +569,16 @@ jobs:
         env:
           # The repository's Cargo config builds into the top-level target/.
           CARGO_TARGET_DIR: target
+          # The program only stores and loads credentials, so it needs neither
+          # optimization, which takes ten minutes for the core, nor debug info.
+          # It leaves debug assertions out as a release does: with them the
+          # core first looks for a development build's credentials file, and no
+          # other job of an ordinary pull request compiles the core without.
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_DEV_DEBUG_ASSERTIONS: "false"
         run: |
           cp ../../../Cargo.lock .
-          cargo build --release
+          cargo build
       - name: Install it under the app's id
         working-directory: packaging/flatpak/secret-portal-test
         run: flatpak-builder --user --install --force-clean --disable-rofiles-fuse build com.flectar.mail.yml
@@ -613,6 +657,13 @@ jobs:
         # fix, and AccessKit has no release for zbus 6 yet. Remove it with a
         # fixed zbus 5 (z-galaxy/zbus#2264) or the move to zbus 6. Deny every
         # other warning and all other known vulnerabilities.
+        # One withdrawn version passes as well: field-offset 0.3.6, which Slint
+        # uses. Its author withdrew it because safe code can keep a reference
+        # for too long through apply_mut. Only Slint's rtti.rs calls that, in a
+        # function that nothing in the app calls. cargo-audit can't ignore a
+        # single withdrawn version, so a scan that fails is read again as JSON
+        # and passes only if this is its one finding. Remove it with the move
+        # to field-offset 0.3.8 or later.
         run: |
           lockfiles="Cargo.lock platform/android/Cargo.lock"
           # Tier 3 ports are audited daily and when their own workflow runs,
@@ -620,7 +671,7 @@ jobs:
           case "$GITHUB_EVENT_NAME" in
             schedule | workflow_dispatch) lockfiles="$lockfiles platform/ohos/Cargo.lock" ;;
           esac
-          for lockfile in $lockfiles; do
+          audit() {
             cargo audit --file "$lockfile" --deny warnings \
               --ignore RUSTSEC-2025-0141 \
               --ignore RUSTSEC-2024-0436 \
@@ -632,7 +683,21 @@ jobs:
               --ignore RUSTSEC-2026-0441 \
               --ignore RUSTSEC-2026-0543 \
               --ignore RUSTSEC-2026-0542 \
-              --ignore RUSTSEC-2026-0724
+              --ignore RUSTSEC-2026-0724 \
+              "$@"
+          }
+          for lockfile in $lockfiles; do
+            if audit; then continue; fi
+            # From the same data as above, as a package crates.io doesn't answer
+            # for would be left out. 1 stands for findings, and for some errors,
+            # which leave no report.
+            report=$(audit --json --no-fetch) || [ $? -eq 1 ]
+            jq --slurp --exit-status '
+              length == 1 and .[0].vulnerabilities.found == false and
+              [.[0].warnings[][] | [.kind, .package.name, .package.version]]
+                == [["yanked", "field-offset", "0.3.6"]]
+            ' <<<"$report" >/dev/null
+            echo "$lockfile passes: its only finding is the withdrawn field-offset 0.3.6."
           done
 
   # The one check the merge queue requires, so a renamed, added or skipped job

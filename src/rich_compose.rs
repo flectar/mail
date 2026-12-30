@@ -1,3 +1,6 @@
+#[path = "rich_compose/as_you_type.rs"]
+mod as_you_type;
+pub(crate) use as_you_type::Markdown;
 #[path = "rich_compose/find.rs"]
 mod find;
 #[path = "rich_compose/paragraph.rs"]
@@ -101,10 +104,11 @@ pub(crate) fn data_uri_file(uri: &str) -> Option<Vec<u8>> {
 
 impl InlineImage {
     /// The image a PNG, JPEG, GIF or WebP file holds, or `None` for anything else.
-    pub(crate) fn from_file_bytes(data: Vec<u8>, alt: &str) -> Option<Self> {
+    pub(crate) fn from_file_bytes(data: impl Into<Arc<[u8]>>, alt: &str) -> Option<Self> {
         use image::{ImageDecoder, metadata::Orientation};
+        let data: Arc<[u8]> = data.into();
         let (mime_type, width, height) = {
-            let reader = image::ImageReader::new(std::io::Cursor::new(data.as_slice()))
+            let reader = image::ImageReader::new(std::io::Cursor::new(data.as_ref()))
                 .with_guessed_format()
                 .ok()?;
             let mime_type = match reader.format()? {
@@ -132,7 +136,7 @@ impl InlineImage {
         }
         Some(Self {
             id: next_image_id(),
-            data: data.into(),
+            data,
             mime_type,
             width,
             height,
@@ -942,6 +946,9 @@ pub struct RichComposeDocument {
     /// The addresses of the pictures on the web that it opened with. Only these come back when
     /// its text is moved about or translated.
     web_pictures: Vec<Arc<str>>,
+    typed_marks: as_you_type::TypedMarks,
+    /// The change that typing made last.
+    automatic: Option<as_you_type::Automatic>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1294,6 +1301,7 @@ impl RichComposeDocument {
             self.typing_group_active = false;
         }
         self.selection = (to_i32(anchor), to_i32(cursor));
+        self.keep_automatic_at(self.selection);
 
         if anchor == cursor && self.typing_override != Some(cursor) {
             self.typing_style = self.typing_style_at(cursor);
@@ -1358,8 +1366,12 @@ impl RichComposeDocument {
     }
 
     /// Backspace, or Delete unless `backward`. Keep the original caret and the
-    /// removed styles in the same undo step.
+    /// removed styles in the same undo step. Backspace right after a change that
+    /// typing made takes that back instead.
     pub(crate) fn delete_beside_caret(&mut self, backward: bool) -> ComposeSelection {
+        if backward && let Some(selection) = self.take_back_automatic() {
+            return selection;
+        }
         let (start, end) = ordered(
             valid_offset(&self.text, self.selection.0),
             valid_offset(&self.text, self.selection.1),
@@ -1913,23 +1925,25 @@ impl RichComposeDocument {
         plain_text_of(&self.text[range], &runs, described, 0).0
     }
 
+    /// Whether the text has formatting that [`Self::make_plain`] takes out.
+    pub(crate) fn has_formatting(&self) -> bool {
+        self.text
+            .split('\n')
+            .any(|line| line.starts_with(QUOTE_MARKER))
+            || self
+                .empty_paragraph
+                .is_some_and(|style| style != ParagraphStyle::default())
+            || self
+                .styles
+                .iter()
+                .any(|run| !is_plain_style(&run.style, &self.base))
+    }
+
     /// Takes all formatting out of the text, as one undoable edit that keeps the caret in its
     /// place: links keep their addresses after their text, and pictures leave their alt text.
     /// `None` when the text has no formatting to take out.
     pub(crate) fn make_plain(&mut self) -> Option<ComposeSelection> {
-        let quotes = self
-            .text
-            .split('\n')
-            .any(|line| line.starts_with(QUOTE_MARKER));
-        if !quotes
-            && self
-                .empty_paragraph
-                .is_none_or(|style| style == ParagraphStyle::default())
-            && self
-                .styles
-                .iter()
-                .all(|run| is_plain_style(&run.style, &self.base))
-        {
+        if !self.has_formatting() {
             return None;
         }
         let caret = valid_offset(&self.text, self.selection.1);
@@ -9063,6 +9077,29 @@ mod tests {
 
         let long = "<b>Long</b> ".repeat(crate::compose_paste::MAX_HTML_BYTES / 12 + 1);
         assert!(document.load_foreign_html(&long).is_none());
+    }
+
+    #[test]
+    fn a_message_edited_as_new_gains_no_lines_each_time_it_is_saved() {
+        use base64::Engine;
+        let photo = base64::engine::general_purpose::STANDARD.encode(png(40, 20));
+        let mut document = RichComposeDocument::default();
+        document
+            .load_foreign_html(&format!(
+                "<p>Hi</p><p><img src=\"data:image/png;base64,{photo}\"></p><p>Bye</p>"
+            ))
+            .unwrap();
+        let text = document.text().to_owned();
+        assert_eq!(text, "Hi\n\n\u{fffc}\n\nBye");
+        for _ in 0..3 {
+            let html = document.body_html().unwrap();
+            document = RichComposeDocument::default();
+            document.load_html(&html, &text).unwrap();
+            assert_eq!(document.text(), text);
+            // Its lines come back from its HTML alone too.
+            document.load_foreign_html(&html).unwrap();
+            assert_eq!(document.text(), text);
+        }
     }
 
     #[test]

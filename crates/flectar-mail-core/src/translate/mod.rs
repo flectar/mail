@@ -30,7 +30,7 @@ mod languages;
 mod parts;
 mod service;
 #[cfg(test)]
-mod test_server;
+pub(crate) mod test_server;
 mod text;
 
 /// The services, as `TranslationSettings::service` names them.
@@ -39,6 +39,25 @@ pub const MICROSOFT: &str = "microsoft";
 pub const GOOGLE: &str = "google";
 pub const LIBRETRANSLATE: &str = "libretranslate";
 pub const MODEL: &str = "model";
+
+/// Whether this build has `service`. One it goes without counts as not set up,
+/// also where the settings name it.
+pub fn offered(service: &str) -> bool {
+    // AppGallery wants permission before its page names another company's
+    // brand, and Google wants its own named there, so the build for it goes
+    // without.
+    let google = option_env!("FLECTAR_GOOGLE_TRANSLATE") != Some("off");
+    offered_with(service, crate::ai::offered(), google)
+}
+
+fn offered_with(service: &str, ai: bool, google: bool) -> bool {
+    match service {
+        "" => false,
+        MODEL => ai,
+        GOOGLE => google,
+        _ => true,
+    }
+}
 
 /// How long a translation is kept. Outlook keeps its translations 15 days.
 const KEPT_FOR_MS: i64 = 15 * 24 * 60 * 60 * 1000;
@@ -225,11 +244,7 @@ fn offer_for(
         .chain(std::iter::once(&target))
         .any(|tag| detect::primary(tag) == language);
     let listed = |list: &[String]| list.iter().any(|tag| detect::primary(tag) == language);
-    let set_up = match settings.service.as_str() {
-        "" => false,
-        MODEL => crate::ai::offered(),
-        _ => true,
-    };
+    let set_up = offered(&settings.service);
     TranslationOffer {
         language: Some(language.to_owned()),
         offer: set_up && settings.offer && !reads && !listed(&settings.never),
@@ -752,6 +767,7 @@ impl Core {
         };
         let not_set_up = || CoreError::from(TranslationError::NotSetUp);
         match settings.service.as_str() {
+            service if !offered(service) => Err(not_set_up()),
             DEEPL => {
                 let key = key(KeySlot::DeeplKey).await?;
                 if key.trim().is_empty() {

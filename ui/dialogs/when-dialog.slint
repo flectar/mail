@@ -253,6 +253,8 @@ export component WhenDialog inherits Rectangle {
         : root.reminding ? Icons.bell
         : Icons.alarm-clock;
 
+    // Closed, it no longer counts as having the focus until it is gone.
+    visible: WhenUi.open;
     background: AppTheme.scrim;
     forward-focus: keys;
 
@@ -295,7 +297,7 @@ export component WhenDialog inherits Rectangle {
         picker: true;
         clip: true;
 
-        // Swallows clicks so only the backdrop closes the picker.
+        // A click on a free part leaves the arrow keys on the list.
         TouchArea { }
 
         keys := FocusScope {

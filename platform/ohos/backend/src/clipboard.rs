@@ -47,7 +47,7 @@ pub struct Contents {
     pub html: Option<String>,
     /// A picture on the clipboard as PNG, for the composer's image paste.
     /// Shared, so a cache lookup does not copy the picture.
-    pub image_png: Option<Arc<Vec<u8>>>,
+    pub image_png: Option<Arc<[u8]>>,
 }
 
 /// The host's answer to a read.
@@ -98,8 +98,8 @@ pub fn html() -> Option<String> {
 /// The cache keeps the picture like the text. A picture the composer can't
 /// take, such as one taller than it allows, falls back to a plain paste, and
 /// that paste must find the same read: a Ctrl+V allows only one.
-pub fn image_png() -> Option<Vec<u8>> {
-    contents()?.image_png.map(Arc::unwrap_or_clone)
+pub fn image_png() -> Option<Arc<[u8]>> {
+    contents()?.image_png
 }
 
 /// The host's answer to the read with this id. A late answer still updates
@@ -572,7 +572,7 @@ mod tests {
         let image = Contents {
             text: None,
             html: None,
-            image_png: Some(Arc::new(vec![0x89, b'P', b'N', b'G'])),
+            image_png: Some(Arc::from(vec![0x89, b'P', b'N', b'G'])),
         };
         assert!(cache.finish(1, ReadOutcome::Read(image.clone()), now));
         assert_eq!(cache.lookup(at(3), LOCAL, now), Lookup::Current(image));

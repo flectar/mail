@@ -210,6 +210,7 @@ Flectar Mail 有自己的风格，也就是上图和本页其他图片中的样�
 | [无边框窗口](../features.md#frameless-window) | 窗口控制按钮位于工具栏中，并保留各平台的原生行为。 |
 | [日历、联系人与文件](../features.md#calendar-contacts-and-files) | CalDAV 与 CardDAV 同步、JMAP 与 WebDAV 文件、附件搜索、离线文件与文件预览。 |
 | [签名与 OpenPGP](../features.md#signatures-and-openpgp) | 具名签名，以及桌面端通过 GnuPG 实现的 OpenPGP/MIME 签名与加密。 |
+| [翻译](../features.md#translation) | 使用你选择的服务翻译邮件，例如通过 [Cloud Translation API](https://cloud.google.com/translate) 使用 Google 翻译。 |
 | [存储与备份](../features.md#storage-and-backups) | 按类型显示的空间占用、数据库快照、账户备份以及 POP3 服务器保留规则。 |
 | [导入账户与邮件](../features.md#importing-accounts-and-mail) | 支持 Thunderbird、K-9 Mail、mbox、`.eml`、Outlook `.msg`、maildir、Apple Mail 以及 ZIP 归档。 |
 | [HTML 渲染](../features.md#html-rendering) | 使用以 Rust 编写的 Blitz 渲染邮件 HTML，可在 CPU 或 GPU 上运行。 |
@@ -436,16 +437,16 @@ Flectar Mail 目前仍在开发中，尚未稳定。预览构建发布在 [GitHu
 
 | 平台 | 下载 | 说明 |
 | --- | --- | --- |
-| Linux x64 和 arm64 | AppImage、Debian/Ubuntu `.deb`、Fedora/openSUSE/RHEL 10 `.rpm`、Flatpak 包或 [snap](https://snapcraft.io/flectar-mail) | 需要支持 Secret Service 的密钥环。Flatpak 为侧载预览版，尚未上架 Flathub。 |
+| Linux x64 和 arm64 | AppImage、Debian/Ubuntu `.deb`、Fedora/openSUSE/RHEL 10 `.rpm`、Flatpak 包、[snap](https://snapcraft.io/flectar-mail) 或 [Homebrew](https://formulae.brew.sh/cask/flectar-mail) | 需要支持 Secret Service 的密钥环。Flatpak 为侧载预览版，尚未上架 Flathub。 |
 | Windows x64 和 arm64 | 安装程序 `.exe` 或 ZIP | 预览版未签名 |
-| macOS 14+（Apple 芯片或 Intel） | DMG 或应用程序 ZIP | 使用 Developer ID 签名，并经 Apple 公证 |
+| macOS 14+（Apple 芯片或 Intel） | DMG、应用程序 ZIP 或 [Homebrew](https://formulae.brew.sh/cask/flectar-mail) | 使用 Developer ID 签名，并经 Apple 公证 |
 | Android 8.0+（arm64） | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) 或已签名的 APK | 预览版、稳定版与 Google Play 版本共用同一个应用身份。 |
 | iOS 17+（iPhone 与 iPad） | 未签名的 `.ipa` | 使用 AltStore、SideStore 或 Sideloadly 以你的 Apple ID 侧载安装。 |
 | HarmonyOS 与 OpenHarmony | 由 [springmin](https://github.com/springmin) 维护的[社区移植版](../../platform/ohos/README.md) | 不包含在 GitHub 发布版本中，需从源码构建。 |
 
 从 0.1.0-beta.2 起，GitHub Releases 和 Google Play 上的下载版本会使用 Flectar Mail 自己的 Microsoft 应用注册登录 Outlook 和 Microsoft 365。Microsoft 尚未将 Flectar 验证为发布者，因此其登录页面会将应用标记为未验证；工作或学校账户可能需要先由管理员批准该应用，详见[安装指南](../install.md#signing-in-to-gmail-and-outlook)。
 
-Gmail，以及未包含 Flectar Mail 注册的构建版本中的 Outlook，需要你自己的应用密钥。可使用欢迎界面上的**登录设置**齿轮，添加你自己的 Google 或 Microsoft 应用注册信息，或连接 IMAP、POP3 或 JMAP 账户。在 Android 上，要通过你自己的 Google 项目登录 Gmail，需要使用你自己的密钥签名的应用副本，详见[安装指南](../install.md#using-your-own-google-cloud-project)。
+Gmail，以及未包含 Flectar Mail 注册的构建版本中的 Outlook，需要你自己的应用密钥。可使用欢迎界面上或“设置 → 账户”中的**登录设置**，添加你自己的 Google 或 Microsoft 应用注册信息，或连接 IMAP、POP3 或 JMAP 账户。在 Android 上，要通过你自己的 Google 项目登录 Gmail，需要使用你自己的密钥签名的应用副本，详见[安装指南](../install.md#using-your-own-google-cloud-project)。
 
 [安装指南](../install.md)介绍了安装命令、Linux 密钥环与桌面门户、Flatpak 与 RPM 注意事项、下载校验、Android 签名、iOS 侧载，以及如何使用 `cargo run --bin flectar-mail` 从源码构建。
 

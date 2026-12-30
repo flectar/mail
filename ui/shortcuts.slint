@@ -38,6 +38,8 @@ export global MenuCommands {
     // The conversation the list's cursor is on while the list has the focus,
     // or -1. A "message" command acts on it, as the list's keys do.
     in-out property <int> cursor-row: -1;
+    // The mail sidebar's folders have the keyboard, so no key acts on mail.
+    in-out property <bool> folders-have-keys: false;
     // Something asks about the message being written, over it.
     in-out property <bool> composer-asks: false;
 }
@@ -98,6 +100,8 @@ export global Shortcuts {
     in property <[Shortcut]> message-source: [{ keys: @keys(Control + U) }];
     // Takes back a message just sent, as Edit > Undo does in Apple Mail.
     in property <[Shortcut]> undo: [{ keys: @keys(Control + Z) }];
+    // It has no key until people give it one.
+    in property <[Shortcut]> send-and-archive: [];
 
     // Thunderbird's keys: F5 checks the accounts in view, Shift+F5 every
     // account. Apple Mail checks every account with Shift-Command-N.
@@ -139,6 +143,7 @@ export global Shortcuts {
     in property <[Shortcut]> open-message-in-window: [{ keys: @keys(Shift + Return) }];
     in property <[Shortcut]> select-message: [{ keys: @keys(Space) }];
     in property <[Shortcut]> switch-pane: [{ keys: @keys(F6) }];
+    in property <[Shortcut]> switch-pane-back: [{ keys: @keys(Shift + F6) }];
 
     in property <[Shortcut]> find: [{ keys: @keys(Control + F) }];
     // Plus is Shift+= on many layouts; browsers zoom on Control+= as well.
@@ -238,6 +243,7 @@ export global Shortcuts {
         if action == "edit-as-new" { return edit-as-new; }
         if action == "message-source" { return message-source; }
         if action == "undo" { return undo; }
+        if action == "send-and-archive" { return send-and-archive; }
         if action == "check-mail" { return check-mail; }
         if action == "check-all-mail" { return check-all-mail; }
         if action == "label-1" { return label-1; }
@@ -256,6 +262,7 @@ export global Shortcuts {
         if action == "open-message-in-window" { return open-message-in-window; }
         if action == "select-message" { return select-message; }
         if action == "switch-pane" { return switch-pane; }
+        if action == "switch-pane-back" { return switch-pane-back; }
         if action == "find" { return find; }
         if action == "zoom-in" { return zoom-in; }
         if action == "zoom-out" { return zoom-out; }
@@ -290,6 +297,9 @@ export global Shortcuts {
         if action == "edit-as-new" { return @tr("Edit a message as new"); }
         if action == "message-source" { return @tr("Show a message's source"); }
         if action == "undo" { return @tr("Take back a message just sent"); }
+        if action == "send-and-archive" { return @tr("Send and archive"); }
+        // Its key, Control+Return, stays as it is unless another action gets it.
+        if action == "send" { return @tr("Send"); }
         if action == "check-mail" { return @tr("Check for new mail"); }
         if action == "check-all-mail" { return @tr("Check every account for new mail"); }
         if action == "label-1" { return @tr("Add or remove label {}", 1); }
@@ -307,7 +317,8 @@ export global Shortcuts {
         if action == "open-message" { return @tr("Open message"); }
         if action == "open-message-in-window" { return @tr("Open message in a new window"); }
         if action == "select-message" { return @tr("Select message"); }
-        if action == "switch-pane" { return @tr("Switch between list and message"); }
+        if action == "switch-pane" { return @tr("Go to next pane"); }
+        if action == "switch-pane-back" { return @tr("Go to previous pane"); }
         if action == "find" { return @tr("Find in message"); }
         if action == "zoom-in" { return @tr("Zoom in"); }
         if action == "zoom-out" { return @tr("Zoom out"); }

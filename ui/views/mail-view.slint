@@ -48,7 +48,73 @@ export component MailView inherits FocusScope {
     callback select_mail_profile(string);
     callback create_mail_profile();
     in-out property <string> folder_filter_query: "";
-    private property <length> sidebar-scroll-y: 0px;
+    in-out property <length> sidebar-scroll-y: 0px;
+    // Another mail view would show the same: nothing is typed, marked or
+    // turned on in this one that only it knows.
+    out property <bool> at-rest: reading-pane.at-rest && root.search_query == "" && root.folder_filter_query == ""
+        && root.selection-count == 0 && !list-pane.bars-hidden && root.keys-place != "reply" && root.keys-place != "columns"
+        && root.keys-place != "folders";
+    // Where the keys went last: "list", "message", "search", "reply" for the
+    // field under the message, "columns" for the heads of a table or
+    // "folders". The last three keep this view. The keys stay there while the
+    // window has no focus. A view that takes the place of this one goes on from
+    // there, also when they went to something else in it since, such as a
+    // button.
+    in-out property <string> keys-place: "list";
+    in-out property <bool> cursor-ring: false;
+    in-out property <int> cursor-id: -1;
+    // How far the reader is scrolled from the message's sender, while its
+    // body is still at the top, and whether its heading has slid away.
+    in-out property <length> past-header: 0px;
+    in-out property <bool> heading-hidden: false;
+    private property <bool> reader-heading-hidden: reading-pane.heading-hidden;
+    changed reader-heading-hidden => { root.heading-hidden = root.reader-heading-hidden; }
+    private property <length> reader-past-header: reading-pane.past-header;
+    changed reader-past-header => { root.past-header = root.reader-past-header; }
+    private property <bool> list-has-keys: list-pane.keyboard-focused;
+    private property <bool> message-has-keys: reading-pane.message-focused;
+    private property <bool> search-has-keys: list-pane.search-focused;
+    private property <bool> reply-has-keys: reading-pane.reply-focused;
+    private property <bool> columns-have-keys: list-pane.columns-focused;
+    private property <int> list-cursor: list-pane.keyboard-email-id;
+    changed list-has-keys => { root.note-keys(); }
+    changed message-has-keys => { root.note-keys(); }
+    changed search-has-keys => { root.note-keys(); }
+    changed reply-has-keys => { root.note-keys(); }
+    changed columns-have-keys => { root.note-keys(); }
+    changed list-focus-visible => { root.note-keys(); }
+    changed list-cursor => { root.cursor-id = root.list-cursor; }
+    public function note-keys() {
+        if root.list-has-keys {
+            root.keys-place = "list";
+            root.cursor-ring = root.list-focus-visible;
+        } else if root.message-has-keys {
+            root.keys-place = "message";
+        } else if root.search-has-keys {
+            root.keys-place = "search";
+        } else if root.reply-has-keys {
+            root.keys-place = "reply";
+        } else if root.columns-have-keys {
+            root.keys-place = "columns";
+        } else if root.folders-focused {
+            root.keys-place = "folders";
+        }
+    }
+    // A drawer that closes takes the keys from its folders.
+    changed folders-open => {
+        if !root.folders-open && root.keys-place == "folders" { root.keys-place = "list"; }
+    }
+    public function take-place(place: string, id: int, ring: bool, past-header: length, heading-hidden: bool) {
+        reading-pane.return-to(past-header, heading-hidden);
+        list-pane.take-cursor(id, ring);
+        if place == "search" {
+            list-pane.focus-search();
+        } else if place == "message" {
+            // Without its message yet, the reader takes the keys once it shows.
+            if root.has_selected { root.focus-reader(); }
+            else { root.focus-when-shown = true; }
+        }
+    }
     in property <string> active_view: "mail";
     in property <string> selected_scope: "Unified Inbox";
     in property <string> selected_scope_title: "Unified Inbox";
@@ -116,6 +182,8 @@ export component MailView inherits FocusScope {
     // Whether the list's loaded rows end near the ones it shows.
     private property <bool> list-near-end: list-pane.near-end;
     changed list-near-end => { TabsUi.list-near-end = root.list-near-end; }
+    private property <length> list-content-height: list-pane.list-content-height;
+    changed list-content-height => { TabsUi.list-content-height = root.list-content-height; }
     private property <length> list-pane-maximum-width: max(
         LayoutMetrics.list-pane-width,
         root.available-width - root.desktop-sidebar-width - LayoutMetrics.divider-width - LayoutMetrics.detail-pane-min-width
@@ -268,12 +336,38 @@ export component MailView inherits FocusScope {
         }
     }
 
-    function switch-pane() {
+    // The folders have the keyboard, beside the list or in the drawer.
+    private property <bool> folders-focused: false;
+    private property <int> folders-asked: 0;
+    private property <bool> folders-shown: !root.compact && !root.mail_sidebar_collapsed && root.sidebar_rows.length > 0;
+    // They go away with the sidebar.
+    changed mail_sidebar_collapsed => {
+        if root.mail_sidebar_collapsed && root.folders-focused {
+            root.folders-focused = false;
+            root.focus-list(true);
+        }
+    }
+
+    // The folders opened a mailbox from the keyboard, which goes on in its list.
+    function show-list() {
+        if root.single-pane { root.compact-page = "list"; }
+        // A saved search opens past the drawer's own way to a mailbox.
+        root.folders-open = false;
+        list-pane.ask-for-cursor();
+        root.focus-list(true);
+    }
+
+    // Goes round the list, the message and the folders, those of them that
+    // show. From anywhere else it goes to the list.
+    function switch-pane(back: bool) {
+        let message = !root.single-pane && root.has_selected;
         if root.single-pane && root.compact-page == "message" {
             root.compact-page = "list";
             root.close_preview();
-        } else if !root.single-pane && list-pane.keyboard-focused {
+        } else if message && (back ? root.folders-focused || (list-pane.keyboard-focused && !root.folders-shown) : list-pane.keyboard-focused) {
             root.focus-reader();
+        } else if root.folders-shown && (list-pane.keyboard-focused || (!back && message && reading-pane.content-focused)) {
+            root.folders-asked += 1;
         } else {
             root.focus-list(true);
         }
@@ -309,10 +403,19 @@ export component MailView inherits FocusScope {
     // no message, as nothing shows which one they would take.
     private property <int> cursor-row: list-pane.keyboard-focus-visible ? list-pane.keyboard-email-id : -1;
     changed cursor-row => { MenuCommands.cursor-row = root.cursor-row; }
+    changed folders-focused => {
+        MenuCommands.folders-have-keys = root.folders-focused;
+        root.note-keys();
+    }
     for shortcut in Shortcuts.switch-pane : KeyBinding {
         keys: shortcut.keys;
         enabled: Shortcuts.on(shortcut);
-        activated => { root.switch-pane(); }
+        activated => { root.switch-pane(false); }
+    }
+    for shortcut in Shortcuts.switch-pane-back : KeyBinding {
+        keys: shortcut.keys;
+        enabled: Shortcuts.on(shortcut);
+        activated => { root.switch-pane(true); }
     }
     for shortcut in Shortcuts.check-mail : KeyBinding {
         keys: shortcut.keys;
@@ -329,8 +432,10 @@ export component MailView inherits FocusScope {
         // A new mail view starts at the top; an earlier view's offset is stale.
         TabsUi.list-offset = root.list-scroll-offset;
         TabsUi.list-near-end = root.list-near-end;
+        TabsUi.list-content-height = root.list-content-height;
         root.follow-layout();
         MenuCommands.cursor-row = root.cursor-row;
+        MenuCommands.folders-have-keys = root.folders-focused;
     }
     changed compact-page => {
         // Back at the list, its bars show again.
@@ -396,7 +501,10 @@ export component MailView inherits FocusScope {
         if MovePickerUi.return-to == "reader" { root.focus-reader(); }
         else { root.focus-list(false); }
     }
-    changed compact => { root.follow-layout(); }
+    changed compact => {
+        root.folders-focused = false;
+        root.follow-layout();
+    }
 
         Rectangle {
             visible: root.active_view == "mail";
@@ -436,6 +544,9 @@ export component MailView inherits FocusScope {
                 filter-query <=> root.folder_filter_query;
                 monochrome-icons: root.monochrome_sidebar_icons;
                 collapsed <=> root.mail_sidebar_collapsed;
+                rows-focused <=> root.folders-focused;
+                focus-asked: root.folders-asked;
+                opened-by-keyboard => { root.show-list(); }
                 background-color: root.sidebar-bg;
                 hover-background: root.muted-control-bg;
                 selection-background: root.accent-soft;
@@ -445,6 +556,7 @@ export component MailView inherits FocusScope {
                 muted-color: root.muted-text;
                 select-scope(scope) => {
                     root.focus-when-shown = false;
+                    list-pane.forget-cursor();
                     root.select_scope(scope);
                     if root.single-pane { root.compact-page = "list"; }
                 }
@@ -480,6 +592,7 @@ export component MailView inherits FocusScope {
             list-pane := MailListPane {
                 spans-accounts: root.spans_accounts;
                 loading: root.loading;
+                profile-id: root.active_mail_profile.id;
                 visible: !root.single-pane || root.compact-page == "list";
                 x: root.content-x + (root.single-pane ? root.list-page-offset : 0px);
                 y: 0px;
@@ -702,6 +815,8 @@ export component MailView inherits FocusScope {
                 filter-query <=> root.folder_filter_query;
                 monochrome-icons: root.monochrome_sidebar_icons;
                 collapsed: false;
+                rows-focused <=> root.folders-focused;
+                opened-by-keyboard => { root.show-list(); }
                 background-color: root.sidebar-bg;
                 hover-background: root.muted-control-bg;
                 selection-background: root.accent-soft;
@@ -711,6 +826,7 @@ export component MailView inherits FocusScope {
                 muted-color: root.muted-text;
                 select-scope(scope) => {
                     root.focus-when-shown = false;
+                    list-pane.forget-cursor();
                     root.select_scope(scope);
                     root.folders-open = false;
                     root.compact-page = "list";

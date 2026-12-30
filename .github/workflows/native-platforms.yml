@@ -194,6 +194,11 @@ jobs:
       prerelease: ${{ steps.version.outputs.prerelease }}
       source_date_epoch: ${{ steps.source.outputs.source_date_epoch }}
     steps:
+      - name: Require the macOS Team ID on tags
+        if: github.ref_type == 'tag' && vars.FLECTAR_MACOS_TEAM_ID == ''
+        run: |
+          echo "::error::Set the FLECTAR_MACOS_TEAM_ID repository variable before releasing. See docs/macos-signing.md."
+          exit 1
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           # A release tag must name a commit on main, and checking that takes
@@ -305,9 +310,14 @@ jobs:
           appstreamcli validate --no-net resources/com.flectar.mail.metainfo.xml
 
       - name: Make room for the release build
-        # The app crate's release build peaks near all the memory a hosted
-        # runner has; see scripts/ci-swap.sh.
-        run: ./scripts/ci-swap.sh on
+        # The app crate's release build needs more memory than a hosted runner
+        # has; see scripts/ci-swap.sh. Ubuntu 22.04 packs the zram module apart
+        # from the kernel, and the images leave that package out. Without the
+        # module the script would go on with too little swap, so stop here.
+        run: |
+          sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+          sudo modprobe zram num_devices=0
+          ./scripts/ci-swap.sh on
 
       - name: Build release executable
         env:
@@ -444,8 +454,8 @@ jobs:
           key: native-fedora-43-rpm-${{ matrix.arch }}
           save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'schedule' }}
       - name: Make room for the release build
-        # The app crate's release build peaks near all the memory a hosted
-        # runner has; see scripts/ci-swap.sh.
+        # The app crate's release build needs more memory than a hosted runner
+        # has; see scripts/ci-swap.sh.
         run: |
           ./scripts/ci-protect-runner.sh
           ./scripts/ci-swap.sh on
@@ -657,8 +667,8 @@ jobs:
             org.freedesktop.Sdk//26.08 \
             org.freedesktop.Sdk.Extension.rust-stable//26.08
       - name: Make room for the release build
-        # The app crate's release build peaks near all the memory a hosted
-        # runner has; see scripts/ci-swap.sh.
+        # The app crate's release build needs more memory than a hosted runner
+        # has; see scripts/ci-swap.sh.
         run: ./scripts/ci-swap.sh on
       - name: Build Flatpak bundle from locked sources
         env:
@@ -773,8 +783,8 @@ jobs:
           flatpak run --command=flatpak-builder-lint org.flatpak.Builder \
             --exceptions --gha-format manifest target/flathub/release/com.flectar.mail.yml
       - name: Make room for the release build
-        # The app crate's release build peaks near all the memory a hosted
-        # runner has; see scripts/ci-swap.sh.
+        # The app crate's release build needs more memory than a hosted runner
+        # has; see scripts/ci-swap.sh.
         run: ./scripts/ci-swap.sh on
       - name: Build this checkout the way Flathub does
         run: |
@@ -1253,9 +1263,7 @@ jobs:
           FLECTAR_MACOS_NOTARY_KEY_ID: ${{ secrets.FLECTAR_MACOS_NOTARY_KEY_ID }}
           FLECTAR_MACOS_NOTARY_ISSUER_ID: ${{ secrets.FLECTAR_MACOS_NOTARY_ISSUER_ID }}
           FLECTAR_MACOS_NOTARY_KEY_BASE64: ${{ secrets.FLECTAR_MACOS_NOTARY_KEY_BASE64 }}
-          # Not secret, and a repository variable: the certificate must
-          # belong to this team, and once it is set a release whose
-          # environment lost its secrets fails instead of shipping ad-hoc.
+          # The certificate must belong to this team.
           FLECTAR_MACOS_TEAM_ID: ${{ vars.FLECTAR_MACOS_TEAM_ID }}
         run: |
           names=(FLECTAR_MACOS_CERTIFICATE_BASE64 FLECTAR_MACOS_CERTIFICATE_PASSWORD
@@ -1265,13 +1273,13 @@ jobs:
           for name in "${names[@]}"; do
             if [[ -z "${!name}" ]]; then missing+=("$name"); fi
           done
-          if [[ ${#missing[@]} -eq ${#names[@]} ]]; then
+          if [[ "$GITHUB_REF_TYPE" == branch && ${#missing[@]} -eq ${#names[@]} ]]; then
             echo "::notice title=macOS downloads stay ad-hoc signed::The macos-release environment has no Developer ID credentials; docs/macos-signing.md sets them up."
             echo "signed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [[ ${#missing[@]} -gt 0 ]]; then
-            echo "::error title=Incomplete macOS signing setup::Missing in the macos-release environment: ${missing[*]}"
+            echo "::error title=Incomplete macOS signing setup::Missing ${missing[*]}. See docs/macos-signing.md and rerun the macos-release jobs."
             exit 1
           fi
           bash scripts/sign-macos-release.sh \
@@ -1399,8 +1407,8 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Make room for the release build
-        # The app crate's release build peaks near all the memory a hosted
-        # runner has; see scripts/ci-swap.sh.
+        # The app crate's release build needs more memory than a hosted runner
+        # has; see scripts/ci-swap.sh.
         run: ./scripts/ci-swap.sh on
       - name: Build signed release APK
         env:

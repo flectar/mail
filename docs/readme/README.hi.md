@@ -210,6 +210,7 @@ Flectar Mail का अपना एक लुक है, जो ऊपर क�
 | [बिना फ़्रेम की विंडो](../features.md#frameless-window) | टूलबार में विंडो कंट्रोल, जिनमें हर प्लेटफ़ॉर्म का अपना व्यवहार बना रहता है। |
 | [कैलेंडर, संपर्क और फ़ाइलें](../features.md#calendar-contacts-and-files) | CalDAV और CardDAV सिंक, JMAP और WebDAV फ़ाइलें, अटैचमेंट खोज, ऑफ़लाइन फ़ाइलें और पूर्वावलोकन। |
 | [हस्ताक्षर और OpenPGP](../features.md#signatures-and-openpgp) | नाम वाले हस्ताक्षर, और डेस्कटॉप पर GnuPG के ज़रिए OpenPGP/MIME हस्ताक्षर व एन्क्रिप्शन। |
+| [अनुवाद](../features.md#translation) | संदेशों का अनुवाद आपकी चुनी हुई सेवा से होता है, जैसे [Cloud Translation API](https://cloud.google.com/translate) के ज़रिए Google Translate। |
 | [स्टोरेज और बैकअप](../features.md#storage-and-backups) | डेटा के प्रकार के अनुसार इस्तेमाल हुई जगह, डेटाबेस स्नैपशॉट, खाता बैकअप और POP3 के लिए सर्वर से मेल हटाने के नियम। |
 | [खातों और मेल का आयात](../features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, Outlook `.msg`, maildir, Apple Mail और ZIP आर्काइव। |
 | [HTML रेंडरिंग](../features.md#html-rendering) | ईमेल HTML को Rust में Blitz से रेंडर किया जाता है, CPU या GPU पर। |
@@ -436,16 +437,16 @@ Flectar Mail अभी विकास में है और स्थिर �
 
 | प्लेटफ़ॉर्म | डाउनलोड | टिप्पणी |
 | --- | --- | --- |
-| Linux x64 और arm64 | AppImage, Debian/Ubuntu के लिए `.deb`, Fedora/openSUSE/RHEL 10 के लिए `.rpm`, Flatpak पैकेज या [snap](https://snapcraft.io/flectar-mail) | Secret Service कीरिंग ज़रूरी है। Flatpak मैन्युअल रूप से इंस्टॉल होने वाला प्रीव्यू है और अभी Flathub पर नहीं है। |
+| Linux x64 और arm64 | AppImage, Debian/Ubuntu के लिए `.deb`, Fedora/openSUSE/RHEL 10 के लिए `.rpm`, Flatpak पैकेज, [snap](https://snapcraft.io/flectar-mail) या [Homebrew](https://formulae.brew.sh/cask/flectar-mail) | Secret Service कीरिंग ज़रूरी है। Flatpak मैन्युअल रूप से इंस्टॉल होने वाला प्रीव्यू है और अभी Flathub पर नहीं है। |
 | Windows x64 और arm64 | `.exe` इंस्टॉलर या ZIP | प्रीव्यू हस्ताक्षरित नहीं हैं |
-| macOS 14+ (Apple silicon या Intel) | DMG या ऐप का ZIP | Developer ID से हस्ताक्षरित और Apple द्वारा नोटराइज़ किया गया |
+| macOS 14+ (Apple silicon या Intel) | DMG, ऐप का ZIP या [Homebrew](https://formulae.brew.sh/cask/flectar-mail) | Developer ID से हस्ताक्षरित और Apple द्वारा नोटराइज़ किया गया |
 | Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) या हस्ताक्षरित APK | प्रीव्यू, स्थिर रिलीज़ और Google Play की ऐप पहचान एक ही है। |
 | iOS 17+ (iPhone और iPad) | बिना हस्ताक्षर वाली `.ipa` | AltStore, SideStore या Sideloadly और अपनी Apple ID से साइडलोड करें। |
 | HarmonyOS और OpenHarmony | [springmin](https://github.com/springmin) का [सामुदायिक पोर्ट](../../platform/ohos/README.md) | GitHub रिलीज़ में शामिल नहीं है; इसे स्रोत कोड से बनाएँ। |
 
 0.1.0-beta.2 से, GitHub Releases और Google Play के डाउनलोड Flectar Mail के अपने Microsoft ऐप पंजीकरण से Outlook और Microsoft 365 में साइन इन करते हैं। Microsoft ने अभी तक Flectar को प्रकाशक के रूप में सत्यापित नहीं किया है, इसलिए उसका साइन-इन पेज ऐप को असत्यापित दिखाता है, और कार्यस्थल या शिक्षण संस्थान के खाते के लिए पहले किसी व्यवस्थापक की मंज़ूरी चाहिए हो सकती है, जैसा [इंस्टॉलेशन गाइड](../install.md#signing-in-to-gmail-and-outlook) में बताया गया है।
 
-Gmail के लिए, और Flectar Mail के पंजीकरण के बिना बने बिल्ड में Outlook के लिए, आपकी अपनी ऐप कुंजियाँ चाहिए। स्वागत स्क्रीन पर **साइन-इन सेटिंग्स** के गियर आइकन से अपना Google या Microsoft ऐप पंजीकरण जोड़ें, या IMAP, POP3 अथवा JMAP खाता कनेक्ट करें। Android पर अपने Google प्रोजेक्ट से Gmail साइन-इन के लिए ऐप की ऐसी कॉपी चाहिए जिस पर आपकी अपनी कुंजी से हस्ताक्षर हो, जैसा [इंस्टॉलेशन गाइड](../install.md#using-your-own-google-cloud-project) में बताया गया है।
+Gmail के लिए, और Flectar Mail के पंजीकरण के बिना बने बिल्ड में Outlook के लिए, आपकी अपनी ऐप कुंजियाँ चाहिए। स्वागत स्क्रीन पर या सेटिंग्स → खाते में **साइन-इन सेटिंग्स** से अपना Google या Microsoft ऐप पंजीकरण जोड़ें, या IMAP, POP3 अथवा JMAP खाता कनेक्ट करें। Android पर अपने Google प्रोजेक्ट से Gmail साइन-इन के लिए ऐप की ऐसी कॉपी चाहिए जिस पर आपकी अपनी कुंजी से हस्ताक्षर हो, जैसा [इंस्टॉलेशन गाइड](../install.md#using-your-own-google-cloud-project) में बताया गया है।
 
 [इंस्टॉलेशन गाइड](../install.md) में इंस्टॉल करने के कमांड, Linux कीरिंग और डेस्कटॉप पोर्टल, Flatpak और RPM से जुड़ी बातें, डाउनलोड का सत्यापन, Android हस्ताक्षर, iOS पर साइडलोडिंग और `cargo run --bin flectar-mail` के ज़रिए स्रोत कोड से बिल्ड करना शामिल हैं।
 

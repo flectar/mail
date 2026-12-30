@@ -549,3 +549,92 @@ fn background_removal_keeps_the_reader_and_visible_selection_in_sync() {
         }
     }
 }
+
+/// While a hidden window is without its mail view, the message it had open
+/// can go, and then the next one too. The window comes back to the one after.
+#[test]
+fn a_hidden_window_moves_on_from_messages_that_go() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+    let app = AppWindow::new().unwrap();
+    app.set_startup_ready(true);
+    app.set_startup_hydrated(true);
+    app.set_active_view("mail".into());
+    app.global::<MotionSettings>().set_enabled(false);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let core = runtime
+        .block_on(CoreMailSource::start(
+            flectar_mail_core::config::Paths::for_tests(dir.path()),
+            Arc::new(DevelopmentFileCredentialStore::new(
+                dir.path().join("credentials.json"),
+            )),
+            Arc::new(flectar_mail_core::oauth::redirect::LoopbackRedirectBroker::default()),
+        ))
+        .unwrap();
+    let rows = |ids: &[i32]| {
+        ids.iter()
+            .map(|id| {
+                let mut message = super::tests::message(*id);
+                message.folder = "Inbox".into();
+                message.text = Some(format!("Body of message {id}"));
+                message.body_pending = false;
+                message
+            })
+            .collect::<Vec<_>>()
+    };
+    let (favicons, _) = bounded_ui_channel();
+    let (avatars, _) = bounded_ui_channel();
+    let mut state = InboxState::empty(
+        None,
+        UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+        None,
+        UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+        false,
+        false,
+        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+    );
+    state.core = Some(core.clone());
+    state.using_core = true;
+    state.messages = rows(&[1, 2, 3]);
+    state.selected_id = Some(1);
+    state.preview_closed = false;
+    app.set_emails(ModelRc::from(state.email_rows.clone()));
+    app.set_mail_list_entries(ModelRc::from(state.mail_list_entries.clone()));
+    let state = Rc::new(RefCell::new(state));
+    let opened = |ids: &[i32]| {
+        let page = mail::MailPage {
+            account_revision: core.account_revision(),
+            order: flectar_mail_core::models::ListOrder::NewestFirst,
+            start: None,
+            messages: rows(ids),
+            labels: Vec::new(),
+            mailboxes: Vec::new(),
+            next_cursor: None,
+            account_count: 0,
+            unified_mailboxes: Vec::new(),
+            open_row: None,
+        };
+        apply_background_mail_page(&app, &state, runtime.handle(), page, &[]);
+        let state = state.borrow();
+        (state.selected_id, state.preview_closed)
+    };
+    render_current(&app, &state, runtime.handle()).unwrap();
+    assert_eq!(state.borrow().rendered_id, Some(1));
+
+    app.invoke_release_view();
+    assert_eq!(opened(&[2, 3]), (Some(2), false));
+    assert_eq!(opened(&[4, 2, 3]), (Some(2), false));
+    assert_eq!(opened(&[4, 3]), (Some(3), false));
+    app.invoke_restore_view();
+    render_current(&app, &state, runtime.handle()).unwrap();
+    assert_eq!(state.borrow().rendered_id, Some(3));
+    assert_eq!(app.global::<EmailReader>().get_message_id(), 3);
+
+    // With none left to move on to, the reader closes.
+    app.invoke_release_view();
+    assert_eq!(opened(&[]), (None, true));
+}

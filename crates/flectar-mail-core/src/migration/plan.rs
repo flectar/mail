@@ -80,6 +80,8 @@ pub struct AliasDraft {
     pub email: String,
     pub display_name: Option<String>,
     pub reply_to: Option<String>,
+    /// Chosen after reviewing this address, its Reply-To and its default status.
+    pub approved: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,8 +89,10 @@ pub struct SignatureDraft {
     pub name: String,
     /// Unsanitized HTML; Core sanitizes it with the signature editor's rules.
     pub html: String,
-    /// The default identity's signature, used for new messages and replies.
+    /// The source suggests this signature for new messages and replies.
     pub default: bool,
+    /// The user chose to add this signature automatically.
+    pub approved: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,9 +185,12 @@ pub enum FindingCode {
     /// Addresses that are invalid, send through another outgoing server, or
     /// exceed the identity limit; detail is the number skipped.
     AliasesSkipped,
+    /// The account address has no separate Reply-To field. Detail is the
+    /// address that would have received replies in the source.
+    ReplyToNotImported,
     /// A signature stored in a file outside the selected source.
     SignatureFileNotImported,
-    /// A signature larger than the signature editor accepts.
+    /// A signature larger than the editor accepts. Detail is the limit in KiB.
     SignatureTooLarge,
 }
 
@@ -215,6 +222,7 @@ impl FindingCode {
             | Self::ServerMailRuleApproximated
             | Self::AliasesManagedByProvider
             | Self::AliasesSkipped
+            | Self::ReplyToNotImported
             | Self::SignatureFileNotImported
             | Self::SignatureTooLarge => Severity::Notice,
         }
@@ -247,6 +255,7 @@ impl FindingCode {
             Self::ServerMailRuleApproximated => "server-mail-rule-approximated",
             Self::AliasesManagedByProvider => "aliases-managed-by-provider",
             Self::AliasesSkipped => "aliases-skipped",
+            Self::ReplyToNotImported => "reply-to-not-imported",
             Self::SignatureFileNotImported => "signature-file-not-imported",
             Self::SignatureTooLarge => "signature-too-large",
         }
@@ -764,13 +773,24 @@ fn draft(
     };
     let mut aliases = Vec::new();
     let mut skipped = 0usize;
-    let mut seen = HashSet::from([identity_key(&mapping.email)]);
+    let account_key = identity_key(&mapping.email);
+    let mut seen = HashSet::new();
     for identity in &candidate.identities {
         let Some(email) = sender_address(&identity.email) else {
             skipped += 1;
             continue;
         };
-        if !seen.insert(identity_key(&email)) {
+        let key = identity_key(&email);
+        let is_account = key == account_key;
+        if !seen.insert(key) {
+            continue;
+        }
+        if is_account {
+            if let Some(address) = identity.reply_to.as_deref().and_then(reply_to_address)
+                && !address.eq_ignore_ascii_case(&mapping.email)
+            {
+                findings.push(Finding::new(FindingCode::ReplyToNotImported, address));
+            }
             continue;
         }
         // Flectar sends every identity through the account's one outgoing
@@ -785,11 +805,12 @@ fn draft(
             email,
             display_name: clean(identity.display_name.as_deref())
                 .filter(|name| name.chars().count() <= MAX_DISPLAY_NAME_CHARS),
-            reply_to: identity.reply_to.as_deref().and_then(sender_address),
+            reply_to: identity.reply_to.as_deref().and_then(reply_to_address),
+            approved: false,
         });
     }
     // When sign-in uses another address than the source's default identity,
-    // that identity stays the default sender. Gmail decides that itself.
+    // offer to keep that default sender. Gmail decides that itself.
     let primary_email = primary.and_then(|identity| sender_address(&identity.email));
     let default_sender_email = primary_email.filter(|email| {
         mapping.provider != Provider::Gmail
@@ -846,6 +867,7 @@ fn draft(
             name: signature_name(identity),
             html,
             default,
+            approved: false,
         });
     }
     // The editor's per-account limit; the default signature always fits.
@@ -855,7 +877,10 @@ fn draft(
         findings.push(Finding::new(FindingCode::SignatureFileNotImported, ""));
     }
     if oversized_signature {
-        findings.push(Finding::new(FindingCode::SignatureTooLarge, ""));
+        findings.push(Finding::new(
+            FindingCode::SignatureTooLarge,
+            (MAX_SIGNATURE_BYTES / 1024).to_string(),
+        ));
     }
 
     let mut settings = AccountSettings::new(mapping.connection);
@@ -887,6 +912,39 @@ fn draft(
         signatures,
         color: candidate.color.clone(),
     }
+}
+
+/// Reply-To can be a single named mailbox (RFC 5322 §3.4). Never pick
+/// one recipient from a list or let the header parser repair the address.
+fn reply_to_address(value: &str) -> Option<String> {
+    use mail_parser::{Address, HeaderValue, parsers::MessageStream};
+
+    // Bound the work on an untrusted settings field to one header line
+    // (RFC 5322 §2.1.1), even if it contains thousands of comma-separated names.
+    if value.chars().nth(998).is_some() || value.contains(['\r', '\n', '\0']) {
+        return None;
+    }
+    let value = value.trim();
+    if !value.contains(['<', '>']) {
+        return sender_address(value);
+    }
+    let (_, address) = value.strip_suffix('>')?.rsplit_once('<')?;
+    if address.contains(['<', '>', ',', ';']) {
+        return None;
+    }
+    let HeaderValue::Address(Address::List(list)) =
+        MessageStream::new(value.as_bytes()).parse_address()
+    else {
+        return None;
+    };
+    let [mailbox] = list.as_slice() else {
+        return None;
+    };
+    let parsed = mailbox.address.as_deref()?;
+    if parsed != address.trim() {
+        return None;
+    }
+    sender_address(parsed)
 }
 
 /// An address Flectar can send from, checked as Settings checks sender
@@ -1303,6 +1361,29 @@ mod tests {
     }
 
     #[test]
+    fn account_review_names_the_mailbox_that_would_have_received_replies() {
+        for field in ["Support Team <help@Example.com>", "<help@example.com>"] {
+            let mut account = candidate("me@example.com");
+            account.identities[0].reply_to = Some(field.into());
+            let plan = plan_one(account);
+            assert_eq!(codes(&plan), [FindingCode::ReplyToNotImported]);
+            assert_eq!(plan.findings[0].detail, "help@example.com");
+        }
+        let mut account = candidate("me@example.com");
+        account.identities[0].reply_to = Some("Me <me@example.com>".into());
+        assert!(plan_one(account).findings.is_empty());
+        assert_eq!(
+            reply_to_address("A <a@example.com>, B <b@example.com>"),
+            None
+        );
+        assert_eq!(reply_to_address("A\r\nBcc: <b@example.com>"), None);
+        assert_eq!(
+            reply_to_address(&format!("{} <b@example.com>", "a".repeat(998))),
+            None
+        );
+    }
+
+    #[test]
     fn identities_become_aliases_with_their_own_signatures() {
         let mut account = candidate("me@example.com");
         account.identities[0].signature = Some(SignatureCandidate::Html("<p>Me</p>".into()));
@@ -1417,6 +1498,10 @@ mod tests {
         });
         let plan = plan_one(account);
         assert_eq!(codes(&plan), [FindingCode::SignatureTooLarge]);
+        assert_eq!(
+            plan.findings[0].detail,
+            (MAX_SIGNATURE_BYTES / 1024).to_string()
+        );
         let draft = plan.draft.unwrap();
         assert_eq!(draft.signatures.len(), 1);
         assert!(!draft.signatures[0].default);

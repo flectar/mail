@@ -170,7 +170,8 @@ export component PickerCard inherits Rectangle {
         picker: true;
         clip: true;
 
-        // Swallows clicks so only the backdrop closes the picker.
+        // A click on a free part leaves the cursor in the search field, or the
+        // arrow keys on the list.
         TouchArea { }
 
         keys := FocusScope {

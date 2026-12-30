@@ -11,6 +11,8 @@ use slint::platform::{
 };
 use std::{ops::ControlFlow, rc::Rc};
 
+// The app also asks whether a popup is open, before it lets go of its views.
+#[allow(dead_code)]
 #[path = "../src/popup_back.rs"]
 mod popup_back;
 

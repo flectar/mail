@@ -1363,3 +1363,91 @@ async fn declining_a_receipt_ends_well_where_the_request_is_kept() {
     let requests = mock.finish().await;
     assert_eq!(requests[0].body, json!({"isReadReceiptRequested":false}));
 }
+
+#[tokio::test]
+async fn a_search_escapes_its_text_and_stays_in_its_mailbox_and_folder() {
+    let next = "https://graph.microsoft.com/v1.0/me/mailFolders('a%2Fb')/messages?$skiptoken=2";
+    let (_dir, mut mock, mail) = mailbox(vec![
+        Reply::json(json!({"value":[], "@odata.nextLink":next})),
+        Reply::json(json!({"value":[], "@odata.nextLink":next})),
+        Reply::json(json!({"value":[], "@odata.nextLink":"https://example.com/v1.0/me/messages"})),
+    ])
+    .await;
+    let query = Query::Search(r#"subject:"a+b & c#\ é" AND from:ana*"#);
+    let found = mail.search(Some("a/b"), query, 25, None).await.unwrap();
+    assert_eq!(found.next.as_deref(), Some(next));
+    // The same page again would never end.
+    assert!(
+        mail.search(Some("a/b"), query, 25, Some(next))
+            .await
+            .is_err()
+    );
+    assert!(mail.search(None, query, 25, None).await.is_err());
+    // What a cursor names is checked before anything is asked.
+    for other in [
+        next,
+        "https://graph.microsoft.com/v1.0/me/mailFolders/a/messages",
+        "https://graph.microsoft.com/v1.0/me/messages/delta",
+        "https://graph.microsoft.com/v1.0/me/contacts",
+        "https://graph.microsoft.com/v1.0/users",
+        "https://example.com/v1.0/me/messages",
+    ] {
+        assert!(
+            mail.search(None, query, 25, Some(other)).await.is_err(),
+            "{other}"
+        );
+    }
+    let requests = mock.finish().await;
+    let (path, sent) = requests[0].path.split_once('?').unwrap();
+    assert_eq!(path, "/v1.0/me/mailFolders/a%2Fb/messages");
+    assert!(sent.ends_with(
+        "&%24top=25&%24search=%22subject%3A%5C%22a%2Bb%20%26%20c%23%5C%5C%20%C3%A9%5C%22%20AND%20from%3Aana*%22"
+    ), "{sent}");
+}
+
+#[tokio::test]
+async fn a_shared_mailbox_is_searched_with_the_delegates_grant() {
+    let (_dir, _personal, mail) = mailbox(Vec::new()).await;
+    let mut shared = MockGraph::start(vec![
+        Reply::json(json!({"value":[]})),
+        Reply::json(json!({"value":[]})),
+    ])
+    .await;
+    mail.tokens
+        .cache_test_shared_graph_token(1, &shared.token)
+        .await;
+    let delegated = Mail::shared(
+        1,
+        Owner::Account(2),
+        "team@example.com",
+        mail.tokens.clone(),
+    )
+    .unwrap();
+    let query = Query::Search("plan*");
+    for other in [
+        "https://graph.microsoft.com/v1.0/me/messages?$skiptoken=2",
+        "https://graph.microsoft.com/v1.0/users/other@example.com/messages?$skiptoken=2",
+    ] {
+        assert!(
+            delegated
+                .search(None, query, 25, Some(other))
+                .await
+                .is_err()
+        );
+    }
+    delegated.search(None, query, 25, None).await.unwrap();
+    let query = Query::Filter("receivedDateTime ge 1900-01-01T00:00:00Z");
+    delegated.search(None, query, 25, None).await.unwrap();
+    let requests = shared.finish().await;
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        assert!(
+            request
+                .path
+                .starts_with("/v1.0/users/team@example.com/messages?"),
+            "{}",
+            request.path
+        );
+    }
+    assert!(requests[0].path.ends_with("&%24search=%22plan*%22"));
+}

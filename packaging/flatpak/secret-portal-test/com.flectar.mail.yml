@@ -14,5 +14,5 @@ modules:
       - install -Dm0755 probe /app/bin/probe
     sources:
       - type: file
-        path: target/release/secret-e2e
+        path: target/debug/secret-e2e
         dest-filename: probe

@@ -3,6 +3,7 @@ import { TextEdit, ToolbarIconButton } from "components/controls.slint";
 import { Select } from "components/select.slint";
 import { AppTheme, LayoutMetrics } from "design-system.slint";
 import { Icons } from "look.slint";
+import { SendAndArchive } from "send-and-archive.slint";
 import { TypeScale } from "typography.slint";
 
 // The reply written under the open message (src/quick_reply.rs).
@@ -30,6 +31,10 @@ export global QuickReply {
     // The composer takes the reply and sends it, or asks when to.
     callback send();
     callback send-later();
+    // The message can be archived with the reply, and Settings show the button
+    // for that.
+    in property <bool> offers-archive;
+    callback send-and-archive();
     in property <bool> sending;
     // The reply goes on in a composer, which opens in a window of its own with
     // `in-window`, with what the field has selected.
@@ -151,6 +156,11 @@ export component QuickReplyCard inherits Rectangle {
             focus-on-tab-navigation: false;
             height: fields.preferred-height;
             capture-key-pressed(event) => {
+                // Before Send, as people chose this key.
+                if SendAndArchive.is-asked-by(event) {
+                    if field.has-text && !QuickReply.sending { QuickReply.send-and-archive(); }
+                    return accept;
+                }
                 if (event.modifiers.control || event.modifiers.meta) && event.text == Key.Return {
                     if field.has-text && !QuickReply.sending { QuickReply.send(); }
                     return accept;
@@ -178,6 +188,13 @@ export component QuickReplyCard inherits Rectangle {
                 y: 0px;
                 visible: false;
                 text: @tr("From");
+            }
+            function send-and-archive() {
+                if field.has-text {
+                    QuickReply.send-and-archive();
+                } else {
+                    field.focus();
+                }
             }
             function send-later() {
                 if field.has-text {
@@ -263,7 +280,6 @@ export component QuickReplyCard inherits Rectangle {
                 }
                 HorizontalLayout {
                     alignment: start;
-                    spacing: 8px;
 
                     send := Button {
                         width: self.content-width;
@@ -282,15 +298,40 @@ export component QuickReplyCard inherits Rectangle {
                             }
                         }
                     }
+                    // Without room for its label beside the clock it is a picture.
+                    archive-place := Rectangle {
+                        width: !QuickReply.offers-archive ? 0px
+                            : 8px + (archive.visible ? archive.width : LayoutMetrics.desktop-icon-button-size);
+                        height: LayoutMetrics.medium-control-height;
+
+                        archive := Button {
+                            x: 8px;
+                            visible: QuickReply.offers-archive
+                                && send.width + 8px + self.width + 8px + LayoutMetrics.desktop-icon-button-size <= root.content-width;
+                            width: self.content-width;
+                            height: LayoutMetrics.medium-control-height;
+                            text: @tr("Send and archive");
+                            enabled: !QuickReply.sending;
+                            clicked => { keys.send-and-archive(); }
+                        }
+                        if QuickReply.offers-archive && !archive.visible : ToolbarIconButton {
+                            x: 8px;
+                            icon: Icons.archive;
+                            icon-color: AppTheme.secondary;
+                            tooltip-text: @tr("Send and archive");
+                            interactive: !QuickReply.sending;
+                            clicked => { keys.send-and-archive(); }
+                        }
+                    }
                     // Without room for its label it is a clock, as in the
                     // composer, and Send stays whole.
                     Rectangle {
-                        width: later.visible ? later.width : LayoutMetrics.desktop-icon-button-size;
+                        width: 8px + (later.visible ? later.width : LayoutMetrics.desktop-icon-button-size);
                         height: LayoutMetrics.medium-control-height;
 
                         later := Button {
-                            x: 0px;
-                            visible: send.width + 8px + self.width <= root.content-width;
+                            x: 8px;
+                            visible: send.width + archive-place.width + 8px + self.width <= root.content-width;
                             width: self.content-width;
                             height: LayoutMetrics.medium-control-height;
                             text: @tr("Schedule send");
@@ -298,6 +339,7 @@ export component QuickReplyCard inherits Rectangle {
                             clicked => { keys.send-later(); }
                         }
                         if !later.visible : ToolbarIconButton {
+                            x: 8px;
                             icon: Icons.clock;
                             icon-color: AppTheme.secondary;
                             tooltip-text: @tr("Schedule send");

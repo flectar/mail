@@ -13,6 +13,7 @@ import { SettingsSelect } from "settings-components.slint";
 import { GoogleTranslateBadge, TranslationWords } from "../translation.slint";
 import { PopupMenu, PopupMenuEntry, PopupMenuSpace } from "popup-menu.slint";
 import { KeyboardKeys } from "kbd.slint";
+import { NumberKeys } from "number-keys.slint";
 import { FormCard } from "form-card.slint";
 import { FormFocus } from "../form-focus.slint";
 import { FormTitle, Icons, PopoverSurface } from "../look.slint";
@@ -846,11 +847,11 @@ export component ComposerToolbar inherits FocusScope {
                 }
             }
 
-            if root.formatted && root.in-row(root.bullets-end) : ToolbarButton { icon: Icons.list-unordered; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Bulleted list"); clicked => { root.apply-format("bullet"); } }
-            if root.formatted && root.in-row(root.numbers-end) : ToolbarButton { icon: Icons.list-ordered; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Numbered list"); clicked => { root.apply-format("number"); } }
-            if root.formatted && root.in-row(root.quote-end) : ToolbarButton { icon: Icons.quote; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Quote"); clicked => { root.apply-format("quote"); } }
+            if root.formatted && root.in-row(root.bullets-end) : ToolbarButton { icon: Icons.list-unordered; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Bulleted list") + " · " + NumberKeys.bullet; clicked => { root.apply-format("bullet"); } }
+            if root.formatted && root.in-row(root.numbers-end) : ToolbarButton { icon: Icons.list-ordered; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Numbered list") + " · " + NumberKeys.number; clicked => { root.apply-format("number"); } }
+            if root.formatted && root.in-row(root.quote-end) : ToolbarButton { icon: Icons.quote; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Quote") + " · " + NumberKeys.quote; clicked => { root.apply-format("quote"); } }
             if root.code-tool && root.in-row(root.code-end) : ToolbarButton { icon: root.code-active ? Icons.code-filled : Icons.code; icon-color: root.code-active ? root.accent-color : root.secondary-color; active: root.code-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Inline code"); clicked => { root.apply-format("code"); } }
-            if root.formatted && root.in-row(root.link-end) : ToolbarButton { icon: root.link-active ? Icons.link-filled : Icons.link; icon-color: root.link-active ? root.accent-color : root.secondary-color; active: root.link-active; active-background: root.accent-background; interactive: root.can-link; hover-background: root.control-hover-color; tooltip-text: root.can-link ? @tr("Add or edit link") : @tr("Select text to add a link"); clicked => { root.apply-format("link"); } }
+            if root.formatted && root.in-row(root.link-end) : ToolbarButton { icon: root.link-active ? Icons.link-filled : Icons.link; icon-color: root.link-active ? root.accent-color : root.secondary-color; active: root.link-active; active-background: root.accent-background; interactive: root.can-link; hover-background: root.control-hover-color; tooltip-text: root.can-link ? @tr("Add or edit link") + " · " + KeyboardKeys.text(@keys(Control + K)) : @tr("Select text to add a link"); clicked => { root.apply-format("link"); } }
 
             if root.formatted && root.insert-tool && root.in-row(root.insert-end) : Rectangle { width: 1px; height: 18px; background: root.subtle-border-color; }
 
@@ -932,11 +933,11 @@ export component ComposerToolbar inherits FocusScope {
                         { id: "clear", title: @tr("Remove formatting"), icon: Icons.remove-formatting, shortcut: KeyboardKeys.text(@keys(Control + BackSlash)), group: 1, hidden: !root.formatted || root.in-row(root.clear-end) },
                         { id: "align", title: root.paragraph-label, icon: root.alignment-icon, submenu: "align", group: 2, hidden: !root.formatted || root.in-row(root.alignment-end) },
                         { id: "paragraph", title: @tr("Paragraph style"), icon: Icons.heading, submenu: "paragraph", group: 2, hidden: !root.paragraph-tool || root.in-row(root.paragraph-end) },
-                        { id: "bullet", title: @tr("Bulleted list"), icon: Icons.list-unordered, group: 2, hidden: !root.formatted || root.in-row(root.bullets-end) },
-                        { id: "number", title: @tr("Numbered list"), icon: Icons.list-ordered, group: 2, hidden: !root.formatted || root.in-row(root.numbers-end) },
-                        { id: "quote", title: @tr("Quote"), icon: Icons.quote, group: 2, hidden: !root.formatted || root.in-row(root.quote-end) },
+                        { id: "bullet", title: @tr("Bulleted list"), icon: Icons.list-unordered, shortcut: NumberKeys.bullet, group: 2, hidden: !root.formatted || root.in-row(root.bullets-end) },
+                        { id: "number", title: @tr("Numbered list"), icon: Icons.list-ordered, shortcut: NumberKeys.number, group: 2, hidden: !root.formatted || root.in-row(root.numbers-end) },
+                        { id: "quote", title: @tr("Quote"), icon: Icons.quote, shortcut: NumberKeys.quote, group: 2, hidden: !root.formatted || root.in-row(root.quote-end) },
                         { id: "code", title: @tr("Inline code"), checkable: true, checked: root.code-active, group: 2, hidden: !root.code-tool || root.in-row(root.code-end) },
-                        { id: "link", title: @tr("Add or edit link"), icon: root.link-active ? Icons.link-filled : Icons.link, group: 2, hidden: !root.formatted || root.in-row(root.link-end), disabled: !root.can-link },
+                        { id: "link", title: @tr("Add or edit link"), icon: root.link-active ? Icons.link-filled : Icons.link, shortcut: KeyboardKeys.text(@keys(Control + K)), group: 2, hidden: !root.formatted || root.in-row(root.link-end), disabled: !root.can-link },
                         { id: "insert", title: @tr("Insert"), icon: Icons.plus, submenu: "insert", group: 3, hidden: !root.insert-tool || root.in-row(root.insert-end) },
                         { id: "templates", title: @tr("Email templates"), icon: Icons.book, group: 3, hidden: !root.templates-tool || root.in-row(root.templates-end) },
                         { id: "translate", title: @tr("Translate…"), icon: Icons.languages, group: 3, hidden: !root.translate-tool || root.in-row(root.translate-end) },
@@ -1227,8 +1228,8 @@ export component ComposerAttachments inherits Rectangle {
             }
 }
 
-// What became of a forwarded message's files that couldn't be fetched, for all
-// of them, with the way to ask again.
+// What became of the original's text, or else of a forwarded message's files that
+// couldn't be fetched, for all of them, with the way to ask again.
 export component ComposerMissing inherits Rectangle {
     in property <bool> compact: false;
     in property <ComposeMissing> missing;
@@ -1237,6 +1238,11 @@ export component ComposerMissing inherits Rectangle {
     private property <bool> shown: root.missing.why != "";
     private property <bool> offers: root.missing.retry && !root.missing.trying;
     private property <string> words: !root.shown ? ""
+        : root.missing.original ? (root.missing.trying ? @tr("Loading the original message…")
+            : root.missing.why == "sign-in" ? @tr("Sign in again on this device to keep getting mail.")
+            : root.missing.why == "unreachable" ? @tr("The original message couldn't be downloaded. Check the connection and try again.")
+            : root.missing.why == "failed" ? @tr("The original message couldn't be downloaded. Try again later.")
+            : @tr("The original message is no longer available."))
         : root.missing.trying ? @tr("Attaching the original's files…")
         : root.missing.why == "sign-in" ? @tr("Sign in again on this device to keep getting mail.")
         : root.missing.why == "unreachable" ? @tr("One file couldn't be downloaded. Check the connection and try again." | "{n} files couldn't be downloaded. Check the connection and try again." % root.missing.count)
@@ -1410,6 +1416,10 @@ export component ComposerFooter inherits Rectangle {
     in property <color> secondary-color;
     in property <color> subtle-border-color;
     callback submit(bool);
+    // The message answers a conversation that can be archived with it, and Settings
+    // show the button for that.
+    in property <bool> offers-archive: false;
+    callback send-and-archive();
     // Pick when the message goes out.
     callback schedule-send();
     // When the message reminds the user unless someone replies, as shown,
@@ -1428,16 +1438,20 @@ export component ComposerFooter inherits Rectangle {
 
     // Where Send, Schedule send, Attach and Share by link end, before the
     // reminder.
-    private property <length> start-group-end: schedule-button.x + schedule-button.width
-        + (attach-button.visible ? (root.compact ? 4px : 8px) + attach-button.width : 0px)
+    private property <length> attach-group: (attach-button.visible ? (root.compact ? 4px : 8px) + attach-button.width : 0px)
         + (link-button.visible ? 2px + link-button.width : 0px);
+    private property <length> start-group-end: schedule-button.x + schedule-button.width + root.attach-group;
     // When the bar is too narrow for them all, More options takes "Remind me
-    // if no reply" first and then Save draft. Phones always have the reminder
-    // there. The reminder is 32 px, 2 px after Schedule send, and 8 px keep
+    // if no reply" first, then Save draft and then Send and archive. Phones always
+    // have the reminder and Send and archive there. The reminder is 32 px, 2 px after Schedule send, and 8 px keep
     // the groups apart.
     private property <bool> save-draft-in-bar: root.start-group-end + 8px <= save-draft.x;
     private property <bool> reminder-in-bar: !root.compact && root.save-draft-in-bar
         && root.start-group-end + 2px + 32px + 8px <= save-draft.x;
+    private property <bool> can-archive: root.offers-archive && !root.signature;
+    private property <bool> archive-in-bar: root.can-archive && !root.compact
+        && send-button.x + send-button.width + 8px + archive-button.content-width + 6px + schedule-button.width
+            + root.attach-group + 8px <= more-area.x;
     private property <bool> can-save-draft: root.has-content && !root.shrinking-photos && !root.attaching-files;
     // "Attach files", or what's attached, shows whole beside Attach or not at
     // all, as the paperclip says it too, 12 px before what follows it.
@@ -1489,10 +1503,22 @@ export component ComposerFooter inherits Rectangle {
                 clicked => { root.submit(true); }
             }
 
+            archive-button := Button {
+                visible: root.archive-in-bar;
+                x: send-button.x + send-button.width + 8px;
+                y: send-button.y;
+                width: self.content-width;
+                height: send-button.height;
+                text: @tr("Send and archive");
+                enabled: send-button.enabled;
+                clicked => { root.send-and-archive(); }
+            }
+
             // Send later: pick when the message goes out.
             schedule-button := IconButton {
                 visible: !root.signature;
-                x: send-button.x + send-button.width + (root.compact ? 4px : 6px);
+                x: (root.archive-in-bar ? archive-button.x + archive-button.width : send-button.x + send-button.width)
+                    + (root.compact ? 4px : 6px);
                 y: (parent.height - self.height) / 2;
                 width: root.compact ? 44px : 32px;
                 height: root.compact ? 44px : 32px;
@@ -1603,6 +1629,13 @@ export component ComposerFooter inherits Rectangle {
                     compact: root.compact;
                     label: @tr("More options");
                     entries: [
+                        {
+                            id: "send-and-archive",
+                            title: @tr("Send and archive"),
+                            icon: Icons.archive,
+                            hidden: !root.can-archive || root.archive-in-bar,
+                            disabled: !send-button.enabled,
+                        },
                         { id: "save-draft", title: @tr("Save draft"), hidden: root.save-draft-in-bar, disabled: !root.can-save-draft },
                         {
                             id: "remind",
@@ -1618,7 +1651,9 @@ export component ComposerFooter inherits Rectangle {
                         { id: "discard", title: @tr("Discard"), group: 2, hidden: !root.compact },
                     ];
                     activated(id, index) => {
-                        if id == "save-draft" {
+                        if id == "send-and-archive" {
+                            root.send-and-archive();
+                        } else if id == "save-draft" {
                             root.submit(false);
                         } else if id == "remind" {
                             root.remind();
