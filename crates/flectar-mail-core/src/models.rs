@@ -5168,9 +5168,6 @@ pub struct Settings {
     pub sound_enabled: bool,
     #[serde(flatten)]
     pub background: BackgroundSettings,
-    /// After archiving from a conversation, open the next thread (vs. back to list).
-    #[serde(default = "default_true")]
-    pub auto_advance: bool,
     /// After selecting a thread with `x`, move the cursor to the next row. Off
     /// makes `x` toggle in place (Gmail-style), leaving the cursor put.
     #[serde(default = "default_true")]
@@ -5652,7 +5649,6 @@ impl Default for Settings {
             sync_interval_minutes: default_sync_interval_minutes(),
             sound_enabled: true,
             background: BackgroundSettings::default(),
-            auto_advance: true,
             select_advance: true,
             auto_labels_enabled: true,
             ai_categorize: false,
@@ -6314,7 +6310,6 @@ mod tests {
         )
         .unwrap();
         assert!(s.notifications_enabled);
-        assert!(s.auto_advance);
         assert!(s.auto_labels_enabled);
         assert!(s.signature_list.is_empty());
         assert!(s.remote_image_senders.is_empty());

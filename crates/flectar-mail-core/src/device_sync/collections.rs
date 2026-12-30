@@ -158,7 +158,6 @@ pub(crate) const SYNCED_PREFERENCES: &[&str] = &[
     "linkExpiryDays",
     "linkPassword",
     "addInvitations",
-    "autoAdvance",
     "selectAdvance",
     "autoLabelsEnabled",
     "contactSuggestAllAccounts",
