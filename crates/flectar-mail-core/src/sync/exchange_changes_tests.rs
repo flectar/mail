@@ -1140,3 +1140,38 @@ async fn the_end_of_a_move_wakes_the_sends() {
     assert_eq!(fixture.sends().await, 1);
     assert_eq!(mailbox.sent().len(), 1);
 }
+
+/// The server refuses a move, and the one after it takes the mail from where
+/// it is all the same. When it refuses that one too, the mail is shown where
+/// it stayed.
+#[tokio::test]
+async fn a_move_after_a_refused_one_goes_through_or_back_to_the_start() {
+    let mailbox = full(2);
+    let mut fixture = fixture(&mailbox).await;
+    let ids = fixture.all(2).await;
+    let archive = fixture.folder_id("Archive").await;
+    for id in ids {
+        fixture.act(id, ActionKind::Trash, None).await;
+        fixture.act(id, ActionKind::Move, Some(archive)).await;
+    }
+    for id in ["m-1", "m-2", "m-2"] {
+        mailbox.refuse_item(id, "ErrorAccessDenied");
+    }
+    fixture.actions().await;
+    let unfinished = fixture.unfinished().await;
+    assert_eq!(unfinished.len(), 3, "{unfinished:?}");
+    assert!(unfinished.iter().all(|(_, state, _)| state == "failed"));
+    let there = |folder| {
+        let items = mailbox.items_in(folder).into_iter();
+        items.map(|item| item.subject).collect::<Vec<_>>()
+    };
+    assert_eq!(there("f-archive"), ["Plan 1"]);
+    assert_eq!(there("f-inbox"), ["Plan 2"]);
+    assert_eq!(
+        fixture.messages().await,
+        [
+            kept("Archive", "Plan 1", false, false),
+            kept("Inbox", "Plan 2", false, false)
+        ]
+    );
+}

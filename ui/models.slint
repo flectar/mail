@@ -1024,6 +1024,10 @@ export global EmailReader {
     in-out property <string> query;
     in-out property <string> find-status;
     in-out property <string> notice;
+    // The open message can't be shown rendered, so its text shows with the
+    // notice. A wider or narrower reader may show it, and asks again.
+    in-out property <bool> unshown: false;
+    callback show-again();
     in-out property <bool> find-open: false;
     changed find-open => {
         if !self.find-open {

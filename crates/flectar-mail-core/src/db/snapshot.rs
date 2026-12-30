@@ -52,16 +52,15 @@ pub struct DatabaseSnapshotManifest {
     pub files: Option<DatabaseSnapshotStore>,
     #[serde(default)]
     pub file_transfer_payloads: bool,
-    /// The snapshot holds the originals of mail that exists only on this
-    /// device (POP3 accounts) in [`DEVICE_MAIL_DIR`].
+    /// At least one POP3 or local original was copied into `mail/`.
+    /// Other originals referenced by the database may have been missing.
     #[serde(default)]
     pub device_mail_payloads: bool,
 }
 
-/// Copy the originals of mail that exists only on this device into the
-/// snapshot, as the snapshot's own mail database references them. A file
-/// removed since the snapshot was taken belonged to a message deleted since,
-/// and is left out. Returns whether there were any.
+/// Copy the originals referenced by the snapshot's own mail database.
+/// Skip missing files, since a message may have been deleted after the
+/// database was captured. Return whether any originals were copied.
 async fn copy_device_mail(snapshot_db: &Path, staging: &Path) -> Result<bool> {
     let db = snapshot_db.to_owned();
     let originals = tokio::task::spawn_blocking(move || -> Result<Vec<(i64, String)>> {
@@ -78,9 +77,7 @@ async fn copy_device_mail(snapshot_db: &Path, staging: &Path) -> Result<bool> {
     })
     .await
     .map_err(|error| CoreError::Other(error.to_string()))??;
-    if originals.is_empty() {
-        return Ok(false);
-    }
+    let mut copied = false;
     let root = staging.join(DEVICE_MAIL_DIR);
     for (account_id, original) in originals {
         let source = Path::new(&original);
@@ -102,12 +99,15 @@ async fn copy_device_mail(snapshot_db: &Path, staging: &Path) -> Result<bool> {
         )
         .await
         {
-            Ok(_) => file_io::restrict_permissions(&directory, &[&target])?,
+            Ok(_) => {
+                file_io::restrict_permissions(&directory, &[&target])?;
+                copied = true;
+            }
             Err(_) if !tokio::fs::try_exists(source).await? => {}
             Err(error) => return Err(error),
         }
     }
-    Ok(true)
+    Ok(copied)
 }
 
 fn snapshot_store(
@@ -370,6 +370,7 @@ mod tests {
         let manifest = create(&mail, &calendar, &files, None, &destination)
             .await
             .unwrap();
+        assert!(!manifest.device_mail_payloads);
         assert_eq!(manifest.mail.schema_version, migrations::LATEST_VERSION);
         assert_eq!(
             manifest.files.as_ref().unwrap().schema_version,
@@ -406,6 +407,78 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("already exists"));
+    }
+
+    async fn stores_with_local_message(source: &Path) -> (Db, Db, Db, PathBuf) {
+        let mail = Db::open(&source.join("mail.db")).unwrap();
+        let calendar = Db::open_calendar(&source.join("calendar.db")).unwrap();
+        let files = Db::open_files(&source.join("files.db")).unwrap();
+        let original = source.join("local.eml");
+        let path = original.to_string_lossy().into_owned();
+        mail.write(move |conn| {
+            conn.execute_batch(
+                "INSERT INTO accounts (id, mail_protocol, created_at) VALUES (1, 'local', 0);
+                 INSERT INTO folders (id, account_id, path) VALUES (1, 1, 'Imported');",
+            )?;
+            conn.execute(
+                "INSERT INTO messages (account_id, folder_id, date, raw_path) VALUES (1, 1, 0, ?1)",
+                [path],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        (mail, calendar, files, original)
+    }
+
+    #[tokio::test]
+    async fn snapshot_reports_local_mail_only_when_an_original_was_copied() {
+        let source = tempfile::tempdir().unwrap();
+        let output = tempfile::tempdir().unwrap();
+        let (mail, calendar, files, original) = stores_with_local_message(source.path()).await;
+
+        let destination = output.path().join("missing");
+        let manifest = create(&mail, &calendar, &files, None, &destination)
+            .await
+            .unwrap();
+        assert!(!manifest.device_mail_payloads);
+        assert!(
+            !destination
+                .join(DEVICE_MAIL_DIR)
+                .join("1/local.eml")
+                .exists()
+        );
+        let stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(destination.join(MANIFEST_FILE)).unwrap())
+                .unwrap();
+        assert_eq!(stored["deviceMailPayloads"], false);
+
+        let body = b"Subject: imported\r\n\r\nbody\r\n";
+        std::fs::write(&original, body).unwrap();
+        let destination = output.path().join("present");
+        let manifest = create(&mail, &calendar, &files, None, &destination)
+            .await
+            .unwrap();
+        assert!(manifest.device_mail_payloads);
+        assert_eq!(
+            std::fs::read(destination.join(DEVICE_MAIL_DIR).join("1/local.eml")).unwrap(),
+            body
+        );
+    }
+
+    #[tokio::test]
+    async fn snapshot_cleans_up_if_an_existing_original_cannot_be_copied() {
+        let source = tempfile::tempdir().unwrap();
+        let output = tempfile::tempdir().unwrap();
+        let (mail, calendar, files, original) = stores_with_local_message(source.path()).await;
+        // A directory fails as a file even when the test can bypass permission checks.
+        std::fs::create_dir(original).unwrap();
+        let destination = output.path().join("snapshot");
+        let error = create(&mail, &calendar, &files, None, &destination)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("snapshot mail"), "{error}");
+        assert!(std::fs::read_dir(output.path()).unwrap().next().is_none());
     }
 
     #[tokio::test]

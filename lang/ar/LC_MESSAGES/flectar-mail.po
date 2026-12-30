@@ -3763,6 +3763,12 @@ msgid "Could not rename folder: {}"
 msgstr "تعذر إعادة تسمية المجلد: {}"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Microsoft is limiting requests. Try again later."
+msgid "Mail is still being moved out of this folder. Try again later."
+msgstr "Microsoft تحدّ من الطلبات. حاول مرة أخرى لاحقًا."
+
+#: ui/app.slint
 msgid "Could not delete folder: {}"
 msgstr "تعذر حذف المجلد: {}"
 
@@ -6383,9 +6389,13 @@ msgstr ""
 "التحقق ممن وقّع الرسالة."
 
 #: ui/components/account-mail-preferences.slint
+#, fuzzy
+#| msgid ""
+#| "Uses installed GnuPG 2.x and its secure key storage. Passphrases are "
+#| "entered in GnuPG's unlock dialog."
 msgid ""
-"Uses installed GnuPG 2.x and its secure key storage. Passphrases are entered "
-"in GnuPG's unlock dialog."
+"Uses installed GnuPG 2.x and its secure key storage. GnuPG asks for a key's "
+"passphrase when the key is first used, not when you import it."
 msgstr ""
 "يستخدم GnuPG 2.x المثبّت وتخزينه الآمن للمفاتيح. تُدخل عبارات المرور في مربع "
 "حوار فتح القفل في GnuPG."
@@ -12799,7 +12809,8 @@ msgstr "البحث في المجلدات"
 msgid "No matching folders"
 msgstr "لا توجد مجلدات مطابقة"
 
-#: ui/dialogs/oauth-setup-dialog.slint ui/views/onboarding-view.slint
+#: ui/dialogs/oauth-setup-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
 msgid "Sign-in settings"
 msgstr "إعدادات تسجيل الدخول"
 
@@ -15267,10 +15278,6 @@ msgid "Uses a generated account color"
 msgstr "يستخدم لون حساب مولّدًا"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "OAuth app credentials"
-msgstr "بيانات اعتماد تطبيق OAuth"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Your own app keys are set up on this device."
 msgstr "تم إعداد مفاتيح التطبيق الخاصة بك على هذا الجهاز."
 
@@ -15282,10 +15289,6 @@ msgstr "متقدم: استخدم تسجيل تطبيق Gmail أو Microsoft ال
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Microsoft app registration."
 msgstr "متقدم: استخدم تسجيل تطبيق Microsoft الخاص بك."
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Custom desktop app credentials are configured."
-msgstr "تم تكوين بيانات اعتماد تطبيق سطح المكتب المخصصة."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
@@ -19740,6 +19743,12 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "استعادة"
+
+#~ msgid "OAuth app credentials"
+#~ msgstr "بيانات اعتماد تطبيق OAuth"
+
+#~ msgid "Custom desktop app credentials are configured."
+#~ msgstr "تم تكوين بيانات اعتماد تطبيق سطح المكتب المخصصة."
 
 #~ msgid "Switch between list and message"
 #~ msgstr "التبديل بين القائمة والرسالة"

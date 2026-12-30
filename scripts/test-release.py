@@ -1656,7 +1656,8 @@ for name in {ios_release.LICENSE_FILES!r}:
             root = Path(directory)
             for name in (
                 "scripts/package-macos.sh", "scripts/macos-disk-image.sh", "platform/macos/Info.plist.in",
-                "platform/macos/com.flectar.mail.login.plist", "platform/macos/flectar-mail.entitlements",
+                "platform/macos/com.flectar.mail.start.plist", "platform/macos/com.flectar.mail.login.plist",
+                "platform/macos/flectar-mail.entitlements",
                 "LICENSE", "THIRD_PARTY_NOTICES.md",
                 "resources/fonts/google-sans-flex/OFL.txt", "resources/fonts/google-sans-flex/README.md",
                 "resources/fonts/noto-emoji/OFL.txt", "resources/fonts/noto-emoji/README.md",

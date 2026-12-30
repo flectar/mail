@@ -39,7 +39,10 @@ Requires:       xdg-utils
 Recommends:     gnome-keyring
 # Fedora and Enterprise Linux name GnuPG gnupg2, openSUSE gpg2.
 Recommends:     (gnupg2 or gpg2)
-Recommends:     pinentry
+# The window in which GnuPG asks for a key's passphrase. pinentry alone is
+# the one for a terminal. Where no graphical one is there yet, take GNOME's.
+Recommends:     pinentry-gui
+Suggests:       pinentry-gnome3
 Recommends:     xdg-desktop-portal
 
 %description

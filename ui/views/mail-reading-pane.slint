@@ -1306,9 +1306,9 @@ export component MailReadingPane inherits FocusScope {
         { id: "message_source", title: @tr("Show message source"), icon: Icons.mail-open, shortcut: Shortcuts.menu-text(Shortcuts.message-source), group: 2 },
         { id: "plain_text", title: EmailReader.plain-text && EmailReader.html-part ? @tr("Show formatted message") : @tr("View plain text"), icon: EmailReader.plain-text && EmailReader.html-part ? Icons.browser : Icons.file, group: 2, disabled: !EmailReader.html-part },
         { id: "text_encoding", title: TextEncoding.repaired ? @tr("Undo text encoding repair") : @tr("Repair text encoding"), icon: Icons.languages, group: 2, hidden: root.menu-draft || !TextEncoding.offered, disabled: root.body-missing || TextEncoding.working },
-        { id: "find", title: @tr("Find in message"), icon: Icons.search, shortcut: Shortcuts.menu-text(Shortcuts.find), group: 2, disabled: root.body-missing },
+        { id: "find", title: @tr("Find in message"), icon: Icons.search, shortcut: Shortcuts.menu-text(Shortcuts.find), group: 2, disabled: root.body-missing || EmailReader.unshown },
         { id: "original_colors", title: MessageColors.original ? @tr("Use message appearance") : @tr("Show original colors"), icon: Icons.contrast, group: 2 },
-        { id: "reader_mode", title: EmailReader.reader-mode ? @tr("Show original layout") : @tr("Reader mode"), icon: Icons.book, group: 2 },
+        { id: "reader_mode", title: EmailReader.reader-mode ? @tr("Show original layout") : @tr("Reader mode"), icon: Icons.book, group: 2, disabled: EmailReader.unshown },
         { id: "translate", title: Translation.state == "shown" || Translation.partial ? @tr("Show original") : Translation.with-google ? @tr("Translate with Google") : @tr("Translate message"), icon: Icons.languages, group: 3, hidden: root.menu-draft },
         { id: "summarize", title: @tr("Summarize conversation"), icon: Icons.sparkles, group: 3, hidden: root.menu-draft || !AiSummary.offered },
         { id: "read", title: root.selected_unread ? @tr("Mark as read") : @tr("Mark as unread"), icon: root.selected_unread ? Icons.mail-open : Icons.mail, shortcut: Shortcuts.menu-text(Shortcuts.toggle-read), group: 4, hidden: root.menu-draft || !root.can-mark },
@@ -1404,6 +1404,9 @@ export component MailReadingPane inherits FocusScope {
         ? (AppTheme.dark ? AppTheme.dark-surface : AppTheme.light-surface) : root.surface;
     private property <color> card-edge: ReaderMetrics.paper-card ? ReaderMetrics.paper-card-edge : root.border-subtle;
     private property <length> thread-item-gap: 6px;
+    // The text of a message that couldn't be drawn. Its source can show over it,
+    // and gives way to it again.
+    private property <bool> text-shown: root.text_mode && !root.source_mode && !MessageSource.shown;
     private property <bool> alternate-body-active: root.text_mode || root.source_mode || EmailReader.reader-mode || MessageSource.shown;
     // Whether the body draws the images it shows, which the attachments
     // then leave out.
@@ -1601,7 +1604,7 @@ export component MailReadingPane inherits FocusScope {
     public function focus-content() {
         if MessageSource.shown { root.message-source-asked += 1; }
         else if root.source_mode { source-editor.focus(); }
-        else if root.text_mode { plain-text-editor.focus(); }
+        else if root.text-shown { plain-text-editor.focus(); }
         else if EmailReader.reader-mode { reader-focus.focus(); }
         else { email-focus.focus(); }
     }
@@ -1644,8 +1647,15 @@ export component MailReadingPane inherits FocusScope {
         }
     }
 
+    // Another way to show the message takes the place of its text, unless
+    // the text is all there is.
+    function leave-text() {
+        if !EmailReader.unshown { root.text_mode = false; }
+    }
+
     // The renderer toolbar and the More menu share these.
     function open-find() {
+        if EmailReader.unshown { return; }
         EmailReader.find-open = true;
         EmailReader.reader-mode = false;
         root.text_mode = false;
@@ -1659,6 +1669,7 @@ export component MailReadingPane inherits FocusScope {
     changed menu-asked => { if root.shown && MenuCommands.command == "find" { root.open-find(); } }
 
     function toggle-reader-mode() {
+        if EmailReader.unshown { return; }
         EmailReader.reader-mode = !EmailReader.reader-mode;
         EmailReader.command("reader-mode");
         if EmailReader.reader-mode {
@@ -1748,7 +1759,7 @@ export component MailReadingPane inherits FocusScope {
     private property <bool> message-source-shown: MessageSource.shown;
     changed message-source-shown => {
         if self.message-source-shown {
-            root.text_mode = false;
+            root.leave-text();
             root.source_mode = false;
             EmailReader.reader-mode = false;
         }
@@ -1997,11 +2008,21 @@ export component MailReadingPane inherits FocusScope {
             root.label-editor-open = false;
         }
     }
-    changed email-viewport-width => { root.viewport-pending = true; }
+    private property <bool> width-pending: false;
+    changed email-viewport-width => {
+        root.viewport-pending = true;
+        root.width-pending = true;
+        // Such a message is laid out from the start each time, so another try
+        // waits until the width rests.
+        if EmailReader.unshown { viewport-timer.restart(); }
+    }
     changed email-viewport-height => { root.viewport-pending = true; }
-    Timer { interval: 50ms; running: root.viewport-pending; triggered => {
+    viewport-timer := Timer { interval: EmailReader.unshown ? 150ms : 50ms; running: root.viewport-pending; triggered => {
         root.viewport-pending = false;
         if EmailReader.available { root.report-email-scroll(); EmailReader.command("viewport"); }
+        // The sender's styles for another width may be ones it can draw.
+        else if EmailReader.unshown && root.width-pending { EmailReader.show-again(); }
+        root.width-pending = false;
     } }
     // Where in the window the pointer last was over the body. The TouchArea's
     // own position is the one on the message, and it isn't told of the message
@@ -2249,13 +2270,13 @@ export component MailReadingPane inherits FocusScope {
                                     root.rendering_info_open = true;
                                 } else if action == "source" {
                                     root.source_mode = !root.source_mode;
-                                    if root.source_mode { root.text_mode = false; EmailReader.reader-mode = false; MessageSource.shown = false; }
+                                    if root.source_mode { root.leave-text(); EmailReader.reader-mode = false; MessageSource.shown = false; }
                                 } else if action == "message_source" {
                                     MessageSource.show();
                                 } else if action == "text_encoding" {
                                     TextEncoding.change();
                                 } else if action == "plain_text" {
-                                    root.text_mode = false; root.source_mode = false; EmailReader.reader-mode = false; MessageSource.shown = false;
+                                    root.leave-text(); root.source_mode = false; EmailReader.reader-mode = false; MessageSource.shown = false;
                                     EmailReader.command("plain-text");
                                 } else if action == "find" {
                                     root.open-find();
@@ -3107,7 +3128,7 @@ export component MailReadingPane inherits FocusScope {
                                                 width: root.email-viewport-width * (root.alternate-body-active ? 1 : EmailReader.width-ratio);
                                                 height: root.message-body-content-height;
 
-                                                if root.text_mode : Rectangle {
+                                                if root.text-shown : Rectangle {
                                                     width: parent.width; height: parent.height;
                                                     background: MessageColors.background;
                                                     accessible-role: none;
@@ -3407,14 +3428,14 @@ export component MailReadingPane inherits FocusScope {
                                                 }
 
                                                 plain-text-editor := TextEdit {
-                                                    visible: root.text_mode;
+                                                    visible: root.text-shown;
                                                     x: 16px;
-                                                    y: rendered-button.y + rendered-button.height + 6px;
+                                                    y: rendered-button.visible ? rendered-button.y + rendered-button.height + 6px : 16px;
                                                     width: parent.width - 32px;
                                                     height: parent.height - self.y - 16px;
                                                     // A hidden editor still lays out all of its
                                                     // text, so it gets the message only when shown.
-                                                    text: !root.text_mode ? ""
+                                                    text: !root.text-shown ? ""
                                                         : EmailReader.authored-text != "" ? EmailReader.authored-text : root.selected_plain_text;
                                                     read-only: true;
                                                     flat: true;
@@ -3425,7 +3446,7 @@ export component MailReadingPane inherits FocusScope {
                                                 // Shown and hidden rather than built when needed, so
                                                 // the plain text can start below it.
                                                 rendered-button := Button {
-                                                    visible: root.text_mode;
+                                                    visible: root.text-shown && !EmailReader.unshown;
                                                     x: 16px;
                                                     y: 16px;
                                                     width: parent.width - 32px;

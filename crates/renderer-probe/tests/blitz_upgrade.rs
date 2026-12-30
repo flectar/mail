@@ -41,6 +41,7 @@ fn node<'a>(doc: &'a HtmlDocument, selector: &str) -> &'a Node {
         .unwrap()
 }
 
+#[track_caller]
 fn close(actual: f32, expected: f32) {
     assert!((actual - expected).abs() <= 1.0, "{actual} != {expected}");
 }
@@ -2234,6 +2235,152 @@ fn block_cells_of_a_row_stack_in_one_anonymous_cell() {
     close(b_pos.y, a_pos.y + a.final_layout().size.height);
 }
 
+/// Where the element `selector` finds starts, and its size.
+fn place(doc: &HtmlDocument, selector: &str) -> (f32, f32, f32, f32) {
+    let node = node(doc, selector);
+    let (at, size) = (node.absolute_position(0.0, 0.0), node.final_layout().size);
+    (at.x, at.y, size.width, size.height)
+}
+
+#[test]
+fn table_parts_with_another_display_keep_their_place() {
+    // A responsive email turns rows, row groups or cells into blocks or tables
+    // on a narrow screen. CSS 2.2 §17.2.1 puts anonymous rows and cells around
+    // them. Two rows of two cells, 20px high, are as Chromium lays them out.
+    let table = "<table style='width:200px;border-spacing:0'><tbody>
+         <tr><td><p id='a'>A</p></td><td><p id='b'>B</p></td></tr>
+         <tr><td><p id='c'>C</p></td><td><p id='d'>D</p></td></tr></tbody></table>";
+    for (rule, side_by_side) in [
+        ("tr{display:table;width:100%}", true),
+        ("tr{display:inline-table;width:100%}", true),
+        ("tr{display:block}", true),
+        ("tbody{display:table;width:100%}", true),
+        ("tbody{display:block}", true),
+        ("tbody,tr{display:block}", true),
+        ("td{display:table;width:100%}", false),
+        ("td{display:table-row}", false),
+        ("tr,td{display:block}", false),
+        ("tbody,tr,td{display:block}", false),
+        ("tr{display:table-cell}", true),
+    ] {
+        let doc = document(&format!(
+            "<style>p{{margin:0;height:20px}}{rule}</style>{table}"
+        ));
+        let [a, b, c, d] = ["#a", "#b", "#c", "#d"].map(|id| place(&doc, id));
+        for (name, cell) in [("a", a), ("b", b), ("c", c), ("d", d)] {
+            assert!(cell.2 > 5.0 && cell.3 >= 19.0, "{rule}: {name} is {cell:?}");
+        }
+        if side_by_side {
+            assert!(b.0 >= a.0 + a.2 - 1.0, "{rule}: {a:?} {b:?}");
+            close(b.1, a.1);
+        } else {
+            close(b.0, a.0);
+            assert!(b.1 >= a.1 + a.3 - 1.0, "{rule}: {a:?} {b:?}");
+        }
+        if rule == "tr{display:table-cell}" {
+            // Both rows are cells of one anonymous row.
+            close(c.1, a.1);
+            assert!(c.0 >= b.0 + b.2 - 1.0, "{rule}: {b:?} {c:?}");
+        } else {
+            close(c.0, a.0);
+            assert!(c.1 >= b.1 + b.3 - 1.0, "{rule}: {b:?} {c:?}");
+        }
+        close(d.1 - c.1, b.1 - a.1);
+    }
+}
+
+#[test]
+fn missing_table_rows_and_cells_are_generated() {
+    // The rules of CSS Tables 3 §2.2.1, after WPT's css-tables/table-model-fixup.
+    let style = "<style>x-table{display:table;border-spacing:0}x-tbody{display:table-row-group}
+         x-tr{display:table-row}x-td{display:table-cell}x-col{display:table-column}
+         x-caption{display:table-caption}
+         span{display:inline-block}</style>";
+    let laid_out = |html: &str| document(&format!("{style}{html}"));
+
+    // Consecutive children of a table that belong elsewhere share a row.
+    let cells = "<x-td id='a' style='width:50%'>1</x-td>
+         <x-td id='b' style='width:50px;height:100px'>2</x-td>";
+    let missing = laid_out(&format!("<x-table>{cells}</x-table>"));
+    let written = laid_out(&format!("<x-table><x-tr>{cells}</x-tr></x-table>"));
+    for id in ["#a", "#b"] {
+        assert_eq!(place(&missing, id), place(&written, id));
+    }
+    close(place(&missing, "#a").3, 100.0);
+
+    // So do those of a row group, in which each run between cells is a cell.
+    let doc = laid_out(
+        "<x-table><x-tbody>
+         <span id='a'>1</span><x-col style='width:100px'></x-col><x-td id='b'>2</x-td>
+         <span id='c'>3</span><x-caption id='d'>x</x-caption></x-tbody>
+         <x-col style='width:50px'></x-col><x-col style='width:50px'></x-col>
+         <x-col style='width:50px'></x-col></x-table>",
+    );
+    let [a, b, c, d] = ["#a", "#b", "#c", "#d"].map(|id| place(&doc, id));
+    close(b.0 - a.0, 50.0);
+    close(c.0 - a.0, 100.0);
+    close(d.0, c.0);
+    assert!(d.1 >= c.1 + c.3 - 1.0, "{c:?} {d:?}");
+
+    // A row of its own ends the run: what follows starts another.
+    let doc = laid_out(
+        "<x-table><x-td id='a'>1</x-td><x-tr><x-td id='b'>2</x-td></x-tr><x-td id='c'>3</x-td></x-table>",
+    );
+    let [a, b, c] = ["#a", "#b", "#c"].map(|id| place(&doc, id));
+    close(b.0, a.0);
+    close(c.0, a.0);
+    close(b.1, a.1 + a.3);
+    close(c.1, b.1 + b.3);
+
+    // White space goes between table parts and stays between other content.
+    let doc = laid_out(
+        "<x-table><x-tr> <span id='a'>A</span> <span id='b'>B</span> </x-tr></x-table>
+         <pre><x-table>\n\n<x-tr>\n<x-td id='c'>C</x-td>\n</x-tr>\n</x-table></pre>",
+    );
+    let [a, b] = ["#a", "#b"].map(|id| place(&doc, id));
+    assert!(b.0 > a.0 + a.2 + 1.0, "{a:?} {b:?}");
+    let table = place(&doc, "pre x-table");
+    close(table.3, place(&doc, "#c").3);
+
+    // Text alone in a table, a row group or a row gets a cell too.
+    for html in [
+        "<x-table id='t'>text</x-table>",
+        "<x-table id='t'><x-tbody>text</x-tbody></x-table>",
+        "<x-table id='t'><x-tr>text</x-tr></x-table>",
+        "<x-table id='t'><i style='display:contents'>text</i></x-table>",
+    ] {
+        let table = place(&laid_out(html), "#t");
+        assert!(table.2 > 10.0 && table.3 > 10.0, "{html}: {table:?}");
+    }
+}
+
+#[test]
+fn table_parts_follow_a_display_that_changes() {
+    // A reader made narrower or wider switches a message's rows between rows
+    // and tables, and back, on the document it has.
+    let mut doc = document(
+        "<style>@media (max-width:300px){tr{display:table;width:100%}}</style>
+         <table style='width:100%;border-spacing:0'><tr><td id='a'>A</td><td id='b'>B</td></tr>
+         <tr><td id='c'>A longer word</td><td id='d'>D</td></tr></table>",
+    );
+    let places = |doc: &HtmlDocument| ["#a", "#b", "#c", "#d"].map(|id| place(doc, id));
+    let wide = places(&doc);
+    close(wide[1].0, wide[3].0);
+    for _ in 0..2 {
+        doc.set_viewport(Viewport::new(250, 300, 1.0, ColorScheme::Light));
+        doc.resolve(0.0);
+        let narrow = places(&doc);
+        assert!(
+            (narrow[1].0 - narrow[3].0).abs() > 5.0,
+            "each row has columns of its own: {narrow:?}"
+        );
+        close(narrow[2].1, narrow[0].1 + narrow[0].3);
+        doc.set_viewport(Viewport::new(400, 300, 1.0, ColorScheme::Light));
+        doc.resolve(0.0);
+        assert_eq!(places(&doc), wide);
+    }
+}
+
 #[test]
 fn auto_columns_share_width_in_proportion_to_their_range() {
     // Chromium gives each auto column its min-content width plus the same
@@ -2412,6 +2559,41 @@ fn captions_sit_above_the_grid_outside_the_table_border() {
     let pixels = paint(&mut doc);
     let red = bounds_where(&pixels, |pixel| *pixel == [255, 0, 0, 255]).expect("border painted");
     assert_eq!((red.1, red.3), (20, 57), "{red:?}");
+}
+
+#[test]
+fn hidden_parts_of_a_cell_do_not_keep_it_wide() {
+    // CSS Display 3 §2.5: `display: none` leaves no boxes for the element and
+    // all below it, so the long word is all the cell holds, and breaks.
+    let word = "letters".repeat(40);
+    for hidden in [
+        "<div style='display:none'><b>more</b></div>",
+        "<table style='display:none'><tr><td>more</td></tr></table>",
+        "<div style='display:none;width:700px'>more</div>",
+        "<img style='display:none' width=700 height=10>",
+    ] {
+        let doc = document(&format!(
+            "<table style='border-spacing:0;max-width:100%;overflow-wrap:break-word'>
+             <tr><td id='a'>{word}{hidden}</td></tr></table>"
+        ));
+        let cell = node(&doc, "#a").final_layout().size;
+        close(cell.width, 400.0);
+        assert!(cell.height > 40.0, "the word takes several lines");
+    }
+    // `display: contents` takes away the element's box alone, as on every
+    // `<picture>`. What is in it keeps its width.
+    let image = "<img width=700 height=10 style='max-width:none'>";
+    for shown in [
+        format!("<picture>{image}</picture>"),
+        format!("<span style='display:contents'>{image}</span>"),
+    ] {
+        let doc = document(&format!(
+            "<table style='border-spacing:0;max-width:100%;overflow-wrap:break-word'>
+             <tr><td id='a'>{shown}</td><td id='b'>{word}</td></tr></table>"
+        ));
+        close(node(&doc, "#a").final_layout().size.width, 700.0);
+        close(node(&doc, "#b").absolute_position(0.0, 0.0).x, 700.0);
+    }
 }
 
 #[test]

@@ -3664,6 +3664,10 @@ msgid "Could not rename folder: {}"
 msgstr ""
 
 #: ui/app.slint
+msgid "Mail is still being moved out of this folder. Try again later."
+msgstr ""
+
+#: ui/app.slint
 msgid "Could not delete folder: {}"
 msgstr ""
 
@@ -6195,8 +6199,8 @@ msgstr ""
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
-"Uses installed GnuPG 2.x and its secure key storage. Passphrases are entered "
-"in GnuPG's unlock dialog."
+"Uses installed GnuPG 2.x and its secure key storage. GnuPG asks for a key's "
+"passphrase when the key is first used, not when you import it."
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint
@@ -11645,6 +11649,13 @@ msgstr ""
 msgid "Create folder"
 msgstr ""
 
+#. After an import. The original is the mail that was imported from.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything could be looked through, so some mail may be missing. Keep "
+"the original, and import a missing folder on its own."
+msgstr ""
+
 #: ui/dialogs/import-dialog.slint
 msgid "No valid email address was found."
 msgstr ""
@@ -11840,6 +11851,12 @@ msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
+"No mail was found, but not everything here could be looked through. Choose "
+"the folder or file the mail is in."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
 "This folder contains several Thunderbird profiles. Choose the profile folder "
 "inside it that you want to import."
 msgstr ""
@@ -11932,6 +11949,13 @@ msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "Where to import {}"
+msgstr ""
+
+#. Before an import, below the name of a store whose folders are listed.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything here could be looked through, so some mail may be missing. If "
+"a folder isn't listed, import it on its own afterwards."
 msgstr ""
 
 #. after the messages being stored.
