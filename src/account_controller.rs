@@ -294,9 +294,12 @@ pub(super) fn scope_owned_by(state: &InboxState, scope: Scope, account_id: i64) 
             .labels
             .iter()
             .any(|label| label.id == id && label.owner_account_id == Some(account_id)),
-        Scope::Unified(_) | Scope::Important | Scope::Other | Scope::Snoozed | Scope::Scheduled => {
-            false
-        }
+        Scope::Unified(_)
+        | Scope::Important
+        | Scope::Other
+        | Scope::Snoozed
+        | Scope::Scheduled
+        | Scope::ProfileFolder(_) => false,
     }
 }
 
@@ -317,6 +320,7 @@ pub(super) fn reconcile_removed_account(state: &mut InboxState, account_id: i64)
         .messages
         .retain(|message| message.account_id != account_id);
     crate::sidebar_state::forget_account(state, account_id);
+    state.profile_folders.take();
     state
         .mailboxes
         .retain(|mailbox| mailbox.account_id != account_id);

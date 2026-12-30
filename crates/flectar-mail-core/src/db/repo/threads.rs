@@ -605,13 +605,15 @@ pub fn get_summaries(conn: &Connection, thread_ids: &[i64]) -> Result<Vec<Thread
 /// Which inbox tab to filter to. Overlay tabs (Split/AutoLabel) read the single
 /// resolved `threads.routed_tab` so a thread appears in exactly one; the
 /// Important/Other defaults catch everything still unrouted. Manual (user)
-/// labels are a cross-cutting filter, not a routed tab.
+/// labels and a profile's folders are cross-cutting filters.
 #[derive(Clone)]
 pub enum TabFilter {
     Important,
     Other,
     AutoLabel(i64),
     ManualLabel(i64),
+    /// One visible folder per account, combined into a single timeline.
+    ProfileFolders(Vec<i64>),
 }
 
 pub struct ListArgs {
@@ -628,6 +630,29 @@ pub struct ListArgs {
     /// Which end of the timeline pages start from. Cursors continue in the
     /// order of the page that gave them.
     pub order: ListOrder,
+}
+
+impl ListArgs {
+    /// The accounts and their own folder IDs are resolved together before
+    /// paging. An empty set must never fall back to listing every message.
+    pub(crate) fn profile_folders(
+        sources: Vec<(i64, i64)>,
+        cursor: Option<ThreadCursor>,
+        limit: i64,
+        order: ListOrder,
+    ) -> Self {
+        let (accounts, folders) = sources.into_iter().unzip();
+        Self {
+            view: View::All,
+            tab: Some(TabFilter::ProfileFolders(folders)),
+            account_id: None,
+            account_ids: Some(accounts),
+            folder_id: None,
+            cursor,
+            limit: limit.clamp(1, 200),
+            order,
+        }
+    }
 }
 
 impl ListOrder {
@@ -956,6 +981,9 @@ fn build_filter(
             bind.push(Box::new(*id));
             where_clauses.push(listed(with_label(&format!("?{}", bind.len()))));
         }
+        Some(TabFilter::ProfileFolders(ids)) => {
+            where_clauses.push(listed(in_any(&super::folders::id_list(ids))));
+        }
         None => {}
     }
     if let Some(folder_id) = args.folder_id {
@@ -1001,12 +1029,12 @@ fn message_cursor(cursor: Option<MessageCursor>) -> Option<(i64, i64)> {
 
 /// Where a page finds its rows.
 #[derive(Clone, Copy, Debug)]
-enum PageFrom {
+enum PageFrom<'a> {
     /// Along the timeline of all mail until the page is full, but no further
     /// than this row's place in it.
     Timeline { until: Option<(i64, i64)> },
     /// Among what holds the list's mail.
-    HeldBy(HeldBy),
+    HeldBy(HeldBy<'a>),
 }
 
 /// The ids of a page's rows in the list's order, with one more if more rows
@@ -1019,12 +1047,12 @@ enum PageFrom {
 /// So a page goes along the timeline for the time the lookups would take, and
 /// does those if it isn't full by then: at most about twice the time of the
 /// faster way, or a few times that while mail is still read from the disk.
-fn find_page(
+fn find_page<'a>(
     conn: &Connection,
-    args: &ListArgs,
+    args: &'a ListArgs,
     cursor: Option<(i64, i64)>,
     grouping: MailGrouping,
-) -> Result<(PageFrom, Vec<i64>)> {
+) -> Result<(PageFrom<'a>, Vec<i64>)> {
     let read = |cursor, from, limit| -> Result<Vec<i64>> {
         let (sql, bind) = page_ids_sql(args, cursor, grouping, from, limit);
         let mut stmt = conn.prepare(&super::folders::with_ids(conn, sql)?)?;
@@ -1161,8 +1189,9 @@ const ALL_FOR_ONE_HELD: i64 = 100;
 /// What holds all the mail of a list, and finds it without the other mail
 /// there is.
 #[derive(Clone, Copy, Debug)]
-enum HeldBy {
+enum HeldBy<'a> {
     Folder(i64),
+    ProfileFolders(&'a [i64]),
     Role(&'static str),
     /// The Archives with their folders by date.
     Archive,
@@ -1174,10 +1203,11 @@ enum HeldBy {
     Schedule,
 }
 
-impl HeldBy {
+impl<'a> HeldBy<'a> {
     /// All that hold the mail of the list `args` asks for.
-    fn of(args: &ListArgs) -> impl Iterator<Item = Self> {
+    fn of(args: &'a ListArgs) -> impl Iterator<Item = Self> {
         let tab = match args.tab {
+            Some(TabFilter::ProfileFolders(ref ids)) => Some(Self::ProfileFolders(ids)),
             Some(TabFilter::ManualLabel(id)) => Some(Self::ManualLabel(id)),
             Some(TabFilter::AutoLabel(id)) => Some(Self::AutoLabel(id)),
             Some(TabFilter::Important | TabFilter::Other) | None => None,
@@ -1203,7 +1233,7 @@ impl HeldBy {
     /// would take long to count. What is held is counted up to one too many.
     fn little(
         conn: &Connection,
-        args: &ListArgs,
+        args: &'a ListArgs,
         grouping: MailGrouping,
     ) -> Result<Option<(Self, i64)>> {
         let newest: Option<i64> =
@@ -1246,6 +1276,7 @@ impl HeldBy {
             ),
         };
         let folders = match self {
+            Self::ProfileFolders(ids) => format!("f.id IN ({})", super::folders::id_list(ids)),
             Self::Folder(id) => {
                 bind.push(Box::new(id));
                 format!("f.id = ?{}", bind.len())
@@ -1355,7 +1386,7 @@ fn page_ids_sql(
     args: &ListArgs,
     cursor: Option<(i64, i64)>,
     grouping: MailGrouping,
-    from: PageFrom,
+    from: PageFrom<'_>,
     limit: i64,
 ) -> (String, Vec<Box<dyn rusqlite::types::ToSql>>) {
     // The timeline of one account, that of all, and no order.
@@ -2080,7 +2111,8 @@ mod tests {
     fn account_sets_list_and_count_only_their_accounts() {
         let conn = crate::db::testutil::conn();
         crate::db::testutil::seed_account(&conn);
-        let (first, _) = crate::db::testutil::seed_message(&conn, "a@one.dev", "one", false);
+        let (first, first_message) =
+            crate::db::testutil::seed_message(&conn, "a@one.dev", "one", false);
         conn.execute(
             "INSERT INTO accounts (id, email, provider, auth_kind, username,
              incoming_host, incoming_port, smtp_host, smtp_port, created_at, mail_protocol, settings_json)
@@ -2107,6 +2139,7 @@ mod tests {
         )
         .unwrap();
 
+        let second_message = conn.last_insert_rowid();
         let listed = |account_ids: Option<Vec<i64>>| {
             let args = ListArgs {
                 view: View::Inbox,
@@ -2132,6 +2165,43 @@ mod tests {
         assert_eq!(listed(Some(vec![2])), vec![99]);
         assert_eq!(listed(Some(vec![1, 2])), vec![first, 99]);
         assert_eq!(listed(Some(Vec::new())), Vec::<i64>::new());
+
+        // Both folders have mail of the same date. A secondary membership
+        // counts once, and other folders in a shown account stay out.
+        conn.execute_batch(
+            "INSERT INTO folders (id,account_id,path) VALUES (3,1,'Work'),(4,2,'Work');
+             UPDATE accounts SET mail_protocol='jmap' WHERE id=1;
+             INSERT INTO message_folders (message_id,folder_id) SELECT id,3 FROM messages WHERE account_id=1;
+             UPDATE messages SET folder_id=4 WHERE account_id=2;
+             INSERT INTO message_folders (message_id,folder_id) SELECT id,4 FROM messages WHERE account_id=2;"
+        ).unwrap();
+        crate::db::testutil::seed_message(&conn, "other@one.dev", "other", false);
+        for order in [ListOrder::NewestFirst, ListOrder::OldestFirst] {
+            let mut expected = [(99, second_message), (first, first_message)];
+            if order == ListOrder::OldestFirst {
+                expected.reverse();
+            }
+            let mut args = ListArgs::profile_folders(vec![(1, 3), (2, 4)], None, 1, order);
+            assert_eq!(count(&conn, &args).unwrap(), 2);
+            let mut cursor = None;
+            for (thread_id, message_id) in expected {
+                let page = list(&conn, &args).unwrap();
+                assert_eq!(page.threads[0].id, thread_id);
+                args.cursor = page.next_cursor;
+                let page = list_messages(&conn, &args, cursor).unwrap();
+                assert_eq!(page.messages[0].id, message_id);
+                cursor = page.next_cursor;
+            }
+            assert!(args.cursor.is_none() && cursor.is_none());
+            let empty = ListArgs::profile_folders(Vec::new(), None, 20, order);
+            assert!(list(&conn, &empty).unwrap().threads.is_empty());
+            assert!(
+                list_messages(&conn, &empty, None)
+                    .unwrap()
+                    .messages
+                    .is_empty()
+            );
+        }
     }
 
     #[test]
@@ -3044,11 +3114,11 @@ mod tests {
     }
 
     /// To the timeline's end.
-    const ALONG_THE_TIMELINE: PageFrom = PageFrom::Timeline { until: None };
+    const ALONG_THE_TIMELINE: PageFrom<'static> = PageFrom::Timeline { until: None };
 
     type Statement = (String, Vec<Box<dyn rusqlite::types::ToSql>>);
 
-    fn conversations_sql(args: &ListArgs, from: PageFrom) -> Statement {
+    fn conversations_sql(args: &ListArgs, from: PageFrom<'_>) -> Statement {
         page_ids_sql(
             args,
             thread_cursor(args),
@@ -3058,7 +3128,11 @@ mod tests {
         )
     }
 
-    fn messages_sql(args: &ListArgs, cursor: Option<MessageCursor>, from: PageFrom) -> Statement {
+    fn messages_sql(
+        args: &ListArgs,
+        cursor: Option<MessageCursor>,
+        from: PageFrom<'_>,
+    ) -> Statement {
         page_ids_sql(
             args,
             message_cursor(cursor),
@@ -3450,6 +3524,10 @@ mod tests {
             folder_id: Some(*folder),
             ..scope(View::All)
         }));
+        scopes.push(ListArgs {
+            tab: Some(TabFilter::ProfileFolders(folders.to_vec())),
+            ..scope(View::All)
+        });
         scopes
     }
 
@@ -3603,6 +3681,10 @@ mod tests {
             let lists = [
                 (scope(View::Trash), 1),
                 (folder, 101),
+                (
+                    tab(View::All, TabFilter::ProfileFolders(vec![12, 999])),
+                    101,
+                ),
                 (tab(View::All, TabFilter::ManualLabel(20)), 201),
                 (tab(View::Inbox, TabFilter::AutoLabel(1)), 301),
                 (scope(View::Starred), 401),
@@ -3668,7 +3750,6 @@ mod tests {
             order,
             ..scope(View::All)
         };
-        let found = |order, grouping| find_page(&conn, &folder(order), None, grouping).unwrap();
         // With the mail `ids` in the folder: where the first pages come from,
         // which show the newest and the oldest of it.
         let read_from = |ids: std::ops::Range<i64>, step: usize| {
@@ -3688,7 +3769,8 @@ mod tests {
                 (ListOrder::OldestFirst, page(&mut ids.iter())),
             ] {
                 for grouping in [MailGrouping::Conversations, MailGrouping::Messages] {
-                    let (place, listed) = found(order, grouping);
+                    let args = folder(order);
+                    let (place, listed) = find_page(&conn, &args, None, grouping).unwrap();
                     assert_eq!(listed, expected, "{order:?}, {grouping:?}");
                     from.push(match place {
                         PageFrom::Timeline { until: None } => "timeline",

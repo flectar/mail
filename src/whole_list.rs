@@ -126,17 +126,38 @@ impl Listed {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ListKey {
     scope: Scope,
+    // The anchor can stay the same when another account's folder changes.
+    profile_folders: Vec<(i64, i64)>,
     query: String,
     filter: String,
 }
 
 impl ListKey {
     fn of(state: &InboxState) -> Self {
+        let mut profile_folders = match state.scope {
+            Scope::ProfileFolder(id) if state.query.trim().is_empty() => {
+                profile_folders::shown(state, id).to_vec()
+            }
+            _ => Vec::new(),
+        };
+        profile_folders.sort_unstable();
         Self {
             scope: state.scope,
+            profile_folders,
             query: state.query.clone(),
             filter: state.search_filter.clone(),
         }
+    }
+
+    // Both the first read and the one after confirmation can span a change
+    // on the server. Never take a page from a replacement folder.
+    fn keeps_sources(&self, rows: &[MailMessage]) -> bool {
+        !matches!(self.scope, Scope::ProfileFolder(_))
+            || !self.query.trim().is_empty()
+            || rows.iter().all(|row| {
+                matches!(row.archive_list, mail::ArchiveList::Folder(folder)
+                    if self.profile_folders.binary_search(&(row.account_id, folder)).is_ok())
+            })
     }
 
     /// A search or a filter narrows the list.
@@ -479,7 +500,9 @@ async fn read(core: &CoreMailSource, list: &ListKey) -> Result<Listed, String> {
         let page = core
             .load_page(list.scope, &list.query, cursor, PAGE, false)
             .await?;
-        if *revision.get_or_insert(page.account_revision) != page.account_revision {
+        if *revision.get_or_insert(page.account_revision) != page.account_revision
+            || !list.keeps_sources(&page.messages)
+        {
             return Err("accounts changed while the list was read".to_owned());
         }
         listed.take(&page.messages, list);
@@ -1102,6 +1125,7 @@ mod tests {
     fn inbox(filter: &str) -> ListKey {
         ListKey {
             scope: Scope::UNIFIED_INBOX,
+            profile_folders: Vec::new(),
             query: String::new(),
             filter: filter.into(),
         }
@@ -1217,6 +1241,35 @@ mod tests {
         whole.left(&[3, 8]);
         assert_eq!(whole.count(&checked), 2);
         assert_eq!(whole.rows().map(|row| row.id).collect::<Vec<_>>(), [1]);
+    }
+
+    #[test]
+    fn a_changed_profile_folder_ends_the_selection_even_when_the_anchor_stays() {
+        use crate::mail_drop_tests::{inbox, mailbox};
+        let ((_dir, _runtime, app), mut state) = inbox();
+        let mut other = mailbox(Scope::Folder(6), 6, "Work");
+        other.account_id = 2;
+        let first = mailbox(Scope::Folder(5), 5, "Work");
+        state.profile_accounts = Some(vec![1, 2]);
+        state.set_mailboxes(vec![other.clone(), first.clone()]);
+        state.scope = Scope::ProfileFolder(5);
+        let list = ListKey::of(&state);
+        let mut item = row(2);
+        item.account_id = 2;
+        item.archive_list = mail::ArchiveList::Folder(6);
+        assert!(list.keeps_sources(std::slice::from_ref(&item)));
+        state.whole_list = selected(&[row(1), item.clone()]);
+        state.whole_list.list = Some(list.clone());
+        item.archive_list = mail::ArchiveList::Folder(7);
+        assert!(!list.keeps_sources(&[item]));
+        state.set_mailboxes(vec![first.clone(), other.clone()]);
+        let state = Rc::new(RefCell::new(state));
+        show(&app, &state, 1);
+        assert!(state.borrow().whole_list.listed.is_some());
+        other.label = "Personal".into();
+        state.borrow_mut().set_mailboxes(vec![first, other]);
+        show(&app, &state, 1);
+        assert!(state.borrow().whole_list.listed.is_none());
     }
 
     #[test]

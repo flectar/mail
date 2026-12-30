@@ -791,7 +791,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         }
                     }
 
-                    if entry.kind == SidebarRowKind.saved-searches-section: SidebarSectionHeader {
+                    if entry.kind == SidebarRowKind.saved-searches-section || entry.kind == SidebarRowKind.profile-folders-section: SidebarSectionHeader {
                         x: 0px;
                         interactive: entry.show_row;
                         cursor: line.at-cursor;
@@ -799,14 +799,15 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
-                        label: @tr("Saved searches");
+                        label: entry.kind == SidebarRowKind.profile-folders-section ? @tr("Profile folders") : @tr("Saved searches");
                         label-font-weight: SidebarStyle.normal-weight;
                         folder-row-style: true;
                         sidebar-background: root.background-color;
                         hover-background: root.hover-background;
                         body-color: root.body-color;
                         muted-color: root.muted-color;
-                        icon: SidebarMetrics.plain-icons ? Icons.search : Icons.search-filled;
+                        icon: entry.kind == SidebarRowKind.profile-folders-section ? Icons.file-directory-filled
+                            : SidebarMetrics.plain-icons ? Icons.search : Icons.search-filled;
                         icon-color: root.monochrome-icons ? root.body-color : MailIconPalette.folders;
                         open: entry.open;
                         toggled(open) => { root.toggle-section(entry.key, open); }
@@ -898,7 +899,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
 
                     // A favorite is its folder's row once more, with the
                     // account it's in.
-                    if entry.kind == SidebarRowKind.folder || entry.kind == SidebarRowKind.favorite: SidebarItem {
+                    if entry.kind == SidebarRowKind.folder || entry.kind == SidebarRowKind.favorite || entry.kind == SidebarRowKind.profile-folder: SidebarItem {
+                        private property <bool> profile-folder: entry.kind == SidebarRowKind.profile-folder;
                         private property <string> favorite-account: entry.kind != SidebarRowKind.favorite ? ""
                             : entry.mailbox.account_id == LocalMailUi.account-id ? @tr("On this device") : entry.mailbox.context;
                         x: 0px;
@@ -926,7 +928,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         can-rename: entry.mailbox.role == MailboxRole.none && entry.mailbox.can_rename;
                         can-delete: entry.mailbox.role == MailboxRole.none && entry.mailbox.can_delete;
                         can-hide: entry.mailbox.can_hide;
-                        accessible-name: self.favorite-account == "" ? self.label : @tr("{}, {}", self.label, self.favorite-account);
+                        accessible-name: self.profile-folder ? @tr("{}, {}", self.label, @tr("Profile folders"))
+                            : self.favorite-account == "" ? self.label : @tr("{}, {}", self.label, self.favorite-account);
                         account-name: self.favorite-account;
                         can-favorite: entry.mailbox.folder_id >= 0 && entry.mailbox.is_selectable;
                         is-favorite: entry.mailbox.favorite;
@@ -942,7 +945,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                             || entry.mailbox.role == MailboxRole.starred);
                         mail-drop-copies: entry.mailbox.role == MailboxRole.starred;
                         view: entry.view;
-                        left-padding: SidebarStyle.icon-left + entry.mailbox.depth * SidebarStyle.branch-indent;
+                        left-padding: SidebarStyle.icon-left + (entry.mailbox.depth + (self.profile-folder ? 1 : 0)) * SidebarStyle.branch-indent;
                         icon: entry.mailbox.role == MailboxRole.inbox ? Icons.inbox-flectar-filled
                             : entry.mailbox.role == MailboxRole.starred ? (SidebarMetrics.plain-icons ? Icons.star : Icons.star-filled)
                             : entry.mailbox.role == MailboxRole.sent ? Icons.paper-airplane-filled
@@ -970,15 +973,21 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                             : MailIconPalette.folders;
                         refused: entry.mailbox.refused;
                         mark-all-read(scope, name) => { root.request-mark-all-read(scope, name); }
-                        opens-on-drag: true;
+                        opens-on-drag: !self.profile-folder;
                         clicked(scope) => {
-                            if (entry.mailbox.is_selectable || entry.mailbox.role != MailboxRole.none) {
+                            if (entry.mailbox.is_selectable || (!self.profile-folder && entry.mailbox.role != MailboxRole.none)) {
                                 root.select-scope(scope);
                             } else if (entry.mailbox.has_children) {
-                                root.toggle-folder(entry.mailbox.folder_id, !entry.mailbox.expanded);
+                                self.toggled(entry.mailbox.folder_id, !entry.mailbox.expanded);
                             }
                         }
-                        toggled(folder-id, expanded) => { root.toggle-folder(folder-id, expanded); }
+                        toggled(folder-id, expanded) => {
+                            if self.profile-folder {
+                                root.toggle-section(entry.key, expanded);
+                            } else {
+                                root.toggle-folder(folder-id, expanded);
+                            }
+                        }
                         new-subfolder(account-id, folder-id, name) => {
                             root.request-create-folder(account-id, folder-id, name, "");
                         }

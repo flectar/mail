@@ -73,6 +73,7 @@ fn accordion_changed(before: &[SidebarRow], after: &[SidebarRow]) -> bool {
             (matches!(
                 row.kind,
                 SidebarRowKind::FavoritesSection
+                    | SidebarRowKind::ProfileFoldersSection
                     | SidebarRowKind::UnifiedSection
                     | SidebarRowKind::Account
                     | SidebarRowKind::CategoriesSection
@@ -81,8 +82,10 @@ fn accordion_changed(before: &[SidebarRow], after: &[SidebarRow]) -> bool {
                     | SidebarRowKind::AccountLabelsMore
                     | SidebarRowKind::MailboxesMore
             ) && old.open != row.open)
-                || (row.kind == SidebarRowKind::Folder
-                    && old.mailbox.expanded != row.mailbox.expanded)
+                || (matches!(
+                    row.kind,
+                    SidebarRowKind::Folder | SidebarRowKind::ProfileFolder
+                ) && old.mailbox.expanded != row.mailbox.expanded)
                 || (row.kind == SidebarRowKind::AccountLabel
                     && old.label.expanded != row.label.expanded)
         })
@@ -476,6 +479,7 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
             &state.collapsed_sidebar_sections,
         );
     }
+    crate::profile_folders::place(&mut rows, &state);
     set_label_badges(&mut rows, &state.labels, &state.sidebar_badges);
     crate::sidebar_state::changed(&state);
     // Model notifications can synchronously inspect application state.

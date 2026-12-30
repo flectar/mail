@@ -20,8 +20,9 @@ fn depths(rows: &[SidebarRow]) -> Vec<Option<i32>> {
                 | Kind::CategoriesSection
                 | Kind::GlobalLabelsSection
                 | Kind::SavedSearchesSection
+                | Kind::ProfileFoldersSection
                 | Kind::Account => Some(0),
-                Kind::Folder => Some(1 + row.mailbox.depth),
+                Kind::Folder | Kind::ProfileFolder => Some(1 + row.mailbox.depth),
                 Kind::AccountLabel => Some(2 + row.label.depth),
                 Kind::AccountLabelsMore | Kind::NewLabel => Some(2),
                 _ => Some(1),
@@ -50,11 +51,14 @@ fn open(row: &SidebarRow) -> Option<bool> {
         | Kind::CategoriesSection
         | Kind::GlobalLabelsSection
         | Kind::SavedSearchesSection
+        | Kind::ProfileFoldersSection
         | Kind::Account
         | Kind::AccountLabelsSection
         | Kind::AccountLabelsMore
         | Kind::MailboxesMore => Some(row.open),
-        Kind::Folder => row.mailbox.has_children.then_some(row.mailbox.expanded),
+        Kind::Folder | Kind::ProfileFolder => {
+            row.mailbox.has_children.then_some(row.mailbox.expanded)
+        }
         Kind::AccountLabel => row.label.has_children.then_some(row.label.expanded),
         _ => None,
     }
@@ -67,6 +71,7 @@ fn scope(row: &SidebarRow) -> SharedString {
     match row.kind {
         Kind::UnifiedInbox => "Unified Inbox".into(),
         Kind::UnifiedMailbox => row.mailbox.scope.clone(),
+        Kind::ProfileFolder if row.mailbox.is_selectable => row.mailbox.scope.clone(),
         Kind::Folder | Kind::Favorite
             if row.mailbox.is_selectable || row.mailbox.role != MailboxRole::None =>
         {

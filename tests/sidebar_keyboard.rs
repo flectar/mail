@@ -299,6 +299,38 @@ impl App {
 const FIELD: &str = "Find folder or label";
 
 #[test]
+fn profile_folders_open_the_list_and_fold_independently_of_the_accounts() {
+    let app = App::new();
+    let mut parent = folder(-1, 0, Some(true));
+    parent.key = "profile-folder:3".into();
+    parent.kind = Kind::ProfileFolder;
+    parent.mailbox.scope = "ProfileFolder:3".into();
+    let mut child = folder(-1, 1, None);
+    child.key = "profile-folder:5".into();
+    child.kind = Kind::ProfileFolder;
+    child.mailbox.scope = "ProfileFolder:5".into();
+    app.rows.set_vec(vec![
+        row(Kind::ProfileFoldersSection, "profile-folders"),
+        parent,
+        child,
+    ]);
+    app.ui.set_scope("ProfileFolder:5".into());
+    app.draw();
+    app.press_with(Key::Shift, Key::F6);
+    assert_eq!(app.at(), "profile-folder:5");
+    app.press(Key::LeftArrow);
+    assert_eq!(app.at(), "profile-folder:3");
+    app.press(Key::LeftArrow);
+    assert_eq!(app.done(), ["profile-folder:3 closed"]);
+    app.press(Key::Home);
+    app.press(Key::Return);
+    assert_eq!(app.done(), ["profile-folders closed"]);
+    app.press(Key::RightArrow);
+    app.press(Key::Return);
+    assert_eq!(app.done(), ["open ProfileFolder:3"]);
+}
+
+#[test]
 fn the_keyboard_reaches_and_opens_the_folders() {
     let app = App::new();
     let list = app.at();

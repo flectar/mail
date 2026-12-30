@@ -961,7 +961,7 @@ pub(super) fn render_current(
     crate::mail_limits::show_trash(app, &state.borrow());
     app.global::<SnoozeUi>().set_view(scope == Scope::Snoozed);
     app.global::<SwipeSettings>()
-        .set_own_folder(matches!(scope, Scope::Folder(_)));
+        .set_own_folder(matches!(scope, Scope::Folder(_) | Scope::ProfileFolder(_)));
     app.set_mail_oldest_first(state.borrow().list_order == ListOrder::OldestFirst);
     crate::list_columns::show(app, &state.borrow());
     app.set_selected_scope(scope.into());
@@ -1958,9 +1958,12 @@ pub(super) fn scope_matches(email: &MailMessage, scope: Scope) -> bool {
         // These scopes are filtered by the core query before projection. Their
         // stable route/folder ids are intentionally not duplicated in every UI
         // row.
-        Scope::Important | Scope::Other | Scope::Snoozed | Scope::Scheduled | Scope::Folder(_) => {
-            true
-        }
+        Scope::Important
+        | Scope::Other
+        | Scope::Snoozed
+        | Scope::Scheduled
+        | Scope::Folder(_)
+        | Scope::ProfileFolder(_) => true,
     }
 }
 
@@ -2537,7 +2540,7 @@ pub(super) fn refresh_list_metadata(app: &AppWindow, state: &Rc<RefCell<InboxSta
     crate::mail_limits::show_trash(app, &state.borrow());
     app.global::<SnoozeUi>().set_view(scope == Scope::Snoozed);
     app.global::<SwipeSettings>()
-        .set_own_folder(matches!(scope, Scope::Folder(_)));
+        .set_own_folder(matches!(scope, Scope::Folder(_) | Scope::ProfileFolder(_)));
     app.set_mail_oldest_first(state.borrow().list_order == ListOrder::OldestFirst);
     crate::list_columns::show(app, &state.borrow());
     app.set_selected_scope(scope.into());
@@ -2973,6 +2976,12 @@ pub(super) fn scope_title(
                 .map(|entry| entry.context.clone())
                 .unwrap_or_default(),
         },
+        Scope::ProfileFolder(id) => MailTitle::Text(
+            mailboxes
+                .iter()
+                .find(|entry| entry.folder_id == id)
+                .map_or_else(|| "Folder".into(), |entry| entry.label.clone()),
+        ),
         Scope::Folder(_) => {
             MailTitle::Text(entry().map_or_else(|| "Folder".into(), |entry| entry.label.clone()))
         }

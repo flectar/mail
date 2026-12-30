@@ -31,6 +31,9 @@ struct Saved {
     /// collapse a folder the user opened.
     #[serde(default)]
     initialized_folders: Vec<i64>,
+    /// Profile parents start folded. Only remember ones opened explicitly.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    expanded_profile_folders: Vec<i64>,
     /// Section keys such as `account:1` and `categories` that are closed.
     /// `None` is an older or partial file: keep the launch defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -46,6 +49,7 @@ impl Saved {
         Self {
             collapsed_folders: sorted_i64(&state.collapsed_folder_ids),
             initialized_folders: sorted_i64(&state.initialized_sidebar_folders),
+            expanded_profile_folders: sorted_i64(&state.expanded_profile_folders),
             collapsed_sections: Some(sorted_strings(&state.collapsed_sidebar_sections)),
             initialized_accounts: sorted_i64(&state.initialized_sidebar_accounts),
         }
@@ -54,6 +58,7 @@ impl Saved {
     fn apply(&self, state: &mut InboxState) {
         state.collapsed_folder_ids = self.collapsed_folders.iter().copied().collect();
         state.initialized_sidebar_folders = self.initialized_folders.iter().copied().collect();
+        state.expanded_profile_folders = self.expanded_profile_folders.iter().copied().collect();
         if let Some(sections) = &self.collapsed_sections {
             state.collapsed_sidebar_sections = sections.iter().cloned().collect();
         }
@@ -170,6 +175,7 @@ pub(crate) fn forget_account(state: &mut InboxState, account_id: i64) {
     for row in &state.mailboxes {
         if row.account_id == account_id {
             state.collapsed_folder_ids.remove(&row.folder_id);
+            state.expanded_profile_folders.remove(&row.folder_id);
             state.initialized_sidebar_folders.remove(&row.folder_id);
         }
     }
@@ -288,6 +294,7 @@ mod tests {
         let saved = Saved {
             collapsed_folders: vec![20],
             initialized_folders: vec![10, 20],
+            expanded_profile_folders: vec![10],
             collapsed_sections: Some(vec!["account-labels:1".into(), "categories".into()]),
             initialized_accounts: vec![1],
         };
@@ -309,6 +316,7 @@ mod tests {
             Some(Saved {
                 collapsed_folders: vec![7],
                 initialized_folders: vec![7, 8],
+                expanded_profile_folders: vec![],
                 collapsed_sections: None,
                 initialized_accounts: vec![],
             })
@@ -331,6 +339,7 @@ mod tests {
         let saved = Saved {
             collapsed_folders: sorted_i64(&collapsed_folders),
             initialized_folders: sorted_i64(&initialized_folders),
+            expanded_profile_folders: vec![],
             collapsed_sections: Some(sorted_strings(&collapsed_sections)),
             initialized_accounts: sorted_i64(&initialized_accounts),
         };

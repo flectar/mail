@@ -3870,6 +3870,13 @@ impl Default for MailRights {
     }
 }
 
+/// Compare names from different accounts in a profile. Server paths
+/// and the names used for operations keep their original spelling.
+pub fn folder_name_key(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    name.to_lowercase().nfc().collect()
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FolderInfo {
