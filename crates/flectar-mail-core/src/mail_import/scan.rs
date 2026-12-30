@@ -341,7 +341,8 @@ fn may_be_mail(name: &str) -> bool {
 }
 
 /// Whether a hidden folder's name is one KDE's maildirs use: the subfolders of
-/// `inbox` are in `.inbox.directory` next to it.
+/// `inbox` are in `.inbox.directory` next to it. Such a folder has no messages
+/// itself. One with a `cur` or `new` is Dovecot's, called "directory".
 fn holds_subfolders(name: &str) -> bool {
     name.strip_prefix('.')
         .and_then(|name| name.strip_suffix(".directory"))
@@ -405,7 +406,13 @@ fn list_folder(path: &Path, depth: usize, listing: &mut Listing) -> io::Result<V
     }
     let in_maildir = holds_maildir_dirs(&nodes);
     for (name, path) in hidden {
-        if in_maildir && !holds_subfolders(&name) {
+        let is_maildir = || {
+            ["cur", "new"].iter().any(|messages| {
+                std::fs::symlink_metadata(path.join(messages))
+                    .is_ok_and(|metadata| metadata.is_dir())
+            })
+        };
+        if in_maildir && (!holds_subfolders(&name) || is_maildir()) {
             nodes.push(list_subfolder(name, &path, depth, listing));
         } else {
             listing.incomplete |= hides_mail(&name, &path);
@@ -509,7 +516,8 @@ fn list_archive(
         let is_maildir = |folders: &[&str]| maildirs.contains(&folder_key(folders));
         let hidden = (0..folders.len().min(MAX_DEPTH)).find(|&depth| {
             folders[depth].starts_with('.')
-                && (holds_subfolders(folders[depth]) || !is_maildir(&folders[..depth]))
+                && (!is_maildir(&folders[..depth])
+                    || holds_subfolders(folders[depth]) && !is_maildir(&folders[..=depth]))
         });
         if let Some(depth) = hidden {
             listing.incomplete |= may_be_mail(file_name)
@@ -991,6 +999,7 @@ mod tests {
         let names = [
             "Mail/cur/1:2,S".to_owned(),
             "Mail/.Sent/cur/2:2,S".to_owned(),
+            "Mail/.Work.directory/cur/3:2,S".to_owned(),
             ".cache/one".to_owned(),
             "Other/.git/two".to_owned(),
             format!("Other/.git/{deep}three"),
@@ -1010,12 +1019,13 @@ mod tests {
         let from_archive = scan_archive(&path, "").unwrap();
         for source in [from_folder, from_archive] {
             assert!(has(&source, &["Mail"]) && has(&source, &["Mail", "Sent"]));
+            assert!(has(&source, &["Mail", "Work", "directory"]));
             assert!(has(&source, &["Other", "Inbox"]));
             assert!(!source.incomplete);
         }
-        // Three files outside the hidden folders that are no maildir's.
+        // Four files outside the hidden folders that are no maildir's.
         let mut zip = open_archive(&path).unwrap();
-        for (budget, incomplete) in [(3, false), (2, true)] {
+        for (budget, incomplete) in [(4, false), (3, true)] {
             let mut listing = Listing::new(budget);
             list_archive(&mut zip, "", &mut listing);
             assert_eq!(listing.incomplete, incomplete);
