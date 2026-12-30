@@ -274,8 +274,6 @@ async fn plaintext_smtp_server(offer_auth: bool) -> (u16, tokio::task::JoinHandl
             .unwrap();
         assert!(line(&mut stream).await.starts_with("AUTH PLAIN "));
         stream.write_all(b"235 Authenticated\r\n").await.unwrap();
-        assert_eq!(line(&mut stream).await, "NOOP\r\n");
-        stream.write_all(b"250 OK\r\n").await.unwrap();
         assert_eq!(line(&mut stream).await, "QUIT\r\n");
         stream.write_all(b"221 Goodbye\r\n").await.unwrap();
     });
@@ -634,7 +632,7 @@ where
             }
             "AUTH" => "235 Authenticated".to_owned(),
             "QUIT" => "221 Goodbye".to_owned(),
-            _ => "250 OK".to_owned(),
+            _ => "502 5.5.1 Command not implemented".to_owned(),
         };
         stream
             .write_all(format!("{reply}\r\n").as_bytes())
@@ -674,7 +672,7 @@ async fn smtp_signs_in_with_the_chosen_method_and_username() {
             .await
             .unwrap();
         let received = task.await.unwrap();
-        assert_eq!(received[1..received.len() - 2], expected, "{login:?}");
+        assert_eq!(received[1..received.len() - 1], expected, "{login:?}");
     }
 }
 
@@ -729,7 +727,22 @@ async fn smtp_without_a_sign_in_sends_no_credentials() {
     smtp::test_connection(&config, &smtp::SmtpAuth::None)
         .await
         .unwrap();
-    assert_eq!(task.await.unwrap()[1..], ["NOOP", "QUIT"]);
+    assert_eq!(task.await.unwrap()[1..], ["QUIT"]);
+}
+
+/// A server is taken for an account once it has let the account in, also one
+/// that knows no command but those a delivery needs (#1993).
+#[tokio::test]
+async fn smtp_check_asks_nothing_after_the_sign_in() {
+    for (offer, auth) in [
+        ("AUTH PLAIN", smtp::SmtpAuth::Password("secret".into())),
+        ("", smtp::SmtpAuth::None),
+    ] {
+        let (port, task) = smtp_offering(true, offer).await;
+        let config = smtp_config(port, ConnectionSecurity::Tls, CERT);
+        smtp::test_connection(&config, &auth).await.unwrap();
+        assert_eq!(task.await.unwrap().last().unwrap(), "QUIT");
+    }
 }
 
 /// A server that never greets is given up on as late as the account's
@@ -1384,8 +1397,6 @@ async fn smtp_connection_with_certificate(mode: ConnectionSecurity, certificate:
             .unwrap();
         assert!(line(&mut stream).await.starts_with("AUTH PLAIN "));
         stream.write_all(b"235 Authenticated\r\n").await.unwrap();
-        assert_eq!(line(&mut stream).await, "NOOP\r\n");
-        stream.write_all(b"250 OK\r\n").await.unwrap();
         assert_eq!(line(&mut stream).await, "QUIT\r\n");
         stream.write_all(b"221 Goodbye\r\n").await.unwrap();
     });
@@ -1417,10 +1428,7 @@ async fn smtp_test_and_delivery_server() -> (
                 .unwrap();
             assert!(line(&mut stream).await.starts_with("AUTH PLAIN "));
             stream.write_all(b"235 Authenticated\r\n").await.unwrap();
-            if !delivery {
-                assert_eq!(line(&mut stream).await, "NOOP\r\n");
-                stream.write_all(b"250 OK\r\n").await.unwrap();
-            } else {
+            if delivery {
                 assert!(line(&mut stream).await.starts_with("MAIL FROM:"));
                 stream.write_all(b"250 Sender accepted\r\n").await.unwrap();
                 assert!(line(&mut stream).await.starts_with("RCPT TO:"));
@@ -2000,8 +2008,6 @@ async fn account_setup_tries_the_part_before_the_at_as_username() {
             .unwrap();
         assert_eq!(credentials, b"\0jane\0secret");
         stream.write_all(b"235 Authenticated\r\n").await.unwrap();
-        assert_eq!(line(&mut stream).await, "NOOP\r\n");
-        stream.write_all(b"250 OK\r\n").await.unwrap();
         assert_eq!(line(&mut stream).await, "QUIT\r\n");
         stream.write_all(b"221 Goodbye\r\n").await.unwrap();
     });
