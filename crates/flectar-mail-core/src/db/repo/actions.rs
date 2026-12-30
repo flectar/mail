@@ -57,6 +57,9 @@ const DEVICE_ACCOUNTS: &str = "(SELECT id FROM accounts WHERE mail_protocol IN (
 /// it any more.
 pub const MOVED_ON: &str = "the message to move back";
 
+/// What a move doesn't find when the folder it goes to was deleted.
+pub const FOLDER_GONE: &str = "the folder to move to";
+
 /// SQL for the accounts whose sends go out beside the changes to their mail,
 /// and whose server keeps a draft as a message of its own.
 const EXCHANGE_ACCOUNTS: &str =
@@ -998,6 +1001,34 @@ pub fn cancel_for_lost_folder(conn: &Connection, message_id: i64, last: i64) -> 
         params![message_id, last, now_ms()],
     )?;
     Ok(())
+}
+
+/// The folder `gone` was deleted, so the moves that wait to put mail there end
+/// as soon as they can. They forget the folder, as a new one can get its id.
+pub fn forget_target(conn: &Connection, gone: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions
+         SET payload = json_remove(payload, '$.targetFolderId'), not_before = NULL
+         WHERE state IN ('pending', 'inflight')
+           AND kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')
+           AND json_extract(payload, '$.targetFolderId') = ?1",
+        params![gone],
+    )?;
+    Ok(())
+}
+
+/// Whether another move waits to take the message of `moved` on to a folder
+/// that is there.
+pub fn is_moved_on(conn: &Connection, moved: &PendingAction) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS(
+               SELECT 1 FROM pending_actions pa
+               JOIN folders f ON f.id = json_extract(pa.payload, '$.targetFolderId')
+               WHERE pa.message_id = ?1 AND pa.id > ?2 AND pa.state IN ('pending', 'inflight')
+                 AND pa.kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move'))",
+        )?
+        .query_row(params![moved.message_id, moved.id], |row| row.get(0))?)
 }
 
 /// Have the waiting move `id` take its message from `folder_id`, where it is

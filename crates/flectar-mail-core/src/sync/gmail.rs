@@ -1661,7 +1661,8 @@ async fn sync_labels(ctx: &SyncCtx, config: &AccountConfig, api: &GmailApi) -> R
 
 /// Keeps the account's labels as labels.list gave them.
 async fn store_labels(ctx: &SyncCtx, account_id: i64, labels: Vec<GmailLabel>) -> Result<()> {
-    ctx.db
+    let thread_ids = ctx
+        .db
         .write(move |conn| {
             let tx = conn.transaction()?;
             // An edit made here that hasn't reached Gmail yet wins over what
@@ -1864,6 +1865,7 @@ async fn store_labels(ctx: &SyncCtx, account_id: i64, labels: Vec<GmailLabel>) -
                 .filter(|(provider_id, ..)| !seen.contains(provider_id.as_str()))
                 .collect::<Vec<_>>()
             };
+            let mut threads = Vec::new();
             for (provider_id, folder_id, local_label_id) in stale {
                 tx.execute(
                     "DELETE FROM gmail_labels
@@ -1873,10 +1875,9 @@ async fn store_labels(ctx: &SyncCtx, account_id: i64, labels: Vec<GmailLabel>) -
                 if let Some(folder_id) = folder_id {
                     // Only user-label folders are removed here. A missing
                     // system label must never erase a canonical mailbox.
-                    tx.execute(
-                        "DELETE FROM folders WHERE id = ?1 AND role IS NULL",
-                        params![folder_id],
-                    )?;
+                    if repo::folders::get(&tx, folder_id)?.is_some_and(|f| f.role.is_none()) {
+                        threads.extend(remove_label_folder(&tx, account_id, folder_id)?);
+                    }
                 }
                 if let Some(local_label_id) = local_label_id {
                     tx.execute(
@@ -1891,9 +1892,45 @@ async fn store_labels(ctx: &SyncCtx, account_id: i64, labels: Vec<GmailLabel>) -
             }
             repo::favorite_folders::follow(&tx, account_id, &favorites)?;
             tx.commit()?;
-            Ok(())
+            Ok(threads)
         })
-        .await
+        .await?;
+    if !thread_ids.is_empty() {
+        ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
+    }
+    Ok(())
+}
+
+/// Removes the folder of a label that Gmail no longer has. Only a move that
+/// hasn't come back from Gmail yet has mail at home there. That mail goes to
+/// All Mail until its conversation is read again, which tells where Gmail has
+/// it. The move ends once its turn comes (see [`changes`]). Returns the
+/// conversations of the mail.
+fn remove_label_folder(
+    conn: &rusqlite::Connection,
+    account_id: i64,
+    folder_id: i64,
+) -> Result<Vec<i64>> {
+    let mail = conn
+        .prepare("SELECT id, thread_id FROM messages WHERE folder_id = ?1")?
+        .query_map(params![folder_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(i64, Option<i64>)>>>()?;
+    let mut threads = BTreeSet::new();
+    if !mail.is_empty() {
+        let all_mail = repo::folders::by_role(conn, account_id, roles::ALL)?
+            .ok_or_else(|| CoreError::NotFound("Gmail all-mail folder".into()))?;
+        for (message_id, thread_id) in mail {
+            repo::messages::set_uid_and_folder(conn, message_id, all_mail.id, None)?;
+            repo::gmail::read_again(conn, message_id)?;
+            threads.extend(thread_id);
+        }
+    }
+    repo::actions::forget_target(conn, folder_id)?;
+    conn.execute("DELETE FROM folders WHERE id = ?1", params![folder_id])?;
+    for thread_id in &threads {
+        repo::threads::recompute(conn, *thread_id)?;
+    }
+    Ok(Vec::from_iter(threads))
 }
 
 /// Gmail's vacation responder, which sends the account's automatic replies
@@ -5922,7 +5959,8 @@ async fn apply_action(
             api.delete_label(provider_id).await?;
             let account_id = config.id;
             let provider_id = provider_id.to_owned();
-            ctx.db
+            let thread_ids = ctx
+                .db
                 .write(move |conn| {
                     let tx = conn.transaction()?;
                     let folder_id: Option<i64> = tx
@@ -5934,28 +5972,21 @@ async fn apply_action(
                         )
                         .optional()?
                         .flatten();
-                    if let Some(folder_id) = folder_id {
-                        let fallback = repo::folders::by_role(&tx, account_id, roles::ALL)?
-                            .or(repo::folders::by_role(&tx, account_id, roles::ARCHIVE)?)
-                            .map(|folder| folder.id);
-                        if let Some(fallback) = fallback {
-                            tx.execute(
-                                "UPDATE messages SET folder_id = ?2 WHERE folder_id = ?1",
-                                params![folder_id, fallback],
-                            )?;
-                        }
-                    }
                     tx.execute(
                         "DELETE FROM gmail_labels WHERE account_id = ?1 AND provider_id = ?2",
                         params![account_id, provider_id],
                     )?;
-                    if let Some(folder_id) = folder_id {
-                        tx.execute("DELETE FROM folders WHERE id = ?1", params![folder_id])?;
-                    }
+                    let threads = match folder_id {
+                        Some(folder_id) => remove_label_folder(&tx, account_id, folder_id)?,
+                        None => Vec::new(),
+                    };
                     tx.commit()?;
-                    Ok(())
+                    Ok(threads)
                 })
                 .await?;
+            if !thread_ids.is_empty() {
+                ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
+            }
             return Ok(());
         }
         // Those that change labels go out together (see [`changes`]).
