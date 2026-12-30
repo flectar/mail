@@ -78,6 +78,8 @@ const HISTORY_THREAD_BATCH: usize = 4;
 const NEW_MAIL_INTERVAL: Duration = Duration::from_secs(60);
 /// What a batch of messages' metadata costs of the quota.
 const METADATA_BATCH_COST: u32 = BATCH_SIZE as u32 * cost::MESSAGES_GET;
+/// What a page of a full sync costs of the quota.
+const FULL_PAGE_COST: u32 = cost::MESSAGES_LIST + SYNC_PAGE_SIZE as u32 * cost::MESSAGES_GET;
 /// What reading a batch of the history's conversations costs of the quota.
 const HISTORY_BATCH_COST: u32 = HISTORY_THREAD_BATCH as u32 * cost::THREADS_GET;
 /// Pages of history a check reads on with at once. Past them it goes on with
@@ -4213,6 +4215,36 @@ async fn sync_once(
         .read(move |conn| repo::gmail::state(conn, account_id))
         .await?;
 
+    // New mail goes before the next page of the old, which can take hours to
+    // download. The page then waits for its room in the minute's quota.
+    if !state.backfill_done && state.history_id.is_some() && state.generation != 0 {
+        let reached = catch_up_at(
+            ctx,
+            config,
+            api,
+            base,
+            send_rx,
+            mail_history,
+            live_since,
+            &state,
+            started,
+        )
+        .await?;
+        if reached == Reached::MoreChanges {
+            return Ok(reached);
+        }
+        let history_before = state.history_id;
+        state = ctx
+            .db
+            .read(move |conn| repo::gmail::state(conn, account_id))
+            .await?;
+        if state.history_id != history_before {
+            while let Some(room) = api.short_of_room(FULL_PAGE_COST) {
+                tokio::time::sleep_until(room).await;
+                execute_actions_at(api, base, send_rx).await?;
+            }
+        }
+    }
     if !state.backfill_done {
         if state.history_id.is_none() || state.generation == 0 {
             let history_id = api.profile_history_id(base).await?;
@@ -4423,8 +4455,12 @@ async fn catch_up_at(
     if any_to_read || state.history_page_token.is_some() || resumed {
         sync_draft_map_at(ctx, config, api, base).await?;
     }
-    // The history ran out: everything up to this pass is stored.
-    caught_up(ctx, account_id, started).await;
+    // The history ran out: everything up to this pass is stored, once a full
+    // sync is through. Until then its pages can still bring mail from while
+    // the app was away, which rules sort by when the account last caught up.
+    if state.backfill_done {
+        caught_up(ctx, account_id, started).await;
+    }
     Ok(Reached::End)
 }
 
@@ -9315,6 +9351,7 @@ mod catch_up_tests {
                 if self.history_expired {
                     return coded(404, json!({"error": {"code": 404, "message": "Not Found"}}));
                 }
+                self.has.extend(self.arrived.iter().cloned());
                 let history = self.arrived.drain(..).map(|thread| {
                     let message = json!({"id": format!("m-{thread}"), "threadId": thread});
                     json!({"messagesAdded": [{"message": message}]})
@@ -9711,6 +9748,52 @@ mod catch_up_tests {
         assert_eq!(sync.pass().await.unwrap(), Reached::End);
         assert_eq!(sync.here().await, ["a", "b", "new"]);
         assert!(caught_up().await.unwrap()[&1] >= before);
+    }
+
+    /// A full sync of a large mailbox takes hours, and is cut short whenever
+    /// the app closes. New mail doesn't wait for its last page. The account
+    /// hasn't caught up before that, or rules would take mail that a later
+    /// page finds for history.
+    #[tokio::test]
+    async fn new_mail_comes_in_between_the_pages_of_a_full_sync() {
+        let sync = FullSync::after(&["a", "b", "c"]).await;
+        sync.expire().await;
+        *sync.remote() = Remote::with(&["a", "b", "c"]);
+        sync.remote().pages = ["a", "b", "c"].map(|thread| vec![thread.into()]).into();
+        assert_eq!(sync.pass().await.unwrap(), Reached::OlderMail);
+        let caught_up = || sync.ctx.db.read(|conn| repo::accounts::caught_up(conn));
+        let before = caught_up().await.unwrap();
+
+        sync.remote().arrived = vec!["new".into()];
+        sync.remote().asked.clear();
+        assert_eq!(sync.pass().await.unwrap(), Reached::OlderMail);
+        assert_eq!(sync.here().await, ["a", "b", "c", "new"]);
+        assert_eq!(sync.remote().asked, [["new"], ["b"]]);
+        assert_eq!(caught_up().await.unwrap(), before);
+
+        assert_eq!(sync.pass().await.unwrap(), Reached::End);
+        assert_eq!(sync.here().await, ["a", "b", "c", "new"]);
+        assert!(caught_up().await.unwrap()[&1] > before[&1]);
+    }
+
+    /// When the history expires between two pages, the full sync starts again
+    /// from the first one.
+    #[tokio::test]
+    async fn a_history_that_expires_between_pages_starts_the_full_sync_again() {
+        let sync = FullSync::after(&["a", "b"]).await;
+        sync.expire().await;
+        *sync.remote() = Remote::with(&["a", "b"]);
+        sync.remote().pages = vec![vec!["a".into()], vec!["b".into()]];
+        assert_eq!(sync.pass().await.unwrap(), Reached::OlderMail);
+
+        sync.remote().history_expired = true;
+        sync.remote().asked.clear();
+        assert_eq!(sync.pass().await.unwrap(), Reached::OlderMail);
+        assert_eq!(sync.remote().asked, [["a"]]);
+
+        sync.remote().history_expired = false;
+        assert_eq!(sync.pass().await.unwrap(), Reached::End);
+        assert_eq!(sync.here().await, ["a", "b"]);
     }
 
     /// When the history expires while Gmail is asked for old mail, the full
