@@ -1248,7 +1248,7 @@ fn smime_decodes_encapsulated_mail_in_both_readers() {
 }
 
 /// Keeps `mail` as the original of message `id`.
-fn keep_original(inbox: &Inbox, id: i64, mail: &str) {
+pub(crate) fn keep_original(inbox: &Inbox, id: i64, mail: &str) {
     let path = inbox._dir.path().join(format!("{id}.eml"));
     std::fs::write(&path, mail).unwrap();
     let path = path.to_string_lossy().into_owned();

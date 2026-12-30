@@ -5,6 +5,9 @@ use super::*;
 use crate::date_format::{self, DateStyle};
 use flectar_mail_core::smime::{Address, Failure, Signature};
 
+/// One check across the main window and all detached readers.
+pub(super) static CHECK_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
 pub(super) fn show(ui: &MessageSource<'_>, checked: Result<Box<Signature>, Failure>) {
     let report = match checked {
         Ok(mut signature) => {
@@ -104,6 +107,47 @@ fn describe(signature: Signature, now: i64) -> SmimeReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_queued_check_leaves_the_original_alone_until_its_turn() {
+        use crate::reader_window_tests::{
+            inbox_with_events, keep_original, list, show_in_main, until,
+        };
+
+        let (inbox, events) = inbox_with_events();
+        let row = list(&inbox, Scope::UNIFIED_INBOX);
+        keep_original(&inbox, 1, "Subject: Original\n\nNo signature\n");
+        install(
+            &inbox.app,
+            &inbox.state,
+            inbox.runtime.handle(),
+            documents::default_provider(),
+        );
+        show_in_main(&inbox, &row, 1);
+        let view = inbox.app.global::<MessageSource>();
+        let busy = inbox.runtime.block_on(CHECK_SLOT.acquire()).unwrap();
+        view.invoke_check_smime();
+        until(&inbox, &events, || true);
+        assert!(view.get_loading());
+        assert!(source(ReaderKey::Main).message_id.is_none());
+
+        // Showing the source supersedes the queued check and doesn't need
+        // the slot. A new check should read the original only once admitted.
+        view.invoke_show();
+        until(&inbox, &events, || !view.get_loading());
+        assert!(view.get_text().contains("No signature"));
+        view.invoke_check_smime();
+        until(&inbox, &events, || true);
+        keep_original(
+            &inbox,
+            1,
+            include_str!("../../crates/flectar-mail-core/src/smime/examples/detached.eml"),
+        );
+        drop(busy);
+        until(&inbox, &events, || !view.get_loading());
+        assert_eq!(view.get_report().result, "match");
+        assert!(view.get_text().contains("Project notes."));
+    }
 
     #[test]
     fn expiry_today_is_separate_from_the_date_claimed_by_the_signer() {

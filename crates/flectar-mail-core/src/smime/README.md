@@ -6,8 +6,9 @@ address in a certificate. A match must never grant trust, change a contact,
 authorize a sender logo or dismiss a sender warning.
 
 The desktop reader can fetch the original from the mail account. The check
-itself runs offline. It returns the signed MIME entity separately from the
-outer headers, which can change independently. Even when [protected
+itself runs offline, one message at a time across all windows. It returns
+the signed MIME entity separately from the outer headers, which can
+change independently. Even when [protected
 headers](https://www.rfc-editor.org/rfc/rfc9788.html) occur inside the
 entity, the reader leaves the outer message as received. After a match,
 the reader joins the text parts, includes forwarded messages under their
