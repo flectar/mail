@@ -160,28 +160,47 @@ pub fn place_folders(
     let mut removed = Removed::default();
     // First the folders that go, whose paths others may take.
     let current = conn
-        .prepare("SELECT id, ews_id FROM folders WHERE account_id = ?1 AND ews_id IS NOT NULL")?
+        .prepare(
+            "SELECT id, ews_id, path FROM folders WHERE account_id = ?1 AND ews_id IS NOT NULL",
+        )?
         .query_map(params![account_id], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (folder_id, ews_id) in &current {
-        if !wanted.contains(ews_id.as_str()) {
-            removed.extend(remove_folder(conn, *folder_id)?);
+    let mut previous = HashMap::new();
+    let mut gone = HashSet::new();
+    for (folder_id, ews_id, path) in current {
+        if wanted.contains(ews_id.as_str()) {
+            previous.insert(ews_id, (folder_id, path));
+        } else {
+            gone.insert(path);
+            removed.extend(remove_folder(conn, folder_id)?);
         }
     }
+    super::folders::forget_choices(conn, account_id, &gone)?;
     // Paths are given out anew, so folders that swapped names don't meet.
     conn.execute(
         "UPDATE folders SET path = char(1) || id WHERE account_id = ?1 AND ews_id IS NOT NULL",
         params![account_id],
     )?;
     let mut local_ids: HashMap<&str, i64> = HashMap::with_capacity(placed.len());
+    let mut renamed = HashMap::new();
     for folder in placed {
-        let row = match by_ews_id(conn, account_id, &folder.ews_id)? {
-            Some(id) => Some(id),
+        let kept = previous.remove(&folder.ews_id);
+        let row = match &kept {
+            Some((id, _)) => Some(*id),
             None => adoptable(conn, account_id, folder)?,
         };
         let path = free_path(conn, account_id, &folder.path, &folder.ews_id, row)?;
+        if let Some((_, old)) = kept
+            && old != path
+        {
+            renamed.insert(old, path.clone());
+        }
         // Folders go in any, but those with a purpose keep their names
         // and stay, as the server's well-known folders do. The Archive is
         // a folder of the user's, known by its name.
@@ -230,6 +249,9 @@ pub fn place_folders(
     )?;
     for thread_id in removed.thread_ids.iter().chain(&moved) {
         super::threads::recompute(conn, *thread_id)?;
+    }
+    if !renamed.is_empty() {
+        super::folders::follow_choices(conn, account_id, |old| renamed.get(old).cloned())?;
     }
     super::favorite_folders::follow(conn, account_id, &favorites)?;
     Ok((removed, moved))

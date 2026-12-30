@@ -909,9 +909,16 @@ async fn sync_mail(
         Mailbox::Graph(client) => graph_folders(ctx, config.id, client, &known).await?,
     }
     let account_id = config.id;
-    let folders = ctx
+    let (folders, unsynced) = ctx
         .db
-        .read(move |conn| repo::ews::synced_folders(conn, account_id))
+        .read(move |conn| {
+            // A rename updates both paths and choices in one transaction.
+            let tx = conn.transaction()?;
+            let folders = repo::ews::synced_folders(&tx, account_id)?;
+            let unsynced = repo::folders::saved_unsynced(&tx, account_id)?;
+            tx.commit()?;
+            Ok((folders, unsynced))
+        })
         .await?;
     let places = folders
         .iter()
@@ -924,7 +931,7 @@ async fn sync_mail(
         .into_iter()
         .filter_map(|folder| {
             let synced = repo::folders::always_synced(&folder.path, folder.role.as_deref())
-                || !config.settings.unsynced_folders.contains(&folder.path);
+                || !unsynced.contains(&folder.path);
             let checked = checks.contains(&folder.id);
             ((synced || checked) && (checked || scope.covers(&folder.ews_id)))
                 .then_some((folder, synced, checked))
@@ -2865,7 +2872,6 @@ async fn download_ahead(ctx: &SyncCtx, config: &AccountConfig, client: &Mailbox)
     }
     let account_id = config.id;
     let since = config.settings.mail_history.cutoff_ms_at(now_ms());
-    let unsynced = config.settings.unsynced_folders.clone();
     // Graph's $value is a complete MIME message. Leave messages with
     // attachments on the server unless the user chose to download both.
     let include_attachments = config.mail_protocol != MailProtocol::Graph
@@ -2873,19 +2879,23 @@ async fn download_ahead(ctx: &SyncCtx, config: &AccountConfig, client: &Mailbox)
     let queued = ctx
         .db
         .read(move |conn| {
-            let left_out = repo::folders::left_out(conn, account_id, &unsynced)?
+            let tx = conn.transaction()?;
+            let unsynced = repo::folders::saved_unsynced(&tx, account_id)?;
+            let left_out = repo::folders::left_out(&tx, account_id, &unsynced)?
                 .into_iter()
                 .map(|folder| folder.id)
                 .collect::<Vec<_>>();
-            repo::ews::body_download_queue(
-                conn,
+            let queued = repo::ews::body_download_queue(
+                &tx,
                 account_id,
                 since,
                 LARGEST_AHEAD,
                 1,
                 &left_out,
                 include_attachments,
-            )
+            )?;
+            tx.commit()?;
+            Ok(queued)
         })
         .await?;
     let Some(next) = queued.into_iter().next() else {

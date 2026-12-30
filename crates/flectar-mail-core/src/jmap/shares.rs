@@ -8,7 +8,9 @@
 //! their folders here.
 
 use super::client::{self, Answer, ConnectedClient};
-use super::sync::{PAGE, changes, compare, fetch_filing, read_again, saved_email_state};
+use super::sync::{
+    PAGE, changes, compare, fetch_filing, read_again, saved_email_state, synced_folders,
+};
 use crate::db::repo;
 use crate::error::{CoreError, Result};
 use crate::models::{AccountConfig, now_ms};
@@ -42,7 +44,6 @@ pub(super) async fn check(
 ) -> Result<()> {
     let account_id = config.id;
     let mail_history = config.settings.mail_history;
-    let unsynced = config.settings.unsynced_folders.clone();
     let changed = changed.map(|ids| ids.iter().cloned().collect::<HashSet<_>>());
     let (history, folders, older, mut unlisted) = ctx
         .db
@@ -64,9 +65,8 @@ pub(super) async fn check(
             };
             let mut folders = Vec::new();
             let mut older = Vec::new();
-            for folder in repo::folders::list(conn, Some(account_id))? {
+            for folder in synced_folders(conn, account_id)? {
                 if folder.selectable
-                    && repo::folders::syncs(&folder, &unsynced)
                     && let Some(mailbox) = folder.jmap_id
                     && changed.as_ref().is_none_or(|ids| ids.contains(&mailbox))
                 {

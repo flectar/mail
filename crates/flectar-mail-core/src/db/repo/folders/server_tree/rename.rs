@@ -7,7 +7,7 @@ use crate::db::repo;
 use crate::error::Result;
 use crate::models::MailProtocol;
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 pub(crate) struct ServerRename {
     source: ServerTree,
@@ -146,19 +146,23 @@ impl ServerRename {
         if !jmap {
             repo::ews::rename_in_tree(conn, account, self.root(), name)?;
         }
-        // A listing can arrive between the server's reply and this write.
-        // Match by remote ID, even if the row or its path has changed. The
-        // choices still refer to the paths from before the request.
+        // A listing can arrive while the rename is in flight and move the
+        // choices to a different path. Find that path by the server's ID.
+        let mut current = conn.prepare(if jmap {
+            "SELECT id, path FROM folders WHERE account_id=?1 AND jmap_id=?2"
+        } else {
+            "SELECT id, path FROM folders WHERE account_id=?1 AND ews_id=?2"
+        })?;
         let mut update =
             conn.prepare("UPDATE folders SET path=?2 WHERE id=?1 AND account_id=?3")?;
         let mut paths = HashMap::new();
         for (member, mut new) in self.source.members.into_iter().zip(self.paths) {
-            let id = if jmap {
-                repo::folders::by_jmap_id(conn, account, &member.remote)?.map(|folder| folder.id)
-            } else {
-                repo::ews::by_ews_id(conn, account, &member.remote)?
-            };
-            if let Some(id) = id {
+            let row = current
+                .query_row(params![account, member.remote], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                })
+                .optional()?;
+            if let Some((id, path)) = row {
                 match destination(conn, account, &new, id, protocol)? {
                     Destination::Free => {}
                     Destination::Leftover(other) => {
@@ -181,8 +185,15 @@ impl ServerRename {
                     }
                 }
                 update.execute(params![id, new, account])?;
+                paths.insert(path, new.clone());
             }
-            paths.insert(member.path, new);
+            // An old choice can still be waiting at the original path.
+            // Leave it alone if another folder has taken that name.
+            if let Entry::Vacant(previous) = paths.entry(member.path)
+                && !repo::folders::path_exists(conn, account, previous.key())?
+            {
+                previous.insert(new);
+            }
         }
         repo::folders::rename_choices(conn, account, |old| paths.get(old).cloned())
     }

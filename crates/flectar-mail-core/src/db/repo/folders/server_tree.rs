@@ -7,10 +7,38 @@ use crate::db::repo;
 use crate::error::{CoreError, Result};
 use crate::models::MailProtocol;
 use rusqlite::{Connection, params};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod rename;
 pub(crate) use rename::ServerRename;
+
+/// Settings name the roots by path. Only parent IDs tell us which other
+/// folders are inside them, even when two names look like the same path.
+pub(super) fn hide_branches(
+    folders: &[&Folder],
+    roots: &BTreeSet<String>,
+    hidden: &mut HashSet<i64>,
+) {
+    let mut children = HashMap::<i64, Vec<i64>>::new();
+    let mut pending = Vec::new();
+    for folder in folders {
+        if super::always_shown(&folder.path, folder.role.as_deref()) {
+            continue;
+        }
+        if roots.contains(&folder.path) {
+            pending.push(folder.id);
+        }
+        if let Some(parent) = folder.parent_id {
+            children.entry(parent).or_default().push(folder.id);
+        }
+    }
+    while let Some(id) = pending.pop() {
+        hidden.insert(id);
+        if let Some(next) = children.remove(&id) {
+            pending.extend(next);
+        }
+    }
+}
 
 enum Change {
     Delete,
@@ -278,6 +306,39 @@ mod tests {
         ServerTree::load(conn, 1, MailProtocol::Jmap, 2)
     }
 
+    #[test]
+    fn hiding_a_folder_follows_parents_and_leaves_a_literal_separator_alone() {
+        for listing in [
+            "UPDATE folders SET delimiter='/'",
+            "UPDATE accounts SET mail_protocol='exchange', ews_url='https://mail.example.test/EWS/Exchange.asmx';
+             UPDATE folders SET delimiter=' / ', ews_id=jmap_id, jmap_id=NULL",
+            "UPDATE accounts SET mail_protocol='graph', provider='microsoft', auth_kind='oauth2';
+             UPDATE folders SET delimiter=' / ', ews_id=jmap_id, jmap_id=NULL",
+        ] {
+            let conn = listed();
+            conn.execute_batch(listing).unwrap();
+            let mut settings = repo::accounts::get_config(&conn, 1)
+                .unwrap()
+                .unwrap()
+                .settings;
+            settings.hidden_folders = ["Work".into(), "INBOX".into()].into();
+            repo::accounts::set_settings(&conn, 1, &settings).unwrap();
+            assert_eq!(
+                repo::folders::hidden_ids(&conn, None).unwrap(),
+                [2, 3, 6].into()
+            );
+
+            // Stale settings cannot hide an Archive or its children.
+            conn.execute_batch("UPDATE folders SET role='archive' WHERE id=2")
+                .unwrap();
+            assert!(
+                repo::folders::hidden_ids(&conn, Some(1))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
+
     fn for_rename() -> (Connection, Folder, HashMap<String, String>) {
         let conn = listed();
         conn.execute_batch(
@@ -424,6 +485,57 @@ mod tests {
         assert_eq!(kept.hidden_folders, expected.map(str::to_owned).into());
         assert_eq!(kept.unsynced_folders, kept.hidden_folders);
         assert_eq!(kept.favorite_folders.keys().collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn a_rename_carries_choices_from_a_name_seen_while_waiting_for_the_reply() {
+        let (mut conn, root, listing) = for_rename();
+        let mut settings = repo::accounts::get_config(&conn, 1)
+            .unwrap()
+            .unwrap()
+            .settings;
+        settings.unsynced_folders.insert("Work".into());
+        settings.favorite_folders.insert("Work".into(), 1);
+        settings
+            .hidden_folders
+            .insert("Work / Receipts [child]".into());
+        repo::accounts::set_settings(&conn, 1, &settings).unwrap();
+        let rename =
+            ServerRename::prepare(&conn, &root, MailProtocol::Jmap, "Team", Some(&listing))
+                .unwrap();
+
+        // A listing from another device arrives first. A different folder
+        // takes the old name and the user hides it.
+        let tx = conn.transaction().unwrap();
+        for (remote, path) in [
+            ("work", "Office"),
+            ("child", "Office / Receipts"),
+            ("new", "Work"),
+        ] {
+            repo::folders::upsert_jmap(&tx, 1, remote, path, None).unwrap();
+        }
+        let mut listed = repo::accounts::get_config(&tx, 1)
+            .unwrap()
+            .unwrap()
+            .settings;
+        assert_eq!(listed.unsynced_folders, ["Office".into()].into());
+        listed.hidden_folders.insert("Work".into());
+        repo::accounts::set_settings(&tx, 1, &listed).unwrap();
+        tx.commit().unwrap();
+
+        let tx = conn.transaction().unwrap();
+        rename.apply(&tx, "Team").unwrap();
+        tx.commit().unwrap();
+        let kept = repo::accounts::get_config(&conn, 1)
+            .unwrap()
+            .unwrap()
+            .settings;
+        assert_eq!(kept.unsynced_folders, ["Team".into()].into());
+        assert_eq!(kept.favorite_folders, [("Team".into(), 1)].into());
+        assert_eq!(
+            kept.hidden_folders,
+            ["Team / Receipts".into(), "Work".into()].into()
+        );
     }
 
     #[test]

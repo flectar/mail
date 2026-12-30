@@ -984,6 +984,23 @@ pub(crate) async fn sync_mailboxes(
                     .collect())
             };
             let before = allowed()?;
+            // Forget the choices first, but keep the old IDs until every
+            // mailbox is placed. A new one must not take over the old row.
+            let mut gone = HashSet::new();
+            let mut retired = Vec::new();
+            {
+                let mut stmt = tx.prepare(
+                    "SELECT id, jmap_id, path FROM folders WHERE account_id=?1 AND jmap_id IS NOT NULL",
+                )?;
+                let mut rows = stmt.query([local_account])?;
+                while let Some(row) = rows.next()? {
+                    if !listed.contains(&row.get::<_, String>(1)?) {
+                        retired.push(row.get::<_, i64>(0)?);
+                        gone.insert(row.get::<_, String>(2)?);
+                    }
+                }
+            }
+            repo::folders::forget_choices(&tx, local_account, &gone)?;
             let mut local_ids = HashMap::with_capacity(mailboxes.len());
             for mailbox in mailboxes {
                 let id = mailbox.id().ok_or_else(|| {
@@ -1013,25 +1030,11 @@ pub(crate) async fn sync_mailboxes(
                     .copied();
                 repo::folders::set_parent(&tx, local_id, parent_id)?;
             }
-            let mut stmt = tx.prepare(
-                "SELECT id,jmap_id FROM folders WHERE account_id=?1 AND jmap_id IS NOT NULL",
-            )?;
-            let current = stmt
-                .query_map(params![local_account], |r| {
-                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            drop(stmt);
-            for (id, remote) in current {
-                if !listed.contains(&remote) {
-                    tx.execute(
-                        &format!(
-                            "UPDATE folders SET {} WHERE id=?1",
-                            repo::folders::OFF_SERVER
-                        ),
-                        params![id],
-                    )?;
-                }
+            for id in retired {
+                tx.execute(
+                    &format!("UPDATE folders SET {} WHERE id=?1", repo::folders::OFF_SERVER),
+                    params![id],
+                )?;
             }
             tx.execute(
                 "INSERT INTO jmap_sync_state(account_id,mailbox_state) VALUES(?1,?2)
@@ -1371,6 +1374,14 @@ fn mailbox_path(id: &str, hierarchy: &HashMap<String, (String, Option<String>)>)
     }
 }
 
+enum EmailSync {
+    Changes,
+    /// Local IDs of the mailboxes excluded from Email/query.
+    Full {
+        left_out: Vec<i64>,
+    },
+}
+
 /// The Emails a full sync goes through: the account's mail history, reaching
 /// back to the oldest message an earlier server or protocol of the account
 /// left here, so it can be matched with its copy on this server.
@@ -1378,17 +1389,19 @@ async fn full_sync_ids(
     ctx: &SyncCtx,
     config: &AccountConfig,
     c: &ConnectedClient,
-) -> Result<Vec<String>> {
-    // Mail only in the folders this device leaves out isn't listed (#253).
-    let left_out = left_out(ctx, config)
+) -> Result<(Vec<String>, EmailSync)> {
+    // Keep the local IDs alongside the query's mailbox IDs. A folder can
+    // change its name before the last page arrives (#253).
+    let (left_out, mailboxes): (Vec<_>, Vec<_>) = left_out(ctx, config.id)
         .await?
         .into_iter()
-        .filter_map(|folder| folder.jmap_id)
-        .collect::<Vec<_>>();
-    let outside = (!left_out.is_empty())
-        .then(|| jmap_client::email::query::Filter::in_mailbox_other_than(left_out));
+        .filter_map(|folder| Some((folder.id, folder.jmap_id?)))
+        .unzip();
+    let scope = EmailSync::Full { left_out };
+    let outside = (!mailboxes.is_empty())
+        .then(|| jmap_client::email::query::Filter::in_mailbox_other_than(mailboxes));
     let Some(cutoff) = config.settings.mail_history.cutoff_ms_at(now_ms()) else {
-        return query_ids(c, None, outside).await;
+        return Ok((query_ids(c, None, outside).await?, scope));
     };
     let account_id = config.id;
     let oldest_leftover = ctx
@@ -1404,26 +1417,45 @@ async fn full_sync_ids(
     let received_after = oldest_leftover.map_or(cutoff, |oldest| {
         cutoff.min(oldest.saturating_sub(24 * 60 * 60 * 1000))
     });
-    query_ids(c, Some(received_after), outside).await
+    Ok((query_ids(c, Some(received_after), outside).await?, scope))
 }
 
 /// The ids of the folders of the account this device leaves out of its sync
 /// (#253).
-async fn left_out_ids(ctx: &SyncCtx, config: &AccountConfig) -> Result<Vec<i64>> {
-    Ok(left_out(ctx, config)
+async fn left_out_ids(ctx: &SyncCtx, account_id: i64) -> Result<Vec<i64>> {
+    Ok(left_out(ctx, account_id)
         .await?
         .into_iter()
         .map(|folder| folder.id)
         .collect())
 }
 
-/// The folders of the account this device leaves out of its sync (#253).
-async fn left_out(ctx: &SyncCtx, config: &AccountConfig) -> Result<Vec<repo::folders::Folder>> {
-    let account_id = config.id;
-    let unsynced = config.settings.unsynced_folders.clone();
+/// A rename can land after the worker reads its settings, even after it
+/// lists the mailboxes. Read the choices and the paths in one transaction.
+async fn left_out(ctx: &SyncCtx, account_id: i64) -> Result<Vec<repo::folders::Folder>> {
     ctx.db
-        .read(move |conn| repo::folders::left_out(conn, account_id, &unsynced))
+        .read(move |conn| {
+            let tx = conn.transaction()?;
+            let paths = repo::folders::saved_unsynced(&tx, account_id)?;
+            let folders = repo::folders::left_out(&tx, account_id, &paths)?;
+            tx.commit()?;
+            Ok(folders)
+        })
         .await
+}
+
+/// Folders to check in the background. As in `left_out`, read their
+/// paths together with the choices that name them.
+pub(super) fn synced_folders(
+    conn: &mut Connection,
+    account_id: i64,
+) -> Result<Vec<repo::folders::Folder>> {
+    let tx = conn.transaction()?;
+    let paths = repo::folders::saved_unsynced(&tx, account_id)?;
+    let mut folders = repo::folders::list(&tx, Some(account_id))?;
+    tx.commit()?;
+    folders.retain(|folder| repo::folders::syncs(folder, &paths));
+    Ok(folders)
 }
 
 /// The Email state an unfinished full sync started from.
@@ -1784,46 +1816,31 @@ async fn sync_emails(
 ) -> Result<()> {
     let account_id = config.id;
     let listed = ctx.jmap_sends.so_far();
-    let (ids, mut destroyed, checkpoint_state, full) =
-        match unfinished_full_sync(ctx, account_id).await? {
-            Some(state) => (
-                full_sync_ids(ctx, config, c).await?,
-                Vec::new(),
-                state,
-                true,
-            ),
-            None => match saved_email_state(ctx, account_id).await? {
-                Some(state) => match changes(c, state).await {
-                    Ok((ids, destroyed, state)) => (ids, destroyed, state, false),
-                    Err(CoreError::Jmap(value)) if value == "cannotCalculateChanges" => {
-                        let state = begin_full_sync(ctx, account_id, c).await?;
-                        (
-                            full_sync_ids(ctx, config, c).await?,
-                            Vec::new(),
-                            state,
-                            true,
-                        )
-                    }
-                    Err(error) => return Err(error),
-                },
-                None => {
-                    let state = begin_full_sync(ctx, account_id, c).await?;
-                    (
-                        full_sync_ids(ctx, config, c).await?,
-                        Vec::new(),
-                        state,
-                        true,
-                    )
-                }
-            },
-        };
-    // New mail only in the folders this device leaves out doesn't download
-    // (#253). A full sync's query already leaves it out.
-    let ids = if full {
-        ids
+    let resume = unfinished_full_sync(ctx, account_id).await?;
+    let delta = if resume.is_none()
+        && let Some(state) = saved_email_state(ctx, account_id).await?
+    {
+        match changes(c, state).await {
+            Ok(delta) => Some(delta),
+            Err(CoreError::Jmap(value)) if value == "cannotCalculateChanges" => None,
+            Err(error) => return Err(error),
+        }
     } else {
-        without_left_out_mail(ctx, config, c, ids).await?
+        None
     };
+    let (ids, mut destroyed, checkpoint_state, scope) = if let Some((ids, destroyed, state)) = delta
+    {
+        let ids = without_left_out_mail(ctx, config, c, ids).await?;
+        (ids, destroyed, state, EmailSync::Changes)
+    } else {
+        let state = match resume {
+            Some(state) => state,
+            None => begin_full_sync(ctx, account_id, c).await?,
+        };
+        let (ids, scope) = full_sync_ids(ctx, config, c).await?;
+        (ids, Vec::new(), state, scope)
+    };
+    let full = matches!(scope, EmailSync::Full { .. });
     // A full sync downloads the account's mail history. Older mail it lists
     // only replaces what an earlier server left here.
     let insert_after = if full {
@@ -1895,7 +1912,7 @@ async fn sync_emails(
         (remote_ids, listed),
         destroyed,
         checkpoint_state,
-        full,
+        scope,
     )
     .await
 }
@@ -1909,7 +1926,7 @@ async fn without_left_out_mail(
     c: &ConnectedClient,
     ids: Vec<String>,
 ) -> Result<Vec<String>> {
-    let left_out = left_out(ctx, config)
+    let left_out = left_out(ctx, config.id)
         .await?
         .into_iter()
         .filter_map(|folder| folder.jmap_id)
@@ -1967,17 +1984,12 @@ async fn check_folders(
     opened: &FolderChecks,
 ) -> Result<()> {
     let account_id = config.id;
-    let unsynced = config.settings.unsynced_folders.clone();
     let resynced = ctx
         .db
         .read(move |conn| {
-            Ok(repo::folders::list(conn, Some(account_id))?
+            Ok(synced_folders(conn, account_id)?
                 .into_iter()
-                .filter(|folder| {
-                    folder.jmap_id.is_some()
-                        && !folder.backfill_done
-                        && repo::folders::syncs(folder, &unsynced)
-                })
+                .filter(|folder| folder.jmap_id.is_some() && !folder.backfill_done)
                 .map(|folder| folder.id)
                 .collect::<Vec<_>>())
         })
@@ -2934,12 +2946,12 @@ async fn finish_email_sync(
     (remote_ids, listed): (HashSet<String>, u64),
     destroyed: Vec<String>,
     state: String,
-    full: bool,
+    scope: EmailSync,
 ) -> Result<()> {
     let account_id = config.id;
     let mail_history = config.settings.mail_history;
     let cutoff = mail_history.cutoff_ms_at(now_ms());
-    let unsynced = config.settings.unsynced_folders.clone();
+    let full = matches!(scope, EmailSync::Full { .. });
     let sends = ctx.jmap_sends.clone();
     let open_drafts = ctx.open_drafts.clone();
     let (thread_ids, stale_paths, left, stands) = ctx
@@ -2957,13 +2969,9 @@ async fn finish_email_sync(
                 &mut changed_threads,
                 &mut stale_paths,
             )?;
-            if full {
+            if let EmailSync::Full { left_out } = scope {
                 // Mail only in the folders this device leaves out keeps what
                 // it has, as the full sync didn't list it (#253).
-                let left_out = repo::folders::left_out(&tx, account_id, &unsynced)?
-                    .into_iter()
-                    .map(|folder| folder.id)
-                    .collect::<Vec<_>>();
                 let kept = repo::messages::only_in_folders(&tx, account_id, &left_out)?;
                 let sending = sends.under_way(&tx, account_id, listed)?;
                 let mut stmt = tx.prepare(
@@ -3153,7 +3161,7 @@ async fn list_attachments(
     let account_id = config.id;
     let limit = max_objects_in_get(c).min(ATTACHMENT_LISTING_EMAILS);
     // Nor for mail only in folders this device leaves out (#253).
-    let skip = left_out_ids(ctx, config).await?;
+    let skip = left_out_ids(ctx, account_id).await?;
     let queue = ctx
         .db
         .read(move |conn| {
@@ -3396,7 +3404,7 @@ async fn download_bodies(
     let since = config.settings.mail_history.cutoff_ms_at(now_ms());
     let limit = max_objects_in_get(c).min(BODY_DOWNLOAD_EMAILS);
     // Nor for mail only in folders this device leaves out (#253).
-    let skip = left_out_ids(ctx, config).await?;
+    let skip = left_out_ids(ctx, account_id).await?;
     let queue = ctx
         .db
         .read(move |conn| {

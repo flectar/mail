@@ -3835,7 +3835,7 @@ async fn a_history_changed_during_a_pass_is_synced_by_the_next_one() {
                 (ids.into_iter().collect(), ctx.jmap_sends.so_far()),
                 destroyed,
                 state,
-                false,
+                EmailSync::Changes,
             )
             .await
             .unwrap();
@@ -7146,6 +7146,7 @@ async fn leave_out_lists(ctx: &SyncCtx, config: &mut AccountConfig) {
         .await
         .unwrap();
     config.settings.unsynced_folders.insert("Lists".into());
+    crate::db::testutil::store_settings(&ctx.db, config).await;
 }
 
 /// `email` in `mailboxes` alone.
@@ -7275,6 +7276,7 @@ async fn a_folder_synced_again_catches_up_after_a_restart() {
     assert!(mock.calls("Email/query").is_empty());
 
     config.settings.unsynced_folders.clear();
+    crate::db::testutil::store_settings(&ctx.db, &config).await;
     // Its one message is unread, and only on the server so far.
     let only_there = async || {
         ctx.db
@@ -7301,6 +7303,139 @@ async fn a_folder_synced_again_catches_up_after_a_restart() {
     let queries = mock.calls("Email/query").len();
     pass(&config).await.unwrap();
     assert_eq!(mock.calls("Email/query").len(), queries);
+    mock.task.abort();
+}
+
+#[tokio::test]
+async fn a_renamed_mailbox_stays_hidden_and_out_of_the_same_full_sync() {
+    let (_dir, ctx, mut config) = fixture().await;
+    leave_out_lists(&ctx, &mut config).await;
+    kept_in_lists(&ctx, "kept").await;
+    config.settings.hidden_folders.insert("Lists".into());
+    crate::db::testutil::store_settings(&ctx.db, &config).await;
+    let mock = MockJmap {
+        mailboxes: vec![
+            mailbox("inbox-remote", "Inbox", Some("inbox")),
+            mailbox("lists-remote", "Groups", None),
+            mailbox("new", "Lists", None),
+        ],
+        emails: vec![
+            in_mailboxes(email("kept", "t0"), &["lists-remote"]),
+            in_mailboxes(email("excluded", "t1"), &["lists-remote"]),
+            in_mailboxes(email("included", "t2"), &["new"]),
+        ],
+        ..MockJmap::default()
+    }
+    .start()
+    .await;
+    sync_mailboxes(&ctx, 1, &mock.connected).await.unwrap();
+    let (hidden, synced) = ctx
+        .db
+        .read(|conn| {
+            let synced = synced_folders(conn, 1)?
+                .into_iter()
+                .filter_map(|folder| folder.jmap_id)
+                .collect::<HashSet<_>>();
+            Ok((repo::folders::hidden_ids(conn, Some(1))?, synced))
+        })
+        .await
+        .unwrap();
+    assert_eq!(hidden, [10].into());
+    // The worker still has the old name. Check the replacement while
+    // leaving the renamed mailbox out of the query and background downloads.
+    assert_eq!(config.settings.unsynced_folders, ["Lists".into()].into());
+    assert_eq!(synced, ["inbox-remote".into(), "new".into()].into());
+    assert_eq!(left_out_ids(&ctx, 1).await.unwrap(), [10]);
+    run_sync(&ctx, &config, &mock.connected).await.unwrap();
+    assert_eq!(stored_mail(&ctx).await, ["included", "kept"]);
+    assert_eq!(
+        mock.calls("Email/query")[0]["filter"],
+        json!({"inMailboxOtherThan": ["lists-remote"]})
+    );
+    mock.task.abort();
+}
+
+#[tokio::test]
+async fn a_new_mailbox_with_a_reused_name_shows_and_syncs() {
+    let (_dir, ctx, mut config) = fixture().await;
+    leave_out_lists(&ctx, &mut config).await;
+    config.settings.hidden_folders.insert("Lists".into());
+    crate::db::testutil::store_settings(&ctx.db, &config).await;
+    let mock = MockJmap {
+        mailboxes: vec![
+            mailbox("inbox-remote", "Inbox", Some("inbox")),
+            mailbox("new", "Lists", None),
+        ],
+        emails: vec![in_mailboxes(email("arrived", "t1"), &["new"])],
+        ..MockJmap::default()
+    }
+    .start()
+    .await;
+    // The first pass retires the old ID. The next frees the original name.
+    for path in ["Lists [new]", "Lists"] {
+        sync_mailboxes(&ctx, 1, &mock.connected).await.unwrap();
+        ctx.db
+            .read(move |conn| {
+                let new = repo::folders::by_jmap_id(conn, 1, "new")?.unwrap();
+                assert_ne!(new.id, 10);
+                assert_eq!(new.path, path);
+                let settings = repo::accounts::get_config(conn, 1)?.unwrap().settings;
+                assert!(settings.hidden_folders.is_empty());
+                assert!(settings.unsynced_folders.is_empty());
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+    run_sync(&ctx, &config, &mock.connected).await.unwrap();
+    assert_eq!(stored_mail(&ctx).await, ["arrived"]);
+    mock.task.abort();
+}
+
+#[tokio::test]
+async fn a_full_sync_keeps_mail_in_a_folder_renamed_after_the_query() {
+    let (_dir, ctx, mut config) = fixture().await;
+    leave_out_lists(&ctx, &mut config).await;
+    kept_in_lists(&ctx, "kept").await;
+    let mock = MockJmap {
+        mailboxes: vec![
+            mailbox("inbox-remote", "Inbox", Some("inbox")),
+            mailbox("lists-remote", "Groups", None),
+            mailbox("new", "Lists", None),
+        ],
+        emails: vec![in_mailboxes(email("kept", "t1"), &["lists-remote"])],
+        ..MockJmap::default()
+    }
+    .start()
+    .await;
+    let listed = ctx.jmap_sends.so_far();
+    let state = begin_full_sync(&ctx, 1, &mock.connected).await.unwrap();
+    let (ids, scope) = full_sync_ids(&ctx, &config, &mock.connected).await.unwrap();
+    assert!(ids.is_empty());
+    assert_eq!(
+        mock.calls("Email/query")[0]["filter"],
+        json!({"inMailboxOtherThan": ["lists-remote"]})
+    );
+
+    // Another listing brings in the rename while this pass is still running.
+    sync_mailboxes(&ctx, 1, &mock.connected).await.unwrap();
+    let path = ctx
+        .db
+        .read(|conn| Ok(repo::folders::get(conn, 10)?.unwrap().path))
+        .await
+        .unwrap();
+    assert_eq!(path, "Groups");
+    finish_email_sync(
+        &ctx,
+        &config,
+        (ids.into_iter().collect(), listed),
+        Vec::new(),
+        state,
+        scope,
+    )
+    .await
+    .unwrap();
+    assert_eq!(stored_mail(&ctx).await, ["kept"]);
     mock.task.abort();
 }
 
