@@ -551,8 +551,9 @@ pub(crate) async fn put_color(t: &dyn Transport, url: &str, color: &str) -> Resu
 ///
 /// When the copy changed on the server meanwhile, the next pull brings it
 /// and the change is written into that version when it is tried again. A
-/// copy without that occurrence any more, or gone from the server, has
-/// nothing to change.
+/// copy gone from the server has nothing to change. One without that
+/// occurrence any more fails here, unless a conflict copy has it (see
+/// [`super::gone_dates`]).
 pub(crate) async fn put_occurrence(
     db: &Db,
     t: &dyn Transport,
@@ -567,7 +568,7 @@ pub(crate) async fn put_occurrence(
     // server's since: either way it goes up as `applied` reads.
     let google = super::google_calendar_id(&calendar.url).is_some();
     let Some(body) = queued.applied(raw, &row.ical_uid, google) else {
-        return Ok(false);
+        return queued.gone();
     };
     let url = super::discovery::resolve(&calendar.url, href)?;
     let headers: Vec<(&str, &str)> = match row.etag.as_deref() {
@@ -968,6 +969,9 @@ async fn resolve_conflict(
                 &ics,
                 &master,
             )?;
+            if mine.is_some() {
+                super::gone_dates::kept_with_series(&tx, event_id)?;
+            }
             tx.commit()?;
             Ok(mine.is_some())
         })
@@ -3495,6 +3499,64 @@ mod tests {
             "{body}"
         );
         assert!(!body.contains("RECURRENCE-ID"), "{body}");
+    }
+
+    /// A series moved here with a date changed that waits, over which the
+    /// server's copy wins: the conflict copy of the series has that date too,
+    /// so it isn't kept a second time.
+    #[tokio::test]
+    async fn a_date_in_a_conflict_copy_of_its_series_is_kept_once() {
+        use crate::caldav::task::{OCCURRENCE_KIND, OccurrenceChange};
+        let (db, _dir) = seed_db().await;
+        let bus = EventBus::new();
+        let weekly = SERVER_COPY.replace("SEQUENCE:2\r\n", "SEQUENCE:2\r\nRRULE:FREQ=WEEKLY\r\n");
+        // Someone renamed it there meanwhile.
+        let renamed = weekly.replace("es:Revisión", "es:Revisión anual");
+        let there = server_copy(renamed, "\"w2\"");
+        let id = db
+            .write(move |c| {
+                let ev = parse_ics(&weekly).remove(0);
+                let href = "/cal/me/work/weekly.ics";
+                repo::calendar::upsert_remote(c, 1, 10, href, "\"w1\"", &weekly, &ev)?;
+                let id: i64 = c.query_row(
+                    "SELECT id FROM calendar_events WHERE ical_uid = 'kept@server'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                let queued = QueuedOccurrence {
+                    event_id: id,
+                    occurrence: ev.starts_at_ms + 7 * 86_400_000 + 3_600_000,
+                    change: Some(OccurrenceChange {
+                        summary: Some("Outside".into()),
+                        ..Default::default()
+                    }),
+                    at: 1,
+                    schedule: false,
+                };
+                let payload = serde_json::to_value(queued)?;
+                repo::actions::enqueue(c, 1, OCCURRENCE_KIND, None, None, &payload, None)?;
+                let mut args = edit(id);
+                args.starts_at = ev.starts_at_ms + 3_600_000;
+                repo::calendar::update_local_fields(c, &args, &[])?;
+                Ok(id)
+            })
+            .await
+            .unwrap();
+        let t = MockTransport::new(vec![put_answer(412), there]);
+        push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap();
+        assert!(!crate::caldav::gone_dates::keep(&db, &bus, 1).await.unwrap());
+        let (open, copies) = db
+            .read(move |c| {
+                let copies: i64 = c.query_row(
+                    "SELECT COUNT(*) FROM calendar_events WHERE calendar_id IS NULL",
+                    [],
+                    |r| r.get(0),
+                )?;
+                Ok((repo::actions::open_occurrences(c, id)?.len(), copies))
+            })
+            .await
+            .unwrap();
+        assert_eq!((open, copies), (0, 1));
     }
 
     #[tokio::test]

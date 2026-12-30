@@ -20,6 +20,7 @@ use crate::caldav::push::{build_put_body, keep_conflict_copy, push_failure};
 use crate::caldav::route::PendingPush;
 use crate::caldav::sync::Synced;
 use crate::caldav::task::{QueuedAcknowledgement, QueuedAnswer, QueuedOccurrence};
+use crate::calendar::edit::occurrence_read;
 use crate::calendar_mail::{Cancelled, OwedMail};
 use crate::db::Db;
 use crate::db::repo::{
@@ -939,7 +940,7 @@ pub(crate) async fn change_occurrence(
     };
     let current = current.ok_or_else(unreadable)?;
     let Some(copy) = queued.applied(&current, &row.ical_uid, false) else {
-        return Ok(false);
+        return queued.gone();
     };
     let server: Map<String, Value> = serde_json::from_str(&object)?;
     // Nothing changed on the server since `current`, so nothing conflicts.
@@ -1096,7 +1097,10 @@ fn give_dates_back(
     let Some(mut row) = repo::calendar::sync_row_for(tx, event_id)? else {
         return Ok(None);
     };
-    let Some(changed) = end_dates(tx, &mut row)? else {
+    let current = repo::jmap_calendars::row_events(tx, connection, event_id)?
+        .series
+        .and_then(|(_, _, current)| current);
+    let Some(changed) = end_dates(tx, &mut row, current.as_deref())?.changed else {
         return Ok(None);
     };
     // The copy of an edit of the series still to go up has the dates too,
@@ -1115,14 +1119,25 @@ fn give_dates_back(
 
 /// Ends the changes of the dates of the series `row`, and writes them into
 /// its copy there, which lacks one that failed once the server's copy came
-/// over it. A change whose date the series no longer has stays as it is, as
-/// nothing else would have what it says. Whether a date is changed by them,
-/// rather than only deleted, or None when none was written.
-fn end_dates(tx: &Connection, row: &mut SyncRow) -> Result<Option<bool>> {
+/// over it. A change whose date the series no longer has stays open, until
+/// the date is kept on its own (see [`crate::caldav::gone_dates`]).
+/// `current`: the server's copy, which says whether a deleted date is still
+/// there to come back.
+fn end_dates(tx: &Connection, row: &mut SyncRow, current: Option<&str>) -> Result<EndedDates> {
     let (ids, payloads): (Vec<_>, Vec<_>) = repo::actions::open_occurrences(tx, row.event.id)?
         .into_iter()
         .unzip();
     let dates = read_dates(payloads);
+    let there = |date: &QueuedOccurrence| {
+        current.is_none_or(|current| {
+            occurrence_read(current, &row.ical_uid, date.occurrence).is_some()
+        })
+    };
+    let gone: Vec<bool> = dates
+        .iter()
+        .map(|date| date.as_ref().is_some_and(|date| !there(date)))
+        .collect();
+    let mut any = false;
     // The last change of a date says whether it is there.
     let mut changed = HashMap::new();
     for (at, (id, date)) in ids.into_iter().zip(&dates).enumerate() {
@@ -1135,14 +1150,29 @@ fn end_dates(tx: &Connection, row: &mut SyncRow) -> Result<Option<bool>> {
                 .and_then(|raw| date.applied(raw, &row.ical_uid, false));
             if copy.is_some() {
                 row.ical_raw = copy;
-                changed.insert(date.occurrence, date.change.is_some());
+                if date.change.is_some() || !gone[at] {
+                    changed.insert(date.occurrence, date.change.is_some());
+                }
             } else if date.change.is_some() {
                 continue;
             }
         }
         repo::actions::set_state(tx, id, "done", None)?;
+        any = true;
     }
-    Ok((!changed.is_empty()).then(|| changed.into_values().any(|changed| changed)))
+    Ok(EndedDates {
+        any,
+        changed: (!changed.is_empty()).then(|| changed.into_values().any(|changed| changed)),
+    })
+}
+
+/// What became of the changes of a series' dates (see [`end_dates`]).
+struct EndedDates {
+    /// One ended.
+    any: bool,
+    /// Whether a date is changed by them, rather than only deleted. None when
+    /// the series has none of the dates.
+    changed: Option<bool>,
 }
 
 /// The queued changes of dates in `payloads`, None for one that can't be
@@ -1551,8 +1581,7 @@ fn origin_takes(server: &Map<String, Value>, patch: &Map<String, Value>) -> bool
 /// What the changes of dates of the series `event_id` that failed for good
 /// change of it together, now that the server has it as `server`, and as
 /// `current` in iCalendar: nothing once it has them already, or no longer has
-/// the dates they delete. None when that can't be told, or a changed date is
-/// gone from the series, as what was changed is nowhere else.
+/// their dates. None when that can't be told.
 fn failed_patch(
     conn: &Connection,
     event_id: i64,
@@ -1573,11 +1602,7 @@ fn failed_patch(
         if changed_again(date, &dates[at + 1..]) {
             continue;
         }
-        match date.applied(&copy, uid, false) {
-            Some(changed) => copy = changed,
-            None if date.change.is_some() => return Ok(None),
-            None => {}
-        }
+        copy = date.applied(&copy, uid, false).unwrap_or(copy);
     }
     Ok(match changes::edits(current, &copy, current, server, uid) {
         Ok(Edit::Patch(patch)) => Some(patch),
@@ -2476,10 +2501,11 @@ impl Source<'_> {
                             keep_conflict_copy(&tx, &push.row)?;
                             let event_id = push.row.event.id;
                             repo::jmap_calendars::take_server_copy(&tx, &connection, event_id)?;
+                            crate::caldav::gone_dates::kept_with_series(&tx, event_id)?;
                             conflicts.push((event_id, push.row.event.summary, true));
                         }
                         Outcome::MayNotChange(mut push) => {
-                            end_dates(&tx, &mut push.row)?;
+                            end_dates(&tx, &mut push.row, None)?;
                             keep_conflict_copy(&tx, &push.row)?;
                             let event_id = push.row.event.id;
                             repo::jmap_calendars::take_server_copy(&tx, &connection, event_id)?;
@@ -2540,9 +2566,13 @@ impl Source<'_> {
                     match failed_patch(&tx, event_id, &server, current.as_deref())? {
                         // They end without a word, like ones that wait.
                         Some(patch) if patch.is_empty() => {
-                            repo::actions::end_occurrences(&tx, event_id)?;
-                            repo::jmap_calendars::take_server_copy(&tx, &connection, event_id)?;
-                            settled = true;
+                            let Some(mut row) = repo::calendar::sync_row_for(&tx, event_id)? else {
+                                continue;
+                            };
+                            if end_dates(&tx, &mut row, current.as_deref())?.any {
+                                repo::jmap_calendars::take_server_copy(&tx, &connection, event_id)?;
+                                settled = true;
+                            }
                         }
                         patch
                             if !writable

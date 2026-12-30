@@ -11894,6 +11894,148 @@ async fn jmap_failed_changes_of_dates_a_moved_series_no_longer_has_stay() {
         assert!(overruled(&mut told).is_empty());
         assert_eq!(events_here(&ctx).await.len(), 2);
     }
+
+    // Then the date stays on its own, once, also in the read-only calendar.
+    for kept in [true, false] {
+        assert_eq!(keep_gone_dates(&ctx).await, kept);
+        let once = (standup, Some("Standup".to_owned()), true);
+        assert_eq!(
+            overruled(&mut told),
+            if kept { vec![once] } else { Vec::new() }
+        );
+        calendar_upload(&ctx, &mock, connection).await;
+        assert_eq!(told_in_settings(&ctx).await, None);
+        assert_eq!(
+            events_here(&ctx).await,
+            [
+                ("Lunch".to_owned(), true, false),
+                ("Standup".to_owned(), true, false),
+                ("Standup outside (conflict copy)".to_owned(), false, false),
+            ]
+        );
+    }
+    let copy = event_id(&ctx, "Standup outside (conflict copy)").await;
+    let copy = event_row(&ctx, copy).await;
+    assert_eq!((copy.event.starts_at, copy.event.rrule), (SECOND, None));
+    assert!(mock.calls("CalendarEvent/set").is_empty());
+    mock.task.abort();
+}
+
+/// What the account's calendar task does with the dates changed here that
+/// their series no longer have, between a sync and the changes of dates.
+async fn keep_gone_dates(ctx: &SyncCtx) -> bool {
+    crate::caldav::gone_dates::keep(&ctx.calendar_db, &ctx.bus, 1)
+        .await
+        .unwrap()
+}
+
+/// A date changed in a meeting someone else organizes, which moved before
+/// the change went up, stays on this device, and nobody gets mail for it. The
+/// other dates of the series give way as they would without it, and a
+/// deletion is told of only when the date is there again.
+#[tokio::test]
+async fn jmap_dates_a_moved_meeting_no_longer_has_are_kept_on_this_device() {
+    const SECOND: i64 = 1_798_444_800_000;
+    const THIRD: i64 = 1_799_049_600_000;
+    const HOUR: i64 = 3_600_000;
+    let (_dir, ctx, _config) = fixture().await;
+    let meeting = |id: &str, title: &str| {
+        let mut event = calendar_event(id, &["work"], title);
+        event["recurrenceRule"] = json!({"@type": "RecurrenceRule", "frequency": "weekly"});
+        event["isOrigin"] = json!(false);
+        event["organizerCalendarAddress"] = json!("mailto:boss@calendar.example");
+        event["participants"] = json!({
+            "p1": {
+                "@type": "Participant", "calendarAddress": "mailto:boss@calendar.example",
+                "roles": {"owner": true, "attendee": true}
+            },
+            "p2": {
+                "@type": "Participant", "calendarAddress": "mailto:me@test.dev",
+                "roles": {"attendee": true}, "participationStatus": "accepted"
+            }
+        });
+        event
+    };
+    let (server, calendars) = calendars_server(
+        vec![writable_calendar("work", "Work", 1)],
+        vec![meeting("e1", "Standup"), meeting("e2", "Lunch")],
+    );
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    let (standup, lunch) = (
+        event_id(&ctx, "Standup").await,
+        event_id(&ctx, "Lunch").await,
+    );
+    let mut told = ctx.bus.subscribe();
+    // It was at 8:00 when this one was changed. Tried before the date is
+    // kept, the change says that it is lost, and the deletion ends.
+    let dates = [
+        (SECOND - HOUR, Some("Standup outside")),
+        (THIRD - HOUR, None),
+    ];
+    let dates = change_dates(&ctx, standup, &dates).await;
+    for (date, lost) in dates.iter().zip([true, false]) {
+        let row = event_row(&ctx, standup).await;
+        let sent = super::super::calendars::change_occurrence(
+            &ctx.calendar_db,
+            &ctx.bus,
+            &mock.connected,
+            connection,
+            &row,
+            date,
+        )
+        .await;
+        assert_eq!(sent.is_err(), lost, "{sent:?}");
+    }
+    for kept in [true, false] {
+        assert_eq!(keep_gone_dates(&ctx).await, kept);
+        calendar_upload(&ctx, &mock, connection).await;
+    }
+    assert_eq!(
+        overruled(&mut told),
+        [(standup, Some("Standup".to_owned()), true)]
+    );
+    let copy = event_id(&ctx, "Standup outside (conflict copy)").await;
+    let copy = event_row(&ctx, copy).await;
+    assert_eq!(copy.event.starts_at, SECOND - HOUR);
+    assert_eq!((copy.event.account_id, copy.event.calendar_id), (0, None));
+    assert!(owed_mail(&ctx).await.is_empty());
+
+    // One gone date doesn't hold back another of its series.
+    let dates = [
+        (SECOND - HOUR, Some("Lunch outside")),
+        (THIRD, Some("Long lunch")),
+    ];
+    change_dates(&ctx, lunch, &dates).await;
+    dates_failed(&ctx, lunch).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    let given = (lunch, Some("Lunch".to_owned()), true);
+    assert_eq!(overruled(&mut told), std::slice::from_ref(&given));
+    let open = async || {
+        ctx.calendar_db
+            .read(move |conn| repo::actions::open_occurrences(conn, lunch))
+            .await
+            .unwrap()
+            .len()
+    };
+    assert_eq!(open().await, 1);
+    assert!(keep_gone_dates(&ctx).await);
+    assert_eq!(overruled(&mut told), [given]);
+    assert_eq!(open().await, 0);
+
+    // In a read-only calendar a deletion of a date that is gone undoes
+    // nothing, with a change of another gone one beside it.
+    let dates = [(SECOND - HOUR, Some("Lunch inside")), (THIRD - HOUR, None)];
+    change_dates(&ctx, lunch, &dates).await;
+    dates_failed(&ctx, lunch).await;
+    let mut read_only = jmap_calendar("work", "Work", 1);
+    read_only["myRights"] = json!({"mayReadItems": true});
+    calendars.lock().unwrap().put_calendar(read_only);
+    calendar_sync(&ctx, &mock, connection).await;
+    assert!(overruled(&mut told).is_empty());
+    assert_eq!(open().await, 1);
+    assert!(mock.calls("CalendarEvent/set").is_empty());
     mock.task.abort();
 }
 

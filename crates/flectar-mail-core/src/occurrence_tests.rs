@@ -604,3 +604,51 @@ async fn a_changed_date_of_an_import_is_kept_beside_the_event_the_server_has() {
         assert_eq!(starts(shown(&core, copy.unwrap()).await), kept, "{change}");
     }
 }
+
+/// A change of a date that failed for good moves along when the user moves
+/// the series here, as one that waits does, so its date isn't taken for one
+/// the server lost (#2052).
+#[tokio::test]
+async fn a_failed_change_of_a_date_follows_the_series_moved_here() {
+    let (_tmp, core) = core().await;
+    let id = made_here(&core, "/cal/planning.ics", planning("", "")).await;
+    let second = at(9, 9, 0);
+    core.update_event(planning_edit(
+        id,
+        second,
+        "Planning (long)",
+        second,
+        second + HOUR,
+    ))
+    .await
+    .unwrap();
+    core.calendar_db
+        .write(|conn| {
+            conn.execute("UPDATE pending_actions SET state = 'failed'", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    core.update_event(UpdateEventArgs {
+        occurrence: None,
+        ..planning_edit(id, second, "Planning", at(2, 10, 0), at(2, 11, 0))
+    })
+    .await
+    .unwrap();
+    let changes = queued(&core).await;
+    let (change, state) = &changes[0];
+    assert_eq!(
+        (change.occurrence, state.as_str()),
+        (second + HOUR, "failed")
+    );
+    // Its edit is up.
+    core.calendar_db
+        .write(|conn| {
+            conn.execute("UPDATE calendar_events SET dirty = 0", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let kept = caldav::gone_dates::keep(&core.calendar_db, &core.bus, 1).await;
+    assert!(!kept.unwrap());
+}

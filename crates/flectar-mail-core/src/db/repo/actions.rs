@@ -808,6 +808,9 @@ const FAILED_OCCURRENCE: &str = "a.kind = 'cal_occurrence' AND a.state = 'failed
           AND json_extract(newer.payload, '$.occurrence')
               = json_extract(a.payload, '$.occurrence'))";
 
+/// A change of an occurrence `a` that waits to go up or goes up now.
+const UNSENT_OCCURRENCE: &str = "a.kind = 'cal_occurrence' AND a.state IN ('pending', 'inflight')";
+
 /// The events of the calendars of the connection `connection_id` with a
 /// change of an occurrence that failed for good, while no other change of
 /// theirs waits to go up.
@@ -857,11 +860,38 @@ pub fn end_occurrences(conn: &Connection, event_id: i64) -> Result<()> {
 /// The changes to occurrences of event `event_id` that wait to go up or
 /// failed for good, by their ids and payloads, oldest first.
 pub fn open_occurrences(conn: &Connection, event_id: i64) -> Result<Vec<(i64, serde_json::Value)>> {
+    let open = format!("({UNSENT_OCCURRENCE}) OR ({FAILED_OCCURRENCE})");
+    occurrences_of(conn, event_id, &open)
+}
+
+/// As [`open_occurrences`], those only that wait to go up, or go up now.
+pub fn unsent_occurrences(
+    conn: &Connection,
+    event_id: i64,
+) -> Result<Vec<(i64, serde_json::Value)>> {
+    occurrences_of(conn, event_id, UNSENT_OCCURRENCE)
+}
+
+/// As [`open_occurrences`], without one that goes up now.
+pub fn resting_occurrences(
+    conn: &Connection,
+    event_id: i64,
+) -> Result<Vec<(i64, serde_json::Value)>> {
+    let resting =
+        format!("(a.kind = 'cal_occurrence' AND a.state = 'pending') OR ({FAILED_OCCURRENCE})");
+    occurrences_of(conn, event_id, &resting)
+}
+
+/// The changes `a` to occurrences of event `event_id` that are as `which`
+/// says.
+fn occurrences_of(
+    conn: &Connection,
+    event_id: i64,
+    which: &str,
+) -> Result<Vec<(i64, serde_json::Value)>> {
     let mut statement = conn.prepare(&format!(
         "SELECT a.id, a.payload FROM pending_actions a
-         WHERE json_extract(a.payload, '$.eventId') = ?1
-           AND ((a.kind = 'cal_occurrence' AND a.state IN ('pending', 'inflight'))
-                OR ({FAILED_OCCURRENCE}))
+         WHERE json_extract(a.payload, '$.eventId') = ?1 AND ({which})
          ORDER BY a.created_at ASC, a.id ASC"
     ))?;
     let changes = statement
@@ -873,6 +903,27 @@ pub fn open_occurrences(conn: &Connection, event_id: i64) -> Result<Vec<(i64, se
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(changes)
+}
+
+/// The series of the account with a change of an occurrence that waits to go
+/// up or failed for good, where the copy here says which occurrences the
+/// server's has: no edit of the series waits, and its calendar isn't
+/// Outlook's or Exchange's.
+pub fn events_with_open_occurrences(conn: &Connection, account_id: i64) -> Result<Vec<i64>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT DISTINCT e.id FROM pending_actions a
+         JOIN calendar_events e ON e.id = json_extract(a.payload, '$.eventId')
+         JOIN calendars c ON c.id = e.calendar_id
+         JOIN calendar_connections k ON k.id = c.connection_id
+         WHERE a.account_id = ?1 AND (({UNSENT_OCCURRENCE}) OR ({FAILED_OCCURRENCE}))
+           AND e.dirty = 0 AND e.deleted = 0 AND e.caldav_href IS NOT NULL
+           AND k.kind NOT IN ('microsoft', 'exchange')
+         ORDER BY e.id"
+    ))?;
+    let events = statement
+        .query_map([account_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(events)
 }
 
 /// The payloads of the account's changes to occurrences still to reach the

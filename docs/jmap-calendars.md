@@ -98,8 +98,15 @@ the one `primaryAccounts` names for `urn:ietf:params:jmap:calendars`
 - A notice in the window names each event whose server's version won over a
   change or deletion made here, and says whether the change stays in a copy.
   From three events on it gives their number. It stays until the user closes
-  it. A failed change of a date the series no longer has stays failed, with its
-  message in Settings, as nothing else has what it says.
+  it.
+- A series may no longer have a date changed here, as when its organizer moved
+  it meanwhile. No server takes such a change, whether it waited or had failed
+  before, so the date stays in a conflict copy of its own, an event made from
+  the series as it reads now with the change on top. It is made after a pull,
+  over CalDAV too. A deleted date that is gone ends without a word. When a
+  series of whole days got a time, or the other way round, the change stays
+  failed with its message in Settings, as the series doesn't say any more how
+  long the date was or on which day.
 - An event deleted here that the server changed since stays, as the server has
   it, and one also in calendars that don't sync here only leaves those that
   do. An edit of an event the server deleted meanwhile goes up as a new one.

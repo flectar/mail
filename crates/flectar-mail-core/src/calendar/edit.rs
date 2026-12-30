@@ -538,6 +538,43 @@ fn occurrence_at(
     Some(master + 1)
 }
 
+/// `raw`, a copy of the repeating event `uid` that no longer has the
+/// occurrence `original` names, with a VEVENT for it all the same, made from
+/// the series' at `stamp_ms`. `whole_day`: it was one as the series had it
+/// then. None when the series is the other now, as its length and the day it
+/// was on in the series' time zone aren't known.
+pub(crate) fn with_lost_occurrence(
+    raw: &str,
+    uid: &str,
+    original: i64,
+    whole_day: bool,
+    stamp_ms: i64,
+) -> Option<String> {
+    let mut parts = CalendarParts::parse(raw);
+    let master = series_index(&parts, uid)?;
+    let series = read_alone(&parts, master, false).filter(|now| now.all_day == whole_day)?;
+    let own = occurrence_component(&parts.components[master], &series, original, stamp_ms);
+    parts.components.insert(master + 1, own);
+    Some(parts.render())
+}
+
+/// The occurrence `original` names of the repeating event `uid` in `raw`,
+/// which has a VEVENT of its own there, as an event that doesn't repeat.
+pub(crate) fn occurrence_alone(raw: &str, uid: &str, original: i64) -> Option<String> {
+    let mut parts = CalendarParts::parse(raw);
+    let zones = parts.zones();
+    let index = occurrence_index(&parts, &zones, uid, original)?;
+    let mut own = parts.components.swap_remove(index);
+    own.lines
+        .retain(|line| !property_is(line, &["RECURRENCE-ID"]));
+    parts
+        .components
+        .retain(|component| component.kind != "VEVENT");
+    parts.components.push(own);
+    as_stored(&mut parts);
+    Some(parts.render())
+}
+
 /// `raw`, the server's copy of the repeating event `uid`, without the
 /// occurrence `original` names (its start in the series): the series leaves
 /// it out (EXDATE, RFC 5545 §3.8.5.1), written as the series writes its
