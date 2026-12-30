@@ -11323,6 +11323,201 @@ async fn jmap_changes_to_a_calendar_turned_read_only_give_way_to_the_servers() {
     mock.task.abort();
 }
 
+/// Queues changes of dates of the series `id`, as the editor does: each date
+/// with its new title, or none for a deleted one. Returns them as they go up.
+async fn change_dates(
+    ctx: &SyncCtx,
+    id: i64,
+    dates: &[(i64, Option<&str>)],
+) -> Vec<crate::caldav::task::QueuedOccurrence> {
+    use crate::caldav::task::{
+        OCCURRENCE_KIND, OccurrenceChange, QueuedOccurrence, keep_waiting_occurrences,
+    };
+    let changes = dates
+        .iter()
+        .map(|(occurrence, title)| QueuedOccurrence {
+            event_id: id,
+            occurrence: *occurrence,
+            change: title.map(|title| OccurrenceChange {
+                summary: Some(title.to_owned()),
+                ..OccurrenceChange::default()
+            }),
+            at: 1_797_000_000_000,
+            schedule: false,
+        })
+        .collect::<Vec<_>>();
+    let queued = changes.clone();
+    ctx.calendar_db
+        .write(move |conn| {
+            for change in &queued {
+                let payload = serde_json::to_value(change)?;
+                repo::actions::enqueue(conn, 1, OCCURRENCE_KIND, None, None, &payload, None)?;
+            }
+            keep_waiting_occurrences(conn, 1).map(|_| ())
+        })
+        .await
+        .unwrap();
+    changes
+}
+
+/// Sends the changes `dates` of one series after a sync, as the account's
+/// calendar task does. Whether each changed anything here.
+async fn send_dates(
+    ctx: &SyncCtx,
+    mock: &Mock,
+    connection: i64,
+    dates: &[crate::caldav::task::QueuedOccurrence],
+) -> Vec<bool> {
+    ctx.calendar_db
+        .write(|conn| crate::caldav::task::keep_waiting_occurrences(conn, 1).map(|_| ()))
+        .await
+        .unwrap();
+    let mut changed = Vec::new();
+    for date in dates {
+        let row = event_row(ctx, date.event_id).await;
+        let sent = super::super::calendars::change_occurrence(
+            &ctx.calendar_db,
+            &ctx.bus,
+            &mock.connected,
+            connection,
+            &row,
+            date,
+        );
+        changed.push(sent.await.unwrap());
+    }
+    changed
+}
+
+#[tokio::test]
+async fn jmap_dates_changed_in_a_calendar_turned_read_only_give_way_to_the_servers() {
+    // The second and the third week's, at 9:00 in Madrid.
+    const SECOND: i64 = 1_798_444_800_000;
+    const THIRD: i64 = 1_799_049_600_000;
+    let (_dir, ctx, _config) = fixture().await;
+    let work = writable_calendar("work", "Work", 1);
+    let series = |id: &str, title: &str| {
+        let mut event = calendar_event(id, &["work"], title);
+        event["recurrenceRule"] = json!({"@type": "RecurrenceRule", "frequency": "weekly"});
+        event
+    };
+    let (server, calendars) = calendars_server(
+        vec![work.clone()],
+        vec![
+            series("e1", "Standup"),
+            series("e2", "Lunch"),
+            series("e3", "Review"),
+            series("e4", "Choir"),
+        ],
+    );
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    let mut told = ctx.bus.subscribe();
+    let (standup, lunch) = (
+        event_id(&ctx, "Standup").await,
+        event_id(&ctx, "Lunch").await,
+    );
+    let (review, choir) = (
+        event_id(&ctx, "Review").await,
+        event_id(&ctx, "Choir").await,
+    );
+    // Changed dates, deleted dates, and dates of a series that was edited or
+    // deleted as well.
+    let changed = [
+        (SECOND, Some("Standup outside")),
+        (THIRD, Some("Standup online")),
+    ];
+    let standups = change_dates(&ctx, standup, &changed).await;
+    let lunches = change_dates(&ctx, lunch, &[(SECOND, None), (THIRD, None)]).await;
+    let reviews = change_dates(&ctx, review, &[(SECOND, Some("Long review"))]).await;
+    retitle(&ctx, "Review", "Code review").await;
+    let choirs = change_dates(&ctx, choir, &[(SECOND, Some("Concert"))]).await;
+    delete_here(&ctx, choir, false).await;
+    // One that the server turned down for good before.
+    let id = ctx
+        .calendar_db
+        .write(move |conn| {
+            let payload = json!({"eventId": lunch, "occurrence": SECOND, "at": 1});
+            let kind = crate::caldav::task::OCCURRENCE_KIND;
+            let id = repo::actions::enqueue(conn, 1, kind, None, None, &payload, None)?;
+            repo::actions::set_state(conn, id, "failed", Some("read-only"))?;
+            Ok(id)
+        })
+        .await
+        .unwrap();
+
+    let mut read_only = work;
+    read_only["myRights"] = json!({"mayReadItems": true, "mayUpdatePrivate": true});
+    calendars.lock().unwrap().put_calendar(read_only);
+    calendar_upload(&ctx, &mock, connection).await;
+    // The first date of a series takes the others along, so there is one
+    // copy of it. The edited and the deleted series are settled by then.
+    assert_eq!(
+        send_dates(&ctx, &mock, connection, &standups).await,
+        [true, false]
+    );
+    assert_eq!(
+        send_dates(&ctx, &mock, connection, &lunches).await,
+        [true, false]
+    );
+    assert_eq!(send_dates(&ctx, &mock, connection, &reviews).await, [false]);
+    assert_eq!(send_dates(&ctx, &mock, connection, &choirs).await, [false]);
+    assert!(mock.calls("CalendarEvent/set").is_empty());
+    assert_eq!(
+        events_here(&ctx).await,
+        [
+            ("Choir".to_owned(), true, false),
+            ("Code review (conflict copy)".to_owned(), false, false),
+            ("Lunch".to_owned(), true, false),
+            ("Review".to_owned(), true, false),
+            ("Standup".to_owned(), true, false),
+            ("Standup (conflict copy)".to_owned(), false, false),
+        ]
+    );
+    assert_eq!(
+        conflicts_told(&mut told),
+        [
+            (review, Some("Code review".to_owned())),
+            (standup, Some("Standup".to_owned())),
+        ]
+    );
+    // The copies have the changed dates, and the server's series none.
+    let copy = async |title| {
+        let id = event_id(&ctx, title).await;
+        event_row(&ctx, id).await.ical_raw.unwrap()
+    };
+    let kept = copy("Standup (conflict copy)").await;
+    assert!(kept.contains("SUMMARY:Standup outside") && kept.contains("SUMMARY:Standup online"));
+    assert!(
+        copy("Code review (conflict copy)")
+            .await
+            .contains("SUMMARY:Long review")
+    );
+    for title in ["Standup", "Lunch", "Review", "Choir"] {
+        let shown = copy(title).await;
+        assert!(
+            !shown.contains("RECURRENCE-ID") && !shown.contains("EXDATE"),
+            "{shown}"
+        );
+    }
+    // Nothing waits, and Settings has nothing left to say.
+    let (waiting, failed, connections) = ctx
+        .calendar_db
+        .read(move |conn| {
+            Ok((
+                repo::actions::waiting_occurrences(conn, 1)?,
+                repo::actions::get(conn, id)?.unwrap().state,
+                repo::caldav::list_connections(conn)?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert!(waiting.is_empty(), "{waiting:?}");
+    assert_eq!(failed, "done");
+    assert_eq!(connections[0].last_error, None);
+    mock.task.abort();
+}
+
 #[tokio::test]
 async fn jmap_events_made_in_a_calendar_turned_read_only_wait_for_it() {
     let (_dir, ctx, _config) = fixture().await;

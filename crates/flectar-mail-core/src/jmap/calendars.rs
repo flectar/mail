@@ -902,6 +902,9 @@ fn may_create_calendars(c: &ConnectedClient, remote: &str) -> bool {
 /// the change goes without, and this app mails them the updated meeting
 /// (see [`crate::calendar_mail`]). It mails nothing of an occurrence
 /// deleted, as when no server tells the guests.
+///
+/// Where the user may not change it, as in a calendar that turned read-only
+/// since, the series gives way to the server's (see [`dates_give_way`]).
 pub(crate) async fn change_occurrence(
     db: &Db,
     bus: &EventBus,
@@ -912,13 +915,14 @@ pub(crate) async fn change_occurrence(
 ) -> Result<bool> {
     let remote = remote_account(c).ok_or_else(not_offered)?;
     let event_id = row.event.id;
-    let (connection, events) = db
+    let (connection, events, known) = db
         .read(move |conn| {
             let Some(connection) = repo::jmap_calendars::get(conn, connection_id)? else {
-                return Ok((None, RowEvents::default()));
+                return Ok((None, RowEvents::default(), HashMap::new()));
             };
             let events = repo::jmap_calendars::row_events(conn, &connection, event_id)?;
-            Ok((Some(connection), events))
+            let known = repo::jmap_calendars::calendars(conn, connection_id)?;
+            Ok((Some(connection), events, known))
         })
         .await?;
     let Some((connection, state)) = connection.and_then(|connection| {
@@ -944,6 +948,9 @@ pub(crate) async fn change_occurrence(
     };
     if patch.is_empty() {
         return Ok(false);
+    }
+    if !rights_take(&server, &patch, &known) {
+        return dates_give_way(db, bus, connection, event_id).await;
     }
     if !origin_takes(&server, &patch) {
         return Err(CoreError::Jmap(NOT_ORIGIN.into()));
@@ -1025,6 +1032,49 @@ pub(crate) async fn change_occurrence(
     }
     read_back(db, c, &remote, connection, "a changed occurrence").await?;
     Ok(true)
+}
+
+/// Gives the series `event_id` the server's copy back over the changes of
+/// its dates that wait to go up, as the user may not change them there any
+/// more and couldn't take them back here: the server would refuse them every
+/// time. Changed dates stay in a copy of the series that only this device
+/// has (see [`keep_conflict_copy`]), one for all of them, and deleted ones
+/// come back. Whether that changed anything: not once another date did it.
+async fn dates_give_way(
+    db: &Db,
+    bus: &EventBus,
+    connection: JmapConnection,
+    event_id: i64,
+) -> Result<bool> {
+    let (gave_way, conflict) = db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            let Some(row) = repo::calendar::sync_row_for(&tx, event_id)? else {
+                return Ok((false, None));
+            };
+            let waited = repo::actions::end_occurrences(&tx, event_id)?;
+            if waited.is_empty() {
+                return Ok((false, None));
+            }
+            // The copy of an edit of the series still to go up has the
+            // dates too, and that edit has no way there either.
+            let edited = repo::jmap_calendars::pending_row(&tx, &connection, event_id)?.is_some()
+                || waited.iter().any(|queued| !queued["change"].is_null());
+            if edited {
+                keep_conflict_copy(&tx, &row)?;
+            }
+            repo::jmap_calendars::take_server_copy(&tx, &connection, event_id)?;
+            tx.commit()?;
+            Ok((true, edited.then_some(row.event.summary)))
+        })
+        .await?;
+    if gave_way {
+        tracing::warn!(event_id, "the calendar of changed dates is read-only");
+    }
+    if let Some(summary) = conflict {
+        bus.emit(CoreEvent::CalendarConflict { event_id, summary });
+    }
+    Ok(gave_way)
 }
 
 /// Reads back the event a change just went to, `what`, with the state the
@@ -1479,12 +1529,19 @@ enum Outcome {
     Lost(String),
     /// The event deleted here stays, as the server has it: the server
     /// changed it since, it is also in calendars this app can't take it out
-    /// of, or its calendar turned read-only.
+    /// of.
     Restored(i64),
-    /// The server changed what an edit here changes, or the user may not
-    /// change it there: the server's copy wins, and the edit stays as an
+    /// The event deleted here stays too, as its calendar turned read-only.
+    /// The changes of its dates made before that go.
+    MayNotDelete(i64),
+    /// The server changed what an edit here changes, or lets only the
+    /// organizer change it: the server's copy wins, and the edit stays as an
     /// event of its own (see [`keep_conflict_copy`]).
     Conflict(PendingPush),
+    /// The user may not write to a calendar of the event any more: as with
+    /// a conflict, and the changes of its dates stay in the same copy, as they
+    /// can't go up either (see [`dates_give_way`]).
+    MayNotChange(PendingPush),
     /// The server refused the change, which goes again next time.
     Refused(PendingPush, String),
     /// The server took a change without telling the meeting's people of
@@ -1590,6 +1647,11 @@ fn sending_of(
         if events.ids.is_empty() {
             return Plan::Record(Outcome::Destroyed(row.event.id));
         }
+        // Its calendar may have turned read-only since the deletion. The
+        // user can't take it back there, so the event comes back.
+        if !all_writable(home, known) {
+            return Plan::Record(Outcome::MayNotDelete(row.event.id));
+        }
         let changed = match (&base, &events.ical) {
             (Some(base), Some(current)) => {
                 changes::changed(base, &with_waiting(current)).unwrap_or(false)
@@ -1627,15 +1689,6 @@ fn sending_of(
             .series
             .as_ref()
             .and_then(|(_, object, _)| serde_json::from_str::<Map<String, Value>>(object).ok());
-        // A calendar may have turned read-only since the deletion. The user
-        // can't take it back there, so the event comes back.
-        let ids = match &server {
-            Some(server) if leave.is_empty() => calendar_ids(server),
-            _ => home.to_vec(),
-        };
-        if !all_writable(&ids, known) {
-            return Plan::Record(Outcome::Restored(row.event.id));
-        }
         let kind = SendKind::Delete { destroy, leave };
         return Plan::Send(Sending {
             schedule: schedules(row, &kind, server.as_ref()),
@@ -1705,7 +1758,7 @@ fn sending_of(
                 event_id = row.event.id,
                 "the calendar of an edited event is read-only"
             );
-            Plan::Record(Outcome::Conflict(push))
+            Plan::Record(Outcome::MayNotChange(push))
         }
         Ok(Edit::Patch(patch)) if origin_takes(&server, &patch) => {
             let kind = SendKind::Update { remote_id, patch };
@@ -1723,6 +1776,9 @@ fn sending_of(
                 "the server lets only the organizer change this meeting"
             );
             Plan::Record(Outcome::Conflict(push))
+        }
+        Ok(Edit::Conflict) if !all_writable(&calendar_ids(&server), known) => {
+            Plan::Record(Outcome::MayNotChange(push))
         }
         Ok(Edit::Conflict) => Plan::Record(Outcome::Conflict(push)),
         Err(error) => Plan::Record(Outcome::Refused(push, error.to_string())),
@@ -2279,9 +2335,20 @@ impl Source<'_> {
                         Outcome::Restored(event_id) => {
                             repo::jmap_calendars::take_server_copy(&tx, &connection, event_id)?;
                         }
+                        Outcome::MayNotDelete(event_id) => {
+                            repo::actions::end_occurrences(&tx, event_id)?;
+                            repo::jmap_calendars::take_server_copy(&tx, &connection, event_id)?;
+                        }
                         Outcome::Conflict(push) => {
                             keep_conflict_copy(&tx, &push.row)?;
                             let event_id = push.row.event.id;
+                            repo::jmap_calendars::take_server_copy(&tx, &connection, event_id)?;
+                            conflicts.push((event_id, push.row.event.summary));
+                        }
+                        Outcome::MayNotChange(push) => {
+                            keep_conflict_copy(&tx, &push.row)?;
+                            let event_id = push.row.event.id;
+                            repo::actions::end_occurrences(&tx, event_id)?;
                             repo::jmap_calendars::take_server_copy(&tx, &connection, event_id)?;
                             conflicts.push((event_id, push.row.event.summary));
                         }

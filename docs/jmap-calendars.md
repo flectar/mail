@@ -87,7 +87,9 @@ the one `primaryAccounts` names for `urn:ietf:params:jmap:calendars`
 - A calendar may turn read-only while a change made here waits. An event takes
   a change only when `myRights` allow it in each calendar it is in, so an edit
   they don't allow becomes a conflict copy too, and a deleted event comes back.
-  Neither is sent, as the server would refuse it every time. A new event goes
+  Neither is sent, as the server would refuse it every time. The changed dates of
+  a series follow the same rule. They stay in one copy of the series, deleted
+  dates come back, and the changes stop waiting. A new event goes
   to the account's default calendar when that takes events, and waits
   otherwise. The sync that finds it out says so on the calendar row in
   Settings.

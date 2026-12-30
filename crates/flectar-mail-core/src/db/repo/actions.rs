@@ -797,6 +797,35 @@ pub fn take_waiting_occurrences(
     Ok(payloads)
 }
 
+/// End every change to occurrences of event `event_id`, those a server
+/// turned down before too, as the event takes its server's copy back.
+/// Returns the payloads of those that were still to reach the server.
+pub fn end_occurrences(conn: &Connection, event_id: i64) -> Result<Vec<serde_json::Value>> {
+    let mut statement = conn.prepare(
+        "SELECT id, payload, state <> 'failed' FROM pending_actions
+         WHERE kind = 'cal_occurrence' AND state IN ('pending', 'inflight', 'failed')
+           AND json_extract(payload, '$.eventId') = ?1
+         ORDER BY created_at ASC, id ASC",
+    )?;
+    let changes = statement
+        .query_map([event_id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                parse_json_column(&row.get::<_, String>(1)?, 1)?,
+                row.get::<_, bool>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut waited = Vec::new();
+    for (id, payload, waiting) in changes {
+        set_state(conn, id, "done", None)?;
+        if waiting {
+            waited.push(payload);
+        }
+    }
+    Ok(waited)
+}
+
 /// The payloads of the account's changes to occurrences still to reach the
 /// server, waiting or being tried, oldest first.
 pub fn waiting_occurrences(conn: &Connection, account_id: i64) -> Result<Vec<serde_json::Value>> {
