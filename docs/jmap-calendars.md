@@ -107,10 +107,11 @@ the one `primaryAccounts` names for `urn:ietf:params:jmap:calendars`
   series of whole days got a time, or the other way round, the change stays
   failed with its message in Settings, as the series doesn't say any more how
   long the date was or on which day.
-- When the server deleted a whole series, its dates changed here stay the same
-  way, each in a copy of its own made as the pull takes the series away, over
-  CalDAV and from Outlook too. A notice of its own names the series. Nothing
-  stays of a series that was deleted here.
+- When the server deleted a whole series, or moved it to a calendar that
+  doesn't show here, its dates changed here stay the same way, each in a copy
+  of its own made as the pull takes the series away, over CalDAV and from
+  Outlook too. A notice of its own names the series. Nothing stays of a series
+  that was deleted here.
 - An event deleted here that the server changed since stays, as the server has
   it, and one also in calendars that don't sync here only leaves those that
   do. An edit of an event the server deleted meanwhile goes up as a new one.

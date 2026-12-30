@@ -432,7 +432,8 @@ fn a_message_that_may_be_out_is_told_of_until_closed() {
             Ok(())
         }))
         .unwrap();
-    let rest = "may already have been sent. If you send it again, it may arrive twice. Your draft is kept.";
+    let rest =
+        "may already have been sent. If you send it again, it may arrive twice. Your draft is kept.";
     let plans = Some((format!("“{{}}” {rest}"), "Plans".to_owned()));
     let unnamed = Some((format!("This message {rest}"), String::new()));
     sends_uncertain(app);
@@ -634,7 +635,7 @@ fn events_the_server_overruled_are_told_of_until_closed() {
     let said = || {
         let message = notice.get_message();
         let says = |part: &str| message.key.contains(part);
-        let outcome = match (says("deleted on the calendar server"), says("is back.")) {
+        let outcome = match (says("removed from"), says("is back.")) {
             (true, false) => Deleted,
             (false, true) => Restored,
             _ => Kept,

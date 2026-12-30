@@ -12298,41 +12298,44 @@ async fn jmap_dates_a_moved_meeting_no_longer_has_are_kept_on_this_device() {
 }
 
 /// The changed dates of a series that its server destroyed stay on this
-/// device, whether the server says so or a listing doesn't have it any more
-/// (#2059).
+/// device, whether the server says so or a listing doesn't have it any more,
+/// and so do those of one moved to a calendar that doesn't show here (#2059).
 #[tokio::test]
 async fn jmap_dates_of_a_destroyed_series_are_kept_on_this_device() {
+    use crate::caldav::gone_dates;
     const SECOND: i64 = 1_798_444_800_000;
     const THIRD: i64 = 1_799_049_600_000;
-    for listed in [false, true] {
+    for way in ["destroyed", "listed", "moved"] {
         let (_dir, ctx, _config) = fixture().await;
         let mut event = calendar_event("e1", &["work"], "Standup");
         event["recurrenceRule"] = json!({"@type": "RecurrenceRule", "frequency": "weekly"});
-        let (server, calendars) =
-            calendars_server(vec![writable_calendar("work", "Work", 1)], vec![event]);
+        let mut hidden = writable_calendar("hidden", "Hidden", 2);
+        hidden["isSubscribed"] = json!(false);
+        let (server, calendars) = calendars_server(
+            vec![writable_calendar("work", "Work", 1), hidden],
+            vec![event.clone()],
+        );
         let mock = server.start().await;
         let connection = calendars_offered(&ctx, &mock).await;
         calendar_sync(&ctx, &mock, connection).await;
         let standup = event_id(&ctx, "Standup").await;
         let dates = [(SECOND, Some("Standup outside")), (THIRD, None)];
         let dates = change_dates(&ctx, standup, &dates).await;
-        calendars.lock().unwrap().destroy_event("e1");
-        // Tried before a pull knows, the change waits.
-        let row = event_row(&ctx, standup).await;
-        let sent = super::super::calendars::change_occurrence(
-            &ctx.calendar_db,
-            &ctx.bus,
-            &mock.connected,
-            connection,
-            &row,
-            &dates[0],
-        )
-        .await;
-        assert!(
-            matches!(sent, Err(crate::error::CoreError::Offline)),
-            "{sent:?}"
-        );
-        if listed {
+        if way == "moved" {
+            event["calendarIds"] = json!({"hidden": true});
+            calendars.lock().unwrap().put_event(event);
+        } else {
+            // The server doesn't have it, before its changes say so.
+            let held = |event: &Value| event["id"] != "e1";
+            calendars.lock().unwrap().events.retain(held);
+            let sent = send_date(&ctx, &mock, connection, &dates[0]).await;
+            assert_eq!(sent, Err(gone_dates::SERIES_GONE.to_owned()));
+            // Once they do, the change waits for the pull.
+            calendars.lock().unwrap().destroy_event("e1");
+            let sent = send_date(&ctx, &mock, connection, &dates[0]).await;
+            assert_eq!(sent, Err(crate::error::CoreError::Offline.to_string()));
+        }
+        if way == "listed" {
             ctx.calendar_db
                 .write(move |conn| repo::jmap_calendars::set_event_state(conn, connection, None))
                 .await
@@ -12349,7 +12352,7 @@ async fn jmap_dates_of_a_destroyed_series_are_kept_on_this_device() {
                 }
             }
             let expected = once.then(|| (standup, Some("Standup".to_owned())));
-            assert_eq!(deleted, Vec::from_iter(expected), "listed: {listed}");
+            assert_eq!(deleted, Vec::from_iter(expected), "{way}");
         }
         let (events, open) = ctx
             .calendar_db
@@ -12367,6 +12370,59 @@ async fn jmap_dates_of_a_destroyed_series_are_kept_on_this_device() {
         assert!(open.is_empty(), "{open:?}");
         mock.task.abort();
     }
+}
+
+/// Where the server has only single dates of a series left, as when someone
+/// was taken off the series, a changed date says that it is lost.
+#[tokio::test]
+async fn jmap_dates_changed_say_so_when_only_single_dates_are_left() {
+    const SECOND: i64 = 1_798_444_800_000;
+    const THIRD: i64 = 1_799_049_600_000;
+    let (_dir, ctx, _config) = fixture().await;
+    let mut event = calendar_event("e1", &["work"], "Standup");
+    event["recurrenceRule"] = json!({"@type": "RecurrenceRule", "frequency": "weekly"});
+    let work = writable_calendar("work", "Work", 1);
+    let (server, calendars) = calendars_server(vec![work], vec![event]);
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    let standup = event_id(&ctx, "Standup").await;
+    let dates = [(SECOND, None), (THIRD, Some("Standup outside"))];
+    let dates = change_dates(&ctx, standup, &dates).await;
+    let mut single = calendar_event("o1", &["work"], "Standup");
+    single["uid"] = json!("e1@calendar.example");
+    single["start"] = json!("2026-12-28T09:00:00");
+    single["recurrenceId"] = json!("2026-12-28T09:00:00");
+    single["recurrenceIdTimeZone"] = json!("Europe/Madrid");
+    calendars.lock().unwrap().destroy_event("e1");
+    calendars.lock().unwrap().put_event(single);
+    calendar_sync(&ctx, &mock, connection).await;
+    let deleted = send_date(&ctx, &mock, connection, &dates[0]).await;
+    assert_eq!(deleted, Ok(false));
+    let changed = send_date(&ctx, &mock, connection, &dates[1]).await;
+    let gone = crate::caldav::gone_dates::GONE;
+    assert_eq!(changed, Err(gone.to_owned()));
+    mock.task.abort();
+}
+
+/// What comes of a changed date as it goes up, with the error's words.
+async fn send_date(
+    ctx: &SyncCtx,
+    mock: &Mock,
+    connection: i64,
+    date: &crate::caldav::task::QueuedOccurrence,
+) -> std::result::Result<bool, String> {
+    let row = event_row(ctx, date.event_id).await;
+    super::super::calendars::change_occurrence(
+        &ctx.calendar_db,
+        &ctx.bus,
+        &mock.connected,
+        connection,
+        &row,
+        date,
+    )
+    .await
+    .map_err(|error| error.to_string())
 }
 
 /// A date deleted and then changed again, once it was back, is a changed one.

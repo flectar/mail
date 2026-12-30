@@ -839,6 +839,11 @@ const FAILED_OCCURRENCE: &str = "a.kind = 'cal_occurrence' AND a.state = 'failed
 /// A change of an occurrence `a` that waits to go up or goes up now.
 const UNSENT_OCCURRENCE: &str = "a.kind = 'cal_occurrence' AND a.state IN ('pending', 'inflight')";
 
+/// A change of an occurrence `a` that waits to go up or failed for good.
+pub(super) fn open_occurrence() -> String {
+    format!("(({UNSENT_OCCURRENCE}) OR ({FAILED_OCCURRENCE}))")
+}
+
 /// The events of the calendars of the connection `connection_id` with a
 /// change of an occurrence that failed for good, while no other change of
 /// theirs waits to go up.
@@ -888,8 +893,7 @@ pub fn end_occurrences(conn: &Connection, event_id: i64) -> Result<()> {
 /// The changes to occurrences of event `event_id` that wait to go up or
 /// failed for good, by their ids and payloads, oldest first.
 pub fn open_occurrences(conn: &Connection, event_id: i64) -> Result<Vec<(i64, serde_json::Value)>> {
-    let open = format!("({UNSENT_OCCURRENCE}) OR ({FAILED_OCCURRENCE})");
-    occurrences_of(conn, event_id, &open)
+    occurrences_of(conn, event_id, &open_occurrence())
 }
 
 /// As [`open_occurrences`], those only that wait to go up, or go up now.

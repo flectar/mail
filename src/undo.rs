@@ -528,7 +528,7 @@ fn overruled_many_message(count: usize, outcome: Overruling) -> UiMessage {
             count,
         ),
         Overruling::Deleted => UiMessage::detail(
-            "{} events were deleted on the calendar server. Your changes are in copies on this device.",
+            "{} events were removed from their calendars on the server. Your changes are in copies on this device.",
             count,
         ),
     }
@@ -551,7 +551,7 @@ fn overruled_message(app: &AppWindow, title: &str, outcome: Overruling) -> UiMes
             shown,
         ),
         Overruling::Deleted => UiMessage::detail(
-            "“{}” was deleted on the calendar server. Your change is in a copy on this device.",
+            "“{}” was removed from its calendar on the server. Your change is in a copy on this device.",
             shown,
         ),
     }
