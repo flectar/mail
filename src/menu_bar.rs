@@ -18,7 +18,12 @@ mod native;
 pub(crate) use native::{connect, install, reload, sections_changed};
 
 fn hidden(app: &AppWindow, id: &str) -> bool {
-    id == "view:contacts" && !app.global::<SectionsUi>().get_contacts()
+    let sections = app.global::<SectionsUi>();
+    match id {
+        "view:calendar" => !sections.get_calendar(),
+        "view:contacts" => !sections.get_contacts(),
+        _ => false,
+    }
 }
 
 /// The app's window in front, which the menus act on.

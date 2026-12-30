@@ -532,6 +532,41 @@ fn written(folder: &std::path::Path) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn starting_with_calendar_hidden_keeps_subscriptions_until_sync_resumes() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::for_tests(dir.path());
+    paths.ensure().unwrap();
+    Db::open(&paths.db_file())
+        .unwrap()
+        .write(|conn| {
+            let mut settings = repo::settings::get(conn)?;
+            settings.sections.calendar = false;
+            repo::settings::set(conn, &settings)
+        })
+        .await
+        .unwrap();
+    let core = core(dir.path(), &Arc::new(Passwords::default())).await;
+    core.keep_subscription(unreachable("games"), String::new(), cup())
+        .await
+        .unwrap();
+    let saved = core.calendar_subscriptions().await.unwrap();
+    assert_eq!(saved.len(), 1);
+    assert!(!core.syncs_calendars().await);
+    core.check_calendars_now().await;
+    core.refresh_calendars().await.unwrap();
+    assert_eq!(core.calendar_subscriptions().await.unwrap(), saved);
+
+    core.update_settings(|s| s.sections.calendar = true)
+        .await
+        .unwrap();
+    assert!(core.syncs_calendars().await);
+    core.refresh_calendars().await.unwrap();
+    let resumed = core.calendar_subscriptions().await.unwrap();
+    assert_eq!(resumed[0].connection_id, saved[0].connection_id);
+    assert_eq!(resumed[0].last_error.as_deref(), Some("offline"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_address_stays_in_the_credential_store_and_goes_with_the_subscription() {
     let dir = tempfile::tempdir().unwrap();
     let passwords = Arc::new(Passwords::default());

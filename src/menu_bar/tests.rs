@@ -416,6 +416,47 @@ fn commands_follow_what_a_mails_folder_allows() {
 }
 
 #[test]
+fn calendar_follows_the_switch_and_an_invitation_can_turn_it_back_on() {
+    let (inbox, menus, front) = open_app();
+    let app = &inbox.app;
+    settings_controller::register_settings_preference_callbacks(
+        app,
+        &inbox.state,
+        inbox.runtime.handle(),
+    );
+    let sections = app.global::<SectionsUi>();
+    let rows = inbox.state.borrow().messages.clone();
+    let windows = app.global::<ReaderWindows>();
+    let available = || menus.command(Some(&front), "view:calendar").is_some();
+    let saved = || {
+        inbox
+            .runtime
+            .block_on(inbox.core.load_settings())
+            .unwrap()
+            .sections
+    };
+    let reader = |id| reader_window::host(id).unwrap().upgrade().unwrap();
+    windows.invoke_open(rows[0].id);
+    assert!(available() && reader(1).global::<SectionsUi>().get_calendar());
+    // A changed event must remain reachable until it is saved or closed.
+    app.set_calendar_editor_open(true);
+    app.global::<CalendarEditorForm>().on_unchanged(|| false);
+    sections.invoke_save_calendar(false);
+    assert!(available() && saved().calendar && app.get_calendar_editor_open());
+    app.global::<CalendarEditorForm>().on_unchanged(|| true);
+    sections.invoke_save_calendar(false);
+    assert!(!app.get_calendar_editor_open());
+    windows.invoke_open(rows[1].id);
+    assert!(!available() && !saved().calendar && saved().contacts);
+    assert!(!reader(1).global::<SectionsUi>().get_calendar());
+    assert!(!reader(2).global::<SectionsUi>().get_calendar());
+    reader(2).global::<SectionsUi>().invoke_save_calendar(true);
+    assert!(available() && saved().calendar);
+    assert!(reader(1).global::<SectionsUi>().get_calendar());
+    assert!(reader(2).global::<SectionsUi>().get_calendar());
+}
+
+#[test]
 fn the_contacts_menu_and_every_reader_follow_the_saved_choice() {
     let (inbox, menus, front) = open_app();
     let app = &inbox.app;

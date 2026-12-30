@@ -21,6 +21,7 @@ slint::slint! {
     import { InvitationCard } from "../ui/components/invitation-card.slint";
     import { AppTheme } from "../ui/design-system.slint";
     export { Invitation } from "../ui/invitation.slint";
+    export { SectionsUi } from "../ui/sections.slint";
     export { MotionSettings } from "../ui/design-system.slint";
     // The card above a message that carries an invitation.
     export component InvitationHarness inherits Window {
@@ -122,7 +123,7 @@ fn click(ui: &CalendarEditHarness, x: f32, y: f32) {
     });
 }
 
-fn press(ui: &CalendarEditHarness, key: Key) {
+fn press(ui: &impl ComponentHandle, key: Key) {
     let text = slint::SharedString::from(key);
     ui.window()
         .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
@@ -299,6 +300,53 @@ fn event_details_say_whose_answer_and_calendar_it_is() {
         render(&window, &format!("kept-{shot}"));
     }
     ui.hide().unwrap();
+}
+
+#[test]
+fn an_invitation_can_turn_calendar_on_without_answering_it() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = InvitationHarness::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(640, 480));
+    ui.global::<MotionSettings>().set_enabled(false);
+    let sections = ui.global::<SectionsUi>();
+    sections.set_calendar(false);
+    let weak = ui.as_weak();
+    sections.on_save_calendar(move |enabled| {
+        weak.unwrap().global::<SectionsUi>().set_calendar(enabled);
+    });
+    let card = ui.global::<Invitation>();
+    card.set_kind("request".into());
+    card.set_title("Review".into());
+    card.set_organizer("Carol".into());
+    card.set_invited(true);
+    card.set_answerable(true);
+    card.on_answer(|_| panic!("turning Calendar on must not send a reply"));
+    ui.show().unwrap();
+    render(&window, "calendar-hidden");
+    let buttons = || shown_with_role(&ui, AccessibleRole::Button);
+    assert!(shown_with_role(&ui, AccessibleRole::Text).contains(&"Carol invited you".to_owned()));
+    assert!(
+        shown_with_role(&ui, AccessibleRole::Text)
+            .contains(&"Turn on Calendar to answer. This sends no reply yet.".to_owned())
+    );
+    assert_eq!(buttons(), ["Turn on Calendar"]);
+    activate(&ui, AccessibleRole::Button, "Turn on Calendar");
+    render(&window, "calendar-enabled");
+    assert!(sections.get_calendar());
+    assert!(buttons().contains(&"Accept".to_owned()));
+    assert!(!buttons().contains(&"Turn on Calendar".to_owned()));
+    let accepted = Rc::new(Cell::new(false));
+    let answer = accepted.clone();
+    card.on_answer(move |choice| answer.set(choice == "accepted"));
+    // No Tab between the disappearing button and its replacement.
+    press(&ui, Key::Return);
+    assert!(accepted.get(), "Accept has the keyboard");
+    sections.set_calendar(false);
+    card.set_answerable(false);
+    card.set_kept_out(true);
+    render(&window, "calendar-kept-out");
+    assert!(buttons().is_empty());
 }
 
 /// So is an invitation in its mail, and the card says so where the user can't

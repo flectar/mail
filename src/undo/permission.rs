@@ -105,6 +105,12 @@ impl Undo {
             if self.refused.get() && self.shown.borrow().is_none() {
                 self.show_refused(app);
             }
+            if self.calendar_waiting.get() && self.shown.borrow().is_none() {
+                let message = UiMessage::plain(
+                    "Some calendar changes haven't been sent. Flectar Mail will try again when you turn on Calendar.",
+                );
+                self.show(app, Shown::CalendarWaiting, message, "", None);
+            }
         }
     }
 

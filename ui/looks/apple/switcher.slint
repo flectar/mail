@@ -146,7 +146,7 @@ export component SwitcherSlot inherits Rectangle {
         private property <length> start: max(SidebarMetrics.panel-margin + SidebarMetrics.action-inset, clearance.leading);
         // After the window's buttons the capsule has what is left of the
         // sidebar, and its buttons narrow to that.
-        private property <int> destinations: SectionsUi.contacts ? 5 : 4;
+        private property <int> destinations: 3 + (SectionsUi.calendar ? 1 : 0) + (SectionsUi.contacts ? 1 : 0);
         private property <length> cell: min(root.cell-width,
             Math.floor((self.width - SidebarMetrics.panel-margin - SidebarMetrics.action-inset
                 - self.start - 2 * root.rim) / (self.destinations * 1px)) * 1px);
@@ -185,7 +185,7 @@ export component SwitcherSlot inherits Rectangle {
                 chosen => { root.select-view("mail"); }
             }
 
-            Destination {
+            if SectionsUi.calendar : Destination {
                 icon: Icons.calendar;
                 name: root.calendar-name;
                 current: root.active-view == "calendar";
@@ -250,7 +250,7 @@ export component SwitcherSlot inherits Rectangle {
             chosen => { root.select-view("mail"); }
         }
 
-        ColumnDestination {
+        if SectionsUi.calendar : ColumnDestination {
             icon: Icons.calendar;
             name: root.calendar-name;
             current: root.active-view == "calendar";

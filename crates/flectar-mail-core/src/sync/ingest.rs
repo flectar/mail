@@ -500,6 +500,9 @@ pub(crate) async fn store_calendar_events(
             })
             .await?;
     }
+    // Mail can be the only source of reschedules, cancellations and guest
+    // replies. While hidden, apply them to existing events and hold new ones.
+    let enabled = ctx.calendars.enabled();
     let ids: Vec<i64> = messages.iter().map(|(id, _)| *id).collect();
     let (own, kept_out, adding, known, senders) = ctx
         .db
@@ -523,6 +526,7 @@ pub(crate) async fn store_calendar_events(
         return Ok(());
     }
     let new_events = move |message_id: i64| match (arrival, adding) {
+        _ if !enabled => NewEvents::Hold,
         (Arrival::Imported, _) | (_, AddInvitations::Answered) => NewEvents::Hold,
         (_, AddInvitations::Everyone) => NewEvents::Invited,
         (_, AddInvitations::Known) if known.contains(&message_id) => NewEvents::Invited,

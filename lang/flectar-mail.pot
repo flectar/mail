@@ -1786,6 +1786,22 @@ msgid ""
 msgstr ""
 
 #: ui/app.slint
+msgid ""
+"Some calendar changes haven't been sent. Flectar Mail will try again when "
+"you turn on Calendar."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"You have unsaved changes. Calendar will be hidden the next time Flectar Mail "
+"starts."
+msgstr ""
+
+#: ui/app.slint
+msgid "Turn on Calendar in Settings to subscribe."
+msgstr ""
+
+#: ui/app.slint
 msgid "Could not save spelling preference: {}"
 msgstr ""
 
@@ -8758,6 +8774,14 @@ msgid "You can't answer this invitation for {}."
 msgstr ""
 
 #: ui/components/invitation-card.slint
+msgid "Turn on Calendar to answer. This sends no reply yet."
+msgstr ""
+
+#: ui/components/invitation-card.slint
+msgid "Turn on Calendar"
+msgstr ""
+
+#: ui/components/invitation-card.slint
 #: ui/dialogs/calendar-details-dialog.slint
 msgid "Accept"
 msgstr ""
@@ -13142,6 +13166,10 @@ msgid "Message preview"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Show Calendar"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Show Contacts"
 msgstr ""
 
@@ -13639,6 +13667,12 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Keep several mailboxes, conversations and other places open in tabs."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Hiding Calendar closes its tabs and pauses calendar sync and event reminders "
+"on this device."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

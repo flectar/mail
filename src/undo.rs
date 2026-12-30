@@ -92,6 +92,8 @@ enum Shown {
     NotDelivered { message_id: i64 },
     /// Unsent messages moved to Drafts, as their mailbox is no longer shared.
     Moved(MovedDrafts),
+    /// Calendar is hidden and the last sync left changes to send.
+    CalendarWaiting,
     /// An action on a lot of mail still runs.
     Working,
     /// Messages are being saved as files.
@@ -127,6 +129,8 @@ struct Undo {
     /// The moved drafts the user hasn't closed the notice of. It comes back
     /// after others too, as nothing else tells of them.
     moved: RefCell<Vec<MovedDrafts>>,
+    /// The last calendar sync can finish while another notice offers Undo.
+    calendar_waiting: Cell<bool>,
     /// Why conversations weren't archived with their answers. It is told once
     /// the notices of other things are gone.
     stayed: RefCell<Vec<mail::Acted>>,
@@ -175,6 +179,7 @@ pub(super) fn install(
             uncertain: Cell::new(false),
             refused: Cell::new(false),
             moved: RefCell::default(),
+            calendar_waiting: Cell::new(false),
             stayed: RefCell::default(),
             consenting: Cell::new(None),
             cancel_consent: RefCell::default(),
@@ -464,6 +469,28 @@ pub(super) fn imported(app: &AppWindow, import: flectar_mail_core::models::Event
 /// that covers the window closes.
 pub(super) fn warn(app: &AppWindow, message: UiMessage) {
     with_undo(|undo| undo.show(app, Shown::Note, message, "", None));
+}
+
+/// Keep the warning behind other notices until dismissed or Calendar returns.
+pub(super) fn calendar_changes_waiting(app: &AppWindow) {
+    if app.global::<SectionsUi>().get_calendar() {
+        return;
+    }
+    with_undo(|undo| {
+        undo.calendar_waiting.set(true);
+        if undo.shown.borrow().is_none() {
+            undo.ask_again(app);
+        }
+    });
+}
+
+pub(super) fn calendar_resumed() {
+    with_undo(|undo| {
+        undo.calendar_waiting.set(false);
+        if *undo.shown.borrow() == Some(Shown::CalendarWaiting) {
+            undo.hide_notice();
+        }
+    });
 }
 
 /// Unsent messages moved to Drafts, as their mailboxes are no longer shared:
@@ -973,6 +1000,10 @@ impl Undo {
             Some(Shown::Uncertain { action_id, .. }) => self.told_of_uncertain(action_id),
             Some(Shown::NotDelivered { message_id }) => self.told_of_refused(message_id),
             Some(Shown::Moved(moved)) => self.told_of(moved),
+            Some(Shown::CalendarWaiting) => {
+                self.calendar_waiting.set(false);
+                self.hide_notice();
+            }
             Some(Shown::Saving) => self.close_saves(),
             _ => self.hide_notice(),
         }

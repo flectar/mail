@@ -5878,6 +5878,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             app.invoke_reload_calendar_connections();
             app.global::<CalendarSubscriptions>().invoke_refresh();
         }
+        if pending.calendar_changes_waiting && let Some(app) = mail_update_app.upgrade() {
+            undo::calendar_changes_waiting(&app);
+        }
         if pending.calendar_changed {
             invitation::refresh();
         }

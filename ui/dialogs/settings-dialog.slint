@@ -1273,7 +1273,7 @@ export component SettingsDialog inherits Rectangle {
                 + (!SettingsMetrics.offers-palette || LookSettings.follows-system-theme ? "" : " " + @tr("Monochrome sidebar icons"))
                 + " " + @tr("No avatars")
                 + " " + @tr("Message list density") + " " + @tr("Message preview") + " " + @tr("Tabs")
-                + " " + @tr("Show Contacts")
+                + " " + @tr("Show Calendar") + " " + @tr("Show Contacts")
                 + (WindowChrome.available ? " " + @tr("Frameless window") : "")
                 + " " + @tr("Reduce motion") + " " + @tr("Interface text size")
                 + (!SettingsMetrics.offers-palette || LookSettings.follows-system-theme ? "" : " " + @tr("Corners"))
@@ -1289,8 +1289,8 @@ export component SettingsDialog inherits Rectangle {
                 + " " + @tr("mark read opened delay receipts")
                 + (root.compact ? " " + @tr("Swipe left") + " " + @tr("Swipe right")
                     + " " + @tr("swipe gesture actions archive trash delete read unread star move snooze spam") : "")
-            : card == 6 ? @tr("Calendar") + " " + @tr("Add invitations to my calendar")
-                + " " + @tr("Calendar subscriptions") + " " + @tr("subscribe calendar address webcal ics public holidays")
+            : card == 6 ? (SectionsUi.calendar ? @tr("Calendar") + " " + @tr("Add invitations to my calendar")
+                + " " + @tr("Calendar subscriptions") + " " + @tr("subscribe calendar address webcal ics public holidays") : "")
             : card == 7 ? @tr("Remote images") + " " + @tr("Load images from all senders")
                 + " " + @tr("allowed senders domains exceptions tracking pixels")
             : card == 8 ? @tr("Links") + " " + @tr("Remove tracking from links") + " " + @tr("links tracking utm clicks")
@@ -2379,6 +2379,19 @@ export component SettingsDialog inherits Rectangle {
                                         Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
                                         SettingsSwitchRow {
                                             compact: root.compact;
+                                            title: @tr("Show Calendar");
+                                            description: @tr("Hiding Calendar closes its tabs and pauses calendar sync and event reminders on this device.");
+                                            checked <=> SectionsUi.calendar;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            toggled(checked) => {
+                                                SectionsUi.calendar = !checked;
+                                                SectionsUi.save-calendar(checked);
+                                            }
+                                        }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        SettingsSwitchRow {
+                                            compact: root.compact;
                                             title: @tr("Show Contacts");
                                             description: @tr("Hiding Contacts closes its tabs. Address suggestions still work.");
                                             private property <int> refocus: SectionsUi.focus-contacts;
@@ -2661,7 +2674,7 @@ export component SettingsDialog inherits Rectangle {
                                     }
                                 }
 
-                                if root.general-card-shown(6) : CardSurface {
+                                if SectionsUi.calendar && root.general-card-shown(6) : CardSurface {
                                     height: max(root.compact ? 150px : 112px, self.preferred-height);
                                     fill: root.surface;
                                     edge: root.border-subtle;
@@ -4995,11 +5008,12 @@ export component SettingsDialog inherits Rectangle {
                                                 }
                                             }
                                             calendars := AccountCalendars {
+                                                visible: SectionsUi.calendar;
                                                 x: drop-target.content-x;
                                                 // Its title sits 1px into its line.
                                                 y: profile-row.y + profile-row.height - drop-target.plain-end + drop-target.gap - 1px;
                                                 width: parent.width - self.x - 16px;
-                                                height: self.preferred-height;
+                                                height: self.visible ? self.preferred-height : 0px;
                                                 account: account;
                                                 compact: root.compact;
                                                 provider-actions-enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving;
@@ -5318,7 +5332,7 @@ export component SettingsDialog inherits Rectangle {
                                     }
                                 }
                             }
-                            if EventReminders.supported : EventReminderSettings {
+                            if SectionsUi.calendar && EventReminders.supported : EventReminderSettings {
                                 compact: root.compact;
                                 surface: TabStripMetrics.layered ? TabStripMetrics.content : root.surface;
                                 border-subtle: root.border-subtle;

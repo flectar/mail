@@ -640,6 +640,89 @@ fn moved_drafts_are_told_of_until_closed() {
     assert_eq!(said(), None);
 }
 
+#[test]
+fn the_calendar_warning_waits_for_undo_and_goes_when_calendar_returns() {
+    let inbox = open_app();
+    let app = &inbox.app;
+    let notice = app.global::<Notice>();
+    let calendar = |calendar| {
+        crate::settings_controller::apply_sections(
+            app,
+            flectar_mail_core::models::Sections {
+                calendar,
+                ..Default::default()
+            },
+        );
+    };
+    let archive = || {
+        gesture(
+            app,
+            vec![1],
+            UndoableBatch {
+                kind: "archive",
+                conversations: true,
+                count: 1,
+                partly: false,
+                labels: Vec::new(),
+            },
+        )
+    };
+    let warned = || {
+        notice.get_shown()
+            && notice
+                .get_message()
+                .key
+                .starts_with("Some calendar changes")
+    };
+
+    calendar(false);
+    // Keep a send's Undo available even if the last sync finishes late.
+    with_undo(|undo| {
+        undo.show(
+            app,
+            Shown::Send {
+                action_id: 2,
+                draft_id: 3,
+            },
+            UiMessage::plain("Sending message…"),
+            "undo",
+            None,
+        )
+    });
+    calendar_changes_waiting(app);
+    assert!(offers(app));
+    assert_eq!(notice.get_message().key, "Sending message…");
+    notice.invoke_dismiss();
+    assert!(warned());
+    archive();
+    assert!(offers(app));
+    notice.invoke_dismiss();
+    assert!(warned());
+    notice.invoke_dismiss();
+    assert!(!notice.get_shown());
+    archive();
+    notice.invoke_dismiss();
+    assert!(!notice.get_shown());
+
+    calendar(true);
+    calendar(false);
+    calendar_changes_waiting(app);
+    assert!(warned());
+    calendar(true);
+    assert!(!notice.get_shown());
+    // An event from the previous sync may still be in the window's queue.
+    calendar_changes_waiting(app);
+    assert!(!notice.get_shown());
+
+    calendar(false);
+    archive();
+    calendar_changes_waiting(app);
+    calendar(true);
+    assert!(offers(app));
+    notice.invoke_dismiss();
+    assert!(!notice.get_shown());
+}
+
 /// Messages being saved as files have a notice of their own (#1672). It comes
 /// back after others, and no notice keeps the user from hearing how it ended.
 #[test]

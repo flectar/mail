@@ -468,6 +468,26 @@ pub fn has_due_sends(conn: &Connection, account_id: i64, now: i64) -> Result<boo
     )?)
 }
 
+/// cal_put and cal_delete only wake the task. They can stay queued after
+/// the write if another connection failed. route::pending checks the events.
+/// Deferred and unassigned actions still wait. Skip those on a disabled
+/// connection. An answer can name the calendar of the series instead of the
+/// event's own calendar, as in caldav::task::Cycle::answer.
+pub(crate) fn calendar_actions_waiting(conn: &Connection, account_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pending_actions a
+            LEFT JOIN calendar_events e ON e.id = a.payload ->> '$.eventId' AND e.account_id = a.account_id
+            LEFT JOIN calendars c ON c.id = COALESCE(a.payload ->> '$.calendarId', e.calendar_id)
+                AND c.account_id = a.account_id
+            LEFT JOIN calendar_connections k ON k.id = c.connection_id
+            WHERE a.account_id = ?1 AND a.state IN ('pending', 'inflight')
+              AND a.kind LIKE 'cal!_%' ESCAPE '!' AND a.kind NOT IN ('cal_put', 'cal_delete')
+              AND COALESCE(k.enabled, 1) = 1)",
+        [account_id],
+        |row| row.get(0),
+    )?)
+}
+
 /// Due CalDAV write actions (the calendar task's slice of the queue).
 pub fn due_calendar(
     conn: &Connection,
@@ -2860,6 +2880,55 @@ mod tests {
         assert!(try_claim(&conn, 1).unwrap());
         // Nor does it have folders.
         set_state(&conn, 1, "failed", Some("refused")).unwrap();
+    }
+
+    #[test]
+    fn calendar_actions_wait_for_their_own_connection() {
+        use crate::db::repo::{caldav, caldav::tests::add_connection, calendar};
+        use crate::models::CalendarConnectionKind;
+        let conn = testutil::calendar_conn();
+        let first = add_connection(&conn, 1, CalendarConnectionKind::Generic);
+        let other = add_connection(&conn, 1, CalendarConnectionKind::Microsoft);
+        let add = |cfg, url| caldav::upsert_calendar(&conn, cfg, url, None, None, false).unwrap();
+        let home = add(&first, "https://dav.example.com/home/");
+        let work = add(&other, "work");
+        let event = calendar::insert_local(
+            &conn,
+            1,
+            Some(home),
+            "meeting",
+            "Meeting",
+            None,
+            None,
+            None,
+            None,
+            "me@example.com",
+            &[],
+            1000,
+            2000,
+            false,
+        )
+        .unwrap();
+        let answer = |payload| {
+            enqueue(&conn, 1, "cal_answer", None, None, &payload, Some(i64::MAX)).unwrap()
+        };
+        let waiting = || calendar_actions_waiting(&conn, 1).unwrap();
+
+        let id = answer(serde_json::json!({"eventId": event}));
+        assert!(waiting());
+        caldav::set_connection_enabled(&conn, first.id, false).unwrap();
+        assert!(!waiting(), "an unrelated connection is still enabled");
+        assert!(try_claim(&conn, id).unwrap());
+        assert!(!waiting());
+        answer(serde_json::json!({"eventId": event, "calendarId": work}));
+        assert!(
+            waiting(),
+            "the answer goes to the calendar holding the series"
+        );
+        caldav::set_connection_enabled(&conn, other.id, false).unwrap();
+        assert!(!waiting());
+        caldav::set_connection_enabled(&conn, first.id, true).unwrap();
+        assert!(waiting(), "the in-flight action counts again");
     }
 
     #[test]

@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::StreamExt;
 use tokio::sync::{RwLock, mpsc, watch};
@@ -277,6 +278,7 @@ pub(crate) fn keep_waiting_occurrences(
 #[derive(Clone)]
 pub struct CalTaskHandle {
     pub account_id: i64,
+    enabled: watch::Sender<bool>,
     tx: mpsc::Sender<()>,
     reasons: Reasons,
     cycles: watch::Receiver<Cycles>,
@@ -292,6 +294,16 @@ struct Cycles {
 }
 
 impl CalTaskHandle {
+    /// A background check must not wait for a cycle while Calendar is off,
+    /// even if it already had this handle when the setting changed.
+    async fn wait(&self, mut cycles: watch::Receiver<Cycles>, next: u64) {
+        let mut enabled = self.enabled.subscribe();
+        tokio::select! {
+            _ = cycles.wait_for(|cycles| cycles.finished >= next) => {}
+            _ = enabled.wait_for(|on| !on) => {}
+        }
+    }
+
     /// Have a cycle run now, as someone asked for it or did something that
     /// needs it.
     pub fn nudge(&self) {
@@ -324,7 +336,7 @@ impl CalTaskHandle {
             self.wake();
             now.started + 1
         };
-        let _ = cycles.wait_for(|cycles| cycles.finished >= next).await;
+        self.wait(cycles, next).await;
     }
 
     /// Nudge, and return once a cycle that started after the nudge has
@@ -335,7 +347,7 @@ impl CalTaskHandle {
         // change: wait for the one after it.
         let next = cycles.borrow_and_update().started + 1;
         self.nudge();
-        let _ = cycles.wait_for(|cycles| cycles.finished >= next).await;
+        self.wait(cycles, next).await;
     }
 }
 
@@ -345,6 +357,12 @@ impl CalTaskHandle {
 /// on their pushes.
 #[derive(Clone)]
 pub struct CalTasks {
+    // Shared by every account, including connections added by mail workers
+    // after startup. Park a task between cycles so a write in flight can
+    // settle and re-enabling never races a second worker against it.
+    enabled: watch::Sender<bool>,
+    // At most one notice per pause, even if several accounts are offline.
+    warned: Arc<AtomicBool>,
     handles: Arc<RwLock<HashMap<i64, CalTaskHandle>>>,
     db: Db,
     mail_db: Db,
@@ -364,6 +382,8 @@ impl CalTasks {
         credentials: CredentialStoreHandle,
     ) -> Self {
         Self {
+            enabled: watch::Sender::new(true),
+            warned: Arc::default(),
             handles: Arc::default(),
             db,
             mail_db,
@@ -380,17 +400,24 @@ impl CalTasks {
         Self { metered, ..self }
     }
 
+    pub(crate) fn set_enabled(&self, enabled: bool) {
+        self.enabled.send_if_modified(|old| {
+            if *old == enabled {
+                return false;
+            }
+            self.warned.store(false, Ordering::Relaxed);
+            *old = enabled;
+            true
+        });
+    }
+
+    pub(crate) fn enabled(&self) -> bool {
+        *self.enabled.borrow()
+    }
+
     /// Start the account's task, in place of one running.
     pub async fn start(&self, account_id: i64) {
-        let handle = spawn(
-            self.db.clone(),
-            self.mail_db.clone(),
-            self.bus.clone(),
-            self.tokens.clone(),
-            self.credentials.clone(),
-            self.metered.clone(),
-            account_id,
-        );
+        let handle = spawn_task(self, account_id);
         self.handles.write().await.insert(account_id, handle);
     }
 
@@ -424,6 +451,9 @@ impl CalTasks {
 
     /// Wake the account's task, or every task, for a cycle now.
     pub async fn nudge(&self, account_id: Option<i64>) {
+        if !self.enabled() {
+            return;
+        }
         let handles = self.handles.read().await;
         match account_id {
             Some(id) => {
@@ -438,34 +468,40 @@ impl CalTasks {
     /// As [`Self::nudge`], for a reason that the app found by itself (see
     /// [`CalTaskHandle::wake`]).
     pub async fn wake(&self, account_id: i64) {
-        if let Some(handle) = self.handles.read().await.get(&account_id) {
+        if let Some(handle) = self.handle(account_id).await {
             handle.wake();
         }
     }
 
     /// As [`Self::nudge`], as the network came back or changed.
     pub async fn network_back(&self, account_id: i64) {
-        if let Some(handle) = self.handles.read().await.get(&account_id) {
+        if let Some(handle) = self.handle(account_id).await {
             handle.network_back();
         }
     }
 
     /// The tasks running now.
     pub async fn handles(&self) -> Vec<CalTaskHandle> {
+        if !self.enabled() {
+            return Vec::new();
+        }
         self.handles.read().await.values().cloned().collect()
     }
 
     /// The account's calendar task, while one runs.
     pub async fn handle(&self, account_id: i64) -> Option<CalTaskHandle> {
+        if !self.enabled() {
+            return None;
+        }
         self.handles.read().await.get(&account_id).cloned()
     }
 
     pub async fn is_running(&self, account_id: i64) -> bool {
-        self.handles.read().await.contains_key(&account_id)
+        self.enabled() && self.handles.read().await.contains_key(&account_id)
     }
 
     pub async fn is_empty(&self) -> bool {
-        self.handles.read().await.is_empty()
+        !self.enabled() || self.handles.read().await.is_empty()
     }
 }
 
@@ -479,6 +515,7 @@ impl CalTasks {
             account_id,
             CalTaskHandle {
                 account_id,
+                enabled: self.enabled.clone(),
                 tx,
                 reasons: Reasons::default(),
                 cycles,
@@ -497,11 +534,51 @@ pub fn spawn(
     metered: Arc<Metered>,
     account_id: i64,
 ) -> CalTaskHandle {
+    let tasks = CalTasks::new(db, mail_db, bus, tokens, credentials).with_metered(metered);
+    spawn_task(&tasks, account_id)
+}
+
+/// A connection may have sat out a cycle or left some of its writes for a
+/// later one. Check the store instead of inferring success from a wakeup.
+async fn changes_waiting(db: &Db, account_id: i64) -> bool {
+    db.read(move |conn| {
+        if repo::actions::calendar_actions_waiting(conn, account_id)? {
+            return Ok(true);
+        }
+        // Some dirty events can only live on this device. Use the same
+        // destinations as a sync. Reminder and answer contents don't affect them.
+        let routes = super::route::pending(conn, account_id, &[], &Default::default())?;
+        Ok(!routes.pushes.is_empty()
+            && repo::caldav::account_connections(conn, account_id)?
+                .iter()
+                .any(|c| c.enabled && routes.pushes.contains_key(&c.id)))
+    })
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!(account_id, %error, "checking for unsent calendar changes failed");
+        true
+    })
+}
+
+fn spawn_task(tasks: &CalTasks, account_id: i64) -> CalTaskHandle {
+    let CalTasks {
+        db,
+        mail_db,
+        bus,
+        tokens,
+        credentials,
+        metered,
+        warned,
+        ..
+    } = tasks.clone();
+    let mut enabled = tasks.enabled.subscribe();
+    let mut active = *enabled.borrow_and_update();
     let (tx, mut rx) = mpsc::channel::<()>(1);
     let (cycles, seen) = watch::channel(Cycles::default());
     let reasons = Reasons::default();
     let handle = CalTaskHandle {
         account_id,
+        enabled: tasks.enabled.clone(),
         tx,
         reasons: reasons.clone(),
         cycles: seen,
@@ -513,24 +590,52 @@ pub fn spawn(
         let mut at_once = None;
         let mut front = crate::foreground::watch();
         loop {
-            let interval = crate::sync::engine::configured_sync_interval(&mail_db).await;
-            let waits = lists.values().filter_map(|list| list.wait.again_at());
-            let in_front = *front.borrow_and_update();
-            let (mut at, mut check) = next_check(last, interval, waits, in_front);
-            // What is due anyway sends more of what is left as well.
-            if let Some(now) = at_once
-                && (now != Check::More || at > Instant::now())
-            {
-                (at, check) = (Instant::now(), now);
+            let on = {
+                // Off and back on during one cycle can leave the same
+                // value with a new version. Nudges while off didn't run.
+                let setting = enabled.borrow_and_update();
+                if *setting && (!active || setting.has_changed()) {
+                    at_once = Some(Check::Asked);
+                }
+                *setting
+            };
+            let pausing = std::mem::replace(&mut active, on) && !on;
+            // An answer may have been queued during the last cycle. Only
+            // the transition to hidden can send it. Starting hidden, a
+            // late wake and further mail must never start another cycle.
+            if !on && (!pausing || rx.is_closed() || !changes_waiting(&db, account_id).await) {
+                tokio::select! {
+                    Ok(()) = enabled.changed() => at_once = Some(Check::Asked),
+                    wake = rx.recv() => if wake.is_none() { break; },
+                }
+                continue;
             }
-            let mut check = tokio::select! {
-                biased;
-                nudged = rx.recv() => match nudged {
-                    Some(()) => reasons.take(Check::Woken),
-                    None => break, // handle dropped: account removed / calendars paused
-                },
-                _ = tokio::time::sleep_until(at) => check,
-                Ok(()) = front.changed() => continue,
+            let in_front = *front.borrow_and_update();
+            let mut check = if pausing {
+                Check::Asked
+            } else {
+                let interval = crate::sync::engine::configured_sync_interval(&mail_db).await;
+                let waits = lists.values().filter_map(|list| list.wait.again_at());
+                let (mut at, mut check) = next_check(last, interval, waits, in_front);
+                // What is due anyway sends more of what is left as well.
+                if let Some(now) = at_once
+                    && (now != Check::More || at > Instant::now())
+                {
+                    (at, check) = (Instant::now(), now);
+                }
+                tokio::select! {
+                    biased;
+                    Ok(()) = enabled.changed() => {
+                        at_once = Some(Check::Asked);
+                        continue;
+                    }
+                    nudged = rx.recv() => match nudged {
+                        Some(()) => reasons.take(Check::Woken),
+                        None => break, // handle dropped: account removed / calendars paused
+                    },
+                    _ = tokio::time::sleep_until(at) => check,
+                    Ok(()) = front.changed() => continue,
+                }
             };
             at_once = None;
             // Drain coalesced nudges. One of them is for all connections, not
@@ -572,6 +677,13 @@ pub fn spawn(
                         }
                     }
                 }
+            }
+            if pausing
+                && changes_waiting(&db, account_id).await
+                && !*enabled.borrow()
+                && !warned.swap(true, Ordering::Relaxed)
+            {
+                bus.emit(CoreEvent::CalendarChangesWaiting);
             }
             cycles.send_modify(|cycles| cycles.finished += 1);
         }
@@ -2217,6 +2329,7 @@ mod tests {
         let (cycles, seen) = watch::channel(Cycles::default());
         let handle = CalTaskHandle {
             account_id: 1,
+            enabled: watch::Sender::new(true),
             tx,
             reasons: Reasons::default(),
             cycles: seen,
@@ -2293,6 +2406,376 @@ mod tests {
         cycles.send_modify(|cycles| cycles.started += 1);
         cycles.send_modify(|cycles| cycles.finished += 1);
         assert!(futures::poll!(after.as_mut()).is_ready());
+    }
+
+    #[tokio::test]
+    async fn hiding_calendar_releases_checks_already_waiting_for_a_cycle() {
+        let (handle, mut nudges, _cycles) = handle();
+        let mut check = std::pin::pin!(handle.sync_now());
+        assert!(futures::poll!(check.as_mut()).is_pending());
+        assert!(nudges.try_recv().is_ok());
+        handle.enabled.send_replace(false);
+        assert!(futures::poll!(check.as_mut()).is_ready());
+        // A caller can still have a handle obtained before the switch.
+        assert!(futures::poll!(std::pin::pin!(handle.synced())).is_ready());
+    }
+
+    #[tokio::test]
+    async fn a_hidden_calendar_worker_parks_and_resumes_without_another_nudge() {
+        let dir = tempfile::tempdir().unwrap();
+        let mail_db = Db::open(&dir.path().join("mail.db")).unwrap();
+        let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
+        let credentials: CredentialStoreHandle = std::sync::Arc::new(MemoryStore::default());
+        let tokens = TokenProvider::new(
+            credentials.clone(),
+            std::sync::Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+        );
+        let tasks = CalTasks::new(db, mail_db, EventBus::new(), tokens, credentials);
+        tasks.set_enabled(false);
+        tasks.start(1).await;
+        let mut cycles = tasks.handles.read().await[&1].cycles.clone();
+        let limit = std::time::Duration::from_secs(10);
+        for expected in [1, 2] {
+            assert!(tasks.is_empty().await);
+            assert!(tasks.handles().await.is_empty());
+            assert!(tasks.handle(1).await.is_none());
+            tasks.network_back(1).await;
+            tasks.wake(1).await;
+            tasks.nudge(None).await;
+            tokio::task::yield_now().await;
+            assert_eq!(cycles.borrow().started, expected - 1);
+            tasks.set_enabled(true);
+            assert!(tasks.is_running(1).await);
+            tokio::time::timeout(limit, cycles.wait_for(|c| c.finished == expected))
+                .await
+                .unwrap()
+                .unwrap();
+            tasks.set_enabled(false);
+        }
+        tasks.stop(1).await;
+        assert!(
+            tokio::time::timeout(limit, cycles.wait_for(|_| false))
+                .await
+                .unwrap()
+                .is_err()
+        );
+    }
+
+    async fn paused_tasks(dir: &std::path::Path, base: &str) -> CalTasks {
+        let mail_db = Db::open(&dir.join("mail.db")).unwrap();
+        let db = Db::open_calendar(&dir.join("calendar.db")).unwrap();
+        crate::caldav::listing::tests::connected(&db, base).await;
+        let credentials: CredentialStoreHandle = Arc::new(MemoryStore::default());
+        credentials
+            .store(1, Slot::CaldavPassword(1), "secret")
+            .unwrap();
+        let tokens = TokenProvider::new(
+            credentials.clone(),
+            Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+        );
+        let tasks = CalTasks::new(db, mail_db, EventBus::new(), tokens, credentials);
+        tasks.set_enabled(false);
+        tasks.start(1).await;
+        tasks
+    }
+
+    #[tokio::test]
+    async fn showing_calendar_again_during_a_cycle_starts_a_fresh_check() {
+        use crate::caldav::listing::tests::{Server, serve_on};
+        let dir = tempfile::tempdir().unwrap();
+        // Start listening now but answer only after both switch changes.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let tasks = paused_tasks(dir.path(), &base).await;
+        let mut cycles = tasks.handles.read().await[&1].cycles.clone();
+        let limit = Duration::from_secs(10);
+        tasks.set_enabled(true);
+        tokio::time::timeout(limit, cycles.wait_for(|c| c.started == 1))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cycles.borrow().finished, 0);
+        tasks.set_enabled(false);
+        tasks.set_enabled(true);
+        serve_on(listener, Arc::new(Server::with(&["work"])));
+        tokio::time::timeout(limit, cycles.wait_for(|c| c.finished == 2))
+            .await
+            .unwrap()
+            .unwrap();
+        tasks.stop(1).await;
+    }
+
+    #[tokio::test]
+    async fn a_dirty_event_only_counts_with_a_destination_on_an_enabled_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
+        db.write(|conn| {
+            let connection = add_connection(conn, 1, CalendarConnectionKind::Generic);
+            let calendar = repo::caldav::upsert_calendar(
+                conn,
+                &connection,
+                "https://dav.example.com/work/",
+                Some("work"),
+                None,
+                true,
+            )?;
+            let event = repo::calendar::insert_local(
+                conn,
+                1,
+                Some(calendar),
+                "local",
+                "Meeting",
+                None,
+                None,
+                None,
+                None,
+                "me@example.com",
+                &[],
+                1000,
+                2000,
+                false,
+            )?;
+            repo::calendar::mark_dirty(conn, event)
+        })
+        .await
+        .unwrap();
+        assert!(!changes_waiting(&db, 1).await, "only a read-only calendar");
+        db.write(|conn| {
+            conn.execute("UPDATE calendars SET read_only = 0", [])?;
+            repo::caldav::set_connection_enabled(conn, 1, false)
+        })
+        .await
+        .unwrap();
+        assert!(!changes_waiting(&db, 1).await, "connection turned off");
+        db.write(|conn| repo::caldav::set_connection_enabled(conn, 1, true))
+            .await
+            .unwrap();
+        assert!(changes_waiting(&db, 1).await);
+    }
+
+    #[tokio::test]
+    async fn hiding_calendar_warns_when_the_server_refuses_an_edit() {
+        hide_with_one_server_away("cal_put", true).await;
+    }
+
+    #[tokio::test]
+    async fn a_sent_edit_does_not_warn_when_another_calendar_server_is_away() {
+        hide_with_one_server_away("cal_put", false).await;
+    }
+
+    #[tokio::test]
+    async fn a_sent_deletion_does_not_warn_when_another_calendar_server_is_away() {
+        hide_with_one_server_away("cal_delete", false).await;
+    }
+
+    async fn hide_with_one_server_away(kind: &'static str, refused: bool) {
+        use crate::caldav::listing::tests::{Server, connected, serve};
+        let dir = tempfile::tempdir().unwrap();
+        let server = Arc::new(Server::with(&["work"]));
+        let tasks = paused_tasks(dir.path(), &serve(server.clone()).await).await;
+        let mut cycles = tasks.handles.read().await[&1].cycles.clone();
+        let limit = Duration::from_secs(10);
+        tasks.set_enabled(true);
+        tokio::time::timeout(limit, cycles.wait_for(|c| c.finished == 1))
+            .await
+            .unwrap()
+            .unwrap();
+        // The second connection has no changes. Its failure still leaves
+        // the first connection's wake-up pending, even after a successful write.
+        let (port, _reserved) = crate::net::closed_loopback_port();
+        let away = format!("http://127.0.0.1:{port}");
+        connected(&tasks.db, &away).await;
+        tasks
+            .credentials
+            .store(1, Slot::CaldavPassword(2), "secret")
+            .unwrap();
+        let deleting = kind == "cal_delete";
+        let action = tasks
+            .db
+            .write(move |conn| {
+                // Give the offline connection a known calendar to check.
+                let connection = repo::caldav::get_connection(conn, 2)?.unwrap();
+                let url = format!("{away}/home/family/");
+                repo::caldav::upsert_calendar(conn, &connection, &url, Some("family"), None, false)?;
+                let update = if deleting {
+                    "UPDATE calendar_events SET deleted = 1 WHERE ical_uid = 'work@server' RETURNING id"
+                } else {
+                    "UPDATE calendar_events SET summary = 'Mine', dirty = 1, edited_fields = 1
+                     WHERE ical_uid = 'work@server' RETURNING id"
+                };
+                let event: i64 = conn.query_row(update, [], |row| row.get(0))?;
+                let payload = serde_json::json!({"eventId": event});
+                repo::actions::enqueue(conn, 1, kind, None, None, &payload, None)
+            })
+            .await
+            .unwrap();
+        assert!(changes_waiting(&tasks.db, 1).await);
+        let mut events = tasks.bus.subscribe();
+        if refused {
+            *server.refuses.lock().unwrap() = Some((403, ""));
+        }
+        tasks.set_enabled(false);
+        tokio::time::timeout(limit, cycles.wait_for(|c| c.finished == 2))
+            .await
+            .unwrap()
+            .unwrap();
+        let method = if deleting { "DELETE " } else { "PUT " };
+        assert_eq!(
+            server
+                .seen()
+                .iter()
+                .filter(|r| r.starts_with(method))
+                .count(),
+            1
+        );
+        tasks
+            .db
+            .read(move |conn| {
+                let other = repo::caldav::get_connection(conn, 2)?.unwrap();
+                assert!(other.last_error.is_some());
+                let state: String = conn.query_row(
+                    "SELECT state FROM pending_actions WHERE id = ?1",
+                    [action],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(state, "pending");
+                assert!(!repo::actions::calendar_actions_waiting(conn, 1)?);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(changes_waiting(&tasks.db, 1).await, refused);
+        let mut warnings = 0;
+        while let Ok(event) = events.try_recv() {
+            if matches!(event, CoreEvent::CalendarChangesWaiting) {
+                warnings += 1;
+            }
+        }
+        assert_eq!(warnings, usize::from(refused));
+        tasks.stop(1).await;
+    }
+
+    #[tokio::test]
+    async fn hiding_calendar_finishes_the_pending_write_without_a_warning() {
+        use crate::caldav::listing::tests::{Server, serve};
+        let dir = tempfile::tempdir().unwrap();
+        let server = Arc::new(Server::with(&["work", "family"]));
+        let tasks = paused_tasks(dir.path(), &serve(server).await).await;
+        let mut events = tasks.bus.subscribe();
+        let db = tasks.db.clone();
+        let mut cycles = tasks.handles.read().await[&1].cycles.clone();
+        let limit = Duration::from_secs(10);
+        tasks.set_enabled(true);
+        tokio::time::timeout(limit, cycles.wait_for(|c| c.finished == 1))
+            .await
+            .unwrap()
+            .unwrap();
+        db.write(|conn| {
+            let event: i64 = conn.query_row(
+                "SELECT id FROM calendar_events WHERE ical_uid = 'work@server'",
+                [],
+                |row| row.get(0),
+            )?;
+            let payload = serde_json::json!({"eventId": event});
+            repo::actions::enqueue(conn, 1, REMINDERS_KIND, None, None, &payload, None)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(changes_waiting(&db, 1).await);
+        // A user action and the switch can be ready at the same time.
+        tasks.handles.read().await[&1].nudge();
+        tasks.set_enabled(false);
+        tokio::time::timeout(limit, cycles.wait_for(|c| c.finished == 2))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!changes_waiting(&db, 1).await);
+        tasks.stop(1).await;
+        assert!(
+            tokio::time::timeout(limit, cycles.wait_for(|_| false))
+                .await
+                .unwrap()
+                .is_err()
+        );
+        assert_eq!(cycles.borrow().started, 2);
+        while let Ok(event) = events.try_recv() {
+            assert!(!matches!(event, CoreEvent::CalendarChangesWaiting));
+        }
+    }
+
+    #[tokio::test]
+    async fn hiding_calendar_tries_outstanding_writes_once_and_warns_once_across_accounts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mail_db = Db::open(&dir.path().join("mail.db")).unwrap();
+        let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
+        let credentials: CredentialStoreHandle = std::sync::Arc::new(MemoryStore::default());
+        let tokens = TokenProvider::new(
+            credentials.clone(),
+            std::sync::Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+        );
+        let bus = EventBus::new();
+        let mut events = bus.subscribe();
+        let tasks = CalTasks::new(db.clone(), mail_db, bus, tokens, credentials);
+        // No connection can take these answers. Starting while hidden
+        // must not send anything, even when a write already waits.
+        db.write(|conn| {
+            for id in [1, 2] {
+                repo::actions::enqueue(
+                    conn,
+                    id,
+                    "cal_answer",
+                    None,
+                    None,
+                    &serde_json::json!({}),
+                    None,
+                )?;
+            }
+            assert!(!repo::actions::calendar_actions_waiting(conn, 3)?);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        tasks.set_enabled(false);
+        let mut accounts = Vec::new();
+        for id in [1, 2, 3] {
+            tasks.start(id).await;
+            accounts.push(tasks.handles.read().await[&id].cycles.clone());
+        }
+        let limit = std::time::Duration::from_secs(10);
+        tasks.set_enabled(true);
+        for cycles in &mut accounts {
+            tokio::time::timeout(limit, cycles.wait_for(|c| c.finished == 1))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        assert!(events.try_recv().is_err());
+        tasks.set_enabled(false);
+        for cycles in &mut accounts[..2] {
+            tokio::time::timeout(limit, cycles.wait_for(|c| c.finished == 2))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        assert!(matches!(
+            events.try_recv(),
+            Ok(CoreEvent::CalendarChangesWaiting)
+        ));
+        assert!(events.try_recv().is_err());
+        for (index, cycles) in accounts.iter_mut().enumerate() {
+            let id = (index + 1) as i64;
+            tasks.network_back(id).await;
+            tasks.stop(id).await;
+            assert!(
+                tokio::time::timeout(limit, cycles.wait_for(|_| false))
+                    .await
+                    .unwrap()
+                    .is_err()
+            );
+            assert_eq!(cycles.borrow().started, if id == 3 { 1 } else { 2 });
+        }
+        assert!(events.try_recv().is_err());
     }
 
     #[tokio::test]

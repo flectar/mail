@@ -10,31 +10,77 @@ use flectar_mail_core::models::{CustomTheme, Sections, SwipeAction};
 
 /// A hidden section has no navigation commands, even in another window or
 /// in the history of closed tabs. Mail still uses the address book.
-pub(crate) fn apply_sections(app: &AppWindow, sections: Sections) {
-    if app.global::<SectionsUi>().get_contacts() == sections.contacts {
-        return;
-    }
+pub(crate) fn apply_sections(app: &AppWindow, mut sections: Sections) {
+    let ui = app.global::<SectionsUi>();
     // A restore can finish in the background after someone started editing.
     // Keep that form reachable until they close the app, which asks first.
-    if !sections.contacts && app.global::<ContactEditor>().invoke_unsaved() {
+    if ui.get_contacts() && !sections.contacts && app.global::<ContactEditor>().invoke_unsaved() {
+        sections.contacts = true;
         undo::tell(
             app,
             UiMessage::plain(
                 "You have unsaved changes. Contacts will be hidden the next time Flectar Mail starts.",
             ),
         );
+    }
+    if ui.get_calendar() && !sections.calendar && calendar_form::unsaved(app) {
+        sections.calendar = true;
+        undo::tell(
+            app,
+            UiMessage::plain(
+                "You have unsaved changes. Calendar will be hidden the next time Flectar Mail starts.",
+            ),
+        );
+    }
+    let contacts_changed = ui.get_contacts() != sections.contacts;
+    let calendar_changed = ui.get_calendar() != sections.calendar;
+    if !contacts_changed && !calendar_changed {
         return;
     }
     reader_host::for_each_reader(app, |reader| {
-        reader
-            .global::<SectionsUi>()
-            .set_contacts(sections.contacts);
+        let ui = reader.global::<SectionsUi>();
+        ui.set_contacts(sections.contacts);
+        ui.set_calendar(sections.calendar);
     });
     #[cfg(target_os = "macos")]
     menu_bar::sections_changed(app);
-    if !sections.contacts {
-        app.global::<TabsUi>()
-            .invoke_hide_section("contacts".into());
+    let tabs = app.global::<TabsUi>();
+    if contacts_changed && !sections.contacts {
+        tabs.invoke_hide_section("contacts".into());
+    }
+    if calendar_changed {
+        crate::notifications::preferences_changed();
+        if sections.calendar {
+            undo::calendar_resumed();
+            invitation::refresh();
+        } else {
+            app.set_calendar_editor_open(false);
+            tabs.invoke_hide_section("calendar".into());
+        }
+    }
+}
+
+fn save_section(
+    app: &AppWindow,
+    state: &RefCell<InboxState>,
+    runtime: &tokio::runtime::Handle,
+    change: impl FnOnce(&mut Sections) + Send + 'static,
+) {
+    let Some(core) = state.borrow().core.clone() else {
+        return undo::tell(
+            app,
+            UiMessage::plain("Local data storage is unavailable. Retry startup."),
+        );
+    };
+    match runtime.block_on(core.update_settings(move |settings| {
+        change(&mut settings.sections);
+        settings.sections
+    })) {
+        Ok(sections) => apply_sections(app, sections),
+        Err(error) => undo::tell(
+            app,
+            UiMessage::detail("Could not save the section settings: {}", error),
+        ),
     }
 }
 
@@ -1149,28 +1195,32 @@ pub(super) fn register_settings_preference_callbacks(
     });
 
     let app_weak = app.as_weak();
-    let state_for_sections = Rc::clone(state);
-    let runtime_for_sections = runtime.clone();
+    let state_for_contacts = Rc::clone(state);
+    let runtime_for_contacts = runtime.clone();
     app.global::<SectionsUi>().on_save_contacts(move |enabled| {
+        if let Some(app) = app_weak.upgrade() {
+            save_section(&app, &state_for_contacts, &runtime_for_contacts, move |s| {
+                s.contacts = enabled
+            });
+        }
+    });
+
+    let app_weak = app.as_weak();
+    let state_for_calendar = Rc::clone(state);
+    let runtime_for_calendar = runtime.clone();
+    app.global::<SectionsUi>().on_save_calendar(move |enabled| {
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        let Some(core) = state_for_sections.borrow().core.clone() else {
+        if !enabled && calendar_form::unsaved(&app) {
             return undo::tell(
                 &app,
-                UiMessage::plain("Local data storage is unavailable. Retry startup."),
+                UiMessage::plain("Save or close the event you're editing first."),
             );
-        };
-        match runtime_for_sections.block_on(core.update_settings(move |settings| {
-            settings.sections.contacts = enabled;
-            settings.sections
-        })) {
-            Ok(sections) => apply_sections(&app, sections),
-            Err(error) => undo::tell(
-                &app,
-                UiMessage::detail("Could not save the section settings: {}", error),
-            ),
         }
+        save_section(&app, &state_for_calendar, &runtime_for_calendar, move |s| {
+            s.calendar = enabled
+        });
     });
 
     let app_weak = app.as_weak();

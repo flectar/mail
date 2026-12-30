@@ -63,6 +63,12 @@ pub(super) fn install(
     let (weak, asked) = (app.as_weak(), Rc::clone(&form));
     ui.on_ask_for(move |address| {
         if let Some(app) = weak.upgrade() {
+            if !app.global::<crate::SectionsUi>().get_calendar() {
+                return crate::undo::tell(
+                    &app,
+                    crate::UiMessage::plain("Turn on Calendar in Settings to subscribe."),
+                );
+            }
             ask(&app, &asked, Some(address.into()));
         }
     });

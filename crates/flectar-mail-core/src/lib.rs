@@ -2117,6 +2117,7 @@ impl Core {
         // needs a token refresh.
         let settings = core.db.read(|conn| repo::settings::get(conn)).await?;
         apply_oauth_settings(&settings);
+        core.cal_tasks.set_enabled(settings.sections.calendar);
         core.metered
             .set_pause(settings.pause_downloads_when_metered);
         // And the proxy settings before any connection opens.
@@ -2722,7 +2723,10 @@ impl Core {
         if !self.paths.calendar_db_file().exists() {
             return;
         }
-        self.move_calendar_secrets().await;
+        // A parked task can move its own secret when it first connects.
+        if self.cal_tasks.enabled() {
+            self.move_calendar_secrets().await;
+        }
         if let Ok(accounts) = self
             .calendar_db
             .read(|conn| repo::caldav::accounts_with_enabled_connections(conn))
@@ -16078,6 +16082,9 @@ impl Core {
     /// where the store closes soon after. Call [`Self::start_accounts_now`]
     /// first.
     pub async fn sync_calendars_now(&self) {
+        if !self.cal_tasks.enabled() {
+            return;
+        }
         self.credentials.ask_again();
         let handles = self.cal_tasks.handles().await;
         futures::future::join_all(handles.iter().map(caldav::task::CalTaskHandle::sync_now)).await;
@@ -16087,6 +16094,9 @@ impl Core {
     /// unless something nudged it since: calendars that began to sync as the
     /// app started for a check in the background sync once for it.
     pub async fn check_calendars_now(&self) {
+        if !self.cal_tasks.enabled() {
+            return;
+        }
         self.credentials.ask_again();
         let handles = self.cal_tasks.handles().await;
         futures::future::join_all(handles.iter().map(caldav::task::CalTaskHandle::synced)).await;
@@ -16119,7 +16129,8 @@ impl Core {
 
     /// Whether a calendar of any account syncs with a server.
     pub async fn syncs_calendars(&self) -> bool {
-        self.paths.calendar_db_file().exists()
+        self.cal_tasks.enabled()
+            && self.paths.calendar_db_file().exists()
             && self
                 .calendar_db
                 .read(|conn| repo::caldav::accounts_with_enabled_connections(conn))
@@ -17952,6 +17963,7 @@ impl Core {
         change: impl FnOnce(&mut Settings) -> T + Send + 'static,
     ) -> Result<T> {
         let now_ms = chrono::Utc::now().timestamp_millis();
+        let calendars = self.cal_tasks.clone();
         let (settings, value, synced, reminders) = self
             .db
             .write(move |conn| {
@@ -17959,6 +17971,10 @@ impl Core {
                 let previous = repo::settings::get(&tx)?;
                 let mut settings = previous.clone();
                 let value = change(&mut settings);
+                let calendar_changed = previous.sections.calendar != settings.sections.calendar;
+                if calendar_changed && settings.sections.calendar {
+                    settings.calendar_resumed_at = Some(now_ms);
+                }
                 // Allow unrelated settings to be saved even if an older build
                 // persisted invalid OAuth keys; validate any newly supplied ID.
                 if settings.google_client_id != previous.google_client_id {
@@ -17983,7 +17999,12 @@ impl Core {
                 // App keys saved here go to this user's other devices.
                 let app_keys = device_sync::note_app_keys_saved(&tx, &previous, &settings)?;
                 tx.commit()?;
-                let reminders = previous.event_reminders != settings.event_reminders
+                // Publish changes only after commit, in the writer's order.
+                if calendar_changed {
+                    calendars.set_enabled(settings.sections.calendar);
+                }
+                let reminders = calendar_changed
+                    || previous.event_reminders != settings.event_reminders
                     || previous.default_reminders != settings.default_reminders;
                 let synced = device_sync::synced_settings_changed(&previous, &settings) || app_keys;
                 Ok((settings, value, synced, reminders))
@@ -31277,6 +31298,132 @@ mod invitation_tests {
 
     async fn in_calendar(core: &Core, message_id: i64) -> bool {
         card(core, message_id).await.event_id.is_some()
+    }
+
+    #[tokio::test]
+    async fn hidden_calendar_keeps_an_invitation_in_mail_until_the_user_answers() {
+        let (core, _temp, earlier) = invited().await;
+        let event = card(&core, earlier).await.event_id.unwrap();
+        core.update_settings(|s| s.sections.calendar = false)
+            .await
+            .unwrap();
+        let invitation = invitation_from("bob@example.com", "hidden@example.com");
+        let id = arriving(&core, "bob@example.com", &invitation, true).await;
+        let held = card(&core, id).await;
+        assert!(held.answerable);
+        assert!(held.event_id.is_none());
+        assert_eq!(card(&core, earlier).await.event_id, Some(event));
+
+        core.update_settings(|s| s.sections.calendar = true)
+            .await
+            .unwrap();
+        assert!(sent_answers(&core).await.is_empty());
+        assert!(!in_calendar(&core, id).await);
+        core.answer_invitation(id, "accepted", None).await.unwrap();
+        assert!(in_calendar(&core, id).await);
+        assert_eq!(sent_answers(&core).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_hidden_calendar_keeps_the_new_time_of_an_existing_meeting() {
+        let (core, _temp, id) = invited().await;
+        let event = card(&core, id).await.event_id.unwrap();
+        core.update_settings(|s| s.sections.calendar = false)
+            .await
+            .unwrap();
+        let moved = INVITATION
+            .replace("SEQUENCE:0", "SEQUENCE:1")
+            .replace("20261120T", "20261122T");
+        arriving(&core, "alice@example.com", &moved, true).await;
+        let forged = moved
+            .replace("SEQUENCE:1", "SEQUENCE:2")
+            .replace("20261122T", "20261123T");
+        arriving(&core, "alice@example.com", &forged, false).await;
+        core.update_settings(|s| s.sections.calendar = true)
+            .await
+            .unwrap();
+        let saved = core
+            .calendar_db
+            .read(move |conn| repo::calendar::get(conn, event))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            saved.starts_at,
+            calendar::parse_dt("20261122T090000Z").unwrap().0
+        );
+    }
+
+    #[tokio::test]
+    async fn a_hidden_calendar_applies_the_organizers_cancellation() {
+        let (core, _temp, id) = invited().await;
+        core.update_settings(|s| s.sections.calendar = false)
+            .await
+            .unwrap();
+        let cancelled = INVITATION
+            .replace("METHOD:REQUEST", "METHOD:CANCEL")
+            .replace("SEQUENCE:0", "SEQUENCE:1");
+        arriving(&core, "alice@example.com", &cancelled, true).await;
+        core.update_settings(|s| s.sections.calendar = true)
+            .await
+            .unwrap();
+        assert!(card(&core, id).await.cancelled);
+        assert!(sent_answers(&core).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_hidden_calendar_keeps_a_guests_reply() {
+        let (core, _temp, _) = invited().await;
+        let event = core
+            .calendar_db
+            .write(|conn| {
+                let guest = EventAttendee {
+                    email: "bob@example.com".into(),
+                    name: None,
+                    partstat: Some("NEEDS-ACTION".into()),
+                    answered_at: None,
+                    role: None,
+                    cutype: None,
+                };
+                repo::calendar::insert_local(
+                    conn,
+                    1,
+                    None,
+                    "mine@example.com",
+                    "Planning",
+                    None,
+                    None,
+                    None,
+                    None,
+                    "me@test.dev",
+                    &[guest],
+                    5000,
+                    6000,
+                    false,
+                )
+            })
+            .await
+            .unwrap();
+        core.update_settings(|s| s.sections.calendar = false)
+            .await
+            .unwrap();
+        let reply = concat!(
+            "BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\n",
+            "UID:mine@example.com\r\nSEQUENCE:0\r\nDTSTAMP:20261101T100000Z\r\n",
+            "ORGANIZER:mailto:me@test.dev\r\nATTENDEE;PARTSTAT=ACCEPTED:mailto:bob@example.com\r\n",
+            "END:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        arriving(&core, "bob@example.com", reply, true).await;
+        core.update_settings(|s| s.sections.calendar = true)
+            .await
+            .unwrap();
+        let saved = core
+            .calendar_db
+            .read(move |conn| repo::calendar::get(conn, event))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.attendees[0].partstat.as_deref(), Some("ACCEPTED"));
     }
 
     #[tokio::test]

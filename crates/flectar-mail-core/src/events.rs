@@ -200,6 +200,8 @@ pub enum CoreEvent {
     /// meeting of a change made here, which this app tells them of by mail
     /// then (see [`crate::calendar_mail`]).
     CalendarMailOwed,
+    /// Some writes still wait after the last cycle before hiding Calendar.
+    CalendarChangesWaiting,
     /// A local edit lost against the server (kept as a conflict copy).
     CalendarConflict {
         event_id: i64,

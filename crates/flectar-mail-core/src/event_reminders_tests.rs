@@ -776,6 +776,70 @@ async fn reminders_turned_off_are_given_up_unseen() {
 }
 
 #[tokio::test]
+async fn hiding_calendar_withdraws_reminders_without_changing_the_preference() {
+    let (_tmp, core) = core().await;
+    let now = now();
+    let first = made_here(&core, "first", now + 10 * MINUTE, &[]).await;
+    made_here(&core, "third", now + 90 * MINUTE, &[]).await;
+    assert_eq!(shown_at(&core, now).await.0.len(), 1);
+    assert!(!core.reminders_ahead_at(now, 10).await.unwrap().is_empty());
+    core.update_settings(|s| s.sections.calendar = false)
+        .await
+        .unwrap();
+    assert!(core.get_settings().await.unwrap().event_reminders);
+    assert_eq!(core.stale_reminders().await.unwrap().len(), 1);
+    // A reminder already due by the time the section returns.
+    made_here(&core, "second", now + 11 * MINUTE, &[]).await;
+    assert!(core.reminders_ahead_at(now, 10).await.unwrap().is_empty());
+    let (shown, wake) = shown_at(&core, now).await;
+    assert!(shown.is_empty());
+    assert_eq!(wake, None);
+    assert!(core.join_from_reminder(first, 0).await.unwrap().is_none());
+    core.update_settings(|s| s.sections.calendar = true)
+        .await
+        .unwrap();
+    assert!(shown_at(&core, now + 7 * MINUTE).await.0.is_empty());
+    assert_eq!(
+        core.reminders_ahead_at(now + 7 * MINUTE, 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn resuming_calendar_keeps_the_next_repeat_of_a_missed_alarm() {
+    let (_tmp, core) = core().await;
+    let now = now();
+    let start = now + 9 * MINUTE;
+    let id = from_server(
+        &core,
+        1,
+        "/cal/repeat.ics",
+        server_event(
+            "repeat@test",
+            start,
+            "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT10M\r\nREPEAT:2\r\nDURATION:PT5M\r\nEND:VALARM\r\n",
+        ),
+    )
+    .await;
+    core.update_settings(|s| s.sections.calendar = false)
+        .await
+        .unwrap();
+    core.update_settings(|s| s.sections.calendar = true)
+        .await
+        .unwrap();
+    let (shown, wake) = shown_at(&core, now).await;
+    assert!(shown.is_empty());
+    assert_eq!(wake, Some(start - 5 * MINUTE));
+    assert_eq!(
+        keys(&shown_at(&core, start - 5 * MINUTE).await.0),
+        [(id, 0)]
+    );
+}
+
+#[tokio::test]
 async fn turning_reminders_off_takes_them_down() {
     let (_tmp, core) = core().await;
     let now = now();

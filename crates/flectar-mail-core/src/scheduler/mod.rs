@@ -285,7 +285,7 @@ pub fn spawn(
             // account, from holding back later ones.
             let mut due = found.due;
             let mut next = found.next;
-            if calendar_db.is_open() {
+            if cal_tasks.enabled() && calendar_db.is_open() {
                 let timed = calendar_db
                     .read(move |conn| {
                         Ok((
