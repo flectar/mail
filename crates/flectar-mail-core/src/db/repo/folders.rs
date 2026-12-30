@@ -470,6 +470,13 @@ pub fn hidden_ids(conn: &Connection, account_id: Option<i64>) -> Result<HashSet<
             .iter()
             .filter(|folder| folder.account_id == account)
             .collect::<Vec<_>>();
+        if matches!(
+            config.mail_protocol,
+            MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph
+        ) {
+            server_tree::hide_branches(&mine, &config.settings.hidden_folders, &mut hidden);
+            continue;
+        }
         let shown = mine
             .iter()
             .filter(|folder| always_shown(&folder.path, folder.role.as_deref()))

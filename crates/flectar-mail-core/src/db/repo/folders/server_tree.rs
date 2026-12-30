@@ -7,10 +7,38 @@ use crate::db::repo;
 use crate::error::{CoreError, Result};
 use crate::models::MailProtocol;
 use rusqlite::{Connection, params};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod rename;
 pub(crate) use rename::ServerRename;
+
+/// Settings name the roots by path. Only parent IDs tell us which other
+/// folders are inside them, even when two names look like the same path.
+pub(super) fn hide_branches(
+    folders: &[&Folder],
+    roots: &BTreeSet<String>,
+    hidden: &mut HashSet<i64>,
+) {
+    let mut children = HashMap::<i64, Vec<i64>>::new();
+    let mut pending = Vec::new();
+    for folder in folders {
+        if super::always_shown(&folder.path, folder.role.as_deref()) {
+            continue;
+        }
+        if roots.contains(&folder.path) {
+            pending.push(folder.id);
+        }
+        if let Some(parent) = folder.parent_id {
+            children.entry(parent).or_default().push(folder.id);
+        }
+    }
+    while let Some(id) = pending.pop() {
+        hidden.insert(id);
+        if let Some(next) = children.remove(&id) {
+            pending.extend(next);
+        }
+    }
+}
 
 enum Change {
     Delete,
@@ -276,6 +304,39 @@ mod tests {
 
     fn tree(conn: &Connection) -> Result<ServerTree> {
         ServerTree::load(conn, 1, MailProtocol::Jmap, 2)
+    }
+
+    #[test]
+    fn hiding_a_folder_follows_parents_and_leaves_a_literal_separator_alone() {
+        for listing in [
+            "UPDATE folders SET delimiter='/'",
+            "UPDATE accounts SET mail_protocol='exchange', ews_url='https://mail.example.test/EWS/Exchange.asmx';
+             UPDATE folders SET delimiter=' / ', ews_id=jmap_id, jmap_id=NULL",
+            "UPDATE accounts SET mail_protocol='graph', provider='microsoft', auth_kind='oauth2';
+             UPDATE folders SET delimiter=' / ', ews_id=jmap_id, jmap_id=NULL",
+        ] {
+            let conn = listed();
+            conn.execute_batch(listing).unwrap();
+            let mut settings = repo::accounts::get_config(&conn, 1)
+                .unwrap()
+                .unwrap()
+                .settings;
+            settings.hidden_folders = ["Work".into(), "INBOX".into()].into();
+            repo::accounts::set_settings(&conn, 1, &settings).unwrap();
+            assert_eq!(
+                repo::folders::hidden_ids(&conn, None).unwrap(),
+                [2, 3, 6].into()
+            );
+
+            // Stale settings cannot hide an Archive or its children.
+            conn.execute_batch("UPDATE folders SET role='archive' WHERE id=2")
+                .unwrap();
+            assert!(
+                repo::folders::hidden_ids(&conn, Some(1))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
     }
 
     fn for_rename() -> (Connection, Folder, HashMap<String, String>) {
