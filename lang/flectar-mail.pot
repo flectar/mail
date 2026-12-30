@@ -2951,6 +2951,22 @@ msgid "Event saved in a calendar you've hidden."
 msgstr ""
 
 #: ui/app.slint
+msgid ""
+"The calendar server has its own version of “{}”, so your change wasn't "
+"uploaded. It stays in a copy on this device."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"The calendar server has its own version of “{}”, so your change wasn't "
+"uploaded. The calendar shows the server's version again."
+msgstr ""
+
+#: ui/app.slint
+msgid "{} (conflict copy)"
+msgstr ""
+
+#: ui/app.slint
 msgid "Event saved. Changes are queued for its calendar server."
 msgstr ""
 

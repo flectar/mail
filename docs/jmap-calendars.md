@@ -95,6 +95,9 @@ the one `primaryAccounts` names for `urn:ietf:params:jmap:calendars`
   for them there. A new event goes to the account's default calendar when that
   takes events, and waits otherwise. The sync that finds it out says so on the
   calendar row in Settings.
+- A notice in the window names each event whose server's version won over a
+  change made here, and says whether the change stays in a copy. It stays until
+  the user closes it.
 - An event deleted here that the server changed since stays, as the server has
   it, and one also in calendars that don't sync here only leaves those that
   do. An edit of an event the server deleted meanwhile goes up as a new one.

@@ -1073,9 +1073,11 @@ impl GivenBack {
             summary,
         } = self;
         tracing::warn!(event_id, "the user may not change these dates of a series");
-        if kept {
-            bus.emit(CoreEvent::CalendarConflict { event_id, summary });
-        }
+        bus.emit(CoreEvent::CalendarConflict {
+            event_id,
+            summary,
+            kept,
+        });
     }
 }
 
@@ -1617,7 +1619,7 @@ enum Outcome {
     Restored(i64),
     /// The event deleted here stays too, as its calendar turned read-only.
     /// The changes of its dates made before that go.
-    MayNotDelete(i64),
+    MayNotDelete(i64, Option<String>),
     /// The server changed what an edit here changes, or lets only the
     /// organizer change it: the server's copy wins, and the edit stays as an
     /// event of its own (see [`keep_conflict_copy`]).
@@ -1734,7 +1736,10 @@ fn sending_of(
         // Its calendar may have turned read-only since the deletion. The
         // user can't take it back there, so the event comes back.
         if !all_writable(home, known) {
-            return Plan::Record(Outcome::MayNotDelete(row.event.id));
+            return Plan::Record(Outcome::MayNotDelete(
+                row.event.id,
+                row.event.summary.clone(),
+            ));
         }
         let changed = match (&base, &events.ical) {
             (Some(base), Some(current)) => {
@@ -2419,22 +2424,23 @@ impl Source<'_> {
                         Outcome::Restored(event_id) => {
                             repo::jmap_calendars::take_server_copy(&tx, &connection, event_id)?;
                         }
-                        Outcome::MayNotDelete(event_id) => {
+                        Outcome::MayNotDelete(event_id, summary) => {
                             repo::actions::end_occurrences(&tx, event_id)?;
                             repo::jmap_calendars::take_server_copy(&tx, &connection, event_id)?;
+                            conflicts.push((event_id, summary, false));
                         }
                         Outcome::Conflict(push) => {
                             keep_conflict_copy(&tx, &push.row)?;
                             let event_id = push.row.event.id;
                             repo::jmap_calendars::take_server_copy(&tx, &connection, event_id)?;
-                            conflicts.push((event_id, push.row.event.summary));
+                            conflicts.push((event_id, push.row.event.summary, true));
                         }
                         Outcome::MayNotChange(mut push) => {
                             end_dates(&tx, &mut push.row)?;
                             keep_conflict_copy(&tx, &push.row)?;
                             let event_id = push.row.event.id;
                             repo::jmap_calendars::take_server_copy(&tx, &connection, event_id)?;
-                            conflicts.push((event_id, push.row.event.summary));
+                            conflicts.push((event_id, push.row.event.summary, true));
                         }
                         Outcome::Refused(..) => {}
                     }
@@ -2446,8 +2452,12 @@ impl Source<'_> {
         if owed {
             bus.emit(CoreEvent::CalendarMailOwed);
         }
-        for (event_id, summary) in conflicts {
-            bus.emit(CoreEvent::CalendarConflict { event_id, summary });
+        for (event_id, summary, kept) in conflicts {
+            bus.emit(CoreEvent::CalendarConflict {
+                event_id,
+                summary,
+                kept,
+            });
         }
         synced.changed = true;
         Ok(())

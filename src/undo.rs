@@ -92,6 +92,9 @@ enum Shown {
     NotDelivered { message_id: i64 },
     /// Unsent messages moved to Drafts, as their mailbox is no longer shared.
     Moved(MovedDrafts),
+    /// A changed event whose server's version won, by its title, and whether
+    /// the change stays in a copy.
+    Overruled(String, bool),
     /// An action on a lot of mail still runs.
     Working,
     /// Messages are being saved as files.
@@ -122,6 +125,10 @@ struct Undo {
     uncertain: Cell<bool>,
     /// The same for messages whose recipients the server refused in part.
     refused: Cell<bool>,
+    /// The changed events whose server's version won, by title, and whether
+    /// the change stays in a copy. The notice of each comes back after others
+    /// until the user closes it.
+    overruled: RefCell<Vec<(String, bool)>>,
     /// The moved drafts the user hasn't closed the notice of. It comes back
     /// after others too, as nothing else tells of them.
     moved: RefCell<Vec<MovedDrafts>>,
@@ -169,6 +176,7 @@ pub(super) fn install(
             asking: RefCell::default(),
             uncertain: Cell::new(false),
             refused: Cell::new(false),
+            overruled: RefCell::default(),
             moved: RefCell::default(),
             consenting: Cell::new(None),
             cancel_consent: RefCell::default(),
@@ -459,6 +467,45 @@ pub(super) fn drafts_moved(app: &AppWindow, moved: Vec<MovedDrafts>) {
             undo.ask_again(app);
         }
     });
+}
+
+/// The server's version of events won over changes made here: tell of each,
+/// by its title and whether the change stays in a copy, until the user closes
+/// the notice of it (#2046).
+pub(super) fn overruled(app: &AppWindow, events: Vec<(String, bool)>) {
+    with_undo(|undo| {
+        {
+            let mut overruled = undo.overruled.borrow_mut();
+            for event in events {
+                if !overruled.contains(&event) {
+                    overruled.push(event);
+                }
+            }
+        }
+        if undo.shown.borrow().is_none() {
+            undo.ask_again(app);
+        }
+    });
+}
+
+fn overruled_message(app: &AppWindow, title: &str, kept: bool) -> UiMessage {
+    let shown = shown_words(title, 80);
+    let shown = if shown.trim().is_empty() {
+        app.global::<I18n>().invoke_untitled_event().to_string()
+    } else {
+        shown
+    };
+    if kept {
+        UiMessage::detail(
+            "The calendar server has its own version of “{}”, so your change wasn't uploaded. It stays in a copy on this device.",
+            shown,
+        )
+    } else {
+        UiMessage::detail(
+            "The calendar server has its own version of “{}”, so your change wasn't uploaded. The calendar shows the server's version again.",
+            shown,
+        )
+    }
 }
 
 fn moved_message(moved: &MovedDrafts) -> UiMessage {
@@ -910,6 +957,11 @@ impl Undo {
             Some(Shown::Uncertain { action_id, .. }) => self.told_of_uncertain(action_id),
             Some(Shown::NotDelivered { message_id }) => self.told_of_refused(message_id),
             Some(Shown::Moved(moved)) => self.told_of(moved),
+            Some(Shown::Overruled(title, kept)) => {
+                let told = (title, kept);
+                self.overruled.borrow_mut().retain(|other| *other != told);
+                self.hide_notice();
+            }
             Some(Shown::Saving) => self.close_saves(),
             _ => self.hide_notice(),
         }

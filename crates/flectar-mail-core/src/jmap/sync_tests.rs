@@ -9931,14 +9931,30 @@ async fn events_here(ctx: &SyncCtx) -> Vec<(String, bool, bool)> {
         .unwrap()
 }
 
-/// The conflicts the bus told of, as event ids and titles.
+/// The conflicts with a copy the bus told of, as event ids and titles.
 fn conflicts_told(
     events: &mut tokio::sync::broadcast::Receiver<crate::events::CoreEvent>,
 ) -> Vec<(i64, Option<String>)> {
+    overruled(events)
+        .into_iter()
+        .filter_map(|(event, summary, kept)| kept.then_some((event, summary)))
+        .collect()
+}
+
+/// The events the bus told lost a change against the server, as their ids and
+/// titles, and whether the change stays in a copy.
+fn overruled(
+    events: &mut tokio::sync::broadcast::Receiver<crate::events::CoreEvent>,
+) -> Vec<(i64, Option<String>, bool)> {
     let mut told = Vec::new();
     while let Ok(event) = events.try_recv() {
-        if let crate::events::CoreEvent::CalendarConflict { event_id, summary } = event {
-            told.push((event_id, summary));
+        if let crate::events::CoreEvent::CalendarConflict {
+            event_id,
+            summary,
+            kept,
+        } = event
+        {
+            told.push((event_id, summary, kept));
         }
     }
     told
@@ -11712,6 +11728,14 @@ async fn jmap_dates_changed_in_a_meeting_someone_else_organizes_give_way() {
     assert_eq!(
         conflicts_told(&mut told),
         [(standup, Some("Standup".to_owned()))]
+    );
+
+    // Only a deleted date: it comes back, and there is nothing to copy.
+    let deleted = change_dates(&ctx, choir, &[(THIRD, None)]).await;
+    assert_eq!(send_dates(&ctx, &mock, connection, &deleted).await, [true]);
+    assert_eq!(
+        overruled(&mut told),
+        [(choir, Some("Choir".to_owned()), false)]
     );
 
     // A changed date that failed before, and one with only a category of

@@ -832,6 +832,35 @@ async fn push_delete(db: &Db, t: &dyn Transport, row: &SyncRow, calendar: &Calen
     }
 }
 
+/// What a conflict copy is called, with `{}` for its event's title, in the
+/// app's language once that is known.
+static CONFLICT_COPY: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// Conflict copies made from now on are called as `words` say, which have `{}`
+/// for their event's title.
+pub fn name_conflict_copies(words: String) {
+    *CONFLICT_COPY
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(words);
+}
+
+fn conflict_copy_title(summary: Option<&str>) -> String {
+    let words = CONFLICT_COPY
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    titled_copy(words.as_deref(), summary.unwrap_or_default())
+}
+
+fn titled_copy(words: Option<&str>, title: &str) -> String {
+    words
+        // A translation without the title would name every copy the same.
+        .filter(|words| words.contains("{}"))
+        .unwrap_or("{} (conflict copy)")
+        .replacen("{}", title, 1)
+        .trim()
+        .to_owned()
+}
+
 /// Keeps the user's version of `row`, an edit that a server's copy won over,
 /// as a new event of its own that only this device has, titled as the
 /// conflict copy it is.
@@ -842,10 +871,7 @@ pub(crate) fn keep_conflict_copy(tx: &rusqlite::Connection, row: &SyncRow) -> Re
         0,
         None,
         &conflict_uid,
-        &format!(
-            "{} (conflict copy)",
-            row.event.summary.clone().unwrap_or_default()
-        ),
+        &conflict_copy_title(row.event.summary.as_deref()),
         row.event.location.as_deref(),
         row.event.description.as_deref(),
         row.event.join_url.as_deref(),
@@ -954,7 +980,11 @@ async fn resolve_conflict(
     };
 
     if kept {
-        bus.emit(CoreEvent::CalendarConflict { event_id, summary });
+        bus.emit(CoreEvent::CalendarConflict {
+            event_id,
+            summary,
+            kept: true,
+        });
     }
     Ok(Put::Done)
 }
@@ -1277,6 +1307,18 @@ mod tests {
     use crate::caldav::http::{DavResponse, MockTransport};
     use crate::caldav::sync::tests::seed_db;
     use crate::models::UpdateEventArgs;
+
+    #[test]
+    fn conflict_copies_are_named_in_the_apps_language() {
+        assert_eq!(titled_copy(None, "Lunch"), "Lunch (conflict copy)");
+        assert_eq!(titled_copy(None, ""), "(conflict copy)");
+        let german = Some("{} (Konfliktkopie)");
+        assert_eq!(titled_copy(german, "Lunch {}"), "Lunch {} (Konfliktkopie)");
+        assert_eq!(
+            titled_copy(Some("Konfliktkopie"), "Lunch"),
+            "Lunch (conflict copy)"
+        );
+    }
 
     #[tokio::test]
     async fn a_calendars_color_goes_to_the_server_if_it_takes_it() {

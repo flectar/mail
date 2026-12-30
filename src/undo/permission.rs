@@ -98,6 +98,9 @@ impl Undo {
         } else if let Some(moved) = self.moved.borrow().first().cloned() {
             let message = moved_message(&moved);
             self.show(app, Shown::Moved(moved), message, "", None);
+        } else if let Some((title, kept)) = self.overruled.borrow().first().cloned() {
+            let message = overruled_message(app, &title, kept);
+            self.show(app, Shown::Overruled(title, kept), message, "", None);
         } else {
             if self.uncertain.get() {
                 self.show_uncertain(app);

@@ -614,6 +614,43 @@ fn moved_drafts_are_told_of_until_closed() {
     assert_eq!(said(), None);
 }
 
+/// Each event whose server's version won is told of until the user closes it
+/// (#2046), and after a notice that took its place.
+#[test]
+fn events_the_server_overruled_are_told_of_until_closed() {
+    let inbox = open_app();
+    let app = &inbox.app;
+    let notice = app.global::<Notice>();
+    let said = || {
+        let message = notice.get_message();
+        let copy = message.key.ends_with("copy on this device.");
+        notice
+            .get_shown()
+            .then(|| (message.argument.to_string(), copy))
+    };
+    let lunch = Some(("Lunch".to_owned(), true));
+    overruled(
+        app,
+        vec![
+            ("Lunch".into(), true),
+            (String::new(), false),
+            ("Lunch".into(), true),
+        ],
+    );
+    assert_eq!(said(), lunch);
+    warn(app, UiMessage::plain("Add an event title."));
+    notice.invoke_dismiss();
+    assert_eq!(said(), lunch);
+    overruled(app, vec![("Review".into(), true)]);
+    assert_eq!(said(), lunch);
+    notice.invoke_dismiss();
+    assert_eq!(said(), Some(("(untitled event)".to_owned(), false)));
+    notice.invoke_dismiss();
+    assert_eq!(said(), Some(("Review".to_owned(), true)));
+    notice.invoke_dismiss();
+    assert_eq!(said(), None);
+}
+
 /// Messages being saved as files have a notice of their own (#1672). It comes
 /// back after others, and no notice keeps the user from hearing how it ended.
 #[test]
