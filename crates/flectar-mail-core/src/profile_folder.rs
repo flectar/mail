@@ -563,6 +563,55 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn jmap_folder_failures_only_need_sync_when_the_server_may_have_written() {
+        use jmap_client::core::error::{
+            JMAPError, MethodError, MethodErrorType, ProblemDetails, ProblemType,
+        };
+        let failed = |error| Progress::Sent.failure(jmap::client::mailbox_create_error(error));
+        let method = |p_type| failed(jmap_client::Error::Method(MethodError { p_type }));
+        assert_eq!(
+            method(MethodErrorType::ServerPartialFail),
+            Outcome::Unconfirmed
+        );
+        for kind in [
+            MethodErrorType::InvalidArguments,
+            MethodErrorType::ServerFail,
+        ] {
+            assert!(matches!(method(kind), Outcome::NotCreated(reason) if !reason.is_empty()));
+        }
+        let problem = ProblemDetails::new(
+            ProblemType::JMAP(JMAPError::UnknownCapability),
+            Some(400),
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(matches!(failed(problem.into()), Outcome::NotCreated(_)));
+    }
+
+    #[tokio::test]
+    async fn a_failed_jmap_folder_connection_differs_from_a_lost_reply() {
+        let failed = |error| {
+            let error = jmap_client::Error::Transport(error);
+            Progress::Sent.failure(jmap::client::mailbox_create_error(error))
+        };
+        let (port, _held) = crate::net::closed_loopback_port();
+        let refusal = crate::net::tls::client_builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(format!("http://127.0.0.1:{port}/jmap/"))
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(matches!(failed(refusal), Outcome::NotCreated(_)));
+        let lost = crate::net::unanswered_request("jmap/").await;
+        assert_eq!(failed(lost), Outcome::Unconfirmed);
+    }
+
+    #[test]
     fn only_a_lost_reply_leaves_a_create_unconfirmed() {
         let sent = Progress::Sent;
         assert_eq!(
