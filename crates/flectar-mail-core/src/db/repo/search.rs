@@ -6,6 +6,7 @@ use crate::models::{
 use crate::search::{Expr, Filter, ParsedQuery};
 use rusqlite::{Connection, params};
 use std::collections::HashMap;
+use unicode_normalization::UnicodeNormalization;
 
 /// What the search index holds of each message: its subject, who it is from
 /// and to, and its text, or its snippet while it has no text, with the text
@@ -217,14 +218,30 @@ pub(crate) fn account_set_clause(
     format!("{column} IN ({placeholders})")
 }
 
+/// `text` with an accent that is a character of its own, as macOS writes the
+/// names of files, put on its letter.
+pub(in crate::db) fn composed(text: String) -> String {
+    if text.is_ascii() {
+        text
+    } else {
+        text.nfc().collect()
+    }
+}
+
 /// A LIKE pattern, for use with `ESCAPE '\'`, that finds `text` anywhere,
 /// with any `%` or `_` in it standing for itself.
 fn containing(text: &str) -> String {
-    let escaped = text
+    let escaped = composed(text.to_owned())
         .replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_");
     format!("%{escaped}%")
+}
+
+/// Match the bound substring in one address field. Only the column
+/// expression goes into the SQL. The search term stays in the binding.
+fn address_contains(field: &str, n: usize) -> String {
+    format!("search_lower({field}) LIKE ?{n} ESCAPE '\\'")
 }
 
 /// One operator's predicate over the `m` alias, binding its value. Placeholders
@@ -234,15 +251,13 @@ fn filter_clause(filter: &Filter, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>
     match filter {
         Filter::From(from) => {
             bind.push(Box::new(containing(&from.to_lowercase())));
-            format!(
-                "(LOWER(COALESCE(m.from_addr,'')) LIKE ?{n} ESCAPE '\\'
-                  OR LOWER(COALESCE(m.from_name,'')) LIKE ?{n} ESCAPE '\\')",
-                n = bind.len()
-            )
+            let address = address_contains("COALESCE(m.from_addr,'')", bind.len());
+            let name = address_contains("COALESCE(m.from_name,'')", bind.len());
+            format!("({address} OR {name})")
         }
         Filter::To(to) => {
             bind.push(Box::new(containing(&to.to_lowercase())));
-            format!("LOWER(m.to_json) LIKE ?{} ESCAPE '\\'", bind.len())
+            address_contains("m.to_json", bind.len())
         }
         Filter::In(roles::ARCHIVE) => {
             format!("m.folder_id IN {}", super::folders::ARCHIVED)
@@ -285,9 +300,9 @@ fn filter_clause(filter: &Filter, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>
             format!(
                 "CASE WHEN {staged}
                  THEN EXISTS (SELECT 1 FROM draft_attachments d WHERE d.draft_id = m.id
-                              AND LOWER(d.filename) LIKE ?{name} ESCAPE '\\')
+                              AND search_lower(d.filename) LIKE ?{name} ESCAPE '\\')
                  ELSE EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = m.id
-                              AND LOWER(COALESCE(a.filename,'')) LIKE ?{name} ESCAPE '\\')
+                              AND search_lower(a.filename) LIKE ?{name} ESCAPE '\\')
                  END",
                 staged = super::shows_staged_files!("m"),
                 name = bind.len()
@@ -1473,6 +1488,56 @@ mod tests {
         assert!(ids("2023 zzzzzz OR yyyyyy").is_empty());
     }
 
+    #[test]
+    fn address_operators_ignore_unicode_case_but_keep_accents() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let (_, message) = testutil::seed_message(&c, "ИВАН@team.example", "Lunch", false);
+        c.execute(
+            r#"UPDATE messages SET from_name = 'Łukasz',
+               to_json = '[{"name":"Éva","email":"МАРИЯ@team.example"}]' WHERE id = ?1"#,
+            [message],
+        )
+        .unwrap();
+        let matches = |query: &str| {
+            chronological(&c, &crate::search::parse(query), 20)
+                .unwrap()
+                .len()
+        };
+
+        for query in [
+            "from:Łukasz",
+            "from:łukasz",
+            "to:Éva",
+            "to:éva",
+            "from:иван@",
+            "to:мария@",
+        ] {
+            assert_eq!(matches(query), 1, "{query}");
+        }
+        assert_eq!(matches("from:lukasz"), 0);
+        assert_eq!(matches("to:eva"), 0);
+
+        // So are the names of files, and an accent apart from its letter.
+        c.execute(
+            "INSERT INTO attachments (message_id, filename)
+             VALUES (?1, 'RE\u{301}SUME\u{301}.pdf')",
+            [message],
+        )
+        .unwrap();
+        c.execute("UPDATE messages SET from_name = 'Zoe\u{308}'", [])
+            .unwrap();
+        for query in [
+            "filename:Résumé",
+            "filename:re\u{301}sume\u{301}.pdf",
+            "from:ZOË",
+            "to:e\u{301}va",
+        ] {
+            assert_eq!(matches(query), 1, "{query}");
+        }
+        assert_eq!(matches("filename:resume"), 0);
+    }
+
     /// A `%` or `_` in an address operator is itself, not any text or letter.
     #[test]
     fn address_operators_take_wildcards_literally() {
@@ -1504,6 +1569,16 @@ mod tests {
         let mut both = ids("from:test.dev");
         both.sort_unstable();
         assert_eq!(both, [exact, other]);
+
+        // The escape character itself is literal too.
+        c.execute(
+            r#"UPDATE messages SET from_name = 'A\B',
+               to_json = '[{"name":"C\\D","email":"c@team.example"}]' WHERE id = ?1"#,
+            [exact_message],
+        )
+        .unwrap();
+        assert_eq!(ids(r"from:a\b"), vec![exact]);
+        assert_eq!(ids(r"to:\d"), vec![exact]);
     }
 
     #[test]
