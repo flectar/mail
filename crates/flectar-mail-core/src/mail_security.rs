@@ -59,6 +59,13 @@ fn fingerprint(value: &str, allow_empty: bool) -> Result<String> {
     }
 }
 
+/// How a call of GnuPG ended: with its output and status lines, or only the
+/// latter.
+enum Call {
+    Done(Vec<u8>, String),
+    Failed(String),
+}
+
 #[derive(Clone, Default)]
 pub struct Gpg {
     // Test engines use isolated keyrings. Production uses the user's GnuPG home.
@@ -72,6 +79,13 @@ impl Gpg {
         if input.is_some_and(|data| data.len() > MAX_CRYPTO_BYTES) {
             return Err(error("Message exceeds the 100 MiB OpenPGP limit"));
         }
+        match self.call(args, input).await? {
+            Call::Done(data, status) => Ok((data, status)),
+            Call::Failed(status) => Err(error(failure(&status))),
+        }
+    }
+
+    async fn call(&self, args: &[String], input: Option<&[u8]>) -> Result<Call> {
         let status_file = tempfile::NamedTempFile::new()?;
         let mut cmd = tokio::process::Command::new("gpg");
         cmd.args([
@@ -149,19 +163,9 @@ impl Gpg {
                         && unchecked_signature_only(&status)
                 };
             if !exit.success() && !partial_success {
-                // Do not expose arbitrary GPG diagnostics (UIDs, filenames, user data).
-                return Err(error(if status.contains("NO_SECKEY") {
-                    "The private key is unavailable"
-                } else if status.contains("NO_PUBKEY") {
-                    "The sender's public key is unavailable"
-                } else if status.contains("BAD_PASSPHRASE") || status.contains("MISSING_PASSPHRASE")
-                {
-                    "Unlock the private key using GnuPG's pinentry"
-                } else {
-                    "GnuPG could not complete the operation. Check key validity and unlock the private key using pinentry"
-                }));
+                return Ok(Call::Failed(status));
             }
-            Ok((data, status))
+            Ok(Call::Done(data, status))
         };
         tokio::time::timeout(Duration::from_secs(120), task)
             .await
@@ -932,6 +936,53 @@ impl Core {
     }
 }
 
+/// The codes of libgpg-error in the ERROR and FAILURE lines, each with the
+/// program it came from.
+fn error_codes(status: &str) -> impl Iterator<Item = (u32, u32)> + '_ {
+    status.lines().filter_map(|line| {
+        let event = line.strip_prefix("[GNUPG:] ")?;
+        let mut fields = event.split_ascii_whitespace();
+        if !matches!(fields.next(), Some("ERROR" | "FAILURE")) {
+            return None;
+        }
+        // A name can follow the number, as in 11_BAD_PASSPHRASE.
+        let value: u32 = fields.nth(1)?.split('_').next()?.parse().ok()?;
+        Some(((value >> 24) & 0x7f, value & 0xffff))
+    })
+}
+
+/// What to say of a call that failed. GnuPG's own messages can hold names,
+/// addresses and files, so only its codes are read.
+fn failure(status: &str) -> &'static str {
+    const PINENTRY: u32 = 5;
+    let any =
+        |asked: fn(u32, u32) -> bool| error_codes(status).any(|(from, code)| asked(from, code));
+    // Decrypting reports NO_SECKEY as well when the key only stayed locked,
+    // so what came of the question for the passphrase goes first.
+    if any(|_, code| matches!(code, 62 | 99 | 198)) || status.contains("MISSING_PASSPHRASE") {
+        // GPG_ERR_TIMEOUT, GPG_ERR_CANCELED, GPG_ERR_FULLY_CANCELED
+        "The passphrase was not entered"
+    } else if any(|from, code| from == PINENTRY || matches!(code, 85 | 86)) {
+        // GPG_ERR_NO_PIN_ENTRY, GPG_ERR_PIN_ENTRY, or an error of a pinentry
+        // for the terminal, which has none here
+        if cfg!(target_os = "macos") {
+            "GnuPG could not show its window for the passphrase. Install pinentry-mac and name it as pinentry-program in gpg-agent.conf"
+        } else if cfg!(windows) {
+            "GnuPG could not show its window for the passphrase. Install Gpg4win, or check pinentry-program in gpg-agent.conf"
+        } else {
+            "GnuPG could not show its window for the passphrase. Install pinentry-gnome3 or pinentry-qt, or check pinentry-program in gpg-agent.conf"
+        }
+    } else if any(|_, code| code == 11) || status.contains("BAD_PASSPHRASE") {
+        "The passphrase is wrong"
+    } else if status.contains("NO_SECKEY") || any(|_, code| code == 17) {
+        "The private key is unavailable"
+    } else if status.contains("NO_PUBKEY") {
+        "The sender's public key is unavailable"
+    } else {
+        "GnuPG could not complete the operation. Check that the key is valid"
+    }
+}
+
 fn authenticated_decryption(status: &str) -> bool {
     let has = |tag: &str| status.lines().any(|line| line == format!("[GNUPG:] {tag}"));
     let aead = status
@@ -1108,6 +1159,48 @@ mod tests {
             )),
             Some(fpr)
         );
+    }
+
+    #[test]
+    fn a_failure_says_what_came_of_the_passphrase() {
+        let window = "GnuPG could not show its window for the passphrase";
+        let unavailable = "The private key is unavailable";
+        let exit = "[GNUPG:] FAILURE gpg-exit 33554433\n";
+        for (status, said) in [
+            // A pinentry for the terminal, without a terminal
+            (
+                "[GNUPG:] PINENTRY_LAUNCHED 242 curses 1.3.3 - - :0 - 1000/1000 0\n[GNUPG:] FAILURE sign 83918950\n",
+                window,
+            ),
+            // The same while decrypting
+            (
+                "[GNUPG:] NO_SECKEY 93D197F0123C77E7\n[GNUPG:] ERROR pkdecrypt_failed 83918950\n[GNUPG:] DECRYPTION_FAILED\n",
+                window,
+            ),
+            // No pinentry at all
+            ("[GNUPG:] FAILURE sign 67108949\n", window),
+            // Cancelled
+            (
+                "[GNUPG:] FAILURE sign 83886179\n",
+                "The passphrase was not entered",
+            ),
+            // Wrong three times
+            (
+                "[GNUPG:] FAILURE sign 67108875\n",
+                "The passphrase is wrong",
+            ),
+            // Only the public half is there
+            ("[GNUPG:] ERROR keylist.getkey 17\n", unavailable),
+            ("[GNUPG:] NO_SECKEY 93D197F0123C77E7\n", unavailable),
+            (
+                "[GNUPG:] NO_PUBKEY 93D197F0123C77E7\n",
+                "The sender's public key is unavailable",
+            ),
+            ("", "GnuPG could not complete the operation"),
+        ] {
+            let status = format!("{status}{exit}");
+            assert!(failure(&status).starts_with(said), "{status}");
+        }
     }
 
     #[test]

@@ -365,6 +365,9 @@ const PHRASES: &[&str] = &[
     // Keys of OpenPGP.
     "Install GnuPG",
     "GnuPG could not complete the operation",
+    "GnuPG could not show its window for the passphrase",
+    "passphrase was not entered",
+    "passphrase is wrong",
     "GnuPG timed out",
     "Key files must be smaller",
     "File exceeds the size limit",
