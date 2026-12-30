@@ -1101,12 +1101,14 @@ pub fn takes_uids_of(conn: &Connection, id: i64, uid_validity: Option<i64>) -> R
 /// Message-ID with a copy elsewhere on the server, such as under the folder's
 /// new name. Actions queued for it can no longer run, except sending and
 /// filing what was sent, which don't need the folder, and headers that failed
-/// in it can't be fetched again.
+/// in it can't be fetched again. Mail that was still to go there is put back
+/// first (see [`crate::queue::take_back_moves_into`]), and its conversations
+/// are returned.
 pub fn mark_missing_on_server(
     conn: &Connection,
     account_id: i64,
     listed: &HashSet<String>,
-) -> Result<()> {
+) -> Result<Vec<i64>> {
     let mut stmt = conn.prepare(
         "SELECT id, path FROM folders
          WHERE account_id = ?1 AND jmap_id IS NULL AND missing_on_server = 0",
@@ -1121,8 +1123,9 @@ pub fn mark_missing_on_server(
         .map(|(id, _)| id)
         .collect::<Vec<_>>();
     drop(stmt);
+    let mut threads = Vec::new();
     for folder_id in missing {
-        super::actions::end_empty_trash_for_lost_folder(conn, folder_id)?;
+        threads.extend(crate::queue::take_back_moves_into(conn, folder_id)?);
         conn.execute(
             "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2,
                last_error = 'the folder is no longer on the server'
@@ -1144,7 +1147,7 @@ pub fn mark_missing_on_server(
             params![folder_id],
         )?;
     }
-    Ok(())
+    Ok(threads)
 }
 
 pub fn set_last_seen_uid(conn: &Connection, id: i64, uid: i64) -> Result<()> {

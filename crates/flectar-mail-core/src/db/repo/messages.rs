@@ -1155,6 +1155,18 @@ pub fn await_relink(conn: &Connection, account_id: i64, folder_id: Option<i64>) 
     Ok(())
 }
 
+/// [`await_relink`] for one message, which may be elsewhere on the server.
+pub fn await_relink_of(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE messages SET relink_pending = 1, uid = NULL
+         WHERE id = ?1 AND (uid IS NOT NULL OR (is_outgoing = 0
+           AND NOT EXISTS (SELECT 1 FROM drafts_meta d WHERE d.message_id = messages.id)))
+           AND account_id IN (SELECT id FROM accounts WHERE mail_protocol = 'imap')",
+        params![id],
+    )?;
+    Ok(())
+}
+
 /// Leaves a draft that was written on here as one of this device alone, once
 /// its IMAP server has no such message any more. Returns whether it is one:
 /// what was thrown away goes for good.

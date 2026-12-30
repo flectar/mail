@@ -757,7 +757,7 @@ pub(crate) struct NotMoved {
 /// did, when that folder is gone, or when a sync has the message there
 /// already as another one.
 pub(crate) fn not_moved_from(
-    tx: &rusqlite::Transaction,
+    conn: &rusqlite::Connection,
     message_id: i64,
     ended: i64,
     place: (i64, Option<i64>),
@@ -767,20 +767,107 @@ pub(crate) fn not_moved_from(
     // A UID says that the server has it there.
     while first.1.is_none()
         && let Some((id, payload)) =
-            repo::actions::failed_move_before(tx, message_id, later, first.0)?
+            repo::actions::failed_move_before(conn, message_id, later, first.0)?
         && let Some(folder) = payload["srcFolderId"].as_i64()
     {
         (later, first) = (id, (folder, payload["srcUid"].as_i64()));
         moves.push(payload);
     }
     if moves.is_empty()
-        || !repo::folders::is_listed(tx, first.0)?
-        || repo::messages::uid_is_anothers(tx, message_id, first.0, first.1)?
+        || !repo::folders::is_listed(conn, first.0)?
+        || repo::messages::uid_is_anothers(conn, message_id, first.0, first.1)?
     {
         return Ok(None);
     }
     let (folder, uid) = first;
     Ok(Some(NotMoved { folder, uid, moves }))
+}
+
+/// The folder `gone` is no longer on the server, so the moves that wait to
+/// put mail there can't go through. What of that mail is shown there goes
+/// back to where the server has it (see [`not_moved_from`]) with its marks,
+/// and a later move takes the rest from there. An Empty Trash that waited for
+/// one of them ends. Returns the conversations of the mail that went back.
+///
+/// The server can have made a move that was tried, and then the mail went
+/// with the folder. So the next sync looks where that mail is, and drops it if
+/// it is nowhere.
+pub(crate) fn take_back_moves_into(conn: &rusqlite::Connection, gone: i64) -> Result<Vec<i64>> {
+    let mut threads = Vec::new();
+    for message_id in repo::actions::messages_moving_into(conn, gone)? {
+        let Some(row) = repo::messages::get_row(conn, message_id)? else {
+            continue;
+        };
+        let moves = repo::actions::waiting_on(conn, message_id)?;
+        let mut moves = moves
+            .into_iter()
+            .filter(|action| is_move_kind(&action.kind))
+            .collect::<Vec<_>>();
+        let into = |action: &repo::actions::PendingAction| {
+            action.payload["targetFolderId"].as_i64() == Some(gone)
+        };
+        let Some(last) = moves.iter().rposition(into) else {
+            continue;
+        };
+        let later = moves.split_off(last + 1);
+        let mut from_trash = false;
+        for action in &moves {
+            from_trash |= repo::actions::began_in_trash(conn, action)?;
+        }
+        if from_trash {
+            repo::actions::end_empty_trash_for_arrival(conn, row.account_id, None)?;
+        }
+        let first = &moves[0];
+        let Some(source) = first.payload["srcFolderId"].as_i64() else {
+            continue;
+        };
+        let mut place = (source, first.payload["srcUid"].as_i64());
+        let mut tried = moves.iter().any(|action| {
+            let noted = |mark: &str| action.payload[mark].as_bool() == Some(true);
+            action.state == "inflight" || noted("serverMoved") || noted("lookFirst")
+        });
+        let mut sides = moves
+            .iter()
+            .flat_map(|action| repo::actions::move_sides(&action.payload))
+            .flatten()
+            .collect::<std::collections::BTreeSet<_>>();
+        match not_moved_from(conn, message_id, first.id, place)? {
+            Some(first) => place = (first.folder, first.uid),
+            // The folder that a failed move left it in is gone too.
+            None => {
+                tried |= place.1.is_none()
+                    && repo::actions::failed_move_before(conn, message_id, first.id, source)?
+                        .is_some();
+            }
+        }
+        if place.0 == gone
+            || !repo::folders::is_listed(conn, place.0)?
+            || repo::messages::uid_is_anothers(conn, message_id, place.0, place.1)?
+        {
+            continue;
+        }
+        repo::actions::cancel_for_lost_folder(conn, message_id, moves[last].id)?;
+        if row.folder_id == Some(gone) {
+            repo::messages::set_uid_and_folder(conn, message_id, place.0, place.1)?;
+            if let Some(thread_id) = row.thread_id {
+                repo::threads::recompute(conn, thread_id)?;
+                threads.push(thread_id);
+            }
+            if tried || place.1.is_none() {
+                repo::messages::await_relink_of(conn, message_id)?;
+            }
+        } else if let Some(next) = later.first() {
+            let uid = place.1.filter(|_| !tried);
+            repo::actions::take_from(conn, next.id, place.0, uid)?;
+        }
+        if tried {
+            sides.insert(place.0);
+            for folder in sides {
+                repo::ews::list_again(conn, folder)?;
+            }
+        }
+    }
+    Ok(threads)
 }
 
 /// Puts the mark that `failed` gave a message on Exchange back to what the

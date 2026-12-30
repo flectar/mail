@@ -7876,3 +7876,75 @@ async fn mail_of_refused_moves_is_found_in_the_renamed_folder() {
         assert_eq!((id, folder, uid), (message_id, renamed.id, Some(5)));
     }
 }
+
+/// The folder that mail is on its way to is gone from an IMAP server. The mail
+/// is shown where the server has it, with the marks that wait. A move the
+/// server may have made leaves that to the next sync, and one out of the folder
+/// takes the mail from where it is.
+#[tokio::test]
+async fn mail_on_its_way_to_a_missing_folder_is_back_where_it_was() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Case {
+        Waits,
+        FirstRefused,
+        Tried,
+        MovedOn,
+    }
+    for case in [Case::Waits, Case::FirstRefused, Case::Tried, Case::MovedOn] {
+        let (_dir, ctx, config, _) = deleted_mail_context(1).await;
+        let account_id = config.id;
+        let ([trips, _, later], message_id, moves) = moved_twice(&ctx, account_id).await;
+        if case == Case::FirstRefused {
+            refused(&ctx, moves[0]).await;
+        }
+        let listed: &[&str] = match case {
+            Case::MovedOn => &["INBOX", "Trips", "Later"],
+            _ => &["INBOX", "Trips", "Projects"],
+        };
+        let listed = listed.iter().map(|path| path.to_string()).collect();
+        let gone = ctx.db.write(move |conn| {
+            if case == Case::Tried {
+                repo::actions::note_may_have_run(conn, moves[0])?;
+            }
+            let star = serde_json::json!({});
+            let star = repo::actions::enqueue(
+                conn,
+                account_id,
+                "star",
+                Some(message_id),
+                None,
+                &star,
+                None,
+            )?;
+            repo::folders::mark_missing_on_server(conn, account_id, &listed)?;
+            let action = |id| Ok::<_, CoreError>(repo::actions::get(conn, id)?.unwrap());
+            Ok((action(moves[0])?, action(moves[1])?, action(star)?))
+        });
+        let (first, second, star) = gone.await.unwrap();
+        assert_eq!(star.state, "pending", "{case:?}");
+        let shown = match case {
+            Case::Waits | Case::FirstRefused => (trips.id, Some(5)),
+            Case::Tried => (trips.id, None),
+            Case::MovedOn => (later.id, None),
+        };
+        let mail = messages_here(&ctx).await;
+        assert_eq!(
+            mail,
+            [(message_id, shown.0, shown.1, true, true)],
+            "{case:?}"
+        );
+        if case == Case::MovedOn {
+            assert_eq!([first.state, second.state], ["cancelled", "pending"]);
+            assert_eq!(second.payload["srcFolderId"], trips.id);
+            assert_eq!(second.payload["srcUid"], 5);
+            continue;
+        }
+        assert_eq!(second.state, "cancelled", "{case:?}");
+        found_in(&ctx, &config, &trips).await;
+        assert_eq!(
+            messages_here(&ctx).await,
+            [(message_id, trips.id, Some(5), true, true)],
+            "{case:?}"
+        );
+    }
+}
