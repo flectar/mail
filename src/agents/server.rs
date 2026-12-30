@@ -2722,7 +2722,9 @@ mod tests {
         let core = Core::start_mail_ui(flectar_mail_core::config::Paths::for_tests(temp.path()))
             .await
             .unwrap();
-        core.update_settings(|s| s.sections.calendar = false).await.unwrap();
+        core.update_settings(|s| s.sections.calendar = false)
+            .await
+            .unwrap();
         let scope = Scope {
             every_account: true,
             accounts: Vec::new(),
@@ -2732,7 +2734,9 @@ mod tests {
         let args = Map::new();
         assert!(matches!(list_events(&core, &scope, Arguments(&args)).await,
             Err(Failure::Failed(reason)) if reason.contains("Calendar is turned off")));
-        core.update_settings(|s| s.sections.calendar = true).await.unwrap();
+        core.update_settings(|s| s.sections.calendar = true)
+            .await
+            .unwrap();
         assert!(list_events(&core, &scope, Arguments(&args)).await.is_ok());
     }
 

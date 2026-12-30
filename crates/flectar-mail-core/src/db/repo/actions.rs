@@ -468,16 +468,12 @@ pub fn has_due_sends(conn: &Connection, account_id: i64, now: i64) -> Result<boo
     )?)
 }
 
-/// Include deferred actions and dirty events that still need a push,
-/// excluding terminal tombstones for invitations kept only in mail.
-pub(crate) fn calendar_changes_waiting(conn: &Connection, account_id: i64) -> Result<bool> {
+/// Include deferred actions even if they aren't due in this cycle.
+pub(crate) fn calendar_actions_waiting(conn: &Connection, account_id: i64) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM pending_actions
             WHERE account_id = ?1 AND state IN ('pending', 'inflight')
-              AND kind LIKE 'cal!_%' ESCAPE '!')
-         OR EXISTS(SELECT 1 FROM calendar_events
-            WHERE account_id = ?1 AND (dirty = 1 OR deleted = 1)
-              AND NOT (deleted = 1 AND calendar_id IS NULL AND message_id IS NOT NULL))",
+              AND kind LIKE 'cal!_%' ESCAPE '!')",
         [account_id],
         |row| row.get(0),
     )?)

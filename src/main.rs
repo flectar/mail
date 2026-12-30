@@ -5882,10 +5882,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             && let Some(app) = mail_update_app.upgrade()
             && !app.global::<SectionsUi>().get_calendar()
         {
-            undo::tell(
+            undo::warn(
                 &app,
                 UiMessage::plain(
-                    "Some calendar changes haven't been sent. They'll be sent when you turn Calendar on again.",
+                    "Some calendar changes haven't been sent. Flectar Mail will try again when you turn on Calendar.",
                 ),
             );
         }

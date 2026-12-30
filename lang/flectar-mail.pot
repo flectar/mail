@@ -1787,8 +1787,8 @@ msgstr ""
 
 #: ui/app.slint
 msgid ""
-"Some calendar changes haven't been sent. They'll be sent when you turn "
-"Calendar on again."
+"Some calendar changes haven't been sent. Flectar Mail will try again when "
+"you turn on Calendar."
 msgstr ""
 
 #: ui/app.slint
@@ -13671,8 +13671,8 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
-"Hiding Calendar closes its tabs and pauses sync and event reminders on this "
-"device."
+"Hiding Calendar closes its tabs and pauses calendar sync and event reminders "
+"on this device."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

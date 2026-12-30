@@ -1051,11 +1051,11 @@ choose which sections appear. Hiding a section closes its tabs and removes
 the buttons, menu commands and shortcuts that open it. These choices stay
 on each device and are included in account backups.
 
-Hiding Calendar pauses sync and event reminders on this device. If you're
-editing an event, save or close it first. Flectar Mail tries once to send
-changes that are still waiting and tells you if any are left. Turn Calendar
-back on to resume sync and reminders. Your events, subscriptions and
-reminder settings stay saved.
+Hiding Calendar pauses calendar sync and event reminders on this device.
+If you're editing an event, save or close it first. Flectar Mail tries
+once to send pending changes and tells you if any are left. When you
+turn Calendar back on, it tries again and resumes sync and reminders.
+Your events, subscriptions and reminder settings stay saved.
 
 While Calendar is hidden, mail can still update meetings you already have,
 including time changes, cancellations and guest replies. New invitations
