@@ -101,6 +101,9 @@ export struct ImportMailRow {
     destination: int,
     folder: string,
     upload-folder: string,
+    // Stores: some of its mail may be missing here, and whether any was found.
+    incomplete: bool,
+    empty: bool,
 }
 
 // State of the account import flow. Rust owns the source, plan, and results;
@@ -162,6 +165,8 @@ export global AccountImport {
     in property <int> mail-refused;
     in property <string> mail-refusal;
     in property <bool> mail-stopped;
+    // Some of the source could not be looked through.
+    in property <bool> mail-incomplete;
     in property <[ImportFailureRow]> mail-failures;
     callback choose-file();
     callback choose-folder();
@@ -307,6 +312,33 @@ component SourceNotes inherits VerticalLayout {
     }
 }
 
+// Says that some mail may be missing, before an import and after it.
+component MissingMail inherits HorizontalLayout {
+    in property <string> text;
+    in property <length> font-size: TypeScale.caption;
+    spacing: 6px;
+
+    VerticalLayout {
+        padding-top: 1px;
+        alignment: start;
+        Image {
+            width: 14px;
+            height: 14px;
+            source: Icons.alert;
+            colorize: AppTheme.body;
+            image-fit: contain;
+            accessible-role: none;
+        }
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.text;
+        color: AppTheme.body;
+        font-size: root.font-size;
+        wrap: word-wrap;
+    }
+}
+
 component MailRow inherits Rectangle {
     in property <ImportMailRow> entry;
     in property <int> position;
@@ -322,6 +354,7 @@ component MailRow inherits Rectangle {
             SelectionCheckBox {
                 width: 32px;
                 height: 32px;
+                enabled: !root.entry.empty;
                 checked: root.entry.selected;
                 indeterminate: root.entry.partial;
                 accessible-label: @tr("Import {}", root.entry.name);
@@ -338,7 +371,7 @@ component MailRow inherits Rectangle {
                     font-weight: root.entry.is-store ? 600 : 400;
                     overflow: elide;
                 }
-                if root.entry.is-store && ImportText.destination(root.entry) != "" : Text {
+                if root.entry.is-store && !root.entry.empty && ImportText.destination(root.entry) != "" : Text {
                     text: ImportText.destination(root.entry);
                     color: AppTheme.secondary;
                     font-size: TypeScale.caption;
@@ -353,7 +386,7 @@ component MailRow inherits Rectangle {
             }
         }
         // Mail can go into an account instead.
-        if root.entry.is-store && AccountImport.destinations.length > 1 : HorizontalLayout {
+        if root.entry.is-store && !root.entry.empty && AccountImport.destinations.length > 1 : HorizontalLayout {
             padding-left: 38px;
             padding-top: 4px;
             padding-bottom: 4px;
@@ -369,6 +402,13 @@ component MailRow inherits Rectangle {
                 selected => { AccountImport.choose-destination(root.position, self.current-index); }
             }
             Rectangle { horizontal-stretch: 1; }
+        }
+        if root.entry.incomplete : MissingMail {
+            padding-left: 38px;
+            padding-top: 2px;
+            padding-bottom: 6px;
+            // Before an import, below the name of a mail store whose folders are listed. Some folders or files could not be opened, were nested too deep, or were too many.
+            text: @tr("Not everything here could be looked through, so some mail may be missing. If a folder isn't listed, import it on its own afterwards.");
         }
     }
 }
@@ -1015,6 +1055,11 @@ export component ImportDialog inherits Rectangle {
                     color: AppTheme.destructive-text;
                     font-size: TypeScale.secondary;
                     wrap: word-wrap;
+                }
+                if AccountImport.mail-incomplete : MissingMail {
+                    font-size: TypeScale.secondary;
+                    // After an import. Some folders or files could not be opened, were nested too deep, or were too many. The original is the mail that was imported from.
+                    text: @tr("Not everything could be looked through, so some mail may be missing. Keep the original, and import a missing folder on its own.");
                 }
                 if AccountImport.mail-stopped : Text {
                     text: @tr("The import was stopped. Importing the same mail again adds the rest.");
