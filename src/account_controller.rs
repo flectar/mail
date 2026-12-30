@@ -1286,7 +1286,7 @@ fn hand_over(
 }
 
 /// Tells of an error that came after the action, in the words of `message`.
-fn tell_later(
+pub(super) fn tell_later(
     app: &AppWindow,
     message: fn(String) -> UiMessage,
 ) -> impl FnOnce(String) + Send + use<> {
@@ -1523,6 +1523,25 @@ mod told_errors_tests {
         until(&inbox, &events, || notice.get_shown());
         assert_eq!(notice.get_message().key, "Could not print message: {}");
         assert_eq!(notice.get_message().argument, "no portal");
+    }
+
+    #[test]
+    fn a_number_no_program_can_call_is_told() {
+        let (inbox, _events) = inbox_with_events();
+        let opener = ExternalUrlOpener::new(|_| Err("no program".into()));
+        let runtime = inbox.runtime.handle();
+        crate::undo::install(&inbox.app, &inbox.state, runtime, opener.clone());
+        crate::renderer_input_controller::register_renderer_input_callbacks(
+            &ReaderRef::main(&inbox.app),
+            &Rc::new(RefCell::new(GpuEmailRenderer::default())),
+            false,
+            opener,
+        );
+        inbox.app.invoke_open_email_link("tel:+123456789".into());
+        let notice = inbox.app.global::<Notice>();
+        assert!(notice.get_shown());
+        assert_eq!(notice.get_message().key, "Could not open link: {}");
+        assert_eq!(notice.get_message().argument, "no program");
     }
 
     #[test]
