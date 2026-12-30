@@ -3,6 +3,7 @@
 //! has a limit.
 
 use std::collections::{BTreeSet, HashMap, hash_map::Entry};
+use std::sync::LazyLock;
 
 use sha2::{Digest, Sha256};
 
@@ -26,6 +27,36 @@ pub(crate) struct CalendarFile {
     /// Each event with a calendar of it alone: its changed occurrences and
     /// the time zones they are in, but nothing the file says of itself.
     pub(crate) events: Vec<(IcsEvent, String)>,
+    /// Subscription resource keys by the UID of each rendered event.
+    pub(crate) keys: HashMap<String, String>,
+}
+
+/// Keep the published UID and DTSTART together even if the rendered UID
+/// changes. Neither unfolded property can contain a literal line break.
+fn resource(uid: &str, start: &str) -> String {
+    format!("{uid}\n{start}")
+}
+
+/// Only an unshared master still has its published UID in the rendered copy.
+pub(crate) fn single(key: &str, uid: &str) -> bool {
+    key.strip_prefix(uid)
+        .is_some_and(|rest| rest.starts_with('\n'))
+}
+
+/// Older subscriptions used the rendered UID as their key. A final date can
+/// be literal, a shared master's DTSTART or a detached occurrence's original
+/// RECURRENCE-ID, even after it moved. Reject ambiguous rows without trying
+/// to recover the published UID from them.
+pub(crate) fn legacy_key(uid: &str, copy: &str) -> Option<String> {
+    static DATED: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"/[0-9]{8}(?:T[0-9]{6}Z?)?\z").unwrap());
+    if DATED.is_match(uid) {
+        return None;
+    }
+    let parts = CalendarParts::parse(copy);
+    let master = parts.components.iter().find(|c| c.kind == "VEVENT")?;
+    let start = own_value(master, "DTSTART")?;
+    Some(resource(uid, &start))
 }
 
 pub(crate) fn read(text: &str) -> Result<CalendarFile> {
@@ -89,6 +120,7 @@ pub(crate) fn read(text: &str) -> Result<CalendarFile> {
         }
     }
     let mut events = Events::default();
+    let mut keys = HashMap::new();
     // Where the occurrences with a UID belong.
     let mut series: HashMap<String, (usize, String)> = HashMap::new();
     for (uid, start, mut component) in masters {
@@ -97,13 +129,17 @@ pub(crate) fn read(text: &str) -> Result<CalendarFile> {
         // another leaves the file.
         let shared = starts[&uid].len() > 1;
         let own = if shared {
-            format!("{uid}/{start}")
+            let mut own = format!("{uid}/{start}");
+            // Reserve all published UIDs before assigning any generated one.
+            while starts.contains_key(&own) {
+                own.push('#');
+            }
+            set_uid(&mut component, &own);
+            own
         } else {
             uid.clone()
         };
-        if shared {
-            set_uid(&mut component, &own);
-        }
+        keys.insert(own.clone(), resource(&uid, &start));
         let repeats = ["RRULE", "RDATE"]
             .iter()
             .any(|name| own_value(&component, name).is_some());
@@ -121,7 +157,7 @@ pub(crate) fn read(text: &str) -> Result<CalendarFile> {
                 events.grouped[*place].push(occurrence);
             }
             None => {
-                let own = stand_alone(&mut occurrence, &uid);
+                let own = stand_alone(&mut occurrence, &uid, &mut keys);
                 events.put(own, occurrence);
             }
         }
@@ -154,6 +190,7 @@ pub(crate) fn read(text: &str) -> Result<CalendarFile> {
         name,
         refresh_ms,
         events,
+        keys,
     })
 }
 
@@ -224,12 +261,23 @@ fn uid(component: &mut Component) -> String {
 
 /// Makes an occurrence of a series that isn't in the file, as when someone
 /// was invited to it alone, an event of its own, whose UID it returns.
-fn stand_alone(occurrence: &mut Component, series: &str) -> String {
+fn stand_alone(
+    occurrence: &mut Component,
+    series: &str,
+    keys: &mut HashMap<String, String>,
+) -> String {
     let start = own_value(occurrence, "RECURRENCE-ID").unwrap_or_default();
     occurrence
         .lines
         .retain(|line| !property_is(line, &["RECURRENCE-ID"]));
-    let uid = format!("{series}/{start}");
+    // A master may already have the proposed UID. Versions of this same
+    // occurrence still go together, even when its rendered UID must change.
+    let key = format!("\noccurrence\n{series}\n{start}");
+    let mut uid = format!("{series}/{start}");
+    while keys.get(&uid).is_some_and(|assigned| *assigned != key) {
+        uid.push('#');
+    }
+    keys.insert(uid.clone(), key);
     set_uid(occurrence, &uid);
     uid
 }

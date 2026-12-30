@@ -609,37 +609,82 @@ fn keep(
     Ok(changed)
 }
 
-/// Make the calendar's events those of `file`. An event is known by its UID
-/// and by a digest of its copy, in place of a server's address and ETag.
-/// Whether anything changed.
+struct StoredEvent {
+    id: i64,
+    uid: String,
+    href: String,
+    digest: Option<String>,
+}
+
+/// Make the calendar's events those of `file`. Whether anything changed.
 fn store(conn: &Connection, calendar_id: i64, file: &CalendarFile) -> Result<bool> {
-    let mut gone: HashMap<String, (i64, Option<String>)> =
-        repo::calendar::hrefs_for_calendar(conn, calendar_id)?
-            .into_iter()
-            .map(|(id, uid, digest)| (uid, (id, digest)))
-            .collect();
+    let mut gone = conn
+        .prepare(
+            "SELECT id, ical_uid, caldav_href, etag,
+                    CASE WHEN caldav_href = ical_uid THEN ical_raw END
+             FROM calendar_events WHERE calendar_id = ?1 AND caldav_href IS NOT NULL",
+        )?
+        .query_map([calendar_id], |row| {
+            let uid: String = row.get(1)?;
+            let href: String = row.get(2)?;
+            let mut key = if href == uid {
+                let copy: Option<String> = row.get(4)?;
+                file::legacy_key(&uid, copy.as_deref().unwrap_or_default())
+                    .unwrap_or_else(|| href.clone())
+            } else {
+                href.clone()
+            };
+            // A single event can move without becoming a different event.
+            if let Some(next) = file.keys.get(&uid)
+                && file::single(&key, &uid)
+                && file::single(next, &uid)
+            {
+                key.clone_from(next);
+            }
+            Ok((
+                key,
+                StoredEvent {
+                    id: row.get(0)?,
+                    uid,
+                    href,
+                    digest: row.get(3)?,
+                },
+            ))
+        })?
+        .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+
+    // upsert_remote also matches by ical_uid. Free a UID that now belongs to
+    // someone else before writing either event, regardless of file order.
+    // Keep the row until the end so SQLite cannot reuse its reminder ID.
+    for (key, old) in &gone {
+        if file.keys.get(&old.uid).is_some_and(|new| new != key) {
+            conn.execute(
+                "UPDATE calendar_events SET ical_uid = ?2 WHERE id = ?1",
+                params![old.id, format!("\n{}", old.id)],
+            )?;
+        }
+    }
+
     let mut changed = false;
     for (event, copy) in &file.events {
+        let href = file.keys.get(&event.uid).ok_or(CoreError::NotACalendar)?;
         let digest = file::digest(copy.lines());
-        let same = gone
-            .remove(&event.uid)
-            .is_some_and(|(_, stored)| stored.as_ref() == Some(&digest));
-        if same {
-            continue;
+        if let Some(old) = gone.remove(href) {
+            if old.href != *href {
+                conn.execute(
+                    "UPDATE calendar_events SET caldav_href = ?2 WHERE id = ?1",
+                    params![old.id, href],
+                )?;
+            }
+            if old.uid == event.uid && old.digest.as_ref() == Some(&digest) {
+                continue;
+            }
         }
-        repo::calendar::upsert_remote(
-            conn,
-            THIS_DEVICE,
-            calendar_id,
-            &event.uid,
-            &digest,
-            copy,
-            event,
-        )?;
+        repo::calendar::upsert_remote(conn, THIS_DEVICE, calendar_id, href, &digest, copy, event)?;
         changed = true;
     }
-    for (id, _) in gone.values() {
-        repo::calendar::hard_delete(conn, *id)?;
+    for old in gone.values() {
+        repo::calendar::hard_delete(conn, old.id)?;
         changed = true;
     }
     Ok(changed)
