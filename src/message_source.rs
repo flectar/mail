@@ -152,7 +152,7 @@ pub(super) fn saved_name(subject: &str) -> String {
 enum View {
     Original(Vec<u8>),
     #[cfg(desktop)]
-    Signature(Result<flectar_mail_core::smime::Signature, flectar_mail_core::smime::Failure>),
+    Signature(Result<Box<flectar_mail_core::smime::Signature>, flectar_mail_core::smime::Failure>),
 }
 
 /// Both views use the original of the very same message, including in
@@ -192,6 +192,7 @@ fn show(
     ui.set_smime(signature);
     ui.set_report(Default::default());
     ui.set_signed_part(false);
+    ui.set_raw_part(false);
     ui.set_loading(true);
     ui.set_shown(true);
     let host = reader.host();
@@ -211,7 +212,7 @@ fn show(
         let view = match core.message_original(message_id).await {
             #[cfg(desktop)]
             Ok(bytes) if signature => tokio::task::spawn_blocking(move || {
-                View::Signature(flectar_mail_core::smime::check(&bytes))
+                View::Signature(flectar_mail_core::smime::check(&bytes).map(Box::new))
             })
             .await
             .map_err(|error| error.to_string()),
@@ -290,6 +291,7 @@ fn reset(ui: &MessageSource<'_>) {
     ui.set_smime(false);
     ui.set_report(Default::default());
     ui.set_signed_part(false);
+    ui.set_raw_part(false);
 }
 
 /// `reader` shows message `id` of its conversation, so the original of

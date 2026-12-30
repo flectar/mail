@@ -1,7 +1,7 @@
 //! RFC 8551 §3.5. Preserve the signed entity, including header folding,
 //! transfer encoding and trailing spaces. Never guess at a second encoding.
 
-use super::{Failure, MAX_MESSAGE, Result};
+use super::{Failure, MAX_MESSAGE, Result, content};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use mail_parser::{ContentType, HeaderName, Message, MessageParser, MimeHeaders};
 
@@ -45,17 +45,40 @@ pub(super) fn read(raw: &[u8]) -> Result<Envelope<'_>> {
         }
         let boundary = parameter(kind, "boundary")?.ok_or(Failure::Malformed)?;
         let (part, signature) = parts(body, boundary)?;
+        // Use the same MIME parts as the reader, before canonicalization.
+        let parsed = content::parse(raw).ok_or(Failure::Malformed)?;
+        let Some([first, second]) = parsed.root_part().sub_parts() else {
+            return Err(Failure::Malformed);
+        };
+        for (index, expected) in [(first, part), (second, signature)] {
+            let p = parsed
+                .parts
+                .get(*index as usize)
+                .ok_or(Failure::Malformed)?;
+            let actual = raw
+                .get(p.offset_header as usize..p.offset_end as usize)
+                .ok_or(Failure::Malformed)?;
+            if !std::ptr::eq(actual, expected) {
+                return Err(Failure::Malformed);
+            }
+        }
         let (headers, encoded) = split(signature)?;
         let sig_type = headers.content_type().ok_or(Failure::Malformed)?;
         if !sig_type.ctype().eq_ignore_ascii_case("application")
-            || !sig_type
-                .subtype()
-                .is_some_and(|s| s.eq_ignore_ascii_case(subtype))
+            || !sig_type.subtype().is_some_and(|s| {
+                s.eq_ignore_ascii_case("pkcs7-signature")
+                    || s.eq_ignore_ascii_case("x-pkcs7-signature")
+            })
         {
             return Err(Failure::Malformed);
         }
         let cms = payload(&headers, encoded)?;
         (cms, Some(canonical(part)?))
+    } else if (kind.ctype().eq_ignore_ascii_case("multipart")
+        || kind.ctype().eq_ignore_ascii_case("message"))
+        && content::nested(raw)
+    {
+        return Err(Failure::NestedSignature);
     } else {
         return Err(Failure::NoSignature);
     };
@@ -108,7 +131,8 @@ fn payload(headers: &Message<'_>, bytes: &[u8]) -> Result<Vec<u8>> {
             let compact: Vec<_> = bytes
                 .iter()
                 .copied()
-                .filter(|b| !b.is_ascii_whitespace())
+                // RFC 2045 §6.8 permits characters outside the alphabet.
+                .filter(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
                 .collect();
             STANDARD.decode(compact).map_err(|_| Failure::Malformed)
         }

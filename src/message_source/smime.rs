@@ -2,23 +2,28 @@
 //! its own, so words from a message never appear in the report.
 
 use super::*;
+use crate::date_format::{self, DateStyle};
 use flectar_mail_core::smime::{Address, Failure, Signature};
 
-pub(super) fn show(ui: &MessageSource<'_>, checked: Result<Signature, Failure>) {
+pub(super) fn show(ui: &MessageSource<'_>, checked: Result<Box<Signature>, Failure>) {
     let report = match checked {
-        Ok(signature) => {
-            let (preview, partial) = shown_text(&signature.signed);
-            ui.set_text(
-                flectar_mail_core::mime::without_bidi_controls(&preview)
-                    .as_ref()
-                    .into(),
-            );
-            ui.set_partial(partial);
-            describe(signature, chrono::Utc::now().timestamp())
+        Ok(mut signature) => {
+            let preview = signature.preview.take();
+            let mut report = describe(*signature, chrono::Utc::now().timestamp());
+            if let Some(preview) = preview {
+                let (text, partial) = shown_text(preview.text.as_bytes());
+                ui.set_text(text.as_str().into());
+                ui.set_partial(partial);
+                report.attachments = preview.attachments.join("\n").into();
+                report.decoded = true;
+            }
+            report
         }
         Err(failure) => {
             let result = match failure {
                 Failure::NoSignature => "none",
+                Failure::NestedSignature => "nested",
+                Failure::Unconfirmed => "unconfirmed",
                 Failure::Encrypted => "encrypted",
                 Failure::Limit => "limit",
                 Failure::Malformed => "malformed",
@@ -38,11 +43,18 @@ pub(super) fn show(ui: &MessageSource<'_>, checked: Result<Signature, Failure>) 
 }
 
 fn describe(signature: Signature, now: i64) -> SmimeReport {
-    let time = |seconds| {
-        chrono::DateTime::from_timestamp(seconds, 0)
-            .map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string().into())
+    let formats = date_format::current();
+    let local = |seconds| {
+        chrono::DateTime::from_timestamp(seconds, 0).map(|d| d.with_timezone(&chrono::Local))
+    };
+    let date = |seconds| {
+        local(seconds)
+            .map(|d| formats.date(DateStyle::Medium, d.date_naive()).into())
             .unwrap_or_default()
     };
+    let (raw, raw_partial) = shown_text(&signature.signed);
+    let from_unsupported = signature.from == Address::Unsupported;
+    let sender_unsupported = signature.sender == Address::Unsupported;
     let address = |field| match field {
         Address::Single { email, listed } => (SharedString::from(email), listed),
         _ => Default::default(),
@@ -53,17 +65,28 @@ fn describe(signature: Signature, now: i64) -> SmimeReport {
     let validity = signature.not_before..=signature.not_after;
     SmimeReport {
         result: "match".into(),
+        raw: flectar_mail_core::mime::without_bidi_controls(&raw)
+            .as_ref()
+            .into(),
+        raw_partial,
+        from_unsupported,
+        sender_unsupported,
+        international_address: signature.international_address,
         from_address,
         from_listed,
         has_sender,
         sender_address,
         sender_listed,
         addresses: signature.addresses.join(", ").into(),
-        valid_from: time(signature.not_before),
-        valid_until: time(signature.not_after),
+        valid_from: date(signature.not_before),
+        valid_until: date(signature.not_after),
         expired: now > signature.not_after,
         too_early: now < signature.not_before,
-        signed_at: signature.signing_time.map(time).unwrap_or_default(),
+        signed_at: signature
+            .signing_time
+            .and_then(local)
+            .map(|d| formats.date_time(DateStyle::Medium, d.naive_local()).into())
+            .unwrap_or_default(),
         outside_dates: signature
             .signing_time
             .is_some_and(|time| !validity.contains(&time)),
@@ -75,6 +98,7 @@ fn describe(signature: Signature, now: i64) -> SmimeReport {
             .collect::<Vec<_>>()
             .join(" ")
             .into(),
+        ..Default::default()
     }
 }
 
@@ -90,6 +114,8 @@ mod tests {
                     from: Address::Missing,
                     sender: Address::Missing,
                     addresses: vec![],
+                    international_address: false,
+                    preview: None,
                     fingerprint: String::new(),
                     not_before: 1_000,
                     not_after: 2_000,

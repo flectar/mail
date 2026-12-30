@@ -5,7 +5,7 @@ use super::{Address, Failure, Result, Signature, signature::Checked};
 use cms::{
     der::{
         Encode,
-        asn1::Ia5StringRef,
+        asn1::{Ia5StringRef, ObjectIdentifier},
         oid::db::{
             rfc3280::EMAIL_ADDRESS,
             rfc5280::{
@@ -14,9 +14,7 @@ use cms::{
             },
         },
     },
-    x509_cert::ext::pkix::{
-        BasicConstraints, ExtendedKeyUsage, KeyUsage, SubjectAltName, name::GeneralName,
-    },
+    x509_cert::ext::pkix::{ExtendedKeyUsage, KeyUsage, SubjectAltName, name::GeneralName},
 };
 use mail_parser::{HeaderName, Message};
 use sha2::{Digest, Sha256};
@@ -37,28 +35,21 @@ pub(super) fn describe(headers: &Message<'_>, checked: Checked) -> Result<Signat
     }) {
         return Err(Failure::Unsupported);
     }
-    let mut addresses = Vec::new();
-    if let Some((_, names)) = tbs.get_extension::<SubjectAltName>()? {
-        for name in names.0 {
-            if let GeneralName::Rfc822Name(address) = name {
-                add(&mut addresses, address.as_str())?;
+    let names = tbs
+        .get_extension::<SubjectAltName>()?
+        .map(|(_, names)| names);
+    let (mut addresses, international_address) = mailboxes(names)?;
+    if addresses.is_empty() && !international_address {
+        for field in tbs.subject().iter().filter(|a| a.oid == EMAIL_ADDRESS) {
+            if let Ok(email) = field.value.decode_as::<Ia5StringRef<'_>>() {
+                add(&mut addresses, email.as_str())?;
             }
         }
     }
-    if addresses.is_empty() {
-        for field in tbs.subject().iter().filter(|a| a.oid == EMAIL_ADDRESS) {
-            add(
-                &mut addresses,
-                field.value.decode_as::<Ia5StringRef<'_>>()?.as_str(),
-            )?;
-        }
-    }
-    let email_signing = !tbs
-        .get_extension::<BasicConstraints>()?
-        .is_some_and(|(_, c)| c.ca)
-        && tbs
-            .get_extension::<KeyUsage>()?
-            .is_none_or(|(_, k)| k.digital_signature() || k.non_repudiation())
+    // RFC 8550 §4.4. The key usages determine whether signing is allowed.
+    let email_signing = tbs
+        .get_extension::<KeyUsage>()?
+        .is_none_or(|(_, k)| k.digital_signature() || k.non_repudiation())
         && tbs
             .get_extension::<ExtendedKeyUsage>()?
             .is_none_or(|(_, k)| {
@@ -72,12 +63,32 @@ pub(super) fn describe(headers: &Message<'_>, checked: Checked) -> Result<Signat
         from: compare(headers, HeaderName::From, &addresses),
         sender: compare(headers, HeaderName::Sender, &addresses),
         addresses,
+        international_address,
         fingerprint: format!("{:X}", Sha256::digest(checked.certificate.to_der()?)),
         not_before: validity.not_before.to_unix_duration().as_secs() as i64,
         not_after: validity.not_after.to_unix_duration().as_secs() as i64,
         signing_time: checked.signing_time,
+        preview: super::content::preview(&checked.signed),
         signed: checked.signed,
     })
+}
+
+fn mailboxes(names: Option<SubjectAltName>) -> Result<(Vec<String>, bool)> {
+    // RFC 9598 §3. Until we support comparison of international mailboxes,
+    // their presence precludes falling back to an address from the subject.
+    const SMTP_UTF8: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.8.9");
+    let mut addresses = Vec::new();
+    let mut international = false;
+    if let Some(names) = names {
+        for name in names.0 {
+            match name {
+                GeneralName::Rfc822Name(address) => add(&mut addresses, address.as_str())?,
+                GeneralName::OtherName(other) if other.type_id == SMTP_UTF8 => international = true,
+                _ => (),
+            }
+        }
+    }
+    Ok((addresses, international))
 }
 
 fn mailbox(value: &str) -> bool {
@@ -88,7 +99,7 @@ fn mailbox(value: &str) -> bool {
 
 fn add(addresses: &mut Vec<String>, email: &str) -> Result<()> {
     if !mailbox(email) {
-        return Err(Failure::Unsupported);
+        return Ok(());
     }
     if addresses.len() >= 16 {
         return Err(Failure::Limit);
@@ -105,12 +116,12 @@ fn compare(headers: &Message<'_>, name: HeaderName<'static>, addresses: &[String
     let Some([one]) = value.as_address().and_then(|a| a.as_list()) else {
         return Address::Ambiguous;
     };
-    let Some(email) = one.address().filter(|s| mailbox(s)) else {
-        return Address::Ambiguous;
-    };
     if values.next().is_some() {
         return Address::Ambiguous;
     }
+    let Some(email) = one.address().filter(|s| mailbox(s)) else {
+        return Address::Unsupported;
+    };
     Address::Single {
         email: email.to_owned(),
         listed: addresses.iter().any(|a| a.eq_ignore_ascii_case(email)),

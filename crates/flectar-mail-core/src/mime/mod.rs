@@ -28,6 +28,8 @@ pub use embedded::{
 };
 pub(crate) use embedded::{message_text, planned_messages, with_messages};
 pub(crate) use html_text::{description_is_html, html_description, html_to_text};
+#[cfg(desktop)]
+pub(crate) use parameters::attachment_name;
 pub use text_encoding::TextEncoding;
 use text_encoding::{ReadPart, Reading};
 pub(crate) use text_encoding::{country_of, encoding_of, may_be_misread};
@@ -667,7 +669,7 @@ mod parameters {
     /// from the fields as written, the way a BODYSTRUCTURE plan names it.
     /// mail-parser 1.0 joins the sections before it converts them, so this
     /// can go with the move to it.
-    pub(super) fn attachment_name(
+    pub(crate) fn attachment_name(
         message: &mail_parser::Message<'_>,
         part: &mail_parser::MessagePart<'_>,
     ) -> Option<String> {

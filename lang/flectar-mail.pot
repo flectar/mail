@@ -12659,7 +12659,9 @@ msgstr ""
 msgid "Open Storage to calculate local usage."
 msgstr ""
 
+#. File names from the signed part, shown under the message text.
 #: ui/dialogs/settings-dialog.slint
+#: ui/message-source.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Attachments"
 msgstr ""
@@ -16740,34 +16742,39 @@ msgctxt "menu in a Mac's menu bar"
 msgid "Help"
 msgstr ""
 
-#. Keep the result separate from the text supplied by the sender.
+#. The part of the message covered by an S/MIME signature.
+#: ui/message-source.slint
+msgctxt "S/MIME message content"
+msgid "Signed part"
+msgstr ""
+
+#. The original encoded message part, before conversion to plain text.
+#: ui/message-source.slint
+msgid "Raw MIME"
+msgstr ""
+
 #: ui/message-source.slint
 msgid "Checking S/MIME signature…"
 msgstr ""
 
 #: ui/message-source.slint
-msgid "Start of the signed part. Certificate trust and revocation not checked."
+msgid "Couldn't get the message to check its signature."
 msgstr ""
 
 #: ui/message-source.slint
-msgid "Signed part. Certificate trust and revocation not checked."
+msgid "The signature doesn't confirm who sent this message."
 msgstr ""
 
 #: ui/message-source.slint
-msgid "Certificate trust and revocation not checked."
+msgid "This message has no S/MIME signature."
 msgstr ""
 
 #: ui/message-source.slint
-#: ui/views/mail-reading-pane.slint
-msgid "S/MIME signature"
+msgid "No S/MIME signature covers the whole message."
 msgstr ""
 
 #: ui/message-source.slint
-msgid "No S/MIME signature covers this message."
-msgstr ""
-
-#: ui/message-source.slint
-msgid "This message is encrypted. Flectar Mail can't decrypt S/MIME yet."
+msgid "This message is encrypted."
 msgstr ""
 
 #: ui/message-source.slint
@@ -16775,8 +16782,7 @@ msgid "This message is too large or complex to check."
 msgstr ""
 
 #: ui/message-source.slint
-msgid ""
-"This message has more than one signer. Only single signatures can be checked."
+msgid "This message has more than one signer."
 msgstr ""
 
 #: ui/message-source.slint
@@ -16792,47 +16798,119 @@ msgid "This type of S/MIME signature isn't supported."
 msgstr ""
 
 #: ui/message-source.slint
-msgid "The signature doesn't match. The content or signature may have changed."
+msgid "Couldn't check the signature with this key."
+msgstr ""
+
+#: ui/message-source.slint
+msgid "The signature doesn't match."
 msgstr ""
 
 #: ui/message-source.slint
 msgid "Couldn't read the S/MIME signature."
 msgstr ""
 
+#. The subject, sender and date in the reader, outside the signed part.
 #: ui/message-source.slint
-msgid "No email address in the certificate."
+msgid "The subject, sender and date above aren't covered by the signature."
 msgstr ""
 
 #: ui/message-source.slint
-msgid "Certificate addresses: {}"
+msgid "Only the start is shown. Save the original message to see all of it."
+msgstr ""
+
+#: ui/message-source.slint
+msgid "Couldn't decode this part. Choose Raw MIME to see its source."
+msgstr ""
+
+#: ui/message-source.slint
+msgid "The signed part has no message text."
+msgstr ""
+
+#. From is the name of the message header field.
+#: ui/message-source.slint
+msgid "This From address can't be compared yet."
 msgstr ""
 
 #: ui/message-source.slint
 msgid "No single From address to compare."
 msgstr ""
 
+#. {} is the address in the message's From header field.
 #: ui/message-source.slint
 msgid "The certificate lists the From address {}."
 msgstr ""
 
+#. {} is the address in the message's From header field.
 #: ui/message-source.slint
+msgctxt "S/MIME address comparison"
 msgid "From: {}"
 msgstr ""
 
+#. {} is the address in the message's From header field.
 #: ui/message-source.slint
 msgid "The From address {} doesn't match the certificate."
+msgstr ""
+
+#. Sender is a separate header field from From.
+#: ui/message-source.slint
+msgid "This Sender address can't be compared yet."
 msgstr ""
 
 #: ui/message-source.slint
 msgid "No single Sender address to compare."
 msgstr ""
 
+#. {} is the address in the message's Sender header field.
 #: ui/message-source.slint
 msgid "The certificate lists the Sender address {}."
 msgstr ""
 
+#. {} is the address in the message's Sender header field.
+#: ui/message-source.slint
+msgctxt "S/MIME address comparison"
+msgid "Sender: {}"
+msgstr ""
+
+#. {} is the address in the message's Sender header field.
 #: ui/message-source.slint
 msgid "The certificate doesn't list the Sender address {}."
+msgstr ""
+
+#: ui/message-source.slint
+msgid "No email address in the certificate."
+msgstr ""
+
+#. {} is one email address or a list of addresses on the certificate.
+#: ui/message-source.slint
+msgid "Listed on the certificate: {}"
+msgstr ""
+
+#: ui/message-source.slint
+msgid "An international address in the certificate can't be compared yet."
+msgstr ""
+
+#: ui/message-source.slint
+msgid ""
+"A part inside this message may be signed. Flectar Mail can't check that part "
+"yet."
+msgstr ""
+
+#: ui/message-source.slint
+msgid "Flectar Mail can't decrypt S/MIME yet."
+msgstr ""
+
+#: ui/message-source.slint
+msgid "Only single signatures can be checked."
+msgstr ""
+
+#: ui/message-source.slint
+msgid ""
+"The content or signature may have changed. Mailing lists and some mail "
+"servers change messages on the way."
+msgstr ""
+
+#: ui/message-source.slint
+msgid "The certificate has expired since."
 msgstr ""
 
 #: ui/message-source.slint
@@ -16843,6 +16921,7 @@ msgstr ""
 msgid "The certificate isn't valid yet."
 msgstr ""
 
+#. {} is the local date and time claimed in the signed message.
 #: ui/message-source.slint
 msgid "Signing time reported by the signer: {}"
 msgstr ""
@@ -16851,24 +16930,24 @@ msgstr ""
 msgid "This time is outside the certificate's validity period."
 msgstr ""
 
+#. The signed part is the content covered by the signature.
 #: ui/message-source.slint
 msgid ""
-"The S/MIME signature matches the signed part. This doesn't confirm who sent "
-"the message."
+"The signed part matches its signature. Anyone can make a certificate with "
+"any address in it."
 msgstr ""
 
+#: ui/message-source.slint
+msgid "Certificate trust and revocation not checked."
+msgstr ""
+
+#. The first {} is the start date and the second is the end date.
 #: ui/message-source.slint
 msgid "Certificate dates: {} to {}"
 msgstr ""
 
 #: ui/message-source.slint
 msgid "Certificate fingerprint (SHA-256)"
-msgstr ""
-
-#: ui/message-source.slint
-msgid ""
-"Only the signed part is covered. The outer message headers can change "
-"without affecting the signature."
 msgstr ""
 
 #. {} is one or more email addresses, separated by commas.
@@ -17956,7 +18035,6 @@ msgid "Preview"
 msgstr ""
 
 #: ui/views/files-view.slint
-#: ui/views/mail-reading-pane.slint
 msgid "Details"
 msgstr ""
 
@@ -18766,7 +18844,8 @@ msgid "The message as it arrived"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
-msgid "Signed part"
+msgctxt "S/MIME signature report"
+msgid "Details"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint

@@ -101,9 +101,14 @@ fn a_tls_only_certificate_and_a_weak_hash_are_not_bad_signature_claims() {
 #[test]
 fn no_signature_on_an_unsigned_or_wrapping_message() {
     let wrapped = format!("Content-Type: multipart/mixed; boundary=z\n\n--z\n{DETACHED}\n--z--\n");
-    for mail in ["From: a@example.org\r\n\r\nplain", &wrapped] {
-        assert_eq!(check(mail.as_bytes()).unwrap_err(), Failure::NoSignature);
-    }
+    assert_eq!(
+        check(b"From: a@example.org\r\n\r\nplain").unwrap_err(),
+        Failure::NoSignature
+    );
+    assert_eq!(
+        check(wrapped.as_bytes()).unwrap_err(),
+        Failure::NestedSignature
+    );
     let encrypted = b"Content-Type: application/pkcs7-mime; smime-type=enveloped-data\n\n...";
     assert_eq!(check(encrypted).unwrap_err(), Failure::Encrypted);
 }
@@ -265,5 +270,136 @@ fn a_mismatched_digest_algorithm_and_an_unrelated_content_type_fail() {
             s.signed_attrs = Some(SetOfVec::from_iter(attrs).unwrap());
         }),
         Failure::Malformed
+    );
+}
+
+#[test]
+fn the_reader_and_check_take_the_same_parts() {
+    let boundary = DETACHED
+        .rsplit_once("\n--")
+        .unwrap()
+        .1
+        .trim()
+        .strip_suffix("--")
+        .unwrap();
+    let line = format!("--{boundary}");
+    for other in [format!("text {line}"), format!("{line}longer")] {
+        let changed = DETACHED.replacen(
+            &line,
+            &format!("{other}\nContent-Type: text/plain\n\nExtra.\n{line}"),
+            1,
+        );
+        assert!(check(changed.as_bytes()).is_err());
+    }
+    let old_name = DETACHED.replace(
+        "Content-Type: application/pkcs7-signature",
+        "Content-Type: application/x-pkcs7-signature",
+    );
+    assert_eq!(check(old_name.as_bytes()).unwrap().signed, ENTITY);
+}
+
+#[test]
+fn an_international_from_is_one_address() {
+    let mail = DETACHED.replace("pat@example.test", "grüße@example.test");
+    assert_eq!(check(mail.as_bytes()).unwrap().from, Address::Unsupported);
+}
+
+#[test]
+fn older_certificates_and_signing_usage() {
+    assert_eq!(
+        check(include_bytes!("examples/short.eml")).unwrap_err(),
+        Failure::Unsupported
+    );
+    assert_eq!(
+        check(include_bytes!("examples/critical.eml")).unwrap_err(),
+        Failure::Unsupported
+    );
+    let legacy = check(include_bytes!("examples/legacy.eml")).unwrap();
+    assert_eq!(legacy.signed, ENTITY);
+    assert!(legacy.addresses.is_empty());
+    let bound = check(include_bytes!("examples/cades.eml")).unwrap();
+    assert_eq!(bound.signed, ENTITY);
+    assert_eq!(bound.from, address("pat@example.test", true));
+}
+
+#[test]
+fn an_intermediate_and_a_readable_signed_part() {
+    let checked = check(include_bytes!("examples/chain.eml")).unwrap();
+    let preview = checked.preview.unwrap();
+    assert_eq!(preview.text.trim(), "Grüße.");
+    assert_eq!(preview.attachments, ["notes.pdf"]);
+    assert!(String::from_utf8_lossy(&checked.signed).contains("Gr=C3=BC"));
+}
+
+#[test]
+fn a_second_time_and_the_older_certificate_attribute_are_refused() {
+    use der::oid::db::rfc5911::{ID_AA_SIGNING_CERTIFICATE, ID_SIGNING_TIME};
+    for (oid, expected) in [
+        (ID_SIGNING_TIME, Failure::Malformed),
+        (ID_AA_SIGNING_CERTIFICATE, Failure::Unsupported),
+    ] {
+        assert_eq!(
+            alter_signer(|s| {
+                let attrs = s.signed_attrs.as_mut().unwrap();
+                let mut other = attrs
+                    .iter()
+                    .find(|a| a.oid == ID_SIGNING_TIME)
+                    .unwrap()
+                    .clone();
+                other.oid = oid;
+                other.values = SetOfVec::from_iter([Any::null()]).unwrap();
+                attrs.insert(other).unwrap();
+            }),
+            expected
+        );
+    }
+}
+
+#[test]
+fn signed_attributes_must_arrive_in_der_order() {
+    let mut encoded = envelope::read(OPAQUE).unwrap().cms;
+    let data = ContentInfo::from_der(&encoded)
+        .unwrap()
+        .content
+        .decode_as::<SignedData>()
+        .unwrap();
+    let attrs = data.signer_infos.0.as_slice()[0]
+        .signed_attrs
+        .as_ref()
+        .unwrap();
+    let mut sequence = attrs.to_der().unwrap();
+    sequence[0] = 0xa0;
+    let start = encoded
+        .windows(sequence.len())
+        .position(|w| w == sequence)
+        .unwrap();
+    let first = attrs.as_slice()[0].to_der().unwrap();
+    let offset = sequence
+        .windows(first.len())
+        .position(|w| w == first)
+        .unwrap();
+    encoded[start + offset..start + sequence.len()].rotate_left(first.len());
+    assert!(matches!(
+        signature::check(&encoded, None),
+        Err(Failure::Malformed)
+    ));
+}
+
+#[test]
+fn streamed_content_can_have_several_pieces() {
+    let mut encoded = envelope::read(include_bytes!("examples/ber.eml"))
+        .unwrap()
+        .cms;
+    let start = encoded
+        .windows(ENTITY.len())
+        .position(|w| w == ENTITY)
+        .unwrap();
+    let mid = ENTITY.len() / 2;
+    assert_eq!(&encoded[start - 2..start], &[4, ENTITY.len() as u8]);
+    encoded[start - 1] = mid as u8;
+    encoded.splice(start + mid..start + mid, [4, (ENTITY.len() - mid) as u8]);
+    assert_eq!(
+        signature::check(&encoded, None).ok().unwrap().signed,
+        ENTITY
     );
 }

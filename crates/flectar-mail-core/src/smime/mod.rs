@@ -2,21 +2,23 @@
 //! message. A match with that key is never evidence of a trusted sender.
 //! No imports, private keys, network access or changes to the stored message.
 
+mod content;
 mod envelope;
+mod ess;
 mod signature;
 mod signer;
 
 #[cfg(test)]
 mod tests;
 
-/// MIME, including transfer encoding, before any parsing. Only the envelope
-/// and its signature part are parsed. Signed mail inside a wrapper or another
-/// message must never confer a result on the enclosing message.
+/// MIME, including transfer encoding, before any parsing. Signed mail inside
+/// another message must never confer a result on the enclosing message.
 const MAX_MESSAGE: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
     NoSignature,
+    NestedSignature,
     Encrypted,
     Limit,
     Malformed,
@@ -24,6 +26,7 @@ pub enum Failure {
     MultipleSigners,
     MissingCertificate,
     WrongUsage,
+    Unconfirmed,
     Mismatch,
 }
 
@@ -39,7 +42,15 @@ impl From<cms::der::Error> for Failure {
 pub enum Address {
     Missing,
     Ambiguous,
+    Unsupported,
     Single { email: String, listed: bool },
+}
+
+/// Plain text for reading. Never use this rendering as signature input.
+#[derive(Debug)]
+pub struct Preview {
+    pub text: String,
+    pub attachments: Vec<String>,
 }
 
 /// These are claims in the supplied certificate, not an authenticated identity.
@@ -49,12 +60,15 @@ pub struct Signature {
     pub from: Address,
     pub sender: Address,
     pub addresses: Vec<String>,
+    pub international_address: bool,
     pub fingerprint: String,
     pub not_before: i64,
     pub not_after: i64,
     pub signing_time: Option<i64>,
     /// Just the MIME entity covered by the signature. Never the outer headers.
     pub signed: Vec<u8>,
+    /// A message can have a matching signature but no readable MIME body.
+    pub preview: Option<Preview>,
 }
 
 /// Check the original .eml. Run on a blocking worker, off the UI thread.

@@ -2251,6 +2251,7 @@ dependencies = [
  "cms",
  "crypto-bigint",
  "dbus",
+ "der",
  "deunicode",
  "dirs",
  "encoding_rs",
@@ -2291,6 +2292,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "spki",
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
@@ -2305,6 +2307,7 @@ dependencies = [
  "webpki-roots",
  "whatlang",
  "windows-sys 0.61.2",
+ "x509-cert",
  "zeroize",
  "zip",
 ]
