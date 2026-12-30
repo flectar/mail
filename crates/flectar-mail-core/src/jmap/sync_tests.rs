@@ -4351,6 +4351,44 @@ async fn a_mailbox_stays_while_mail_is_leaving_one_in_it() {
     mock.task.abort();
 }
 
+/// Mail on its way into a mailbox that is deleted here, with the one around it,
+/// is still in its first ones on the server. It is back in those that stay.
+#[tokio::test]
+async fn mail_on_its_way_into_a_deleted_mailbox_is_back_in_its_first_ones() {
+    let (_dir, core, ctx, mock) = work_and_receipts(None).await;
+    let work = by_mailbox(&ctx, "work").await.unwrap();
+    let child = by_mailbox(&ctx, "child").await.unwrap();
+    let neighbor = by_mailbox(&ctx, "neighbor").await.unwrap();
+    let moved = moved_later(&ctx, "neighbor", "child").await;
+    let message = ctx.db.write(move |conn| {
+        let payload = json!({
+            "srcFolderId": neighbor, "srcFolderIds": [neighbor, work],
+            "targetFolderId": child, "targetFolderIds": [child, work],
+        });
+        conn.execute(
+            "UPDATE pending_actions SET payload = ?2 WHERE id = ?1",
+            params![moved, payload.to_string()],
+        )?;
+        let message = repo::actions::get(conn, moved)?
+            .unwrap()
+            .message_id
+            .unwrap();
+        repo::gmail::set_message_folders(conn, message, &[child, work])?;
+        Ok(message)
+    });
+    let message = message.await.unwrap();
+    core.delete_folder(work).await.unwrap();
+    assert_eq!(mock.calls("Mailbox/set").len(), 2);
+    let after = ctx.db.read(move |conn| {
+        let state = repo::actions::get(conn, moved)?.unwrap().state;
+        Ok((repo::messages::filed_in(conn, message)?, state))
+    });
+    let (filed, state) = after.await.unwrap();
+    assert_eq!(filed, [(neighbor, None)]);
+    assert_eq!(state, "cancelled");
+    mock.task.abort();
+}
+
 /// Mail that starts to leave while the mailboxes go one after the other keeps
 /// those that are still there.
 #[tokio::test]
