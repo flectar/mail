@@ -2662,11 +2662,13 @@ fn an_address_inbox_saves_opens_and_edits_one_receiving_address() {
     assert_eq!(saved.query, "in:inbox recipient:orders+work@example.test");
     assert_eq!(saved.unread, 1);
     let id = i32::try_from(saved.id).unwrap();
-    ui.invoke_open(id);
     assert_eq!(inbox.app.get_search_query(), saved.query.as_str());
     list(&inbox, Scope::UNIFIED_INBOX);
     assert_eq!(inbox.state.borrow().messages.len(), 1);
     assert_eq!(ui.get_selected_id(), id);
+    let server = inbox.app.global::<ServerSearchUi>();
+    assert!(server.get_local_only());
+    assert!(server.get_stage().is_empty());
 
     ui.invoke_start_edit(id);
     assert_eq!(ui.get_stage(), "address");
@@ -2678,6 +2680,13 @@ fn an_address_inbox_saves_opens_and_edits_one_receiving_address() {
     assert_eq!(state.saved_searches.len(), 1);
     assert_eq!(state.saved_searches[0].id, saved.id);
     assert_eq!(state.saved_searches[0].unread, 0);
+    drop(state);
+    ui.invoke_open(id);
+    mail_work::refresh(&inbox.app, &inbox.state, inbox.runtime.handle(), false, &[]).unwrap();
+    settle(&inbox.app, &inbox.runtime, &inbox.state);
+    assert!(inbox.state.borrow().messages.is_empty());
+    assert!(server.get_local_only());
+    assert!(server.get_stage().is_empty());
 }
 
 /// Delete in Drafts takes the drafts of a conversation and leaves the mail

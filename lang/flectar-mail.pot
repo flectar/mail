@@ -12635,8 +12635,8 @@ msgstr ""
 
 #: ui/dialogs/saved-search-dialog.slint
 msgid ""
-"Shows Inbox mail under Saved searches. The address must appear in To, Cc or "
-"Bcc on this device."
+"Shows Inbox mail on this device that has this address in To, Cc or Bcc. You "
+"find it under Saved searches."
 msgstr ""
 
 #: ui/dialogs/saved-search-dialog.slint

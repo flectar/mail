@@ -262,12 +262,14 @@ the longer words it starts. Put words in quotes to find them as a phrase. When
 nothing has every word, the list shows mail with any of them. To start over,
 clear the field with the × at its end or with **Esc**.
 
-Operators narrow a search, as in Gmail:
+Use these operators to narrow a search.
 
 - `from:` and `to:` match a name or address, and `subject:` and `body:` a word
   in that part.
 - `recipient:ana+shop@example.com` matches a complete address in To, Cc or Bcc.
-  The part before @ must match exactly, including capitals, dots and plus tags.
+  It ignores capitals and recognizes both spellings of an international
+  domain, such as `bücher.example` and `xn--bcher-kva.example`. Dots and
+  plus tags in the part before @ must match.
   Searches with `recipient:` use only mail on this device.
 - `is:unread`, `is:starred` and `has:attachment` keep those messages, and
   `filename:pdf` messages with an attachment whose name has that text.

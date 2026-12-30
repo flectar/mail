@@ -156,7 +156,13 @@ pub(super) fn add_row(entries: &mut Vec<MailListEntry>, state: &InboxState) {
 /// Tells the UI where the search of the servers is for the list's search.
 pub(super) fn show(app: &AppWindow, state: &InboxState) {
     let ui = app.global::<ServerSearchUi>();
-    let Some(list) = searchable_list(state) else {
+    let list = searchable_list(state);
+    ui.set_local_only(
+        list.is_none()
+            && !state.query.is_empty()
+            && flectar_mail_core::search::parse(&state.query).local_only(),
+    );
+    let Some(list) = list else {
         ui.set_stage("".into());
         return;
     };

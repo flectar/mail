@@ -2848,7 +2848,9 @@ export component MailListPane inherits FocusScope {
                                 spacing: 4px;
                                 Text { text: root.loading ? @tr("Opening your mailbox…") : @tr("Nothing here"); color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; }
                                 if !root.loading : Text {
-                                    text: ServerSearchUi.stage == "" ? @tr("Try another folder or search term.") : @tr("No mail on this device matches.");
+                                    text: ServerSearchUi.stage == "" && !ServerSearchUi.local-only
+                                        ? @tr("Try another folder or search term.")
+                                        : @tr("No mail on this device matches.");
                                     color: root.muted-text;
                                     font-size: TypeScale.secondary;
                                     wrap: word-wrap;

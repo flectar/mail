@@ -298,7 +298,12 @@ impl Controller {
                     .get(index)
                     .map(|profile| profile.id.clone())
             });
-        self.change(move |core| async move { core.save_search(id, name, query, profile_id).await });
+        // Open a new address inbox if it belongs to the profile in view.
+        // An ordinary saved search is already on screen.
+        let open = (id.is_none() && ui.get_stage() == "address").then(|| name.clone());
+        self.change(open, move |core| async move {
+            core.save_search(id, name, query, profile_id).await
+        });
     }
 
     fn confirm_delete(&self) {
@@ -309,7 +314,9 @@ impl Controller {
         // So that the same failure as before asks again too.
         ui.set_error("".into());
         let id = i64::from(ui.get_id());
-        self.change(move |core| async move { core.delete_saved_search(id).await });
+        self.change(None, move |core| async move {
+            core.delete_saved_search(id).await
+        });
     }
 
     /// Moves a saved search a place up or down the sidebar.
@@ -326,7 +333,9 @@ impl Controller {
         let Some(index) = index.checked_add_signed(step as isize) else {
             return;
         };
-        self.change(move |core| async move { core.move_saved_search(id, index).await });
+        self.change(None, move |core| async move {
+            core.move_saved_search(id, index).await
+        });
     }
 
     fn close(&self) {
@@ -337,7 +346,7 @@ impl Controller {
 
     /// Runs `work` against the core, then shows the saved searches as they
     /// are now. A failure keeps the dialog open with why.
-    fn change<F, Fut>(&self, work: F)
+    fn change<F, Fut>(&self, open: Option<String>, work: F)
     where
         F: FnOnce(CoreMailSource) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
@@ -362,9 +371,17 @@ impl Controller {
             match result {
                 Ok(saved_searches) => {
                     ui.set_stage("".into());
+                    let query = open.and_then(|name| {
+                        saved_searches
+                            .iter()
+                            .find(|search| search.name == name)
+                            .map(|search| search.query.clone())
+                    });
                     state.borrow_mut().saved_searches = saved_searches;
                     refresh_sidebar(&state);
-                    if let Err(error) = render_current(&app, &state, &runtime) {
+                    if let Some(query) = query {
+                        mail_view_model::go_to(&app, &state, Scope::UNIFIED_INBOX, &query, None);
+                    } else if let Err(error) = render_current(&app, &state, &runtime) {
                         app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));
                     }
                 }
