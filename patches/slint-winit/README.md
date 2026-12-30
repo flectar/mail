@@ -590,6 +590,13 @@ the app leaves the screen on iOS, 5 to 14 MB with a message open. Slint empties
 it when the app comes back, as work that iOS rejected in the background leaves
 stale entries, and draws nothing in between.
 
+`0056-hand-on-fewer-moves-of-the-mouse.patch` is ours. Slint keeps only the
+newest move of the mouse, but handed it on each time before it waited, so a mouse
+that reports 1000 positions a second sent nearly every one of them through the
+window. The first move after a pause still goes at once, and the next ones at most
+every 7 ms, a little less than the 8 ms between the reports of an ordinary mouse.
+Any other event, a frame too, hands the newest one on first, as before.
+
 ## Verification and removal
 
 ```sh
@@ -675,4 +682,5 @@ app leaves.
 Patch 0055 stays until a Slint release turns these reports off.
 Patch 0057 stays until a Slint release asks before the event loop turns. Its
 test, `tests/portal_settings.rs`, uses the patched module directly.
+Patch 0056 only saves time, and its tests are in `tests/pointer_moves.rs`.
 Remove the vendored crate when none is left.

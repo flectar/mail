@@ -1,8 +1,15 @@
 //! A move of the mouse that changes nothing doesn't look through the whole
 //! window for something to build (patches/slint-core, 0059), and what a move
-//! or anything else does change is still there in time.
+//! or anything else does change is still there in time. A mouse that reports
+//! 1000 positions a second gets no more through than others
+//! (patches/slint-winit, 0056).
 #![allow(unexpected_cfgs)] // slint_check_skipped_visits, which only i-slint-core declares
 
+#[path = "../crates/i-slint-backend-winit/pointer_moves.rs"]
+mod pointer_moves;
+
+use i_slint_core::animations::Instant;
+use pointer_moves::PointerMoves;
 use slint::platform::{
     Platform, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
@@ -332,4 +339,72 @@ fn a_popup_and_a_second_window_build_their_own() {
     screen.move_to(&first, 13.0, 70.0);
     screen.move_to(&list, 20.0, 60.0);
     assert_eq!(list.get_all_rows(), 4040.0);
+}
+
+fn at(ms: u64) -> Instant {
+    Duration::from_millis(1000 + ms).into()
+}
+fn same(a: &char, b: &char) -> bool {
+    a == b
+}
+
+#[test]
+fn the_first_move_goes_at_once_and_the_newest_of_the_next() {
+    let moves = PointerMoves::default();
+    assert_eq!(moves.take_due(at(0)), Ok(None));
+    assert_eq!(moves.keep('a', 1, same), None);
+    assert_eq!(moves.take_due(at(0)), Ok(Some(('a', 1))));
+
+    assert_eq!(moves.keep('a', 2, same), None);
+    assert_eq!(moves.take_due(at(1)), Err(Duration::from_millis(6)));
+    assert_eq!(moves.keep('a', 3, same), None);
+    assert_eq!(moves.take_due(at(2)), Err(Duration::from_millis(5)));
+    // Nothing follows, and it still arrives.
+    assert_eq!(moves.take_due(at(7)), Ok(Some(('a', 3))));
+    assert_eq!(moves.take_due(at(8)), Ok(None));
+
+    // After a pause at once again.
+    moves.keep('a', 4, same);
+    assert_eq!(moves.take_due(at(500)), Ok(Some(('a', 4))));
+}
+
+#[test]
+fn an_ordinary_mouse_waits_for_nothing() {
+    let moves = PointerMoves::default();
+    for (step, ms) in [0, 8, 15, 24, 32, 39, 48].into_iter().enumerate() {
+        moves.keep('a', step, same);
+        assert_eq!(moves.take_due(at(ms)), Ok(Some(('a', step))));
+    }
+}
+
+#[test]
+fn a_fast_mouse_gets_one_in_seven_through() {
+    let moves = PointerMoves::default();
+    let handed_on = (0..700)
+        .filter(|ms| {
+            moves.keep('a', *ms, same);
+            matches!(moves.take_due(at(*ms)), Ok(Some((_, newest))) if newest == *ms)
+        })
+        .count();
+    assert_eq!(handed_on, 100);
+}
+
+#[test]
+fn a_move_goes_ahead_of_the_next_event_and_of_another_window() {
+    let moves = PointerMoves::default();
+    moves.keep('a', 1, same);
+    assert_eq!(moves.take_due(at(0)), Ok(Some(('a', 1))));
+    // A press follows.
+    moves.keep('a', 2, same);
+    assert_eq!(moves.take(at(1)), Some(('a', 2)));
+    assert_eq!(moves.take(at(1)), None);
+    // That one counts for the time as well.
+    moves.keep('a', 3, same);
+    assert_eq!(moves.take_due(at(7)), Err(Duration::from_millis(1)));
+    // The mouse goes over to another window.
+    assert_eq!(moves.keep('b', 4, same), Some(('a', 3)));
+    assert_eq!(moves.take_due(at(8)), Ok(Some(('b', 4))));
+    // A clock that goes back holds nothing up.
+    moves.keep('b', 5, same);
+    assert_eq!(moves.take_due(at(2)), Ok(Some(('b', 5))));
 }

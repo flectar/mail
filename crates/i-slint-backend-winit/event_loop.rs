@@ -282,7 +282,7 @@ impl winit::application::ApplicationHandler<SlintEvent> for EventLoopState {
         for window in windows {
             window.finish_surrounding_deletion();
         }
-        self.shared_backend_data.flush_pending_mouse_move();
+        let next_mouse_move = self.shared_backend_data.flush_due_mouse_move();
         // What the events changed can have change handlers, and winit may sleep now.
         corelib::properties::ChangeTracker::run_change_handlers();
         // For the windows hidden outside of a window event, from a timer for example.
@@ -294,6 +294,8 @@ impl winit::application::ApplicationHandler<SlintEvent> for EventLoopState {
                 .map_or(EventResult::Propagate, |handler| { handler.about_to_wait(event_loop) }),
             EventResult::PreventDefault
         ) {
+            // The handler decides how long the event loop waits.
+            self.shared_backend_data.flush_pending_mouse_move();
             return;
         }
 
@@ -321,6 +323,16 @@ impl winit::application::ApplicationHandler<SlintEvent> for EventLoopState {
                 self.shared_backend_data.context().duration_until_next_timer_update()
         {
             event_loop.set_control_flow(ControlFlow::wait_duration(next_timer));
+        }
+
+        if let Some(ControlFlow::WaitUntil(next_mouse_move)) =
+            next_mouse_move.map(ControlFlow::wait_duration)
+        {
+            match event_loop.control_flow() {
+                ControlFlow::Poll => {}
+                ControlFlow::WaitUntil(earlier) if earlier <= next_mouse_move => {}
+                _ => event_loop.set_control_flow(ControlFlow::WaitUntil(next_mouse_move)),
+            }
         }
 
         if self.pump.as_ref().is_some_and(|pump| pump.instantly) {
