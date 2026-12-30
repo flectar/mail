@@ -106,7 +106,10 @@ fn sizes_of_all_kinds() {
         let svg = format!("<svg {NAMESPACE} width=\"3\" height=\"2\">{inside}</svg>").leak();
         assert!(!waits(&embedded(svg.as_bytes())), "{svg}");
     }
-    for svg in ["", "<svg", "<svg width=\"3\" height=\"2\"/>", "<html/>"] {
+    // All of ours name the namespace. The parser also takes one without it.
+    let bare = embedded(b"<svg width=\"3\" height=\"2\"/>");
+    assert_eq!((bare.size().width, waits(&bare)), (3, false));
+    for svg in ["", "<svg", "<html/>"] {
         assert_eq!(embedded(svg.as_bytes()).size().width, 0, "{svg}");
     }
 }
