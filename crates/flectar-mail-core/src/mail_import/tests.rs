@@ -1124,3 +1124,43 @@ async fn outlook_messages_import_as_the_mail_they_are() {
         ]
     );
 }
+
+#[tokio::test]
+async fn an_export_keeps_mail_when_a_directory_matches_a_mailbox_filename() {
+    let (_directory, core) = core().await;
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().join("Source");
+    write(&root.join("Bills"), mbox(&[message("a", "One", "")]));
+    write(
+        &root.join("Bills.mbox.sbd/Q1"),
+        mbox(&[message("b", "Two", "")]),
+    );
+    let source = scan_folder(&root).unwrap();
+    assert_eq!(paths(&source), ["Bills", "Bills.mbox", "Bills.mbox/Q1"]);
+    let first = import(&core, &source, Destination::Local).await;
+    assert_eq!(first.imported, 2);
+
+    let export = folder.path().join("Export");
+    let report = core
+        .export_account_mail(first.account_id, export.clone())
+        .await
+        .unwrap();
+    assert_eq!(report.messages, 2);
+    assert!(export.join("Bills.mbox").is_file());
+    assert!(export.join("Bills.mbox (2)/Q1.mbox").is_file());
+    core.remove_account(first.account_id).await.unwrap();
+
+    let again = import(&core, &scan_folder(&export).unwrap(), Destination::Local).await;
+    assert_eq!(again.imported, 2);
+    assert_eq!(
+        messages(&core, again.account_id)
+            .await
+            .into_iter()
+            .map(|(path, subject, ..)| (path, subject))
+            .collect::<Vec<_>>(),
+        [
+            ("Bills".to_owned(), "One".to_owned()),
+            ("Bills.mbox (2)/Q1".to_owned(), "Two".to_owned()),
+        ]
+    );
+}
