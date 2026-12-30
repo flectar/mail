@@ -2952,15 +2952,35 @@ msgstr ""
 
 #: ui/app.slint
 msgid ""
-"The calendar server has its own version of “{}”, so your change wasn't "
-"uploaded. It stays in a copy on this device."
+"The calendar server kept its version of “{}”. Your change is in a copy "
+"on this device."
 msgstr ""
 
 #: ui/app.slint
 msgid ""
-"The calendar server has its own version of “{}”, so your change wasn't "
-"uploaded. The calendar shows the server's version again."
+"The calendar server kept its version of “{}”, so what you deleted is "
+"back."
 msgstr ""
+
+#: ui/app.slint
+msgid ""
+"The calendar server kept its version of {0} event. Your change is in a copy "
+"on this device."
+msgid_plural ""
+"The calendar server kept its version of {0} events. Your changes are in "
+"copies on this device."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+msgid ""
+"The calendar server kept its version of {0} event, so what you deleted is "
+"back."
+msgid_plural ""
+"The calendar server kept its version of {0} events, so what you deleted is "
+"back."
+msgstr[0] ""
+msgstr[1] ""
 
 #: ui/app.slint
 msgid "{} (conflict copy)"

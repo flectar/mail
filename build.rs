@@ -345,6 +345,7 @@ fn generate_notification_words() {
         ("", "Tomorrow"),
         ("", "All day"),
         ("", "(untitled event)"),
+        ("", "{} (conflict copy)"),
     ];
     const PLURALS: &[(&str, &str)] = &[
         ("", "{n} new message"),

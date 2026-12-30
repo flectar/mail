@@ -96,8 +96,10 @@ the one `primaryAccounts` names for `urn:ietf:params:jmap:calendars`
   takes events, and waits otherwise. The sync that finds it out says so on the
   calendar row in Settings.
 - A notice in the window names each event whose server's version won over a
-  change made here, and says whether the change stays in a copy. It stays until
-  the user closes it.
+  change or deletion made here, and says whether the change stays in a copy.
+  From three events on it gives their number. It stays until the user closes
+  it. A failed change of a date the series no longer has stays failed, with its
+  message in Settings, as nothing else has what it says.
 - An event deleted here that the server changed since stays, as the server has
   it, and one also in calendars that don't sync here only leaves those that
   do. An edit of an event the server deleted meanwhile goes up as a new one.

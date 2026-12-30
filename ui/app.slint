@@ -940,8 +940,10 @@ export global I18n {
         if (key == "Event saved, but refresh failed: {}") { return @tr("Event saved, but refresh failed: {}", argument); }
         if (key == "Event saved on this device only. It will not sync to a calendar server.") { return @tr("Event saved on this device only. It will not sync to a calendar server."); }
         if (key == "Event saved in a calendar you've hidden.") { return @tr("Event saved in a calendar you've hidden."); }
-        if (key == "The calendar server has its own version of “{}”, so your change wasn't uploaded. It stays in a copy on this device.") { return @tr("The calendar server has its own version of “{}”, so your change wasn't uploaded. It stays in a copy on this device.", argument); }
-        if (key == "The calendar server has its own version of “{}”, so your change wasn't uploaded. The calendar shows the server's version again.") { return @tr("The calendar server has its own version of “{}”, so your change wasn't uploaded. The calendar shows the server's version again.", argument); }
+        if (key == "The calendar server kept its version of “{}”. Your change is in a copy on this device.") { return @tr("The calendar server kept its version of “{}”. Your change is in a copy on this device.", argument); }
+        if (key == "The calendar server kept its version of “{}”, so what you deleted is back.") { return @tr("The calendar server kept its version of “{}”, so what you deleted is back.", argument); }
+        if (key == "The calendar server kept its version of {} events. Your changes are in copies on this device.") { return @tr("The calendar server kept its version of {0} event. Your change is in a copy on this device." | "The calendar server kept its version of {0} events. Your changes are in copies on this device." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "The calendar server kept its version of {} events, so what you deleted is back.") { return @tr("The calendar server kept its version of {0} event, so what you deleted is back." | "The calendar server kept its version of {0} events, so what you deleted is back." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
         // The title of that copy.
         if (key == "{} (conflict copy)") { return @tr("{} (conflict copy)", argument); }
         if (key == "Event saved. Changes are queued for its calendar server.") { return @tr("Event saved. Changes are queued for its calendar server."); }
