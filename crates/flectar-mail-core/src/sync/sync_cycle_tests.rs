@@ -4763,6 +4763,101 @@ async fn a_new_imap_folder_keeps_the_root_delimiter_from_list() {
     }
 }
 
+/// The worker listed the Inbox moments ago. A CREATE on another connection
+/// reached the server, but its answer never reached the app.
+#[tokio::test]
+async fn a_lost_create_reply_refreshes_the_imap_folder_list_at_once() {
+    use crate::profile_folder::{
+        Availability, Outcome,
+        tests::{pair, review},
+    };
+    use std::time::Duration;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (ready, warm) = oneshot::channel();
+    let server = tokio::spawn(async move {
+        let mut ready = Some(ready);
+        let mut shelves = Shelves::default();
+        shelves.folders.push(("INBOX", 7, 1, Vec::new()));
+        // A manual account logs out between checks. Serve its first check,
+        // the CREATE and the check that the failed request itself asks for.
+        for _ in 0..3 {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(tls_acceptor().accept(tcp).await.unwrap());
+            stream.write_all(b"* OK fixture ready\r\n").await.unwrap();
+            let mut selected = String::new();
+            loop {
+                let command = read_command(&mut stream).await;
+                let fields: Vec<_> = command.split_whitespace().collect();
+                let tag = fields[0];
+                let reply = match fields[1] {
+                    "LOGOUT" => {
+                        stream
+                            .write_all(format!("* BYE closing\r\n{tag} OK logout\r\n").as_bytes())
+                            .await
+                            .unwrap();
+                        if let Some(ready) = ready.take() {
+                            ready.send(()).unwrap();
+                        }
+                        break;
+                    }
+                    "LIST" if !command.contains('*') => {
+                        format!("* LIST (\\Noselect) \"/\" \"\"\r\n{tag} OK root\r\n")
+                    }
+                    "CREATE" => {
+                        assert_eq!(fields[2], "\"Plans\"");
+                        assert_eq!(shelves.folders.len(), 1);
+                        shelves.folders.push(("Plans", 9, 1, Vec::new()));
+                        break;
+                    }
+                    _ => shelves.answer(&command, &mut selected),
+                };
+                stream.write_all(reply.as_bytes()).await.unwrap();
+            }
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let (core, id) = folder_account(dir.path(), port).await;
+    let profile = pair(&core).await;
+    let mut config = core
+        .db
+        .read(move |conn| Ok(repo::accounts::get_config(conn, id)?.unwrap()))
+        .await
+        .unwrap();
+    config.settings.check_interval = crate::models::CheckInterval::Manual;
+    crate::db::testutil::store_settings(&core.db, &config).await;
+    let (tx, rx) = mpsc::channel(8);
+    let handle = AccountHandle::for_test(id, tx);
+    let (_, settings) = watch::channel(config.settings.clone());
+    let actor = tokio::spawn(run_actor(
+        core.sync_ctx(),
+        config,
+        rx,
+        mpsc::channel(1).0,
+        mpsc::channel(1).0,
+        settings,
+        handle.folder_checks.clone().unwrap(),
+    ));
+    core.handles.write().await.insert(id, handle);
+    tokio::time::timeout(Duration::from_secs(10), warm)
+        .await
+        .unwrap()
+        .unwrap();
+    let request = review(&core, &profile, "Plans").await.remove(0);
+    assert_eq!(request.availability(), Availability::Server);
+    assert_eq!(
+        core.create_profile_folder(request).await,
+        Outcome::Unconfirmed
+    );
+    tokio::time::timeout(Duration::from_secs(10), server)
+        .await
+        .unwrap()
+        .unwrap();
+    let row = review(&core, &profile, "Plans").await.remove(0);
+    assert_eq!(row.availability(), Availability::Exists);
+    actor.abort();
+}
+
 #[tokio::test]
 async fn profile_folder_checks_the_encoded_name_against_the_live_imap_separator() {
     use crate::profile_folder::{Outcome, tests::pair};

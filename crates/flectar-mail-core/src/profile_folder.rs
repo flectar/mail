@@ -356,11 +356,11 @@ impl Core {
                 {
                     // Even a plain refusal can mean the name is taken. Refresh
                     // the folder list before another attempt if we reached the server.
-                    if matches!(progress, Progress::Created)
-                        || matches!(progress, Progress::Sent) && !error.never_connected()
+                    if (matches!(progress, Progress::Created)
+                        || matches!(progress, Progress::Sent) && !error.never_connected())
+                        && let Some(handle) = self.handles.read().await.get(&id)
                     {
-                        self.nudge(Some(id), || SyncCmd::SyncNow { complete: None })
-                            .await;
+                        handle.refresh_folders();
                     }
                     return progress.failure(error);
                 }
