@@ -35,6 +35,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
 
+mod all_mail;
 mod changes;
 mod filing;
 mod history;
@@ -207,6 +208,19 @@ struct GmailApi {
     /// The labels Gmail listed for the last pass that stored them, and how
     /// they are here since.
     labels_here: std::sync::Arc<std::sync::Mutex<LabelsHere>>,
+    /// All mail over IMAP, for the pages of a full sync after the first.
+    all_mail: std::sync::Arc<tokio::sync::Mutex<PagesFrom>>,
+    /// The last page cost next to nothing of the quota.
+    cheap_page: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Where the headers of a full sync's pages come from.
+#[derive(Default)]
+enum PagesFrom {
+    #[default]
+    NotAsked,
+    AllMail(all_mail::AllMail),
+    Api,
 }
 
 /// The labels as Gmail listed them, and how they are here.
@@ -233,7 +247,51 @@ impl GmailApi {
             account,
             rule_headers: Default::default(),
             labels_here: Default::default(),
+            all_mail: Default::default(),
+            cheap_page: Default::default(),
         })
+    }
+
+    /// The messages `ids` from the folder of all mail, by id, as far as it
+    /// has them.
+    async fn from_all_mail(&self, ids: &[String]) -> HashMap<String, Value> {
+        let mut from = self.all_mail.lock().await;
+        if matches!(*from, PagesFrom::NotAsked) {
+            *from = match all_mail::AllMail::open(&self.ctx, &self.account).await {
+                Ok(all) => PagesFrom::AllMail(all),
+                Err(error) => {
+                    tracing::info!(%error, "Gmail's IMAP isn't there, the API goes on");
+                    PagesFrom::Api
+                }
+            };
+        }
+        let PagesFrom::AllMail(all) = &mut *from else {
+            return HashMap::new();
+        };
+        let account_id = self.account.id;
+        let labels = self.ctx.db.read(move |conn| {
+            let mut names = conn.prepare_cached(
+                "SELECT name, provider_id FROM gmail_labels WHERE account_id = ?1",
+            )?;
+            let names = names.query_map([account_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            Ok(names.collect::<rusqlite::Result<HashMap<String, String>>>()?)
+        });
+        let found = match labels.await {
+            Ok(labels) => all.metadata(ids, &self.metadata_headers(), &labels).await,
+            Err(error) => Err(error),
+        };
+        match found {
+            Ok(found) if !all.day_is_over() => found,
+            Ok(found) => {
+                *from = PagesFrom::Api;
+                found
+            }
+            Err(error) => {
+                tracing::info!(%error, "Gmail's IMAP ended, the API goes on");
+                *from = PagesFrom::Api;
+                HashMap::new()
+            }
+        }
     }
 
     fn labels_here(&self) -> std::sync::MutexGuard<'_, LabelsHere> {
@@ -544,11 +602,31 @@ impl GmailApi {
             .filter_map(|message| message.get("id").and_then(Value::as_str))
             .map(str::to_owned)
             .collect::<Vec<_>>();
+        let next = gmail_page_token(&response)?;
         let mut messages = Vec::with_capacity(ids.len());
-        for chunk in ids.chunks(BATCH_SIZE) {
+        let mut here = HashMap::new();
+        // The first page comes with its previews.
+        if page_token.is_some() && all_mail::trial().1 {
+            here = self.from_all_mail(&ids).await;
+        }
+        let missing: Vec<String> = ids
+            .iter()
+            .filter(|id| !here.contains_key(*id))
+            .cloned()
+            .collect();
+        let cheap = !here.is_empty() && missing.len() <= BATCH_SIZE;
+        self.cheap_page
+            .store(cheap, std::sync::atomic::Ordering::Relaxed);
+        messages.extend(ids.iter().filter_map(|id| here.remove(id)));
+        for chunk in missing.chunks(BATCH_SIZE) {
             messages.extend(self.batch_metadata_at(batch, chunk).await?);
         }
-        let next = gmail_page_token(&response)?;
+        if next.is_none()
+            && let PagesFrom::AllMail(all) =
+                std::mem::replace(&mut *self.all_mail.lock().await, PagesFrom::NotAsked)
+        {
+            all.close().await;
+        }
         Ok((messages, next))
     }
 
@@ -2938,7 +3016,8 @@ async fn store_resources(
                              is_outgoing = ?16, is_automated = ?17,
                              has_attachments = CASE WHEN body_state = 'cached'
                                  THEN has_attachments ELSE ?18 END,
-                             size = ?19, snippet = ?20,
+                             size = ?19,
+                             snippet = CASE WHEN ?20 = '' THEN snippet ELSE ?20 END,
                              list_unsubscribe = ?21, list_unsubscribe_post = ?22,
                              sender_addr = ?23, sender_verification = ?24,
                              gmail_sync_generation = COALESCE(?25, gmail_sync_generation),
@@ -3677,7 +3756,7 @@ async fn hydrate_at(
         .await?;
     let mut from_parts = None;
     if !known.repaired && !shows_messages(resource.get("payload").unwrap_or(&Value::Null)) {
-        let mut body = hydrate_parts(api, base, resource).await?;
+        let mut body = hydrate_parts(Parts::Api(api, base), resource).await?;
         let lost = body.broken || known.broken_header;
         if !lost || size > DownloadPolicy::LARGEST_ATTACHMENT as u64 {
             return Ok(body);
@@ -3699,7 +3778,18 @@ async fn hydrate_at(
         }
         (Err(error), None) => return Err(error),
     };
-    let parsed = crate::sync::ingest::parse_or_text(&raw);
+    read_original(ctx, config, provider_message_id, &raw, known).await
+}
+
+/// A message's body from its original, which is kept on this device.
+async fn read_original(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    provider_message_id: &str,
+    raw: &[u8],
+    known: repo::text_readings::ServerText,
+) -> Result<HydratedBody> {
+    let parsed = crate::sync::ingest::parse_or_text(raw);
     let repairable = parsed.repaired.is_some();
     let parsed = match parsed.repaired {
         Some(other) if known.repaired => *other,
@@ -3713,7 +3803,7 @@ async fn hydrate_at(
         &ctx.paths,
         config.id,
         &format!("gmail-{name}.eml"),
-        &raw,
+        raw,
         "Gmail message cache",
     )
     .await?;
@@ -3763,9 +3853,18 @@ fn shows_messages(part: &Value) -> bool {
             .is_some_and(|parts| parts.iter().any(shows_messages))
 }
 
-/// A message's body from its parts as Gmail gives them, with the mailbox API
-/// at `base` for the parts that download on their own.
-async fn hydrate_parts(api: &GmailApi, base: &str, resource: &Value) -> Result<HydratedBody> {
+/// Where the parts come from that a message's list of them doesn't hold.
+enum Parts<'a> {
+    /// The mailbox API at this address.
+    Api(&'a GmailApi, &'a str),
+    /// These, by their numbers, as the sender wrote them. The files are
+    /// named by their numbers.
+    Here(&'a HashMap<String, Vec<u8>>),
+}
+
+/// A message's body from its parts as Gmail gives them, with `parts` for
+/// those that download on their own.
+async fn hydrate_parts(parts: Parts<'_>, resource: &Value) -> Result<HydratedBody> {
     let message_id = required_string(resource, "id")?;
     let mut specs = Vec::new();
     collect_part_specs(resource.get("payload").unwrap_or(&Value::Null), &mut specs)?;
@@ -3791,7 +3890,14 @@ async fn hydrate_parts(api: &GmailApi, base: &str, resource: &Value) -> Result<H
         let (bytes, inline) = match (&spec.encoded_data, &spec.provider_attachment_id) {
             (Some(data), _) => (decode_gmail_data(data)?, true),
             (None, Some(attachment_id)) if is_text_body || is_report || calendar.is_some() => (
-                api.attachment_at(base, message_id, attachment_id).await?,
+                match &parts {
+                    Parts::Api(api, base) => {
+                        api.attachment_at(base, message_id, attachment_id).await?
+                    }
+                    Parts::Here(here) => here.get(&spec.part_id).cloned().ok_or_else(|| {
+                        CoreError::Mime("a part of the message is missing".into())
+                    })?,
+                },
                 false,
             ),
             (None, _) => (Vec::new(), true),
@@ -4142,7 +4248,8 @@ fn keep_hydrated(
                        AND (a.provider_attachment_id = ?2
                             OR (m.is_draft = 0 AND a.provider_attachment_id IS NOT NULL
                                 AND a.part_id = ?3 AND a.filename IS ?4
-                                AND a.mime_type IS ?5 AND a.size = ?6))
+                                AND a.mime_type IS ?5
+                                AND (a.size = ?6 OR a.provider_attachment_id LIKE 'part:%')))
                      ORDER BY a.provider_attachment_id = ?2 DESC
                      LIMIT 1",
                     params![
@@ -6851,7 +6958,10 @@ async fn run_actor(
                 // Older mail keeps downloading at its own pace; then the
                 // account checks as its settings say, varied a little so
                 // accounts don't check together.
-                let delay = if reached != Reached::End {
+                let cheap = api.cheap_page.load(std::sync::atomic::Ordering::Relaxed);
+                let delay = if reached == Reached::OlderMail && cheap {
+                    Some(Duration::from_millis(50))
+                } else if reached != Reached::End {
                     Some(BACKFILL_INTERVAL)
                 } else if signalled && history_point(&ctx, account_id).await == history_before {
                     tracing::debug!(account_id, "Gmail IDLE: nothing new yet, trying again");
@@ -7269,6 +7379,19 @@ async fn fetch_attachment(
     fetch_attachment_at(ctx, api, GMAIL_API, attachment_id).await
 }
 
+/// Gmail's name for the part numbered `part` of a message whose parts came
+/// over IMAP.
+async fn named_by_gmail(api: &GmailApi, base: &str, id: &str, part: &str) -> Result<String> {
+    let resource = api.message_full_at(base, id).await?;
+    let mut specs = Vec::new();
+    collect_part_specs(resource.get("payload").unwrap_or(&Value::Null), &mut specs)?;
+    specs
+        .into_iter()
+        .find(|spec| spec.part_id == part)
+        .and_then(|spec| spec.provider_attachment_id)
+        .ok_or_else(|| CoreError::NotFound("Gmail attachment resource".into()))
+}
+
 /// [`fetch_attachment`] from the mailbox API at `base`.
 async fn fetch_attachment_at(
     ctx: &SyncCtx,
@@ -7298,6 +7421,10 @@ async fn fetch_attachment_at(
         .await?;
     let provider_attachment_id = provider_attachment_id
         .ok_or_else(|| CoreError::NotFound("Gmail attachment resource".into()))?;
+    let provider_attachment_id = match all_mail::part_of(&provider_attachment_id) {
+        Some(part) => named_by_gmail(api, base, &gm_msgid, part).await?,
+        None => provider_attachment_id,
+    };
     let dir =
         crate::attachment_cache_dir(&ctx.db, &ctx.paths, account_id, message_id, attachment_id)
             .await?;
@@ -7483,7 +7610,9 @@ mod tests {
                     "body": {"size": bytes.len(), "data": URL_SAFE_NO_PAD.encode(bytes)},
                 }
             });
-            let body = hydrate_parts(&api, GMAIL_API, &resource).await.unwrap();
+            let body = hydrate_parts(Parts::Api(&api, GMAIL_API), &resource)
+                .await
+                .unwrap();
             assert_eq!(body.text.as_deref(), Some(text), "{charset}");
         }
     }
@@ -7505,7 +7634,9 @@ mod tests {
             },
         });
         let api = GmailApi::new(ctx, config).unwrap();
-        let body = hydrate_parts(&api, GMAIL_API, &resource).await.unwrap();
+        let body = hydrate_parts(Parts::Api(&api, GMAIL_API), &resource)
+            .await
+            .unwrap();
         let text = body.text.as_deref().unwrap();
         assert_eq!(text.trim(), "New articles & citations");
         assert_eq!(
@@ -7552,7 +7683,9 @@ mod tests {
             },
         });
         let api = GmailApi::new(ctx, config).unwrap();
-        let body = hydrate_parts(&api, GMAIL_API, &resource).await.unwrap();
+        let body = hydrate_parts(Parts::Api(&api, GMAIL_API), &resource)
+            .await
+            .unwrap();
         assert_eq!(body.text.as_deref(), Some("Atualizações"));
         assert!(body.html.unwrap().contains("Спасибо"));
     }
@@ -7617,7 +7750,9 @@ mod tests {
             },
         });
         let api = GmailApi::new(ctx, config).unwrap();
-        let body = hydrate_parts(&api, GMAIL_API, &resource).await.unwrap();
+        let body = hydrate_parts(Parts::Api(&api, GMAIL_API), &resource)
+            .await
+            .unwrap();
         assert_eq!(body.calendar_parts, [invitation, ticket]);
         assert_eq!(body.text.as_deref(), Some("Your order."));
         assert_eq!(
@@ -7643,7 +7778,9 @@ mod tests {
             },
         });
         let api = GmailApi::new(ctx, config).unwrap();
-        let body = hydrate_parts(&api, GMAIL_API, &resource).await.unwrap();
+        let body = hydrate_parts(Parts::Api(&api, GMAIL_API), &resource)
+            .await
+            .unwrap();
         assert_eq!(body.text.as_deref(), Some("A paragraph that goes on.\r\n"));
         // The text a message without HTML shows is the same.
         assert_eq!(
@@ -7709,7 +7846,9 @@ mod tests {
         .await
         .unwrap();
         let api = GmailApi::new(ctx.clone(), config.clone()).unwrap();
-        let body = hydrate_parts(&api, GMAIL_API, resource).await.unwrap();
+        let body = hydrate_parts(Parts::Api(&api, GMAIL_API), resource)
+            .await
+            .unwrap();
         store_hydrated_body(ctx, config, "files".into(), body)
             .await
             .unwrap();
@@ -7802,7 +7941,9 @@ mod tests {
         });
         // No sign-in is kept here, so downloading a file would fail the read.
         let api = GmailApi::new(ctx, config).unwrap();
-        let body = hydrate_parts(&api, GMAIL_API, &resource).await.unwrap();
+        let body = hydrate_parts(Parts::Api(&api, GMAIL_API), &resource)
+            .await
+            .unwrap();
         assert_eq!(body.text.as_deref(), Some("The report."));
         let files: Vec<_> = body
             .attachments
@@ -9365,7 +9506,9 @@ mod returned_receipt_tests {
         .await
         .unwrap();
         let api = GmailApi::new(ctx.clone(), config.clone()).unwrap();
-        let body = hydrate_parts(&api, GMAIL_API, &resource).await.unwrap();
+        let body = hydrate_parts(Parts::Api(&api, GMAIL_API), &resource)
+            .await
+            .unwrap();
         assert!(body.disposition_report.is_some());
         let threads = store_hydrated_body(&ctx, &config, "receipt".into(), body)
             .await

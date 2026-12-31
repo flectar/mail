@@ -8,6 +8,7 @@ use mail_parser::{Encoding, MimeHeaders, PartType};
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod as_gmail;
 mod authentication;
 mod calendar_files;
 mod embedded;

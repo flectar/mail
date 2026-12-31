@@ -33,7 +33,7 @@ use tokio::time::Instant;
 
 /// The IMAP server that receives the account's Google token.
 #[derive(Debug, Clone, Copy)]
-struct Endpoint {
+pub(super) struct Endpoint {
     host: &'static str,
     port: u16,
     /// The certificates that this server can show in addition to the ones
@@ -45,7 +45,7 @@ struct Endpoint {
 /// signal never uses the servers or imported certificates that the account
 /// stores: a backup or a synced record could set them, and then a different
 /// server would receive the token.
-const GMAIL: Endpoint = Endpoint {
+pub(super) const GMAIL: Endpoint = Endpoint {
     host: providers::GMAIL.incoming_host,
     port: providers::GMAIL.incoming_port,
     trusted_certificate_pem: "",
@@ -356,29 +356,7 @@ async fn pause(
 /// Sign in to `server` with the account's access token, and open the Inbox
 /// read-only.
 async fn open(ctx: &SyncCtx, config: &AccountConfig, server: Endpoint) -> Result<Session> {
-    let access_token = ctx.tokens.access_token(config.id, Provider::Gmail).await?;
-    let user = if config.username.is_empty() {
-        &config.email
-    } else {
-        &config.username
-    };
-    // Gmail's IMAP port speaks TLS from the first byte, and a token is never
-    // sent without it. Of the account's own connection settings, only its
-    // server timeout applies; its proxy applies through its owner.
-    let mut connection = providers::GMAIL.connection();
-    connection.trusted_certificate_pem = server.trusted_certificate_pem.to_owned();
-    connection.server_timeout_secs = config.settings.connection.server_timeout_secs;
-    let mut session = imap::connect_as(
-        config.proxy_owner(),
-        server.host,
-        server.port,
-        ImapCredentials::XOAuth2 {
-            user: user.clone(),
-            access_token,
-        },
-        &connection,
-    )
-    .await?;
+    let mut session = sign_in(ctx, config, server).await?;
     let ready = async {
         if !imap::capabilities(&mut session).await?.idle {
             return Err(CoreError::Imap("the server does not offer IDLE".into()));
@@ -393,6 +371,37 @@ async fn open(ctx: &SyncCtx, config: &AccountConfig, server: Endpoint) -> Result
             Err(error)
         }
     }
+}
+
+/// A connection to `server`, signed in with the account's access token.
+pub(super) async fn sign_in(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    server: Endpoint,
+) -> Result<Session> {
+    let access_token = ctx.tokens.access_token(config.id, Provider::Gmail).await?;
+    let user = if config.username.is_empty() {
+        &config.email
+    } else {
+        &config.username
+    };
+    // Gmail's IMAP port speaks TLS from the first byte, and a token is never
+    // sent without it. Of the account's own connection settings, only its
+    // server timeout applies; its proxy applies through its owner.
+    let mut connection = providers::GMAIL.connection();
+    connection.trusted_certificate_pem = server.trusted_certificate_pem.to_owned();
+    connection.server_timeout_secs = config.settings.connection.server_timeout_secs;
+    imap::connect_as(
+        config.proxy_owner(),
+        server.host,
+        server.port,
+        ImapCredentials::XOAuth2 {
+            user: user.clone(),
+            access_token,
+        },
+        &connection,
+    )
+    .await
 }
 
 /// Wait in IDLE on `session`, and wake the sync after each burst of pushes,
