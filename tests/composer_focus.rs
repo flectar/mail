@@ -106,6 +106,17 @@ impl Writing {
         }
     }
 
+    /// Until the text has stopped scrolling.
+    fn rest(&self) {
+        let composer = self.ui.global::<ComposerUi>();
+        let mut last = f32::MAX;
+        while composer.get_editor_scroll_y() != last {
+            last = composer.get_editor_scroll_y();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            self.settle();
+        }
+    }
+
     fn key(&self, key: impl Into<SharedString>) {
         let text = key.into();
         let window = self.ui.window();
@@ -619,6 +630,137 @@ fn the_text_has_the_cursor_once_the_quote_is_text() {
             writing.settle();
             writing.click(name);
             assert_eq!(composer.get_quote(), "", "{name}");
+            writing.key("a");
+            assert_eq!(composer.get_body(), "a", "{name}");
+        })
+        .join()
+        .unwrap();
+    }
+}
+
+/// The row over the quoted text is a button that opens it, and stays where it
+/// is while the keys scroll through what it opened.
+#[test]
+fn the_quoted_text_opens_from_the_keyboard() {
+    for (quote, name, compact) in [
+        ("reply", "Quoted text", false),
+        ("forward", "Forwarded message", false),
+        ("reply", "Quoted text", true),
+    ] {
+        // A window for each, as a thread has one platform.
+        std::thread::spawn(move || {
+            let writing = Writing::new("reply");
+            writing.ui.set_compact(compact);
+            let composer = writing.ui.global::<ComposerUi>();
+            composer.set_quote(quote.into());
+            composer.set_quote_height(2000.0);
+            writing.settle();
+            let at = format!("{name}, phone {compact}");
+            assert_eq!(writing.focused(), TEXT, "{at}");
+            writing.key(Key::Tab);
+            assert_eq!(writing.focused(), name, "{at}");
+            for (key, open) in [(Key::Return, true), (Key::Space, false), (Key::Space, true)] {
+                writing.key(key);
+                assert_eq!(composer.get_quote_expanded(), open, "{at}");
+                assert_eq!(writing.focused(), name, "{at}");
+                let row = writing.find(name);
+                let said = |what| row.accessible_string_property(what).unwrap();
+                assert_eq!(said(AccessibleStringProperty::Expanded), open.to_string());
+                let next = if open {
+                    "Hide the quoted message"
+                } else {
+                    "Show the quoted message"
+                };
+                assert_eq!(said(AccessibleStringProperty::Description), next, "{at}");
+            }
+            let start = composer.get_editor_scroll_y();
+            writing.key(Key::PageDown);
+            let page = composer.get_editor_scroll_y();
+            assert!(page > start + 100.0, "{at}: {start} to {page}");
+            writing.key(Key::DownArrow);
+            assert!(composer.get_editor_scroll_y() > page, "{at}");
+            writing.key(Key::UpArrow);
+            assert_eq!(composer.get_editor_scroll_y(), page, "{at}");
+            writing.key(Key::PageUp);
+            assert_eq!(composer.get_editor_scroll_y(), start, "{at}");
+            assert_eq!(writing.focused(), name, "{at}");
+            assert_eq!(composer.get_body(), "", "{at}");
+
+            // A click leaves the cursor in the text.
+            writing.key(Key::Backtab);
+            assert_eq!(writing.focused(), TEXT, "{at}");
+            writing.click(name);
+            assert!(!composer.get_quote_expanded(), "{at}");
+            assert_eq!(writing.focused(), TEXT, "{at}");
+        })
+        .join()
+        .unwrap();
+    }
+}
+
+/// The text grows and moves the row out of view, until Tab comes to it.
+#[test]
+fn the_buttons_of_the_quoted_text_come_into_view() {
+    let writing = Writing::new("reply");
+    let composer = writing.ui.global::<ComposerUi>();
+    composer.set_quote("reply".into());
+    composer.set_quote_height(2000.0);
+    let bottom = writing.find("Send").map_to_window(Default::default()).y
+        - writing.find(TEXT).map_to_window(Default::default()).y;
+    let mut long = 0.0;
+    for open in [false, true] {
+        composer.set_quote_expanded(open);
+        for name in [
+            "Quoted text",
+            "Edit the quoted message as text",
+            "Remove the quoted message",
+        ] {
+            long += 3000.0;
+            composer.set_editor_content_height(long);
+            writing.settle();
+            let top = || composer.get_quote_top() - 40.0 - composer.get_editor_scroll_y();
+            assert!(top() > bottom, "{name}, open {open}");
+            writing.key(Key::Tab);
+            assert_eq!(writing.focused(), name, "open {open}");
+            writing.rest();
+            let top = top();
+            assert!(
+                top >= 0.0 && top + 32.0 <= bottom,
+                "{name} at {top} of {bottom}, open {open}"
+            );
+        }
+        for _ in 0..3 {
+            writing.key(Key::Backtab);
+        }
+        assert_eq!(writing.focused(), TEXT);
+        writing.rest();
+    }
+}
+
+/// The row to add the original back goes away with its focus.
+#[test]
+fn the_quoted_text_comes_back_from_the_keyboard() {
+    for (quote, name) in [
+        ("reply", "Add the quoted text back"),
+        ("forward", "Add the forwarded message back"),
+    ] {
+        std::thread::spawn(move || {
+            let writing = Writing::new("reply");
+            let composer = writing.ui.global::<ComposerUi>();
+            composer.set_quote_left_out(quote.into());
+            let ui = writing.ui.as_weak();
+            composer.on_restore_quote(move || {
+                let ui = ui.unwrap();
+                let composer = ui.global::<ComposerUi>();
+                composer.set_quote(composer.get_quote_left_out());
+                composer.set_quote_left_out("".into());
+            });
+            writing.settle();
+            writing.key(Key::Tab);
+            assert_eq!(writing.focused(), name);
+            writing.key(Key::Return);
+            assert_eq!(composer.get_quote(), quote);
+            assert_eq!(writing.focused(), TEXT, "{name}");
             writing.key("a");
             assert_eq!(composer.get_body(), "a", "{name}");
         })
