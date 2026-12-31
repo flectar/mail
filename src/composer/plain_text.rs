@@ -28,7 +28,7 @@ impl ComposeSession {
             // A draft that has formatting had it chosen.
             MessageFormat::PlainText => self
                 .host()
-                .is_none_or(|host| host.ui().get_mode() != "draft"),
+                .is_none_or(|host| host.ui().get_mode() != "draft" || self.agent_draft.get()),
             MessageFormat::Formatted => answers_plain_text && settings.plain_text_replies,
         };
         if plain {
