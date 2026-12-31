@@ -1,636 +1,840 @@
-//! Signing in to Outlook on the web in a browser of its own.
+//! Sign-ins to Outlook on the web, in a browser that is installed.
 //!
-//! The user signs in on Microsoft's page, in the Chrome, Edge or Chromium
-//! this computer has, with a profile made for the account. The app never sees
-//! the password. It watches the page's requests over Chrome's debugging pipe,
-//! which only this app holds the other end of, and takes the token the page
-//! sends to the mailbox. The token stays in memory; the profile keeps the
-//! sign-in as a browser does.
-//!
-//! In the background the page is opened without a window, which is enough
-//! while Microsoft still knows the sign-in. A window opens only when the user
-//! asks to sign in (see [`Browser::sign_in`]).
+//! Each account has a browser profile of its own, in which the user signs in
+//! to their mailbox in a window. From then on the browser opens the page
+//! without a window when a new token is needed, takes it from the page's own
+//! requests to Outlook (see [`page`]) and closes again. The token is kept in
+//! memory only.
 
-use super::{Client, Session, SignIn};
+// Only the systems below start a browser.
+#![cfg_attr(not(all(unix, desktop)), allow(dead_code))]
+
+mod installed;
+mod page;
+#[cfg(test)]
+pub(crate) mod tests;
+
+use super::{Client, SERVICE, Session, SignIn};
+use crate::config::Paths;
 use crate::error::{CoreError, Result};
 use crate::models::AccountConfig;
 use crate::net::proxy::Owner;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use installed::{BrowserMissing, FoundBrowser};
+use page::{Event, Page, Place, Site, Stream};
+use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::time::{Instant, timeout, timeout_at};
+use tokio::sync::{Notify, OwnedMutexGuard};
+use tokio::time::Instant;
 
-#[cfg(test)]
-pub(crate) mod tests;
+/// A token that ends sooner than this is as good as ended. The page asks for
+/// a new one before that.
+const TOKEN_LEFT: i64 = 2 * 60;
+/// How long nothing starts a browser again after it brought no sign-in, by
+/// how often that was so.
+const PAUSES: [Duration; 4] = [
+    Duration::from_secs(60),
+    Duration::from_secs(5 * 60),
+    Duration::from_secs(15 * 60),
+    Duration::from_secs(60 * 60),
+];
 
-const START: &str = "https://outlook.office.com/mail/";
-/// A token this close to its end isn't used any more. The page renews its own
-/// five minutes before the end.
-const MARGIN_MS: i64 = 4 * 60_000;
-/// How long a page without a window, and one the user signs in to, may take.
-/// Whoever refreshes the mail waits for the first, so it is shorter than the
-/// app waits for a refresh.
-const HIDDEN: Duration = Duration::from_secs(30);
-const VISIBLE: Duration = Duration::from_secs(10 * 60);
-/// How long the browser may take to save its profile and close.
-const CLOSING: Duration = Duration::from_secs(5);
-/// The largest message read from the browser. Page contents aren't asked for.
-const MAX_MESSAGE: usize = 64 * 1024 * 1024;
-
-/// Whose mailbox a sign-in opens: the organization and the user in it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Identity {
-    pub(crate) tenant: String,
-    pub(crate) user: String,
+/// How long each part of a sign-in may take.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WaitLimits {
+    /// Until the browser opens a tab. One that its policy keeps from this
+    /// app never says so.
+    first_answer: Duration,
+    /// How long the tab stays on a page to sign in at before that page needs
+    /// the user. It leads on by itself while the sign-in still holds.
+    rest: Duration,
+    /// A sign-in without a window.
+    hidden: Duration,
+    /// A sign-in of the user in a window.
+    window: Duration,
+    /// How long the window stays once Outlook turned the page's token down.
+    refused: Duration,
+    /// Until the browser has closed.
+    close: Duration,
 }
 
-/// Kept as the user name of the account.
-impl std::fmt::Display for Identity {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}/{}", self.tenant, self.user)
-    }
-}
-
-impl Identity {
-    pub(crate) fn parse(username: &str) -> Option<Self> {
-        let (tenant, user) = username.trim().split_once('/')?;
-        (!tenant.is_empty() && !user.is_empty()).then(|| Self {
-            tenant: tenant.to_owned(),
-            user: user.to_owned(),
-        })
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SignedIn {
-    pub(crate) identity: Identity,
-    /// The user's sign-in name, mostly their address.
-    pub(crate) name: Option<String>,
-}
-
-pub(crate) trait Pipe: AsyncRead + AsyncWrite + Send + Unpin {}
-impl<T: AsyncRead + AsyncWrite + Send + Unpin> Pipe for T {}
-
-/// A running browser. It ends when this is dropped.
-pub(crate) struct Running {
-    pipe: Box<dyn Pipe>,
-    _child: Option<tokio::process::Child>,
-}
-
-/// What a sign-in needs of the world, which tests stand in for.
-#[async_trait::async_trait]
-pub(crate) trait Host: Send + Sync {
-    fn open(&self, profile: &Path, hidden: bool) -> Result<Running>;
-    /// Whether the mailbox opens with `session`.
-    async fn opens(&self, owner: Owner, session: &Session) -> Result<bool>;
-}
-
-#[derive(Default)]
-struct State {
-    session: Option<(Session, i64)>,
-    identity: Option<Identity>,
-    /// The page without a window asked for the user. Nothing changes until
-    /// they sign in, so it isn't opened again before that.
-    needs_user: bool,
-}
-
-/// The sign-in of one account.
-pub(crate) struct Browser {
-    host: Arc<dyn Host>,
-    owner: Owner,
-    profile: PathBuf,
-    start: String,
-    state: tokio::sync::Mutex<State>,
-}
-
-impl Browser {
-    /// `identity` is the one the account was added with. Another user's
-    /// sign-in is refused, so two mailboxes never mix.
-    pub(crate) fn new(
-        host: Arc<dyn Host>,
-        owner: Owner,
-        profile: PathBuf,
-        address: Option<&str>,
-        identity: Option<Identity>,
-    ) -> Result<Self> {
-        let mut start = url::Url::parse(START)
-            .map_err(|error| CoreError::Other(format!("invalid built-in address: {error}")))?;
-        // Leads past Microsoft's own page to the organization's.
-        if let Some((_, domain)) = address.and_then(|address| address.rsplit_once('@')) {
-            start
-                .query_pairs_mut()
-                .append_pair("realm", domain)
-                .append_pair("login_hint", address.unwrap_or_default());
-        }
-        Ok(Self {
-            host,
-            owner,
-            profile,
-            start: start.into(),
-            state: tokio::sync::Mutex::new(State {
-                identity,
-                ..State::default()
-            }),
-        })
-    }
-
-    /// Opens a window for the user to sign in, and waits until the mailbox
-    /// opens or the window is closed.
-    pub(crate) async fn sign_in(&self) -> Result<SignedIn> {
-        let mut state = self.state.lock().await;
-        self.renew(&mut state, None, false)
-            .await?
-            .ok_or(CoreError::NeedsReauth)
-    }
-
-    async fn renew(
-        &self,
-        state: &mut State,
-        rejected: Option<&str>,
-        hidden: bool,
-    ) -> Result<Option<SignedIn>> {
-        state.session = None;
-        let Some((session, expires_ms)) = self.capture(rejected, hidden).await? else {
-            return Ok(None);
-        };
-        let claims = claims(session.token()).unwrap_or_default();
-        let own = |name: &str| claims[name].as_str().map(str::to_owned);
-        let (Some(tenant), Some(user)) = (own("tid"), own("oid").or_else(|| own("puid"))) else {
-            return Err(CoreError::Auth(
-                "the sign-in doesn't say whose mailbox it opens".into(),
-            ));
-        };
-        let identity = Identity { tenant, user };
-        match &state.identity {
-            Some(known) if *known != identity => {
-                return Err(CoreError::Auth(
-                    "you signed in to another mailbox than this account's".into(),
-                ));
-            }
-            _ => state.identity = Some(identity.clone()),
-        }
-        state.session = Some((session, expires_ms));
-        state.needs_user = false;
-        Ok(Some(SignedIn {
-            identity,
-            name: own("upn").or_else(|| own("unique_name")),
-        }))
-    }
-
-    /// The first session of the page that opens the mailbox. `None` when the
-    /// time is over or the window was closed.
-    async fn capture(
-        &self,
-        rejected: Option<&str>,
-        hidden: bool,
-    ) -> Result<Option<(Session, i64)>> {
-        let until = Instant::now() + if hidden { HIDDEN } else { VISIBLE };
-        let mut page = Page::new(self.host.open(&self.profile, hidden)?, &self.start);
-        let mut seen: HashSet<String> = rejected.into_iter().map(str::to_owned).collect();
-        page.begin().await?;
-        let found = loop {
-            let session = match timeout_at(until, page.next_session()).await {
-                Err(_) | Ok(Ok(None)) => break Ok(None),
-                Ok(Ok(Some(session))) => session,
-                Ok(Err(error)) => break Err(error),
-            };
-            if !seen.insert(session.token().to_owned()) {
-                continue;
-            }
-            // One that doesn't say when it ends is used for half an hour.
-            let now = crate::models::now_ms();
-            let expires_ms = claims(session.token())
-                .and_then(|claims| claims["exp"].as_i64())
-                .map_or(now + 30 * 60_000, |seconds| seconds.saturating_mul(1000));
-            if expires_ms - now <= MARGIN_MS {
-                continue;
-            }
-            match self.host.opens(self.owner, &session).await {
-                Ok(true) => break Ok(Some((session, expires_ms))),
-                // The page has tokens for other services too.
-                Ok(false) => {}
-                Err(error) => break Err(error),
-            }
-        };
-        page.close().await;
-        found
-    }
-}
-
-#[async_trait::async_trait]
-impl SignIn for Browser {
-    async fn session(&self, rejected: Option<&str>) -> Result<Session> {
-        let mut state = self.state.lock().await;
-        if let Some((session, expires_ms)) = &state.session
-            && Some(session.token()) != rejected
-            && expires_ms - crate::models::now_ms() > MARGIN_MS
-        {
-            return Ok(session.clone());
-        }
-        if !state.needs_user && self.renew(&mut state, rejected, true).await?.is_none() {
-            state.needs_user = true;
-        }
-        match &state.session {
-            Some((session, _)) => Ok(session.clone()),
-            None => Err(CoreError::NeedsReauth),
-        }
-    }
-}
-
-/// What a token says of itself. The server checks it; here it only tells
-/// whose it is and until when.
-fn claims(token: &str) -> Option<Value> {
-    let part = token.split('.').nth(1)?;
-    let bytes = URL_SAFE_NO_PAD.decode(part.trim_end_matches('=')).ok()?;
-    serde_json::from_slice(&bytes).ok()
-}
-
-/// The browser's side of the debugging pipe: JSON messages, each ended by a
-/// zero byte.
-struct Page {
-    running: Running,
-    start: String,
-    buffer: Vec<u8>,
-    /// How much of `buffer` has no end of a message in it.
-    searched: usize,
-    last_id: u64,
-    /// The request that opens the page, once a tab is there.
-    navigation: Option<u64>,
-}
-
-fn broken() -> CoreError {
-    CoreError::Auth("the browser for the sign-in didn't answer as expected".into())
-}
-
-impl Page {
-    fn new(running: Running, start: &str) -> Self {
+impl Default for WaitLimits {
+    fn default() -> Self {
         Self {
-            running,
-            start: start.to_owned(),
-            buffer: Vec::new(),
-            searched: 0,
-            last_id: 0,
-            navigation: None,
-        }
-    }
-
-    async fn send(&mut self, tab: Option<&str>, method: &str, params: Value) -> Result<u64> {
-        self.last_id += 1;
-        let mut message = json!({ "id": self.last_id, "method": method, "params": params });
-        if let Some(tab) = tab {
-            message["sessionId"] = tab.into();
-        }
-        let mut bytes = message.to_string().into_bytes();
-        bytes.push(0);
-        // It fails once the window is closed, which reading then finds.
-        let _ = self.running.pipe.write_all(&bytes).await;
-        Ok(self.last_id)
-    }
-
-    /// Every tab, frame and worker waits until its requests are watched.
-    async fn watch(&mut self, tab: Option<&str>) -> Result<()> {
-        let params = json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true });
-        self.send(tab, "Target.setAutoAttach", params).await?;
-        Ok(())
-    }
-
-    async fn begin(&mut self) -> Result<()> {
-        self.watch(None).await
-    }
-
-    /// The next message, or `None` once the browser is closed. Dropping this
-    /// before it is done loses nothing.
-    async fn message(&mut self) -> Result<Option<Value>> {
-        loop {
-            if let Some(at) = self.buffer[self.searched..].iter().position(|b| *b == 0) {
-                let end = self.searched + at;
-                let message = serde_json::from_slice(&self.buffer[..end]).map_err(|_| broken());
-                self.buffer.drain(..=end);
-                self.searched = 0;
-                return message.map(Some);
-            }
-            self.searched = self.buffer.len();
-            if self.searched > MAX_MESSAGE {
-                return Err(broken());
-            }
-            match self.running.pipe.read_buf(&mut self.buffer).await {
-                Ok(0) | Err(_) => return Ok(None),
-                Ok(_) => {}
-            }
-        }
-    }
-
-    /// The session of the next request to the mailbox that carries one.
-    async fn next_session(&mut self) -> Result<Option<Session>> {
-        while let Some(message) = self.message().await? {
-            if message["id"].as_u64().is_some() && message["id"].as_u64() == self.navigation {
-                let failed = message["result"]["errorText"].as_str();
-                // A page that leads on right away ends its first load itself.
-                if failed.is_some_and(|text| text != "net::ERR_ABORTED") {
-                    return Err(CoreError::Offline);
-                }
-                continue;
-            }
-            match message["method"].as_str() {
-                Some("Target.attachedToTarget") => self.attached(&message["params"]).await?,
-                Some("Network.requestWillBeSent") => {
-                    if let Some(session) = session_of(&message["params"]["request"]) {
-                        return Ok(Some(session));
-                    }
-                }
-                _ => {}
-            }
-        }
-        Ok(None)
-    }
-
-    async fn attached(&mut self, params: &Value) -> Result<()> {
-        let Some(tab) = params["sessionId"].as_str() else {
-            return Err(broken());
-        };
-        self.send(Some(tab), "Network.enable", json!({})).await?;
-        self.watch(Some(tab)).await?;
-        self.send(Some(tab), "Runtime.runIfWaitingForDebugger", json!({}))
-            .await?;
-        if self.navigation.is_none() && params["targetInfo"]["type"] == "page" {
-            let params = json!({ "url": self.start });
-            self.navigation = Some(self.send(Some(tab), "Page.navigate", params).await?);
-        }
-        Ok(())
-    }
-
-    /// Lets the browser save the sign-in in its profile.
-    async fn close(mut self) {
-        let _ = timeout(CLOSING, async {
-            self.send(None, "Browser.close", json!({})).await?;
-            while self.message().await?.is_some() {}
-            Ok::<_, CoreError>(())
-        })
-        .await;
-        if let Some(child) = &mut self.running._child {
-            let _ = timeout(CLOSING, child.wait()).await;
+            first_answer: Duration::from_secs(15),
+            rest: Duration::from_secs(10),
+            hidden: Duration::from_secs(60),
+            window: Duration::from_secs(10 * 60),
+            refused: Duration::from_secs(60),
+            close: Duration::from_secs(5),
         }
     }
 }
 
-/// The session of a request the page sends to the mailbox. Published
-/// calendars are at `/owa/` too, with a token that opens no mailbox.
-fn session_of(request: &Value) -> Option<Session> {
-    let url = url::Url::parse(request["url"].as_str()?).ok()?;
-    let path = url.path().to_ascii_lowercase();
-    if !path.starts_with("/owa/") || path.starts_with("/owa/published/") {
-        return None;
-    }
-    let headers = request["headers"].as_object()?;
-    let header = |wanted: &str| {
-        headers
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case(wanted))
-            .and_then(|(_, value)| value.as_str())
-    };
-    let (scheme, token) = header("authorization")?.split_once(' ')?;
-    if !scheme.eq_ignore_ascii_case("bearer") {
-        return None;
-    }
-    let anchor = header("x-anchormailbox").map(str::to_owned);
-    let origin = url.origin().ascii_serialization();
-    Session::new(&origin, token.trim().to_owned(), anchor).ok()
+/// How a browser starts.
+pub(crate) struct BrowserStart<'a> {
+    browser: &'a FoundBrowser,
+    profile: &'a Path,
+    cache: &'a Path,
+    window: bool,
 }
 
-/// The browser of this computer.
+/// A started browser: what it speaks over, and its process.
+pub(crate) struct Started {
+    stream: Box<dyn Stream>,
+    child: Option<tokio::process::Child>,
+}
+
+/// The browsers of this computer, or what stands in for them in tests.
+#[async_trait::async_trait]
+pub(crate) trait Browsers: Send + Sync {
+    fn usable(&self) -> std::result::Result<Vec<FoundBrowser>, BrowserMissing>;
+    fn start(&self, start: BrowserStart<'_>) -> Result<Started>;
+    /// Whether Outlook on the web can be reached at all.
+    async fn reachable(&self, owner: Owner) -> bool;
+    fn site(&self) -> Site {
+        Site::outlook()
+    }
+    fn limits(&self) -> WaitLimits {
+        WaitLimits::default()
+    }
+}
+
 pub(crate) struct Installed;
 
-/// Where a browser that can do this may be.
-#[cfg(all(unix, desktop))]
-fn browsers() -> Vec<PathBuf> {
-    if cfg!(target_os = "macos") {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        let folders = [Some(PathBuf::from("/")), home];
-        let apps = [
-            "Google Chrome.app/Contents/MacOS/Google Chrome",
-            "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-            "Chromium.app/Contents/MacOS/Chromium",
-        ];
-        return apps
-            .iter()
-            .flat_map(|app| {
-                let folders = folders.iter().flatten();
-                folders.map(move |folder| folder.join("Applications").join(app))
-            })
-            .collect();
-    }
-    let names = [
-        "google-chrome-stable",
-        "google-chrome",
-        "microsoft-edge-stable",
-        "microsoft-edge",
-        "chromium",
-        "chromium-browser",
-    ];
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let folders: Vec<_> = std::env::split_paths(&path).collect();
-    names
-        .iter()
-        .flat_map(|name| folders.iter().map(move |folder| folder.join(name)))
-        .collect()
-}
-
 #[async_trait::async_trait]
-impl Host for Installed {
-    #[cfg(all(unix, desktop))]
-    fn open(&self, profile: &Path, hidden: bool) -> Result<Running> {
-        use std::os::fd::AsRawFd;
-        use std::os::unix::fs::DirBuilderExt;
+impl Browsers for Installed {
+    fn usable(&self) -> std::result::Result<Vec<FoundBrowser>, BrowserMissing> {
+        installed::browsers()
+    }
 
-        let program = browsers()
-            .into_iter()
-            .find(|path| path.is_file())
-            .ok_or_else(|| {
-                CoreError::Auth(
-                    "signing in to Outlook on the web needs Google Chrome, Microsoft Edge or Chromium"
-                        .into(),
-                )
-            })?;
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(profile)?;
+    #[cfg(all(unix, desktop))]
+    fn start(&self, start: BrowserStart<'_>) -> Result<Started> {
+        use std::os::fd::{AsRawFd as _, OwnedFd};
         let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
         ours.set_nonblocking(true)?;
-        let mut command = tokio::process::Command::new(program);
-        let mut data = std::ffi::OsString::from("--user-data-dir=");
-        data.push(profile);
+        let ours = tokio::net::UnixStream::from_std(ours)?;
+        // The numbers the browser reads and writes at are taken in the new
+        // process, so the socket mustn't have one of them already.
+        // SAFETY: `theirs` is open, and the new descriptor belongs to no one.
+        let theirs = unsafe {
+            use std::os::fd::FromRawFd as _;
+            let moved = libc::fcntl(theirs.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10);
+            if moved < 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            OwnedFd::from_raw_fd(moved)
+        };
+        let socket = theirs.as_raw_fd();
+        let mut command = tokio::process::Command::new(&start.browser.program);
         command
-            .arg(data)
-            .args([
-                "--remote-debugging-pipe",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--hide-crash-restore-bubble",
-            ])
-            .args(hidden.then_some("--headless=new"))
-            .arg("about:blank")
+            .args(arguments(&start))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
-        let theirs_fd = theirs.as_raw_fd();
-        // SAFETY: between fork and exec only fcntl and dup2 run, which are
-        // async-signal-safe, on a descriptor that `theirs` keeps open. Chrome
-        // reads its commands from descriptor 3 and answers on 4. The copy
-        // first moves out of their way, as `theirs` could be one of them.
+            .stderr(std::process::Stdio::null());
+        // SAFETY: only dup2 runs in the new process, which may be called there.
         unsafe {
             command.pre_exec(move || {
-                let copy = libc::fcntl(theirs_fd, libc::F_DUPFD_CLOEXEC, 10);
-                if copy < 0 || libc::dup2(copy, 3) < 0 || libc::dup2(copy, 4) < 0 {
-                    return Err(std::io::Error::last_os_error());
+                for number in [3, 4] {
+                    if libc::dup2(socket, number) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
                 }
                 Ok(())
             });
         }
         let child = command.spawn()?;
-        // Reading ends with the browser only if no copy of its end is left.
-        drop(theirs);
-        Ok(Running {
-            pipe: Box::new(tokio::net::UnixStream::from_std(ours)?),
-            _child: Some(child),
+        Ok(Started {
+            stream: Box::new(ours),
+            child: Some(child),
         })
     }
 
     #[cfg(not(all(unix, desktop)))]
-    fn open(&self, _profile: &Path, _hidden: bool) -> Result<Running> {
-        Err(CoreError::Auth(
-            "signing in to Outlook on the web isn't available on this system yet".into(),
-        ))
+    fn start(&self, _: BrowserStart<'_>) -> Result<Started> {
+        Err(missing(BrowserMissing::System))
     }
 
-    async fn opens(&self, owner: Owner, session: &Session) -> Result<bool> {
-        Client::opens(owner, session).await
+    async fn reachable(&self, owner: Owner) -> bool {
+        let Ok(client) = super::http(owner) else {
+            return false;
+        };
+        let asked = client
+            .head(self.site().start)
+            .timeout(Duration::from_secs(15))
+            .send();
+        // Any answer will do, as only its way here counts.
+        asked.await.is_ok()
     }
 }
 
-/// The sign-ins of the accounts. A profile takes one browser at a time, so all
-/// workers of an account share its one.
-pub(crate) struct SignIns {
-    host: Arc<dyn Host>,
-    /// Holds a profile for each account, named by its number.
-    folder: PathBuf,
-    open: std::sync::Mutex<HashMap<i64, Arc<Browser>>>,
-    /// One account is added at a time.
-    adding: tokio::sync::Mutex<()>,
+/// The browser's switches, each as Chromium's own lists of them describe it.
+fn arguments(start: &BrowserStart<'_>) -> Vec<OsString> {
+    let folder = |name: &str, path: &Path| {
+        let mut argument = OsString::from(name);
+        argument.push(path);
+        argument
+    };
+    let mut arguments = vec![
+        "--remote-debugging-pipe".into(),
+        folder("--user-data-dir=", start.profile),
+        folder("--disk-cache-dir=", start.cache),
+        "--no-first-run".into(),
+        "--no-default-browser-check".into(),
+        // The tab comes over the pipe.
+        "--no-startup-window".into(),
+    ];
+    if !start.window {
+        arguments.push("--headless".into());
+    }
+    arguments
 }
 
-/// A sign-in of an account that isn't stored yet.
-pub(crate) struct Added<'a> {
-    pub(crate) signed_in: SignedIn,
-    sign_ins: &'a SignIns,
-    browser: Browser,
-    _one: tokio::sync::MutexGuard<'a, ()>,
+/// Who a mailbox belongs to: the user's object in their organization, which
+/// stays the same when their address changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Identity {
+    user: String,
+    organization: String,
 }
 
-/// Where the profile of an account that is being added is.
-const NEW: &str = "new";
+impl Identity {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        let (user, organization) = text.split_once('@')?;
+        let guid = |text: &str| {
+            let hex = |b: u8| b.is_ascii_hexdigit();
+            let whole = text.len() == 36
+                && text.bytes().enumerate().all(|(at, b)| match at {
+                    8 | 13 | 18 | 23 => b == b'-',
+                    _ => hex(b),
+                });
+            whole.then(|| text.to_ascii_lowercase())
+        };
+        Some(Self {
+            user: guid(user)?,
+            organization: guid(organization)?,
+        })
+    }
+}
 
-impl SignIns {
-    pub(crate) fn new(host: Arc<dyn Host>, paths: &crate::config::Paths) -> Self {
-        Self {
-            host,
-            folder: paths.data_dir.join("outlook-web"),
-            open: std::sync::Mutex::default(),
-            adding: tokio::sync::Mutex::default(),
+impl std::fmt::Display for Identity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}@{}", self.user, self.organization)
+    }
+}
+
+/// What a sign-in brought.
+#[derive(Clone)]
+pub(crate) struct SignedIn {
+    pub(crate) identity: Identity,
+    session: Session,
+    /// When its token ends, in seconds since 1970.
+    ends: i64,
+}
+
+impl SignedIn {
+    /// Reads whose the token of `session` is, and until when. None for one
+    /// that doesn't say or has ended.
+    fn read(session: Session) -> Option<Self> {
+        let claims = session.token().split('.').nth(1)?;
+        let claims = URL_SAFE_NO_PAD.decode(claims.trim_end_matches('=')).ok()?;
+        let claims: serde_json::Value = serde_json::from_slice(&claims).ok()?;
+        let text = |name: &str| claims[name].as_str();
+        let identity = Identity::parse(&format!("{}@{}", text("oid")?, text("tid")?))?;
+        let signed_in = Self {
+            identity,
+            ends: claims["exp"].as_i64()?,
+            session,
+        };
+        signed_in.holds().then_some(signed_in)
+    }
+
+    fn holds(&self) -> bool {
+        self.ends - chrono::Utc::now().timestamp() > TOKEN_LEFT
+    }
+}
+
+fn missing(why: BrowserMissing) -> CoreError {
+    CoreError::Auth(why.to_string())
+}
+
+fn no_answer() -> CoreError {
+    CoreError::Exchange(
+        "the browser doesn't answer Flectar Mail. Your organization may keep other apps from using it."
+            .into(),
+    )
+}
+
+fn browser_ended() -> CoreError {
+    CoreError::Exchange("the browser ended before Outlook on the web opened".into())
+}
+
+fn not_understood() -> CoreError {
+    CoreError::Exchange(format!(
+        "{SERVICE} opened in the browser, but Flectar Mail can't use it that way"
+    ))
+}
+
+fn took_too_long() -> CoreError {
+    CoreError::Auth("the sign-in took too long. Try again.".into())
+}
+
+fn another_mailbox() -> CoreError {
+    CoreError::Auth(
+        "you signed in to another mailbox than the one of this account. Try again.".into(),
+    )
+}
+
+/// A browser that runs, with the turn of its profile. Dropped, it closes on
+/// its own, and only then the profile is free again.
+struct Running {
+    page: Option<Page>,
+    child: Option<tokio::process::Child>,
+    turn: Option<OwnedMutexGuard<()>>,
+    limit: Duration,
+}
+
+impl Running {
+    fn page(&mut self) -> Result<&mut Page> {
+        self.page.as_mut().ok_or_else(browser_ended)
+    }
+
+    /// Closes the browser and waits for its end. The turn stays with the
+    /// caller.
+    async fn end(mut self) -> Option<OwnedMutexGuard<()>> {
+        close(self.page.take(), self.child.take(), self.limit).await;
+        self.turn.take()
+    }
+}
+
+async fn close(page: Option<Page>, child: Option<tokio::process::Child>, limit: Duration) {
+    if let Some(mut page) = page {
+        page.close();
+        let ended = async { while !matches!(page.next().await, Event::Ended) {} };
+        let _ = tokio::time::timeout(limit, ended).await;
+        // Without its other end the browser closes as well.
+    }
+    if let Some(mut child) = child
+        && tokio::time::timeout(limit, child.wait()).await.is_err()
+    {
+        let _ = child.kill().await;
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let (page, child, turn) = (self.page.take(), self.child.take(), self.turn.take());
+        if (page.is_none() && child.is_none()) || tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let limit = self.limit;
+        tokio::spawn(async move {
+            close(page, child, limit).await;
+            drop(turn);
+        });
+    }
+}
+
+/// The folders of one account: its browser's profile and cache.
+#[derive(Debug, Clone)]
+struct Home {
+    data: PathBuf,
+    cache: PathBuf,
+}
+
+impl Home {
+    fn profile(&self) -> PathBuf {
+        self.data.join("profile")
+    }
+
+    /// Makes the folders, which only the user may read.
+    fn make(&self) -> Result<()> {
+        for folder in [&self.data, &self.profile(), &self.cache] {
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            builder.create(folder)?;
+        }
+        Ok(())
+    }
+
+    fn delete(&self) -> std::io::Result<()> {
+        for folder in [&self.data, &self.cache] {
+            match std::fs::remove_dir_all(folder) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes this the home of what `from` holds.
+    fn take(&self, from: &Self) -> std::io::Result<()> {
+        self.delete()?;
+        std::fs::rename(&from.data, &self.data)?;
+        // The browser fills an empty cache again.
+        let _ = std::fs::rename(&from.cache, &self.cache);
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct State {
+    held: Option<SignedIn>,
+    /// The page waits for the user to sign in.
+    needs_user: bool,
+    /// Until when no hidden browser starts, how often one was in vain, and
+    /// whether the network was the reason.
+    pause: Option<(Instant, usize, bool)>,
+}
+
+/// The sign-in of one account.
+pub(crate) struct Account {
+    browsers: Arc<dyn Browsers>,
+    home: Home,
+    owner: Owner,
+    identity: Identity,
+    state: Mutex<State>,
+    /// Held by the one browser that may use the profile.
+    turn: Arc<tokio::sync::Mutex<()>>,
+    /// Ends the browser that runs.
+    stop: Notify,
+    /// How many windows are open or about to be.
+    windows: AtomicUsize,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Account {
+    /// What is there without a browser: a session, or why there is none.
+    fn at_hand(&self, rejected: Option<&str>) -> Option<Result<Session>> {
+        let state = lock(&self.state);
+        if let Some(held) = &state.held
+            && held.holds()
+            && rejected != Some(held.session.token())
+        {
+            return Some(Ok(held.session.clone()));
+        }
+        if self.windows.load(Ordering::SeqCst) > 0 || state.needs_user {
+            return Some(Err(CoreError::NeedsReauth));
+        }
+        match state.pause {
+            Some((until, _, offline)) if Instant::now() < until => Some(Err(match offline {
+                true => CoreError::Offline,
+                false => not_understood(),
+            })),
+            _ => None,
         }
     }
 
-    pub(crate) fn profile(&self, account_id: i64) -> PathBuf {
-        self.folder.join(account_id.to_string())
-    }
-
-    /// The sign-in of the account `config`.
-    pub(crate) fn of(&self, config: &AccountConfig) -> Result<Arc<Browser>> {
-        let mut open = self
-            .open
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(browser) = open.get(&config.id) {
-            return Ok(browser.clone());
+    /// Opens the page without a window for a new token.
+    async fn renew(&self, rejected: Option<&str>) -> Result<Session> {
+        let turn = self.turn.clone().lock_owned().await;
+        // Another request may have done it meanwhile.
+        if let Some(ready) = self.at_hand(rejected) {
+            return ready;
         }
-        // An account that doesn't say whose it is could open anyone's.
-        let identity = Identity::parse(&config.username)
-            .ok_or_else(|| CoreError::Auth("the account names no mailbox to sign in to".into()))?;
-        let browser = Arc::new(Browser::new(
-            self.host.clone(),
-            config.proxy_owner(),
-            self.profile(config.id),
-            Some(&config.email),
-            Some(identity),
-        )?);
-        open.insert(config.id, browser.clone());
-        Ok(browser)
-    }
-
-    /// Has the user sign in to the mailbox of `address`, which is about to be
-    /// added.
-    pub(crate) async fn add(&self, address: &str) -> Result<Added<'_>> {
-        let one = self.adding.lock().await;
-        let profile = self.folder.join(NEW);
-        // What an account that wasn't added in the end left.
-        remove(&profile).await?;
-        let browser = Browser::new(
-            self.host.clone(),
-            Owner::App,
-            profile.clone(),
-            Some(address),
-            None,
-        )?;
-        match browser.sign_in().await {
-            Ok(signed_in) => Ok(Added {
-                signed_in,
-                sign_ins: self,
-                browser,
-                _one: one,
-            }),
+        // Without a network nothing starts, and nothing is held against it.
+        let reachable = tokio::select! {
+            reachable = self.browsers.reachable(self.owner) => reachable,
+            () = self.stop.notified() => return Err(CoreError::NeedsReauth),
+        };
+        if !reachable {
+            return Err(CoreError::Offline);
+        }
+        // The user may have asked for a window meanwhile.
+        if let Some(ready) = self.at_hand(rejected) {
+            return ready;
+        }
+        let usable = self.browsers.usable().map_err(missing)?;
+        let browser = usable
+            .first()
+            .ok_or_else(|| missing(BrowserMissing::NotInstalled))?;
+        let mut running = self.start(browser, false, turn)?;
+        let outcome = tokio::select! {
+            outcome = self.watch_hidden(&mut running, rejected) => outcome,
+            () = self.stop.notified() => {
+                running.end().await;
+                return Err(CoreError::NeedsReauth);
+            }
+        };
+        let _turn = running.end().await;
+        let mut state = lock(&self.state);
+        match outcome {
+            Ok(signed_in) => {
+                let session = signed_in.session.clone();
+                *state = State {
+                    held: Some(signed_in),
+                    ..State::default()
+                };
+                Ok(session)
+            }
+            Err(CoreError::NeedsReauth) => {
+                state.needs_user = true;
+                Err(CoreError::NeedsReauth)
+            }
             Err(error) => {
-                let _ = remove(&profile).await;
+                let offline = matches!(error, CoreError::Offline);
+                // A network that is slow now is no reason to wait longer.
+                let times = state.pause.map_or(0, |(_, times, _)| times);
+                let (wait, times) = match offline {
+                    true => (PAUSES[0], times),
+                    false => (PAUSES[times.min(PAUSES.len() - 1)], times + 1),
+                };
+                state.pause = Some((Instant::now() + wait, times, offline));
                 Err(error)
             }
         }
     }
 
-    /// Forgets the sign-in of a removed account, with its profile.
-    pub(crate) async fn remove(&self, account_id: i64) -> Result<()> {
-        self.open
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&account_id);
-        remove(&self.profile(account_id)).await
+    fn start(
+        &self,
+        browser: &FoundBrowser,
+        window: bool,
+        turn: OwnedMutexGuard<()>,
+    ) -> Result<Running> {
+        start(&*self.browsers, &self.home, browser, window, turn)
     }
-}
 
-impl Added<'_> {
-    /// Gives the sign-in to the account `config`, now that it is stored. The
-    /// session goes along: some organizations have a browser forget the
-    /// sign-in once it closes, so its profile alone wouldn't do.
-    pub(crate) async fn keep(self, config: &AccountConfig) -> Result<()> {
-        let own = self.sign_ins.of(config)?;
-        own.state.lock().await.session = self.browser.state.lock().await.session.take();
-        let kept = self.sign_ins.profile(config.id);
-        remove(&kept).await?;
-        // A stand-in browser makes no profile.
-        match tokio::fs::rename(&self.browser.profile, &kept).await {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
-            _ => Ok(()),
+    async fn watch_hidden(
+        &self,
+        running: &mut Running,
+        rejected: Option<&str>,
+    ) -> Result<SignedIn> {
+        let limits = self.browsers.limits();
+        let page = running.page()?;
+        opened(page, limits).await?;
+        let end = Instant::now() + limits.hidden;
+        loop {
+            let (place, since) = page.place();
+            let rests = match place {
+                Place::Elsewhere => since + limits.rest,
+                Place::Nowhere | Place::Outlook => end,
+            };
+            let Ok(event) = tokio::time::timeout_at(rests.min(end), page.next()).await else {
+                // A slow network keeps the tab on its way as well.
+                return Err(match place {
+                    Place::Elsewhere if self.browsers.reachable(self.owner).await => {
+                        CoreError::NeedsReauth
+                    }
+                    Place::Outlook => not_understood(),
+                    Place::Elsewhere | Place::Nowhere => CoreError::Offline,
+                });
+            };
+            match event {
+                Event::Request(session) if rejected != Some(session.token()) => {
+                    match SignedIn::read(session) {
+                        Some(signed_in) if signed_in.identity == self.identity => {
+                            return Ok(signed_in);
+                        }
+                        Some(_) => return Err(CoreError::NeedsReauth),
+                        None => {}
+                    }
+                }
+                Event::Request(_) | Event::Opened | Event::Moved => {}
+                Event::Unreachable => return Err(CoreError::Offline),
+                Event::Closed | Event::Ended => return Err(browser_ended()),
+            }
+        }
+    }
+
+    /// Opens a window for the user to sign in.
+    pub(crate) async fn sign_in(&self) -> Result<()> {
+        struct Open<'a>(&'a AtomicUsize);
+        impl Drop for Open<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        self.windows.fetch_add(1, Ordering::SeqCst);
+        let _open = Open(&self.windows);
+        // The user doesn't wait for a hidden browser, which can't do it.
+        let turn = self.take_turn().await;
+        let usable = self.browsers.usable().map_err(missing)?;
+        let browser = usable
+            .first()
+            .ok_or_else(|| missing(BrowserMissing::NotInstalled))?;
+        let mut running = self.start(browser, true, turn)?;
+        let outcome = tokio::select! {
+            outcome = watch_window(&mut running, self.owner, self.browsers.limits()) => outcome,
+            () = self.stop.notified() => Err(CoreError::NeedsReauth),
+        };
+        let _turn = running.end().await;
+        let signed_in = outcome?;
+        if signed_in.identity != self.identity {
+            // The profile would open that mailbox from now on.
+            lock(&self.state).needs_user = true;
+            self.home.delete()?;
+            return Err(another_mailbox());
+        }
+        *lock(&self.state) = State {
+            held: Some(signed_in),
+            ..State::default()
+        };
+        Ok(())
+    }
+
+    /// Ends the browser that uses the profile, and takes its turn.
+    async fn take_turn(&self) -> OwnedMutexGuard<()> {
+        let mut turn = std::pin::pin!(self.turn.clone().lock_owned());
+        loop {
+            // One that is only just starting isn't listening yet.
+            self.stop.notify_waiters();
+            if let Ok(turn) = tokio::time::timeout(Duration::from_millis(250), &mut turn).await {
+                return turn;
+            }
         }
     }
 }
 
-async fn remove(profile: &Path) -> Result<()> {
-    match tokio::fs::remove_dir_all(profile).await {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
-        _ => Ok(()),
+#[async_trait::async_trait]
+impl SignIn for Account {
+    async fn session(&self, rejected: Option<&str>) -> Result<Session> {
+        match self.at_hand(rejected) {
+            Some(ready) => ready,
+            None => self.renew(rejected).await,
+        }
+    }
+}
+
+fn start(
+    browsers: &dyn Browsers,
+    home: &Home,
+    browser: &FoundBrowser,
+    window: bool,
+    turn: OwnedMutexGuard<()>,
+) -> Result<Running> {
+    let site = browsers.site();
+    home.make()?;
+    let started = browsers.start(BrowserStart {
+        browser,
+        profile: &home.profile(),
+        cache: &home.cache,
+        window,
+    })?;
+    Ok(Running {
+        page: Some(Page::new(started.stream, site)),
+        child: started.child,
+        turn: Some(turn),
+        limit: browsers.limits().close,
+    })
+}
+
+/// Waits for the browser's tab.
+async fn opened(page: &mut Page, limits: WaitLimits) -> Result<()> {
+    let opened = async {
+        loop {
+            match page.next().await {
+                Event::Opened => return Ok(()),
+                Event::Ended | Event::Closed => return Err(browser_ended()),
+                _ => {}
+            }
+        }
+    };
+    match tokio::time::timeout(limits.first_answer, opened).await {
+        Ok(opened) => opened,
+        Err(_) => Err(no_answer()),
+    }
+}
+
+/// Watches the window until the user's mailbox opens in it, and this app can
+/// read that with the page's token.
+async fn watch_window(running: &mut Running, owner: Owner, limits: WaitLimits) -> Result<SignedIn> {
+    let page = running.page()?;
+    opened(page, limits).await?;
+    let limit = Instant::now() + limits.window;
+    let mut refused: Vec<Session> = Vec::new();
+    let mut refused_since: Option<Instant> = None;
+    let mut waiting: Option<Session> = None;
+    loop {
+        let end = refused_since.map_or(limit, |since| limit.min(since + limits.refused));
+        // The page goes on while its token is tried, as its requests wait for
+        // this app.
+        let tried = waiting.clone();
+        let mut check = std::pin::pin!(async {
+            match &tried {
+                Some(session) => Client::opens(owner, session).await,
+                None => std::future::pending().await,
+            }
+        });
+        let answer = loop {
+            tokio::select! {
+                answer = &mut check => break answer,
+                event = page.next() => match event {
+                    Event::Request(session) if tried.is_none() && !refused.contains(&session) => {
+                        waiting = Some(session);
+                        break Ok(false);
+                    }
+                    // The user reads what the window says of the network.
+                    Event::Request(_) | Event::Opened | Event::Moved | Event::Unreachable => {}
+                    // As the user closed it.
+                    Event::Closed | Event::Ended => return Err(CoreError::NeedsReauth),
+                },
+                () = tokio::time::sleep_until(end) => {
+                    return Err(match refused_since {
+                        Some(_) => not_understood(),
+                        None => took_too_long(),
+                    });
+                }
+            }
+        };
+        let Some(session) = tried.clone() else {
+            continue;
+        };
+        waiting = None;
+        match answer {
+            Ok(opens) => {
+                let signed_in = opens.then(|| SignedIn::read(session.clone())).flatten();
+                if let Some(signed_in) = signed_in {
+                    return Ok(signed_in);
+                }
+                refused.push(session);
+                refused_since.get_or_insert_with(Instant::now);
+            }
+            // The page sends the token again with its next request.
+            Err(error) => tracing::debug!(%error, "a sign-in couldn't be tried"),
+        }
+    }
+}
+
+/// A mailbox the user signed in to that is no account yet. Dropped, it leaves
+/// nothing.
+pub(crate) struct Added {
+    pub(crate) signed_in: SignedIn,
+    home: Home,
+    sign_ins: Arc<Shared>,
+    turn: OwnedMutexGuard<()>,
+}
+
+impl Added {
+    /// Makes this the sign-in of the account `config`.
+    pub(crate) async fn keep(self, config: &AccountConfig) -> Result<()> {
+        let home = self.sign_ins.home(&config.id.to_string());
+        home.take(&self.home)?;
+        let account = self.sign_ins.account(config)?;
+        lock(&account.state).held = Some(self.signed_in.clone());
+        Ok(())
+    }
+}
+
+impl Drop for Added {
+    fn drop(&mut self) {
+        // The next adding waits for this one's turn.
+        let _turn = &self.turn;
+        if let Err(error) = self.home.delete() {
+            tracing::warn!(%error, "a browser profile that no account has is left");
+        }
+    }
+}
+
+struct Shared {
+    browsers: Arc<dyn Browsers>,
+    data: PathBuf,
+    cache: PathBuf,
+    accounts: Mutex<HashMap<i64, Arc<Account>>>,
+}
+
+impl Shared {
+    fn home(&self, name: &str) -> Home {
+        Home {
+            data: self.data.join(name),
+            cache: self.cache.join(name),
+        }
+    }
+
+    fn account(&self, config: &AccountConfig) -> Result<Arc<Account>> {
+        let identity = Identity::parse(&config.username).ok_or(CoreError::NeedsReauth)?;
+        let mut accounts = lock(&self.accounts);
+        let account = accounts.entry(config.id).or_insert_with(|| {
+            Arc::new(Account {
+                browsers: self.browsers.clone(),
+                home: self.home(&config.id.to_string()),
+                owner: config.proxy_owner(),
+                identity,
+                state: Mutex::default(),
+                turn: Arc::default(),
+                stop: Notify::new(),
+                windows: AtomicUsize::new(0),
+            })
+        });
+        Ok(account.clone())
+    }
+}
+
+/// The browser sign-ins of all accounts.
+pub(crate) struct SignIns {
+    shared: Arc<Shared>,
+    adding: Arc<tokio::sync::Mutex<()>>,
+}
+
+/// The name of the profile a mailbox is added with.
+const NEW: &str = "new";
+
+impl SignIns {
+    pub(crate) fn new(browsers: Arc<dyn Browsers>, paths: &Paths) -> Self {
+        let shared = Arc::new(Shared {
+            browsers,
+            data: paths.data_dir.join("outlook-web"),
+            cache: paths.cache_dir.join("outlook-web"),
+            accounts: Mutex::default(),
+        });
+        Self {
+            shared,
+            adding: Arc::default(),
+        }
+    }
+
+    /// The sign-in of the account `config`.
+    pub(crate) fn of(&self, config: &AccountConfig) -> Result<Arc<Account>> {
+        self.shared.account(config)
+    }
+
+    /// Opens a window for the user to sign in to a mailbox that is no account
+    /// yet.
+    pub(crate) async fn add(&self) -> Result<Added> {
+        let turn = self.adding.clone().lock_owned().await;
+        let browsers = &*self.shared.browsers;
+        let usable = browsers.usable().map_err(missing)?;
+        let browser = usable
+            .first()
+            .ok_or_else(|| missing(BrowserMissing::NotInstalled))?;
+        let home = self.shared.home(NEW);
+        home.delete()?;
+        let mut running = start(browsers, &home, browser, true, turn)?;
+        let outcome = watch_window(&mut running, Owner::App, browsers.limits()).await;
+        let Some(turn) = running.end().await else {
+            return Err(browser_ended());
+        };
+        match outcome {
+            Ok(signed_in) => Ok(Added {
+                signed_in,
+                home,
+                sign_ins: self.shared.clone(),
+                turn,
+            }),
+            Err(error) => {
+                home.delete()?;
+                Err(error)
+            }
+        }
+    }
+
+    /// Deletes the sign-in of the account `id`.
+    pub(crate) async fn remove(&self, id: i64) -> Result<()> {
+        lock(&self.shared.accounts).remove(&id);
+        Ok(self.shared.home(&id.to_string()).delete()?)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn profile(&self, id: i64) -> PathBuf {
+        self.shared.home(&id.to_string()).profile()
     }
 }

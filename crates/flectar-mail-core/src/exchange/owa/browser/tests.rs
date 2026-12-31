@@ -1,305 +1,712 @@
+//! Sign-ins over a stand-in for the browser, which speaks its protocol, and
+//! one over a real browser on this computer.
+
 use super::*;
-use std::sync::Mutex;
-use tokio::io::DuplexStream;
+use crate::graph::test_server;
+use crate::models::{
+    AccountSettings, AuthKind, ConnectionSecurity, MailConnectionSettings, MailProtocol, Provider,
+};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64;
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::sync::atomic::AtomicBool;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-/// What the stand-in browser does once the app watches its tab.
-#[derive(Clone)]
-enum Step {
-    /// The page sends a request with this token.
-    Request(&'static str, String),
-    /// The page can't be opened.
-    Fails(&'static str),
-    /// The user closes the window.
-    Closes,
-    Waits,
+const ORGANIZATION: &str = "00000000-0000-4000-8000-000000000001";
+const SERVICE_URL: &str =
+    "https://outlook.cloud.microsoft/owa/service.svc?action=GetConversation&app=Mail";
+const SIGN_IN_PAGE: &str = "https://login.example.com/organizations/authorize?state=x";
+
+/// The identity number that stands for `user`.
+fn number(user: &str) -> String {
+    let mut digits: String = user.bytes().map(|b| format!("{b:02x}")).collect();
+    digits.truncate(12);
+    format!("00000000-0000-4000-9000-{digits:0>12}")
 }
 
-#[derive(Default)]
-struct Stand {
-    /// The steps of each browser that is opened, in turn.
-    runs: Mutex<Vec<Vec<Step>>>,
-    /// Whether each was hidden.
-    opened: Mutex<Vec<bool>>,
-    /// The tokens that open the mailbox.
-    good: Vec<String>,
-    seen: Arc<Mutex<Vec<String>>>,
-}
-
-async fn read(pipe: &mut DuplexStream) -> Option<Value> {
-    let mut bytes = Vec::new();
-    loop {
-        match pipe.read_u8().await.ok()? {
-            0 => return serde_json::from_slice(&bytes).ok(),
-            byte => bytes.push(byte),
-        }
-    }
-}
-
-async fn write(pipe: &mut DuplexStream, message: Value) {
-    let mut bytes = message.to_string().into_bytes();
-    bytes.push(0);
-    // In pieces, as a pipe may give them.
-    for piece in bytes.chunks(37) {
-        if pipe.write_all(piece).await.is_err() {
-            return;
-        }
-        tokio::task::yield_now().await;
-    }
-}
-
-async fn browser(mut pipe: DuplexStream, steps: Vec<Step>, seen: Arc<Mutex<Vec<String>>>) {
-    let first = read(&mut pipe).await.unwrap();
-    assert_eq!(first["method"], "Target.setAutoAttach");
-    let tab = json!({ "method": "Target.attachedToTarget", "params": { "sessionId": "tab", "targetInfo": { "type": "page" } } });
-    write(&mut pipe, tab).await;
-    let mut watched = false;
-    let navigation = loop {
-        let Some(message) = read(&mut pipe).await else {
-            return;
-        };
-        assert_eq!(message["sessionId"], "tab");
-        watched |= message["method"] == "Network.enable";
-        if message["method"] == "Page.navigate" {
-            break message;
-        }
-    };
-    assert!(watched, "the page opened before its requests were watched");
-    let url = navigation["params"]["url"].as_str().unwrap().to_owned();
-    seen.lock().unwrap().push(url);
-    for step in steps {
-        match step {
-            Step::Request(url, token) => {
-                let headers = json!({ "Authorization": format!("Bearer {token}"), "x-anchormailbox": "PUID:1@t" });
-                write(&mut pipe, json!({ "method": "Network.requestWillBeSent", "sessionId": "tab", "params": { "request": { "url": url, "headers": headers } } })).await;
-            }
-            Step::Fails(text) => {
-                write(
-                    &mut pipe,
-                    json!({ "id": navigation["id"], "result": { "errorText": text } }),
-                )
-                .await;
-            }
-            Step::Closes => return,
-            Step::Waits => std::future::pending().await,
-        }
-    }
-    while let Some(message) = read(&mut pipe).await {
-        if message["method"] == "Browser.close" {
-            seen.lock().unwrap().push("closed".into());
-            return;
-        }
-    }
-}
-
-#[async_trait::async_trait]
-impl Host for Stand {
-    fn open(&self, _profile: &Path, hidden: bool) -> Result<Running> {
-        self.opened.lock().unwrap().push(hidden);
-        let steps = self.runs.lock().unwrap().remove(0);
-        let (ours, theirs) = tokio::io::duplex(64);
-        tokio::spawn(browser(theirs, steps, self.seen.clone()));
-        Ok(Running {
-            pipe: Box::new(ours),
-            _child: None,
-        })
-    }
-
-    async fn opens(&self, _owner: Owner, session: &Session) -> Result<bool> {
-        Ok(self.good.iter().any(|token| token == session.token()))
-    }
-}
-
-/// A browser that opens as often as `signed_in` has entries, signed in as the
-/// user of `token` for each that is true, and otherwise closed again.
-pub(crate) fn opening(token: &str, signed_in: &[bool]) -> Arc<dyn Host> {
-    let runs = signed_in.iter().map(|signed_in| match signed_in {
-        true => vec![Step::Request(MAILBOX, token.to_owned())],
-        false => vec![Step::Closes],
+/// A token of `user` that ends in `minutes`. `serial` tells two apart.
+pub(crate) fn token(user: &str, minutes: i64, serial: &str) -> String {
+    let ends = chrono::Utc::now().timestamp() + minutes * 60;
+    let claims = json!({
+        "oid": number(user), "tid": ORGANIZATION, "exp": ends, "serial": serial,
     });
-    Arc::new(Stand {
-        runs: Mutex::new(runs.collect()),
-        good: vec![token.to_owned()],
-        ..Stand::default()
+    format!("e30.{}.c2ln", BASE64.encode(claims.to_string()))
+}
+
+/// What the page does once it is opened.
+#[derive(Debug, Clone)]
+enum Does {
+    /// It asks Outlook's service with this token.
+    Asks(String),
+    /// It rests on the page to sign in at.
+    WaitsForUser,
+    /// It shows Outlook, and never asks the service.
+    ShowsOutlook,
+    /// It passes the page to sign in at on its way.
+    ComesBack(String),
+    Unreachable,
+    /// The user closes the window.
+    IsClosed,
+    /// The browser says nothing, as when a policy closes it.
+    Nothing,
+    Ends,
+}
+
+struct StandIn {
+    does: Mutex<VecDeque<Does>>,
+    reachable: Mutex<VecDeque<bool>>,
+    usable: Mutex<std::result::Result<Vec<FoundBrowser>, BrowserMissing>>,
+    /// Whether each start had a window.
+    starts: Mutex<Vec<bool>>,
+    /// The browsers that run now, and the most that did at a time.
+    running: Arc<Mutex<(usize, usize)>>,
+    /// Whether the app asked one for something it must not.
+    failed: Arc<AtomicBool>,
+    limits: WaitLimits,
+}
+
+fn stand_in(does: Vec<Does>) -> Arc<StandIn> {
+    Arc::new(StandIn {
+        does: Mutex::new(does.into()),
+        reachable: Mutex::default(),
+        usable: Mutex::new(Ok(vec![FoundBrowser {
+            program: "edge".into(),
+        }])),
+        starts: Mutex::default(),
+        running: Arc::default(),
+        failed: Arc::default(),
+        limits: WaitLimits::default(),
     })
 }
 
-pub(crate) fn token(user: &str, minutes: i64, mark: &str) -> String {
-    let exp = crate::models::now_ms() / 1000 + minutes * 60;
-    let claims =
-        json!({ "tid": "t", "oid": user, "upn": "ana@example.com", "exp": exp, "mark": mark });
-    format!("h.{}.s", URL_SAFE_NO_PAD.encode(claims.to_string()))
-}
-
-const MAILBOX: &str = "https://outlook.office.com/owa/startupdata.ashx?app=Mail";
-
-fn setup(
-    runs: Vec<Vec<Step>>,
-    good: &[&String],
-    identity: Option<Identity>,
-) -> (Browser, Arc<Stand>) {
-    let stand = Arc::new(Stand {
-        runs: Mutex::new(runs),
-        good: good.iter().map(|token| (*token).clone()).collect(),
-        ..Stand::default()
+/// Browsers in which the user of `token` is signed in or not, one after the
+/// other.
+pub(crate) fn opening(token: &str, signed_in: &[bool]) -> Arc<dyn Browsers> {
+    let does = signed_in.iter().map(|signed_in| match signed_in {
+        true => Does::Asks(token.to_owned()),
+        false => Does::WaitsForUser,
     });
-    let browser = Browser::new(
-        stand.clone(),
-        Owner::App,
-        PathBuf::from("profile"),
-        Some("ana@example.com"),
-        identity,
-    );
-    (browser.unwrap(), stand)
+    let stand_in = stand_in(does.collect());
+    let mut stand_in = Arc::into_inner(stand_in).unwrap();
+    stand_in.limits.rest = Duration::from_millis(50);
+    Arc::new(stand_in)
 }
 
-#[tokio::test]
-async fn takes_the_token_that_opens_the_mailbox() {
-    let good = token("ana", 60, "good");
-    let steps = vec![
-        Step::Fails("net::ERR_ABORTED"),
-        Step::Request(
-            "https://outlook.office.com/owa/published/service.svc",
-            token("ana", 60, "published"),
-        ),
-        Step::Request(
-            "https://example.com/owa/service.svc",
-            token("ana", 60, "elsewhere"),
-        ),
-        Step::Request("https://outlook.office.com/api/x", token("ana", 60, "api")),
-        Step::Request(MAILBOX, token("ana", 2, "nearly over")),
-        Step::Request(MAILBOX, token("ana", 60, "other service")),
-        Step::Request(MAILBOX, good.clone()),
-    ];
-    let (browser, stand) = setup(vec![steps], &[&good], None);
-    let signed_in = browser.sign_in().await.unwrap();
-    assert_eq!(signed_in.name.as_deref(), Some("ana@example.com"));
-    assert_eq!(signed_in.identity.user, "ana");
-    let session = browser.session(None).await.unwrap();
-    assert_eq!(session.token(), good);
-    assert_eq!(*stand.opened.lock().unwrap(), [false]);
-    let seen = stand.seen.lock().unwrap().clone();
-    assert_eq!(
-        seen,
-        [
-            "https://outlook.office.com/mail/?realm=example.com&login_hint=ana%40example.com",
-            "closed"
-        ]
-    );
+#[async_trait::async_trait]
+impl Browsers for StandIn {
+    fn usable(&self) -> std::result::Result<Vec<FoundBrowser>, BrowserMissing> {
+        lock(&self.usable).clone()
+    }
+
+    fn start(&self, start: BrowserStart<'_>) -> Result<Started> {
+        assert!(start.profile.is_dir());
+        lock(&self.starts).push(start.window);
+        let does = lock(&self.does).pop_front().expect("no browser starts");
+        let (ours, theirs) = tokio::io::duplex(1024);
+        let running = self.running.clone();
+        {
+            let mut running = lock(&running);
+            running.0 += 1;
+            running.1 = running.1.max(running.0);
+        }
+        let failed = self.failed.clone();
+        tokio::spawn(async move {
+            let behaved = tokio::spawn(behave(theirs, does)).await;
+            failed.fetch_or(behaved.is_err(), Ordering::SeqCst);
+            lock(&running).0 -= 1;
+        });
+        Ok(Started {
+            stream: Box::new(ours),
+            child: None,
+        })
+    }
+
+    async fn reachable(&self, _: Owner) -> bool {
+        lock(&self.reachable).pop_front().unwrap_or(true)
+    }
+
+    fn limits(&self) -> WaitLimits {
+        self.limits
+    }
 }
 
-#[tokio::test]
-async fn renews_a_refused_token_without_a_window() {
-    let (old, new) = (token("ana", 60, "old"), token("ana", 60, "new"));
-    let runs = vec![
-        vec![Step::Request(MAILBOX, old.clone())],
-        // The page still has the refused one at first.
-        vec![
-            Step::Request(MAILBOX, old.clone()),
-            Step::Request(MAILBOX, new.clone()),
-        ],
-    ];
-    let (browser, stand) = setup(runs, &[&old, &new], None);
-    assert_eq!(browser.session(None).await.unwrap().token(), old);
-    assert_eq!(browser.session(None).await.unwrap().token(), old);
-    assert_eq!(browser.session(Some(&old)).await.unwrap().token(), new);
-    assert_eq!(*stand.opened.lock().unwrap(), [true, true]);
+impl Drop for StandIn {
+    fn drop(&mut self) {
+        let failed = self.failed.load(Ordering::SeqCst);
+        assert!(!failed || std::thread::panicking(), "see the panic above");
+    }
+}
+
+/// Speaks for a browser until the app closes it, and fails when the app asks
+/// to be told of more than Outlook's requests.
+async fn behave(mut stream: tokio::io::DuplexStream, does: Does) {
+    async fn tell(stream: &mut tokio::io::DuplexStream, message: Value) {
+        let _ = stream.write_all(format!("{message}\0").as_bytes()).await;
+    }
+    let tab = |url: &str| json!({ "targetId": "tab", "type": "page", "url": url });
+    let at = |url: &str| json!({ "method": "Target.targetInfoChanged", "params": { "targetInfo": tab(url) } });
+    let asks = |token: &str, id: u32| {
+        json!({ "method": "Fetch.requestPaused", "sessionId": "s", "params": {
+            "requestId": format!("r{id}"),
+            "request": { "url": SERVICE_URL, "headers": {
+                "Authorization": format!("Bearer {token}"), "X-AnchorMailbox": "PUID:1@tenant",
+            } },
+        } })
+    };
+    let mut bytes = Vec::new();
+    let mut reported = false;
+    loop {
+        let Some(end) = bytes.iter().position(|b| *b == 0) else {
+            if stream.read_buf(&mut bytes).await.unwrap_or(0) == 0 {
+                return;
+            }
+            continue;
+        };
+        let message: Vec<u8> = bytes.drain(..=end).collect();
+        let message: Value = serde_json::from_slice(&message[..end]).unwrap();
+        let method = message["method"].as_str().unwrap();
+        assert!(
+            !method.starts_with("Network.") && !method.starts_with("Page.enable"),
+            "{method}"
+        );
+        let answer = |result: Value| json!({ "id": message["id"], "result": result });
+        match method {
+            _ if matches!(does, Does::Nothing) => {}
+            "Target.createTarget" => {
+                let created = json!({ "method": "Target.targetCreated", "params": { "targetInfo": tab("about:blank") } });
+                tell(&mut stream, created).await;
+                let attached = json!({ "method": "Target.attachedToTarget", "params": {
+                    "sessionId": "s", "targetInfo": tab("about:blank"), "waitingForDebugger": true,
+                } });
+                tell(&mut stream, attached).await;
+            }
+            "Fetch.enable" => {
+                only_outlook(&message["params"]);
+                reported = true;
+            }
+            "Runtime.runIfWaitingForDebugger" => assert!(reported, "it waits for the patterns"),
+            "Page.navigate" => {
+                assert_eq!(message["params"]["url"], "https://outlook.office.com/mail/");
+                match &does {
+                    Does::Asks(token) => {
+                        tell(&mut stream, answer(json!({}))).await;
+                        tell(&mut stream, at("https://outlook.cloud.microsoft/mail/")).await;
+                        tell(&mut stream, asks(token, 1)).await;
+                    }
+                    Does::ComesBack(token) => {
+                        tell(&mut stream, at(SIGN_IN_PAGE)).await;
+                        tokio::time::sleep(Duration::from_secs(8)).await;
+                        tell(&mut stream, at("https://outlook.cloud.microsoft/mail/")).await;
+                        tokio::time::sleep(Duration::from_secs(20)).await;
+                        tell(&mut stream, asks(token, 1)).await;
+                    }
+                    Does::WaitsForUser => tell(&mut stream, at(SIGN_IN_PAGE)).await,
+                    Does::ShowsOutlook => {
+                        tell(&mut stream, at("https://outlook.office.com/mail/")).await;
+                    }
+                    Does::Unreachable => {
+                        let error = json!({ "errorText": "net::ERR_INTERNET_DISCONNECTED" });
+                        tell(&mut stream, answer(error)).await;
+                    }
+                    Does::IsClosed => {
+                        let gone = json!({ "method": "Target.targetDestroyed", "params": { "targetId": "tab" } });
+                        tell(&mut stream, gone).await;
+                    }
+                    Does::Ends => return,
+                    Does::Nothing => {}
+                }
+            }
+            // The page goes on asking as long as its requests go on.
+            "Fetch.continueRequest" => {
+                if let Does::Asks(token) = &does {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    tell(&mut stream, asks(token, 2)).await;
+                }
+            }
+            "Browser.close" => return,
+            _ => tell(&mut stream, answer(json!({}))).await,
+        }
+    }
+}
+
+/// Fails unless `params` of `Fetch.enable` name scripts' requests to
+/// Outlook's service alone. Without patterns every request would match.
+fn only_outlook(params: &Value) {
+    let patterns = params["patterns"].as_array().expect("patterns");
+    assert!(!patterns.is_empty());
+    assert_ne!(params["handleAuthRequests"], true);
+    for pattern in patterns {
+        let address = pattern["urlPattern"].as_str().expect("an address");
+        let outlook = [
+            "https://outlook.cloud.microsoft/owa/",
+            "https://outlook.office.com/owa/",
+            "https://outlook.office365.com/owa/",
+        ];
+        assert!(
+            outlook.iter().any(|start| address.starts_with(start)),
+            "{address}"
+        );
+        let kind = pattern["resourceType"].as_str().expect("a type");
+        assert!(["XHR", "Fetch"].contains(&kind), "{kind}");
+    }
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    browsers: Arc<StandIn>,
+    sign_ins: SignIns,
+}
+
+fn config(id: i64, user: &str) -> AccountConfig {
+    AccountConfig {
+        id,
+        email: format!("{user}@example.com"),
+        display_name: None,
+        name: None,
+        avatar_url: None,
+        provider: Provider::Microsoft,
+        auth_kind: AuthKind::Oauth2,
+        mail_protocol: MailProtocol::Owa,
+        username: format!("{}@{ORGANIZATION}", number(user)),
+        jmap_url: String::new(),
+        jmap_account_id: None,
+        ews_url: String::new(),
+        incoming_host: String::new(),
+        incoming_port: 0,
+        smtp_host: String::new(),
+        smtp_port: 0,
+        settings: AccountSettings::new(MailConnectionSettings::new(
+            ConnectionSecurity::Tls,
+            ConnectionSecurity::Tls,
+        )),
+    }
+}
+
+/// An account of Ana.
+fn fixture(does: Vec<Does>) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let browsers = stand_in(does);
+    let sign_ins = SignIns::new(browsers.clone(), &Paths::for_tests(dir.path()));
+    sign_ins.shared.home("1").make().unwrap();
+    Fixture {
+        dir,
+        browsers,
+        sign_ins,
+    }
+}
+
+impl Fixture {
+    fn account(&self) -> Arc<Account> {
+        self.sign_ins.of(&config(1, "ana")).unwrap()
+    }
+
+    fn starts(&self) -> usize {
+        lock(&self.browsers.starts).len()
+    }
+}
+
+fn asks(user: &str, serial: &str) -> Does {
+    Does::Asks(token(user, 60, serial))
 }
 
 #[tokio::test(start_paused = true)]
-async fn asks_the_user_and_opens_no_window_by_itself() {
-    let good = token("ana", 60, "good");
-    let runs = vec![
-        vec![Step::Waits],
-        vec![Step::Request(MAILBOX, good.clone())],
-    ];
-    let (browser, stand) = setup(runs, &[&good], None);
-    for _ in 0..3 {
-        assert!(matches!(
-            browser.session(None).await,
-            Err(CoreError::NeedsReauth)
-        ));
-    }
-    // Only the first of the three opened a browser, and without a window.
-    assert_eq!(*stand.opened.lock().unwrap(), [true]);
-    browser.sign_in().await.unwrap();
-    assert_eq!(browser.session(None).await.unwrap().token(), good);
-    assert_eq!(*stand.opened.lock().unwrap(), [true, false]);
+async fn one_hidden_browser_brings_the_token_for_everyone_who_waits() {
+    let f = fixture(vec![asks("ana", "1"), asks("ana", "2")]);
+    let account = f.account();
+    let (a, b) = tokio::join!(account.session(None), account.session(None));
+    let first = a.unwrap();
+    assert_eq!(first, b.unwrap());
+    assert_eq!(first.origin, "https://outlook.cloud.microsoft");
+    assert_eq!(first.anchor.as_deref(), Some("PUID:1@tenant"));
+    assert_eq!(*lock(&f.browsers.starts), [false]);
+    // A token the server turned down makes way for another one.
+    let second = account.session(Some(first.token())).await.unwrap();
+    assert_ne!(first.token(), second.token());
+    assert_eq!(account.session(Some(first.token())).await.unwrap(), second);
+    assert_eq!(f.starts(), 2);
+    assert_eq!(lock(&f.browsers.running).1, 1);
 }
 
-#[tokio::test]
-async fn a_closed_window_is_no_sign_in() {
-    let (browser, _) = setup(vec![vec![Step::Closes]], &[], None);
+#[tokio::test(start_paused = true)]
+async fn a_token_about_to_end_is_not_used() {
+    let ending = Does::Asks(token("ana", 1, "old"));
+    let f = fixture(vec![ending]);
+    let session = f.account().session(None).await;
+    assert!(
+        matches!(session, Err(CoreError::Exchange(_))),
+        "{session:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_page_that_waits_for_the_user_needs_them() {
+    let f = fixture(vec![Does::WaitsForUser]);
+    let account = f.account();
+    let started = Instant::now();
     assert!(matches!(
-        browser.sign_in().await,
+        account.session(None).await,
         Err(CoreError::NeedsReauth)
     ));
-}
-
-#[tokio::test]
-async fn another_users_sign_in_is_refused() {
-    let other = token("eva", 60, "other");
-    let ana = Identity {
-        tenant: "t".into(),
-        user: "ana".into(),
-    };
-    let (browser, _) = setup(
-        vec![vec![Step::Request(MAILBOX, other.clone())]],
-        &[&other],
-        Some(ana),
-    );
-    assert!(matches!(browser.sign_in().await, Err(CoreError::Auth(_))));
-    let state = browser.state.lock().await;
-    assert!(state.session.is_none());
-    assert_eq!(state.identity.as_ref().unwrap().user, "ana");
-}
-
-#[tokio::test]
-async fn without_a_network_nobody_has_to_sign_in() {
-    let good = token("ana", 60, "good");
-    let runs = vec![
-        vec![Step::Fails("net::ERR_INTERNET_DISCONNECTED")],
-        vec![Step::Request(MAILBOX, good.clone())],
-    ];
-    let (browser, _) = setup(runs, &[&good], None);
+    assert!(started.elapsed() < Duration::from_secs(12));
+    // From then on nothing starts until they sign in.
+    tokio::time::sleep(Duration::from_secs(24 * 60 * 60)).await;
     assert!(matches!(
-        browser.session(None).await,
+        account.session(None).await,
+        Err(CoreError::NeedsReauth)
+    ));
+    assert_eq!(f.starts(), 1);
+
+    // A sign-in that still holds passes that page by itself, however slowly.
+    let f = fixture(vec![Does::ComesBack(token("ana", 60, "1"))]);
+    f.account().session(None).await.unwrap();
+
+    // It rests there as well when the network goes away on the way.
+    let f = fixture(vec![Does::WaitsForUser, asks("ana", "1")]);
+    lock(&f.browsers.reachable).extend([true, false]);
+    let account = f.account();
+    assert!(matches!(
+        account.session(None).await,
         Err(CoreError::Offline)
     ));
-    assert_eq!(browser.session(None).await.unwrap().token(), good);
+    tokio::time::sleep(Duration::from_secs(61)).await;
+    account.session(None).await.unwrap();
 }
 
-/// Opens the browser of this computer with the profile in
-/// `FLECTAR_OWA_PROFILE`: with a window to sign in when `FLECTAR_OWA_WINDOW`
-/// is set, and then without one.
-#[tokio::test]
-#[ignore = "signs in to a real mailbox"]
-async fn live_sign_in() {
-    let profile = PathBuf::from(std::env::var_os("FLECTAR_OWA_PROFILE").expect("a profile"));
-    let make =
-        || Browser::new(Arc::new(Installed), Owner::App, profile.clone(), None, None).unwrap();
-    if std::env::var_os("FLECTAR_OWA_WINDOW").is_some() {
-        make().sign_in().await.expect("a sign-in in the window");
-        println!("window: signed in");
+#[tokio::test(start_paused = true)]
+async fn no_browser_starts_without_a_network() {
+    let f = fixture(vec![asks("ana", "1")]);
+    lock(&f.browsers.reachable).extend([false, false, true]);
+    let account = f.account();
+    for _ in 0..2 {
+        assert!(matches!(
+            account.session(None).await,
+            Err(CoreError::Offline)
+        ));
     }
+    assert_eq!(f.starts(), 0);
+    // It is back, and nothing waits any longer.
+    account.session(None).await.unwrap();
+
+    let f = fixture(vec![Does::Unreachable]);
+    let session = f.account().session(None).await;
+    assert!(matches!(session, Err(CoreError::Offline)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_page_without_a_sign_in_is_opened_ever_less_often() {
+    let f = fixture(vec![Does::ShowsOutlook; 12]);
+    let account = f.account();
     let started = Instant::now();
-    let browser = Arc::new(make());
-    browser
-        .session(None)
-        .await
-        .expect("a sign-in without a window");
-    println!("hidden: signed in after {} s", started.elapsed().as_secs());
-    let tree = Client::new(Owner::App, browser).folders().await.unwrap();
-    println!("folders {}", tree.folders.len());
+    while started.elapsed() < Duration::from_secs(4 * 60 * 60) {
+        let session = account.session(None).await;
+        assert!(
+            matches!(session, Err(CoreError::Exchange(_))),
+            "{session:?}"
+        );
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+    assert!((5..=8).contains(&f.starts()), "{}", f.starts());
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_wait_has_an_end_and_says_which() {
+    let said = |error: CoreError| error.to_string();
+    let mut all = Vec::new();
+    for does in [Does::Nothing, Does::Ends, Does::ShowsOutlook] {
+        let f = fixture(vec![does]);
+        let started = Instant::now();
+        all.push(said(f.account().session(None).await.unwrap_err()));
+        assert!(started.elapsed() < Duration::from_secs(90));
+    }
+    let f = fixture(vec![Does::WaitsForUser]);
+    let started = Instant::now();
+    all.push(said(f.account().sign_in().await.unwrap_err()));
+    assert!(started.elapsed() < Duration::from_secs(11 * 60));
+    let f = fixture(vec![Does::Nothing]);
+    let started = Instant::now();
+    assert_eq!(said(f.account().sign_in().await.unwrap_err()), all[0]);
+    assert!(started.elapsed() < Duration::from_secs(30));
+    let distinct: std::collections::HashSet<_> = all.iter().collect();
+    assert_eq!(distinct.len(), all.len(), "{all:?}");
+}
+
+/// Answers every request for `token` with `status`.
+async fn serve(token: &str, status: u16) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    test_server::route(token, format!("http://{}", listener.local_addr().unwrap()));
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(answer_service(stream, status));
+        }
+    });
+}
+
+async fn answer_service(mut stream: tokio::net::TcpStream, status: u16) {
+    let mut request = Vec::new();
+    while !request.windows(4).any(|part| part == b"\r\n\r\n") {
+        if stream.read_buf(&mut request).await.unwrap_or(0) == 0 {
+            return;
+        }
+    }
+    let message = json!({
+        "ResponseClass": "Success", "ResponseCode": "NoError",
+        "RootFolder": { "Folders": [], "IncludesLastItemInRange": true },
+    });
+    let body = json!({ "Body": { "ResponseMessages": { "Items": [message] } } }).to_string();
+    let answer = format!(
+        "HTTP/1.1 {status} Mock\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(answer.as_bytes()).await;
+}
+
+/// The same with short waits, as the requests of the window's sign-in go over
+/// a real connection.
+fn quick(does: Vec<Does>) -> Fixture {
+    let mut f = fixture(vec![]);
+    let mut browsers = Arc::into_inner(stand_in(does)).unwrap();
+    browsers.limits.refused = Duration::from_millis(300);
+    f.browsers = Arc::new(browsers);
+    f.sign_ins = SignIns::new(f.browsers.clone(), &Paths::for_tests(f.dir.path()));
+    f
+}
+
+#[tokio::test]
+async fn a_window_signs_the_account_in_again() {
+    let new = token("ana", 60, "window");
+    serve(&new, 200).await;
+    let f = quick(vec![Does::Asks(new.clone())]);
+    let account = f.account();
+    lock(&account.state).needs_user = true;
+    account.sign_in().await.unwrap();
+    assert_eq!(account.session(None).await.unwrap().token(), new);
+    assert_eq!(*lock(&f.browsers.starts), [true]);
+}
+
+#[tokio::test]
+async fn a_window_whose_token_is_turned_down_does_not_stay_open() {
+    let new = token("ana", 60, "refused");
+    serve(&new, 401).await;
+    let f = quick(vec![Does::Asks(new)]);
+    let refused = f.account().sign_in().await;
+    assert!(
+        matches!(refused, Err(CoreError::Exchange(_))),
+        "{refused:?}"
+    );
+
+    let f = quick(vec![Does::IsClosed]);
+    let closed = f.account().sign_in().await;
+    assert!(matches!(closed, Err(CoreError::NeedsReauth)), "{closed:?}");
+}
+
+#[tokio::test]
+async fn another_persons_sign_in_is_turned_down_and_not_kept() {
+    let other = token("eva", 60, "other");
+    serve(&other, 200).await;
+    let f = quick(vec![Does::Asks(other.clone())]);
+    let account = f.account();
+    let signed_in = account.sign_in().await;
+    assert!(
+        matches!(signed_in, Err(CoreError::Auth(_))),
+        "{signed_in:?}"
+    );
+    assert!(!f.sign_ins.profile(1).exists());
+    assert!(matches!(
+        account.session(None).await,
+        Err(CoreError::NeedsReauth)
+    ));
+
+    let f = quick(vec![Does::Asks(other)]);
+    let hidden = f.account().session(None).await;
+    assert!(matches!(hidden, Err(CoreError::NeedsReauth)), "{hidden:?}");
+}
+
+#[tokio::test]
+async fn an_added_mailbox_takes_its_profile_along_or_leaves_nothing() {
+    let new = token("ana", 60, "added");
+    serve(&new, 200).await;
+    let f = quick(vec![
+        Does::Asks(new.clone()),
+        Does::Asks(new.clone()),
+        Does::IsClosed,
+    ]);
+    let home = f.sign_ins.shared.home(NEW);
+    drop(f.sign_ins.add().await.unwrap());
+    assert!(!home.data.exists() && !home.cache.exists());
+
+    let added = f.sign_ins.add().await.unwrap();
+    assert_eq!(
+        added.signed_in.identity.to_string(),
+        config(2, "ana").username
+    );
+    std::fs::write(home.profile().join("Cookies"), "x").unwrap();
+    added.keep(&config(2, "ana")).await.unwrap();
+    assert!(!home.data.exists());
+    assert!(f.sign_ins.profile(2).join("Cookies").exists());
+    let account = f.sign_ins.of(&config(2, "ana")).unwrap();
+    assert_eq!(account.session(None).await.unwrap().token(), new);
+
+    let closed = f.sign_ins.add().await.map(|_| ());
+    assert!(matches!(closed, Err(CoreError::NeedsReauth)), "{closed:?}");
+    assert!(!home.data.exists());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_window_does_not_wait_for_a_hidden_browser() {
+    let f = fixture(vec![Does::ShowsOutlook, Does::IsClosed]);
+    let account = f.account();
+    let hidden = tokio::spawn({
+        let account = account.clone();
+        async move { account.session(None).await }
+    });
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let started = Instant::now();
+    assert!(account.sign_in().await.is_err());
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(hidden.await.unwrap().is_err());
+    assert_eq!(*lock(&f.browsers.starts), [false, true]);
+    assert_eq!(lock(&f.browsers.running).1, 1);
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn only_the_user_reads_a_profile() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let f = fixture(vec![]);
+    let home = f.sign_ins.shared.home("1");
+    for folder in [&home.data, &home.profile(), &home.cache] {
+        let mode = std::fs::metadata(folder).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700, "{folder:?}");
+    }
 }
 
 #[test]
-fn an_identity_reads_back_from_the_user_name() {
-    let ana = Identity {
-        tenant: "t".into(),
-        user: "ana".into(),
-    };
-    assert_eq!(Identity::parse(&ana.to_string()), Some(ana));
-    for name in ["", "ana", "/ana", "t/", "ana@example.com"] {
-        assert_eq!(Identity::parse(name), None, "{name}");
+fn identities_are_the_two_numbers_of_a_token() {
+    let text = format!("{}@{ORGANIZATION}", number("ana"));
+    let identity = Identity::parse(&text).unwrap();
+    assert_eq!(identity.to_string(), text);
+    assert_eq!(Identity::parse(&text.to_uppercase()), Some(identity));
+    for other in ["", "ana@example.com", ORGANIZATION, &format!("{text}0")] {
+        assert_eq!(Identity::parse(other), None, "{other}");
     }
+}
+
+/// The browser in `FLECTAR_TEST_BROWSER` with a page of this test's own.
+struct Real {
+    program: PathBuf,
+    page: String,
+}
+
+#[async_trait::async_trait]
+impl Browsers for Real {
+    fn usable(&self) -> std::result::Result<Vec<FoundBrowser>, BrowserMissing> {
+        let program = self.program.clone();
+        Ok(vec![FoundBrowser { program }])
+    }
+
+    fn start(&self, start: BrowserStart<'_>) -> Result<Started> {
+        Installed.start(start)
+    }
+
+    async fn reachable(&self, _: Owner) -> bool {
+        true
+    }
+
+    fn site(&self) -> Site {
+        Site {
+            start: format!("{}/mail/", self.page),
+            origins: vec![self.page.clone()],
+            session: |url, token, anchor| {
+                let origin = url::Url::parse(url).unwrap().origin();
+                Ok(Session {
+                    origin: origin.ascii_serialization(),
+                    token,
+                    anchor,
+                })
+            },
+        }
+    }
+
+    fn limits(&self) -> WaitLimits {
+        WaitLimits {
+            rest: Duration::from_secs(3),
+            hidden: Duration::from_secs(20),
+            ..WaitLimits::default()
+        }
+    }
+}
+
+/// Serves a page whose service worker, which stays from one start to the next,
+/// asks for mail like the page itself. Every token it hands out is new.
+async fn page_with_a_worker() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        for serial in 0.. {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            tokio::spawn(answer_page(stream, serial));
+        }
+    });
+    origin
+}
+
+async fn answer_page(mut stream: tokio::net::TcpStream, serial: u32) {
+    let mut request = Vec::new();
+    while !request.windows(4).any(|part| part == b"\r\n\r\n") {
+        if stream.read_buf(&mut request).await.unwrap_or(0) == 0 {
+            return;
+        }
+    }
+    let request = String::from_utf8_lossy(&request).into_owned();
+    let path = request.split(' ').nth(1).unwrap_or_default();
+    let (kind, body) = match path {
+        "/mail/" => (
+            "text/html",
+            "<script>navigator.serviceWorker.register('/mail/worker.js')</script>".to_owned(),
+        ),
+        "/mail/worker.js" => (
+            "text/javascript",
+            "addEventListener('install', () => skipWaiting());
+             addEventListener('activate', event => event.waitUntil((async () => {
+               const token = await (await fetch('/token')).text();
+               await fetch('/owa/service.svc?action=GetConversation', {
+                 method: 'POST', body: '{}', headers: { Authorization: 'Bearer ' + token },
+               });
+             })()));"
+                .to_owned(),
+        ),
+        "/token" => ("text/plain", token("ana", 60, &serial.to_string())),
+        _ => ("text/plain", String::new()),
+    };
+    let answer = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nCache-Control: no-store\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(answer.as_bytes()).await;
+}
+
+#[tokio::test]
+#[ignore = "needs a browser, whose path is in FLECTAR_TEST_BROWSER"]
+async fn a_real_browser_brings_the_tokens_of_a_page_and_its_worker() {
+    let program = std::env::var_os("FLECTAR_TEST_BROWSER").unwrap().into();
+    let page = page_with_a_worker().await;
+    let dir = tempfile::tempdir().unwrap();
+    let browsers = Arc::new(Real { program, page });
+    let sign_ins = SignIns::new(browsers, &Paths::for_tests(dir.path()));
+    sign_ins.shared.home("1").make().unwrap();
+    let account = sign_ins.of(&config(1, "ana")).unwrap();
+    let mut last: Option<Session> = None;
+    for _ in 0..3 {
+        let started = std::time::Instant::now();
+        let rejected = last.as_ref().map(Session::token);
+        let session = account.session(rejected).await.unwrap();
+        eprintln!("a token after {:?}", started.elapsed());
+        assert_ne!(Some(session.token()), rejected);
+        last = Some(session);
+    }
+    sign_ins.remove(1).await.unwrap();
+    assert!(!sign_ins.shared.home("1").data.exists());
 }

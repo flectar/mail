@@ -33,11 +33,10 @@ mod changes;
 mod tests;
 
 /// The addresses Outlook on the web is served at. A token goes nowhere else.
-const HOSTS: [&str; 4] = [
+const HOSTS: [&str; 3] = [
     "outlook.cloud.microsoft",
     "outlook.office.com",
     "outlook.office365.com",
-    "outlook.live.com",
 ];
 
 const SERVICE: &str = "Outlook on the web";

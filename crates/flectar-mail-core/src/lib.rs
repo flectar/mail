@@ -5462,7 +5462,7 @@ impl Core {
             }
             return self.reauth_owa(existing).await;
         }
-        let added = self.web_sign_ins.add(&email).await;
+        let added = self.web_sign_ins.add().await;
         let added = added.map_err(owa_sign_in_unfinished)?;
         let mut settings = AccountSettings::new(MailConnectionSettings::new(
             ConnectionSecurity::Tls,
