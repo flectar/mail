@@ -1074,6 +1074,7 @@ export global I18n {
         if (key == "{} conversations unstarred.") { return @tr("Conversation unstarred." | "{0} conversations unstarred." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
         if (key == "{} messages unstarred.") { return @tr("Message unstarred." | "{0} messages unstarred." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
         if (key == "This can no longer be undone.") { return @tr("This can no longer be undone."); }
+        if (key == "The mail wasn't moved, because the folder was deleted.") { return @tr("The mail wasn't moved, because the folder was deleted."); }
         if (key == "Could not undo. The mail was moved or deleted in the meantime.") { return @tr("Could not undo. The mail was moved or deleted in the meantime."); }
         if (key == "Could not undo: {}") { return @tr("Could not undo: {}", argument); }
         if (key == "This message names no way to unsubscribe.") { return @tr("This message names no way to unsubscribe."); }

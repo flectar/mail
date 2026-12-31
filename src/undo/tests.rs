@@ -254,6 +254,10 @@ fn a_change_that_was_not_made_is_told_in_plain_words() {
             "Could not undo. The mail was moved or deleted in the meantime.",
         ),
         (
+            ChangeFailure::FolderGone,
+            "The mail wasn't moved, because the folder was deleted.",
+        ),
+        (
             ChangeFailure::TrashGrew,
             "Trash wasn't emptied, because mail was moved there in the meantime. Empty Trash again to delete everything in it.",
         ),

@@ -9155,6 +9155,8 @@ impl Core {
                     sync::no_mail_is_leaving(&self.db, account_id, &folders).await?;
                     sync::gmail::delete_user_folder(&self.sync_ctx(), &config, id).await?;
                 }
+                // Mail that was to go there is read again.
+                self.nudge(Some(account_id), || SyncCmd::RunActions).await;
                 None // The account refreshes its own labels.
             }
             Delete::Jmap(config, mut tree) => {

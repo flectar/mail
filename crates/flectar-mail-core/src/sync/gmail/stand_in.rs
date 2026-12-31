@@ -295,6 +295,28 @@ impl Gmail {
     }
 }
 
+/// The labels as labels.list gives them.
+fn listed_labels() -> Vec<GmailLabel> {
+    [
+        ("INBOX", "INBOX"),
+        ("SENT", "SENT"),
+        ("SPAM", "SPAM"),
+        ("TRASH", "TRASH"),
+        ("DRAFT", "DRAFT"),
+        ("Label_1", "Work"),
+        ("Label_2", "Home"),
+    ]
+    .map(|(id, name)| GmailLabel {
+        id: id.into(),
+        name: name.into(),
+        kind: if id == name { "system" } else { "user" }.into(),
+        background_color: None,
+        text_color: None,
+        list_visibility: LabelListVisibility::Show,
+    })
+    .into()
+}
+
 /// Gmail account 1, signed in to [`Gmail`] and caught up with it. Its folders
 /// are those of [`gmail_account`](super::tests::gmail_account), with Trash,
 /// Drafts and the labels Work and Home.
@@ -316,24 +338,7 @@ impl Account {
         }
         let (dir, ctx, mut config) = signed_in().await;
         config.settings.mail_history = MailHistory::All;
-        let listed = [
-            ("INBOX", "INBOX"),
-            ("SENT", "SENT"),
-            ("SPAM", "SPAM"),
-            ("TRASH", "TRASH"),
-            ("DRAFT", "DRAFT"),
-            ("Label_1", "Work"),
-            ("Label_2", "Home"),
-        ];
-        let listed = listed.map(|(id, name)| GmailLabel {
-            id: id.into(),
-            name: name.into(),
-            kind: if id == name { "system" } else { "user" }.into(),
-            background_color: None,
-            text_color: None,
-            list_visibility: LabelListVisibility::Show,
-        });
-        store_labels(&ctx, 1, listed.into()).await.unwrap();
+        store_labels(&ctx, 1, listed_labels()).await.unwrap();
         let (origin, _) = stand_in_answering({
             let gmail = gmail.clone();
             move |(method, target, body)| {
@@ -365,6 +370,17 @@ impl Account {
             })
             .await;
         account
+    }
+
+    /// The labels `ids` are deleted, here or in another app, and the account
+    /// lists its labels again.
+    pub(super) async fn labels_deleted(&self, ids: &[&str]) {
+        for mail in self.gmail.lock().unwrap().mail.values_mut() {
+            mail.labels.retain(|label| !ids.contains(&label.as_str()));
+        }
+        let mut listed = listed_labels();
+        listed.retain(|label| !ids.contains(&label.id.as_str()));
+        store_labels(&self.ctx, 1, listed).await.unwrap();
     }
 
     /// The messages `ids` come here as a full sync stores them.
