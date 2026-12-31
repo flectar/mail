@@ -515,21 +515,36 @@ fn a_short_answer_in_a_paragraph_keeps_the_quote_open() {
         let text = format!("See below\n\nAm 23.12.2026 um 10:05 schrieb Ben:\n> {quoted}\n");
         [quoting(&format!("<p>{quoted}</p>")), plain(&text)]
     };
-    let cases: [(&str, &[&str], &[&str]); 9] = [
+    let cases: [(&str, &[&str], &[&str]); 12] = [
         (
             "Can you come at five? We meet at the station.",
             &[
                 "Can you come at five? Yes We meet at the station.",
                 "Yes. Can you come at five? We meet at the station.",
                 "Can you come at six? Yes We meet at the station.",
+                // Signs are answers, too.
+                "Can you come at five? We meet at the station. <--",
+                "Can you come at five? We meet at the station. ->",
+                "Can you come at five? We meet at the station. -",
+                "Can you come at five? We meet at the station. -_-",
+                "Can you come at five? - We meet at the station.",
+                "Can you come at five? -> We meet at the station.",
+                "Can you come at five?👍 We meet at the station.",
+                "Can you come at five?👩🏽‍💻 We meet at the station.",
+                "Can you come at five?❤️ We meet at the station.",
+                "Can you come at five?🇩🇪 We meet at the station.",
+                "Can you come at five?+1 We meet at the station.",
+                "Can you come at five?:-) We meet at the station.",
+                "Can you come at five?;-) We meet at the station.",
+                "Can you come at five?(yes) We meet at the station.",
             ],
             &[
                 "Can you come at six? We meet at the station.",
                 "Could you come at five? We meet at the station.",
                 "Can you come at five? They meet at the station.",
                 "Can you come at five? We meet at the old station.",
-                "Can you come at five? - We meet at the station.",
                 "Can you come at five? We meet at the station. <",
+                "Can you come at five? ) We meet at the station.",
             ],
         ),
         (
@@ -579,6 +594,36 @@ fn a_short_answer_in_a_paragraph_keeps_the_quote_open() {
             "Can you come at five? - We meet at the station.",
             &["Can you come at five? - yes We meet at the station."],
             &["Can you come at five? - They meet at the station."],
+        ),
+        (
+            "We can meet at five",
+            &[
+                "We can meet at five👍",
+                "We can meet at five👍🏽",
+                "We can meet at five👩🏽‍💻",
+                "We can meet at five❤️",
+                "We can meet at five🇩🇪",
+                "We can meet at five→",
+            ],
+            &["We can meet at six"],
+        ),
+        // The message has such a sign itself.
+        (
+            "Can you come at five? 😊 We meet at the station.",
+            &[
+                "Can you come at five? 😊 Yes We meet at the station.",
+                "Can you come at five? 😊Yes We meet at the station.",
+                "Can you come at five? 😊👍 We meet at the station.",
+            ],
+            &[
+                "Can you come at five? 😢 We meet at the station.",
+                "Can you come at five? 😊 They meet at the station.",
+            ],
+        ),
+        (
+            "Can you come at five? :) We meet at the station.",
+            &["Can you come at five? :) Yes We meet at the station."],
+            &["Can you come at five? :( We meet at the station."],
         ),
         // Someone left out the space.
         (
@@ -653,11 +698,50 @@ fn signs_within_a_word_are_the_same_on_both_sides() {
         ("3.5", "3.6"),
         ("v1.2", "v1.3"),
         ("Node.Js", "Next.Js"),
+        ("five?+1", "five?+2"),
+        ("five?:(soon)", "five?:(later)"),
+        ("five?(6)", "five?(7)"),
+        ("five?👍", "five?👎"),
+        ("five👍🏽", "five👍🏿"),
+        ("five👍🏽", "five👍"),
+        ("five👩‍💻", "five👩"),
+        ("five❤️", "five💔"),
+        ("five🇩🇪", "five🇩🇰"),
+        ("five→", "five←"),
     ] {
         assert!(is_quote_of(&message(word), &message(word)), "{word}");
         assert!(!is_quote_of(&message(other), &message(word)), "{word}");
         let kind = quotes(&quoting(&message(other)), &[&message(word)]);
         assert_eq!(kind.map(|(_, kind)| kind), Some(Quotes::Changed), "{word}");
+    }
+}
+
+/// A picture is one word with its color, joined parts or second letter, and
+/// the signs behind it belong to it. A space before one makes no difference.
+#[test]
+fn a_picture_is_one_word() {
+    let count = |text: &str| same::words_in(&words_of_text(text), &mut 0).len();
+    for (text, words) in [
+        ("five👍", 2),
+        ("five👍🏽Yes", 3),
+        ("five👩🏽‍💻👍", 3),
+        ("five❤️", 2),
+        ("five🇩🇪🇫🇷", 3),
+        ("five👋,", 2),
+        ("five?+", 2),
+        ("five→", 2),
+        ("3️⃣", 1),
+    ] {
+        assert_eq!(count(text), words, "{text}");
+    }
+    let message = |word: &str| format!("<p>We agreed on this: {word} is fine for all.</p>");
+    for (word, other) in [("five👍", "five 👍"), ("five?+1", "five? +1")] {
+        assert!(is_quote_of(&message(word), &message(other)), "{word}");
+    }
+    for sign in ["+", ":", "(", "👍"] {
+        let (one, other) = (message("five?"), message(&format!("five?{sign}")));
+        assert!(!is_quote_of(&one, &other), "{sign}");
+        assert!(!is_quote_of(&other, &one), "{sign}");
     }
 }
 
@@ -1176,6 +1260,8 @@ fn new_lines_in_a_quote_keep_it_open() {
         QUESTION.replace(last, "<p>Yes, Tuesday.</p><p>Ben</p>"),
         QUESTION.replace(last, "<p>Ben</p><p>Fine</p>"),
         QUESTION.replace(last, "<p>Ben</p><p>?</p>"),
+        QUESTION.replace(last, "<p>-</p><p>Ben</p>"),
+        QUESTION.replace(last, "<p>Ben</p><p>-_-</p>"),
         QUESTION.replace(last, "<p>Ben</p><p><img src=\"cid:a\"></p>"),
         QUESTION.replace("suit you?", "suit you? I can come on Tuesday only"),
         // A short one behind a line, and one above the message.
@@ -1212,9 +1298,17 @@ fn new_lines_in_a_quote_keep_it_open() {
         quotes(&text(&changed), &[earlier]),
         Some((words, Quotes::Changed))
     );
+    // A sign before an item, or a rule, is none.
+    for changed in ["> - We meet", "> ---\n> We meet"] {
+        let changed = quoted.replace("> We meet", changed);
+        let kind = quotes(&text(&changed), &[earlier]).map(|(_, kind)| kind);
+        assert_eq!(kind, Some(Quotes::Changed), "{changed}");
+    }
     for answered in [
         quoted.replace("Tuesday?\n", "Tuesday?\n> Yes\n"),
         quoted.replace(" on Tuesday", "\n> Yes\n> on Tuesday"),
+        quoted.replace("Tuesday?\n", "Tuesday?\n> -\n"),
+        quoted.replace("station.\n", "station.\n> *\n"),
         quoted.replace("Tuesday?\n", "Tuesday? Yes\n"),
         quoted.replace("station.\n", "station. Fine\n"),
         quoted.replace("> Can", "> Yes. Can"),

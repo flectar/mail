@@ -3,7 +3,7 @@
 //! them, or a message that isn't here. Where someone may have written between
 //! its lines it is neither, and stays open.
 
-use super::same::{Kind, Words, ends_sentence, is_only_marks};
+use super::same::{Kind, Words, ends_sentence, is_bracket};
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -40,6 +40,12 @@ struct Counted<'a> {
     after_end: bool,
 }
 
+/// Whether this rules off what follows: one sign, three times or more.
+fn is_long_rule(word: &str) -> bool {
+    let first = word.chars().next();
+    word.chars().count() >= 3 && word.chars().all(|sign| Some(sign) == first)
+}
+
 /// The words of a message that count here, without the addresses that the
 /// `other` one has too. Programs add those and take them out.
 fn lines<'a>(words: &Words<'a>, start: usize, other: &HashSet<&str>) -> Vec<Counted<'a>> {
@@ -62,7 +68,14 @@ fn lines<'a>(words: &Words<'a>, start: usize, other: &HashSet<&str>) -> Vec<Coun
         let is_address = words.is(index, Kind::Address);
         let passes = is_address && other.contains(address)
             || words.is_quote_mark(index)
-            || begins && words.is_rule(index);
+            || begins && words.is_rule(index) && {
+                // Alone in its line, one sign can be an answer.
+                let next = words.place(index + 1);
+                let goes_on = index + 1 < words.len()
+                    && !words.begins_line(index + 1)
+                    && written.peek().is_none_or(|&&start| start > next);
+                goes_on || is_long_rule(words.at(index))
+            };
         if !passes {
             let word = if is_address { address } else { words.at(index) };
             all.push(Counted {
@@ -177,7 +190,7 @@ fn is_answer(
     let missing = others[from..to].iter().filter(|word| is_beside(word));
     let missing = missing.count();
     let new = &line[run.clone()];
-    let can_answer = |word: &Counted| !is_only_marks(word.word);
+    let can_answer = |word: &Counted| !is_bracket(word.word);
     if !new.iter().any(can_answer) {
         return false;
     }

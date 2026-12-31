@@ -9,6 +9,7 @@ use crate::link_safety::unwrapped;
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
 use url::Url;
 
 /// So many places in the earlier message are tried for one quote, and so many
@@ -47,10 +48,28 @@ fn is_loose(c: char) -> bool {
         || matches!(c, '-' | '/' | '<' | '>' | '[' | ']' | '|')
 }
 
-/// Whether this is only signs that programs put beside a word, which nobody
-/// answers with.
-pub(super) fn is_only_marks(word: &str) -> bool {
-    word.chars().all(|c| is_loose(c) || matches!(c, '(' | ')'))
+/// Whether this is a sign that an address leaves behind, as the brackets around
+/// one.
+pub(super) fn is_bracket(word: &str) -> bool {
+    matches!(word, "<" | ">" | "[" | "]" | "(" | ")")
+}
+
+/// Emoji, arrows and other signs that are pictures.
+fn is_pictograph(c: char) -> bool {
+    matches!(c, '\u{2190}'..='\u{2bff}' | '\u{1f000}'..='\u{1faff}')
+}
+
+/// Where such pictures stand, each with its color, joined parts or second
+/// letter of a flag.
+fn pictographs(piece: &str) -> Vec<Range<usize>> {
+    if !piece.contains(is_pictograph) {
+        return Vec::new();
+    }
+    piece
+        .grapheme_indices(true)
+        .filter(|(_, sign)| sign.starts_with(is_pictograph))
+        .map(|(at, sign)| at..at + sign.len())
+        .collect()
 }
 
 fn is_quotation_mark(c: char) -> bool {
@@ -178,11 +197,12 @@ fn is_sentence_end(c: char) -> bool {
     )
 }
 
-/// Whether a sentence ends with this word. Signs that stand alone don't tell.
+/// Whether a sentence ends with this word. Signs, emoji and pictures that stand
+/// alone don't tell.
 pub(super) fn ends_sentence(word: &str) -> Option<bool> {
-    let word = word.trim_end_matches(is_loose);
     let end = word.trim_end_matches(|c| is_loose(c) || ")}”’）」』】》".contains(c));
-    (!word.is_empty()).then(|| end.ends_with(is_sentence_end))
+    let ends = end.ends_with(is_sentence_end);
+    (ends || word.contains(char::is_alphanumeric)).then_some(ends)
 }
 
 /// Whether a sentence ends with the sign at `at` and another one begins right
@@ -195,7 +215,10 @@ fn ends_sentence_without_space(piece: &[char], at: usize) -> bool {
     match piece[at] {
         '.' => next.is_uppercase() && at > 0 && piece[at - 1].is_lowercase(),
         '\u{ff0e}' => false,
-        c => is_sentence_end(c) && next.is_alphanumeric(),
+        // A face or "+1" can follow, too.
+        c => {
+            is_sentence_end(c) && (next.is_alphanumeric() || matches!(next, '+' | ':' | ';' | '('))
+        }
     }
 }
 
@@ -325,11 +348,23 @@ fn add(
     }
     let mut start = None;
     let signs: Vec<char> = piece.chars().collect();
+    let mut pictures = pictographs(piece).into_iter().peekable();
     for (index, (at, c)) in piece.char_indices().enumerate() {
+        // A picture is a word of its own, with the signs behind it.
+        let begins_picture = pictures.peek().is_some_and(|picture| picture.start == at);
+        let ends_picture = pictures
+            .next_if(|picture| picture.end == at + c.len_utf8())
+            .is_some();
         let at = place.start + at;
+        if begins_picture && let Some(start) = start.take() {
+            push(Kind::Letters, start..at);
+        }
         if c != PICTURE && counts(&signs, index, put.contains(&at), steps) {
             let from = *start.get_or_insert(at);
-            if ends_sentence_without_space(&signs, index) {
+            let next = signs.get(index + 1);
+            if ends_picture && next.is_some_and(|c| c.is_alphanumeric())
+                || ends_sentence_without_space(&signs, index)
+            {
                 push(Kind::Letters, from..at + c.len_utf8());
                 start = None;
             }
