@@ -724,6 +724,9 @@ export component SettingsDialog inherits Rectangle {
     private property <string> caldav-account-email: "";
     // The connection's server refused its password.
     private property <bool> caldav-signed-out: false;
+    // A connection left without a password keeps the saved one, unless that
+    // one was refused.
+    private property <bool> keeps-caldav-password: root.caldav_connection_id > 0 && !root.caldav-signed-out;
     in-out property <int> carddav_account_id: -1;
     in-out property <string> carddav_url: "";
     in-out property <string> carddav_username: "";
@@ -6092,11 +6095,12 @@ export component SettingsDialog inherits Rectangle {
                                 caldav-password-input := FormField {
                                     enabled: !root.caldav_connecting;
                                     height: self.preferred-height;
-                                    label: root.caldav_connection_id > 0 ? @tr("New app password · Optional") : @tr("App password");
+                                    label: root.keeps-caldav-password ? @tr("New app password · Optional") : @tr("App password");
                                     value <=> root.caldav_password;
-                                    placeholder: root.caldav_connection_id > 0 ? @tr("Leave blank to keep the current password") : @tr("Stored securely in your system keyring");
+                                    placeholder: root.keeps-caldav-password ? @tr("Leave blank to keep the current password") : @tr("Stored securely in your system keyring");
                                     input-type: password;
                                     label-color: root.secondary-text;
+                                    accepted => { if caldav-answers.can-confirm { caldav-answers.confirmed(); } }
                                 }
                                 Text {
                                     height: self.preferred-height;
@@ -6119,7 +6123,7 @@ export component SettingsDialog inherits Rectangle {
                             cancel-room: 0px;
                             confirm-label: root.caldav_connecting ? @tr("Connecting…") : root.caldav_connection_id > 0 ? @tr("Reconnect") : @tr("Connect");
                             confirm-room: 0px;
-                            can-confirm: !root.caldav_connecting && caldav-url-input.has-text && (root.caldav_connection_id > 0 || caldav-password-input.has-text) && (root.caldav_connection_id > 0 || DavLookup.ready(root.caldav_url));
+                            can-confirm: !root.caldav_connecting && caldav-url-input.has-text && (root.keeps-caldav-password || caldav-password-input.has-text) && (root.caldav_connection_id > 0 || DavLookup.ready(root.caldav_url));
                             cancelled => { root.close-caldav-settings(); }
                             confirmed => { root.connect_caldav(root.caldav_account_id, root.caldav_connection_id, root.caldav_url, root.caldav_username, root.caldav_password); }
                         }
@@ -6237,6 +6241,7 @@ export component SettingsDialog inherits Rectangle {
                                     placeholder: @tr("Stored securely in your system keyring");
                                     input-type: password;
                                     label-color: root.secondary-text;
+                                    accepted => { if carddav-answers.can-confirm { carddav-answers.answered(2); } }
                                 }
 
                                 if root.sync_status != "" : Text { text: root.sync_status; color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height; }

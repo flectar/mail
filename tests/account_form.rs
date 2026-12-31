@@ -102,6 +102,8 @@ slint::slint! {
             account_setup_in_progress: root.connecting;
             caldav_connecting: root.connecting;
             carddav_connecting: root.connecting;
+            connect_caldav(account, connection, url, username, password) => { root.connect(url, password); }
+            connect_carddav(account, url, username, password) => { root.connect(url, password); }
             connected_accounts: [{
                 id: 7,
                 email: "me@example.com",
@@ -674,6 +676,71 @@ fn the_next_app_password_replaces_a_refused_one() {
         }
         assert_eq!(app.get_account_password(), "right", "{open}");
         app.hide().unwrap();
+    }
+}
+
+/// Return in the password of calendars and contacts does what the form's
+/// button does, and only when that can be pressed. A calendar whose saved
+/// password was refused asks for one (#2164).
+#[test]
+fn return_connects_calendars_and_contacts() {
+    let (ui, connected) = edit_with_keys();
+    let passwords = || {
+        let connected = connected.take();
+        connected
+            .into_iter()
+            .map(|(_, password)| password)
+            .collect::<Vec<_>>()
+    };
+    for (account, contacts) in [(8, "Fix CardDAV"), (7, "Manage")] {
+        ui.set_open_account(account);
+        slint::platform::update_timers_and_animations();
+        for (button, name) in [
+            ("Edit calendar", "CalDAV settings"),
+            (contacts, "CardDAV settings"),
+        ] {
+            let case = format!("{name} of account {account}");
+            press(ui.window(), button);
+            slint::platform::update_timers_and_animations();
+            assert!(shows_label(ui.window(), name), "{case}");
+            // Only a calendar that works keeps its password.
+            let keeps = account == 7 && button == "Edit calendar";
+            for text in [
+                "New app password · Optional",
+                "Leave blank to keep the current password",
+            ] {
+                assert_eq!(shows_label(ui.window(), text), keeps, "{case}");
+            }
+            let input = labelled(
+                ui.window(),
+                if keeps {
+                    "New app password · Optional"
+                } else {
+                    "App password"
+                },
+            )
+            .into_iter()
+            .find(|item| item.downcast::<TextInput>().is_some())
+            .unwrap();
+            WindowInner::from_pub(ui.window()).set_focus_item(
+                &input,
+                true,
+                i_slint_core::input::FocusReason::Programmatic,
+            );
+            press_key(&ui, Key::Return.into());
+            let blank: &[&str] = if keeps { &[""] } else { &[] };
+            assert_eq!(passwords(), blank, "{case}");
+            type_keys(&ui, "wrong");
+            press_key(&ui, Key::Return.into());
+            assert_eq!(passwords(), ["wrong"], "{case}");
+            refuse(&ui, || press_key(&ui, Key::Return.into()));
+            assert!(connected.borrow().is_empty(), "{case}");
+            type_keys(&ui, "right");
+            press_key(&ui, Key::Return.into());
+            assert_eq!(passwords(), ["right"], "{case}");
+            press_key(&ui, Key::Escape.into());
+            assert!(!shows_label(ui.window(), name), "{case}");
+        }
     }
 }
 
