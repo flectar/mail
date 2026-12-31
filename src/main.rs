@@ -160,7 +160,7 @@ mod plain_text_view;
 pub mod platform;
 mod popup_back;
 mod preview_controls;
-#[cfg(feature = "print-pages")]
+#[cfg(any(test, feature = "print-pages"))]
 pub mod print_job;
 mod print_page;
 pub mod qr_scanner;
@@ -2788,9 +2788,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             crate::preview_controls::zoom_or_invalid(&action, current, minimum, maximum)
         });
     theme::register_theme_utilities(&app.global::<ThemeUtilities>());
-    #[cfg(feature = "print-pages")]
+    #[cfg(any(test, feature = "print-pages"))]
     app.set_print_supported(!cfg!(mobile) || print_job::host().is_some());
-    #[cfg(not(feature = "print-pages"))]
+    #[cfg(not(any(test, feature = "print-pages")))]
     app.set_print_supported(!cfg!(mobile));
     app.set_browser_supported(!cfg!(mobile));
     // Every host provides a document provider now: desktop dialogs on desktop,

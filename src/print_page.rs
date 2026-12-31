@@ -21,7 +21,7 @@ pub(crate) fn of(app: &AppWindow, message: &MailMessage, pictures: Pictures) -> 
 }
 
 /// The same for the phones, which lay the page out themselves.
-#[cfg(feature = "print-pages")]
+#[cfg(any(test, feature = "print-pages"))]
 pub(crate) fn job(
     app: &AppWindow,
     message: MailMessage,

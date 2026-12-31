@@ -8,7 +8,7 @@ mod embedded;
 mod emoji_pictures;
 mod interaction;
 mod layout_block;
-#[cfg(feature = "print-pages")]
+#[cfg(any(test, feature = "print-pages"))]
 pub(crate) mod paper;
 mod quotes;
 #[cfg(test)]

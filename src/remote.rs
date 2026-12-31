@@ -571,7 +571,7 @@ pub(crate) fn load_data_image(url: &str) -> Option<Vec<u8>> {
 }
 
 /// The embedded picture at `url`, for a printed message.
-#[cfg(feature = "print-pages")]
+#[cfg(any(test, feature = "print-pages"))]
 pub(crate) fn load_printed_image(url: &str) -> Option<Vec<u8>> {
     load_data_image_checked(url).ok()
 }

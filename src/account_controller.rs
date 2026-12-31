@@ -1095,7 +1095,7 @@ pub(super) fn print_shown_message(
     let pictures = crate::reader_host::renderer(state, reader)
         .map(|renderer| renderer.borrow().pictures_from_the_web())
         .unwrap_or_default();
-    #[cfg(feature = "print-pages")]
+    #[cfg(any(test, feature = "print-pages"))]
     if let Some(host) = crate::print_job::host() {
         return host
             .print(crate::print_page::job(app, message, pictures))

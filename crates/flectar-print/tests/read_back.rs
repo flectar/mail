@@ -1,8 +1,8 @@
 //! The text of a printed message can be searched and copied, in any script,
 //! with two PDF readers that share no code.
 //!
-//! Needs the Noto and DejaVu fonts, `pdftotext`, and PDFium at
-//! `FLECTAR_TEST_PDFIUM`.
+//! The ignored tests need the Noto and DejaVu fonts, `pdftotext`, and PDFium
+//! at `FLECTAR_TEST_PDFIUM`. "Feature builds" runs them.
 #![cfg(not(target_os = "android"))]
 
 use blitz_dom::DocumentConfig;
@@ -172,6 +172,7 @@ fn plain(text: &str) -> String {
 }
 
 #[test]
+#[ignore = "needs PDFium, pdftotext and fonts"]
 fn the_text_reads_back_in_every_script() {
     let out = std::path::PathBuf::from(std::env::var("FLECTAR_TEST_OUT").unwrap_or_else(|_| {
         std::env::temp_dir()
@@ -247,6 +248,7 @@ fn the_text_reads_back_in_every_script() {
 }
 
 #[test]
+#[ignore = "needs PDFium"]
 fn every_line_of_a_long_message_is_on_one_page() {
     // Lines this tight reach into their neighbours.
     let body: String = (0..400)
@@ -283,6 +285,7 @@ fn laid_out(html: &str, width: u32) -> HtmlDocument {
 }
 
 #[test]
+#[ignore = "needs PDFium"]
 fn a_wide_message_is_made_smaller_below_its_head() {
     let mut head = laid_out("<body style='margin:0;font-size:20px'>Head</body>", 720);
     // Its own styles don't reach the head.
@@ -349,6 +352,7 @@ fn empty_room_at_the_end_gets_no_page() {
 }
 
 #[test]
+#[ignore = "needs PDFium"]
 fn a_box_leaves_no_line_on_the_page_beside_it() {
     // A page is 1049 pixels high here, and both boxes are cut off whole.
     let above = "<div style='height:1000px'></div><div>Text</div>";
