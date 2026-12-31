@@ -26,6 +26,7 @@
 //! [`push`]). With Graph, passes of the Inbox alone come between those of
 //! everything (see [`inbox`]).
 
+mod ahead;
 mod inbox;
 mod push;
 mod search;
@@ -49,13 +50,13 @@ use crate::oauth::tokens::TokenProvider;
 use crate::sync::body_failures::{self, BodyFailure};
 use crate::sync::engine::{
     BodyFetch, FolderChecks, PauseEnd, PriorityFetchCmd, SyncCmd, SyncCtx, caught_up,
-    check_interval, current_settings, note_limit, record_content_failure_details,
-    reserve_background_body_bytes, set_state, set_state_error, showing_checks, wait_for_turn,
-    wait_out_pause,
+    check_interval, current_settings, note_limit, record_content_failure_details, set_state,
+    set_state_error, showing_checks, wait_for_turn, wait_out_pause,
 };
 use crate::sync::ingest::{self, Delivery, Importer};
 use crate::sync::{pacing, progress};
 use crate::waiting::large_step;
+use ahead::{Ahead, download_ahead};
 use futures::FutureExt;
 use push::Scope;
 use rusqlite::{OptionalExtension, params};
@@ -479,6 +480,7 @@ async fn actor(
     // Kept from one pass to the next. A failed pass makes the next one
     // connect again.
     let mut session: Option<Session> = None;
+    let mut ahead = Ahead::default();
     // What the next pass syncs.
     let mut scope = Scope::Everything;
     // When the account's interval has the next pass of everything start,
@@ -738,10 +740,9 @@ async fn actor(
             && connected.is_some()
             && unfinished.is_none();
         look.plan(due.filter(|_| looks));
-        // Bodies download in idle time, one at a time, and give way as soon
-        // as anything else needs the worker.
+        // Bodies download in idle time, and give way as soon as anything else
+        // needs the worker.
         downloading = connected.is_some() && (downloading || !idle);
-        let mut ahead = Ahead::default();
         // The network came back, so the connection may be dead.
         let mut fresh = false;
         loop {
@@ -754,26 +755,19 @@ async fn actor(
                 &mut look,
             );
             let wake = match &connected {
-                Some(session) if downloading => match wake.now_or_never() {
-                    Some(wake) => {
-                        if let Err(error) = ahead.store(&ctx, &config).await {
-                            tracing::warn!(account_id = config.id, %error, "Exchange: bodies that came ahead weren't stored");
-                        }
-                        wake
+                Some(session) if downloading => {
+                    let download = download_ahead(&ctx, &config, &session.client, &mut ahead, wake);
+                    let (wake, done) = large_step(download).await;
+                    downloading = wake.is_some() && done.is_ok();
+                    if let Err(error) = done {
+                        tracing::warn!(account_id = config.id, %error, "Exchange body download failed; retrying after the next sync");
+                        note_limit(&ctx, config.id, &error);
                     }
-                    None => {
-                        let download = download_ahead(&ctx, &config, &session.client, &mut ahead);
-                        downloading = match large_step(download).await {
-                            Ok(more) => more,
-                            Err(error) => {
-                                tracing::warn!(account_id = config.id, %error, "Exchange body download failed; retrying after the next sync");
-                                note_limit(&ctx, config.id, &error);
-                                false
-                            }
-                        };
-                        continue;
+                    match wake {
+                        Some(wake) => wake,
+                        None => continue,
                     }
-                },
+                }
                 _ => wake.await,
             };
             // An account that checks only when asked, or whose sign-in was
@@ -3317,137 +3311,6 @@ pub(crate) async fn publish(ctx: &SyncCtx, thread_ids: Vec<i64>, paths: Vec<Stri
     }
 }
 
-/// Bodies that come ahead of time. Each is a request of its own, but they
-/// are stored together, because a transaction for each writes the same
-/// pages of the database and its search index again every time.
-#[derive(Default)]
-struct Ahead {
-    waiting: std::collections::VecDeque<repo::ews::QueuedBody>,
-    fetched: Vec<FetchedBody>,
-    bytes: usize,
-    since: Option<tokio::time::Instant>,
-}
-
-impl Ahead {
-    /// The most bodies, bytes and time that wait to be stored.
-    const MOST: usize = 20;
-    const BYTES: usize = 1024 * 1024;
-    const TIME: std::time::Duration = std::time::Duration::from_secs(2);
-
-    fn keep(&mut self, body: FetchedBody) {
-        self.bytes += body.bytes;
-        self.since.get_or_insert_with(tokio::time::Instant::now);
-        self.fetched.push(body);
-    }
-
-    fn is_due(&self) -> bool {
-        self.fetched.len() >= Self::MOST
-            || self.bytes >= Self::BYTES
-            || self
-                .since
-                .is_some_and(|since| since.elapsed() >= Self::TIME)
-    }
-
-    async fn store(&mut self, ctx: &SyncCtx, config: &AccountConfig) -> Result<()> {
-        self.bytes = 0;
-        self.since = None;
-        let thread_ids = store_fetched(ctx, config, std::mem::take(&mut self.fetched)).await?;
-        if !thread_ids.is_empty() {
-            ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
-        }
-        Ok(())
-    }
-}
-
-/// Downloads the next body that waits to come ahead of time (#253), when
-/// the account's settings want bodies and the connection isn't metered.
-/// Returns whether more may wait. Those in `ahead` are stored by then if not.
-async fn download_ahead(
-    ctx: &SyncCtx,
-    config: &AccountConfig,
-    client: &Mailbox,
-    ahead: &mut Ahead,
-) -> Result<bool> {
-    let step = next_ahead(ctx, config, client, ahead).await;
-    if ahead.is_due() || !matches!(step, Ok(true)) {
-        ahead.store(ctx, config).await?;
-    }
-    step
-}
-
-async fn next_ahead(
-    ctx: &SyncCtx,
-    config: &AccountConfig,
-    client: &Mailbox,
-    ahead: &mut Ahead,
-) -> Result<bool> {
-    if config.settings.download == DownloadPolicy::Headers || ctx.metered.downloads_wait() {
-        return Ok(false);
-    }
-    if ahead.waiting.is_empty() {
-        // The list leaves out what is stored, so that comes first.
-        ahead.store(ctx, config).await?;
-        ahead.waiting = bodies_to_come(ctx, config).await?.into();
-    }
-    let Some(next) = ahead.waiting.pop_front() else {
-        return Ok(false);
-    };
-    // Graph does not include MIME size in message deltas.
-    let budget = if next.size <= 0 {
-        LARGEST_AHEAD
-    } else {
-        next.size
-    };
-    let _memory = reserve_background_body_bytes(budget as u64).await;
-    match download_body(ctx, config, client, next.message_id, BodyFetch::Background).await {
-        Ok(body) => {
-            if let Some(body) = body {
-                ahead.keep(body);
-            }
-            Ok(true)
-        }
-        // Something about this message: it waits as a body that failed does,
-        // and comes when it's opened.
-        Err(error) if about_the_message(&error) => {
-            tracing::warn!(account_id = config.id, message_id = next.message_id, %error, "Exchange: a body didn't download");
-            record_content_failure_details(ctx, vec![(next.message_id, error.to_string())]).await?;
-            Ok(true)
-        }
-        Err(error) => Err(error),
-    }
-}
-
-/// The next bodies that wait to come ahead of time.
-async fn bodies_to_come(
-    ctx: &SyncCtx,
-    config: &AccountConfig,
-) -> Result<Vec<repo::ews::QueuedBody>> {
-    let account_id = config.id;
-    let since = config.settings.mail_history.cutoff_ms_at(now_ms());
-    let unsynced = config.settings.unsynced_folders.clone();
-    // Graph's $value is a complete MIME message. Leave messages with
-    // attachments on the server unless the user chose to download both.
-    let include_attachments = config.mail_protocol != MailProtocol::Graph
-        || config.settings.download == DownloadPolicy::Everything;
-    ctx.db
-        .read(move |conn| {
-            let left_out = repo::folders::left_out(conn, account_id, &unsynced)?
-                .into_iter()
-                .map(|folder| folder.id)
-                .collect::<Vec<_>>();
-            repo::ews::body_download_queue(
-                conn,
-                account_id,
-                since,
-                LARGEST_AHEAD,
-                Ahead::MOST as i64,
-                &left_out,
-                include_attachments,
-            )
-        })
-        .await
-}
-
 /// What fetching a body needs to know of a message.
 struct Remote {
     ews_id: String,
@@ -3532,19 +3395,21 @@ async fn fetch_body(
     message_id: i64,
     fetch: BodyFetch,
 ) -> Result<Vec<i64>> {
-    match download_body(ctx, config, client, message_id, fetch).await? {
+    match download_body(ctx, config, client, message_id, fetch, LARGEST_AHEAD).await? {
         Some(body) => store_fetched(ctx, config, vec![body]).await,
         None => Ok(Vec::new()),
     }
 }
 
-/// Fetch the whole message, unless it's here already.
+/// Fetch the whole message, unless it's here already. Ahead of time it comes
+/// up to a size of `most`.
 async fn download_body(
     ctx: &SyncCtx,
     config: &AccountConfig,
     client: &Mailbox,
     message_id: i64,
     fetch: BodyFetch,
+    most: i64,
 ) -> Result<Option<FetchedBody>> {
     let account_id = config.id;
     let message = remote(ctx, account_id, message_id).await?;
@@ -3553,11 +3418,8 @@ async fn download_body(
     }
     let raw = match (client, fetch) {
         (Mailbox::Graph(graph), BodyFetch::Background) => {
-            match graph
-                .mime_ahead(&message.ews_id, LARGEST_AHEAD as usize)
-                .await
-            {
-                Err(CoreError::ResponseTooLarge { .. }) => {
+            match graph.mime_ahead(&message.ews_id, most as usize).await {
+                Err(CoreError::ResponseTooLarge { .. }) if most == LARGEST_AHEAD => {
                     // Remember a lower bound to avoid repeatedly fetching the
                     // same prefix. Opening the message records its exact size.
                     ctx.db.write(move |conn| {

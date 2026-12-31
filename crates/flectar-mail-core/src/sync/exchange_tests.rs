@@ -892,16 +892,35 @@ async fn items_of_every_mail_kind_are_read_with_the_properties_they_have() {
     );
 }
 
-/// The next body that waits, stored at once.
+/// Downloads until `ready` says that something else waits, which it's asked
+/// before each body and while one is under way.
+async fn ahead_until(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    client: &super::Mailbox,
+    mut ready: impl FnMut() -> bool,
+) -> Result<bool> {
+    let wake = std::future::poll_fn(|_| match ready() {
+        true => std::task::Poll::Ready(()),
+        false => std::task::Poll::Pending,
+    });
+    let mut ahead = Ahead::default();
+    let (woken, done) = download_ahead(ctx, config, client, &mut ahead, wake).await;
+    done.map(|()| woken.is_some())
+}
+
+/// The bodies that download at a time. Returns whether there were some.
 pub(super) async fn one_ahead(
     ctx: &SyncCtx,
     config: &AccountConfig,
     client: &super::Mailbox,
 ) -> Result<bool> {
-    let mut ahead = Ahead::default();
-    let step = download_ahead(ctx, config, client, &mut ahead).await;
-    ahead.store(ctx, config).await.unwrap();
-    step
+    let mut asked = 0;
+    let once = || {
+        asked += 1;
+        asked > 1
+    };
+    ahead_until(ctx, config, client, once).await
 }
 
 /// Each body is a request of its own, and one transaction stores them all.
@@ -914,24 +933,11 @@ async fn bodies_that_come_ahead_are_stored_together() {
     let mut fixture = fixture(&mailbox).await;
     fixture.pass().await;
     let mut events = fixture.ctx.bus.subscribe();
-    let mut ahead = Ahead::default();
     let before = mailbox.operations().len();
     let (ctx, config, client) = (&fixture.ctx, &fixture.config, &fixture.session.client);
-    for _ in 0..3 {
-        assert!(
-            download_ahead(ctx, config, client, &mut ahead)
-                .await
-                .unwrap()
-        );
-    }
-    assert_eq!(since(&mailbox, before), ["GetItem"; 3]);
-    assert_ne!(fixture.body("m-1").await.0, "cached");
     // Nothing waits any more, so what came is stored.
-    assert!(
-        !download_ahead(ctx, config, client, &mut ahead)
-            .await
-            .unwrap()
-    );
+    assert!(!ahead_until(ctx, config, client, || false).await.unwrap());
+    assert_eq!(since(&mailbox, before), ["GetItem"; 3]);
     for id in ["m-1", "m-2", "m-3"] {
         assert_eq!(fixture.body(id).await.0, "cached");
     }
