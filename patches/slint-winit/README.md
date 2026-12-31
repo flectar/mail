@@ -529,6 +529,13 @@ accessibility bus for good
 any such program, the loop no longer asks in every turn whether a window with a
 running animation is minimized when its next frame is already on its way.
 
+`0068-tell-the-filter-of-a-macs-frames.patch` lets the app's filter for window
+events hear of the frames that a display link draws on a Mac. The link draws
+them itself, as winit sends no redraw while a menu is open, and so the filter
+only heard of the first ones. The app waits for a frame before it opens a mail,
+and waited 50 ms each time instead. What the filter answers counts, as with
+winit's own event, and one that is running already isn't called again.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -698,4 +705,6 @@ Patch 0056 only saves time, and its tests are in `tests/pointer_moves.rs`.
 Patch 0058 goes with 0031, except the removed nodes, which stay until AccessKit
 #877 is fixed, and the question whether a window is minimized, which stays until a
 Slint release asks it last.
+Patch 0068 stays until a Slint release tells the filter of these frames. Its
+test is `tests/redraws_on_a_mac.rs`, which has to be run on a Mac.
 Remove the vendored crate when none is left.

@@ -1793,6 +1793,17 @@ impl WinitWindowAdapter {
         }
     }
 
+    /// Asks the window event filter about an event. A filter that is running already, as when it
+    /// opened a menu whose event loop draws, isn't called again.
+    pub(crate) fn filter_window_event(&self, event: &WinitWindowEvent) -> EventResult {
+        let Some(mut window_event_filter) = self.window_event_filter.take() else {
+            return EventResult::Propagate;
+        };
+        let event_result = window_event_filter(self.window(), event);
+        self.window_event_filter.set(Some(window_event_filter));
+        event_result
+    }
+
     /// Handles a winit window event for this window: applies the window event filter, feeds
     /// accesskit, updates the cursor and dispatches the corresponding Slint event.
     /// The event loop is needed to create the custom cursor.
@@ -1806,14 +1817,9 @@ impl WinitWindowAdapter {
             self.finish_surrounding_deletion();
         }
 
-        if let Some(mut window_event_filter) = self.window_event_filter.take() {
-            let event_result = window_event_filter(self.window(), event);
-            self.window_event_filter.set(Some(window_event_filter));
-
-            match event_result {
-                EventResult::PreventDefault => return Ok(()),
-                EventResult::Propagate => (),
-            }
+        match self.filter_window_event(event) {
+            EventResult::PreventDefault => return Ok(()),
+            EventResult::Propagate => (),
         }
 
         // A hook that ran before may have hidden the window, and then the event is about a
