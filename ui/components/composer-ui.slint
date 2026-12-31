@@ -119,7 +119,6 @@ export global ComposerUi {
     in property <string> active-image-alt: "";
     in property <int> active-image-width: 0;
     // The width it shows at, in CSS pixels.
-    in property <int> active-image-shown-width: 0;
     // Whether the selection is one layout block, a part of the text kept in the layout it was
     // pasted with, such as a signature laid out in a table (#549).
     in property <bool> active-layout: false;
@@ -147,6 +146,10 @@ export global ComposerUi {
     in property <bool> view-stays: false;
     in property <float> view-stays-at: 0;
     in property <float> view-shift: 0;
+    // What the view is to have at its top next, if anything: the place `view-top` below the
+    // start of the "text" or the "original". Empty again once it has.
+    in-out property <string> view-keeps;
+    in property <float> view-top: 0;
     // Published by the editor surface for the Rust layout.
     in-out property <length> editor-width;
     in-out property <length> editor-viewport-height;
@@ -333,6 +336,8 @@ export component BoundComposer inherits EmailComposer {
     view-stays-at: ComposerUi.view-stays-at;
     text-revision: ComposerUi.text-revision;
     view-shift: ComposerUi.view-shift;
+    view-keeps <=> ComposerUi.view-keeps;
+    view-top: ComposerUi.view-top;
     editor-tiles: ComposerUi.editor-tiles;
     editor-content-height: ComposerUi.editor-content-height;
     editor-caret-x: ComposerUi.editor-caret-x;
@@ -362,7 +367,6 @@ export component BoundComposer inherits EmailComposer {
     active-image-size: ComposerUi.active-image-size;
     active-image-alt: ComposerUi.active-image-alt;
     active-image-width: ComposerUi.active-image-width;
-    active-image-shown-width: ComposerUi.active-image-shown-width;
     active-layout: ComposerUi.active-layout;
     can-pop-out: ComposerUi.can-pop-out;
     remind-time: ComposerUi.remind-time;

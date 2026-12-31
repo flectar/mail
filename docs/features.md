@@ -1114,7 +1114,8 @@ zoom and the text size of new messages stay separate.
 
 While you write, Ctrl (Command on a Mac) with plus or minus makes the text of
 your message larger or smaller on your screen, from 100% to 200%, and with 0 as
-large as before. **Zoom in**, **Zoom out** and **Reset zoom** are under **More
+large as before. Pictures, tables and the original below a reply grow with it as
+far as they fit. **Zoom in**, **Zoom out** and **Reset zoom** are under **More
 options** too. This device keeps your choice for the next message. The message
 you send, save or print stays the same.
 

@@ -192,6 +192,24 @@ impl DerefMut for LazyComposeEditor {
     }
 }
 
+/// A line as it shows, to find its place again once the same text is laid out otherwise.
+#[derive(Clone, Copy)]
+pub(crate) struct ShownLine {
+    paragraph: usize,
+    /// Its first letter in the paragraph, in bytes.
+    letter: usize,
+    /// How far down in the line the place is.
+    share: f32,
+}
+
+fn first_letter(run: &cosmic_text::LayoutRun<'_>) -> usize {
+    run.glyphs
+        .iter()
+        .map(|glyph| glyph.start)
+        .min()
+        .unwrap_or(0)
+}
+
 /// The text of an editor, as long as there is one.
 struct EditorText(Weak<RefCell<LazyComposeEditor>>);
 
@@ -962,6 +980,38 @@ impl CosmicComposeEditor {
             ..cursor
         };
         Some((shown(end(cursor, !forward))?, shown(end(anchor, forward))?))
+    }
+
+    /// The line at `y` in the text, if there is one.
+    pub(crate) fn line_at(&self, y: f32) -> Option<ShownLine> {
+        let y = y * f32::from_bits(self.layout_key?.scale_bits);
+        if y < 0.0 {
+            return None;
+        }
+        self.editor.with_buffer(|buffer| {
+            let run = buffer
+                .layout_runs()
+                .find(|run| y < run.line_top + run.line_height)?;
+            Some(ShownLine {
+                paragraph: run.line_i,
+                letter: first_letter(&run),
+                share: ((y - run.line_top) / run.line_height).max(0.0),
+            })
+        })
+    }
+
+    /// Where the place in the text that was at `line` shows now.
+    pub(crate) fn place_of(&self, line: ShownLine) -> Option<f32> {
+        let scale_factor = f32::from_bits(self.layout_key?.scale_bits);
+        self.editor.with_buffer(|buffer| {
+            let run = buffer
+                .layout_runs()
+                .skip_while(|run| run.line_i < line.paragraph)
+                .take_while(|run| run.line_i == line.paragraph)
+                .take_while(|run| first_letter(run) <= line.letter)
+                .last()?;
+            Some((run.line_top + line.share * run.line_height) / scale_factor)
+        })
     }
 
     /// The offset in the document of the place in the text that is closest to `position`,

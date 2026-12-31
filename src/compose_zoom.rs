@@ -7,6 +7,7 @@ use super::*;
 use crate::shortcuts::Press;
 use flectar_mail_core::models::{MAX_COMPOSE_ZOOM, MIN_COMPOSE_ZOOM};
 use std::cell::Cell;
+use std::sync::atomic::{AtomicU16, Ordering};
 
 /// What changes the zoom, with the names the reader's zoom has.
 const ACTIONS: [&str; 3] = ["zoom-in", "zoom-out", "zoom-reset"];
@@ -15,6 +16,8 @@ struct Installed {
     app: slint::Weak<AppWindow>,
     state: Rc<RefCell<InboxState>>,
     runtime: tokio::runtime::Handle,
+    /// The last choice, for the device to keep.
+    chosen: Arc<AtomicU16>,
 }
 
 thread_local! {
@@ -31,6 +34,7 @@ pub(crate) fn install(
         app: app.as_weak(),
         state: Rc::clone(state),
         runtime: runtime.clone(),
+        chosen: Arc::default(),
     }));
     attach(&app.global());
 }
@@ -66,10 +70,8 @@ pub(crate) fn apply(app: &AppWindow, percent: u16) {
     PERCENT.set(percent.clamp(MIN_COMPOSE_ZOOM, MAX_COMPOSE_ZOOM));
     app.global::<ComposeZoom>().set_factor(factor());
     #[cfg(desktop)]
-    {
-        composer::zoom_changed(factor());
-        reader_window::compose_zoom_changed(factor());
-    }
+    reader_window::compose_zoom_changed(factor());
+    composer::zoom_changed(factor());
 }
 
 /// Whether `action` would change anything.
@@ -102,9 +104,14 @@ pub(crate) fn change(action: &str) {
         let Some(core) = installed.state.borrow().core.clone() else {
             return;
         };
-        // It holds until the app ends, so there is nothing to ask of anyone.
-        if let Err(error) = installed.runtime.block_on(core.set_compose_zoom(percent)) {
-            tracing::warn!(%error, "could not save the zoom for writing");
-        }
+        installed.chosen.store(percent, Ordering::Relaxed);
+        let chosen = Arc::clone(&installed.chosen);
+        installed.runtime.spawn(async move {
+            let latest = move || chosen.load(Ordering::Relaxed);
+            // It holds until the app ends, so there is nothing to ask of anyone.
+            if let Err(error) = core.set_compose_zoom(latest).await {
+                tracing::warn!(%error, "could not save the zoom for writing");
+            }
+        });
     });
 }

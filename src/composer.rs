@@ -54,6 +54,7 @@ mod signature_search;
 mod suggestions;
 mod template_from_message;
 mod text_field;
+mod zoom;
 #[cfg(all(test, desktop))]
 mod zoom_tests;
 pub(crate) use answered::{
@@ -219,6 +220,8 @@ pub(super) struct ComposeSession {
     quote: RefCell<Option<ComposeQuote>>,
     /// Draws the original read-only while it is shown, as the reader does.
     quote_renderer: RefCell<Option<GpuEmailRenderer>>,
+    /// The zoom the original was last painted at.
+    quote_zoom: Cell<f32>,
     /// The original could not be drawn, even as text; it is not tried again
     /// until it changes.
     quote_unavailable: Cell<bool>,
@@ -593,16 +596,16 @@ pub(super) fn appearance_changed(app: &AppWindow) {
     });
 }
 
-/// Messages being written show at another zoom: composer windows follow it.
-#[cfg(desktop)]
+/// Messages being written show at another zoom, which the main window has already.
 pub(super) fn zoom_changed(factor: f32) {
-    with_composers(|composers| {
-        for session in composers.sessions.borrow().iter() {
-            if let Host::Window(window) = &*session.host.borrow() {
-                window.global::<ComposeZoom>().set_factor(factor);
-            }
+    let sessions = with_composers(|composers| composers.sessions.borrow().clone());
+    for session in sessions.unwrap_or_default() {
+        #[cfg(desktop)]
+        if let Host::Window(window) = &*session.host.borrow() {
+            window.global::<ComposeZoom>().set_factor(factor);
         }
-    });
+        session.zoomed();
+    }
 }
 
 /// The day or the date formats changed: the date and time fields of the
@@ -1290,7 +1293,6 @@ fn copy_composer(from: &ComposerUi<'_>, to: &ComposerUi<'_>) {
     to.set_active_image_size(from.get_active_image_size());
     to.set_active_image_alt(from.get_active_image_alt());
     to.set_active_image_width(from.get_active_image_width());
-    to.set_active_image_shown_width(from.get_active_image_shown_width());
     to.set_active_layout(from.get_active_layout());
     to.set_quote(from.get_quote());
     to.set_quote_left_out(from.get_quote_left_out());
@@ -1485,6 +1487,7 @@ impl Composers {
             kept: kept::Kept::default(),
             quote: RefCell::default(),
             quote_renderer: RefCell::default(),
+            quote_zoom: Cell::new(1.0),
             quote_unavailable: Cell::new(false),
             left_out_quote: RefCell::default(),
             edited_quote: RefCell::default(),
@@ -2990,6 +2993,9 @@ impl ComposeSession {
         let Some(renderer) = slot.as_mut() else {
             return;
         };
+        // With less room to lay it out in, it may be made smaller by as much.
+        renderer.set_least_fit(crate::renderer::MIN_EMAIL_ZOOM / zoom);
+        self.quote_zoom.set(zoom);
         // Content laid out wider, even zoomed out, is scaled down to the
         // editor's width whole rather than squeezed sideways.
         let top = (ui.get_editor_scroll_y() - ui.get_quote_top()) / zoom;
@@ -4317,6 +4323,7 @@ impl ComposeSession {
                 &mut self.editor.borrow_mut(),
             );
         }
+        ui.set_view_keeps("".into());
         ui.set_view_stays_at(ui.get_editor_caret_y());
         ui.set_view_shift(ui.get_editor_caret_y() - caret_y);
         ui.set_view_stays(true);
@@ -7273,7 +7280,7 @@ mod tests {
         setup_on(current_thread())
     }
 
-    fn current_thread() -> tokio::runtime::Runtime {
+    pub(super) fn current_thread() -> tokio::runtime::Runtime {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build();
@@ -7293,8 +7300,8 @@ mod tests {
         (setup, received)
     }
 
-    fn setup_with(
-        platform: Windows,
+    pub(super) fn setup_with(
+        platform: impl Platform + 'static,
         documents: Arc<dyn documents::DocumentProvider>,
         runtime: tokio::runtime::Runtime,
     ) -> Setup {

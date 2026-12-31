@@ -97,6 +97,8 @@ export component EmailComposer inherits Rectangle {
     // Another number for each text.
     in property <int> text-revision: 0;
     in property <float> view-shift: 0;
+    in-out property <string> view-keeps;
+    in property <float> view-top;
     in property <[ComposeEditorTile]> editor-tiles: [];
     in property <float> editor-content-height: 18;
     in property <float> editor-caret-x: 0;
@@ -128,7 +130,6 @@ export component EmailComposer inherits Rectangle {
     in property <string> active-image-size: "";
     in property <string> active-image-alt: "";
     in property <int> active-image-width: 0;
-    in property <int> active-image-shown-width: 0;
     // Whether the selection is one layout block, kept in the layout it was pasted with.
     in property <bool> active-layout: false;
     in property <bool> can-pop-out: false;
@@ -677,7 +678,12 @@ export component EmailComposer inherits Rectangle {
     changed cursor-moves => {
         let view = body-scroll.content-y;
         body-input.set-selection-offsets(root.selection-start, root.selection-end);
-        if (root.view-stays) {
+        if (root.view-keeps != "") {
+            root.kept-view = min(0px, max(
+                body-scroll.visible-height - body-scroll.content-height,
+                -root.view-top * 1px - (root.view-keeps == "original" ? root.quote-top : 14px)));
+            root.views-kept += 1;
+        } else if (root.view-stays) {
             // What is on the screen stays there, also as text above it changes.
             let before = (root.editor-caret-y - root.view-shift) * 1px + view;
             let seen = before >= 0px && before < body-scroll.visible-height;
@@ -691,6 +697,7 @@ export component EmailComposer inherits Rectangle {
     // app may have heard of that place meanwhile, and `editor-scroll-y` is as it was.
     changed views-kept => {
         body-scroll.content-y = root.kept-view;
+        root.view-keeps = "";
         root.editor-layout-changed();
     }
 
@@ -1740,7 +1747,6 @@ export component EmailComposer inherits Rectangle {
                     y: 14px + root.editor-object-y * 1px;
                     image-width: root.editor-object-width * 1px;
                     image-height: root.editor-object-height * 1px;
-                    shown-css-width: root.active-image-shown-width;
                     natural-width: root.active-image-width;
                     room: root.editor-width - root.editor-object-x * 1px;
                     accent-color: root.accent-color;

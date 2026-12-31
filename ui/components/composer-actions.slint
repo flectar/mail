@@ -1856,8 +1856,7 @@ export component ImageResizeFrame inherits Rectangle {
     // The width and height the image shows at in the editor.
     in property <length> image-width;
     in property <length> image-height;
-    // Its width as shown and its own width, in CSS pixels.
-    in property <int> shown-css-width;
+    // Its own width, in CSS pixels.
     in property <int> natural-width;
     // The widest it can show in the editor.
     in property <length> room;
@@ -1870,8 +1869,9 @@ export component ImageResizeFrame inherits Rectangle {
     private property <bool> drag-bottom: true;
     private property <length> outline-width: root.image-width;
     private property <float> aspect: root.image-height / max(1px, root.image-width);
-    // CSS pixels for each pixel of the editor, at the size shown.
-    private property <float> css-scale: root.shown-css-width / max(1, root.image-width / 1px);
+    // CSS pixels for each pixel of the editor. An image wider than the text shows smaller than
+    // it is, and still gets the width it's dropped at.
+    private property <float> css-scale: 1 / ComposeZoom.factor;
     private property <length> narrowest: 16px / max(0.01, root.css-scale);
     private property <length> widest: min(root.room, root.natural-width * 1px / max(0.01, root.css-scale));
 

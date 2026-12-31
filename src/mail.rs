@@ -3690,8 +3690,13 @@ impl CoreMailSource {
     }
 
     /// Keep the zoom that messages are written at, in percent.
-    pub async fn set_compose_zoom(&self, percent: u16) -> Result<(), String> {
-        self.update_settings(move |settings| settings.compose_zoom = percent)
+    /// Saves what `percent` gives as the settings are written, so that the last choice is the one
+    /// that is kept, in whatever order several are saved.
+    pub async fn set_compose_zoom(
+        &self,
+        percent: impl FnOnce() -> u16 + Send + 'static,
+    ) -> Result<(), String> {
+        self.update_settings(move |settings| settings.compose_zoom = percent())
             .await
     }
 

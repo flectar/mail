@@ -1333,7 +1333,10 @@ fn a_css_image_keeps_its_table_cell_as_wide_as_an_ordinary_one() {
     );
     for side in ["before", "after"] {
         assert_eq!(
-            cell(&format!("#logo::{side}{{{url}}}"), "<span id='logo'></span>"),
+            cell(
+                &format!("#logo::{side}{{{url}}}"),
+                "<span id='logo'></span>"
+            ),
             ordinary,
             "{side}"
         );
@@ -2091,10 +2094,26 @@ fn limited_images_are_counted_separately_from_failed_images() {
          </body>",
     );
     mixed.render_cpu_if_needed(400, 300, 1.0).unwrap();
-    set_state(&mixed, "https://a.example/limited.png", ResourceState::Limited);
-    set_state(&mixed, "https://a.example/failed.png", ResourceState::Failed);
-    set_state(&mixed, "https://a.example/blocked.png", ResourceState::Blocked);
-    set_state(&mixed, "https://a.example/loading.png", ResourceState::Loading);
+    set_state(
+        &mixed,
+        "https://a.example/limited.png",
+        ResourceState::Limited,
+    );
+    set_state(
+        &mixed,
+        "https://a.example/failed.png",
+        ResourceState::Failed,
+    );
+    set_state(
+        &mixed,
+        "https://a.example/blocked.png",
+        ResourceState::Blocked,
+    );
+    set_state(
+        &mixed,
+        "https://a.example/loading.png",
+        ResourceState::Loading,
+    );
     let mixed_counts = mixed.missing_image_counts();
     assert_eq!(mixed_counts.limited, 1);
     assert_eq!(mixed_counts.failed, 1);
@@ -2743,6 +2762,56 @@ fn float_responsive_columns_and_auto_width() {
             "auto-width float text must wrap"
         );
     }
+}
+
+/// Below a reply it follows the zoom of the text above it. The reader's stays.
+#[test]
+fn auto_fit_goes_as_low_as_it_may() {
+    let mut r = renderer(
+        "<body style='margin:0'><div style='width:900px;height:80px'>Wide newsletter</div></body>",
+    );
+    r.set_auto_fit(true);
+    r.render_cpu_if_needed(300, 400, 1.0).unwrap();
+    assert_eq!(r.zoom, 0.5);
+    r.set_least_fit(0.25);
+    r.render_cpu_if_needed(300, 400, 1.0).unwrap();
+    assert!((r.zoom - 300.0 / 900.0).abs() < 0.02, "{}", r.zoom);
+}
+
+/// Text above it takes more lines in less room, and a picture's box doesn't.
+#[test]
+fn a_place_is_found_again_in_other_room() {
+    let words = "the plan for the second week is ready ".repeat(12);
+    let html = format!(
+        "<body style='margin:0'><p>{words}</p><div style='height:300px'></div>\
+         <p>{words}</p><p id='here'>{words}</p><p>{words}</p></body>"
+    );
+    let mut r = renderer(&html);
+    r.set_auto_fit(true);
+    let here = |r: &GpuEmailRenderer| {
+        let document = &r.email.as_ref().unwrap().document;
+        let id = document.query_selector("#here").unwrap().unwrap();
+        let node = document.get_node(id).unwrap();
+        let top = node.absolute_position(0.0, 0.0).y;
+        (top, top + node.final_layout().size.height)
+    };
+    r.render_scaled_to_width(0.0, 600.0, 400.0, 1.0).unwrap();
+    let (before, _) = here(&r);
+    let place = r.place_at(before + 2.0, 600.0).unwrap();
+    let between = r.place_at(before - 3.0, 600.0).unwrap();
+    r.render_scaled_to_width(0.0, 300.0, 400.0, 2.0).unwrap();
+    let (after, end) = here(&r);
+    assert!(after > before + 100.0, "{after} {before}");
+    let now = r.top_of(place, 300.0).unwrap();
+    assert!((now - after - 2.0).abs() < 1.0, "{now} {after}");
+    let now = r.top_of(between, 300.0).unwrap();
+    assert!((now - after + 3.0).abs() < 1.0, "{now} {after}");
+    // Far down in the text it is still the same line.
+    let low = r.place_at(end - 2.0, 300.0).unwrap();
+    r.render_scaled_to_width(0.0, 600.0, 400.0, 1.0).unwrap();
+    let (top, end) = here(&r);
+    let now = r.top_of(low, 600.0).unwrap();
+    assert!(now > top && now < end, "{now} in {top} to {end}");
 }
 
 #[test]
@@ -3681,9 +3750,7 @@ fn a_tall_translucent_image_looks_the_same_on_the_gpu() {
         image::Rgba([x as u8 * 2, wave * 6, 200 - wave * 5, 128])
     });
     let mut bytes = std::io::Cursor::new(Vec::new());
-    image
-        .write_to(&mut bytes, image::ImageFormat::Png)
-        .unwrap();
+    image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
     for scale in [1.0_f32, 1.25, 1.5] {
         let provider = Arc::new(DeferredImages::default());
         let html = "<body style='margin:0;background:#fff'>\
