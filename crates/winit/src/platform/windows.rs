@@ -252,6 +252,11 @@ impl<T> EventLoopBuilderExtWindows for EventLoopBuilder<T> {
 
 /// Additional methods on `Window` that are specific to Windows.
 pub trait WindowExtWindows {
+    /// Registers a window made with
+    /// [`WindowAttributesExtWindows::with_drag_and_drop_later`] for dropped files, in the next
+    /// turn of the event loop.
+    fn register_drag_drop_later(&self);
+
     /// Shows a hidden window maximized in one step. The place it has now is the one it is
     /// restored to.
     fn show_maximized(&self);
@@ -363,6 +368,11 @@ pub trait WindowExtWindows {
 }
 
 impl WindowExtWindows for Window {
+    #[inline]
+    fn register_drag_drop_later(&self) {
+        self.window.register_drag_drop_later()
+    }
+
     #[inline]
     fn show_maximized(&self) {
         self.window.show_maximized()
@@ -505,6 +515,11 @@ pub trait WindowAttributesExtWindows {
     /// `COINIT_MULTITHREADED` you must initialize it before calling any winit functions. See <https://docs.microsoft.com/en-us/windows/win32/api/objbase/nf-objbase-coinitialize#remarks> for more information.
     fn with_drag_and_drop(self, flag: bool) -> Self;
 
+    /// Leaves the registration for dropped files, which initializes OLE, until
+    /// [`WindowExtWindows::register_drag_drop_later`] is called. A window without drag and drop
+    /// support still gets none.
+    fn with_drag_and_drop_later(self, flag: bool) -> Self;
+
     /// Whether show or hide the window icon in the taskbar.
     fn with_skip_taskbar(self, skip: bool) -> Self;
 
@@ -574,6 +589,12 @@ impl WindowAttributesExtWindows for WindowAttributes {
     #[inline]
     fn with_drag_and_drop(mut self, flag: bool) -> Self {
         self.platform_specific.drag_and_drop = flag;
+        self
+    }
+
+    #[inline]
+    fn with_drag_and_drop_later(mut self, flag: bool) -> Self {
+        self.platform_specific.drag_and_drop_later = flag;
         self
     }
 

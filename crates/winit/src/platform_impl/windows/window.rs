@@ -1,15 +1,12 @@
 #![cfg(windows_platform)]
 
-use std::cell::Cell;
-use std::ffi::c_void;
+use std::cell::{Cell, OnceCell};
 use std::mem::{self, MaybeUninit};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::{io, panic, ptr};
 
-use windows_sys::Win32::Foundation::{
-    HWND, LPARAM, OLE_E_WRONGCOMPOBJ, POINT, POINTS, RECT, RPC_E_CHANGED_MODE, S_OK, WPARAM,
-};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, POINTS, RECT, S_OK, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DwmEnableBlurBehindWindow, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR,
     DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TEXT_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWM_BB_BLURREGION,
@@ -23,7 +20,6 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
 };
-use windows_sys::Win32::System::Ole::{OleInitialize, RegisterDragDrop};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetActiveWindow, MapVirtualKeyW, ReleaseCapture, SendInput, ToUnicode, INPUT,
     INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC,
@@ -58,8 +54,9 @@ use crate::platform_impl::platform::definitions::{
 use crate::platform_impl::platform::dpi::{
     dpi_to_scale_factor, enable_non_client_dpi_scaling, hwnd_dpi,
 };
-use crate::platform_impl::platform::drop_handler::FileDropHandler;
-use crate::platform_impl::platform::event_loop::{self, ActiveEventLoop, DESTROY_MSG_ID};
+use crate::platform_impl::platform::event_loop::{
+    self, ActiveEventLoop, DESTROY_MSG_ID, REGISTER_DRAG_DROP_MSG_ID,
+};
 use crate::platform_impl::platform::icon::{self, IconType, WinCursor};
 use crate::platform_impl::platform::ime::ImeContext;
 use crate::platform_impl::platform::keyboard::KeyEventBuilder;
@@ -683,6 +680,11 @@ impl Window {
     }
 
     #[inline]
+    pub fn register_drag_drop_later(&self) {
+        unsafe { PostMessageW(self.window, REGISTER_DRAG_DROP_MSG_ID.get(), 0, 0) };
+    }
+
+    #[inline]
     pub fn show_maximized(&self) {
         let window = self.window;
         let window_state = Arc::clone(&self.window_state);
@@ -1188,47 +1190,19 @@ impl InitData<'_> {
     }
 
     unsafe fn create_window_data(&self, win: &Window) -> event_loop::WindowData {
-        let file_drop_handler = if self.attributes.platform_specific.drag_and_drop {
-            let ole_init_result = unsafe { OleInitialize(ptr::null_mut()) };
-            // It is ok if the initialize result is `S_FALSE` because it might happen that
-            // multiple windows are created on the same thread.
-            if ole_init_result == OLE_E_WRONGCOMPOBJ {
-                panic!("OleInitialize failed! Result was: `OLE_E_WRONGCOMPOBJ`");
-            } else if ole_init_result == RPC_E_CHANGED_MODE {
-                panic!(
-                    "OleInitialize failed! Result was: `RPC_E_CHANGED_MODE`. Make sure other \
-                     crates are not using multithreaded COM library on the same thread or disable \
-                     drag and drop support."
-                );
-            }
-
-            let file_drop_runner = self.event_loop.runner_shared.clone();
-            let file_drop_handler = FileDropHandler::new(
-                win.window,
-                Box::new(move |event| {
-                    if let Ok(e) = event.map_nonuser_event() {
-                        file_drop_runner.send_event(e)
-                    }
-                }),
-            );
-
-            let handler_interface_ptr =
-                unsafe { &mut (*file_drop_handler.data).interface as *mut _ as *mut c_void };
-
-            assert_eq!(unsafe { RegisterDragDrop(win.window, handler_interface_ptr) }, S_OK);
-            Some(file_drop_handler)
-        } else {
-            None
-        };
-
-        event_loop::WindowData {
+        let data = event_loop::WindowData {
             window_state: win.window_state.clone(),
             event_loop_runner: self.event_loop.runner_shared.clone(),
             key_event_builder: KeyEventBuilder::default(),
-            _file_drop_handler: file_drop_handler,
+            drag_and_drop: self.attributes.platform_specific.drag_and_drop,
+            file_drop_handler: OnceCell::new(),
             userdata_removed: Cell::new(false),
             recurse_depth: Cell::new(0),
+        };
+        if !self.attributes.platform_specific.drag_and_drop_later {
+            data.register_drag_drop(win.window);
         }
+        data
     }
 
     // Returns a pointer to window user data on success.

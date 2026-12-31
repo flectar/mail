@@ -2,7 +2,7 @@
 
 mod runner;
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::marker::PhantomData;
@@ -18,13 +18,14 @@ use crate::utils::Lazy;
 
 use windows_sys::Win32::Devices::HumanInterfaceDevice::MOUSE_MOVE_RELATIVE;
 use windows_sys::Win32::Foundation::{
-    GetLastError, FALSE, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_FAILED, WPARAM,
+    GetLastError, FALSE, HANDLE, HWND, LPARAM, LRESULT, OLE_E_WRONGCOMPOBJ, POINT, RECT,
+    RPC_E_CHANGED_MODE, S_OK, WAIT_FAILED, WPARAM,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, RedrawWindow, ScreenToClient,
     ValidateRect, MONITORINFO, MONITOR_DEFAULTTONULL, RDW_INTERNALPAINT, SC_SCREENSAVE,
 };
-use windows_sys::Win32::System::Ole::RevokeDragDrop;
+use windows_sys::Win32::System::Ole::{OleInitialize, RegisterDragDrop, RevokeDragDrop};
 use windows_sys::Win32::System::Threading::{
     CreateWaitableTimerExW, GetCurrentThreadId, SetWaitableTimer,
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE, TIMER_ALL_ACCESS,
@@ -119,7 +120,9 @@ pub(crate) struct WindowData {
     pub window_state: Arc<Mutex<WindowState>>,
     pub event_loop_runner: EventLoopRunnerShared<UserEventPlaceholder>,
     pub key_event_builder: KeyEventBuilder,
-    pub _file_drop_handler: Option<FileDropHandler>,
+    /// Whether the window takes dropped files, once `file_drop_handler` is registered.
+    pub drag_and_drop: bool,
+    pub file_drop_handler: OnceCell<FileDropHandler>,
     pub userdata_removed: Cell<bool>,
     pub recurse_depth: Cell<u32>,
 }
@@ -131,6 +134,44 @@ impl WindowData {
 
     fn window_state_lock(&self) -> MutexGuard<'_, WindowState> {
         self.window_state.lock().unwrap()
+    }
+
+    /// Registers the window for dropped files, unless it takes none or is registered already.
+    /// To be called on the window's thread.
+    pub(crate) fn register_drag_drop(&self, window: HWND) {
+        if !self.drag_and_drop || self.file_drop_handler.get().is_some() {
+            return;
+        }
+
+        let ole_init_result = unsafe { OleInitialize(ptr::null_mut()) };
+        // It is ok if the initialize result is `S_FALSE` because it might happen that
+        // multiple windows are created on the same thread.
+        if ole_init_result == OLE_E_WRONGCOMPOBJ {
+            panic!("OleInitialize failed! Result was: `OLE_E_WRONGCOMPOBJ`");
+        } else if ole_init_result == RPC_E_CHANGED_MODE {
+            panic!(
+                "OleInitialize failed! Result was: `RPC_E_CHANGED_MODE`. Make sure other crates \
+                 are not using multithreaded COM library on the same thread or disable drag and \
+                 drop support."
+            );
+        }
+
+        let file_drop_runner = self.event_loop_runner.clone();
+        let file_drop_handler = self.file_drop_handler.get_or_init(|| {
+            FileDropHandler::new(
+                window,
+                Box::new(move |event| {
+                    if let Ok(e) = event.map_nonuser_event() {
+                        file_drop_runner.send_event(e)
+                    }
+                }),
+            )
+        });
+
+        let handler_interface_ptr =
+            unsafe { &mut (*file_drop_handler.data).interface as *mut _ as *mut c_void };
+
+        assert_eq!(unsafe { RegisterDragDrop(window, handler_interface_ptr) }, S_OK);
     }
 }
 
@@ -901,6 +942,10 @@ pub(crate) static DESTROY_MSG_ID: LazyMessageId = LazyMessageId::new("Winit::Des
 // documentation in the `window_state` module for more information.
 pub(crate) static SET_RETAIN_STATE_ON_SIZE_MSG_ID: LazyMessageId =
     LazyMessageId::new("Winit::SetRetainMaximized\0");
+// Message sent by a `Window` to register it for dropped files once the messages before it are
+// handled. WPARAM and LPARAM are unused.
+pub(crate) static REGISTER_DRAG_DROP_MSG_ID: LazyMessageId =
+    LazyMessageId::new("Winit::RegisterDragDrop\0");
 static THREAD_EVENT_TARGET_WINDOW_CLASS: Lazy<Vec<u16>> =
     Lazy::new(|| util::encode_wide("Winit Thread Event Target"));
 /// When the taskbar is created, it registers a message with the "TaskbarCreated" string and then
@@ -2452,6 +2497,9 @@ unsafe fn public_window_callback_inner(
                 window_state.set_window_flags_in_place(|f| {
                     f.set(WindowFlags::MARKER_RETAIN_STATE_ON_SIZE, wparam != 0)
                 });
+                result = ProcResult::Value(0);
+            } else if msg == REGISTER_DRAG_DROP_MSG_ID.get() {
+                userdata.register_drag_drop(window);
                 result = ProcResult::Value(0);
             } else if msg == TASKBAR_CREATED.get() {
                 let window_state = userdata.window_state_lock();

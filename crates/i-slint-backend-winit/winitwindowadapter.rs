@@ -1085,6 +1085,13 @@ impl WinitWindowAdapter {
             window_attributes.inner_size = Some(preferred_size.into());
         }
 
+        // The window is registered for dropped files once it is shown.
+        #[cfg(target_os = "windows")]
+        {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            window_attributes = window_attributes.with_drag_and_drop_later(true);
+        }
+
         let winit_window =
             self.renderer.resume(active_event_loop, window_attributes, self.self_weak.clone())?;
         self.has_presentable_frame.set(false);
@@ -2473,6 +2480,8 @@ impl WinitWindowAdapter {
                 winit_window.show_maximized();
             }
             winit_window.set_visible(true);
+            #[cfg(target_os = "windows")]
+            winit_window.register_drag_drop_later();
 
             // X11 and Windows discard what is drawn into a window that isn't mapped,
             // which the buffer age a software surface reports doesn't account for.

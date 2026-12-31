@@ -1,0 +1,289 @@
+diff --git a/crates/winit/src/platform/windows.rs b/crates/winit/src/platform/windows.rs
+index ff2846be88..3b98654cde 100644
+--- a/crates/winit/src/platform/windows.rs
++++ b/crates/winit/src/platform/windows.rs
+@@ -252,6 +252,11 @@ impl<T> EventLoopBuilderExtWindows for EventLoopBuilder<T> {
+ 
+ /// Additional methods on `Window` that are specific to Windows.
+ pub trait WindowExtWindows {
++    /// Registers a window made with
++    /// [`WindowAttributesExtWindows::with_drag_and_drop_later`] for dropped files, in the next
++    /// turn of the event loop.
++    fn register_drag_drop_later(&self);
++
+     /// Shows a hidden window maximized in one step. The place it has now is the one it is
+     /// restored to.
+     fn show_maximized(&self);
+@@ -363,6 +368,11 @@ pub trait WindowExtWindows {
+ }
+ 
+ impl WindowExtWindows for Window {
++    #[inline]
++    fn register_drag_drop_later(&self) {
++        self.window.register_drag_drop_later()
++    }
++
+     #[inline]
+     fn show_maximized(&self) {
+         self.window.show_maximized()
+@@ -505,6 +515,11 @@ pub trait WindowAttributesExtWindows {
+     /// `COINIT_MULTITHREADED` you must initialize it before calling any winit functions. See <https://docs.microsoft.com/en-us/windows/win32/api/objbase/nf-objbase-coinitialize#remarks> for more information.
+     fn with_drag_and_drop(self, flag: bool) -> Self;
+ 
++    /// Leaves the registration for dropped files, which initializes OLE, until
++    /// [`WindowExtWindows::register_drag_drop_later`] is called. A window without drag and drop
++    /// support still gets none.
++    fn with_drag_and_drop_later(self, flag: bool) -> Self;
++
+     /// Whether show or hide the window icon in the taskbar.
+     fn with_skip_taskbar(self, skip: bool) -> Self;
+ 
+@@ -577,6 +592,12 @@ impl WindowAttributesExtWindows for WindowAttributes {
+         self
+     }
+ 
++    #[inline]
++    fn with_drag_and_drop_later(mut self, flag: bool) -> Self {
++        self.platform_specific.drag_and_drop_later = flag;
++        self
++    }
++
+     #[inline]
+     fn with_skip_taskbar(mut self, skip: bool) -> Self {
+         self.platform_specific.skip_taskbar = skip;
+diff --git a/crates/winit/src/platform_impl/windows/event_loop.rs b/crates/winit/src/platform_impl/windows/event_loop.rs
+index c20c285f58..fc1ff18d01 100644
+--- a/crates/winit/src/platform_impl/windows/event_loop.rs
++++ b/crates/winit/src/platform_impl/windows/event_loop.rs
+@@ -2,7 +2,7 @@
+ 
+ mod runner;
+ 
+-use std::cell::Cell;
++use std::cell::{Cell, OnceCell};
+ use std::collections::VecDeque;
+ use std::ffi::c_void;
+ use std::marker::PhantomData;
+@@ -18,13 +18,14 @@ use crate::utils::Lazy;
+ 
+ use windows_sys::Win32::Devices::HumanInterfaceDevice::MOUSE_MOVE_RELATIVE;
+ use windows_sys::Win32::Foundation::{
+-    GetLastError, FALSE, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_FAILED, WPARAM,
++    GetLastError, FALSE, HANDLE, HWND, LPARAM, LRESULT, OLE_E_WRONGCOMPOBJ, POINT, RECT,
++    RPC_E_CHANGED_MODE, S_OK, WAIT_FAILED, WPARAM,
+ };
+ use windows_sys::Win32::Graphics::Gdi::{
+     GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, RedrawWindow, ScreenToClient,
+     ValidateRect, MONITORINFO, MONITOR_DEFAULTTONULL, RDW_INTERNALPAINT, SC_SCREENSAVE,
+ };
+-use windows_sys::Win32::System::Ole::RevokeDragDrop;
++use windows_sys::Win32::System::Ole::{OleInitialize, RegisterDragDrop, RevokeDragDrop};
+ use windows_sys::Win32::System::Threading::{
+     CreateWaitableTimerExW, GetCurrentThreadId, SetWaitableTimer,
+     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE, TIMER_ALL_ACCESS,
+@@ -119,7 +120,9 @@ pub(crate) struct WindowData {
+     pub window_state: Arc<Mutex<WindowState>>,
+     pub event_loop_runner: EventLoopRunnerShared<UserEventPlaceholder>,
+     pub key_event_builder: KeyEventBuilder,
+-    pub _file_drop_handler: Option<FileDropHandler>,
++    /// Whether the window takes dropped files, once `file_drop_handler` is registered.
++    pub drag_and_drop: bool,
++    pub file_drop_handler: OnceCell<FileDropHandler>,
+     pub userdata_removed: Cell<bool>,
+     pub recurse_depth: Cell<u32>,
+ }
+@@ -132,6 +135,44 @@ impl WindowData {
+     fn window_state_lock(&self) -> MutexGuard<'_, WindowState> {
+         self.window_state.lock().unwrap()
+     }
++
++    /// Registers the window for dropped files, unless it takes none or is registered already.
++    /// To be called on the window's thread.
++    pub(crate) fn register_drag_drop(&self, window: HWND) {
++        if !self.drag_and_drop || self.file_drop_handler.get().is_some() {
++            return;
++        }
++
++        let ole_init_result = unsafe { OleInitialize(ptr::null_mut()) };
++        // It is ok if the initialize result is `S_FALSE` because it might happen that
++        // multiple windows are created on the same thread.
++        if ole_init_result == OLE_E_WRONGCOMPOBJ {
++            panic!("OleInitialize failed! Result was: `OLE_E_WRONGCOMPOBJ`");
++        } else if ole_init_result == RPC_E_CHANGED_MODE {
++            panic!(
++                "OleInitialize failed! Result was: `RPC_E_CHANGED_MODE`. Make sure other crates \
++                 are not using multithreaded COM library on the same thread or disable drag and \
++                 drop support."
++            );
++        }
++
++        let file_drop_runner = self.event_loop_runner.clone();
++        let file_drop_handler = self.file_drop_handler.get_or_init(|| {
++            FileDropHandler::new(
++                window,
++                Box::new(move |event| {
++                    if let Ok(e) = event.map_nonuser_event() {
++                        file_drop_runner.send_event(e)
++                    }
++                }),
++            )
++        });
++
++        let handler_interface_ptr =
++            unsafe { &mut (*file_drop_handler.data).interface as *mut _ as *mut c_void };
++
++        assert_eq!(unsafe { RegisterDragDrop(window, handler_interface_ptr) }, S_OK);
++    }
+ }
+ 
+ struct ThreadMsgTargetData {
+@@ -901,6 +942,10 @@ pub(crate) static DESTROY_MSG_ID: LazyMessageId = LazyMessageId::new("Winit::Des
+ // documentation in the `window_state` module for more information.
+ pub(crate) static SET_RETAIN_STATE_ON_SIZE_MSG_ID: LazyMessageId =
+     LazyMessageId::new("Winit::SetRetainMaximized\0");
++// Message sent by a `Window` to register it for dropped files once the messages before it are
++// handled. WPARAM and LPARAM are unused.
++pub(crate) static REGISTER_DRAG_DROP_MSG_ID: LazyMessageId =
++    LazyMessageId::new("Winit::RegisterDragDrop\0");
+ static THREAD_EVENT_TARGET_WINDOW_CLASS: Lazy<Vec<u16>> =
+     Lazy::new(|| util::encode_wide("Winit Thread Event Target"));
+ /// When the taskbar is created, it registers a message with the "TaskbarCreated" string and then
+@@ -2453,6 +2498,9 @@ unsafe fn public_window_callback_inner(
+                     f.set(WindowFlags::MARKER_RETAIN_STATE_ON_SIZE, wparam != 0)
+                 });
+                 result = ProcResult::Value(0);
++            } else if msg == REGISTER_DRAG_DROP_MSG_ID.get() {
++                userdata.register_drag_drop(window);
++                result = ProcResult::Value(0);
+             } else if msg == TASKBAR_CREATED.get() {
+                 let window_state = userdata.window_state_lock();
+                 unsafe { set_skip_taskbar(window, window_state.skip_taskbar) };
+diff --git a/crates/winit/src/platform_impl/windows/mod.rs b/crates/winit/src/platform_impl/windows/mod.rs
+index 9bb02fd4ed..294c04c77f 100644
+--- a/crates/winit/src/platform_impl/windows/mod.rs
++++ b/crates/winit/src/platform_impl/windows/mod.rs
+@@ -28,6 +28,7 @@ pub struct PlatformSpecificWindowAttributes {
+     pub taskbar_icon: Option<Icon>,
+     pub no_redirection_bitmap: bool,
+     pub drag_and_drop: bool,
++    pub drag_and_drop_later: bool,
+     pub skip_taskbar: bool,
+     pub class_name: String,
+     pub decoration_shadow: bool,
+@@ -47,6 +48,7 @@ impl Default for PlatformSpecificWindowAttributes {
+             taskbar_icon: None,
+             no_redirection_bitmap: false,
+             drag_and_drop: true,
++            drag_and_drop_later: false,
+             skip_taskbar: false,
+             class_name: "Window Class".to_string(),
+             decoration_shadow: false,
+diff --git a/crates/winit/src/platform_impl/windows/window.rs b/crates/winit/src/platform_impl/windows/window.rs
+index 60a987791f..ae8ee5beaf 100644
+--- a/crates/winit/src/platform_impl/windows/window.rs
++++ b/crates/winit/src/platform_impl/windows/window.rs
+@@ -1,15 +1,12 @@
+ #![cfg(windows_platform)]
+ 
+-use std::cell::Cell;
+-use std::ffi::c_void;
++use std::cell::{Cell, OnceCell};
+ use std::mem::{self, MaybeUninit};
+ use std::sync::mpsc::channel;
+ use std::sync::{Arc, Mutex, MutexGuard};
+ use std::{io, panic, ptr};
+ 
+-use windows_sys::Win32::Foundation::{
+-    HWND, LPARAM, OLE_E_WRONGCOMPOBJ, POINT, POINTS, RECT, RPC_E_CHANGED_MODE, S_OK, WPARAM,
+-};
++use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, POINTS, RECT, S_OK, WPARAM};
+ use windows_sys::Win32::Graphics::Dwm::{
+     DwmEnableBlurBehindWindow, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR,
+     DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TEXT_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWM_BB_BLURREGION,
+@@ -23,7 +20,6 @@ use windows_sys::Win32::Graphics::Gdi::{
+ use windows_sys::Win32::System::Com::{
+     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+ };
+-use windows_sys::Win32::System::Ole::{OleInitialize, RegisterDragDrop};
+ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+     EnableWindow, GetActiveWindow, MapVirtualKeyW, ReleaseCapture, SendInput, ToUnicode, INPUT,
+     INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC,
+@@ -58,8 +54,9 @@ use crate::platform_impl::platform::definitions::{
+ use crate::platform_impl::platform::dpi::{
+     dpi_to_scale_factor, enable_non_client_dpi_scaling, hwnd_dpi,
+ };
+-use crate::platform_impl::platform::drop_handler::FileDropHandler;
+-use crate::platform_impl::platform::event_loop::{self, ActiveEventLoop, DESTROY_MSG_ID};
++use crate::platform_impl::platform::event_loop::{
++    self, ActiveEventLoop, DESTROY_MSG_ID, REGISTER_DRAG_DROP_MSG_ID,
++};
+ use crate::platform_impl::platform::icon::{self, IconType, WinCursor};
+ use crate::platform_impl::platform::ime::ImeContext;
+ use crate::platform_impl::platform::keyboard::KeyEventBuilder;
+@@ -682,6 +679,11 @@ impl Window {
+         });
+     }
+ 
++    #[inline]
++    pub fn register_drag_drop_later(&self) {
++        unsafe { PostMessageW(self.window, REGISTER_DRAG_DROP_MSG_ID.get(), 0, 0) };
++    }
++
+     #[inline]
+     pub fn show_maximized(&self) {
+         let window = self.window;
+@@ -1188,47 +1190,19 @@ impl InitData<'_> {
+     }
+ 
+     unsafe fn create_window_data(&self, win: &Window) -> event_loop::WindowData {
+-        let file_drop_handler = if self.attributes.platform_specific.drag_and_drop {
+-            let ole_init_result = unsafe { OleInitialize(ptr::null_mut()) };
+-            // It is ok if the initialize result is `S_FALSE` because it might happen that
+-            // multiple windows are created on the same thread.
+-            if ole_init_result == OLE_E_WRONGCOMPOBJ {
+-                panic!("OleInitialize failed! Result was: `OLE_E_WRONGCOMPOBJ`");
+-            } else if ole_init_result == RPC_E_CHANGED_MODE {
+-                panic!(
+-                    "OleInitialize failed! Result was: `RPC_E_CHANGED_MODE`. Make sure other \
+-                     crates are not using multithreaded COM library on the same thread or disable \
+-                     drag and drop support."
+-                );
+-            }
+-
+-            let file_drop_runner = self.event_loop.runner_shared.clone();
+-            let file_drop_handler = FileDropHandler::new(
+-                win.window,
+-                Box::new(move |event| {
+-                    if let Ok(e) = event.map_nonuser_event() {
+-                        file_drop_runner.send_event(e)
+-                    }
+-                }),
+-            );
+-
+-            let handler_interface_ptr =
+-                unsafe { &mut (*file_drop_handler.data).interface as *mut _ as *mut c_void };
+-
+-            assert_eq!(unsafe { RegisterDragDrop(win.window, handler_interface_ptr) }, S_OK);
+-            Some(file_drop_handler)
+-        } else {
+-            None
+-        };
+-
+-        event_loop::WindowData {
++        let data = event_loop::WindowData {
+             window_state: win.window_state.clone(),
+             event_loop_runner: self.event_loop.runner_shared.clone(),
+             key_event_builder: KeyEventBuilder::default(),
+-            _file_drop_handler: file_drop_handler,
++            drag_and_drop: self.attributes.platform_specific.drag_and_drop,
++            file_drop_handler: OnceCell::new(),
+             userdata_removed: Cell::new(false),
+             recurse_depth: Cell::new(0),
++        };
++        if !self.attributes.platform_specific.drag_and_drop_later {
++            data.register_drag_drop(win.window);
+         }
++        data
+     }
+ 
+     // Returns a pointer to window user data on success.
