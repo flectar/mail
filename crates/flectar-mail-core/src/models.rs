@@ -5231,6 +5231,10 @@ pub struct Settings {
     /// app themselves.
     #[serde(default = "default_true")]
     pub check_for_updates: bool,
+    /// The address this device gave flectar.com for news about Flectar Mail
+    /// ([`crate::product_news`]), or empty.
+    #[serde(default)]
+    pub news_address: String,
     /// Which incoming mail raises a desktop notification: "important" (mail that
     /// lands in the Important tab, the default and historical behavior), "all"
     /// (every incoming inbox message), or "tabs" (only the tabs named in
@@ -5652,6 +5656,7 @@ impl Default for Settings {
             single_key_shortcuts: true,
             keyboard_shortcuts: std::collections::BTreeMap::new(),
             check_for_updates: true,
+            news_address: String::new(),
             notification_scope: default_notification_scope(),
             notification_tabs: Vec::new(),
             notification_open_in_window: false,

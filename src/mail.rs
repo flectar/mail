@@ -3493,6 +3493,13 @@ impl CoreMailSource {
             .await
     }
 
+    /// Keep the address flectar.com got for news about Flectar Mail, or
+    /// forget it with an empty one.
+    pub async fn set_news_address(&self, address: String) -> Result<(), String> {
+        self.update_settings(move |settings| settings.news_address = address)
+            .await
+    }
+
     pub async fn set_sync_interval_minutes(&self, minutes: i64) -> Result<(), String> {
         self.core
             .set_sync_interval_minutes(minutes)

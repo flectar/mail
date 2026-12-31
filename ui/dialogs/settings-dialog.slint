@@ -18,6 +18,8 @@ import { AppIcon } from "../app-icon.slint";
 import { DefaultEmailApp } from "../default-email-app.slint";
 import { SystemNotifications } from "../system-notifications.slint";
 import { Updates } from "../updates.slint";
+import { ProductNews } from "../product-news.slint";
+import { NewsCard } from "../components/news-card.slint";
 import { WhatsNew } from "../whats-new.slint";
 import { Diagnostics } from "../diagnostics.slint";
 import { AgentAccess } from "../agent-access.slint";
@@ -1419,7 +1421,8 @@ export component SettingsDialog inherits Rectangle {
             : @tr("about version credits contributors license flectar") + " " + @tr("Privacy policy")
                 + (Diagnostics.offered ? " " + @tr("Copy diagnostics") : "")
                 + (root.privacy-consent-withdrawable ? " " + @tr("Withdraw consent…") : "")
-                + (Updates.offered ? " " + @tr("updates new version release download check") : "");
+                + (Updates.offered ? " " + @tr("updates new version release download check") : "")
+                + (ProductNews.offered ? " " + @tr("news newsletter email subscribe unsubscribe") : "");
         return root.settings-search-matches(terms, root.settings-search-query);
     }
 
@@ -5753,6 +5756,13 @@ export component SettingsDialog inherits Rectangle {
                                         }
                                     }
                                 }
+                            }
+
+                            if ProductNews.offered : NewsCard {
+                                fill: root.surface;
+                                edge: root.border-subtle;
+                                compact: root.compact;
+                                open-privacy-policy => { root.open-link(root.privacy-policy-url); }
                             }
 
                             Rectangle {
