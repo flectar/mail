@@ -71,7 +71,7 @@ pub(crate) fn apply(app: &AppWindow, percent: u16) {
     app.global::<ComposeZoom>().set_factor(factor());
     #[cfg(desktop)]
     reader_window::compose_zoom_changed(factor());
-    composer::zoom_changed(factor());
+    composer::zoom_changed();
 }
 
 /// Whether `action` would change anything.

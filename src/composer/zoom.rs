@@ -18,6 +18,7 @@ impl ComposeSession {
         let view = host.view();
         let ui = &view.ui;
         if view.suspended || !ui.get_open() {
+            self.zoomed_away.set(view.suspended);
             return;
         }
         self.take_field_selection();
@@ -72,5 +73,14 @@ impl ComposeSession {
         ui.set_view_stays_at(ui.get_editor_caret_y());
         ui.set_view_stays(true);
         ui.set_cursor_moves(ui.get_cursor_moves().wrapping_add(1));
+    }
+
+    /// The message shows again, at its cursor when the zoom changed meanwhile. The text field
+    /// then hears of its new place.
+    pub(super) fn back_in_sight(&self, host: &HostRef) {
+        if self.zoomed_away.take() {
+            host.ui().set_view_stays(false);
+            self.place_field_cursor();
+        }
     }
 }

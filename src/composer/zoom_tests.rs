@@ -554,6 +554,17 @@ fn the_system_hears_where_the_cursor_is_after_a_zoom() {
         let now = start();
         assert!(near(now, before), "{now:?} {before:?}");
     }
+    // Another window zooms while this one is minimized.
+    writing.session.window_minimized(true);
+    let zoom = writing._setup.app.global::<ComposeZoom>();
+    zoom.invoke_change("zoom-in".into());
+    zoom.invoke_change("zoom-in".into());
+    CURSOR_TOLD.take();
+    writing.session.window_minimized(false);
+    writing.settle();
+    let now = start();
+    assert!(near(now, before), "{now:?} {before:?}");
+    assert!(writing.caret() >= 0.0 && writing.caret() < 700.0);
 }
 
 /// The keyboard is in one of the two, and that one zooms.

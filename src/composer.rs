@@ -222,6 +222,8 @@ pub(super) struct ComposeSession {
     quote_renderer: RefCell<Option<GpuEmailRenderer>>,
     /// The zoom the original was last painted at.
     quote_zoom: Cell<f32>,
+    /// The zoom changed while the window was out of sight.
+    zoomed_away: Cell<bool>,
     /// The original could not be drawn, even as text; it is not tried again
     /// until it changes.
     quote_unavailable: Cell<bool>,
@@ -597,11 +599,12 @@ pub(super) fn appearance_changed(app: &AppWindow) {
 }
 
 /// Messages being written show at another zoom, which the main window has already.
-pub(super) fn zoom_changed(factor: f32) {
+pub(super) fn zoom_changed() {
     let sessions = with_composers(|composers| composers.sessions.borrow().clone());
     for session in sessions.unwrap_or_default() {
         #[cfg(desktop)]
         if let Host::Window(window) = &*session.host.borrow() {
+            let factor = crate::compose_zoom::factor();
             window.global::<ComposeZoom>().set_factor(factor);
         }
         session.zoomed();
@@ -1083,6 +1086,7 @@ pub(super) fn main_window_suspended(suspended: bool) {
                 session.render_quote(&host);
             } else if host.ui().get_open() {
                 session.apply_document(&host);
+                session.back_in_sight(&host);
             }
         }
     });
@@ -1488,6 +1492,7 @@ impl Composers {
             quote: RefCell::default(),
             quote_renderer: RefCell::default(),
             quote_zoom: Cell::new(1.0),
+            zoomed_away: Cell::new(false),
             quote_unavailable: Cell::new(false),
             left_out_quote: RefCell::default(),
             edited_quote: RefCell::default(),
@@ -3380,6 +3385,7 @@ impl ComposeSession {
             self.render_quote(&host);
         } else if host.ui().get_open() {
             self.apply_document(&host);
+            self.back_in_sight(&host);
         }
     }
 

@@ -1333,10 +1333,7 @@ fn a_css_image_keeps_its_table_cell_as_wide_as_an_ordinary_one() {
     );
     for side in ["before", "after"] {
         assert_eq!(
-            cell(
-                &format!("#logo::{side}{{{url}}}"),
-                "<span id='logo'></span>"
-            ),
+            cell(&format!("#logo::{side}{{{url}}}"), "<span id='logo'></span>"),
             ordinary,
             "{side}"
         );
@@ -2094,26 +2091,10 @@ fn limited_images_are_counted_separately_from_failed_images() {
          </body>",
     );
     mixed.render_cpu_if_needed(400, 300, 1.0).unwrap();
-    set_state(
-        &mixed,
-        "https://a.example/limited.png",
-        ResourceState::Limited,
-    );
-    set_state(
-        &mixed,
-        "https://a.example/failed.png",
-        ResourceState::Failed,
-    );
-    set_state(
-        &mixed,
-        "https://a.example/blocked.png",
-        ResourceState::Blocked,
-    );
-    set_state(
-        &mixed,
-        "https://a.example/loading.png",
-        ResourceState::Loading,
-    );
+    set_state(&mixed, "https://a.example/limited.png", ResourceState::Limited);
+    set_state(&mixed, "https://a.example/failed.png", ResourceState::Failed);
+    set_state(&mixed, "https://a.example/blocked.png", ResourceState::Blocked);
+    set_state(&mixed, "https://a.example/loading.png", ResourceState::Loading);
     let mixed_counts = mixed.missing_image_counts();
     assert_eq!(mixed_counts.limited, 1);
     assert_eq!(mixed_counts.failed, 1);
@@ -3750,7 +3731,9 @@ fn a_tall_translucent_image_looks_the_same_on_the_gpu() {
         image::Rgba([x as u8 * 2, wave * 6, 200 - wave * 5, 128])
     });
     let mut bytes = std::io::Cursor::new(Vec::new());
-    image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    image
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
     for scale in [1.0_f32, 1.25, 1.5] {
         let provider = Arc::new(DeferredImages::default());
         let html = "<body style='margin:0;background:#fff'>\
