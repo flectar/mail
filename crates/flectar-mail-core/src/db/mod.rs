@@ -1098,12 +1098,19 @@ fn configured(mut conn: Connection, kind: StoreKind) -> Result<Connection> {
 /// read-only query so presentation state can be applied before the window is
 /// shown without putting database startup or mailbox loading on that path.
 pub(crate) fn startup_presentation(path: &Path) -> StartupPresentation {
-    let Some(value) = startup_settings_value(path) else {
-        return StartupPresentation::default();
+    let value = match startup_settings_value(path) {
+        Ok(Some(value)) => value,
+        saved => {
+            return StartupPresentation {
+                read: saved.is_ok(),
+                ..Default::default()
+            };
+        }
     };
     let mut background = BackgroundSettings::default();
     background.restore(&value);
     StartupPresentation {
+        read: true,
         workspace_list_pane_width: value
             .get("workspaceListPaneWidth")
             .and_then(serde_json::Value::as_i64)
@@ -1137,13 +1144,11 @@ pub(crate) fn startup_presentation(path: &Path) -> StartupPresentation {
     }
 }
 
-fn startup_settings_value(path: &Path) -> Option<serde_json::Value> {
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-    conn.busy_timeout(std::time::Duration::ZERO).ok()?;
-    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
-        .ok()?;
-    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)
-        .ok()?;
+fn startup_settings_value(path: &Path) -> rusqlite::Result<Option<serde_json::Value>> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.busy_timeout(std::time::Duration::ZERO)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
 
     let json = conn
         .query_row(
@@ -1151,9 +1156,8 @@ fn startup_settings_value(path: &Path) -> Option<serde_json::Value> {
             [],
             |row| row.get::<_, String>(0),
         )
-        .optional()
-        .ok()??;
-    serde_json::from_str::<serde_json::Value>(&json).ok()
+        .optional()?;
+    Ok(json.and_then(|json| serde_json::from_str(&json).ok()))
 }
 
 /// A read-only connection of its own to the store at `path`. Everything read
@@ -2989,13 +2993,18 @@ mod startup_preference_tests {
         let temp = tempfile::tempdir().unwrap();
         let missing = startup_presentation(&temp.path().join("missing.db"));
         assert_eq!(missing.workspace_list_pane_width, None);
-        assert!(missing.settings.is_none());
+        assert!(!missing.read && missing.settings.is_none());
 
         let path = temp.path().join("mail.db");
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch(
-            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             INSERT INTO app_settings (key, value)
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+        )
+        .unwrap();
+        let unset = startup_presentation(&path);
+        assert!(unset.read && unset.settings.is_none());
+        conn.execute_batch(
+            "INSERT INTO app_settings (key, value)
              VALUES ('settings', '{\"workspaceListPaneWidth\": 120}');",
         )
         .unwrap();

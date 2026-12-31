@@ -78,10 +78,10 @@ impl SavedStart {
 
     /// The saved settings. Ask for them once this process is the one to use
     /// the profile: one that was closing may have written until then, or kept
-    /// the thread from reading them. A first start has none and looks twice.
+    /// the thread from reading them. A first start has no store and looks twice.
     pub(crate) fn settings(&mut self) -> StartupPresentation {
         if let Ok((written, saved)) = self.settings.recv()
-            && saved.settings.is_some()
+            && saved.read
             && written == Written::now(&self.paths)
         {
             return saved;
@@ -245,7 +245,7 @@ mod tests {
                 Written::now(&paths),
                 StartupPresentation {
                     window_frame: Some("integrated".into()),
-                    settings: Some(Default::default()),
+                    read: true,
                     ..Default::default()
                 },
             ))
@@ -282,6 +282,33 @@ mod tests {
         };
         assert_eq!(start.settings().grouping, MailGrouping::Conversations);
         assert!(list(start.list(LONG)).snapshot.is_some());
+    }
+
+    /// The store has no settings until somebody changes one, which is nothing
+    /// to look for twice.
+    #[test]
+    fn a_store_without_settings_is_read_once() {
+        let (_folder, paths) = profile();
+        write_saved_list(&paths, MailGrouping::Conversations);
+        let (settings_tx, settings) = channel();
+        let unset = StartupPresentation {
+            read: true,
+            ..Default::default()
+        };
+        settings_tx.send((Written::now(&paths), unset)).unwrap();
+        let (list_tx, first_list) = channel();
+        let marked = SavedList {
+            broken: true,
+            ..Default::default()
+        };
+        list_tx.send(marked).unwrap();
+        let mut start = SavedStart {
+            paths,
+            settings,
+            list: first_list,
+        };
+        start.settings();
+        assert!(list(start.list(LONG)).broken, "the list read first");
     }
 
     #[test]

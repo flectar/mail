@@ -5566,6 +5566,9 @@ pub fn normalized_window_frame(frame: &str) -> &'static str {
 /// Presentation preferences read before the main window is first shown.
 #[derive(Debug, Default, Clone)]
 pub struct StartupPresentation {
+    /// Whether the store was read. Until somebody changes a setting it has
+    /// none, and the other fields are the defaults.
+    pub read: bool,
     pub workspace_list_pane_width: Option<i64>,
     pub workspace_sidebar_width: Option<i64>,
     pub window_frame: Option<String>,
