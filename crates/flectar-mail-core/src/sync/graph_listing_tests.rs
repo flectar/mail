@@ -4,6 +4,9 @@ use super::*;
 use std::sync::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[path = "graph_ahead_tests.rs"]
+mod ahead_tests;
+
 const GRAPH_ORIGIN: &str = "https://graph.microsoft.com";
 /// The messages in a page, of which a pass reads four.
 const PAGE: usize = 5;
@@ -77,6 +80,10 @@ struct State {
     page_takes: Duration,
     links: usize,
     requests: Vec<String>,
+    /// Texts get no answer until a test sends one.
+    hold_texts: bool,
+    /// The messages whose texts wait for that.
+    held: Vec<(String, tokio::net::TcpStream)>,
 }
 
 impl State {
@@ -386,6 +393,14 @@ impl Server {
                 };
                 let ((status, body), takes) = {
                     let mut state = answers.lock().unwrap();
+                    let text = path.strip_prefix("/v1.0/me/messages/");
+                    if let Some(id) = text.and_then(|id| id.strip_suffix("/$value"))
+                        && state.hold_texts
+                    {
+                        state.requests.push(path.clone());
+                        state.held.push((id.to_owned(), stream));
+                        continue;
+                    }
                     let parts = body["requests"].as_array().into_iter().flatten();
                     let parts = parts.map(|part| part["url"].as_str().unwrap().to_owned());
                     let mut call = parts.collect::<Vec<_>>();
