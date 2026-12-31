@@ -995,7 +995,7 @@ pub(super) fn render_current(
         // message, header and body, until then, and both change in the same
         // frame. A newer render drops the wait, so messages passed on the way
         // are never shown. A new list has no highlight to show before, and
-        // shows together with its message.
+        // shows together with its message, or at a start right before it.
         let generation = next_reader_generation();
         let waiting = OPENING.take();
         let opening = if selection_changed {
@@ -1039,23 +1039,35 @@ pub(super) fn render_current(
                 Ok(())
             }
         };
+        let body_read = !using_core || conversation_read(&state.borrow(), email_id);
+        // At a start the list shows before its message is read. The reader is
+        // still empty then, so nothing old stays beside the list meanwhile.
+        let waits_for_body =
+            new_list && AFTER_SAVED_LIST.take() && !body_read && !app.get_has_selected();
         if let Some(opening) = opening
             && !opening.highlighted
-            && !new_list
+            && (!new_list || waits_for_body)
             && crate::next_frame::is_reported()
             && shows_message_beside_list(app)
         {
-            let body_read = !using_core || conversation_read(&state.borrow(), email_id);
             if !body_read {
                 app.global::<EmailReader>().invoke_ensure_body(email_id);
             }
-            OPENING.set(Some(opening));
-            crate::window_chrome::draw_press_at_once(app.window());
             let show = move || {
                 if let Err(error) = show() {
                     tracing::warn!(%error, "a message could not be shown");
                 }
             };
+            if waits_for_body {
+                OPENING.set(Some(Opening {
+                    highlighted: true,
+                    ..opening
+                }));
+                Timer::single_shot(BODY_WAIT, show);
+                return Ok(());
+            }
+            OPENING.set(Some(opening));
+            crate::window_chrome::draw_press_at_once(app.window());
             let app = app.as_weak();
             crate::next_frame::after_next_frame(move || {
                 if READER_GENERATION.get() != generation {
@@ -1149,6 +1161,14 @@ thread_local! {
     static READER_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The newly selected message the reader doesn't show yet, if any.
     static OPENING: std::cell::Cell<Option<Opening>> = const { std::cell::Cell::new(None) };
+    /// Whether the window still shows the list the last run saved.
+    static AFTER_SAVED_LIST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Called at a start once the list the last run saved is in the window: the
+/// next list takes its place, and shows right before its message is read.
+pub(super) fn saved_list_shows() {
+    AFTER_SAVED_LIST.set(true);
 }
 
 /// How long a newly selected message waits for its body once its row is
