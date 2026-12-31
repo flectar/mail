@@ -944,6 +944,29 @@ pub fn events_with_open_occurrences(conn: &Connection, account_id: i64) -> Resul
     Ok(events)
 }
 
+/// The event at `href` in the calendar `calendar_id` and its iCalendar UID,
+/// when a change of an occurrence of it is waiting or failed for good and no
+/// other change of it is.
+pub fn event_with_open_occurrences_at(
+    conn: &Connection,
+    calendar_id: i64,
+    href: &str,
+) -> Result<Option<(i64, String)>> {
+    Ok(conn
+        .query_row(
+            "SELECT e.id, e.ical_uid FROM calendar_events e
+             WHERE e.calendar_id = ?1 AND e.caldav_href = ?2 AND e.dirty = 0 AND e.deleted = 0
+               AND EXISTS (
+                   SELECT 1 FROM pending_actions a
+                   WHERE a.account_id = e.account_id AND a.kind = 'cal_occurrence'
+                     AND a.state IN ('pending', 'inflight', 'failed')
+                     AND json_extract(a.payload, '$.eventId') = e.id)",
+            params![calendar_id, href],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?)
+}
+
 /// The payloads of the account's changes to occurrences still to reach the
 /// server, waiting or being tried, oldest first.
 pub fn waiting_occurrences(conn: &Connection, account_id: i64) -> Result<Vec<serde_json::Value>> {

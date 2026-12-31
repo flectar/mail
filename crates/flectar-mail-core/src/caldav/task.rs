@@ -3393,7 +3393,7 @@ mod tests {
 
     /// A date deleted here is left out of the copy here at once, which says
     /// nothing of the server's: the deletion goes up, and only one whose date
-    /// the server cancelled on its own ends without it.
+    /// the server left out or cancelled on its own ends without it.
     #[tokio::test]
     async fn a_date_deleted_here_goes_up_in_the_next_cycle() {
         const LEFT_OUT: &str = "EXDATE:20270802T090000Z";
@@ -3412,12 +3412,18 @@ mod tests {
                 false,
                 (1, &[LEFT_OUT, "SUMMARY:Renamed"][..]),
             ),
-            // It leaves the date out there too, and stays as it is.
+            // It leaves the date out there too.
             (
                 Some((count, "RRULE:FREQ=DAILY;COUNT=5\r\nEXDATE:20270802T090000Z")),
                 None,
                 false,
-                (1, &[LEFT_OUT][..]),
+                (0, &[][..]),
+            ),
+            (
+                Some((count, "RRULE:FREQ=DAILY;COUNT=5\r\nEXDATE:20270802T090000Z")),
+                None,
+                true,
+                (0, &[][..]),
             ),
             // The date was cancelled there.
             (
@@ -3450,9 +3456,6 @@ mod tests {
             assert_eq!(puts.len(), sent, "{case} {puts:?}");
             for part in holds {
                 assert_eq!(puts[0].matches(part).count(), 1, "{case} {puts:?}");
-            }
-            if there.is_some_and(|(from, _)| from == count) {
-                assert!(!puts[0].contains("SEQUENCE"), "{puts:?}");
             }
             let stays = failed && there.is_none();
             assert_eq!(state, if stays { "failed" } else { "done" }, "{case}");
