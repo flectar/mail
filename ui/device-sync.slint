@@ -1175,7 +1175,7 @@ export component RedeemCodeDialog inherits SyncModal {
     redeem-answers := FormAnswers {
         above: 14px;
         below: 22px;
-        button-height: LayoutMetrics.small-control-height;
+        button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
         cancel-label: root.redeemed ? "" : @tr("Cancel");
         cancel-room: 110px;
         confirm-label: root.redeemed ? @tr("Done") : @tr("Redeem");
@@ -1272,7 +1272,7 @@ export component RecoveryWordsDialog inherits SyncModal {
     saved-answers := FormAnswers {
         above: 14px;
         below: 22px;
-        button-height: LayoutMetrics.small-control-height;
+        button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
         confirm-label: @tr("I saved it");
         confirm-room: 130px;
         confirmed => { root.done(); }
@@ -1378,18 +1378,13 @@ export component InviteDeviceDialog inherits SyncModal {
         qr-measure := Button { visible: false; width: self.content-width; text: @tr("Show QR code"); }
         code-measure := Button { visible: false; width: self.content-width; text: @tr("Use a code"); }
         ways := ButtonPair {
-            property <string> other-way: root.with-code ? @tr("Show QR code") : @tr("Use a code");
             compact: true;
             button-height: LayoutMetrics.small-control-height;
-            first: { text: SyncUi.can-scan ? @tr("Scan QR code") : self.other-way, enabled: !SyncUi.can-scan || !SyncUi.busy };
-            second: { text: SyncUi.can-scan && SyncUi.qr-pairing ? self.other-way : "", enabled: true, least: parent.other-width };
+            first: { text: SyncUi.can-scan ? @tr("Scan QR code") : "", enabled: !SyncUi.busy };
+            second: { text: !SyncUi.qr-pairing ? "" : root.with-code ? @tr("Show QR code") : @tr("Use a code"), enabled: true, least: parent.other-width };
             first-clicked => {
-                if SyncUi.can-scan {
-                    root.with-code = false;
-                    SyncUi.scan();
-                } else {
-                    self.second-clicked();
-                }
+                root.with-code = false;
+                SyncUi.scan();
             }
             second-clicked => {
                 root.with-code = !root.with-code;
@@ -1406,7 +1401,7 @@ export component InviteDeviceDialog inherits SyncModal {
         below: 22px;
         has-others: !root.compact && SyncUi.pairing-stage == "code" && (SyncUi.can-scan || SyncUi.qr-pairing);
         others-beside: true;
-        button-height: LayoutMetrics.small-control-height;
+        button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
         cancel-label: self.asked ? @tr("Decline") : self.added ? "" : root.ended ? @tr("Close") : @tr("Cancel");
         cancel-room: 110px;
         confirm-label: self.asked ? @tr("Add device") : self.added ? @tr("Close") : self.scans-again ? @tr("Scan QR code") : "";
@@ -1626,7 +1621,7 @@ export component JoinDeviceDialog inherits SyncModal {
 
         above: 14px;
         below: 22px;
-        button-height: LayoutMetrics.small-control-height;
+        button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
         cancel-label: self.joined ? "" : @tr("Cancel");
         cancel-room: 110px;
         confirm-label: self.joined ? @tr("Done") : self.asks-code || self.asks-words ? @tr("Connect") : root.scans-again ? @tr("Scan QR code") : "";

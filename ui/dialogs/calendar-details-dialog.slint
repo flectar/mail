@@ -352,7 +352,8 @@ component AnswerField inherits VerticalLayout {
         font-weight: 700;
         letter-spacing: 0.4px;
     }
-    if root.pending == "" : HorizontalLayout {
+    // Buttons that don't fit side by side wrap onto the next line.
+    if root.pending == "" : FlexboxLayout {
         spacing: 8px;
         alignment: start;
         for choice in [
@@ -361,7 +362,7 @@ component AnswerField inherits VerticalLayout {
             { answer: "DECLINED", response: "declined", label: @tr("Decline") },
         ] : Button {
             height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
-            width: max(88px, self.content-width);
+            min-width: max(88px, self.content-width);
             text: choice.label;
             checkable: true;
             selected: root.my-answer == choice.answer;

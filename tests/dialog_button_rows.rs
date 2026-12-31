@@ -11,7 +11,7 @@ use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use slint::{ComponentHandle, LogicalPosition, Rgb8Pixel, SharedString};
+use slint::{ComponentHandle, LogicalPosition, ModelRc, Rgb8Pixel, SharedString};
 use std::{
     cell::{Cell, RefCell},
     ops::ControlFlow,
@@ -29,7 +29,8 @@ macro_rules! look {
                 import { AiSummary, SummaryCard } from "../ui/ai-summary.slint";
                 import { CalendarDetailsDialog } from "../ui/dialogs/calendar-details-dialog.slint";
                 import { AccountImport, ImportDialog } from "../ui/dialogs/import-dialog.slint";
-                export { AccountImport, AiSummary }
+                import { InviteDeviceDialog, JoinDeviceDialog, RecoveryWordsDialog, RedeemCodeDialog, SyncUi } from "../ui/device-sync.slint";
+                export { AccountImport, AiSummary, SyncUi }
 
                 export component Phone inherits Window {
                     in property <string> page;
@@ -52,6 +53,26 @@ macro_rules! look {
                         SummaryCard { compact: true; }
                     }
                     if root.page == "import" : ImportDialog {
+                        width: parent.width;
+                        height: parent.height;
+                        compact: true;
+                    }
+                    if root.page == "sync" : RecoveryWordsDialog {
+                        width: parent.width;
+                        height: parent.height;
+                        compact: true;
+                    }
+                    if root.page == "sync" : InviteDeviceDialog {
+                        width: parent.width;
+                        height: parent.height;
+                        compact: true;
+                    }
+                    if root.page == "sync" : JoinDeviceDialog {
+                        width: parent.width;
+                        height: parent.height;
+                        compact: true;
+                    }
+                    if root.page == "sync" : RedeemCodeDialog {
                         width: parent.width;
                         height: parent.height;
                         compact: true;
@@ -213,6 +234,8 @@ fn rows_of_buttons_fit_a_phone_at_the_largest_text() {
 
             // The answer for one date or the whole series, and neither.
             ui.set_page("calendar".into());
+            let row = ["Accept", "Maybe", "Decline"];
+            wrong.extend(misplaced(&window, &ui, look, (320, 24.0), &row));
             draw(&window, 390);
             for (choice, answered) in [
                 ("Cancel", ""),
@@ -398,4 +421,44 @@ fn a_double_tap_on_import_does_not_stop_it() {
     }
     check!(windows);
     check!(flectar);
+}
+
+#[test]
+fn the_sync_dialogs_end_in_buttons_tall_enough_for_a_finger() {
+    let window = headless();
+    let mut low = Vec::new();
+    macro_rules! check {
+        ($look:ident) => {
+            let ui = $look::Phone::new().unwrap();
+            ui.show().unwrap();
+            let sync = ui.global::<$look::SyncUi>();
+            ui.set_page("sync".into());
+            for (dialog, labels) in [
+                ("words", &["I saved it"][..]),
+                ("invite", &["Cancel"]),
+                ("join", &["Cancel"]),
+                ("redeem", &["Cancel", "Redeem"]),
+            ] {
+                let words: &[SharedString] = &["apple".into()];
+                let shown = if dialog == "words" { words } else { &[] };
+                sync.set_recovery_words(ModelRc::from(shown));
+                sync.set_dialog(dialog.into());
+                sync.set_pairing_stage(if dialog == "invite" { "code" } else { "" }.into());
+                draw(&window, 390);
+                for label in labels {
+                    let button =
+                        button(&ui, label).unwrap_or_else(|| panic!("{label} of {dialog} shows"));
+                    let height = place(&button).height();
+                    if height < TOUCH_TARGET {
+                        let look = stringify!($look);
+                        low.push(format!("{label} of {dialog}, {look}, is {height} tall"));
+                    }
+                }
+            }
+            ui.hide().unwrap();
+        };
+    }
+    check!(windows);
+    check!(flectar);
+    assert!(low.is_empty(), "{}", low.join("\n"));
 }
