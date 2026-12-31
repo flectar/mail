@@ -99,6 +99,30 @@ async fn a_look_at_an_inbox_without_news_is_one_request() {
     assert!(at_this_moment(f.has("new")).await);
 }
 
+/// The question alone tells, with the place that the pass before kept. A pass
+/// brings what came.
+#[tokio::test]
+async fn an_inbox_without_news_takes_no_pass() {
+    let (server, mut f) = Server::start(3).await;
+    assert!(!inbox_is_quiet(&mut f.session).await.unwrap());
+    f.until_the_end().await;
+    f.pass().await;
+    let before = server.requests();
+    let stored = states(&f).await;
+    for _ in 0..3 {
+        assert!(inbox_is_quiet(&mut f.session).await.unwrap());
+    }
+    assert_eq!(asked_since(&server, before), [INBOX_PAGE; 3]);
+    assert_eq!(states(&f).await, stored);
+    server.arrive("new");
+    for _ in 0..2 {
+        assert!(!inbox_is_quiet(&mut f.session).await.unwrap());
+    }
+    f.pass().await;
+    assert!(f.has("new").await);
+    assert!(inbox_is_quiet(&mut f.session).await.unwrap());
+}
+
 /// A server that keeps only its last answer's link is still asked with that
 /// one, so the Inbox isn't listed again.
 #[tokio::test]

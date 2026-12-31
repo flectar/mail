@@ -807,6 +807,25 @@ async fn actor(
                 }
                 // The account shows no check then.
                 Wake::Inbox => {
+                    let started = now_ms();
+                    if let Some(session) = &mut connected
+                        && inbox_synced >= ctx.sync_baseline.of(config.id)
+                    {
+                        let quiet = inbox_is_quiet(session);
+                        match large_step(progress::watched(config.id, quiet)).await {
+                            Ok(true) => {
+                                ctx.pace.account(config.id).reached();
+                                inbox_synced = started;
+                                look.plan(due);
+                                continue;
+                            }
+                            Ok(false) => {}
+                            // The pass waits first if the server asked to.
+                            Err(error) => {
+                                note_limit(&ctx, config.id, &error);
+                            }
+                        }
+                    }
                     let known = connected.as_ref().and_then(|on| on.folders.as_ref());
                     let inbox = known.and_then(WellKnown::inbox);
                     older = inbox.is_some();
@@ -1411,6 +1430,38 @@ async fn inbox_first(
         Err(error) if only_this_failed(&error).is_some() => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// Whether the Inbox has no changes since the server's last answer, which this
+/// asks without a look at the database. A pass reads those that there are, and
+/// has to say so too before the first question of a session.
+async fn inbox_is_quiet(session: &mut Session) -> Result<bool> {
+    let inbox = session.folders.as_ref().and_then(WellKnown::inbox);
+    let (Mailbox::Graph(graph), Some(inbox)) = (&session.client, inbox) else {
+        return Ok(false);
+    };
+    let mut rounds = session.rounds.values_mut();
+    // Only the Inbox's round keeps one.
+    let Some(round) = rounds.find(|round| round.newest.is_some()) else {
+        return Ok(false);
+    };
+    let Some((_, newest)) = round
+        .newest
+        .as_mut()
+        .filter(|_| round.settled && !round.open)
+    else {
+        return Ok(false);
+    };
+    progress::at("looking for new mail", None);
+    let answer = graph.messages(&inbox, Some(newest), false).await?;
+    let Delta::Page(answer) = answer else {
+        return Ok(false);
+    };
+    let quiet = answer.page.last && answer.page.changes.is_empty() && answer.left_out.is_empty();
+    if quiet {
+        *newest = answer.page.state;
+    }
+    Ok(quiet)
 }
 
 /// The ids of the account's well-known folders, which a session asks its
@@ -2091,6 +2142,11 @@ async fn sync_items(
                 }
                 round.end();
                 read.current = true;
+                if before_tree {
+                    // The next look at the Inbox goes on from here.
+                    let stored = folder.item_state.clone();
+                    round.newest = stored.map(|state| (state.clone(), state));
+                }
                 if !round.settled && before_tree {
                     // Those can be in a folder that isn't known.
                     let folder_id = folder.id;
