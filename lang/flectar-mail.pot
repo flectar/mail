@@ -15171,10 +15171,6 @@ msgid "https://contacts.example.com/"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Edit mail account"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
 #: ui/views/onboarding-view.slint
 msgid "Connect a mail account"
 msgstr ""
