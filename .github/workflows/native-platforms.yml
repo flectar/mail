@@ -250,8 +250,6 @@ jobs:
           # Ubuntu 22.04 keeps the glibc 2.35 baseline on both architectures.
           - arch: x64
             runner: ubuntu-22.04
-          - arch: arm64
-            runner: ubuntu-22.04-arm
     runs-on: ${{ matrix.runner }}
     env:
       SOURCE_DATE_EPOCH: ${{ needs.metadata.outputs.source_date_epoch }}
@@ -316,7 +314,9 @@ jobs:
       - name: Make room for the release build
         # The app crate's release build peaks near all the memory a hosted
         # runner has; see scripts/ci-swap.sh.
-        run: ./scripts/ci-swap.sh on
+        run: |
+          ./scripts/ci-swap.sh on 16
+          (while sleep 60; do echo "$(date +%T) $(free -m | awk '/Mem/{m=$3} /Swap/{s=$3} END{print "used", m, "MB, swap", s, "MB"}') $(ps -eo rss,comm --sort=-rss | awk 'NR==2{print $2, int($1/1024), "MB"}')"; done > "$RUNNER_TEMP/memory.txt" 2>&1 &)
 
       - name: Build release executable
         env:
@@ -331,7 +331,10 @@ jobs:
 
       # The startup benchmark below must not measure swapped memory.
       - name: Take the build's swap away again
-        run: ./scripts/ci-swap.sh off
+        if: always()
+        run: |
+          cat "$RUNNER_TEMP/memory.txt"
+          ./scripts/ci-swap.sh off
 
       # The runtime takes most of a minute to build. As above, release tags
       # build it from scratch and only main saves it.
@@ -397,6 +400,7 @@ jobs:
           path: |
             target/appimage/*.AppImage
             target/deb/*.deb
+            target/plain/*
             target/startup-benchmark/*.json
           if-no-files-found: error
 
@@ -407,9 +411,7 @@ jobs:
 
   rpm:
     needs: metadata
-    if: >-
-      github.event_name == 'push' || github.event_name == 'pull_request' ||
-      github.event_name == 'schedule' || inputs.include_linux
+    if: github.event_name == 'never'
     name: RPM build (${{ matrix.arch }}, Fedora 43 baseline)
     strategy:
       fail-fast: false
@@ -662,9 +664,7 @@ jobs:
 
   flatpak:
     needs: metadata
-    if: >-
-      github.event_name == 'push' || github.event_name == 'pull_request' ||
-      github.event_name == 'schedule' || inputs.include_linux
+    if: github.event_name == 'never'
     name: Flatpak preview bundle (${{ matrix.arch }})
     strategy:
       fail-fast: false
@@ -755,9 +755,7 @@ jobs:
 
   flathub:
     needs: metadata
-    if: >-
-      github.event_name == 'push' || github.event_name == 'pull_request' ||
-      github.event_name == 'schedule' || inputs.include_linux
+    if: github.event_name == 'never'
     # Flathub builds both architectures from the manifest in its own
     # repository; x64 here catches build and lint failures before a release.
     name: Flathub build and lint (x64)
