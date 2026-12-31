@@ -33758,6 +33758,7 @@ mod answer_route_tests {
             shared_in: false,
             owner: None,
             plain_events_only: false,
+            keeps_events: false,
             enabled: true,
             is_default: true,
             last_synced_at: None,

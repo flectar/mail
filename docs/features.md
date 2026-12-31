@@ -1259,6 +1259,8 @@ calendar shared with you without its owner's mail, only their server tells the
 guests, and a change it can't tell them of isn't saved. When you delete a
 meeting that isn't over, its guests hear of it from a calendar server that sends
 invitations for you. The question before it says if they will.
+A CalDAV server can let you change events and not remove them. **Delete** isn't
+offered there.
 The event editor includes a title, location, categories, an all-day switch,
 start and end date/time pickers, reminders and a formatted description.
 Separate categories with semicolons, or choose a suggestion from the selected

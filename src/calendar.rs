@@ -1817,6 +1817,7 @@ mod tests {
             color: None,
             color_here: false,
             read_only: false,
+            keeps_events: false,
             shared_in: false,
             owner: None,
             plain_events_only: false,
