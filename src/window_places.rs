@@ -201,14 +201,18 @@ pub(crate) fn restore<C: ComponentHandle + 'static>(kind: Kind, component: &C) {
     {
         set_position(window, x, y);
     }
-    // A window created maximized comes up wrong: on Windows winit shows it at
-    // once, before its first frame, and keeps the frame it made for the size
-    // as the one it is restored to, which is too tall for a window that draws
-    // its own title bar, and X11 window managers leave a window that isn't
-    // mapped yet as it is. It is maximized once it is shown instead, as a
-    // window back from the tray is.
+    // On Linux the window comes up maximized, so that it is laid out once and
+    // no smaller one shows first. One created so elsewhere comes up wrong: on
+    // Windows winit shows it at once, before its first frame, and keeps the
+    // frame it made for the size as the one it is restored to, which is too
+    // tall for a window that draws its own title bar. There it is maximized
+    // once it is shown instead, as a window back from the tray is.
     if place.maximized {
-        places.windows(kind).maximize_when_shown.set(true);
+        if cfg!(linux_desktop) {
+            window.set_maximized(true);
+        } else {
+            places.windows(kind).maximize_when_shown.set(true);
+        }
     }
 }
 
@@ -498,6 +502,45 @@ mod tests {
             assert_eq!(*read.borrow(), vec![2; turn]);
             assert_eq!(windows.each_ref().map(Rc::weak_count), [0, 0]);
         }
+    }
+
+    /// A window that was maximized knows so before it shows where the platform
+    /// can open it like that, and otherwise once it is there. Either way it
+    /// keeps the size it is restored to.
+    #[test]
+    fn a_maximized_window_opens_as_one() {
+        let shown = slint::platform::software_renderer::MinimalSoftwareWindow::new(
+            slint::platform::software_renderer::RepaintBufferType::NewBuffer,
+        );
+        slint::platform::set_platform(Box::new(crate::mail_window_tests::Headless(shown))).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let place = Place {
+            width: 900.0,
+            height: 700.0,
+            position: None,
+            maximized: true,
+        };
+        let saved = Saved {
+            reader: Some(place),
+            ..Saved::default()
+        };
+        write_file(&dir.path().join(FILE_NAME), &saved).unwrap();
+        install(dir.path(), runtime.handle());
+
+        let reader = crate::ReaderWindow::new().unwrap();
+        restore(Kind::Reader, &reader);
+        let window = reader.window();
+        let later = places().unwrap().reader.maximize_when_shown.get();
+        assert_ne!(window.is_maximized(), later);
+        assert_eq!(window.is_maximized(), cfg!(linux_desktop));
+
+        let mut followed = place;
+        followed.follow(&WindowState {
+            maximized: true,
+            ..WindowState::read(Kind::Reader, window)
+        });
+        assert_eq!(followed, place);
     }
 
     /// A maximized or full screen window keeps the size and position it is

@@ -18,6 +18,14 @@ impl AaRect {
         AaRect { x, y, width, height }
     }
 
+    /// The size of the part that both have, if there is one.
+    pub fn overlapping_size(&self, other: &Self) -> Option<(u32, u32)> {
+        let width = (self.x + self.width).min(other.x + other.width) - self.x.max(other.x);
+        let height = (self.y + self.height).min(other.y + other.height) - self.y.max(other.y);
+        let size = (width.try_into().ok()?, height.try_into().ok()?);
+        (size.0 > 0 && size.1 > 0).then_some(size)
+    }
+
     pub fn contains_point(&self, x: i64, y: i64) -> bool {
         x >= self.x && x <= self.x + self.width && y >= self.y && y <= self.y + self.height
     }
@@ -104,6 +112,21 @@ impl XConnection {
         window: xproto::Window,
     ) -> Result<xproto::GetGeometryReply, X11Error> {
         self.xcb_connection().get_geometry(window)?.reply().map_err(Into::into)
+    }
+
+    /// The part of the first desktop that no panel covers.
+    pub fn work_area(&self, root: xproto::Window) -> Option<AaRect> {
+        let areas: Vec<u32> = self
+            .get_property(
+                root,
+                self.atoms()[_NET_WORKAREA],
+                xproto::Atom::from(xproto::AtomEnum::CARDINAL),
+            )
+            .ok()?;
+        let &[x, y, width, height, ..] = &areas[..] else {
+            return None;
+        };
+        Some(AaRect::new((x as i32, y as i32), (width, height)))
     }
 
     fn get_frame_extents(&self, window: xproto::Window) -> Option<FrameExtents> {

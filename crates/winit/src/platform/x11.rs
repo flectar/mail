@@ -141,12 +141,24 @@ pub trait WindowExtX11 {
     /// What the X server fills parts of the window with that nothing was drawn into yet, as
     /// premultiplied ARGB, or `None` to leave there what was on the screen before.
     fn set_background(&self, background: Option<u32>);
+
+    /// The size a window that is made maximized probably gets once it shows, as long as the
+    /// window manager puts no frame around it.
+    fn maximized_size(&self) -> Option<crate::dpi::PhysicalSize<u32>>;
 }
 
 impl WindowExtX11 for Window {
     fn set_background(&self, background: Option<u32>) {
         if let crate::platform_impl::Window::X(window) = &self.window {
             window.set_background(background);
+        }
+    }
+
+    fn maximized_size(&self) -> Option<crate::dpi::PhysicalSize<u32>> {
+        match &self.window {
+            crate::platform_impl::Window::X(window) => window.maximized_size(),
+            #[allow(unreachable_patterns)]
+            _ => None,
         }
     }
 }
