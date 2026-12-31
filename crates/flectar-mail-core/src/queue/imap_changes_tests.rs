@@ -773,6 +773,32 @@ async fn a_deletion_of_mail_taken_out_since_ends_quietly() {
     }
 }
 
+/// Without UIDPLUS the server can't delete single messages. The user hears
+/// so, and the message stays in Trash (#2158).
+#[tokio::test]
+async fn a_server_that_deletes_no_single_message_is_named_as_the_reason() {
+    use crate::events::{ChangeFailure, CoreEvent};
+    let ways = Ways {
+        tells_uids: true,
+        ..Default::default()
+    };
+    let mut world = World::new(1..=1, ways).await;
+    world.perform(ActionKind::Trash, 1..=1).await;
+    world.run().await;
+    world.server.now(|ways| ways.capabilities = "IMAP4rev1");
+    let mut events = world.core.bus.subscribe();
+    let deletions = world.perform(ActionKind::DeletePermanently, [1]).await;
+    world.run().await;
+    let mut told = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let CoreEvent::ChangeFailed { action_id, why } = event {
+            told.push((action_id, why));
+        }
+    }
+    assert_eq!(told, [(deletions[0], ChangeFailure::NotSingly)]);
+    assert_eq!(world.mail_in("Trash"), [1]);
+}
+
 /// A deletion of a whole conversation can have waited since a version that
 /// queued one for its mail in Junk too (#1793).
 #[tokio::test]

@@ -3229,6 +3229,12 @@ msgid ""
 msgstr ""
 
 #: ui/app.slint
+msgid ""
+"The mail wasn't deleted, because the mail server can't delete single "
+"messages. Empty Trash to delete everything in it."
+msgstr ""
+
+#: ui/app.slint
 msgid "Message action failed: {}"
 msgstr ""
 

@@ -35,6 +35,9 @@ pub(super) fn failed(error: &CoreError, undoes: bool) -> ChangeFailure {
                 words => said(words),
             }
         }
+        CoreError::Imap(reason) if reason.starts_with(crate::imap::NO_SAFE_DELETION) => {
+            ChangeFailure::NotSingly
+        }
         CoreError::Imap(reason) if super::is_connection_failure(reason) => {
             ChangeFailure::Unanswered
         }
@@ -85,10 +88,8 @@ mod tests {
             assert_eq!(imap(unsaid), ChangeFailure::Unsaid, "{unsaid}");
         }
         assert_eq!(
-            told(CoreError::Imap(
-                "this IMAP server does not support safe permanent deletion".into()
-            )),
-            ChangeFailure::Unsaid
+            told(crate::imap::no_safe_deletion()),
+            ChangeFailure::NotSingly
         );
 
         let jmap = |reason: &str| told(CoreError::JmapRefused(reason.into()));

@@ -2766,8 +2766,7 @@ pub async fn uid_delete_permanently(session: &mut Session, uid: u32) -> Result<(
         if uid == 0 {
             return Err(CoreError::Imap("IMAP UID must be greater than zero".into()));
         }
-        let capabilities = session.capabilities().await.map_err(command_error)?;
-        if !capabilities.has_str("UIDPLUS") {
+        if !capabilities_inner(session).await?.uidplus {
             return Err(no_safe_deletion());
         }
         store_flag_inner(session, uid, "\\Deleted", true).await?;
