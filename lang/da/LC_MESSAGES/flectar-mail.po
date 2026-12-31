@@ -4769,9 +4769,9 @@ msgctxt "a stored file's details, before the properties its server keeps"
 msgid "WebDAV properties:"
 msgstr "WebDAV-egenskaber:"
 
-#: ui/app.slint ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/tray.slint
-#: ui/views/onboarding-view.slint
+#: ui/app.slint ui/components/news-card.slint
+#: ui/components/workspace-navigation.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint ui/tray.slint ui/views/onboarding-view.slint
 msgid "Flectar Mail"
 msgstr "Flectar Mail"
 
@@ -6012,9 +6012,10 @@ msgstr ""
 "den sidste besked."
 
 #: ui/components/account-mail-preferences.slint
-#: ui/components/gmail-app-password.slint ui/dialogs/settings-dialog.slint
-#: ui/remote-images.slint ui/shared-mailboxes.slint
-#: ui/views/contacts-view.slint ui/views/onboarding-view.slint
+#: ui/components/gmail-app-password.slint ui/components/news-card.slint
+#: ui/dialogs/settings-dialog.slint ui/remote-images.slint
+#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
+#: ui/views/onboarding-view.slint
 msgid "Email address"
 msgstr "E-mailadresse"
 
@@ -7767,7 +7768,8 @@ msgstr[1] "{n} billeder, {0}"
 msgid "Save signature"
 msgstr "Gem signatur"
 
-#: ui/components/composer-actions.slint ui/quick-reply.slint
+#: ui/components/composer-actions.slint ui/components/news-card.slint
+#: ui/quick-reply.slint
 msgid "Sending…"
 msgstr "Sender…"
 
@@ -9038,6 +9040,88 @@ msgstr "Smallere"
 msgid "Hide column"
 msgstr "Skjul kolonne"
 
+#: ui/components/news-card.slint
+msgid "Confirm your address"
+msgstr ""
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "What's new"
+msgid "See what's new"
+msgstr "Nyheder"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Choose another address…"
+msgid "Choose one of your addresses"
+msgstr "Vælg en anden adresse…"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Enter a date such as {}"
+msgid "Enter an email address such as {}"
+msgstr "Indtast en dato som {}"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "One file couldn't be downloaded. Try again later."
+#| msgid_plural "{n} files couldn't be downloaded. Try again later."
+msgid "flectar.com couldn't be reached. Try again in a moment."
+msgstr "En fil kunne ikke downloades. Prøv igen senere."
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Check now"
+msgid "Check your inbox"
+msgstr "Tjek nu"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Opening your mailbox…"
+msgid "News in your inbox"
+msgstr "Åbner din postkasse…"
+
+#: ui/components/news-card.slint
+msgid "A link is on its way to {}. Open it to start getting the news."
+msgstr ""
+
+#: ui/components/news-card.slint
+msgid "New features and releases. No account needed."
+msgstr ""
+
+#: ui/components/news-card.slint ui/device-sync.slint
+msgid "Subscribe"
+msgstr "Abonnér"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Go to {}"
+msgid "Go to inbox"
+msgstr "Gå til {}"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Choose another address…"
+msgid "Use another address"
+msgstr "Vælg en anden adresse…"
+
+#: ui/components/news-card.slint
+msgid "Nothing there yet? Look in the spam folder too."
+msgstr ""
+
+#: ui/components/news-card.slint
+msgid "Only this address is sent. Unsubscribe any time."
+msgstr ""
+
+#: ui/components/news-card.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "Privacy policy"
+msgstr "Privatlivspolitik"
+
+#: ui/components/news-card.slint
+msgid "It goes to {} once you've opened the link sent there."
+msgstr ""
+
 #: ui/components/notice-toast.slint
 msgid "Open draft"
 msgstr "Åbn kladde"
@@ -10249,10 +10333,6 @@ msgstr "Konti, logind, signaturer, profiler og præferencer"
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "End-to-end encrypted: not even Flectar Mail can read it"
 msgstr "Ende-til-ende-krypteret: ikke engang Flectar Mail kan læse det"
-
-#: ui/device-sync.slint
-msgid "Subscribe"
-msgstr "Abonnér"
 
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "Subscription"
@@ -13713,10 +13793,6 @@ msgstr ""
 msgid "about version credits contributors license flectar"
 msgstr "om version krediteringer bidragydere licens flectar"
 
-#: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
-msgid "Privacy policy"
-msgstr "Privatlivspolitik"
-
 #: ui/dialogs/settings-dialog.slint
 msgid "Withdraw consent…"
 msgstr "Tilbagekald samtykke…"
@@ -13724,6 +13800,10 @@ msgstr "Tilbagekald samtykke…"
 #: ui/dialogs/settings-dialog.slint
 msgid "updates new version release download check"
 msgstr "opdateringer ny version udgivelse download tjek"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "news newsletter email subscribe unsubscribe"
+msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Search settings"

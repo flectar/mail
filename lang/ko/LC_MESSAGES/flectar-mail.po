@@ -4688,9 +4688,9 @@ msgctxt "a stored file's details, before the properties its server keeps"
 msgid "WebDAV properties:"
 msgstr "WebDAV 속성:"
 
-#: ui/app.slint ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/tray.slint
-#: ui/views/onboarding-view.slint
+#: ui/app.slint ui/components/news-card.slint
+#: ui/components/workspace-navigation.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint ui/tray.slint ui/views/onboarding-view.slint
 msgid "Flectar Mail"
 msgstr "Flectar Mail"
 
@@ -5909,9 +5909,10 @@ msgstr ""
 "허용 여부를 결정하며, 여기서 마지막 메일의 수락 여부를 확인할 수 있습니다."
 
 #: ui/components/account-mail-preferences.slint
-#: ui/components/gmail-app-password.slint ui/dialogs/settings-dialog.slint
-#: ui/remote-images.slint ui/shared-mailboxes.slint
-#: ui/views/contacts-view.slint ui/views/onboarding-view.slint
+#: ui/components/gmail-app-password.slint ui/components/news-card.slint
+#: ui/dialogs/settings-dialog.slint ui/remote-images.slint
+#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
+#: ui/views/onboarding-view.slint
 msgid "Email address"
 msgstr "이메일 주소"
 
@@ -7638,7 +7639,8 @@ msgstr[0] "사진 {n}장, {0}"
 msgid "Save signature"
 msgstr "서명 저장"
 
-#: ui/components/composer-actions.slint ui/quick-reply.slint
+#: ui/components/composer-actions.slint ui/components/news-card.slint
+#: ui/quick-reply.slint
 msgid "Sending…"
 msgstr "보내는 중…"
 
@@ -8895,6 +8897,88 @@ msgstr "좁게"
 msgid "Hide column"
 msgstr "열 숨기기"
 
+#: ui/components/news-card.slint
+msgid "Confirm your address"
+msgstr ""
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "What's new"
+msgid "See what's new"
+msgstr "새로운 기능"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Choose another address…"
+msgid "Choose one of your addresses"
+msgstr "다른 주소 선택…"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Enter a date such as {}"
+msgid "Enter an email address such as {}"
+msgstr "{} 형식으로 날짜를 입력하세요"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "One file couldn't be downloaded. Try again later."
+#| msgid_plural "{n} files couldn't be downloaded. Try again later."
+msgid "flectar.com couldn't be reached. Try again in a moment."
+msgstr "파일 {n}개를 다운로드하지 못했습니다. 나중에 다시 시도하십시오."
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Check now"
+msgid "Check your inbox"
+msgstr "지금 확인"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Opening your mailbox…"
+msgid "News in your inbox"
+msgstr "편지함을 여는 중…"
+
+#: ui/components/news-card.slint
+msgid "A link is on its way to {}. Open it to start getting the news."
+msgstr ""
+
+#: ui/components/news-card.slint
+msgid "New features and releases. No account needed."
+msgstr ""
+
+#: ui/components/news-card.slint ui/device-sync.slint
+msgid "Subscribe"
+msgstr "구독"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Go to {}"
+msgid "Go to inbox"
+msgstr "{}로 이동"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Choose another address…"
+msgid "Use another address"
+msgstr "다른 주소 선택…"
+
+#: ui/components/news-card.slint
+msgid "Nothing there yet? Look in the spam folder too."
+msgstr ""
+
+#: ui/components/news-card.slint
+msgid "Only this address is sent. Unsubscribe any time."
+msgstr ""
+
+#: ui/components/news-card.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "Privacy policy"
+msgstr "개인정보 처리방침"
+
+#: ui/components/news-card.slint
+msgid "It goes to {} once you've opened the link sent there."
+msgstr ""
+
 #: ui/components/notice-toast.slint
 msgid "Open draft"
 msgstr "임시보관 메일 열기"
@@ -10102,10 +10186,6 @@ msgstr "계정, 로그인 정보, 서명, 프로필, 환경설정 동기화"
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "End-to-end encrypted: not even Flectar Mail can read it"
 msgstr "종단간 암호화로 Flectar Mail도 내용을 읽을 수 없습니다"
-
-#: ui/device-sync.slint
-msgid "Subscribe"
-msgstr "구독"
 
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "Subscription"
@@ -13490,10 +13570,6 @@ msgstr ""
 msgid "about version credits contributors license flectar"
 msgstr "앱 정보 버전 만든 사람 기여자 라이선스 Flectar"
 
-#: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
-msgid "Privacy policy"
-msgstr "개인정보 처리방침"
-
 #: ui/dialogs/settings-dialog.slint
 msgid "Withdraw consent…"
 msgstr "동의 철회…"
@@ -13501,6 +13577,10 @@ msgstr "동의 철회…"
 #: ui/dialogs/settings-dialog.slint
 msgid "updates new version release download check"
 msgstr "업데이트 새 버전 출시 다운로드 확인"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "news newsletter email subscribe unsubscribe"
+msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Search settings"

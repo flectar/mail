@@ -4744,9 +4744,9 @@ msgctxt "a stored file's details, before the properties its server keeps"
 msgid "WebDAV properties:"
 msgstr "WebDAV プロパティ："
 
-#: ui/app.slint ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/tray.slint
-#: ui/views/onboarding-view.slint
+#: ui/app.slint ui/components/news-card.slint
+#: ui/components/workspace-navigation.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint ui/tray.slint ui/views/onboarding-view.slint
 msgid "Flectar Mail"
 msgstr "Flectar Mail"
 
@@ -5977,9 +5977,10 @@ msgstr ""
 "Mail には、直前に送信したメールをサーバーが受け付けたかどうかが表示されます。"
 
 #: ui/components/account-mail-preferences.slint
-#: ui/components/gmail-app-password.slint ui/dialogs/settings-dialog.slint
-#: ui/remote-images.slint ui/shared-mailboxes.slint
-#: ui/views/contacts-view.slint ui/views/onboarding-view.slint
+#: ui/components/gmail-app-password.slint ui/components/news-card.slint
+#: ui/dialogs/settings-dialog.slint ui/remote-images.slint
+#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
+#: ui/views/onboarding-view.slint
 msgid "Email address"
 msgstr "メールアドレス"
 
@@ -7724,7 +7725,8 @@ msgstr[0] "写真 {n}枚、{0}"
 msgid "Save signature"
 msgstr "署名を保存"
 
-#: ui/components/composer-actions.slint ui/quick-reply.slint
+#: ui/components/composer-actions.slint ui/components/news-card.slint
+#: ui/quick-reply.slint
 msgid "Sending…"
 msgstr "送信中…"
 
@@ -8983,6 +8985,90 @@ msgstr "幅を狭める"
 msgid "Hide column"
 msgstr "列を非表示"
 
+#: ui/components/news-card.slint
+msgid "Confirm your address"
+msgstr ""
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "What's new"
+msgid "See what's new"
+msgstr "新機能"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Choose another address…"
+msgid "Choose one of your addresses"
+msgstr "別のアドレスを選択…"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Enter a date such as {}"
+msgid "Enter an email address such as {}"
+msgstr "{} のような形式で日付を入力してください"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "One file couldn't be downloaded. Try again later."
+#| msgid_plural "{n} files couldn't be downloaded. Try again later."
+msgid "flectar.com couldn't be reached. Try again in a moment."
+msgstr ""
+"{n} 件のファイルをダウンロードできませんでした。しばらくしてからもう一度お試"
+"しください。"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Check now"
+msgid "Check your inbox"
+msgstr "今すぐ確認"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Opening your mailbox…"
+msgid "News in your inbox"
+msgstr "メールボックスを開いています…"
+
+#: ui/components/news-card.slint
+msgid "A link is on its way to {}. Open it to start getting the news."
+msgstr ""
+
+#: ui/components/news-card.slint
+msgid "New features and releases. No account needed."
+msgstr ""
+
+#: ui/components/news-card.slint ui/device-sync.slint
+msgid "Subscribe"
+msgstr "登録する"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Go to {}"
+msgid "Go to inbox"
+msgstr "{} へ移動"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Choose another address…"
+msgid "Use another address"
+msgstr "別のアドレスを選択…"
+
+#: ui/components/news-card.slint
+msgid "Nothing there yet? Look in the spam folder too."
+msgstr ""
+
+#: ui/components/news-card.slint
+msgid "Only this address is sent. Unsubscribe any time."
+msgstr ""
+
+#: ui/components/news-card.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "Privacy policy"
+msgstr "プライバシーポリシー"
+
+#: ui/components/news-card.slint
+msgid "It goes to {} once you've opened the link sent there."
+msgstr ""
+
 #: ui/components/notice-toast.slint
 msgid "Open draft"
 msgstr "下書きを開く"
@@ -10194,10 +10280,6 @@ msgstr "アカウント、サインイン、署名、プロファイル、設定
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "End-to-end encrypted: not even Flectar Mail can read it"
 msgstr "エンドツーエンドで暗号化：Flectar Mail にも読めません"
-
-#: ui/device-sync.slint
-msgid "Subscribe"
-msgstr "登録する"
 
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "Subscription"
@@ -13667,10 +13749,6 @@ msgstr ""
 "情報 バージョン クレジット 貢献者 ライセンス Flectar about version credits "
 "contributors license"
 
-#: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
-msgid "Privacy policy"
-msgstr "プライバシーポリシー"
-
 #: ui/dialogs/settings-dialog.slint
 msgid "Withdraw consent…"
 msgstr "同意を取り消す…"
@@ -13680,6 +13758,10 @@ msgid "updates new version release download check"
 msgstr ""
 "アップデート 更新 新しいバージョン リリース ダウンロード 確認 update updates "
 "version new version release download check"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "news newsletter email subscribe unsubscribe"
+msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Search settings"
