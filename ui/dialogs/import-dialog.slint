@@ -3,6 +3,7 @@ import { ScrollView } from "../scroll-view.slint";
 import { Select } from "../components/select.slint";
 import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics } from "../design-system.slint";
 import { Button } from "../components/button.slint";
+import { ButtonPair } from "../components/button-pair.slint";
 import { SelectionCheckBox } from "../components/controls.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
@@ -1143,7 +1144,8 @@ export component ImportDialog inherits Rectangle {
                 vertical-stretch: 0;
                 HorizontalLayout {
                     if root.next-label != "" : Button {
-                        min-width: max(64px, self.content-width);
+                        height: max(LayoutMetrics.touch-target, self.label-height + 8px);
+                        wrap-label: true;
                         text: root.next-label;
                         icon: Icons.file;
                         has-icon: root.stage == "choose";
@@ -1152,26 +1154,19 @@ export component ImportDialog inherits Rectangle {
                         clicked => { root.answer(2); }
                     }
                 }
-                HorizontalLayout {
-                    spacing: 8px;
-                    if root.stage != "importing" : Button {
-                        min-width: max(64px, self.content-width);
-                        text: root.leave-label;
-                        clicked => { root.answer(0); }
-                    }
-                    if root.other-label != "" : Button {
-                        min-width: max(64px, self.content-width);
-                        text: root.other-label;
-                        icon: Icons.file-directory;
-                        has-icon: root.stage == "choose";
-                        enabled: root.can-other;
-                        clicked => { root.answer(1); }
-                    }
-                    if root.stage == "importing" : Button {
-                        min-width: max(64px, self.content-width);
-                        text: root.leave-label;
-                        clicked => { root.answer(0); }
-                    }
+                // The way out is last, and alone where there's no other way.
+                ButtonPair {
+                    property <bool> has-other: root.other-label != "";
+                    compact: true;
+                    first: {
+                        text: self.has-other ? root.other-label : root.leave-label,
+                        icon: Icons.file-directory,
+                        has-icon: self.has-other && root.stage == "choose",
+                        enabled: !self.has-other || root.can-other,
+                    };
+                    second: { text: self.has-other ? root.leave-label : "", enabled: true };
+                    first-clicked => { root.answer(self.has-other ? 1 : 0); }
+                    second-clicked => { root.answer(0); }
                 }
             }
         }
