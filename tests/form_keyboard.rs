@@ -2185,6 +2185,167 @@ fn escape_closes_a_files_dialog_before_the_preview() {
     app.app.hide().unwrap();
 }
 
+const SAVED: &str = "https://files.example.net/dav/";
+
+/// The form that connects a storage.
+struct StorageForm {
+    app: App,
+    /// The addresses the two accounts have saved.
+    saved: Rc<Cell<[&'static str; 2]>>,
+    /// What Connect asked for last.
+    asked: Rc<RefCell<Option<(String, String)>>>,
+}
+
+impl StorageForm {
+    /// Without an account chosen. The second has a storage already.
+    fn new() -> Self {
+        let app = App::new();
+        app.app.set_active_view("files".into());
+        let saved = Rc::new(Cell::new(["", SAVED]));
+        let asked = Rc::new(RefCell::new(None));
+        let (addresses, connected) = (saved.clone(), asked.clone());
+        let weak = app.app.as_weak();
+        let files = app.app.global::<FilesUi>();
+        files.on_command(move |command, value, kind| {
+            let app = weak.unwrap();
+            let files = app.global::<FilesUi>();
+            if command == "account-id" {
+                let id = value.parse().unwrap();
+                let address = addresses.get()[usize::from(id == 2)];
+                files.set_account(id);
+                files.set_selected_account_id(id);
+                files.set_webdav(!address.is_empty());
+                files.set_endpoint(address.into());
+            } else if command == "connect" {
+                connected.replace(Some((value.to_string(), kind.to_string())));
+            }
+        });
+        files.set_setup_open(true);
+        app.settle();
+        Self { app, saved, asked }
+    }
+
+    /// Chooses an account as a screen reader does.
+    fn choose(&self, name: &str) {
+        let row = self.app.find(|item| {
+            item.accessible_role() == AccessibleRole::RadioButton
+                && label(item).as_deref() == Some(name)
+        });
+        row.unwrap()
+            .accessible_action(&AccessibilityAction::Default);
+        self.app.settle();
+    }
+
+    /// Types at the end of the address.
+    fn type_on(&self, text: &str) {
+        self.app.tab_to("Storage URL");
+        self.app.key(Key::End);
+        self.app.key(text);
+    }
+
+    /// The address and the kind of storage that Connect asks for.
+    fn connect(&self) -> (String, String) {
+        self.app.tab_to("Connect");
+        self.app.key(Key::Return);
+        self.asked.take().unwrap()
+    }
+}
+
+const ALEX: &str = "alex@example.com";
+const SAM: &str = "sam@example.net";
+
+/// The accounts of the storage form are one stop for Tab, and the arrow keys go
+/// between them (#2161).
+#[test]
+fn the_storage_forms_account_is_chosen_with_the_keyboard() {
+    let form = StorageForm::new();
+    let app = &form.app;
+    let files = app.app.global::<FilesUi>();
+    let radio = || {
+        let item = app.focused().unwrap();
+        assert_eq!(item.accessible_role(), AccessibleRole::RadioButton);
+        let checked = item.accessible_string_property(AccessibleStringProperty::Checked);
+        (app.focused_label(), checked.as_deref() == Some("true"))
+    };
+    app.tab_to(ALEX);
+    for (key, there) in [
+        (Key::DownArrow, SAM),
+        (Key::DownArrow, ALEX),
+        (Key::UpArrow, SAM),
+        (Key::LeftArrow, ALEX),
+        (Key::RightArrow, SAM),
+        (Key::Home, ALEX),
+        (Key::End, SAM),
+    ] {
+        app.key(key);
+        assert_eq!(radio(), (there.into(), false));
+    }
+    assert_eq!(files.get_selected_account_id(), -1, "only looked at so far");
+    app.key(Key::Return);
+    assert_eq!(radio(), (SAM.into(), true));
+
+    // One Tab leaves the accounts from any of them, and Tab and Shift+Tab come
+    // back to the chosen one.
+    app.key(Key::UpArrow);
+    assert_eq!(radio(), (ALEX.into(), false));
+    app.key(Key::Tab);
+    assert_eq!(app.focused_label(), "Server storage");
+    app.key(Key::Backtab);
+    assert_eq!(radio(), (SAM.into(), true));
+    app.key(Key::UpArrow);
+    app.key(" ");
+    assert_eq!(radio(), (ALEX.into(), true));
+    assert_eq!(form.connect(), (String::new(), "jmap".into()));
+    app.app.hide().unwrap();
+}
+
+/// A chosen account brings its own storage into the form, but leaves one that
+/// was filled in before (#2161).
+#[test]
+fn an_account_chosen_last_leaves_the_storage_that_was_filled_in() {
+    let form = StorageForm::new();
+    let app = &form.app;
+    form.choose(ALEX);
+    // An address that was taken out again counts for nothing.
+    form.type_on("x");
+    app.key(Key::Backspace);
+    form.choose(SAM);
+    assert_eq!(form.connect(), (SAVED.into(), "dav".into()));
+
+    form.choose(ALEX);
+    form.type_on("https://mine.example.org/");
+    form.choose(SAM);
+    let filled = ("https://mine.example.org/".into(), "jmap".into());
+    assert_eq!(form.connect(), filled);
+
+    // The form opens anew with the storage of the account.
+    let files = app.app.global::<FilesUi>();
+    files.set_setup_open(false);
+    app.settle();
+    files.set_setup_open(true);
+    app.settle();
+    assert_eq!(form.connect(), (SAVED.into(), "dav".into()));
+    app.app.hide().unwrap();
+}
+
+/// A change to the address that an account has saved is for that account, and
+/// another one brings its own, also when both have the same (#2161).
+#[test]
+fn another_account_doesnt_take_over_a_changed_address() {
+    let form = StorageForm::new();
+    for own in ["", SAVED] {
+        form.saved.set([own, SAVED]);
+        form.choose(SAM);
+        form.type_on("mine/");
+        let changed = (format!("{SAVED}mine/"), "dav".to_owned());
+        assert_eq!(form.connect(), changed);
+        form.choose(ALEX);
+        let kind = if own.is_empty() { "jmap" } else { "dav" };
+        assert_eq!(form.connect(), (own.into(), kind.into()));
+    }
+    form.app.app.hide().unwrap();
+}
+
 /// The question over the storage form gives the keyboard back to it, and not
 /// to the files behind it.
 #[test]
