@@ -190,7 +190,8 @@ pub(crate) fn restore<C: ComponentHandle + 'static>(kind: Kind, component: &C) {
         set_position(window, x, y);
     }
     // Slint shows it maximized in one step, so that it is laid out once and no
-    // smaller one shows first. It keeps the size above as the one to go back to.
+    // smaller one shows first. On Wayland it follows right after the first
+    // picture. It keeps the size above as the one to go back to.
     if place.maximized {
         window.set_maximized(true);
     }

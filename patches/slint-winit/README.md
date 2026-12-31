@@ -604,6 +604,13 @@ place it is restored to. The window is made without that state and keeps hidden
 until its place is right and the first picture is drawn at the size it gets, the
 work area less a caption if it has one. Then it shows maximized in one step. Needs patch 0026 of `patches/winit`.
 
+`0065-wayland-maximize-after-the-first-picture.patch` maximizes a window that opens
+maximized on Wayland right after its first picture. A compositor puts a window
+where it belongs with that picture. Mutter 48 and KWin 6.3 give one that asks
+earlier a place without knowing its size, so it is restored to a corner or partly
+off the screen ([mutter#2608](https://gitlab.gnome.org/GNOME/mutter/-/issues/2608)).
+Needs patch 0063.
+
 `0066-when-a-press-was-made.patch` passes the time of a press to the core, which
 counts a double click by it. Needs the core's patch 0076 and patch 0027 of
 `patches/winit`.
@@ -697,7 +704,8 @@ Patch 0042 goes with patch 0011, and its test is `tests/window_surfaces.rs`.
 Patch 0043 goes with patch 0004, and patch 0044 with patch 0042. Patch 0045 only
 saves time, and its test is in `tests/window_buffers.rs`. Patch 0048 goes with
 the core's 0048. Patches 0060 to 0063 only save time. The test of 0060 is in
-`tests/window_buffers.rs` too. Patch 0054 stays until a Slint release empties
+`tests/window_buffers.rs` too. Patch 0065 stays until the Mutter and KWin of all
+supported systems know the size. Patch 0054 stays until a Slint release empties
 the cache when the app leaves. Patch 0057 stays until a Slint release asks
 before the event loop turns. Its test, `tests/portal_settings.rs`, uses the
 patched module directly. Patch 0066 goes with the core's 0076.
