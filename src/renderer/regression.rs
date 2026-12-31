@@ -2759,6 +2759,27 @@ fn an_image_is_known_by_its_address_as_loaded() {
     assert_eq!(r.image_placeholders()[0].state.as_str(), "limited");
 }
 
+/// It is ready before the document takes it in, as with a large photo of which
+/// only the size is read at first.
+#[test]
+fn an_image_that_just_arrived_has_not_failed() {
+    use crate::remote::{ResourceState, resource_key};
+    let html = "<body style='margin:0'><img src='https://example.com/photo.png' width='100' height='100'></body>";
+    for (bytes, failed) in [(png(200, 200), 0), (b"no picture".to_vec(), 1)] {
+        let (mut r, images) = deferred(html, 400, 1.0);
+        let id = r.email.as_ref().unwrap().document.id();
+        r.resources.lock().unwrap().insert(
+            resource_key(id, "https://example.com/photo.png"),
+            ResourceState::Ready,
+        );
+        assert_eq!(r.missing_image_counts(), MissingImageCounts::default());
+        assert_eq!(r.image_placeholders()[0].state.as_str(), "loading");
+        images.deliver("photo.png", bytes);
+        r.render_cpu_if_needed(400, 400, 1.0).unwrap();
+        assert_eq!(r.missing_image_counts().failed, failed);
+    }
+}
+
 /// What is missing of a message with `count` embedded images, each `side`
 /// pixels wide and high. `last` says how the message shows the last one.
 fn limited_after(count: u32, side: u32, last: &str) -> MissingImageCounts {
