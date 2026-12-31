@@ -62,6 +62,8 @@ export component ScrollFade inherits Rectangle {
             root.surface-color 100%
         );
         opacity: root.show-bottom ? 1 : 0;
-        animate opacity { duration: 140ms; easing: ease-out; enabled: root.eased; }
+        // Gradually as the list is scrolled. One at its top was just filled,
+        // so there the fade comes together with the rows.
+        animate opacity { duration: 140ms; easing: ease-out; enabled: root.eased && root.show-top; }
     }
 }
