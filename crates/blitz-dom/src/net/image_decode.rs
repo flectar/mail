@@ -39,6 +39,28 @@ struct Opened<'a> {
     orientation: Orientation,
 }
 
+/// A JPEG that is about to be decoded at a reduced size.
+struct ReducedJpeg<'a> {
+    decoder: jpeg_decoder::Decoder<Cursor<&'a [u8]>>,
+    info: jpeg_decoder::ImageInfo,
+    size: (u32, u32),
+    /// How many bytes its decoded pixels take.
+    bytes: u64,
+    channels: u64,
+}
+
+impl ReducedJpeg<'_> {
+    /// What its scans keep until the last one, two bytes for each sample at
+    /// full size, whatever the reduction. A sequential one goes row by row.
+    fn coefficient_bytes(&self) -> u64 {
+        if self.info.coding_process == jpeg_decoder::CodingProcess::DctSequential {
+            return 0;
+        }
+        let whole_blocks = |side: u16| u64::from(side).next_multiple_of(16);
+        2 * self.channels * whole_blocks(self.info.width) * whole_blocks(self.info.height)
+    }
+}
+
 impl ImageDecodeLimits {
     /// Bound decoding and retain intrinsic dimensions independently of pixels.
     /// JPEG uses native IDCT scaling and most PNGs are reduced row by row;
@@ -112,6 +134,41 @@ impl ImageDecodeLimits {
             decoded.into_rgba8().into_raw(),
             self.strip_rows,
         ))
+    }
+
+    /// The most bytes [`decode`](Self::decode) holds at once beside `bytes`, by
+    /// what their header says. With `size_first` it's none for an image that
+    /// [`measure_large`](Self::measure_large) measures. It's none for one that
+    /// is refused as well.
+    pub fn working_bytes(self, bytes: &[u8], size_first: bool) -> u64 {
+        let Ok(image) = self.open(bytes) else {
+            return 0;
+        };
+        let pixels = |(width, height): (u32, u32)| u64::from(width) * u64::from(height);
+        let target = self.target_size_oriented(image.source, image.orientation);
+        if size_first && pixels(target) > DECODED_AT_ONCE {
+            return 0;
+        }
+        // The pixels it keeps, and their copy in strips or turned upright.
+        let kept = pixels(target) * 8;
+        if target != image.source {
+            if image.in_rows {
+                return kept;
+            }
+            if image.is_jpeg {
+                match self.reduce_jpeg(bytes, image.source, target) {
+                    // The planes of its colors and the pixels made of them,
+                    // which are made smaller after that.
+                    Ok(Some(reduced)) => {
+                        let decoded = 2 * reduced.bytes + reduced.coefficient_bytes();
+                        return decoded.max(reduced.bytes + kept);
+                    }
+                    Ok(None) => {}
+                    Err(_) => return 0,
+                }
+            }
+        }
+        (pixels(image.source) * 4).min(self.max_alloc) * 2 + kept
     }
 
     /// Read the header of an image and hold it to the limits.
@@ -268,17 +325,16 @@ impl ImageDecodeLimits {
         (fit(w), fit(h))
     }
 
-    /// Decode a large JPEG at a reduced size using the decoder's IDCT scaling,
-    /// at the smallest reduction that keeps the target resolution and fits
-    /// `max_alloc`. `Ok(None)` defers to the general decoder for streams this
-    /// decoder rejects.
-    fn decode_scaled_jpeg(
+    /// Set up the decoder's IDCT scaling for a large JPEG, at the smallest
+    /// reduction that keeps the target resolution and fits `max_alloc`.
+    /// `Ok(None)` defers to the general decoder for streams this decoder
+    /// rejects.
+    fn reduce_jpeg(
         self,
         bytes: &[u8],
-        width: u32,
-        height: u32,
+        (width, height): (u32, u32),
         (target_width, target_height): (u32, u32),
-    ) -> Result<Option<DynamicImage>, String> {
+    ) -> Result<Option<ReducedJpeg<'_>>, String> {
         let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(bytes));
         decoder.set_max_decoding_buffer_size(self.max_alloc.min(usize::MAX as u64) as usize);
         if decoder.read_info().is_err() {
@@ -312,11 +368,33 @@ impl ImageDecodeLimits {
         ) else {
             return Ok(None);
         };
-        let Ok(pixels) = decoder.decode() else {
+        let size = (u32::from(w), u32::from(h));
+        Ok(Some(ReducedJpeg {
+            decoder,
+            info,
+            size,
+            bytes: u64::from(size.0) * u64::from(size.1) * channels,
+            channels,
+        }))
+    }
+
+    /// Decode a large JPEG at a reduced size. `Ok(None)` defers to the general
+    /// decoder.
+    fn decode_scaled_jpeg(
+        self,
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+        target: (u32, u32),
+    ) -> Result<Option<DynamicImage>, String> {
+        let Some(mut jpeg) = self.reduce_jpeg(bytes, (width, height), target)? else {
             return Ok(None);
         };
-        let (w, h) = (u32::from(w), u32::from(h));
-        Ok(match info.pixel_format {
+        let Ok(pixels) = jpeg.decoder.decode() else {
+            return Ok(None);
+        };
+        let (w, h) = jpeg.size;
+        Ok(match jpeg.info.pixel_format {
             jpeg_decoder::PixelFormat::RGB24 => {
                 image::RgbImage::from_raw(w, h, pixels).map(DynamicImage::ImageRgb8)
             }
