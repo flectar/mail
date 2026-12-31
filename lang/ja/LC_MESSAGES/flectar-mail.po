@@ -9023,9 +9023,10 @@ msgstr ""
 msgid "New features and releases. No account needed."
 msgstr "新機能やリリースをお知らせします。アカウントは不要です。"
 
-#: ui/components/news-card.slint ui/device-sync.slint
+#: ui/components/news-card.slint
+msgctxt "news by email"
 msgid "Subscribe"
-msgstr "登録する"
+msgstr "購読する"
 
 #: ui/components/news-card.slint
 msgid "Go to inbox"
@@ -10263,6 +10264,10 @@ msgstr "アカウント、サインイン、署名、プロファイル、設定
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "End-to-end encrypted: not even Flectar Mail can read it"
 msgstr "エンドツーエンドで暗号化：Flectar Mail にも読めません"
+
+#: ui/device-sync.slint
+msgid "Subscribe"
+msgstr "登録する"
 
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "Subscription"

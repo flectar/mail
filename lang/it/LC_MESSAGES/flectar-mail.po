@@ -9184,9 +9184,10 @@ msgstr "Un link è in arrivo a {}. Aprilo per iniziare a ricevere le novità."
 msgid "New features and releases. No account needed."
 msgstr "Nuove funzioni e nuove versioni. Nessun account richiesto."
 
-#: ui/components/news-card.slint ui/device-sync.slint
+#: ui/components/news-card.slint
+msgctxt "news by email"
 msgid "Subscribe"
-msgstr "Abbonati"
+msgstr "Iscriviti"
 
 #: ui/components/news-card.slint
 msgid "Go to inbox"
@@ -10431,6 +10432,10 @@ msgstr "Account, accessi, firme, profili e preferenze"
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "End-to-end encrypted: not even Flectar Mail can read it"
 msgstr "Crittografia end-to-end: nemmeno Flectar Mail può leggerlo"
+
+#: ui/device-sync.slint
+msgid "Subscribe"
+msgstr "Abbonati"
 
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "Subscription"

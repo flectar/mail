@@ -9154,9 +9154,10 @@ msgstr ""
 msgid "New features and releases. No account needed."
 msgstr "Novos recursos e versões. Nenhuma conta necessária."
 
-#: ui/components/news-card.slint ui/device-sync.slint
+#: ui/components/news-card.slint
+msgctxt "news by email"
 msgid "Subscribe"
-msgstr "Assinar"
+msgstr "Inscrever-se"
 
 #: ui/components/news-card.slint
 msgid "Go to inbox"
@@ -10402,6 +10403,10 @@ msgstr "Contas, credenciais de login, assinaturas, perfis e preferências"
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "End-to-end encrypted: not even Flectar Mail can read it"
 msgstr "Criptografia de ponta a ponta: nem o Flectar Mail pode ler os dados"
+
+#: ui/device-sync.slint
+msgid "Subscribe"
+msgstr "Assinar"
 
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "Subscription"

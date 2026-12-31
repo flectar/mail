@@ -8933,7 +8933,8 @@ msgstr "{} 주소로 링크를 보냈습니다. 링크를 열면 새 소식을 �
 msgid "New features and releases. No account needed."
 msgstr "새로운 기능과 출시 소식입니다. 계정은 필요 없습니다."
 
-#: ui/components/news-card.slint ui/device-sync.slint
+#: ui/components/news-card.slint
+msgctxt "news by email"
 msgid "Subscribe"
 msgstr "구독"
 
@@ -10169,6 +10170,10 @@ msgstr "계정, 로그인 정보, 서명, 프로필, 환경설정 동기화"
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "End-to-end encrypted: not even Flectar Mail can read it"
 msgstr "종단간 암호화로 Flectar Mail도 내용을 읽을 수 없습니다"
+
+#: ui/device-sync.slint
+msgid "Subscribe"
+msgstr "구독"
 
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "Subscription"
