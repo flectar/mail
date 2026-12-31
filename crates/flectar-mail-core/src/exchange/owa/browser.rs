@@ -329,15 +329,38 @@ fn another_mailbox() -> CoreError {
     )
 }
 
+/// The turn of the one browser that may use a profile.
+struct Turn {
+    _held: OwnedMutexGuard<()>,
+    /// The profile of a mailbox that is no account yet, which goes before the
+    /// turn does.
+    leaves: Option<Home>,
+}
+
+impl From<OwnedMutexGuard<()>> for Turn {
+    fn from(held: OwnedMutexGuard<()>) -> Self {
+        Self {
+            _held: held,
+            leaves: None,
+        }
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        if let Some(Err(error)) = self.leaves.take().map(|home| home.delete()) {
+            tracing::warn!(%error, "a browser profile that no account has is left");
+        }
+    }
+}
+
 /// A browser that runs, with the turn of its profile. Dropped, it closes on
 /// its own, and only then the profile is free again.
 struct Running {
     page: Option<Page>,
     child: Option<tokio::process::Child>,
-    turn: Option<OwnedMutexGuard<()>>,
+    turn: Option<Turn>,
     limit: Duration,
-    /// What to delete when nobody waits for its end any more.
-    unfinished: Option<Home>,
 }
 
 impl Running {
@@ -346,10 +369,21 @@ impl Running {
     }
 
     /// Closes the browser and waits for its end. The turn stays with the
-    /// caller.
-    async fn end(mut self) -> Option<OwnedMutexGuard<()>> {
-        close(self.page.take(), self.child.take(), self.limit).await;
-        self.turn.take()
+    /// caller, or ends after the browser when the caller is gone by then.
+    async fn end(mut self) -> Option<Turn> {
+        self.closing()?.await.ok()?
+    }
+
+    fn closing(&mut self) -> Option<tokio::task::JoinHandle<Option<Turn>>> {
+        let (page, child, turn) = (self.page.take(), self.child.take(), self.turn.take());
+        if turn.is_none() || tokio::runtime::Handle::try_current().is_err() {
+            return None;
+        }
+        let limit = self.limit;
+        Some(tokio::spawn(async move {
+            close(page, child, limit).await;
+            turn
+        }))
     }
 }
 
@@ -369,18 +403,7 @@ async fn close(page: Option<Page>, child: Option<tokio::process::Child>, limit: 
 
 impl Drop for Running {
     fn drop(&mut self) {
-        let (page, child, turn) = (self.page.take(), self.child.take(), self.turn.take());
-        if (page.is_none() && child.is_none()) || tokio::runtime::Handle::try_current().is_err() {
-            return;
-        }
-        let (limit, unfinished) = (self.limit, self.unfinished.take());
-        tokio::spawn(async move {
-            close(page, child, limit).await;
-            if let Some(Err(error)) = unfinished.map(|home| home.delete()) {
-                tracing::warn!(%error, "a browser profile that no account has is left");
-            }
-            drop(turn);
-        });
+        self.closing();
     }
 }
 
@@ -526,7 +549,7 @@ impl Account {
 
     /// Opens the page without a window for a new token.
     async fn renew(&self, rejected: Option<&str>) -> Result<Session> {
-        let turn = self.turn.clone().lock_owned().await;
+        let turn = Turn::from(self.turn.clone().lock_owned().await);
         // Another request may have done it meanwhile.
         if let Some(ready) = self.at_hand(rejected) {
             return ready;
@@ -587,12 +610,7 @@ impl Account {
         }
     }
 
-    fn start(
-        &self,
-        browser: &FoundBrowser,
-        window: bool,
-        turn: OwnedMutexGuard<()>,
-    ) -> Result<Running> {
+    fn start(&self, browser: &FoundBrowser, window: bool, turn: Turn) -> Result<Running> {
         start(
             &*self.browsers,
             &self.home,
@@ -692,13 +710,13 @@ impl Account {
     }
 
     /// Ends the browser that uses the profile, and takes its turn.
-    async fn take_turn(&self) -> OwnedMutexGuard<()> {
+    async fn take_turn(&self) -> Turn {
         let mut turn = std::pin::pin!(self.turn.clone().lock_owned());
         loop {
             // One that is only just starting isn't listening yet.
             self.stop.notify_waiters();
             if let Ok(turn) = tokio::time::timeout(Duration::from_millis(250), &mut turn).await {
-                return turn;
+                return turn.into();
             }
         }
     }
@@ -728,7 +746,7 @@ fn start(
     owner: Owner,
     browser: &FoundBrowser,
     window: bool,
-    turn: OwnedMutexGuard<()>,
+    turn: Turn,
 ) -> Result<Running> {
     let site = browsers.site();
     let proxy = proxy_argument(owner, &site)?;
@@ -745,7 +763,6 @@ fn start(
         child: started.child,
         turn: Some(turn),
         limit: browsers.limits().close,
-        unfinished: None,
     })
 }
 
@@ -832,7 +849,7 @@ pub(crate) struct Added {
     pub(crate) signed_in: SignedIn,
     home: Home,
     sign_ins: Arc<Shared>,
-    turn: OwnedMutexGuard<()>,
+    _turn: Turn,
 }
 
 impl Added {
@@ -843,16 +860,6 @@ impl Added {
         let account = self.sign_ins.account(config)?;
         lock(&account.state).held = Some(self.signed_in.clone());
         Ok(())
-    }
-}
-
-impl Drop for Added {
-    fn drop(&mut self) {
-        // The next adding waits for this one's turn.
-        let _turn = &self.turn;
-        if let Err(error) = self.home.delete() {
-            tracing::warn!(%error, "a browser profile that no account has is left");
-        }
     }
 }
 
@@ -926,7 +933,7 @@ impl SignIns {
     /// Opens a window for the user to sign in to a mailbox that is no account
     /// yet.
     pub(crate) async fn add(&self) -> Result<Added> {
-        let turn = self.adding.clone().lock_owned().await;
+        let mut turn = Turn::from(self.adding.clone().lock_owned().await);
         let browsers = &*self.shared.browsers;
         let usable = browsers.usable().map_err(missing)?;
         let browser = usable
@@ -934,25 +941,18 @@ impl SignIns {
             .ok_or_else(|| missing(BrowserMissing::NotInstalled))?;
         let home = self.shared.home(NEW);
         home.delete()?;
+        turn.leaves = Some(home.clone());
         let mut running = start(browsers, &home, Owner::App, browser, true, turn)?;
-        // As when the user goes back in the form.
-        running.unfinished = Some(home.clone());
         let outcome = watch_window(&mut running, Owner::App, browsers.limits()).await;
         let Some(turn) = running.end().await else {
             return Err(browser_ended());
         };
-        match outcome {
-            Ok(signed_in) => Ok(Added {
-                signed_in,
-                home,
-                sign_ins: self.shared.clone(),
-                turn,
-            }),
-            Err(error) => {
-                home.delete()?;
-                Err(error)
-            }
-        }
+        Ok(Added {
+            signed_in: outcome?,
+            home,
+            sign_ins: self.shared.clone(),
+            _turn: turn,
+        })
     }
 
     /// Ends the browser of the account `id` and deletes its sign-in.

@@ -62,6 +62,8 @@ struct StandIn {
     running: Arc<Mutex<(usize, usize)>>,
     /// Whether the app asked one for something it must not.
     failed: Arc<AtomicBool>,
+    /// Whether a browser takes two seconds to close.
+    slow_to_close: AtomicBool,
     limits: WaitLimits,
 }
 
@@ -80,6 +82,7 @@ fn stand_in(does: Vec<Does>) -> Arc<StandIn> {
         starts: Mutex::default(),
         running: Arc::default(),
         failed: Arc::default(),
+        slow_to_close: AtomicBool::default(),
         limits: WaitLimits::default(),
     })
 }
@@ -115,8 +118,9 @@ impl Browsers for StandIn {
             running.1 = running.1.max(running.0);
         }
         let failed = self.failed.clone();
+        let slow = self.slow_to_close.load(Ordering::SeqCst);
         tokio::spawn(async move {
-            let behaved = tokio::spawn(behave(theirs, does)).await;
+            let behaved = tokio::spawn(behave(theirs, does, slow)).await;
             failed.fetch_or(behaved.is_err(), Ordering::SeqCst);
             lock(&running).0 -= 1;
         });
@@ -144,7 +148,7 @@ impl Drop for StandIn {
 
 /// Speaks for a browser until the app closes it, and fails when the app asks
 /// to be told of more than Outlook's requests.
-async fn behave(mut stream: tokio::io::DuplexStream, does: Does) {
+async fn behave(mut stream: tokio::io::DuplexStream, does: Does, slow_to_close: bool) {
     async fn tell(stream: &mut tokio::io::DuplexStream, message: Value) {
         let _ = stream.write_all(format!("{message}\0").as_bytes()).await;
     }
@@ -228,7 +232,12 @@ async fn behave(mut stream: tokio::io::DuplexStream, does: Does) {
                     tell(&mut stream, asks(token, 2)).await;
                 }
             }
-            "Browser.close" => return,
+            "Browser.close" => {
+                if slow_to_close {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+                return;
+            }
             _ => tell(&mut stream, answer(json!({}))).await,
         }
     }
@@ -474,6 +483,28 @@ async fn leaving_the_form_closes_the_window_and_leaves_nothing() {
     assert_eq!(*lock(&f.browsers.running), (0, 1));
     let home = f.sign_ins.shared.home(NEW);
     assert!(!home.data.exists() && !home.cache.exists());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_closing_that_nobody_waits_for_keeps_the_profile_until_its_end() {
+    let f = fixture(vec![Does::WaitsForUser, asks("ana", "1")]);
+    f.browsers.slow_to_close.store(true, Ordering::SeqCst);
+    let account = f.account();
+    let window = account.sign_in();
+    let cut_off = async {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        account.stop.notify_waiters();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        // The window's browser is closing by now.
+        assert_eq!(lock(&f.browsers.running).0, 1);
+    };
+    tokio::select! {
+        signed_in = window => panic!("{signed_in:?}"),
+        () = cut_off => {}
+    }
+    account.session(None).await.unwrap();
+    assert_eq!(f.starts(), 2);
+    assert_eq!(lock(&f.browsers.running).1, 1);
 }
 
 /// The same with short waits, as the requests of the window's sign-in go over
