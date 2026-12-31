@@ -2,6 +2,10 @@
 //! Mail uses a delegated token for the account's mailbox protocol. Optional
 //! features obtain their own scoped tokens through the same token provider.
 
+use std::collections::HashSet;
+use std::sync::{LazyLock, Mutex};
+
+use crate::calendar::windows_zones::older_zone;
 use crate::error::{CoreError, Result};
 use crate::http_body;
 use crate::net::proxy::{Owner, SharedClient};
@@ -176,13 +180,100 @@ async fn request_json(
 ) -> Result<serde_json::Value> {
     let m = method.clone();
     let (status, text) = request_raw(owner, method, access_token, path_or_url, body, None).await?;
+    parsed(&m, status, &text)
+}
+
+/// The body of the answer to a `m` request, or the error it is.
+fn parsed(m: &reqwest::Method, status: u16, text: &str) -> Result<serde_json::Value> {
     if !(200..300).contains(&status) {
         return Err(CoreError::Network(format!(
             "graph {m} request failed ({status}): {}",
-            response_excerpt(&text)
+            response_excerpt(text)
         )));
     }
-    serde_json::from_str(&text).map_err(|e| CoreError::Other(format!("graph response parse: {e}")))
+    serde_json::from_str(text).map_err(|e| CoreError::Other(format!("graph response parse: {e}")))
+}
+
+/// The accounts whose server turned down one of the zones new in Windows,
+/// until the app is closed.
+static ON_OLDER_ZONES: LazyLock<Mutex<HashSet<Owner>>> = LazyLock::new(Mutex::default);
+
+/// Send an event, whose `payload` names its zone as Windows does now. When
+/// the server doesn't know that zone yet, the event goes once more in an
+/// older one on the same clock. `made` tells a new event apart.
+async fn send_event(
+    owner: Owner,
+    method: reqwest::Method,
+    access_token: &str,
+    path_or_url: &str,
+    mut payload: serde_json::Value,
+    made: Option<&str>,
+) -> Result<serde_json::Value> {
+    let mut older = payload.clone();
+    let has_older = use_older_zones(&mut older);
+    if let Some(made) = made {
+        // Both tries make the same event, whichever of them arrives.
+        let id = transaction_id(&[path_or_url, made, &older.to_string()]);
+        payload["transactionId"] = id.as_str().into();
+        older["transactionId"] = id.into();
+    }
+    let known = ON_OLDER_ZONES.lock().unwrap().contains(&owner);
+    let first = if known { &older } else { &payload };
+    let (status, text) = request_raw(
+        owner,
+        method.clone(),
+        access_token,
+        path_or_url,
+        Some(first),
+        None,
+    )
+    .await?;
+    if has_older && !known && refuses_zone(status, &text) {
+        let (status, text) = request_raw(
+            owner,
+            method.clone(),
+            access_token,
+            path_or_url,
+            Some(&older),
+            None,
+        )
+        .await?;
+        // Refused as well, the first answer is the one about the event's
+        // own zone.
+        if !refuses_zone(status, &text) {
+            ON_OLDER_ZONES.lock().unwrap().insert(owner);
+            return parsed(&method, status, &text);
+        }
+    }
+    parsed(&method, status, &text)
+}
+
+/// Whether the server turned an event down for its time zone. That is for
+/// its code to say, as the message can change at any time
+/// (https://learn.microsoft.com/graph/errors).
+fn refuses_zone(status: u16, body: &str) -> bool {
+    status == 400
+        && serde_json::from_str::<serde_json::Value>(body)
+            .is_ok_and(|body| body["error"]["code"] == "TimeZoneNotSupportedException")
+}
+
+/// Puts an event in a zone new in Windows on the older one with the same
+/// clock. False when it is in none of these.
+fn use_older_zones(payload: &mut serde_json::Value) -> bool {
+    let mut changed = false;
+    for at in [
+        "/start/timeZone",
+        "/end/timeZone",
+        "/recurrence/range/recurrenceTimeZone",
+    ] {
+        if let Some(zone) = payload.pointer_mut(at)
+            && let Some(older) = zone.as_str().and_then(older_zone)
+        {
+            *zone = older.into();
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// A request that never got an answer. Unreachable is offline, as for the
@@ -659,11 +750,15 @@ pub async fn create_calendar_event(
         Some(id) => graph_resource_url(&["me", "calendars", id, "events"])?.to_string(),
         None => "/me/events".to_string(),
     };
-    let mut payload = event_payload(ev)?;
-    if let Some(made) = &ev.made {
-        payload["transactionId"] = transaction_id(&[&path, made, &payload.to_string()]).into();
-    }
-    let created = post(owner, access_token, &path, &payload).await?;
+    let created = send_event(
+        owner,
+        reqwest::Method::POST,
+        access_token,
+        &path,
+        event_payload(ev)?,
+        ev.made.as_deref(),
+    )
+    .await?;
     Ok(created
         .get("id")
         .and_then(|v| v.as_str())
@@ -680,12 +775,13 @@ pub async fn update_calendar_event(
     ev: &GraphEvent<'_>,
 ) -> Result<()> {
     let url = graph_resource_url(&["me", "events", event_id])?;
-    request_json(
+    send_event(
         owner,
         reqwest::Method::PATCH,
         access_token,
         url.as_str(),
-        Some(&event_payload(ev)?),
+        event_payload(ev)?,
+        None,
     )
     .await
     .map(|_| ())
@@ -1663,6 +1759,45 @@ mod tests {
             "<img src='https://meet.google.com/not-an-anchor'>",
         ] {
             assert_eq!(html_meeting_link(html), None, "{html}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_event_has_the_id_of_what_it_says() {
+        let start_ms = ms("2027-01-05T17:00:00Z");
+        for (zone, older) in [
+            (None, None),
+            (Some("America/Los_Angeles"), None),
+            (Some("America/Regina"), None),
+            (Some("Europe/Berlin"), None),
+            (Some("America/Vancouver"), Some("Yukon Standard Time")),
+        ] {
+            let mut mock = test_server::MockGraph::start(vec![test_server::Response::json(
+                serde_json::json!({ "id": "new" }),
+            )])
+            .await;
+            let event = GraphEvent {
+                subject: Some("Plan"),
+                times: Some(GraphTimes {
+                    start_ms,
+                    end_ms: start_ms + 3_600_000,
+                    all_day: false,
+                }),
+                time_zone: zone.map(str::to_owned),
+                made: Some("made".into()),
+                ..Default::default()
+            };
+            create_calendar_event(Owner::Account(1), &mock.token, None, &event)
+                .await
+                .unwrap();
+            let mut sent = mock.finish().await.remove(0).body;
+            let id = sent.as_object_mut().unwrap().remove("transactionId");
+            if let Some(older) = older {
+                sent["start"]["timeZone"] = older.into();
+                sent["end"]["timeZone"] = older.into();
+            }
+            let expected = transaction_id(&["/me/events", "made", &sent.to_string()]);
+            assert_eq!(id, Some(expected.into()), "{zone:?}");
         }
     }
 

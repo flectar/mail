@@ -21,6 +21,7 @@ use crate::caldav::route::PendingPush;
 use crate::caldav::sync::Synced;
 use crate::caldav::task::QueuedAcknowledgement;
 use crate::calendar::editor::event_copy as graph_event_copy;
+use crate::calendar::windows_zones::{graph_time_zone, older_zone};
 use crate::calendar::{IcsAttendee, IcsEvent, meeting_link_in, own_meeting_link};
 use crate::db::Db;
 use crate::db::repo;
@@ -368,22 +369,28 @@ fn editor_fields_at(
     if fields.any(EditedFields::CATEGORIES) {
         ev.categories = Some(details.categories);
     }
-    if fields.any(EditedFields::RECURRENCE) {
+    let zone = crate::calendar::editor::time_zone(
+        row.ical_raw.as_deref().unwrap_or_default(),
+        &row.ical_uid,
+    );
+    // Outlook may still have a series in the zone that Windows had for this
+    // place before. It takes another one only along with the pattern.
+    let changes_zone = fields.any(EditedFields::TIMES)
+        && occurrence.is_none()
+        && details.rrule.is_some()
+        && zone
+            .as_deref()
+            .and_then(|zone| graph_time_zone(zone).ok())
+            .is_some_and(|zone| older_zone(&zone).is_some());
+    if fields.any(EditedFields::RECURRENCE) || changes_zone {
         ev.recurrence = Some(crate::calendar::editor::graph_recurrence_in(
             details.rrule.as_deref(),
             row.event.starts_at,
-            crate::calendar::editor::time_zone(
-                row.ical_raw.as_deref().unwrap_or_default(),
-                &row.ical_uid,
-            )
-            .as_deref(),
+            zone.as_deref(),
         )?);
     }
     if details.rrule.is_some() && fields.any(EditedFields::RECURRENCE | EditedFields::TIMES) {
-        ev.time_zone = crate::calendar::editor::time_zone(
-            row.ical_raw.as_deref().unwrap_or_default(),
-            &row.ical_uid,
-        );
+        ev.time_zone = zone;
         if occurrence.is_none() {
             ev.times = Some(graph::GraphTimes {
                 start_ms: row.event.starts_at,
