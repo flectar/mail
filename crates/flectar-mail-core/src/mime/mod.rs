@@ -3212,18 +3212,6 @@ pub fn body_text<'a>(
         .or_else(|| html.map(|html| std::borrow::Cow::Owned(html_to_text(html))))
 }
 
-/// A `cid:` reference to an inline image in a body: an image's `src` or a
-/// `background` attribute (the attribute's name in group 1, the Content-ID
-/// in group 2 or 3), or a CSS `url()` (the Content-ID in groups 4 to 7), as
-/// in a style sheet or a `style` attribute, where serialized HTML writes a
-/// double quote as `&quot;`.
-static CID_REFERENCE: Lazy<regex::Regex> = Lazy::new(|| {
-    regex::Regex::new(
-        r#"(?i)(src|background)\s*=\s*(?:"cid:([^"]+)"|'cid:([^']+)')|url\(\s*(?:"cid:([^"]+)"|'cid:([^']+)'|&quot;cid:([^&]+)&quot;|cid:([^)\s"']+))"#,
-    )
-    .unwrap()
-});
-
 /// A `cid:` reference in a body: its Content-ID, and the range of the body
 /// that the image's URL replaces, with the text written before and after
 /// the URL. An attribute's whole value is replaced, quotes included.
@@ -3236,29 +3224,91 @@ struct CidReference<'h> {
     source: bool,
 }
 
+/// The `cid:` references to inline images in a body, from first to last: an
+/// image's `src` or a `background` attribute, or a CSS `url()`, as in a style
+/// sheet or a `style` attribute, where serialized HTML writes a double quote as
+/// `&quot;`. Each is found by its `cid:`, with what stands around it.
+///
+/// By hand, as a pattern keeps its tables, and a cache for each thread that used
+/// it, until the app ends.
 fn cid_references(html: &str) -> impl Iterator<Item = CidReference<'_>> {
-    CID_REFERENCE.captures_iter(html).filter_map(|caps| {
-        if let Some(name) = caps.get(1) {
-            let id = caps.get(2).or_else(|| caps.get(3))?;
-            let source = name.as_str().eq_ignore_ascii_case("src");
-            Some(CidReference {
-                id: id.as_str(),
-                range: caps.get(0)?.range(),
-                before: if source { "src=\"" } else { "background=\"" },
-                after: "\"",
-                source,
-            })
-        } else {
-            let id = (4..=7).find_map(|group| caps.get(group))?;
-            Some(CidReference {
-                id: id.as_str(),
-                range: id.start() - "cid:".len()..id.end(),
-                before: "",
-                after: "",
-                source: false,
-            })
+    // From where the next reference may start, and where to look for its `cid:`.
+    let (mut from, mut at) = (0, 0);
+    std::iter::from_fn(move || {
+        while let Some(colon) = html[at..].find(':').map(|colon| at + colon) {
+            at = colon + 1;
+            if !ends_with_word(&html[from..colon], "cid") {
+                continue;
+            }
+            if let Some((reference, end)) = cid_reference(html, from, colon - "cid".len()) {
+                (from, at) = (end, end);
+                return Some(reference);
+            }
         }
+        None
     })
+}
+
+/// The reference with its `cid:` at `cid`, if it starts at `from` or later, and
+/// where it ends.
+fn cid_reference(html: &str, from: usize, cid: usize) -> Option<(CidReference<'_>, usize)> {
+    let start = cid + "cid:".len();
+    let (before, rest) = (&html[from..cid], &html[start..]);
+    let in_url = |before: &str| ends_with_word(before.trim_end(), "url(");
+    let in_css = |length: usize, close: usize| {
+        let reference = CidReference {
+            id: &rest[..length],
+            range: cid..start + length,
+            before: "",
+            after: "",
+            source: false,
+        };
+        (length > 0).then_some((reference, start + length + close))
+    };
+    if let Some(quote) = before
+        .chars()
+        .next_back()
+        .filter(|c| matches!(c, '"' | '\''))
+    {
+        let length = rest.find(quote)?;
+        let before = &before[..before.len() - 1];
+        let Some(name) = before.trim_end().strip_suffix('=').map(str::trim_end) else {
+            return in_css(length, 1).filter(|_| in_url(before));
+        };
+        let source = ends_with_word(name, "src");
+        if length == 0 || !(source || ends_with_word(name, "background")) {
+            return None;
+        }
+        let word = if source { "src" } else { "background" };
+        let end = start + length + 1;
+        let reference = CidReference {
+            id: &rest[..length],
+            range: from + name.len() - word.len()..end,
+            before: if source { "src=\"" } else { "background=\"" },
+            after: "\"",
+            source,
+        };
+        Some((reference, end))
+    } else if ends_with_word(before, "&quot;") {
+        let length = rest.find('&')?;
+        let closes = rest.as_bytes()[length..]
+            .get(.."&quot;".len())
+            .is_some_and(|close| close.eq_ignore_ascii_case(b"&quot;"));
+        in_css(length, "&quot;".len())
+            .filter(|_| closes && in_url(&before[..before.len() - "&quot;".len()]))
+    } else if in_url(before) {
+        let ends = |c: char| c.is_whitespace() || matches!(c, ')' | '"' | '\'');
+        in_css(rest.find(ends).unwrap_or(rest.len()), 0)
+    } else {
+        None
+    }
+}
+
+/// Whether `text` ends with `word`, which is ASCII, in upper or lower case.
+fn ends_with_word(text: &str, word: &str) -> bool {
+    text.len()
+        .checked_sub(word.len())
+        .is_some_and(|start| text.as_bytes()[start..].eq_ignore_ascii_case(word.as_bytes()))
 }
 
 /// The attribute that names the attachment an image shows, which the reader
@@ -3766,9 +3816,21 @@ mod cid_tests {
     }
 }
 
-/// `d=` tag of a DKIM-Signature header (the signing domain).
-static DKIM_DOMAIN: Lazy<regex::Regex> =
-    Lazy::new(|| regex::Regex::new(r"(?i)\bd\s*=\s*([A-Za-z0-9._-]+)").unwrap());
+/// The signing domain of a DKIM-Signature header, its `d=` tag. By hand, like
+/// [`cid_references`].
+fn signing_domain(signature: &str) -> Option<&str> {
+    signature.match_indices('=').find_map(|(at, _)| {
+        let before = signature[..at].trim_end().strip_suffix(['d', 'D'])?;
+        // The end of a longer name.
+        if before.ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+            return None;
+        }
+        let value = signature[at + 1..].trim_start();
+        let other = |c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+        let domain = &value[..value.find(other).unwrap_or(value.len())];
+        (!domain.is_empty()).then_some(domain)
+    })
+}
 
 /// Domain part of an email, or the input itself when it's already a bare domain.
 fn domain_of(addr_or_domain: &str) -> &str {
@@ -3812,8 +3874,7 @@ fn resolve_via(msg: &mail_parser::Message, from: Option<&Address>) -> Option<Str
     let dkim_domain = msg
         .header("DKIM-Signature")
         .and_then(|h| h.as_text())
-        .and_then(|s| DKIM_DOMAIN.captures(s))
-        .and_then(|captures| captures.get(1).map(|domain| domain.as_str()));
+        .and_then(signing_domain);
 
     [sender_email, return_path, dkim_domain]
         .into_iter()
@@ -3823,6 +3884,97 @@ fn resolve_via(msg: &mail_parser::Message, from: Option<&Address>) -> Option<Str
             None => true,
         })
         .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod search_by_hand_tests {
+    use super::{cid_references, signing_domain};
+
+    /// Texts put together at random from `pieces`, with a `|` between them, but
+    /// the same in each run.
+    fn texts(pieces: &str) -> impl Iterator<Item = String> {
+        let pieces: Vec<_> = pieces.split('|').collect();
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = move |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 32) as usize % below
+        };
+        (0..20_000).map(move |_| {
+            (0..1 + random(24))
+                .map(|_| pieces[random(pieces.len())])
+                .collect()
+        })
+    }
+
+    #[test]
+    fn references_are_those_of_the_pattern() {
+        // Names and `cid:` in ASCII alone, as HTML and CSS have them.
+        let pattern = regex::Regex::new(
+            r#"(?x) ((?i-u:src|background)) \s*=\s* (?: "(?i-u:cid):([^"]+)" | '(?i-u:cid):([^']+)' )
+            | (?i-u:url)\(\s* (?: "(?i-u:cid):([^"]+)" | '(?i-u:cid):([^']+)'
+                | (?i-u:&quot;cid):([^&]+)(?i-u:&quot;) | (?i-u:cid):([^)\s"']+) )"#,
+        )
+        .unwrap();
+        let mut found = 0;
+        for html in texts(concat!(
+            "src|SRC|background|\u{17f}rc|=|=| |\n|\u{a0}|\"|\"|'|'|cid:|cid:|CID:|cid|:|",
+            "a@b|\u{e9}|&quot;|&QUOT;|&|)|url(|Url(|>|src=\"cid:|url(cid:|url( 'cid:|",
+            "url(&quot;cid:|background = 'cid:"
+        )) {
+            let by_hand: Vec<_> = cid_references(&html)
+                .map(|r| (r.id, r.range, r.before, r.after, r.source))
+                .collect();
+            let by_pattern: Vec<_> = pattern
+                .captures_iter(&html)
+                .map(|caps| {
+                    let id = (2..=7).find_map(|group| caps.get(group)).unwrap();
+                    match caps.get(1).map(|name| name.as_str().to_ascii_lowercase()) {
+                        Some(name) if name == "src" => (
+                            id.as_str(),
+                            caps.get(0).unwrap().range(),
+                            "src=\"",
+                            "\"",
+                            true,
+                        ),
+                        Some(_) => (
+                            id.as_str(),
+                            caps.get(0).unwrap().range(),
+                            "background=\"",
+                            "\"",
+                            false,
+                        ),
+                        None => (id.as_str(), id.start() - 4..id.end(), "", "", false),
+                    }
+                })
+                .collect();
+            assert_eq!(by_hand, by_pattern, "{html:?}");
+            found += by_hand.len();
+        }
+        assert!(found > 5_000, "{found}");
+    }
+
+    #[test]
+    fn the_signing_domain_is_that_of_the_pattern() {
+        let pattern = regex::Regex::new(r"\b[dD]\s*=\s*((?-u:[A-Za-z0-9._-])+)").unwrap();
+        let mut found = 0;
+        for signature in texts(concat!(
+            "d|d|D|=|=| |\t|\u{3000}|;|; d=|b|bh=|_|\u{e9}|\u{44f}|7|example.com|-|.|",
+            "\u{17f}|\u{212a}|\"|+/"
+        )) {
+            let by_hand = signing_domain(&signature);
+            let by_pattern = pattern
+                .captures(&signature)
+                .map(|caps| caps.get(1).unwrap().as_str());
+            assert_eq!(by_hand, by_pattern, "{signature:?}");
+            found += usize::from(by_hand.is_some());
+        }
+        assert!(found > 2_000, "{found}");
+        let signature = "v=1; a=rsa-sha256; c=relaxed/relaxed;\r\n\td=news.example.com; s=s1; \
+            h=from:to; bh=q1d=; b=AbCd=";
+        assert_eq!(signing_domain(signature), Some("news.example.com"));
+    }
 }
 
 #[cfg(test)]
