@@ -1,7 +1,7 @@
 # Fontique patches
 
 `crates/fontique` is the published 0.12.0 archive, revision
-`6e1143dda817360dd3a2a64f9133c6e5dfabd881`, plus six patches. Slint 1.19,
+`6e1143dda817360dd3a2a64f9133c6e5dfabd881`, plus seven patches. Slint 1.19,
 Parley 0.12 and Flectar Mail share this crate. We keep `Cargo.toml.orig`
 for provenance and use the application lockfiles in place of the standalone
 lockfile.
@@ -127,6 +127,18 @@ two that messages use soon after the first picture, on a thread.
 
 Fontique 0.14 still sorts for all of them at once.
 
+## Reading a system font from the disk
+
+To describe a font, fontique maps its file and looks at a few tables. Linux
+reads what lies around each of them too, 128 KB on most file systems and 4 MB on
+Btrfs. A start looks at the emoji font that way, which has 10 MB.
+
+`0007-read-only-the-tables-of-a-font.patch` tells the system that such a mapping
+isn't read in order, so it only reads the pages with the tables. A font that is
+shown is mapped anew, as before.
+
+Fontique 0.14 maps the file in the same way.
+
 ## Verification and removal
 
 ```sh
@@ -139,9 +151,10 @@ applies the patches, and compares every file with the vendored crate. It also
 checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally.
 
-When the upstream version we use has all three fixes and lets collections share
-the system fonts, remove the vendored crate, this directory, the three manifest
-patches, the root workspace exclusion, the `.gitignore` and `.gitattributes`
-entries, the verifier, its CI step, and the fontique section of
-`THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
-`packaging/flatpak/cargo-sources.json`.
+When the upstream version we use has all three fixes, lets collections share
+the system fonts, takes a Mac's fonts by name, finds generic families when
+asked and reads no more of a font than it looks at, remove the vendored crate,
+this directory, the three manifest patches, the root workspace exclusion, the
+`.gitignore` and `.gitattributes` entries, the verifier, its CI step, and the
+fontique section of `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles
+and `packaging/flatpak/cargo-sources.json`.
