@@ -68,8 +68,57 @@ pub use platform::{PlatformTrust, PlatformTrustError, use_platform_trust};
 /// that inspects encrypted connections are trusted as they are by those apps.
 /// Built once, because on Linux it reads the CA bundle from disk.
 fn system_verifier() -> Arc<dyn ServerCertVerifier> {
-    static VERIFIER: LazyLock<Arc<dyn ServerCertVerifier>> = LazyLock::new(os_verifier);
+    static VERIFIER: LazyLock<Arc<dyn ServerCertVerifier>> = LazyLock::new(|| {
+        let verifier = os_verifier();
+        if std::env::var_os("FLECTAR_TEST_LOCALHOST_CERT").is_some() {
+            Arc::new(AsLocalhost(verifier))
+        } else {
+            verifier
+        }
+    });
     VERIFIER.clone()
+}
+
+/// For measurements only, never for a release: takes a trusted certificate for
+/// localhost from every server, and no other one.
+#[derive(Debug)]
+struct AsLocalhost(Arc<dyn ServerCertVerifier>);
+
+impl ServerCertVerifier for AsLocalhost {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> std::result::Result<ServerCertVerified, rustls::Error> {
+        let name = ServerName::try_from("localhost").expect("a valid name");
+        self.0
+            .verify_server_cert(end_entity, intermediates, &name, ocsp_response, now)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        self.0.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        self.0.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.supported_verify_schemes()
+    }
 }
 
 #[cfg(not(platform_trust))]
