@@ -1213,6 +1213,7 @@ even when you created them on another device, if the calendar allows it.
 The deletion reaches your other devices when they sync. Invitations from
 others, events in a calendar you can only read, meetings in a calendar someone
 shares with you, and cancelled events open without **Edit** or **Delete**.
+So do events in Outlook and Exchange calendars that you made in another app.
 In the calendars of a [shared mailbox](#jmap-shared-mailboxes) that let you
 change every event, you can also edit or delete the meetings the mailbox
 organizes. When you change a meeting, your
