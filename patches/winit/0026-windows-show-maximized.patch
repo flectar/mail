@@ -1,0 +1,69 @@
+diff --git a/crates/winit/src/platform/windows.rs b/crates/winit/src/platform/windows.rs
+index e4593be10d..ff2846be88 100644
+--- a/crates/winit/src/platform/windows.rs
++++ b/crates/winit/src/platform/windows.rs
+@@ -252,6 +252,10 @@ impl<T> EventLoopBuilderExtWindows for EventLoopBuilder<T> {
+ 
+ /// Additional methods on `Window` that are specific to Windows.
+ pub trait WindowExtWindows {
++    /// Shows a hidden window maximized in one step. The place it has now is the one it is
++    /// restored to.
++    fn show_maximized(&self);
++
+     /// Enables or disables mouse and keyboard input to the specified window.
+     ///
+     /// A window must be enabled before it can be activated.
+@@ -359,6 +363,11 @@ pub trait WindowExtWindows {
+ }
+ 
+ impl WindowExtWindows for Window {
++    #[inline]
++    fn show_maximized(&self) {
++        self.window.show_maximized()
++    }
++
+     #[inline]
+     fn set_enable(&self, enabled: bool) {
+         self.window.set_enable(enabled)
+diff --git a/crates/winit/src/platform_impl/windows/window.rs b/crates/winit/src/platform_impl/windows/window.rs
+index 7d1f527c5c..60a987791f 100644
+--- a/crates/winit/src/platform_impl/windows/window.rs
++++ b/crates/winit/src/platform_impl/windows/window.rs
+@@ -682,6 +682,19 @@ impl Window {
+         });
+     }
+ 
++    #[inline]
++    pub fn show_maximized(&self) {
++        let window = self.window;
++        let window_state = Arc::clone(&self.window_state);
++
++        self.thread_executor.execute_in_thread(move || {
++            let _ = &window;
++            WindowState::set_window_flags(window_state.lock().unwrap(), window, |f| {
++                f.insert(WindowFlags::VISIBLE | WindowFlags::MAXIMIZED)
++            });
++        });
++    }
++
+     #[inline]
+     pub fn is_maximized(&self) -> bool {
+         let window_state = self.window_state_lock();
+diff --git a/crates/winit/src/platform_impl/windows/window_state.rs b/crates/winit/src/platform_impl/windows/window_state.rs
+index 8e24a4f252..bd3d5506ae 100644
+--- a/crates/winit/src/platform_impl/windows/window_state.rs
++++ b/crates/winit/src/platform_impl/windows/window_state.rs
+@@ -324,7 +324,12 @@ impl WindowFlags {
+             return;
+         }
+ 
+-        if new.contains(WindowFlags::VISIBLE) {
++        // Maximizing the window shows it too. Shown before, it would be seen at the size it is
++        // restored to first.
++        let shows_maximized = WindowFlags::VISIBLE | WindowFlags::MAXIMIZED;
++        if new.contains(WindowFlags::VISIBLE)
++            && !(diff.contains(shows_maximized) && new.contains(shows_maximized))
++        {
+             let flag = if !self.contains(WindowFlags::MARKER_ACTIVATE) {
+                 self.set(WindowFlags::MARKER_ACTIVATE, true);
+                 SW_SHOWNOACTIVATE

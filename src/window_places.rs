@@ -28,6 +28,8 @@ const SAVE_DELAY: Duration = Duration::from_secs(1);
 /// minimum sizes still apply to what is inside it.
 const MIN_SIZE: f32 = 200.0;
 const MAX_SIZE: f32 = 100_000.0;
+/// Whether a window can be shown maximized from the start.
+const OPENS_MAXIMIZED: bool = cfg!(any(linux_desktop, target_os = "windows"));
 /// How often, and for how long, a window that comes back maximized waits for
 /// its native window.
 const MAXIMIZE_POLL: Duration = Duration::from_millis(50);
@@ -201,14 +203,11 @@ pub(crate) fn restore<C: ComponentHandle + 'static>(kind: Kind, component: &C) {
     {
         set_position(window, x, y);
     }
-    // On Linux the window comes up maximized, so that it is laid out once and
-    // no smaller one shows first. One created so elsewhere comes up wrong: on
-    // Windows winit shows it at once, before its first frame, and keeps the
-    // frame it made for the size as the one it is restored to, which is too
-    // tall for a window that draws its own title bar. There it is maximized
-    // once it is shown instead, as a window back from the tray is.
+    // The window comes up maximized where Slint can show it so in one step,
+    // which lays it out once and shows no smaller one first. Elsewhere it is
+    // maximized once it is shown, as a window back from the tray is.
     if place.maximized {
-        if cfg!(linux_desktop) {
+        if OPENS_MAXIMIZED {
             window.set_maximized(true);
         } else {
             places.windows(kind).maximize_when_shown.set(true);
@@ -533,7 +532,7 @@ mod tests {
         let window = reader.window();
         let later = places().unwrap().reader.maximize_when_shown.get();
         assert_ne!(window.is_maximized(), later);
-        assert_eq!(window.is_maximized(), cfg!(linux_desktop));
+        assert_eq!(window.is_maximized(), OPENS_MAXIMIZED);
 
         let mut followed = place;
         followed.follow(&WindowState {

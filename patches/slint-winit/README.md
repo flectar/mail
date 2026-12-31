@@ -598,6 +598,12 @@ that opens maximized on X11 in the size it probably gets, instead of the one it 
 restored to. Where the window manager gives it another size, it is drawn again.
 Needs patch 0025 of `patches/winit`.
 
+`0063-windows-open-maximized.patch` does the same on Windows. winit shows a window
+that is made maximized at once, before its first picture and before it has the
+place it is restored to. The window is made without that state and keeps hidden
+until its place is right and the first picture is drawn at the size it gets, the
+work area less a caption if it has one. Then it shows maximized in one step. Needs patch 0026 of `patches/winit`.
+
 `0066-when-a-press-was-made.patch` passes the time of a press to the core, which
 counts a double click by it. Needs the core's patch 0076 and patch 0027 of
 `patches/winit`.
@@ -690,7 +696,7 @@ Patch 0040 goes with patch 0040 of the software renderer, and its test is in
 Patch 0042 goes with patch 0011, and its test is `tests/window_surfaces.rs`.
 Patch 0043 goes with patch 0004, and patch 0044 with patch 0042. Patch 0045 only
 saves time, and its test is in `tests/window_buffers.rs`. Patch 0048 goes with
-the core's 0048. Patches 0060 to 0062 only save time. The test of 0060 is in
+the core's 0048. Patches 0060 to 0063 only save time. The test of 0060 is in
 `tests/window_buffers.rs` too. Patch 0054 stays until a Slint release empties
 the cache when the app leaves. Patch 0057 stays until a Slint release asks
 before the event loop turns. Its test, `tests/portal_settings.rs`, uses the
