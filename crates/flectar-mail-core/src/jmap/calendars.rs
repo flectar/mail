@@ -110,13 +110,14 @@ pub(crate) type Offer = Option<String>;
 /// server names another, as it does once someone shares their calendars or
 /// stops. Mail syncs whatever happens here, and a server that can't say
 /// leaves the connection as it was. Calendars that could not sign in try
-/// again, as mail just did.
+/// again, as mail just did. Returns whether the connection was as the server
+/// says already, and its calendars signed in.
 pub(crate) async fn offer(
     ctx: &SyncCtx,
     account_id: i64,
     c: &ConnectedClient,
     known: &mut Option<Offer>,
-) {
+) -> bool {
     if c.session_changed() {
         *known = None;
     }
@@ -144,6 +145,7 @@ pub(crate) async fn offer(
         keep(&ctx.calendar_db, account_id, &c.base_url, offer, signs_in).await
     }
     .await;
+    let as_was = matches!(outcome, Ok(Kept::AsWas));
     match outcome {
         Ok(Kept::AsWas) => {}
         // Mail just signed in as the calendars do, with the account's
@@ -157,6 +159,7 @@ pub(crate) async fn offer(
         }
         Err(error) => tracing::warn!(account_id, %error, "JMAP calendars could not be offered"),
     }
+    as_was
 }
 
 /// What [`keep`] did with the account's calendar connection.
