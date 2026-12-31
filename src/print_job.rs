@@ -4,7 +4,8 @@
 use crate::email_document::Pictures;
 use crate::renderer::paper;
 pub use flectar_print::{Paper, Unwritten};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 /// A message to print, as it was when printing was chosen.
 pub struct PrintJob {
@@ -45,6 +46,33 @@ impl PrintJob {
 pub trait PrintHost: Send + Sync + 'static {
     /// Open the window for `job`.
     fn print(&self, job: PrintJob) -> Result<(), String>;
+}
+
+/// Lets one print window open at a time, so that a second tap doesn't take the job from the first.
+#[derive(Default)]
+pub struct Opening(Mutex<Option<Instant>>);
+
+impl Opening {
+    /// A window that hasn't opened by then never will.
+    const LONGEST: Duration = Duration::from_secs(10);
+
+    pub const fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    /// Whether a window may open `now`. If so, others wait until [`Self::end`].
+    pub fn begin(&self, now: Instant) -> bool {
+        let mut since = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let busy = since.is_some_and(|since| now.duration_since(since) < Self::LONGEST);
+        if !busy {
+            *since = Some(now);
+        }
+        !busy
+    }
+
+    pub fn end(&self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
 }
 
 static HOST: OnceLock<Arc<dyn PrintHost>> = OnceLock::new();
@@ -103,6 +131,18 @@ mod tests {
         });
         assert_eq!(written.unwrap_err(), Unwritten::Cancelled);
         assert_eq!(asked.get(), 3);
+    }
+
+    #[test]
+    fn a_second_window_waits_until_the_first_is_open() {
+        let opening = Opening::new();
+        let now = Instant::now();
+        assert!(opening.begin(now));
+        assert!(!opening.begin(now + Duration::from_secs(1)));
+        opening.end();
+        assert!(opening.begin(now + Duration::from_secs(2)));
+        // One that never opened doesn't stop the printing for good.
+        assert!(opening.begin(now + Duration::from_secs(12)));
     }
 
     #[test]

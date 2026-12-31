@@ -1,5 +1,5 @@
 //! The system's print window (PrintJob.java), which shows and prints the PDF the app writes.
-use flectar_mail::print_job::{Paper, PrintHost, PrintJob, Unwritten};
+use flectar_mail::print_job::{Opening, Paper, PrintHost, PrintJob, Unwritten};
 use jni::{
     JNIEnv, JavaVM,
     objects::{JClass, JObject, JString, JValue},
@@ -8,6 +8,7 @@ use jni::{
 use std::{
     cell::RefCell,
     sync::{Arc, Mutex, PoisonError},
+    time::Instant,
 };
 
 /// What `nativeWrite` answers in place of a number of pages.
@@ -20,6 +21,9 @@ static JOB: Mutex<(jlong, Option<Arc<PrintJob>>)> = Mutex::new((0, None));
 /// The app's newest window. The process outlives it, and may open another.
 static APP: Mutex<Option<slint::android::AndroidApp>> = Mutex::new(None);
 
+/// Until the window asks for its first pages.
+static OPENING: Opening = Opening::new();
+
 struct PrintWindow;
 
 pub fn install(app: &slint::android::AndroidApp) {
@@ -29,40 +33,47 @@ pub fn install(app: &slint::android::AndroidApp) {
 
 impl PrintHost for PrintWindow {
     fn print(&self, job: PrintJob) -> Result<(), String> {
-        let app = APP.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(app) = &*app else {
-            return Err("the app has no window".into());
-        };
-        let title = job.title().to_owned();
-        let id = {
-            let mut current = JOB.lock().unwrap_or_else(PoisonError::into_inner);
-            *current = (current.0 + 1, Some(Arc::new(job)));
-            current.0
-        };
-        // SAFETY: AndroidApp owns these live VM and Activity references.
-        let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) }.map_err(|e| e.to_string())?;
-        let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
-        let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
-        let shown = (|| {
-            let class = crate::java::app_class(&mut env, &activity, "com.flectar.mail.PrintJob")?;
-            let title = env.new_string(title)?;
-            env.call_static_method(
-                class,
-                "show",
-                "(Landroid/app/Activity;JLjava/lang/String;)V",
-                &[
-                    JValue::Object(&activity),
-                    JValue::Long(id),
-                    JValue::Object(&title),
-                ],
-            )?;
-            Ok(())
-        })();
-        shown.map_err(|error: jni::errors::Error| {
-            let _ = env.exception_clear();
-            error.to_string()
-        })
+        if !OPENING.begin(Instant::now()) {
+            return Ok(());
+        }
+        open(job).inspect_err(|_| OPENING.end())
     }
+}
+
+fn open(job: PrintJob) -> Result<(), String> {
+    let app = APP.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(app) = &*app else {
+        return Err("the app has no window".into());
+    };
+    let title = job.title().to_owned();
+    let id = {
+        let mut current = JOB.lock().unwrap_or_else(PoisonError::into_inner);
+        *current = (current.0 + 1, Some(Arc::new(job)));
+        current.0
+    };
+    // SAFETY: AndroidApp owns these live VM and Activity references.
+    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) }.map_err(|e| e.to_string())?;
+    let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
+    let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+    let shown = (|| {
+        let class = crate::java::app_class(&mut env, &activity, "com.flectar.mail.PrintJob")?;
+        let title = env.new_string(title)?;
+        env.call_static_method(
+            class,
+            "show",
+            "(Landroid/app/Activity;JLjava/lang/String;)V",
+            &[
+                JValue::Object(&activity),
+                JValue::Long(id),
+                JValue::Object(&title),
+            ],
+        )?;
+        Ok(())
+    })();
+    shown.map_err(|error: jni::errors::Error| {
+        let _ = env.exception_clear();
+        error.to_string()
+    })
 }
 
 /// Writes job `id` as a PDF to `path`, and answers with its number of pages. The sizes are in
@@ -81,6 +92,7 @@ pub extern "system" fn Java_com_flectar_mail_PrintJob_nativeWrite(
     bottom: jfloat,
     signal: JObject,
 ) -> jint {
+    OPENING.end();
     let job = {
         let current = JOB.lock().unwrap_or_else(PoisonError::into_inner);
         current.1.clone().filter(|_| current.0 == id)
@@ -128,6 +140,7 @@ pub extern "system" fn Java_com_flectar_mail_PrintJob_nativeFinished(
 ) {
     let mut current = JOB.lock().unwrap_or_else(PoisonError::into_inner);
     if current.0 == id {
+        OPENING.end();
         current.1 = None;
     }
 }
