@@ -24,8 +24,8 @@ use flectar_mail_core::{
     events::{CoreEvent, TransferReport},
     models::{
         Account, AccountConfig, Archivable, CalendarConnection, CardDavConnection, Favorite,
-        InTrash, JmapContacts, ListOrder, MailGrouping, MailRights, MessageCursor, RowRights,
-        Settings, ThreadCursor, normalized_workspace_list_pane_width,
+        InTrash, JmapContacts, Label, ListOrder, MailGrouping, MailRights, MessageCursor,
+        RowRights, Settings, ThreadCursor, normalized_workspace_list_pane_width,
         normalized_workspace_sidebar_width,
     },
 };
@@ -56,6 +56,7 @@ const MAX_WARM_START_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_WARM_START_ACCOUNTS: usize = 64;
 const MAX_WARM_START_MESSAGES: usize = 25;
 const MAX_WARM_START_MAILBOXES: usize = 512;
+const MAX_WARM_START_LABELS: usize = 512;
 /// Each account's built-in mailboxes that hold mail.
 const MAX_WARM_START_NON_EMPTY: usize =
     MAX_WARM_START_ACCOUNTS * flectar_mail_core::models::SidebarView::ALL.len();
@@ -389,6 +390,9 @@ pub(crate) struct WarmStartSnapshot {
     /// The folders and labels kept at the top of the sidebar, in their order.
     #[serde(default)]
     pub(crate) favorites: Vec<Favorite>,
+    /// What the labels of the rows and of the sidebar are called.
+    #[serde(default)]
+    pub(crate) labels: Vec<Label>,
 }
 
 pub(crate) struct WarmStartProjection<'a> {
@@ -405,6 +409,7 @@ pub(crate) struct WarmStartProjection<'a> {
     pub(crate) unified_mailboxes: &'a [mail::MailboxEntry],
     pub(crate) non_empty_views: &'a crate::sidebar_views::NonEmptyViews,
     pub(crate) favorites: &'a [Favorite],
+    pub(crate) labels: &'a [Label],
 }
 
 impl WarmStartSnapshot {
@@ -467,6 +472,13 @@ impl WarmStartSnapshot {
                 .copied()
                 .take(MAX_WARM_START_MAILBOXES)
                 .collect(),
+            labels: projection
+                .labels
+                .iter()
+                .filter(|label| label.owner_account_id.is_none_or(connected))
+                .take(MAX_WARM_START_LABELS)
+                .cloned()
+                .collect(),
         }
     }
 
@@ -479,6 +491,7 @@ impl WarmStartSnapshot {
             && self.unified_mailboxes.len() <= MAX_WARM_START_MAILBOXES
             && self.non_empty_views.len() <= MAX_WARM_START_NON_EMPTY
             && self.favorites.len() <= MAX_WARM_START_MAILBOXES
+            && self.labels.len() <= MAX_WARM_START_LABELS
     }
 }
 
@@ -548,6 +561,7 @@ pub(crate) fn apply_warm_start_snapshot(
         state.non_empty_views =
             crate::sidebar_views::NonEmptyViews::from_saved(&snapshot.non_empty_views);
         state.favorites = snapshot.favorites;
+        state.labels = Rc::new(snapshot.labels);
         state.preview_closed = true;
     }
     // The mailbox is a conditional element keyed on Slint's account model.
@@ -658,6 +672,7 @@ impl InboxState {
             unified_mailboxes: &self.unified_mailboxes,
             non_empty_views: &self.non_empty_views,
             favorites: &self.favorites,
+            labels: &self.labels,
         });
         self.warm_start_cache.save(snapshot, blocking);
     }
@@ -2110,6 +2125,7 @@ pub(crate) mod warm_start_tests {
             unified_mailboxes: &[],
             non_empty_views: &Default::default(),
             favorites: &[],
+            labels: &[],
         })
     }
 
@@ -2135,6 +2151,69 @@ pub(crate) mod warm_start_tests {
         let later = harness.render_after(Duration::from_millis(900), "saved-list-first");
         let differs = first.iter().zip(&later).position(|(a, b)| a != b);
         assert_eq!(differs, None, "the first pixel that differs");
+    }
+
+    /// The tags of the rows and the labels in the sidebar come with the saved
+    /// list, so that neither moves the text of a row once the store answers.
+    #[test]
+    fn the_saved_list_has_its_labels() {
+        let label = |id: i64, owner_account_id, name: &str| Label {
+            id,
+            name: name.into(),
+            color: "#2563eb".into(),
+            keyword: String::new(),
+            position: id,
+            owner_account_id,
+            is_auto: owner_account_id.is_none(),
+            list_visibility: Default::default(),
+        };
+        let mut row = message();
+        row.labels = vec![3, 4];
+        let labels = [
+            label(3, None, "News"),
+            label(4, Some(7), "Travel"),
+            label(5, Some(8), "Of an account that is gone"),
+        ];
+        let saved = WarmStartSnapshot::capture(WarmStartProjection {
+            scope: PERSON_INBOX,
+            inbox_count: 3,
+            grouping: MailGrouping::Conversations,
+            order: ListOrder::NewestFirst,
+            columns: String::new(),
+            next_cursor: None,
+            accounts: &[account()],
+            profile_accounts: None,
+            messages: &[row],
+            mailboxes: &[mailbox()],
+            unified_mailboxes: &[],
+            non_empty_views: &Default::default(),
+            favorites: &[],
+            labels: &labels,
+        });
+        let json = serde_json::to_string(&saved).unwrap();
+        assert!(!json.contains("Of an account that is gone"));
+
+        let harness = Harness::new();
+        apply_warm_start_snapshot(
+            &harness.app,
+            &harness.state,
+            harness.runtime.handle(),
+            serde_json::from_str(&json).unwrap(),
+        );
+        assert!(harness.state.borrow().core.is_none());
+        let rows = harness.app.get_mail_list_entries();
+        let row = rows.iter().find(|entry| !entry.is_header).unwrap();
+        let names: Vec<_> = row.email.labels.iter().map(|label| label.name).collect();
+        assert_eq!(names, ["News", "Travel"]);
+    }
+
+    /// A list saved before it had labels still shows.
+    #[test]
+    fn a_saved_list_without_labels_still_shows() {
+        let mut json = serde_json::to_value(single_account_snapshot()).unwrap();
+        json.as_object_mut().unwrap().remove("labels").unwrap();
+        let saved: WarmStartSnapshot = serde_json::from_value(json).unwrap();
+        assert!(saved.is_valid() && saved.labels.is_empty());
     }
 
     #[test]
@@ -2608,6 +2687,7 @@ pub(crate) mod warm_start_tests {
             unified_mailboxes: &[],
             non_empty_views: &Default::default(),
             favorites: &[],
+            labels: &[],
         });
 
         write_warm_start_snapshot(&path, &snapshot).unwrap();
@@ -2820,6 +2900,7 @@ pub(crate) mod warm_start_tests {
             unified_mailboxes: &[],
             non_empty_views: &Default::default(),
             favorites: &[],
+            labels: &[],
         });
 
         assert_eq!(snapshot.messages.len(), MAX_WARM_START_MESSAGES);
