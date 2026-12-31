@@ -337,9 +337,9 @@ jobs:
         run: cargo clippy -p flectar-mail --no-default-features --features remote-content --locked -- -D warnings
       # Every other build draws the default look, so a view that uses something
       # another look lacks would pass them all. The other features are those of
-      # the step above, so only the app crate compiles again for a look. The
-      # Apple-style one also turns on a part of Slint's core, so Slint compiles
-      # again for it.
+      # the step above, so only the app and its interface compile again for a
+      # look. The Apple-style one also turns on a part of Slint's core, so Slint
+      # compiles again for it.
       - name: Lint the Windows-style look
         run: cargo clippy -p flectar-mail --no-default-features --features remote-content,look-windows --locked -- -D warnings
       - name: Lint the Material-style look
