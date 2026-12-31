@@ -1727,6 +1727,76 @@ fn a_new_message_waits_for_its_body() {
     view.app.hide().unwrap();
 }
 
+/// At a start the list shows before its message is read. The empty reader waits
+/// a moment for it, so it doesn't show a placeholder that fades right away.
+#[test]
+fn a_start_shows_no_placeholder_before_its_message() {
+    let message = blocks_message();
+    let id = message.id;
+    let view = SoftwareReader::new(vec![message.clone()]);
+    let reader = view.app.global::<EmailReader>();
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let asks = Rc::clone(&asked);
+    reader.on_ensure_body(move |id| asks.borrow_mut().push(id));
+    let render = || render_current(&view.app, &view.state, view.runtime.handle()).unwrap();
+    let shown = || {
+        view.app
+            .get_has_selected()
+            .then(|| (reader.get_message_id(), reader.get_body_pending()))
+    };
+    let starts = |empty: bool| {
+        {
+            let mut state = view.state.borrow_mut();
+            state.using_core = true;
+            state.selected_id = None;
+            state.preview_closed = true;
+        }
+        if empty {
+            render();
+            assert_eq!(shown(), None);
+        }
+        {
+            let mut state = view.state.borrow_mut();
+            state.selected_id = Some(id);
+            state.rendered_id = None;
+            state.preview_closed = false;
+            state.new_list = true;
+        }
+        asked.borrow_mut().clear();
+        render();
+        assert_eq!(*asked.borrow(), [id], "read at once");
+    };
+    let arrives = || {
+        {
+            let mut state = view.state.borrow_mut();
+            state.conversation_owner_id = Some(id);
+            state.conversation_messages = vec![message.clone()];
+            state.conversation_selected_index = 0;
+        }
+        render();
+        assert_eq!(shown(), Some((id, false)));
+    };
+    crate::next_frame::report_redraws();
+
+    starts(true);
+    crate::next_frame::redraw();
+    slint::platform::update_timers_and_animations();
+    assert_eq!(shown(), None, "until the body is read");
+    arrives();
+
+    // One that takes long shows its snippet until it comes.
+    starts(true);
+    std::thread::sleep(Duration::from_millis(60));
+    slint::platform::update_timers_and_animations();
+    assert_eq!(shown(), Some((id, true)));
+    arrives();
+
+    // Beside a new list no message of the list before stays.
+    starts(false);
+    assert_eq!(shown(), Some((id, true)));
+    view.app.hide().unwrap();
+}
+
 /// Until the window reports the reading pane's width, tiles are painted for
 /// the fallback width, and the ratio they're drawn at must follow it: against
 /// a width of 0 it scaled them up hundreds of times.
