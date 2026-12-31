@@ -1,5 +1,5 @@
 diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
-index 452c229a58..1648330f77 100644
+index 4125e29f97..7a58639378 100644
 --- a/crates/i-slint-backend-winit/winitwindowadapter.rs
 +++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
 @@ -2148,7 +2148,7 @@ impl WinitWindowAdapter {
