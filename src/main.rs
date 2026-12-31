@@ -2538,6 +2538,7 @@ fn show_saved_list(
 ) {
     let saved_at_ms = snapshot.saved_at_ms;
     apply_warm_start_snapshot(app, state, runtime, snapshot);
+    mail_view_model::saved_list_shows();
     metrics.emit_once(
         "warm_cache_applied",
         serde_json::json!({

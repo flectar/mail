@@ -1762,6 +1762,7 @@ fn a_start_shows_no_placeholder_before_its_message() {
             state.preview_closed = false;
             state.new_list = true;
         }
+        crate::mail_view_model::saved_list_shows();
         asked.borrow_mut().clear();
         render();
         assert_eq!(*asked.borrow(), [id], "read at once");

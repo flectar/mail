@@ -1026,7 +1026,8 @@ pub(super) fn render_current(
         let body_read = !using_core || conversation_read(&state.borrow(), email_id);
         // At a start the list shows before its message is read. The reader is
         // still empty then, so nothing old stays beside the list meanwhile.
-        let waits_for_body = new_list && !body_read && !app.get_has_selected();
+        let waits_for_body =
+            new_list && AFTER_SAVED_LIST.take() && !body_read && !app.get_has_selected();
         if let Some(opening) = opening
             && !opening.highlighted
             && (!new_list || waits_for_body)
@@ -1144,6 +1145,14 @@ thread_local! {
     static READER_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The newly selected message the reader doesn't show yet, if any.
     static OPENING: std::cell::Cell<Option<Opening>> = const { std::cell::Cell::new(None) };
+    /// Whether the window still shows the list the last run saved.
+    static AFTER_SAVED_LIST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Called at a start once the list the last run saved is in the window: the
+/// next list takes its place, and shows right before its message is read.
+pub(super) fn saved_list_shows() {
+    AFTER_SAVED_LIST.set(true);
 }
 
 /// How long a newly selected message waits for its body once its row is
