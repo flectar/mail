@@ -1315,6 +1315,32 @@ mod tests {
         assert!((whole - 61.0 * height).abs() < 2.0, "{whole} for {height}");
     }
 
+    /// Asks for a place of the mail list as tabs do for the view that is back.
+    fn ask_for_list_at(app: &crate::AppWindow, place: f32) {
+        use slint::ComponentHandle;
+        let ui = app.global::<crate::TabsUi>();
+        ui.set_list_restore_view(
+            format!(
+                "{}\n{}\n{}",
+                app.get_selected_scope(),
+                app.get_search_query(),
+                app.get_search_filter()
+            )
+            .into(),
+        );
+        ui.set_list_restore(place);
+        ui.set_list_restore_request(ui.get_list_restore_request() + 1);
+    }
+
+    /// One layout, a look at it and the changes it leads to. Whether there was any.
+    fn lay_out_once(app: &crate::AppWindow, look: impl FnOnce()) -> bool {
+        use slint::ComponentHandle;
+        let component = i_slint_core::window::WindowInner::from_pub(app.window()).component();
+        let laid_out = i_slint_core::item_tree::ensure_item_tree_instantiated(&component);
+        look();
+        i_slint_core::properties::ChangeTracker::run_change_handlers_once() || laid_out
+    }
+
     /// New mail can push the open message out of the part of the list that
     /// shows. A view that is built again goes to that message first, and the
     /// list still comes back at the top it was left at, without room above
@@ -1352,30 +1378,15 @@ mod tests {
         }
         app.show().unwrap();
         super::restore_view(&app);
-        // As tabs do for the view that is back.
-        ui.set_list_restore_view(
-            format!(
-                "{}\n{}\n{}",
-                app.get_selected_scope(),
-                app.get_search_query(),
-                app.get_search_filter()
-            )
-            .into(),
-        );
-        ui.set_list_restore(0.0);
-        ui.set_list_restore_request(ui.get_list_restore_request() + 1);
+        ask_for_list_at(&app, 0.0);
         // One layout at a time, as the next one hides a wrong one.
         let mut highest = 0.0_f32;
         let began = Instant::now();
         while ui.get_list_restore() >= 0.0 && began.elapsed() < Duration::from_secs(20) {
             slint::platform::update_timers_and_animations();
             for _ in 0..10 {
-                let component =
-                    i_slint_core::window::WindowInner::from_pub(app.window()).component();
-                let laid_out = i_slint_core::item_tree::ensure_item_tree_instantiated(&component);
-                highest = highest.min(ui.get_list_offset());
-                if !i_slint_core::properties::ChangeTracker::run_change_handlers_once() && !laid_out
-                {
+                let more = lay_out_once(&app, || highest = highest.min(ui.get_list_offset()));
+                if !more {
                     break;
                 }
             }
@@ -1384,6 +1395,70 @@ mod tests {
         assert_eq!(highest, 0.0, "room above the first row");
         draw(&app, &window);
         assert_eq!(ui.get_list_offset(), 0.0);
+    }
+
+    /// Close to the top a date header is just in the list or just out of it,
+    /// which changes the mean height of the rows and with it the place. Which
+    /// places that are depends on the groups, so this goes through all of them.
+    #[test]
+    fn a_list_left_near_its_top_comes_to_rest() {
+        use slint::ComponentHandle;
+        let (app, _window) = mail_window();
+        app.global::<crate::MailListNavigation>()
+            .on_target(crate::mail_navigation::target);
+        let ui = app.global::<crate::TabsUi>();
+        let row = |id| crate::MailListEntry {
+            is_header: id == 0,
+            email: crate::EmailRow {
+                id,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // Layouts until nothing changes any more, over the timers as well.
+        let rounds = || {
+            let mut rounds = 0;
+            for _ in 0..3 {
+                slint::platform::update_timers_and_animations();
+                while rounds < 100 && lay_out_once(&app, || ()) {
+                    rounds += 1;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            rounds
+        };
+        let mut wrong = vec![];
+        for first in [4, 7, 28] {
+            let rows = std::iter::once(0)
+                .chain(1..=first)
+                .chain(std::iter::once(0))
+                .chain(first + 1..=40);
+            let entries = slint::VecModel::from_iter(rows.map(row));
+            app.set_mail_list_entries(slint::ModelRc::new(entries));
+            for from in [200.0, 700.0] {
+                for to in (0..100_u8).step_by(3).map(f32::from) {
+                    ask_for_list_at(&app, from);
+                    rounds();
+                    ask_for_list_at(&app, to);
+                    let rounds = rounds();
+                    // With the header out of view the list counts it as high as
+                    // the mean row, up to 56 more than it is. So the number
+                    // for the same place can differ by that much.
+                    let at = ui.get_list_offset();
+                    if rounds >= 100 || at < 0.0 || (at - to).abs() > 57.0 {
+                        wrong.push(format!(
+                            "{first} in the first group, {from} to {to}: {at}, {rounds} rounds"
+                        ));
+                    }
+                }
+            }
+            let began = Instant::now();
+            while ui.get_list_restore() >= 0.0 && began.elapsed() < Duration::from_secs(5) {
+                rounds();
+            }
+            assert_eq!(ui.get_list_restore(), -1.0, "it still asks");
+        }
+        assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
     }
 
     /// The mail view takes the keys when it comes back, but not from
