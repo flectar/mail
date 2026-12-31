@@ -10575,6 +10575,7 @@ async fn calendars_switched_from_caldav_keep_their_events() {
             };
             let work = calendar(&mine, "/dav/work/", "Work", None, true)?;
             repo::caldav::set_calendar_color(conn, work, "#112233", true)?;
+            repo::caldav::set_calendar_in_view(conn, Some(work), false)?;
             // What the CalDAV server says of a color isn't the user's.
             let home = calendar(&mine, "/dav/home/", "Home", Some("#445566"), false)?;
             let shared = calendar(&team, "/dav/team/", "Team", None, true)?;
@@ -10748,6 +10749,20 @@ async fn calendars_switched_from_caldav_keep_their_events() {
             ),
         ]
     );
+    let hidden: Vec<String> = ctx
+        .calendar_db
+        .read(|conn| {
+            let hidden = "SELECT c.display_name FROM calendars_out_of_view v
+                          LEFT JOIN calendars c ON c.id = v.calendar_id";
+            let hidden = conn
+                .prepare(hidden)?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(hidden)
+        })
+        .await
+        .unwrap();
+    assert_eq!(hidden, ["Work"]);
     let left = ctx
         .calendar_db
         .read(|conn| repo::caldav::account_connections(conn, 1))

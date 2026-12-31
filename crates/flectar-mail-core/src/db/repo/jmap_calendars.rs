@@ -478,6 +478,10 @@ pub struct Carried {
     /// The color this device alone had. Any other was the CalDAV server's.
     pub color: Option<String>,
     pub shows: bool,
+    /// Whether the calendar's filter hides it (see
+    /// [`caldav::calendars_out_of_view`]).
+    #[serde(default)]
+    pub hidden: bool,
     pub default: bool,
     /// Its CalDAV address when someone else shares it, which names them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -505,8 +509,8 @@ impl Carried {
             .collect()
     }
 
-    /// Gives `calendar` the color, and shows or hides it, as the user chose.
-    /// Whether that changed it.
+    /// Gives `calendar` the color, and shows it, switches it off or hides it,
+    /// as the user chose. Whether that changed it.
     fn apply(&self, conn: &Connection, calendar: &Calendar) -> Result<bool> {
         let has_it = calendar.color_here && calendar.color == self.color;
         let color = self.color.as_deref().filter(|_| !has_it);
@@ -517,7 +521,18 @@ impl Carried {
         if shows {
             caldav::set_calendar_enabled(conn, calendar.id, self.shows)?;
         }
-        Ok(color.is_some() || shows)
+        let hides = self.hides(conn, calendar.id)?;
+        Ok(color.is_some() || shows || hides)
+    }
+
+    /// Hides the calendar `id` from the views when the user had it so.
+    /// Whether that changed it.
+    fn hides(&self, conn: &Connection, id: i64) -> Result<bool> {
+        if !self.hidden || caldav::calendars_out_of_view(conn)?.contains(&Some(id)) {
+            return Ok(false);
+        }
+        caldav::set_calendar_in_view(conn, Some(id), false)?;
+        Ok(true)
     }
 }
 
@@ -526,6 +541,7 @@ impl Carried {
 /// [`put_calendars`]), and what others share there (see [`others_carried`]).
 /// Calendars without a name can't be told apart.
 pub fn carry(conn: &Connection, account_id: i64, calendars: &[Calendar]) -> Result<()> {
+    let out_of_view = caldav::calendars_out_of_view(conn)?;
     let mut carried = Vec::new();
     for calendar in calendars {
         let name = calendar.display_name.as_deref().unwrap_or_default().trim();
@@ -536,6 +552,7 @@ pub fn carry(conn: &Connection, account_id: i64, calendars: &[Calendar]) -> Resu
             name: name.to_owned(),
             color: calendar.color.clone().filter(|_| calendar.color_here),
             shows: calendar.enabled,
+            hidden: out_of_view.contains(&Some(calendar.id)),
             default: calendar.is_default,
             shared: calendar.shared_in.then(|| calendar.url.clone()),
         });
@@ -590,9 +607,9 @@ pub fn keep_carried(conn: &Connection, account_id: i64, waiting: &[Carried]) -> 
 }
 
 /// Has the calendar `id` of the server of `connection` as the user had it
-/// before a switch, in its color, and shown or not. One that isn't here yet
-/// comes so, and the connection's next sync brings the rest of it. Whether
-/// anything changed.
+/// before a switch, in its color, and shown, off or hidden. One that isn't
+/// here yet comes so, and the connection's next sync brings the rest of it.
+/// Whether anything changed.
 pub fn add_carried(
     conn: &Connection,
     connection: &JmapConnection,
@@ -622,6 +639,7 @@ pub fn add_carried(
             chosen.shows,
         ],
     )?;
+    chosen.hides(conn, conn.last_insert_rowid())?;
     Ok(true)
 }
 
@@ -760,12 +778,14 @@ pub fn withdraw(conn: &Connection, account_id: i64) -> Result<bool> {
 /// their server's site syncs them for the same user, keeping the note of
 /// what the server offers: their events go, but for those
 /// [`caldav::forget_calendar`] keeps. So do others' calendars there, which
-/// a CalDAV server lists among the user's own. Returns whether they synced.
+/// a CalDAV server lists among the user's own, and what a switch left for
+/// any of them (see [`carry`]). Returns whether they synced.
 pub fn give_way(conn: &Connection, account_id: i64) -> Result<bool> {
     let Some(connection) = of_account(conn, account_id)? else {
         return Ok(false);
     };
     caldav::remove_connection(conn, connection.id)?;
+    set_carried(conn, account_id, &[])?;
     Ok(true)
 }
 
@@ -2854,6 +2874,7 @@ mod tests {
             name: name.into(),
             color: None,
             shows: true,
+            hidden: false,
             default: false,
             shared: None,
         });
@@ -2888,6 +2909,7 @@ mod tests {
             name: name.into(),
             color: Some("#123456".into()),
             shows,
+            hidden: false,
             default: true,
             shared: Some("https://dav.example.com/someone/".into()),
         }
@@ -2926,6 +2948,48 @@ mod tests {
         caldav::drop_own_color(&conn, local(&conn, &connection, "c")).unwrap();
         let red = Some("#ff0000");
         assert_eq!(looks(&conn, &connection), with(look("c", red, true)));
+    }
+
+    /// So does one that the calendar's filter hid.
+    #[test]
+    fn a_calendar_hidden_before_a_switch_stays_hidden() {
+        let conn = testutil::calendar_conn();
+        let connection = connected(&conn);
+        let hidden = Carried {
+            hidden: true,
+            ..chosen("Hidden", true)
+        };
+        for id in ["a", "c"] {
+            assert!(add_carried(&conn, &connection, id, &hidden).unwrap());
+            assert!(!add_carried(&conn, &connection, id, &hidden).unwrap());
+        }
+        assert!(add_carried(&conn, &connection, "b", &chosen("B", true)).unwrap());
+        let out_of_view = ["a", "c"].map(|id| Some(local(&conn, &connection, id)));
+        let expected = HashSet::from(out_of_view);
+        assert_eq!(caldav::calendars_out_of_view(&conn).unwrap(), expected);
+        // What an older version of the app kept says nothing of the filter.
+        let older = r#"{"name": "A", "color": null, "shows": true, "default": false}"#;
+        assert!(!serde_json::from_str::<Carried>(older).unwrap().hidden);
+    }
+
+    /// What a switch left for calendars that didn't come yet is of no use
+    /// once a CalDAV server syncs them again.
+    #[test]
+    fn what_a_switch_left_goes_once_caldav_is_back() {
+        let conn = testutil::calendar_conn();
+        offer(&conn, 1, URL, "u1").unwrap();
+        let own = Carried {
+            shared: None,
+            hidden: true,
+            ..chosen("A", false)
+        };
+        set_carried(&conn, 1, &[own, chosen("Theirs", true)]).unwrap();
+        assert!(give_way(&conn, 1).unwrap());
+        assert!(others_carried(&conn, 1).unwrap().is_empty());
+        let connection = connected(&conn);
+        let plain = [look("a", None, true), look("b", None, true)];
+        assert_eq!(looks(&conn, &connection), plain);
+        assert!(caldav::calendars_out_of_view(&conn).unwrap().is_empty());
     }
 
     /// The calendars of a shared mailbox look as they did among those of the

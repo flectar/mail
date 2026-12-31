@@ -278,7 +278,8 @@ transaction.
 - The other events in the user's own calendars stay without a calendar, marked
   with the connection they go to (`calendar_events.switched_to`), and the names,
   shown state and default the user chose for the calendars go to the offer
-  (`carried`), with the colors that only this device had.
+  (`carried`), with the colors that only this device had and what the calendar's
+  filter hid.
 - The CalDAV connections go, with the events in other people's calendars, which
   aren't in the user's own account, and the JMAP connection comes.
 
@@ -294,10 +295,10 @@ out those the user isn't subscribed to over JMAP, and Stalwart doesn't. So that
 those shown before still show, the mail worker looks for each of them when it
 next asks for what others share, by its owner, whom its CalDAV address names as
 above, and its name. It subscribes the user to the ones that were shown, and
-gives each its shown state and the color that only this device had, also those
-of a mailbox that opens here. When an account can't answer, its calendars wait
-in `carried` for the next time, unless the user changes them first. One the
-server refuses stays off.
+gives each its shown state, the color that only this device had and its place in
+the filter, also those of a mailbox that opens here. When an account can't
+answer, its calendars wait in `carried` for the next time, unless the user
+changes them first. One the server refuses stays off.
 
 ## Managing calendars
 
