@@ -407,6 +407,40 @@ fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
     assert_eq!(reader_window::open_windows(), 0);
 }
 
+/// The names beside the toolbar's buttons are saved as they are chosen, and
+/// the windows that are open follow at once, as do those opened later.
+#[test]
+fn every_window_shows_the_toolbar_names_that_are_chosen() {
+    use flectar_mail_core::models::ToolbarNames as Names;
+    let inbox = inbox();
+    let app = &inbox.app;
+    crate::register_settings_preference_callbacks(app, &inbox.state, inbox.runtime.handle());
+    let weak = app.as_weak();
+    app.on_appearance_changed(move || reader_window::appearance_changed(&weak.unwrap()));
+    app.show().unwrap();
+    slint::platform::update_timers_and_animations();
+    let rows = inbox.state.borrow().messages.clone();
+    app.global::<ReaderWindows>().invoke_open(rows[0].id);
+    let shown = |id| window(id).global::<crate::ToolbarNames>().get_shown();
+    assert_eq!(shown(1), "icons");
+
+    let main = app.global::<crate::ToolbarNames>();
+    for names in [Names::All, Names::Main] {
+        main.invoke_choose(names.as_str().into());
+        slint::platform::update_timers_and_animations();
+        assert_eq!(main.get_shown(), names.as_str());
+        assert_eq!(shown(1), names.as_str());
+        let core = inbox.core.file_core();
+        let saved = inbox.runtime.block_on(core.get_settings()).unwrap();
+        assert_eq!(saved.toolbar_names, names);
+    }
+    app.global::<ReaderWindows>().invoke_open(rows[1].id);
+    assert_eq!(shown(2), "main");
+
+    main.invoke_choose("future".into());
+    assert_eq!(main.get_shown(), "main");
+}
+
 /// Settings names the language messages are translated into from the start, and
 /// also while the service can't be asked for its own.
 #[test]
