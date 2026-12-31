@@ -38,6 +38,11 @@ struct LongPressDetection {
     waits_for_text: Cell<bool>,
 }
 
+/// When `event` happened, as [`WindowInner::set_press_time`] takes it.
+fn press_time(event: &MotionEvent) -> u32 {
+    (event.event_time() / 1_000_000) as u32
+}
+
 /// A finger that went down outside the open popup, where its press would close
 /// the popup, held back from the window until it lifts. See `press_closes_popup`.
 #[derive(Clone, Copy)]
@@ -45,6 +50,7 @@ struct HeldTouch {
     id: i32,
     position: LogicalPoint,
     event_time: Instant,
+    press_time: u32,
 }
 
 pub struct AndroidWindowAdapter {
@@ -582,6 +588,7 @@ impl AndroidWindowAdapter {
                                 event_time: self
                                     .java_helper
                                     .input_timestamp(motion_event.event_time(), &self.window),
+                                press_time: press_time(motion_event),
                             });
                             match touch {
                                 Some(touch) if self.press_closes_popup(touch.position) => {
@@ -1141,7 +1148,11 @@ impl AndroidWindowAdapter {
             }
             _ => WindowEvent::PointerReleased { position, button },
         };
-        self.window.dispatch_event_with_result(event).map(|_| ())
+        let inner = WindowInner::from_pub(&self.window);
+        inner.set_press_time(Some(press_time(motion_event)));
+        let result = self.window.dispatch_event_with_result(event).map(|_| ());
+        inner.set_press_time(None);
+        result
     }
 
     /// Whether a press at `position` closes the popup on top, as a tap outside
@@ -1172,6 +1183,8 @@ impl AndroidWindowAdapter {
 
     /// Passes on the start of a touch held back.
     fn touch_started(&self, touch: HeldTouch) {
+        let inner = WindowInner::from_pub(&self.window);
+        inner.set_press_time(Some(touch.press_time));
         self.window.dispatch_event(WindowEvent::internal(InternalEvent::Touch {
             id: touch.id,
             position: touch.position,
@@ -1179,6 +1192,7 @@ impl AndroidWindowAdapter {
             event_time: Some(touch.event_time),
             history: Default::default(),
         }));
+        inner.set_press_time(None);
     }
 
     /// Back that no element took, which comes as a key while Android's

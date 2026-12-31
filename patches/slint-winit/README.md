@@ -509,6 +509,10 @@ The reader's rich-text copy and primary selection still go through arboard
 Windows as patch 0016 does. Where arboard has no backend, rich copy falls back
 to plain text through Slint.
 
+`0066-when-a-press-was-made.patch` passes the time of a press to the core, which
+counts a double click by it. Needs the core's patch 0076 and patch 0027 of
+`patches/winit`.
+
 ## Verification and removal
 
 ```sh
@@ -586,4 +590,5 @@ Patch 0034 stays until a Slint release turns these reports off, and patch 0035
 until one tells the filter of these frames. Its test is
 `tests/redraws_on_a_mac.rs`, which has to be run on a Mac.
 Patch 0038 goes with patch 0007.
+Patch 0066 goes with the core's 0076.
 Remove the vendored crate when none is left.

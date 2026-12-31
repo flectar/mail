@@ -30,6 +30,7 @@ use blitz_traits::{SmolStr, net::NetProvider, node_id::NodeId, shell::Viewport};
 use details::FindMatch;
 pub(crate) use details::set_default_summary;
 pub(crate) use embedded::{HEADER_VALUE, HeaderLines, set_header_lines};
+use i_slint_core::input::PressTime;
 use keyboard_types::{Key, NamedKey};
 pub(crate) use layout_block::{LayoutPicture, paint_layout_block};
 use parley::layout::PositionedLayoutItem;
@@ -389,7 +390,8 @@ pub struct GpuEmailRenderer {
     #[cfg(any(feature = "gpu-renderer", test))]
     gpu_refused: Option<usize>,
     pointer_down: bool,
-    last_pointer_down: Option<(Instant, f32, f32)>,
+    last_pointer_down: Option<(PressTime, f32, f32)>,
+    press_time: PressTime,
     resource_runtime: Option<tokio::runtime::Handle>,
     net_provider: Option<Arc<dyn NetProvider>>,
     net_waker: Option<Arc<dyn NetWaker>>,
@@ -461,6 +463,7 @@ impl GpuEmailRenderer {
             gpu_refused: None,
             pointer_down: false,
             last_pointer_down: None,
+            press_time: PressTime::default(),
             resource_runtime: None,
             net_provider: None,
             net_waker: None,
@@ -1058,6 +1061,12 @@ impl GpuEmailRenderer {
             drop(current);
             crate::remote::reprioritize_images();
         }
+    }
+
+    /// Tells when the press was made that [`handle_pointer_event`](Self::handle_pointer_event) gets
+    /// next. A busy app gets to it later.
+    pub(crate) fn set_press_time(&mut self, press: Option<PressTime>) {
+        self.press_time = press.unwrap_or_default();
     }
 
     /// Forward a Slint pointer event into Blitz's normal DOM event driver.

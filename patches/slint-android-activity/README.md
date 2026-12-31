@@ -230,6 +230,10 @@ the right, and both handles hung under the word that was marked, one over the
 other where it is short. As in Android, a handle goes by the letter at its end
 of the selection and doesn't turn under a finger.
 
+`0016-when-a-press-was-made.patch` passes the time of a press to the core, which
+counts a double tap by it (the core's
+`0076-count-clicks-by-when-they-were-made.patch`).
+
 ## Verification and removal
 
 ```sh
@@ -269,7 +273,8 @@ first and a long press goes by the text that was pressed,
 `0014-handles-at-the-text-that-shows.patch` together with the core's
 `0030-a-text-the-application-draws.patch`. Drop
 `0015-handles-beside-right-to-left-text.patch` when one turns the handles for
-such text. When no patch is left, because Flectar Mail also takes Back as a key
+such text, and `0016-when-a-press-was-made.patch` together with the core's 0076.
+When no patch is left, because Flectar Mail also takes Back as a key
 itself, remove the vendored crate, this directory, the manifest patch, the root
 workspace exclusion, the `.gitignore` and `.gitattributes` entries, the
 verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then

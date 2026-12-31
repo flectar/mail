@@ -107,7 +107,7 @@ On iOS every scroll view gives as it is pulled past its edge. A list of Slint
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirty-one patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirty-eight patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -422,6 +422,7 @@ breaks in the middle of what is pasted in a password field, as
 does. Each became a space, which the password doesn't have. The hints for the
 input method tell a password that is shown. Other fields still get the space.
 
+
 `0072-change-handlers-as-a-window-resizes.patch` runs the change handlers once
 as soon as a window has its new size. The next frame creates the elements for
 that size before it runs the handlers, and an `if` that no longer holds drops
@@ -429,6 +430,14 @@ its element there, with the focus. winit's Linux backends deliver the size and
 the frame in one go, so a handler came too late to see what had the focus. A
 window that is resized from a change handler, or while its properties are
 evaluated, leaves the handlers for the next round, and none runs inside itself.
+
+`0076-count-clicks-by-when-they-were-made.patch` counts a double click by when the
+two presses were made. Slint went by when it got to them. An application that was
+busy after the first press got to the second one too late and took it for a single
+click, and two presses made a second apart became a double click when it got to
+both at once. The backend passes the system's own time with a press, and only the
+difference between two of them counts. Where a system gives none, it stays as it
+was. The test is in `tests/click_time.rs`.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
@@ -445,11 +454,11 @@ checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally for Slint 1.19.1.
 
 Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
-eighteenth and the twenty-second patch. The thirteenth, the fourteenth and the
-one for text without spare room only save memory and time, and don't have to
-outlive the others. When a Slint release
-keeps flings with reduced motion, scrolls a `Flickable` for a drag near its
-edge, reports a reliable layer texture limit, places the Android text menu of
+eighteenth and the twenty-second patch. The thirteenth, the fourteenth and 0040
+only save memory and time, and don't have to outlive the others. When a Slint
+release counts clicks by when they were made, keeps flings with reduced motion,
+scrolls a `Flickable` for a drag near its edge, reports a reliable layer texture
+limit, places the Android text menu of
 read-only text, shows an image the application draws at the size it takes, lets
 the application choose its own motion preference, stops blinking the text cursor
 after a while, doesn't repaint an input of which nothing shows, gives a list's

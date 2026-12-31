@@ -289,6 +289,12 @@ application wants them. Upstream knows of it
 ([winit#4755](https://github.com/rust-windowing/winit/issues/4755)) and has no
 change yet.
 
+`0027-when-a-press-was-made.patch` passes on when the system says that a button or
+a finger went down or up, in milliseconds. X11 and Wayland send that time with the
+event, Windows has it with the message (`GetMessageTime`), and AppKit and UIKit
+have a `timestamp`. winit gives none on Android, on Orbital and in a browser.
+
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
