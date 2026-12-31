@@ -999,6 +999,8 @@ async fn sync_mail(
     let mut answers = HashMap::new();
     // Those that nothing changed in.
     let mut quiet = HashSet::new();
+    // With EWS those come one by one, and are kept at the end.
+    let mut unchanged = Vec::new();
     let mut asked = 0;
     // The first problem with a folder, and whether it is a limit. Then only
     // what came already is read.
@@ -1022,7 +1024,7 @@ async fn sync_mail(
         };
         let before = early.take_if(|(id, _)| *id == folder.id);
         let before = before.map(|(_, read)| read).unwrap_or_default();
-        let read = if before.current || before.more {
+        let mut read = if before.current || before.more {
             before
         } else {
             if let Mailbox::Graph(graph) = client
@@ -1136,6 +1138,7 @@ async fn sync_mail(
                 Err(error) => return Err(error),
             }
         };
+        unchanged.extend(read.quiet.take());
         if read.listed && !checked && !(inbox && first.is_some()) {
             sure = false;
         }
@@ -1164,6 +1167,24 @@ async fn sync_mail(
     session.waited = waits.or(inbox_waits);
     if let Some(problem) = problem {
         return Err(problem);
+    }
+    let looked_at = unchanged
+        .iter()
+        .map(|(folder, _)| (folder.id, is_inbox(folder), synced(folder)))
+        .collect::<Vec<_>>();
+    let kept = keep_states(ctx, unchanged).await?;
+    for (id, inbox, synced) in looked_at {
+        if kept.contains(&id) {
+            continue;
+        }
+        // Its listing started over meanwhile.
+        (pass.more, pass.at_once) = (true, true);
+        if inbox {
+            (pass.inbox_current, pass.inbox_complete) = (false, false);
+        }
+        if !synced {
+            pass.unfinished_checks.push(id);
+        }
     }
     // The counts only explain the badges, so they never fail a sync.
     if !to_count.is_empty() {
@@ -1730,6 +1751,9 @@ struct FolderRead {
     listed: bool,
     /// Its listing waits for another pass, without a turn in this one.
     waits: bool,
+    /// Nothing changed in it: the folder and its state on the server now, which
+    /// the pass keeps with those of the others.
+    quiet: Option<(SyncedFolder, String)>,
 }
 
 /// How the changes of a folder begin.
@@ -1898,6 +1922,16 @@ async fn sync_items(
             // Gone since the tree was read, which the next pass finds.
             Delta::Missing => return Ok(read),
         };
+        if matches!(client, Mailbox::Ews(_))
+            && page.page.changes.is_empty()
+            && page.page.last
+            && !folder.listing
+        {
+            progress::moved();
+            read.current = true;
+            read.quiet = Some((folder, page.page.state));
+            return Ok(read);
+        }
         if let Mailbox::Graph(graph) = client {
             if !page.page.last && !visited.insert(page.page.state.clone()) {
                 return Err(CoreError::Exchange(
