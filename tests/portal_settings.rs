@@ -1,7 +1,7 @@
 //! The desktop's settings as Slint's backend asks the portal for them while the app prepares its
 //! window (patches/slint-winit, 0057). The portal is played by a service on a bus that only the
 //! test uses.
-#![cfg(all(target_os = "linux", not(target_env = "ohos")))]
+#![cfg(linux_desktop)]
 
 use futures::StreamExt;
 use std::io::{BufRead, BufReader};

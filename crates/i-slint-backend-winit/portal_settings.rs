@@ -58,8 +58,9 @@ pub async fn ask(bus: Builder<'static>, keys: &[Key]) -> zbus::Result<Answers> {
         .await?;
     // Subscribe before the initial read so no change is missed in the gap between them.
     let changes = portal.receive_signal("SettingChanged").await?;
-    let values = join_all(keys.iter().map(|key| read(&portal, key))).await;
-    Ok(Answers { values: values.into_iter().map(Result::ok).collect(), changes })
+    let answers = join_all(keys.iter().map(|key| read(&portal, key))).await;
+    let values = answers.into_iter().map(Result::ok).collect();
+    Ok(Answers { values, changes })
 }
 
 /// Reads one setting.

@@ -16,7 +16,7 @@ new file mode 100644
 index 0000000000..92cb6a7e0c
 --- /dev/null
 +++ b/crates/i-slint-backend-winit/portal_settings.rs
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,79 @@
 +// Copyright © SixtyFPS GmbH <info@slint.dev>
 +// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
 +
@@ -77,8 +77,9 @@ index 0000000000..92cb6a7e0c
 +        .await?;
 +    // Subscribe before the initial read so no change is missed in the gap between them.
 +    let changes = portal.receive_signal("SettingChanged").await?;
-+    let values = join_all(keys.iter().map(|key| read(&portal, key))).await;
-+    Ok(Answers { values: values.into_iter().map(Result::ok).collect(), changes })
++    let answers = join_all(keys.iter().map(|key| read(&portal, key))).await;
++    let values = answers.into_iter().map(Result::ok).collect();
++    Ok(Answers { values, changes })
 +}
 +
 +/// Reads one setting.
