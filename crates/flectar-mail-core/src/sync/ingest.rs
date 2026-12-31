@@ -351,6 +351,20 @@ pub(crate) fn store_body(
     raw_path: &str,
     parsed: &ParsedBody,
 ) -> Result<Vec<i64>> {
+    let threads = store_body_unindexed(conn, message_id, raw_path, parsed)?;
+    repo::search::index_message(conn, message_id)?;
+    Ok(threads)
+}
+
+/// [`store_body`] for one of several messages in a transaction, which
+/// `repo::search::index_messages` puts into the search index together once
+/// all of them are stored.
+pub(crate) fn store_body_unindexed(
+    conn: &Connection,
+    message_id: i64,
+    raw_path: &str,
+    parsed: &ParsedBody,
+) -> Result<Vec<i64>> {
     let repaired = repo::text_readings::is_repaired(conn, message_id)?;
     let repairable = parsed.repaired.is_some();
     let parsed = match &parsed.repaired {
@@ -416,7 +430,6 @@ pub(crate) fn store_body(
         })
         .collect();
     repo::messages::replace_attachments(conn, message_id, &attachments)?;
-    repo::search::index_message(conn, message_id)?;
     match &parsed.disposition_report {
         Some(report) => record_returned_receipt(conn, message_id, report),
         None => Ok(Vec::new()),
