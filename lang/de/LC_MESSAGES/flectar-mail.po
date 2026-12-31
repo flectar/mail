@@ -9246,8 +9246,6 @@ msgid "New features and releases. No account needed."
 msgstr "Neue Funktionen und Versionen. Kein Konto nötig."
 
 #: ui/components/news-card.slint
-#, fuzzy
-#| msgid "Subscribe"
 msgctxt "news by email"
 msgid "Subscribe"
 msgstr "Abonnieren"

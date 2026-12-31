@@ -9024,11 +9024,9 @@ msgid "New features and releases. No account needed."
 msgstr "新機能やリリースをお知らせします。アカウントは不要です。"
 
 #: ui/components/news-card.slint
-#, fuzzy
-#| msgid "Subscribe"
 msgctxt "news by email"
 msgid "Subscribe"
-msgstr "登録する"
+msgstr "購読する"
 
 #: ui/components/news-card.slint
 msgid "Go to inbox"

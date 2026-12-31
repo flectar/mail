@@ -8934,8 +8934,6 @@ msgid "New features and releases. No account needed."
 msgstr "새로운 기능과 출시 소식입니다. 계정은 필요 없습니다."
 
 #: ui/components/news-card.slint
-#, fuzzy
-#| msgid "Subscribe"
 msgctxt "news by email"
 msgid "Subscribe"
 msgstr "구독"

@@ -9202,11 +9202,9 @@ msgid "New features and releases. No account needed."
 msgstr "Nové funkce a nová vydání. Účet není potřeba."
 
 #: ui/components/news-card.slint
-#, fuzzy
-#| msgid "Subscribe"
 msgctxt "news by email"
 msgid "Subscribe"
-msgstr "Předplatit"
+msgstr "Odebírat"
 
 #: ui/components/news-card.slint
 msgid "Go to inbox"
