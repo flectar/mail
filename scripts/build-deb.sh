@@ -25,6 +25,8 @@ if [[ "${FLECTAR_SKIP_BUILD:-0}" == "1" ]]; then
     exit 1
   fi
 else
+  # Direct calls to the app's own functions, see scripts/build-appimage.sh.
+  export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C relro-level=partial -C link-arg=-Wl,-z,relro,-z,now"
   cargo rustc "${build_args[@]}" -- -C linker="$project_dir/scripts/link-in-order.py"
 fi
 architecture="$(python3 "$project_dir/scripts/linux-elf.py" arch "$executable")"

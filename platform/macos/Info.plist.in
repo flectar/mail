@@ -14,8 +14,8 @@
   <string>FlectarMail</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
-  <!-- The languages of src/ui_language.rs, so AppKit shows its own words in
-       them and System Settings offers them for the app. -->
+  <!-- The languages of crates/flectar-mail-ui/src/languages.rs, so AppKit shows
+       its own words in them and System Settings offers them for the app. -->
   <key>CFBundleLocalizations</key>
   <array>
     <string>en</string>

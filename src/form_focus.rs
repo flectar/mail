@@ -26,7 +26,7 @@ fn shown(item: &ItemRc) -> bool {
 }
 
 /// Whether the control is still in the window. A button that was clicked
-/// outlives the form it closed until the click is over.
+/// outlives the form or the message it closed until the click is over.
 fn in_window(window: &slint::Window, item: &ItemRc) -> bool {
     let mut outermost = item.clone();
     while let Some(around) = outermost.parent_item(ParentItemTraversalMode::FindAllParents) {
@@ -255,7 +255,7 @@ where
         };
         let phone = window.global::<crate::FormFocus>().get_on_screen_keyboard();
         let window = window.window();
-        if focused(window).is_some_and(|item| shown(&item)) {
+        if focused(window).is_some_and(|item| shown(&item) && in_window(window, &item)) {
             return true;
         }
         // A phone's keyboard doesn't come up for a field on the page.

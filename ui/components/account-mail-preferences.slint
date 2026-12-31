@@ -3,6 +3,7 @@ import { VerticalBox } from "std-widgets.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { ActionButtons } from "action-buttons.slint";
+import { ButtonPair } from "button-pair.slint";
 import { Button } from "button.slint";
 import { LineEdit, TextEdit } from "controls.slint";
 import { SettingsPickerRow, SettingsRowRoom, SettingsSelectRow, SettingsSwitchRow } from "settings-components.slint";
@@ -403,17 +404,19 @@ export component AccountMailSection inherits VerticalLayout {
                     if !AccountMailPreferences.sender-form-provider && !AccountMailPreferences.sender-form-sign-in : LineEdit { text <=> AccountMailPreferences.sender-form-reply-to; input-label: @tr("Reply-to address"); placeholder-text: @tr("Where replies should go (optional)"); enabled: !AccountMailPreferences.busy; }
                     CopiesFields { cc <=> AccountMailPreferences.sender-form-cc; bcc <=> AccountMailPreferences.sender-form-bcc; enabled: !AccountMailPreferences.busy; }
                     HorizontalLayout {
-                        spacing: 8px;
-                        alignment: start;
-                        Button {
-                            min-width: max(64px, self.content-width);
-                            text: AccountMailPreferences.sender-form-provider ? @tr("Save copies")
-                                : AccountMailPreferences.sender-form-editing ? @tr("Save sender address") : @tr("Add sender address");
-                            primary: true;
-                            enabled: !AccountMailPreferences.busy && (AccountMailPreferences.sender-form-email != "" || root.sender-address-composing);
-                            clicked => { AccountMailPreferences.save-sender-identity(); }
+                        alignment: root.compact ? LayoutAlignment.stretch : LayoutAlignment.start;
+                        ButtonPair {
+                            compact: root.compact;
+                            first: {
+                                text: AccountMailPreferences.sender-form-provider ? @tr("Save copies")
+                                    : AccountMailPreferences.sender-form-editing ? @tr("Save sender address") : @tr("Add sender address"),
+                                primary: true,
+                                enabled: !AccountMailPreferences.busy && (AccountMailPreferences.sender-form-email != "" || root.sender-address-composing),
+                            };
+                            second: { text: AccountMailPreferences.sender-form-editing ? @tr("Cancel") : "", enabled: !AccountMailPreferences.busy };
+                            first-clicked => { AccountMailPreferences.save-sender-identity(); }
+                            second-clicked => { AccountMailPreferences.clear-sender-form(); }
                         }
-                        if AccountMailPreferences.sender-form-editing : Button { min-width: max(64px, self.content-width); text: @tr("Cancel"); enabled: !AccountMailPreferences.busy; clicked => { AccountMailPreferences.clear-sender-form(); } }
                     }
                 }
                 Rectangle { height: 1px; background: root.line-color; }
