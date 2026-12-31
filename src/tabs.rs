@@ -718,8 +718,11 @@ struct Tabs {
     weak: Weak<Tabs>,
 }
 
-pub(crate) fn register(app: &AppWindow, context: TabContext) {
+/// Loads the saved tabs, and returns the row that the active one had open, with
+/// the message where that isn't the one the conversation opens on.
+pub(crate) fn register(app: &AppWindow, context: TabContext) -> Option<(i32, Option<i32>)> {
     let tabs = Tabs::new(app, context);
+    let opens = tabs.saved_message();
     let global = app.global::<TabsUi>();
 
     // The UI callbacks own the tab state: nothing else keeps it alive, and
@@ -830,9 +833,18 @@ pub(crate) fn register(app: &AppWindow, context: TabContext) {
         tabs.save_timer.stop();
         tabs.save(true);
     });
+    opens
 }
 
 impl Tabs {
+    /// What the active tab opens beside its list, unless another screen shows.
+    fn saved_message(&self) -> Option<(i32, Option<i32>)> {
+        let strip = self.strip.borrow();
+        let place = &strip.tabs[strip.active].place;
+        let row = place.conversation()?;
+        (place.settings.is_none() && !place.unseen).then_some((row, place.thread_message))
+    }
+
     /// Load the saved tabs and show them in the strip.
     fn new(app: &AppWindow, context: TabContext) -> Rc<Self> {
         let strip = read_file(&context.path)

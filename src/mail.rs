@@ -2428,7 +2428,17 @@ impl CoreMailSource {
         row: &MailMessage,
         wait: Duration,
     ) -> Result<Option<MailConversation>, String> {
-        self.conversation(row, None, true, None, wait).await
+        self.load_stored_message(row, None, wait).await
+    }
+
+    /// The same, opened on message `selected`, as a tab had it open.
+    pub async fn load_stored_message(
+        &self,
+        row: &MailMessage,
+        selected: Option<i64>,
+        wait: Duration,
+    ) -> Result<Option<MailConversation>, String> {
+        self.conversation(row, selected, true, None, wait).await
     }
 
     /// `sends` are the scheduled sends when they were read already.

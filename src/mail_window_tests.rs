@@ -1062,6 +1062,55 @@ fn a_chosen_mailbox_shows_in_one_step() {
     app.hide().unwrap();
 }
 
+/// At a start the open message is read beside the first list, and both show in
+/// one step. A tab that had another message of the conversation open doesn't
+/// show this one.
+#[test]
+fn a_start_shows_the_open_message_with_its_list() {
+    use crate::startup::FirstMessage;
+    let mail = Mailbox::new(two_threads(), Duration::from_secs(60));
+    mail.choose(Scope::UNIFIED_INBOX);
+    let page = mail.core.load_startup_page(Scope::UNIFIED_INBOX, 25);
+    let page = mail.runtime.block_on(page).unwrap().2.unwrap();
+    let read = |row: i32, message: Option<i32>| {
+        let first = FirstMessage {
+            row,
+            message,
+            colors: crate::message_appearance::EmailAppearance::from_app(&mail.app),
+        };
+        let _in = mail.runtime.enter();
+        let read = first.read(&mail.core, &page)?;
+        mail.runtime.block_on(read).unwrap()
+    };
+    let opens = |before: Option<i32>| {
+        let (row, conversation) = read(20, before).unwrap();
+        crate::body_prefetch::put(&row, conversation);
+        {
+            let mut state = mail.state.borrow_mut();
+            state.messages = page.messages.clone();
+            state.new_list = true;
+            state.selected_id = Some(20);
+            state.rendered_id = None;
+            state.preview_closed = false;
+            state.restore_thread_message = before.map(|message| (20, message));
+        }
+        render_current(&mail.app, &mail.state, mail.runtime.handle()).unwrap();
+        mail.shown()
+    };
+    let with = |message| {
+        let inbox = Scope::UNIFIED_INBOX.to_string();
+        (inbox, newest_first(6..=30), message)
+    };
+    assert_eq!(opens(Some(20)), with(Some((20, false))));
+    assert_eq!(opens(None), with(Some((20, false))));
+    assert_eq!(opens(Some(19)).2, Some((20, true)));
+
+    assert!(read(3, None).is_none(), "not in the list");
+    mail.write("UPDATE messages SET body_state = 'none' WHERE id = 20");
+    assert!(read(20, None).is_none(), "not stored yet");
+    mail.app.hide().unwrap();
+}
+
 /// A long message takes a while to lay out, which its list doesn't wait for:
 /// that shows with what it says of the message, whose body follows.
 #[test]

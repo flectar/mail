@@ -845,9 +845,12 @@ pub(super) fn render_current(
         // shows, as an uncached row would be, in case it changed. A new list
         // doesn't wait for a long one, which takes a while to lay out.
         if let Some(id) = selected_id
-            && state.restore_thread_message.is_none()
             && let Some(row) = state.messages.iter().find(|row| row.id == id).cloned()
             && let Some(mut conversation) = crate::body_prefetch::take(&row)
+            // A restored tab reopens the message it had open.
+            && state
+                .restore_thread_message
+                .is_none_or(|(_, message)| i64::from(message) == conversation.opens_on)
             && !conversation.messages.is_empty()
             && !(new_list && mail_work::opens_long(&conversation))
         {
