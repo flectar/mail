@@ -883,6 +883,13 @@ pub(super) fn quick_reply_offered(enabled: bool) {
     }
 }
 
+/// Replies being written show at another zoom: the windows follow.
+pub(super) fn compose_zoom_changed(factor: f32) {
+    for reader in all() {
+        reader.window.global::<ComposeZoom>().set_factor(factor);
+    }
+}
+
 /// Actions got other keys in Settings, or from another device: the windows
 /// follow.
 pub(super) fn shortcuts_changed() {

@@ -22,6 +22,7 @@ export { MessageSource } from "message-source.slint";
 export { MessageFiles } from "message-files.slint";
 export { QuickReply } from "quick-reply.slint";
 export { SendAndArchive } from "send-and-archive.slint";
+export { ComposeZoom } from "compose-zoom.slint";
 export { FolderVisibility, FolderShownRow } from "folder-visibility.slint";
 export { ArchiveByDate } from "archive-by-date.slint";
 export { AddressBooksUi, AddressBookRow } from "address-books.slint";
@@ -1439,11 +1440,11 @@ export component ComposerWindow inherits Window {
             : ColorScheme.unknown;
     }
 
-    // Send's keys work from every field and button of the message.
+    // The keys for Send and the zoom work from every field and button of the message.
     FocusScope {
         focus-on-click: false;
         focus-on-tab-navigation: false;
-        capture-key-pressed(event) => { composer.takes-send-key(event) ? accept : reject }
+        capture-key-pressed(event) => { composer.takes-key(event) ? accept : reject }
 
         composer := BoundComposer {
             width: parent.width;

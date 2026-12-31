@@ -522,6 +522,13 @@ fn the_composers_tools_show_what_the_text_has() {
     // Find is for what is being written here, not for a message that is read.
     (menus.command(Some(&front), "find").unwrap().run)();
     assert_eq!(commands.get_command(), "find-in-text");
+    // So is Zoom, which goes from 100% to 200%.
+    crate::compose_zoom::install(&inbox.app, &inbox.state, inbox.runtime.handle());
+    assert_eq!(checked("zoom-out"), None);
+    (menus.command(Some(&front), "zoom-in").unwrap().run)();
+    assert_eq!(crate::compose_zoom::factor(), 1.2);
+    (menus.command(Some(&front), "zoom-reset").unwrap().run)();
+    assert_eq!(crate::compose_zoom::factor(), 1.0);
 
     // Something asks about the message, over it.
     commands.set_composer_asks(true);

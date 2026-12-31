@@ -3689,6 +3689,12 @@ impl CoreMailSource {
             .await
     }
 
+    /// Keep the zoom that messages are written at, in percent.
+    pub async fn set_compose_zoom(&self, percent: u16) -> Result<(), String> {
+        self.update_settings(move |settings| settings.compose_zoom = percent)
+            .await
+    }
+
     pub async fn set_interface_text_size(&self, size: &str) -> Result<(), String> {
         let size = flectar_mail_core::models::InterfaceTextSize::parse(size)
             .ok_or("Unknown interface text size")?;

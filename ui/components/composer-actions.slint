@@ -16,6 +16,8 @@ import { KeyboardKeys } from "kbd.slint";
 import { NumberKeys } from "number-keys.slint";
 import { FormCard } from "form-card.slint";
 import { FormFocus } from "../form-focus.slint";
+import { ComposeZoom } from "../compose-zoom.slint";
+import { Shortcuts } from "../shortcuts.slint";
 import { FormTitle, Icons, PopoverSurface } from "../look.slint";
 import { FormAnswers, ThreeAnswers } from "../look-parts.slint";
 
@@ -1644,6 +1646,9 @@ export component ComposerFooter inherits Rectangle {
                             hidden: root.reminder-in-bar,
                         },
                         { id: "find", title: @tr("Find and replace…"), icon: Icons.search, shortcut: KeyboardKeys.text(@keys(Control + F)) },
+                        { id: "zoom-in", title: @tr("Zoom in"), icon: Icons.zoom-in, shortcut: Shortcuts.menu-text(Shortcuts.zoom-in), group: 3, disabled: ComposeZoom.factor >= ComposeZoom.most },
+                        { id: "zoom-out", title: @tr("Zoom out"), icon: Icons.zoom-out, shortcut: Shortcuts.menu-text(Shortcuts.zoom-out), group: 3, disabled: ComposeZoom.factor <= ComposeZoom.least },
+                        { id: "zoom-reset", title: @tr("Reset zoom ({}%)", round(ComposeZoom.factor * 100)), icon: Icons.history, shortcut: Shortcuts.menu-text(Shortcuts.zoom-reset), group: 3, disabled: ComposeZoom.factor == ComposeZoom.least },
                         { id: "receipt", title: @tr("Request a read receipt"), checkable: true, checked: root.request-receipt, group: 1 },
                         { id: "high", title: @tr("High importance"), checkable: true, checked: root.importance > 0, group: 1 },
                         { id: "low", title: @tr("Low importance"), checkable: true, checked: root.importance < 0, group: 1 },
@@ -1659,6 +1664,8 @@ export component ComposerFooter inherits Rectangle {
                             root.remind();
                         } else if id == "find" {
                             FindInText.show();
+                        } else if id == "zoom-in" || id == "zoom-out" || id == "zoom-reset" {
+                            ComposeZoom.change(id);
                         } else if id == "receipt" {
                             root.request-receipt = !root.request-receipt;
                         } else if id == "high" {

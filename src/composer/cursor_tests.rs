@@ -14,7 +14,7 @@ pub(super) struct Writing {
     pub(super) session: Rc<ComposeSession>,
     pub(super) host: HostRef,
     field: ItemRc,
-    _setup: Setup,
+    pub(super) _setup: Setup,
 }
 
 impl Writing {
@@ -113,7 +113,7 @@ impl Writing {
     }
 
     /// Drops as many pictures on the message as `count` says.
-    fn drop_pictures(&self, count: usize) {
+    pub(super) fn drop_pictures(&self, count: usize) {
         let folder = self._setup._dir.path();
         let files = (0..count)
             .map(|index| {

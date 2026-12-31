@@ -458,7 +458,18 @@ impl Menus {
                 .map(|command| command.checked(current))
             }
             "zoom-in" | "zoom-out" | "zoom-reset" => {
-                let reader = front?.reader()?;
+                let front = front?;
+                let reader = front.reader();
+                let replying = reader
+                    .as_ref()
+                    .is_some_and(|reader| reader.global::<QuickReply>().get_focused());
+                if replying || front.composer().is_some() {
+                    let action = name.to_owned();
+                    return when(crate::compose_zoom::can(name), move || {
+                        crate::compose_zoom::change(&action);
+                    });
+                }
+                let reader = reader?;
                 let command = slint::SharedString::from(name);
                 when(true, move || reader.email().invoke_command(command))
             }

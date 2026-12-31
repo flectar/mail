@@ -555,6 +555,7 @@ pub(super) fn compose_editor_style(ui: &ComposerUi<'_>) -> ComposeEditorStyle {
         // Plain text is written in the font it's read in (#544).
         fixed_width: ui.get_plain_text() && crate::plain_text_view::look().fixed_width,
         layout_colors: crate::composer::message_colors(),
+        zoom: crate::compose_zoom::factor(),
     }
 }
 

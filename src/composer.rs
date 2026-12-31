@@ -54,6 +54,8 @@ mod signature_search;
 mod suggestions;
 mod template_from_message;
 mod text_field;
+#[cfg(all(test, desktop))]
+mod zoom_tests;
 pub(crate) use answered::{
     Archived, answer_keys, is_offered, not_archived, offer as offer_archive, open_answer_archives,
     sent, takes,
@@ -586,6 +588,18 @@ pub(super) fn appearance_changed(app: &AppWindow) {
         for session in composers.sessions.borrow().iter() {
             if let Host::Window(window) = &*session.host.borrow() {
                 copy_appearance(app, window);
+            }
+        }
+    });
+}
+
+/// Messages being written show at another zoom: composer windows follow it.
+#[cfg(desktop)]
+pub(super) fn zoom_changed(factor: f32) {
+    with_composers(|composers| {
+        for session in composers.sessions.borrow().iter() {
+            if let Host::Window(window) = &*session.host.borrow() {
+                window.global::<ComposeZoom>().set_factor(factor);
             }
         }
     });
@@ -2921,9 +2935,12 @@ impl ComposeSession {
         let Some(app) = composers.app.upgrade() else {
             return;
         };
-        let width = ui.get_editor_width();
-        let viewport = ui.get_editor_viewport_height();
-        let scale = view.window.scale_factor();
+        // Laid out in less room and painted larger, as the text above it is.
+        let zoom = crate::compose_zoom::factor();
+        let shown_width = ui.get_editor_width();
+        let width = shown_width / zoom;
+        let viewport = ui.get_editor_viewport_height() / zoom;
+        let scale = view.window.scale_factor() * zoom;
         let mut slot = self.quote_renderer.borrow_mut();
         if slot.is_none() {
             let mut renderer = GpuEmailRenderer::default();
@@ -2975,7 +2992,7 @@ impl ComposeSession {
         };
         // Content laid out wider, even zoomed out, is scaled down to the
         // editor's width whole rather than squeezed sideways.
-        let top = ui.get_editor_scroll_y() - ui.get_quote_top();
+        let top = (ui.get_editor_scroll_y() - ui.get_quote_top()) / zoom;
         match renderer.render_scaled_to_width(top, width, viewport, scale) {
             Ok(Some(rendered)) => {
                 // Tiles come normalized to the laid-out width.
@@ -2984,14 +3001,16 @@ impl ComposeSession {
                     .into_iter()
                     .map(|tile| ComposeEditorTile {
                         image: tile.image,
-                        y: tile.y * width,
-                        height: tile.height * width,
+                        y: tile.y * shown_width,
+                        height: tile.height * shown_width,
                     })
                     .collect::<Vec<_>>();
                 show_tiles(ui.get_quote_tiles(), tiles, |model| {
                     ui.set_quote_tiles(model)
                 });
-                ui.set_quote_height(width * rendered.height as f32 / rendered.width.max(1) as f32);
+                ui.set_quote_height(
+                    shown_width * rendered.height as f32 / rendered.width.max(1) as f32,
+                );
             }
             Ok(None) => {}
             Err(error) => ui.set_notice(
@@ -3668,6 +3687,7 @@ impl ComposeSession {
         if let Some(composers) = self.composers() {
             answer_keys(&host.global(), &composers.app);
         }
+        crate::compose_zoom::attach(&host.global());
         let weak = self.reference();
         ui.on_schedule_send(move || {
             if let Some(session) = weak.upgrade() {

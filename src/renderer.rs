@@ -81,6 +81,8 @@ const MAX_EMAIL_SURFACE_HEIGHT: f32 = 100_000.0;
 const LIMITED_SURFACE: &str =
     "Large message surface limited. Reader or plain text view contains the complete text.";
 const MIN_EMAIL_ZOOM: f32 = 0.5;
+/// The largest display scale, a phone's 4, for a message below a reply at 200%.
+const MAX_SCALE: f32 = 8.0;
 // Building a Vello scene for highly fragmented email markup can exhaust or
 // reset some graphics drivers before wgpu can return a recoverable error.
 // The software renderer uses the same bounded tile cache without submitting
@@ -2333,7 +2335,7 @@ struct LaidOut {
 fn layout_size(width: f32, height: f32, scale: f32, zoom: f32) -> (u32, u32, u32, u32, u32) {
     let logical_width = (width / zoom).max(1.0);
     let logical_height = (height / zoom).max(1.0);
-    let scale = scale.clamp(0.5, 4.0) * zoom;
+    let scale = scale.clamp(0.5, MAX_SCALE) * zoom;
     (
         device_pixels(logical_width * scale),
         device_pixels(logical_height * scale),

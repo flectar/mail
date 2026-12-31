@@ -55,8 +55,8 @@ const _: () = assert!(OBJECT_SPACE.len() == OBJECT_PLACEHOLDER.len_utf8());
 /// painted smaller and shown stretched.
 const LAYOUT_PICTURE_BYTES: usize = 64 * 1024 * 1024;
 
-/// Layout blocks painted at the width the text lays out in, by block, width, scale and
-/// alignment.
+/// Layout blocks painted at the width the text lays out in, by block, width, scale with the
+/// zoom, and alignment.
 type LayoutPictures = HashMap<(u64, u32, u32, Alignment), Arc<LayoutPicture>>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -72,6 +72,9 @@ pub struct ComposeEditorStyle {
     pub fixed_width: bool,
     /// The colors layout blocks show in, as messages do (#549).
     pub(crate) layout_colors: EmailAppearance,
+    /// How many times its size everything in the text shows at (#1932). Only what is painted
+    /// knows of it, never the message.
+    pub(crate) zoom: f32,
 }
 
 #[derive(Clone)]
@@ -99,6 +102,7 @@ struct LayoutKey {
     revision: u64,
     physical_width: u32,
     scale_bits: u32,
+    zoom_bits: u32,
     text_color: u32,
     link_color: u32,
     fixed_width: bool,
@@ -470,7 +474,9 @@ impl CosmicComposeEditor {
         }
 
         let (caret_x, caret_y, caret_height) = self.caret_geometry(scale_factor);
-        let tile_height = (TILE_HEIGHT_LOGICAL * scale_factor).ceil().max(1.0) as u32;
+        let tile_height = (TILE_HEIGHT_LOGICAL * scale_factor * style.zoom)
+            .ceil()
+            .max(1.0) as u32;
         let wanted = crate::renderer::desired_tile_range(
             scroll_y * scale_factor,
             viewport_height * scale_factor,
@@ -716,6 +722,7 @@ impl CosmicComposeEditor {
             revision: document.revision(),
             physical_width,
             scale_bits: scale_factor.to_bits(),
+            zoom_bits: style.zoom.to_bits(),
             text_color: style.text.as_argb_encoded(),
             link_color: style.link.as_argb_encoded(),
             fixed_width: style.fixed_width,
@@ -729,9 +736,10 @@ impl CosmicComposeEditor {
             return false;
         }
 
+        let text_scale = scale_factor * style.zoom;
         let metrics = Metrics::new(
-            FONT_SIZE_LOGICAL * scale_factor,
-            LINE_HEIGHT_LOGICAL * scale_factor,
+            FONT_SIZE_LOGICAL * text_scale,
+            LINE_HEIGHT_LOGICAL * text_scale,
         );
         let family = if style.fixed_width {
             Family::Monospace
@@ -753,7 +761,8 @@ impl CosmicComposeEditor {
             self.tiles.clear();
         }
         if self.layout_key.is_none_or(|last| {
-            (last.physical_width, last.scale_bits) != (key.physical_width, key.scale_bits)
+            (last.physical_width, last.scale_bits, last.zoom_bits)
+                != (key.physical_width, key.scale_bits, key.zoom_bits)
         }) {
             self.tiles.clear();
         }
@@ -761,7 +770,7 @@ impl CosmicComposeEditor {
         let mut shown = Vec::new();
         let pictures = &mut self.layout_pictures;
         pictures.retain(|(_, width, scale, _), _| {
-            (*width, *scale) == (key.physical_width, key.scale_bits)
+            (*width, *scale) == (physical_width, text_scale.to_bits())
         });
         // The blocks still to paint share the room the others leave. When that is little, all
         // of them are painted anew.
@@ -776,7 +785,7 @@ impl CosmicComposeEditor {
             unpainted = document.layouts().count();
         }
         let mut picture = |block: &LayoutBlock, align: Alignment| {
-            let key = (block.id, physical_width, scale_factor.to_bits(), align);
+            let key = (block.id, physical_width, text_scale.to_bits(), align);
             shown.push(key);
             if let Some(picture) = pictures.get(&key) {
                 return Arc::clone(picture);
@@ -786,7 +795,8 @@ impl CosmicComposeEditor {
             let room = left / unpainted.max(1);
             unpainted = unpainted.saturating_sub(1);
             let colors = style.layout_colors;
-            let picture = layout_picture(block, align, logical_width, scale_factor, colors, room);
+            let scale = (scale_factor, style.zoom);
+            let picture = layout_picture(block, align, logical_width, scale, colors, room);
             pictures.insert(key, Arc::clone(&picture));
             picture
         };
@@ -990,7 +1000,7 @@ impl CosmicComposeEditor {
             .layout_key
             .map_or(1, |layout| layout.physical_width.max(1));
         let content_height = self.content_height_physical.ceil().max(1.0) as u32;
-        let (contents, drawn) = self.draw(&wanted, tile_height, scale, style);
+        let (contents, drawn) = self.draw(&wanted, tile_height, scale * style.zoom, style);
         let mut painted = 0;
         for (index, mut content) in wanted.zip(contents) {
             let top = index.saturating_mul(tile_height);
@@ -1418,14 +1428,14 @@ fn picture_bytes(pictures: &LayoutPictures) -> usize {
     pictures.values().map(|picture| picture.pixels.len()).sum()
 }
 
-/// `block` painted `width` logical pixels wide at `scale`, lined up as `align` says, in
-/// `colors`, from no more than `room` bytes. One that can't be painted shows as a gray box, as
-/// an image that can't be decoded does.
+/// `block` painted `width` logical pixels wide at a display's scale and a zoom, lined up as
+/// `align` says, in `colors`, from no more than `room` bytes. One that can't be painted shows
+/// as a gray box, as an image that can't be decoded does.
 fn layout_picture(
     block: &LayoutBlock,
     align: Alignment,
     width: f32,
-    scale: f32,
+    (scale, zoom): (f32, f32),
     colors: EmailAppearance,
     room: usize,
 ) -> Arc<LayoutPicture> {
@@ -1434,11 +1444,12 @@ fn layout_picture(
         physical => physical.name(),
     };
     let html = crate::compose_paste::with_picture_boxes(&block.html);
-    let painted = crate::renderer::paint_layout_block(&html, align, width, scale, colors, room);
+    let painted =
+        crate::renderer::paint_layout_block(&html, align, width, scale, zoom, colors, room);
     Arc::new(painted.unwrap_or_else(|error| {
         tracing::warn!(%error, "layout block shown as a box");
         let width = (width * scale).ceil().max(1.0) as u32;
-        let height = (LINE_HEIGHT_LOGICAL * 2.0 * scale).ceil() as u32;
+        let height = (LINE_HEIGHT_LOGICAL * 2.0 * scale * zoom).ceil() as u32;
         LayoutPicture {
             width,
             height,
@@ -2258,6 +2269,7 @@ fn picture_box(image: &InlineImage, width: u32, height: u32) -> Arc<[u8]> {
             "left",
             width as f32 / scale,
             scale,
+            1.0,
             EmailAppearance::default(),
             usize::MAX,
         );
@@ -3076,6 +3088,7 @@ mod tests {
             misspelling: Color::from_rgb_u8(183, 55, 49),
             fixed_width: false,
             layout_colors: EmailAppearance::default(),
+            zoom: 1.0,
         };
         for scale in [1.0, 1.5, 2.0] {
             let mut surface = CosmicComposeEditor::default();
@@ -3161,6 +3174,7 @@ mod tests {
             misspelling: Color::from_rgb_u8(255, 0, 0),
             fixed_width: false,
             layout_colors: EmailAppearance::default(),
+            zoom: 1.0,
         };
         for scale in [1.0, 2.0] {
             let render = |surface: &mut CosmicComposeEditor| {
@@ -3226,6 +3240,7 @@ mod tests {
             misspelling: Color::from_rgb_u8(183, 55, 49),
             fixed_width: false,
             layout_colors: EmailAppearance::default(),
+            zoom: 1.0,
         };
         let mut document = RichComposeDocument::default();
         document.synchronize("abc def\nsecond line", 0, 0);
@@ -3276,6 +3291,7 @@ mod tests {
             misspelling: Color::from_rgb_u8(183, 55, 49),
             fixed_width: false,
             layout_colors: EmailAppearance::default(),
+            zoom: 1.0,
         };
         for scale in [1.0, 1.5, 2.0] {
             let mut document = RichComposeDocument::default();
@@ -3414,6 +3430,7 @@ mod tests {
             misspelling: Color::from_rgb_u8(183, 55, 49),
             fixed_width: false,
             layout_colors: EmailAppearance::default(),
+            zoom: 1.0,
         };
         for scale in [1.0, 1.5, 2.0] {
             let mut document = RichComposeDocument::default();
@@ -3484,6 +3501,7 @@ mod tests {
             misspelling: Color::from_rgb_u8(183, 55, 49),
             fixed_width: false,
             layout_colors: EmailAppearance::default(),
+            zoom: 1.0,
         };
         for scale in [1.0, 1.5, 2.0] {
             let mut document = RichComposeDocument::default();
@@ -3642,6 +3660,7 @@ mod tests {
                 misspelling: Color::from_rgb_u8(183, 55, 49),
                 fixed_width: false,
                 layout_colors: EmailAppearance::default(),
+                zoom: 1.0,
             },
             "",
         );
@@ -3687,6 +3706,7 @@ mod tests {
                 misspelling: Color::from_rgb_u8(183, 55, 49),
                 fixed_width: false,
                 layout_colors: EmailAppearance::default(),
+                zoom: 1.0,
             },
             "世界",
         );
@@ -3786,6 +3806,7 @@ mod tests {
             misspelling: Color::from_rgb_u8(183, 55, 49),
             fixed_width: false,
             layout_colors: EmailAppearance::default(),
+            zoom: 1.0,
         };
 
         for text in ["\n", "first\n", "\nsecond", "first\nsecond"] {
@@ -3847,6 +3868,7 @@ mod tests {
                 misspelling: Color::from_rgb_u8(183, 55, 49),
                 fixed_width: false,
                 layout_colors: EmailAppearance::default(),
+                zoom: 1.0,
             },
             "",
         );
@@ -3915,6 +3937,7 @@ mod tests {
             misspelling: Color::from_rgb_u8(183, 55, 49),
             fixed_width: false,
             layout_colors: EmailAppearance::default(),
+            zoom: 1.0,
         };
         let quote = (0..40)
             .map(|line| format!("> Row {line}: café العربية 👩‍💻 quoted text that wraps\n"))
@@ -4017,6 +4040,7 @@ mod tests {
             misspelling: Color::from_rgb_u8(255, 0, 0),
             fixed_width: false,
             layout_colors: EmailAppearance::default(),
+            zoom: 1.0,
         }
     }
 
@@ -4472,6 +4496,47 @@ mod tests {
             let letter = LogicalPoint::new(-1.0, LINE_HEIGHT_LOGICAL / 2.0);
             assert!(editor.offset_at(letter).is_some_and(|offset| offset < 2));
         }
+    }
+
+    /// An input method opens its window at the caret, and the spelling menu below the word.
+    #[test]
+    fn the_caret_and_the_marks_are_where_the_letters_are_when_zoomed() {
+        let mut document = RichComposeDocument::default();
+        document.load("Thanks, recieve it", 8, 15);
+        let mut editor = CosmicComposeEditor::default();
+        let recieve = 8..15;
+        editor.set_misspellings(&document, document.revision(), vec![recieve.clone()]);
+        let mut lefts = Vec::new();
+        for zoom in [1.0, 2.0] {
+            let style = ComposeEditorStyle {
+                zoom,
+                ..spelling_style()
+            };
+            let line = LINE_HEIGHT_LOGICAL * zoom;
+            painted(&mut editor, &document, 480.0, 3.0, style);
+            assert_eq!(editor.squiggles.len(), 1);
+            let (x, y, height) = editor.caret_geometry(3.0);
+            assert_eq!((y, height), (0.0, line));
+            let (cursor, anchor) = editor.cursor_and_anchor().unwrap();
+            assert_eq!((cursor.min_x(), cursor.height()), (0.0, line));
+            assert_eq!(anchor.height(), line);
+            let left = x + anchor.min_x();
+            lefts.push(left);
+            for x in [left + 1.0, x - 1.0] {
+                assert_eq!(
+                    editor.misspelling_at(x, line / 2.0, 3.0).as_ref(),
+                    Some(&recieve)
+                );
+                assert_eq!(
+                    editor.misspelling_line_bottom(x, line / 2.0, 3.0),
+                    Some(line)
+                );
+            }
+            assert_eq!(editor.misspelling_at(left - 3.0, line / 2.0, 3.0), None);
+            let start = LogicalPoint::new(anchor.min_x(), line / 2.0);
+            assert_eq!(editor.offset_at(start), Some(8));
+        }
+        assert!((lefts[1] - 2.0 * lefts[0]).abs() < 1.0, "{lefts:?}");
     }
 
     #[test]

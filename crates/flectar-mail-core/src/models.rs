@@ -4938,6 +4938,10 @@ pub struct Settings {
     /// The interface's text size.
     #[serde(default)]
     pub interface_text_size: InterfaceTextSize,
+    /// The zoom that messages are written at, in percent. Each device keeps
+    /// its own.
+    #[serde(default = "default_compose_zoom")]
+    pub compose_zoom: u16,
     /// How round the interface's corners are.
     #[serde(default)]
     pub corners: Corners,
@@ -5553,6 +5557,14 @@ fn default_theme_preset() -> String {
     "default".into()
 }
 
+/// The least and the most a message being written is zoomed to, in percent.
+pub const MIN_COMPOSE_ZOOM: u16 = 100;
+pub const MAX_COMPOSE_ZOOM: u16 = 200;
+
+fn default_compose_zoom() -> u16 {
+    MIN_COMPOSE_ZOOM
+}
+
 fn default_preview_lines() -> u8 {
     1
 }
@@ -5572,6 +5584,7 @@ impl Default for Settings {
             message_appearance: MessageAppearance::default(),
             reduce_motion: ReduceMotion::default(),
             interface_text_size: InterfaceTextSize::default(),
+            compose_zoom: default_compose_zoom(),
             corners: Corners::default(),
             look: Look::default(),
             pause_downloads_when_metered: false,
@@ -6312,6 +6325,7 @@ mod tests {
         }
         assert_eq!(s.interface_text_size, InterfaceTextSize::Default);
         assert_eq!(InterfaceTextSize::Default.factor(), 1.0);
+        assert_eq!(s.compose_zoom, 100);
         for size in [
             InterfaceTextSize::Smaller,
             InterfaceTextSize::Default,

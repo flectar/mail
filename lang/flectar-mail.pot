@@ -7795,6 +7795,25 @@ msgid "Find and replace…"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+#: ui/components/zoom-controls.slint
+#: ui/menu-bar.slint
+#: ui/shortcuts.slint
+msgid "Zoom in"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+#: ui/components/zoom-controls.slint
+#: ui/menu-bar.slint
+#: ui/shortcuts.slint
+msgid "Zoom out"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+#: ui/components/zoom-controls.slint
+msgid "Reset zoom ({}%)"
+msgstr ""
+
+#: ui/components/composer-actions.slint
 msgid "Request a read receipt"
 msgstr ""
 
@@ -10216,23 +10235,7 @@ msgid "Close tabs to the right"
 msgstr ""
 
 #: ui/components/zoom-controls.slint
-#: ui/menu-bar.slint
-#: ui/shortcuts.slint
-msgid "Zoom out"
-msgstr ""
-
-#: ui/components/zoom-controls.slint
-msgid "Reset zoom ({}%)"
-msgstr ""
-
-#: ui/components/zoom-controls.slint
 msgid "Zoom percentage"
-msgstr ""
-
-#: ui/components/zoom-controls.slint
-#: ui/menu-bar.slint
-#: ui/shortcuts.slint
-msgid "Zoom in"
 msgstr ""
 
 #: ui/components/zoom-controls.slint

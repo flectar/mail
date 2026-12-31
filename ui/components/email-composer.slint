@@ -16,6 +16,7 @@ import { UnsavedChanges, UnsavedForm } from "../unsaved-changes.slint";
 import { TypeScale } from "../typography.slint";
 import { MenuCommands } from "../shortcuts.slint";
 import { SendAndArchive } from "../send-and-archive.slint";
+import { ComposeZoom } from "../compose-zoom.slint";
 import { GoogleTranslateBadge } from "../translation.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { IconButton } from "controls.slint";
@@ -364,7 +365,7 @@ export component EmailComposer inherits Rectangle {
     // The keys for Send, and for Send and archive, from wherever the focus is in the message.
     // The window it is in asks before a field or a button gets a key. Menus are outside of it
     // and keep their keys. In a signature, Send's key saves it. `control` is Command on a Mac.
-    public function takes-send-key(event: KeyEvent) -> bool {
+    function takes-send-key(event: KeyEvent) -> bool {
         // Before Send, as people chose this key.
         let archives = !root.signature-mode && SendAndArchive.is-asked-by(event);
         if !archives && (!event.modifiers.control || event.modifiers.meta || event.text != Key.Return) {
@@ -399,6 +400,17 @@ export component EmailComposer inherits Rectangle {
             root.submit(true);
         }
         true
+    }
+
+    // The same for the keys that zoom the text, but not under a form or a question.
+    public function takes-key(event: KeyEvent) -> bool {
+        if root.takes-send-key(event) {
+            return true;
+        }
+        if root.asks || root.covered || body-input.preedit-text != "" {
+            return false;
+        }
+        ComposeZoom.takes-key(event)
     }
 
     // What is still being typed in To, Cc or Bcc counts as typed, as when the field loses the
@@ -779,6 +791,8 @@ export component EmailComposer inherits Rectangle {
         }
     }
     changed editor-width => { root.editor-layout-changed(); }
+    private property <float> zoom: ComposeZoom.factor;
+    changed zoom => { root.editor-layout-changed(); }
     // How high the view was before it changed. The first layout calls no `changed`.
     private property <length> last-view-height: -1px;
     Timer {
@@ -1198,7 +1212,7 @@ export component EmailComposer inherits Rectangle {
                     horizontal-alignment: root.active-align == "center" ? center
                         : root.active-align == "right" || root.auto-align-right ? right : left;
                     color: root.muted-color;
-                    font-size: TypeScale.body-large;
+                    font-size: TypeScale.body-large * root.zoom;
                     wrap: word-wrap;
                 }
 
@@ -1231,7 +1245,7 @@ export component EmailComposer inherits Rectangle {
                     // Unseen, but Android's cursor handles take its color.
                     selection-background-color: AppTheme.text-selection.with-alpha(0);
                     selection-foreground-color: transparent;
-                    font-size: TypeScale.body-large;
+                    font-size: TypeScale.body-large * root.zoom;
                     text-cursor-width: 0px;
                     single-line: false;
                     enabled: !root.sending;

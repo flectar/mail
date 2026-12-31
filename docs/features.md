@@ -1112,6 +1112,12 @@ fades in and out, so it doesn't look stuck.
 settings smaller or larger, from 90% to 150% of your device's text size. Message
 zoom and the text size of new messages stay separate.
 
+While you write, Ctrl (Command on a Mac) with plus or minus makes the text of
+your message larger or smaller on your screen, from 100% to 200%, and with 0 as
+large as before. **Zoom in**, **Zoom out** and **Reset zoom** are under **More
+options** too. This device keeps your choice for the next message. The message
+you send, save or print stays the same.
+
 **Corners**, there too, makes the whole app squarer or rounder: **Square**,
 **Small**, **Default**, **Large** or **Larger**. Buttons, fields, cards, menus and
 rows follow it together, while avatars, switches and dots stay round. It follows
