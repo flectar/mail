@@ -618,6 +618,62 @@ pub(crate) fn moved_with_series(
     move |ms| shift.as_ref().map_or(ms, |shift| shift.apply(ms))
 }
 
+/// `raw` with the occurrences of the series `uid` changed or left out on
+/// their own named as much earlier as `off` has it for each name. One still
+/// at the time of its name goes along. None when the copy has no such series.
+pub(crate) fn renamed_occurrences(
+    raw: &str,
+    uid: &str,
+    off: impl Fn(i64) -> i64,
+) -> Option<String> {
+    let mut parts = CalendarParts::parse(raw);
+    let master = series_index(&parts, uid)?;
+    let zones = parts.zones();
+    for index in 0..parts.components.len() {
+        let own = read_alone(&parts, index, false).filter(|own| index != master && own.uid == uid);
+        let own = own.and_then(|own| Some((own.recurrence_id_ms?, own)));
+        if own.is_none() && index != master {
+            continue;
+        }
+        let mut depth = 0usize;
+        for line in &mut parts.components[index].lines {
+            let upper = line.to_ascii_uppercase();
+            if upper.starts_with("BEGIN:") {
+                depth += 1;
+            } else if upper.starts_with("END:") {
+                depth = depth.saturating_sub(1);
+            } else if depth != 1 {
+                continue;
+            }
+            // A date names the day, whatever the time.
+            if !split_value(line).is_some_and(|(_, value)| value.contains('T')) {
+                continue;
+            }
+            let Some((original, own)) = &own else {
+                if property_is(line, &["EXDATE"]) {
+                    *line = converted_dates(line, &|ms| ms - off(ms), false, &zones, None);
+                }
+                continue;
+            };
+            let by = off(*original);
+            let at_its_name = !own.all_day && (own.starts_at_ms - original).abs() < 60_000;
+            let time = if property_is(line, &["RECURRENCE-ID"]) {
+                Some(*original)
+            } else if at_its_name && property_is(line, &["DTSTART"]) {
+                Some(own.starts_at_ms)
+            } else if at_its_name && property_is(line, &["DTEND"]) {
+                own.ends_at_ms
+            } else {
+                None
+            };
+            if let Some(time) = time.filter(|_| by != 0) {
+                *line = time_line(line, time - by, false, &zones, None);
+            }
+        }
+    }
+    Some(parts.render())
+}
+
 /// Whether the series `series`, of the calendar `raw`, has an occurrence
 /// that starts at `original` as the series has it: one its rule makes, and
 /// that it doesn't leave out.

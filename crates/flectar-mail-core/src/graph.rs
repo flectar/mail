@@ -91,6 +91,9 @@ pub struct GraphEvent<'a> {
     /// Omitted keeps the existing pattern; JSON null removes it.
     pub recurrence: Option<serde_json::Value>,
     pub time_zone: Option<String>,
+    /// Outlook's own name for that zone, when the event is in it there and
+    /// stays in it.
+    pub zone_there: Option<String>,
     /// What tells a new event from every other one made here, the same each
     /// time it is sent. Outlook then makes it once, also when its answer got
     /// lost.
@@ -260,6 +263,12 @@ fn refuses_zone(status: u16, body: &str) -> bool {
 /// Puts an event in a zone new in Windows on the older one with the same
 /// clock. False when it is in none of these.
 fn use_older_zones(payload: &mut serde_json::Value) -> bool {
+    rename_zones(payload, |zone| older_zone(zone).map(str::to_owned))
+}
+
+/// Gives the zones of an event the names `renamed` has for them, and says
+/// whether it had any.
+fn rename_zones(payload: &mut serde_json::Value, renamed: impl Fn(&str) -> Option<String>) -> bool {
     let mut changed = false;
     for at in [
         "/start/timeZone",
@@ -267,9 +276,9 @@ fn use_older_zones(payload: &mut serde_json::Value) -> bool {
         "/recurrence/range/recurrenceTimeZone",
     ] {
         if let Some(zone) = payload.pointer_mut(at)
-            && let Some(older) = zone.as_str().and_then(older_zone)
+            && let Some(name) = zone.as_str().and_then(&renamed)
         {
-            *zone = older.into();
+            *zone = name.into();
             changed = true;
         }
     }
@@ -775,16 +784,32 @@ pub async fn update_calendar_event(
     ev: &GraphEvent<'_>,
 ) -> Result<()> {
     let url = graph_resource_url(&["me", "events", event_id])?;
-    send_event(
-        owner,
-        reqwest::Method::PATCH,
-        access_token,
-        url.as_str(),
-        event_payload(ev)?,
-        None,
-    )
-    .await
-    .map(|_| ())
+    let mut payload = event_payload(ev)?;
+    let method = reqwest::Method::PATCH;
+    if let Some(there) = &ev.zone_there {
+        rename_zones(&mut payload, |zone| older_zone(zone).map(|_| there.clone()));
+        request_json(owner, method, access_token, url.as_str(), Some(&payload)).await?;
+    } else {
+        send_event(owner, method, access_token, url.as_str(), payload, None).await?;
+    }
+    Ok(())
+}
+
+/// The name of the time zone Outlook repeats the series `event_id` in, if it
+/// gives one.
+pub(crate) async fn series_time_zone(
+    owner: Owner,
+    access_token: &str,
+    event_id: &str,
+) -> Result<Option<String>> {
+    let mut url = graph_resource_url(&["me", "events", event_id])?;
+    url.query_pairs_mut().append_pair("$select", "recurrence");
+    let method = reqwest::Method::GET;
+    let event = request_json(owner, method, access_token, url.as_str(), None).await?;
+    Ok(event
+        .pointer("/recurrence/range/recurrenceTimeZone")
+        .and_then(|zone| zone.as_str())
+        .map(str::to_owned))
 }
 
 /// Delete an event via `DELETE /me/events/{id}`. A 404 counts as success

@@ -31,7 +31,10 @@ macro_rules! sync_event_select {
             "ical_uid, sequence, caldav_href, etag, ical_raw, deleted, chosen_reminders, ",
             "edited_fields, server_raw, reminder_minutes, server_schedules, ",
             "(SELECT url FROM calendars WHERE calendars.id = calendar_events.calendar_id) ",
-            "AS calendar_url ",
+            "AS calendar_url, ",
+            "EXISTS (SELECT 1 FROM calendars c ",
+            "JOIN calendar_connections k ON k.id = c.connection_id ",
+            "WHERE c.id = calendar_events.calendar_id AND k.kind = 'microsoft') AS on_outlook ",
             "FROM calendar_events ",
             $($tail),+
         )
@@ -115,6 +118,9 @@ pub struct SyncRow {
     /// Its calendar is on Google, whose copies keep a formatted description
     /// as HTML in DESCRIPTION (see [`crate::calendar::description_text`]).
     pub on_google: bool,
+    /// Its calendar is on Outlook, which keeps each occurrence of a series as
+    /// an event of its own.
+    pub on_outlook: bool,
 }
 
 fn sync_row(row: &Row) -> rusqlite::Result<SyncRow> {
@@ -131,6 +137,7 @@ fn sync_row(row: &Row) -> rusqlite::Result<SyncRow> {
         edited: EditedFields::from_bits(row.get("edited_fields")?),
         server_schedules: row.get::<_, i64>("server_schedules")? != 0,
         on_google: on_google(row.get("calendar_url")?),
+        on_outlook: row.get("on_outlook")?,
     })
 }
 
@@ -4949,6 +4956,28 @@ mod tests {
         assert!(on_google(Some(google)));
         assert!(!on_google(Some(other)));
         assert!(!on_google(None));
+    }
+
+    #[test]
+    fn a_row_knows_its_calendar_is_on_outlook() {
+        for outlook in [true, false] {
+            let c = testutil::calendar_conn();
+            let calendar = if outlook {
+                seed_outlook_calendar(&c)
+            } else {
+                seed_calendar(&c)
+            };
+            for (calendar, expected) in [(Some(calendar), outlook), (None, false)] {
+                c.execute(
+                    "INSERT INTO calendar_events (account_id, ical_uid, starts_at, calendar_id)
+                     VALUES (1, 'a@example.com', 5000, ?1)",
+                    params![calendar],
+                )
+                .unwrap();
+                let row = sync_row_for(&c, c.last_insert_rowid()).unwrap().unwrap();
+                assert_eq!(row.on_outlook, expected);
+            }
+        }
     }
 
     #[test]
