@@ -1,0 +1,49 @@
+diff --git a/crates/winit/src/platform/x11.rs b/crates/winit/src/platform/x11.rs
+index 4ab900c..58084a2 100644
+--- a/crates/winit/src/platform/x11.rs
++++ b/crates/winit/src/platform/x11.rs
+@@ -137,9 +137,19 @@ impl<T> EventLoopBuilderExtX11 for EventLoopBuilder<T> {
+ }
+ 
+ /// Additional methods on [`Window`] that are specific to X11.
+-pub trait WindowExtX11 {}
++pub trait WindowExtX11 {
++    /// What the X server fills parts of the window with that nothing was drawn into yet, as
++    /// premultiplied ARGB, or `None` to leave there what was on the screen before.
++    fn set_background(&self, background: Option<u32>);
++}
+ 
+-impl WindowExtX11 for Window {}
++impl WindowExtX11 for Window {
++    fn set_background(&self, background: Option<u32>) {
++        if let crate::platform_impl::Window::X(window) = &self.window {
++            window.set_background(background);
++        }
++    }
++}
+ 
+ /// Additional methods on [`WindowAttributes`] that are specific to X11.
+ pub trait WindowAttributesExtX11 {
+diff --git a/crates/winit/src/platform_impl/linux/x11/window.rs b/crates/winit/src/platform_impl/linux/x11/window.rs
+index 6845cdc..c0ae673 100644
+--- a/crates/winit/src/platform_impl/linux/x11/window.rs
++++ b/crates/winit/src/platform_impl/linux/x11/window.rs
+@@ -1174,6 +1174,18 @@ impl UnownedWindow {
+         }
+     }
+ 
++    pub fn set_background(&self, background: Option<u32>) {
++        // A pixel takes precedence over the pixmap, so either request sets one of them only.
++        let aux = match background {
++            Some(pixel) => xproto::ChangeWindowAttributesAux::new().background_pixel(pixel),
++            None => xproto::ChangeWindowAttributesAux::new().background_pixmap(x11rb::NONE),
++        };
++        self.xconn
++            .xcb_connection()
++            .change_window_attributes(self.xwindow, &aux)
++            .expect_then_ignore_error("Failed to set the window's background");
++    }
++
+     #[inline]
+     pub fn is_visible(&self) -> Option<bool> {
+         Some(self.shared_state_lock().visibility == Visibility::Yes)

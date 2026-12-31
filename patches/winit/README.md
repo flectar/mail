@@ -296,6 +296,10 @@ what it asked for meanwhile, and a word that such a server had begun is ended.
 reports. The first window that gets the focus asks for them, as before, if the
 application wants them. Upstream has no change for this yet.
 
+`0023-x11-a-window-s-background.patch` lets the application say what the X server
+fills a window with before anything is drawn into it. Without that, a window that
+is shown before its first picture has what was on the screen before.
+
 `0022-x11-keep-whether-a-window-is-minimized.patch` keeps the answer to whether a
 window is minimized until the window manager changes the window's state. winit
 asked the X server each time and waited for its answer, and Slint asks for every
@@ -361,7 +365,8 @@ Patch 0014 stays until winit leaves out the keys AppKit keeps, patch 0015 until
 it sends a key whose command follows a commit, and patch 0016 until it ends a
 composition without marked text as well.
 
-Patch 0022 stays until winit keeps this answer itself.
+Patch 0022 stays until winit keeps this answer itself. Patch 0023 goes with patch
+0060 of `patches/slint-winit`.
 
 When none is left, remove the vendored crate, this directory, the three
 manifest patches, the root workspace exclusion, the `.gitignore` and

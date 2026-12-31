@@ -597,6 +597,13 @@ the buffer lost the picture, with another size or with the pages that patch 0041
 gives back at rest, everything is drawn as before. So it is with a swap chain on
 Windows and with IOSurfaces on macOS.
 
+`0060-x11-draw-while-the-window-is-framed.patch` shows a new window on X11 before
+its first picture is drawn. The window manager takes several milliseconds to put
+its frame around a window, and Slint waited for that with the picture finished.
+The picture isn't presented until the window is there, because the window
+manager may give it another size. The window has its background color until then.
+Needs winit's patch 0023.
+
 `0054-ios-free-textures-when-leaving.patch` empties Skia's cache of textures as
 the app leaves the screen on iOS, 5 to 14 MB with a message open. Slint empties
 it when the app comes back, as work that iOS rejected in the background leaves
@@ -689,7 +696,8 @@ Patch 0041 goes with the patched softbuffer and patch 0042. Patch 0042 goes with
 patch 0011, and its test is `tests/window_surfaces.rs`. Patch 0043 goes with
 patch 0004, and patch 0044 with patch 0042. Patch 0045 only saves
 time, and its test is in `tests/window_buffers.rs`. Patch 0048 goes with the
-core's 0048. Patch 0054 stays until a Slint release empties the cache when the
+core's 0048. Patch 0060 only saves time, and its test is in `tests/window_buffers.rs` too.
+Patch 0054 stays until a Slint release empties the cache when the
 app leaves.
 Patch 0055 stays until a Slint release turns these reports off.
 Patch 0057 stays until a Slint release asks before the event loop turns. Its

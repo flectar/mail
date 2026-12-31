@@ -297,6 +297,7 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
 
         let age = target_buffer.age();
         let kept = self.kept.borrow();
+        let unseen = kept.begins_unseen();
         let draws_all = kept.draws_all(age);
         if draws_all {
             let all = logical_size_from_api(size.to_logical(window.scale_factor()));
@@ -359,7 +360,10 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
         let everything = region.iter().any(|(pos, size)| {
             (pos.x, pos.y) == (0, 0) && (size.width, size.height) == (width.get(), height.get())
         });
-        let damage = if kept.drawn(everything) {
+        let damage = if unseen {
+            kept.drawn_unseen(everything);
+            Vec::new()
+        } else if kept.drawn(everything) {
             vec![softbuffer::Rect { x: 0, y: 0, width, height }]
         } else {
             region
@@ -374,7 +378,8 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
                 })
                 .collect::<Vec<_>>()
         };
-        if !damage.is_empty() {
+        // Presenting nothing of a frame nobody sees still keeps the buffer for the next one.
+        if unseen || !damage.is_empty() {
             *self.changed.borrow_mut() = region
                 .iter()
                 .map(|(pos, size)| [pos.x, pos.y, size.width as i32, size.height as i32])
@@ -431,6 +436,12 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
     fn present_again(&self) -> bool {
         self.kept.borrow().discard();
         self.surface.borrow().is_some()
+    }
+
+    #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
+    fn draw_unseen(&self) -> bool {
+        self.kept.borrow().draw_unseen();
+        true
     }
 
     #[cfg(target_os = "macos")]

@@ -721,6 +721,10 @@ pub struct WinitWindowAdapter {
 
     has_presentable_frame: Cell<bool>,
 
+    /// The X server fills the window with its background color, until its first frame is there.
+    #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
+    has_ground: Cell<bool>,
+
     #[cfg(target_arch = "wasm32")]
     virtual_keyboard_helper: RefCell<Option<super::wasm_input_helper::WasmInputHelper>>,
 
@@ -816,6 +820,8 @@ impl WinitWindowAdapter {
             pending_resize_event_after_show: Default::default(),
             place_before_hiding: Default::default(),
             has_presentable_frame: Default::default(),
+            #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
+            has_ground: Default::default(),
             renderer,
             #[cfg(target_arch = "wasm32")]
             virtual_keyboard_helper: Default::default(),
@@ -1322,6 +1328,14 @@ impl WinitWindowAdapter {
         }
         if matches!(outcome?, DrawOutcome::Success) {
             self.has_presentable_frame.set(true);
+            // A window that grows would show it for a moment.
+            #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
+            if self.has_ground.take()
+                && let Some(window) = self.winit_window()
+            {
+                use winit::platform::x11::WindowExtX11;
+                window.set_background(None);
+            }
         } else {
             // Frame was skipped (e.g. surface occluded). pending_redraw was already
             // cleared above, so re-arm it so we try again.
@@ -2351,7 +2365,27 @@ impl WinitWindowAdapter {
             // uninitialized VRAM on X11 (no background_pixmap). Skipped on Wayland, where
             // rendering before the initial configure makes the compositor mis-size the window.
             if !self.has_presentable_frame.get() && !self.shared_backend_data.is_wayland {
+                // An X11 window manager takes as long to put its frame around the window as half
+                // a picture takes to draw, so it is asked first. As it may also give the window
+                // another size, the picture waits for the `Expose` that says the window is there,
+                // which comes after the size. Until then the window has its background color.
+                #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
+                let is_mapped = matches!(visibility, WindowVisibility::ShownFirstTime)
+                    && self.renderer().draw_unseen();
+                #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
+                if is_mapped {
+                    // This asks the X server, which wouldn't answer before the window manager is
+                    // done.
+                    if self.pending_resize_event_after_show.take() {
+                        self.resize_event(winit_window.surface_size())?;
+                    }
+                    use winit::platform::x11::WindowExtX11;
+                    winit_window.set_background(self.ground());
+                    winit_window.set_visible(true);
+                }
                 let _ = self.draw();
+                #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
+                self.has_ground.set(is_mapped);
                 #[cfg(target_os = "macos")]
                 if !self.has_presentable_frame.get() {
                     *self.reveal_on_first_frame.borrow_mut() =
@@ -2447,6 +2481,20 @@ impl WinitWindowAdapter {
 
             Ok(())
         }
+    }
+
+    /// The window's background color as X11 takes it.
+    #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
+    fn ground(&self) -> Option<u32> {
+        let window_item = WindowInner::from_pub(self.window()).window_item()?;
+        let color = window_item.as_pin_ref().background().color().to_argb_u8();
+        let blend = |value: u8| (value as u32 * color.alpha as u32 + 127) / 255;
+        Some(
+            (color.alpha as u32) << 24
+                | blend(color.red) << 16
+                | blend(color.green) << 8
+                | blend(color.blue),
+        )
     }
 
     pub(crate) fn visibility(&self) -> WindowVisibility {

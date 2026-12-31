@@ -137,9 +137,19 @@ impl<T> EventLoopBuilderExtX11 for EventLoopBuilder<T> {
 }
 
 /// Additional methods on [`Window`] that are specific to X11.
-pub trait WindowExtX11 {}
+pub trait WindowExtX11 {
+    /// What the X server fills parts of the window with that nothing was drawn into yet, as
+    /// premultiplied ARGB, or `None` to leave there what was on the screen before.
+    fn set_background(&self, background: Option<u32>);
+}
 
-impl WindowExtX11 for Window {}
+impl WindowExtX11 for Window {
+    fn set_background(&self, background: Option<u32>) {
+        if let crate::platform_impl::Window::X(window) = &self.window {
+            window.set_background(background);
+        }
+    }
+}
 
 /// Additional methods on [`WindowAttributes`] that are specific to X11.
 pub trait WindowAttributesExtX11 {
