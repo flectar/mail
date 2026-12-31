@@ -5083,6 +5083,12 @@ pub struct Settings {
     /// Replies and forwards have a button that also archives the conversation (#1862).
     #[serde(default)]
     pub send_and_archive: bool,
+    /// Desktop command template that opens a message's text in an external
+    /// editor, e.g. `alacritty -e vim %f` or `code --wait %f`. `%f` is
+    /// replaced with the temporary file path, or the path is appended when
+    /// `%f` is omitted. Each device keeps its own.
+    #[serde(default)]
+    pub external_editor: String,
     /// The account new messages start from on this device (#571), or none
     /// for the account the mail view shows. Replies and forwards answer
     /// from the address the message reached either way. Account ids differ
@@ -5640,6 +5646,7 @@ impl Default for Settings {
             compose_markdown: false,
             reply_under_message: false,
             send_and_archive: false,
+            external_editor: String::new(),
             new_mail_account: None,
             link_expiry_days: default_link_expiry_days(),
             link_password: false,
