@@ -2368,9 +2368,8 @@ fn spawn_startup_load(
             }
         };
         // The store opens while the window paints the saved rows. What it
-        // holds waits until they had the time of a frame on the screen. The
-        // timeout preserves startup progress if a platform suspends or tears
-        // down the window.
+        // holds waits until they are on the screen. The timeout preserves
+        // startup progress if a platform suspends or tears down the window.
         let (_, result) = tokio::join!(
             tokio::time::timeout(Duration::from_millis(250), painted),
             load_startup_snapshot(
@@ -2412,7 +2411,7 @@ fn spawn_startup_load(
 }
 
 /// Puts the list the last run saved into the window, and calls `painted` once
-/// it had the time of a frame on the screen.
+/// it is on the screen.
 fn show_saved_list(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
@@ -2434,10 +2433,8 @@ fn show_saved_list(
     metrics.schedule_rendered_frame(app.as_weak(), "warm_cache_frame");
     // The first timer runs with the event loop, which makes the window.
     Timer::single_shot(Duration::ZERO, move || {
-        next_frame::after_next_frame(move || {
-            Timer::single_shot(Duration::from_millis(16), move || {
-                let _ = painted.send(());
-            });
+        next_frame::once_shown(move || {
+            let _ = painted.send(());
         });
     });
 }
