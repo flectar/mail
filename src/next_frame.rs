@@ -15,6 +15,9 @@ use std::time::Duration;
 /// hidden.
 const LONGEST_WAIT: Duration = Duration::from_millis(50);
 
+/// The time of a frame on a screen that shows 60 a second.
+const ONE_FRAME: Duration = Duration::from_millis(16);
+
 /// How long work waits for the first frame of a start, which a slow GPU driver
 /// can take this long for.
 const LONGEST_START: Duration = Duration::from_secs(5);
@@ -67,6 +70,16 @@ pub(crate) fn after_next_frame(f: impl FnOnce() + 'static) {
     let work: Work = Rc::new(Cell::new(Some(Box::new(f))));
     WAITING.with_borrow_mut(|waiting| waiting.push(Rc::clone(&work)));
     slint::Timer::single_shot(LONGEST_WAIT, move || run(&work));
+}
+
+/// Runs `f` once what the window has now is on the screen: right after its next
+/// frame, or after the time of a frame where redraws aren't reported.
+pub(crate) fn once_shown(f: impl FnOnce() + 'static) {
+    if is_reported() {
+        after_next_frame(f);
+    } else {
+        slint::Timer::single_shot(ONE_FRAME, f);
+    }
 }
 
 /// Runs `f` once the main window's first frame is on the screen, so that what
@@ -132,7 +145,29 @@ mod tests {
             clock.set(clock.get() + by);
             slint::platform::update_timers_and_animations();
         };
+        // Where nothing reports a frame, what has to be seen gets the time of one.
+        let shown = Rc::new(Cell::new(0));
+        let show = || {
+            let shown = shown.clone();
+            once_shown(move || shown.set(shown.get() + 1));
+        };
+        show();
+        advance(Duration::ZERO);
+        assert_eq!(shown.get(), 0);
+        advance(ONE_FRAME);
+        assert_eq!(shown.get(), 1);
+
         report_redraws();
+        // Where a frame is reported, nothing waits any longer once it is drawn.
+        show();
+        advance(ONE_FRAME);
+        assert_eq!(shown.get(), 1, "no frame drawn yet");
+        redraw();
+        advance(Duration::ZERO);
+        assert_eq!(shown.get(), 2);
+        advance(LONGEST_WAIT);
+        assert_eq!(shown.get(), 2);
+
         after_next_frame({
             let ran = ran.clone();
             move || ran.set(ran.get() + 1)
