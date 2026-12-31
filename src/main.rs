@@ -14,6 +14,8 @@ mod account_removal_tests;
 mod app_runtime;
 mod archive_by_date;
 mod attachment_controller;
+#[cfg(desktop)]
+mod attachment_open;
 mod attachment_reminder;
 mod auto_replies;
 #[cfg(desktop)]
@@ -2430,6 +2432,10 @@ fn spawn_startup_load(
         // Once the mail is there, so that nothing waits for it.
         if cfg!(desktop) {
             tokio::spawn(account_controller::clear_left_temporary_html());
+            #[cfg(desktop)]
+            tokio::spawn(attachment_open::clear_when_due(
+                core.file_core().temporary_folder(),
+            ));
         }
     });
 }

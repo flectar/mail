@@ -1404,6 +1404,7 @@ fn apply_reading(app: &AppWindow, settings: &Settings, change: SettingsChange) {
     app.set_message_view(settings.message_view.as_str().into());
     app.set_plain_text_fixed_width(fixed_width);
     crate::plain_text_view::apply_settings(settings.message_view, fixed_width);
+    crate::attachment_controller::apply_place(app, settings.attachments_place);
 }
 
 /// The settings the window shows mail with: its look, language and date
@@ -2596,7 +2597,8 @@ mod warm_start_tests {
     #[test]
     fn a_restore_and_a_reset_show_every_saved_choice() {
         use flectar_mail_core::models::{
-            AddInvitations, BackgroundSettings, CustomTheme, ReduceMotion, SwipeAction,
+            AddInvitations, AttachmentsPlace, BackgroundSettings, CustomTheme, ReduceMotion,
+            SwipeAction,
         };
         let harness = Harness::new();
         let app = &harness.app;
@@ -2611,6 +2613,7 @@ mod warm_start_tests {
             undo_send_seconds: 30,
             group_mail_by_date: false,
             add_invitations: AddInvitations::Answered,
+            attachments_place: AttachmentsPlace::Above,
             swipe_left_action: SwipeAction::Trash,
             swipe_right_action: SwipeAction::None,
             remove_link_tracking: false,
@@ -2641,6 +2644,7 @@ mod warm_start_tests {
         assert_eq!(app.get_undo_send_seconds(), 30);
         assert!(!app.get_group_mail_by_date());
         assert_eq!(app.global::<InvitationSettings>().get_add(), "answered");
+        assert!(app.global::<crate::MailAttachments>().get_above());
         let swipes = app.global::<SwipeSettings>();
         assert_eq!(swipes.get_left(), "trash");
         assert_eq!(swipes.get_right(), "none");
@@ -2668,6 +2672,7 @@ mod warm_start_tests {
         assert_eq!(app.get_undo_send_seconds(), 10);
         assert!(app.get_group_mail_by_date());
         assert_eq!(app.global::<InvitationSettings>().get_add(), "known");
+        assert!(!app.global::<crate::MailAttachments>().get_above());
         assert_eq!(swipes.get_left(), "archive");
         assert_eq!(swipes.get_right(), "toggle_read");
         assert!(app.global::<crate::LinkTracking>().get_remove());
@@ -2708,6 +2713,7 @@ mod warm_start_tests {
             theme_preset: "purple".into(),
             keep_messages_open: true,
             undo_send_seconds: 0,
+            attachments_place: flectar_mail_core::models::AttachmentsPlace::Above,
             remove_link_tracking: false,
             ..Settings::default()
         };
@@ -2717,6 +2723,7 @@ mod warm_start_tests {
         assert_eq!(app.global::<AppTheme>().get_preset(), "purple");
         assert!(app.get_keep_messages_open());
         assert_eq!(app.get_undo_send_seconds(), 0);
+        assert!(app.global::<crate::MailAttachments>().get_above());
         assert!(!app.global::<crate::LinkTracking>().get_remove());
         assert_eq!(app.global::<crate::MotionSettings>().get_preference(), "on");
         assert_eq!(app.global::<crate::InterfaceText>().get_size(), "large");

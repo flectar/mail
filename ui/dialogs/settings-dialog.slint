@@ -30,7 +30,7 @@ import { OAuthBrowserHelp } from "../components/oauth-browser-help.slint";
 import { OAuthSetupDialog } from "oauth-setup-dialog.slint";
 import { AboutSlint, HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { ScrollView } from "../scroll-view.slint";
-import { AccountProblem, AccountRow, CalendarConnectionRow, MailProfileRow, ProfileMemberRow, StorageUsageRow } from "../models.slint";
+import { AccountProblem, AccountRow, CalendarConnectionRow, MailAttachments, MailProfileRow, ProfileMemberRow, StorageUsageRow } from "../models.slint";
 import { AccountCalendars } from "../components/account-calendars.slint";
 import { InviteDeviceDialog, JoinDeviceDialog, RecoveryWordsDialog, RedeemCodeDialog, SyncSettingsPage, SyncUi } from "../device-sync.slint";
 import { AccountStatusText } from "../components/account-status.slint";
@@ -1079,6 +1079,10 @@ export component SettingsDialog inherits Rectangle {
         @tr("Reader mode"),
         @tr("Plain text"),
     ];
+    private property <[string]> attachments-place-options: [
+        @tr("Below the message"),
+        @tr("Above the message"),
+    ];
     private property <[string]> message-view-values: ["original", "reader", "plainText"];
     private property <int> message-view-index: root.message_view == "plainText" ? 2
         : root.message_view == "reader" ? 1 : 0;
@@ -1292,7 +1296,7 @@ export component SettingsDialog inherits Rectangle {
                 + " " + @tr("spam trash unread count collapsed account badge exclude")
             : card == 5 ? @tr("Inbox behavior") + " " + @tr("Unified Inbox") + " " + @tr("Group messages by date")
                 + " " + @tr("Conversation view") + " " + @tr("Keep messages open") + " " + @tr("Mark messages as read")
-                + " " + @tr("Show messages as") + " " + @tr("Plain text in a fixed-width font") + " " + @tr("Read receipts")
+                + " " + @tr("Show messages as") + " " + @tr("Attachments") + " " + @tr("Plain text in a fixed-width font") + " " + @tr("Read receipts")
                 + " " + @tr("mark read opened delay receipts")
                 + (root.compact ? " " + @tr("Swipe left") + " " + @tr("Swipe right")
                     + " " + @tr("swipe gesture actions archive trash delete read unread star move snooze spam") : "")
@@ -2623,6 +2627,17 @@ export component SettingsDialog inherits Rectangle {
                                                 root.message_view = root.message-view-values[index];
                                                 root.save_message_view(root.message_view);
                                             }
+                                        }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        SettingsSelectRow {
+                                            compact: root.compact;
+                                            title: @tr("Attachments");
+                                            description: @tr("Where files show when you read a message.");
+                                            choices: root.attachments-place-options;
+                                            selected-index: MailAttachments.above ? 1 : 0;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            selected(index, value) => { MailAttachments.choose-place(index == 1); }
                                         }
                                         Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
                                         SettingsSwitchRow {

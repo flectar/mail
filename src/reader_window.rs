@@ -883,6 +883,14 @@ pub(super) fn quick_reply_offered(enabled: bool) {
     }
 }
 
+/// The place for a message's files changed: the windows follow.
+pub(super) fn attachments_placed(above: bool) {
+    for reader in all() {
+        let attachments = reader.window.global::<crate::MailAttachments>();
+        attachments.set_above(above);
+    }
+}
+
 /// Actions got other keys in Settings, or from another device: the windows
 /// follow.
 pub(super) fn shortcuts_changed() {
@@ -999,6 +1007,8 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
         &windows.runtime,
         windows.documents.clone(),
     );
+    host.global::<crate::MailAttachments>()
+        .set_above(app.global::<crate::MailAttachments>().get_above());
     crate::move_picker::attach(&host, &windows.state, &windows.runtime);
     crate::when_picker::attach_reader(&host, &windows.state, &windows.runtime);
     crate::account_mail_preferences::attach_reader(&host, &windows.state, &windows.runtime);

@@ -1,0 +1,244 @@
+import { EmailReader, MailAttachment, MailAttachments } from "../models.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+import { Icons } from "../look.slint";
+import { Button } from "button.slint";
+import { IconButton } from "controls.slint";
+import { FileTypeIcon } from "file-type-icon.slint";
+import { FocusVisibleScope } from "focus-visible-scope.slint";
+import { PopupMenu } from "popup-menu.slint";
+
+// A file of the message. A press previews it, or downloads what has no preview.
+component AttachmentCard inherits FocusVisibleScope {
+    in property <MailAttachment> file;
+    in property <bool> compact;
+    in property <length> name-line;
+    in property <length> detail-line;
+    in property <color> accent;
+    in property <color> accent-soft;
+    in property <color> border;
+    in property <color> control-bg;
+    in property <color> heading;
+    in property <color> secondary-text;
+    callback menu-requested(x: length, y: length, keyboard: bool);
+
+    private property <length> button: root.compact ? LayoutMetrics.touch-target : 28px;
+
+    private property <string> format: root.file.format != "" ? root.file.format
+        : @tr("an attached file without an extension, in capitals like PDF" => "FILE");
+
+    function activate() {
+        MailAttachments.command(root.file.previewable ? "preview" : "download", root.file.id);
+    }
+
+    accessible-role: AccessibleRole.button;
+    accessible-label: root.file.name;
+    accessible-description: about.text;
+    accessible-action-default => { root.focus(); root.activate(); }
+
+    key-pressed(event) => {
+        if event.text == Key.Return || event.text == Key.Space {
+            root.activate();
+            return accept;
+        }
+        if event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift) {
+            root.menu-requested(root.absolute-position.x, root.absolute-position.y + root.height, true);
+            return accept;
+        }
+        reject
+    }
+
+    Rectangle {
+        border-radius: LayoutMetrics.corner-base * 0.7;
+        border-width: root.focus-visible ? 2px : 1px;
+        border-color: root.focus-visible ? root.accent : root.border;
+        background: hit.has-hover ? root.accent-soft : root.control-bg;
+    }
+
+    hit := TouchArea {
+        mouse-cursor: ControlMetrics.press-cursor;
+        clicked => {
+            root.focus();
+            root.pointer-activated();
+            root.activate();
+        }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                root.menu-requested(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, false);
+            }
+        }
+    }
+
+    Rectangle {
+        x: 5px;
+        y: (parent.height - self.height) / 2;
+        width: 28px;
+        height: 28px;
+        border-radius: LayoutMetrics.small-radius;
+        clip: true;
+
+        if root.file.has_thumbnail : Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.file.thumbnail;
+            image-fit: cover;
+            accessible-role: none;
+        }
+        if !root.file.has_thumbnail : FileTypeIcon {
+            x: 5px;
+            y: 5px;
+            width: 18px;
+            height: 18px;
+            kind: root.file.kind;
+        }
+    }
+
+    Text {
+        x: 38px;
+        y: (parent.height - root.name-line - root.detail-line) / 2;
+        width: max(0px, parent.width - self.x - root.button - 4px);
+        height: root.name-line;
+        text: root.file.name;
+        color: root.heading;
+        font-size: TypeScale.secondary;
+        font-weight: 600;
+        overflow: elide;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    about := Text {
+        x: 38px;
+        y: (parent.height - root.name-line - root.detail-line) / 2 + root.name-line;
+        width: max(0px, parent.width - self.x - root.button - 4px);
+        height: root.detail-line;
+        text: !root.file.holds_files ? (root.file.size == "" ? root.format
+                : @tr("an attached file's format, such as PDF, then its size" => "{0} · {1}", root.format, root.file.size))
+            // Under an Outlook message file, which opens as the message it holds.
+            : root.file.kind == "message" ? @tr("Open to see the message inside.")
+            // Under a winmail.dat attachment, which opens as the files inside it.
+            : @tr("Open to see the files inside.");
+        color: root.secondary-text;
+        font-size: TypeScale.caption;
+        overflow: elide;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    IconButton {
+        x: parent.width - self.width - 2px;
+        y: (parent.height - self.height) / 2;
+        width: root.button;
+        height: root.button;
+        ghost: true;
+        icon: Icons.download;
+        icon-color: root.secondary-text;
+        tooltip-text: @tr("Download");
+        clicked => { MailAttachments.command("download", root.file.id); }
+    }
+}
+
+// The message's files, above or below its text: one line, whose last place opens the rest.
+export component AttachmentCards inherits Rectangle {
+    in property <[MailAttachment]> files;
+    in property <bool> compact;
+    in property <color> accent;
+    in property <color> accent-soft;
+    in property <color> border;
+    in property <color> control-bg;
+    in property <color> heading;
+    in property <color> secondary-text;
+
+    private property <bool> open: false;
+    private property <int> count: root.files.length;
+    private property <length> gap: 8px;
+    private property <length> least: 190px;
+    private property <length> most: 340px;
+    private property <length> name-line: max(16px, name-probe.preferred-height);
+    private property <length> detail-line: max(13px, detail-probe.preferred-height);
+    private property <length> card-height: max(root.compact ? LayoutMetrics.touch-target : 0px, root.name-line + root.detail-line + 8px);
+    // Measured with the most files it can stand for, so the cards beside it keep their width.
+    private property <length> more-width: more-probe.content-width;
+
+    // Short on a phone, where the file beside it needs the room.
+    pure function more-text(more: int) -> string {
+        return root.compact ? "+" + more : @tr("{n} more file" | "{n} more files" % more);
+    }
+    pure function columns(room: length) -> int {
+        return max(1, floor((room + root.gap) / (root.least + root.gap)));
+    }
+    private property <int> all-columns: root.columns(root.width);
+    private property <bool> fits: root.count <= root.all-columns;
+    // While files are left out, the line keeps room for the button that shows them.
+    private property <int> per-line: root.fits ? max(1, root.count)
+        : root.open ? root.all-columns
+        : root.columns(root.width - root.more-width - root.gap);
+    private property <int> shown: root.fits || root.open ? root.count : root.per-line;
+    private property <length> line-room: root.fits || root.open ? root.width : root.width - root.more-width - root.gap;
+    private property <length> card-width: min(root.most, (root.line-room - (root.per-line - 1) * root.gap) / root.per-line);
+    // The button that folds the files again stands after the last one.
+    private property <int> places: root.shown + (!root.fits && root.open ? 1 : 0);
+    private property <int> lines: ceil(root.places / root.per-line);
+
+    // What the lines after the first add to the height.
+    out property <length> unfolded-height: max(0, root.lines - 1) * (root.card-height + root.gap);
+
+    height: root.count == 0 ? 0px : root.lines * root.card-height + (root.lines - 1) * root.gap;
+    visible: root.count > 0;
+    accessible-role: groupbox;
+    accessible-label: @tr("Attachments");
+
+    // Another message starts with one line again.
+    private property <int> message: EmailReader.message-id;
+    changed message => { root.open = false; }
+
+    name-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.secondary; font-weight: 600; }
+    detail-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.caption; }
+    more-probe := Button { visible: false; text: root.more-text(root.count); }
+
+    for file[index] in root.files : AttachmentCard {
+        visible: index < root.shown;
+        enabled: self.visible;
+        x: mod(index, root.per-line) * (root.card-width + root.gap);
+        y: floor(index / root.per-line) * (root.card-height + root.gap);
+        width: root.card-width;
+        height: root.card-height;
+        file: file;
+        compact: root.compact;
+        name-line: root.name-line;
+        detail-line: root.detail-line;
+        accent: root.accent;
+        accent-soft: root.accent-soft;
+        border: root.border;
+        control-bg: root.control-bg;
+        heading: root.heading;
+        secondary-text: root.secondary-text;
+        menu-requested(x, y, keyboard) => {
+            root.chosen = file;
+            menu.open-at(x, y, keyboard);
+        }
+    }
+    private property <MailAttachment> chosen;
+
+    if !root.fits : Button {
+        x: root.open ? mod(root.count, root.per-line) * (root.card-width + root.gap)
+            : root.per-line * (root.card-width + root.gap);
+        y: root.open ? floor(root.count / root.per-line) * (root.card-height + root.gap) : 0px;
+        width: root.open ? self.content-width : root.more-width;
+        height: root.card-height;
+        text: root.open ? @tr("Less") : root.more-text(root.count - root.shown);
+        accessible-label: root.open ? self.text : @tr("{n} more file" | "{n} more files" % root.count - root.shown);
+        clicked => { root.open = !root.open; }
+    }
+
+    menu := PopupMenu {
+        compact: root.compact;
+        label: root.chosen.name;
+        entries: [
+            { id: "open", title: @tr("Open"), hidden: !root.chosen.openable },
+            { id: "preview", title: @tr("Preview"), hidden: !root.chosen.previewable },
+            { id: "download", title: @tr("Save as…"), group: 1 },
+            { id: "download-all", title: @tr("Save all"), group: 1, hidden: root.count < 2 || !MailAttachments.to-folder },
+        ];
+        activated(id, index) => { MailAttachments.command(id, root.chosen.id); }
+    }
+}

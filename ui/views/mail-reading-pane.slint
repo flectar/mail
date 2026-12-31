@@ -4,6 +4,7 @@ import { ZoomControls } from "../components/zoom-controls.slint";
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { ListView, ScrollView } from "../scroll-view.slint";
 import { MailAttachments, EmailReader, EmailLink, EmailTile, MailLabelRow, MailboxRole, MessageDetails, MessagePerson, OpenMessages, ReaderCaret, ThreadMessageRow } from "../models.slint";
+import { AttachmentCards } from "../components/attachment-cards.slint";
 import { Avatar } from "../components/avatar.slint";
 import { Badge } from "../components/badge.slint";
 import { Button } from "../components/button.slint";
@@ -11,7 +12,6 @@ import { CheckBox, LineEdit, TextEdit, ToolbarIconButton } from "../components/c
 import { DetailEmptyState } from "../components/detail-empty-state.slint";
 import { EmailLinkContextArea } from "../components/email-link-context-area.slint";
 import { SelectableText } from "../components/selectable-text.slint";
-import { FileTypeIcon } from "../components/file-type-icon.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { LabelChip } from "../components/label-chip.slint";
 import { LabelRow } from "../components/label-row.slint";
@@ -1160,7 +1160,10 @@ export component MailReadingPane inherits FocusScope {
     in property <bool> full-width: false;
     // Whether this pane is on screen, not behind the list of a single pane.
     in property <bool> shown: true;
-    private property <bool> attachment-menu-mode: root.height < 500px;
+    // A low window has little room for the text, so files below it also open
+    // from the bar above it.
+    private property <bool> attachment-menu-mode: root.height < 500px
+        && MailAttachments.rows.length > 0 && !MailAttachments.shown-above;
     in property <bool> show-avatars: true;
     // The title wrap width comes from the containing window, not this pane's
     // preferred width, which avoids a HorizontalBox measurement cycle.
@@ -1415,10 +1418,9 @@ export component MailReadingPane inherits FocusScope {
         0px,
         email-scroll.visible-width - 2 * (root.message-card-inset + root.message-card-border-width)
     );
-    out property <length> email-viewport-height: max(
-        40px,
-        email-surface.height - root.heading-height - root.thread-header-height - root.renderer-controls-height
-    );
+    private property <length> email-room: email-surface.height - root.heading-height - root.thread-header-height
+        - root.renderer-controls-height;
+    out property <length> email-viewport-height: max(40px, root.email-room);
     // The room the banner for blocked remote images takes over the body,
     // with 12px over and under it. Its text wraps with the width, so it's
     // measured even while it's hidden, and Rust maps scroll positions and
@@ -1448,21 +1450,12 @@ export component MailReadingPane inherits FocusScope {
         }
     }
     private property <length> rendered-email-height: root.email-viewport-width * EmailReader.width-ratio * root.email-content-aspect + root.banner-offset;
-    // Attachment rows share one height so the document height stays exact.
     private property <length> attachment-heading-line: max(20px, attachment-heading-probe.preferred-height);
-    private property <length> attachment-name-line: max(22px, attachment-name-probe.preferred-height);
-    private property <length> attachment-detail-line: max(17px, attachment-detail-probe.preferred-height);
-    private property <length> attachment-card-height: 5px + root.attachment-name-line + root.attachment-detail-line;
-    private property <length> attachment-section-height: MailAttachments.rows.length > 0
-        // 8px top padding and the heading, then each row (card + 4px) with
-        // the layout's 6px spacing before it.
-        ? 8px + root.attachment-heading-line + MailAttachments.rows.length * (root.attachment-card-height + 10px)
-        : 0px;
     // Whom the server refused of a message the user sent follows its
-    // attachments.
+    // body.
     private property <length> refused-section-height: RefusedRecipients.groups.length > 0 ? refused-section.preferred-height : 0px;
-    private property <length> refused-section-y: root.attachment-flow-y + root.attachment-section-height
-        + (MailAttachments.rows.length > 0 ? 12px : 0px);
+    private property <length> cards-below-height: cards-below.height > 0px ? cards-below.height + 20px : 0px;
+    private property <length> refused-section-y: root.body-end-y + root.cards-below-height;
     // The read receipts that came back for it come next, one line each and a
     // button past three.
     private property <length> returned-row-height: max(root.compact ? 32px : 26px, returned-row-probe.preferred-height + 8px);
@@ -1476,15 +1469,16 @@ export component MailReadingPane inherits FocusScope {
     // Normal HTML uses its intrinsic rendered height. Alternate surfaces own
     // their scrolling. Fit their body, footer and the scroll's end gap in the
     // outer viewport when possible so a short reader view cannot scroll its
-    // header away.
+    // header away. Files opened above the text take no room from it, those
+    // opened below leave it some, and the message scrolls as a whole then.
     private property <length> message-body-content-height: root.alternate-body-active
-        ? max(40px, root.email-viewport-height - root.scroll-end-gap - root.attachment-section-height
-            - (MailAttachments.rows.length > 0 ? 12px : 0px)
+        ? max(cards-below.unfolded-height > 0px ? 160px : 40px, root.email-room - root.scroll-end-gap - root.cards-below-height
+            + cards-above.unfolded-height
             - root.refused-section-height - (RefusedRecipients.groups.length > 0 ? 12px : 0px)
             - root.returned-section-height - (ReadReceipts.returned.length > 0 ? 12px : 0px)
             - root.message-actions-height)
         : root.rendered-email-height;
-    private property <length> attachment-flow-y: root.message-body-content-height + root.sideways-scrollbar-height;
+    private property <length> body-end-y: root.message-body-content-height + root.sideways-scrollbar-height;
     private property <length> message-actions-padding: 4px;
     private property <length> message-actions-height: root.toolbar-button + 2 * root.message-actions-padding
         + root.waiting-line-height;
@@ -1513,7 +1507,6 @@ export component MailReadingPane inherits FocusScope {
     // On the card of a message that was written and not sent.
     draft-mark-probe := Badge { visible: false; text: @tr("Draft"); }
     attachment-heading-probe := Text { visible: false; text: "Ag"; font-weight: 600; }
-    attachment-name-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.body; font-weight: 600; }
     attachment-detail-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.caption; }
     returned-row-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.body; }
     private property <length> thread-item-stride: root.thread-header-height + root.thread-item-gap;
@@ -1548,7 +1541,7 @@ export component MailReadingPane inherits FocusScope {
     private property <length> renderer-room: root.email-viewport-width - 2 * root.card-toolbar-padding;
     private property <length> renderer-slot: root.toolbar-button + 4px;
     private property <length> renderer-kept: renderer-zoom.kept-width + 4px
-        + (root.attachment-menu-mode && MailAttachments.rows.length > 0 ? root.renderer-slot : 0px);
+        + (root.attachment-menu-mode ? root.renderer-slot : 0px);
     private property <bool> show-find-control: root.renderer-room >= root.renderer-kept + root.renderer-slot;
     private property <bool> show-reader-control: root.renderer-room >= root.renderer-kept + 2 * root.renderer-slot;
     private property <bool> show-reset-control: !root.compact
@@ -2983,7 +2976,7 @@ export component MailReadingPane inherits FocusScope {
                                                     height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size; padding: 0px; spacing: 4px; cross-axis-alignment: center;
                                                     renderer-zoom := ZoomControls { visible: !root.body-missing; compact: root.compact; available: EmailReader.available && !root.body-missing; show-reset: root.show-reset-control; zoom: EmailReader.zoom; revision: EmailReader.zoom-revision; fitting: EmailReader.auto-fit; command(action) => { EmailReader.command(action); } }
                                                     Rectangle { horizontal-stretch: 1; }
-                                                    if root.attachment-menu-mode && MailAttachments.rows.length > 0 : Rectangle {
+                                                    if root.attachment-menu-mode : Rectangle {
                                                         width: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
                                                         height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
                                                         ToolbarIconButton {
@@ -3014,6 +3007,23 @@ export component MailReadingPane inherits FocusScope {
                                                     ReaderControl { compact: root.compact; icon: Icons.chevron-up; tooltip-text: @tr("Previous match"); clicked => { EmailReader.find(EmailReader.query, -1); } }
                                                     ReaderControl { compact: root.compact; icon: Icons.chevron-down; tooltip-text: @tr("Next match"); clicked => { EmailReader.find(EmailReader.query, 1); } }
                                                     ReaderControl { compact: root.compact; icon: Icons.x; tooltip-text: @tr("Close find"); clicked => { EmailReader.find-open = false; } }
+                                                }
+                                                // The files, seen without scrolling a long message.
+                                                Rectangle {
+                                                    height: cards-above.height > 0px ? cards-above.height + 12px : 0px;
+                                                    cards-above := AttachmentCards {
+                                                        files: MailAttachments.shown-above ? MailAttachments.rows : [];
+                                                        x: root.card-notice-padding;
+                                                        y: 4px;
+                                                        width: parent.width - 2 * root.card-notice-padding;
+                                                        compact: root.compact;
+                                                        accent: root.accent;
+                                                        accent-soft: root.accent-soft;
+                                                        border: root.border-subtle;
+                                                        control-bg: root.control-bg;
+                                                        heading: root.heading;
+                                                        secondary-text: root.secondary-text;
+                                                    }
                                                 }
                                                 // A sender asked to be notified when the message is
                                                 // read (RFC 8098), and Settings says to ask.
@@ -3642,126 +3652,21 @@ export component MailReadingPane inherits FocusScope {
                                             // Attachments belong to the message document. They
                                             // share its vertical scroll and appear only after
                                             // the rendered body has passed through the viewport.
-                                            if MailAttachments.rows.length > 0 : VerticalBox {
+                                            cards-below := AttachmentCards {
+                                                files: MailAttachments.shown-above ? [] : MailAttachments.rows;
                                                 x: -email-scroll.content-x + root.message-card-inset + root.message-card-border-width + root.card-padding;
-                                                y: root.message-body-y + root.attachment-flow-y;
+                                                y: root.message-body-y + root.body-end-y + 8px;
                                                 width: max(0px, root.email-viewport-width - 2 * root.card-padding);
-                                                height: root.attachment-section-height;
-                                                padding: 0px;
-                                                padding-top: 8px;
-                                                spacing: 6px;
-                                                Text {
-                                                    height: root.attachment-heading-line;
-                                                    text: @tr("Attachments");
-                                                    color: root.heading;
-                                                    font-weight: 600;
-                                                }
-                                                for attachment in MailAttachments.rows : HorizontalBox {
-                                                    width: parent.width;
-                                                    height: root.attachment-card-height + 4px;
-                                                    padding: 0px;
-                                                    spacing: 8px;
-                                                    attachment-focus := FocusVisibleScope {
-                                                        min-width: 0px;
-                                                        horizontal-stretch: 1;
-                                                        key-pressed(event) => {
-                                                            if event.text == Key.Return || event.text == Key.Space {
-                                                                MailAttachments.command(attachment.previewable ? "preview" : "download", attachment.id); return accept;
-                                                            }
-                                                            reject
-                                                        }
-                                                        Rectangle {
-                                                            width: parent.width;
-                                                            height: root.attachment-card-height;
-                                                            border-radius: LayoutMetrics.corner-base * 0.7;
-                                                            background: attachment-hit.has-hover || attachment-focus.focus-visible
-                                                                ? root.accent-soft
-                                                                : transparent;
-
-                                                            Rectangle {
-                                                                x: 4px;
-                                                                y: (parent.height - self.height) / 2;
-                                                                width: 36px;
-                                                                height: 36px;
-                                                                border-radius: LayoutMetrics.small-radius;
-                                                                border-width: 1px;
-                                                                border-color: root.border-subtle;
-                                                                background: root.control-bg;
-                                                                clip: true;
-
-                                                                if attachment.has_thumbnail : Image {
-                                                                    width: parent.width;
-                                                                    height: parent.height;
-                                                                    source: attachment.thumbnail;
-                                                                    image-fit: cover;
-                                                                    accessible-role: none;
-                                                                }
-                                                                if !attachment.has_thumbnail : FileTypeIcon {
-                                                                    x: 9px;
-                                                                    y: 9px;
-                                                                    width: 18px;
-                                                                    height: 18px;
-                                                                    kind: attachment.kind;
-                                                                }
-                                                            }
-
-                                                            Text {
-                                                                x: 48px;
-                                                                y: attachment-about.text == "" ? 0px : 3px;
-                                                                width: max(0px, parent.width - self.x - 6px);
-                                                                height: attachment-about.text == "" ? parent.height : root.attachment-name-line;
-                                                                text: attachment.name;
-                                                                color: root.heading;
-                                                                font-size: TypeScale.body;
-                                                                font-weight: attachment-focus.focus-visible ? 600 : 500;
-                                                                overflow: elide;
-                                                                vertical-alignment: center;
-                                                            }
-                                                            attachment-about := Text {
-                                                                visible: self.text != "";
-                                                                x: 48px;
-                                                                y: 1px + root.attachment-name-line;
-                                                                width: max(0px, parent.width - self.x - 6px);
-                                                                height: root.attachment-detail-line;
-                                                                text: !attachment.holds_files ? attachment.detail
-                                                                    // Under an Outlook message file, which opens as the message it holds.
-                                                                    : attachment.kind == "message" ? @tr("Open to see the message inside.")
-                                                                    // Under a winmail.dat attachment, which opens as the files inside it.
-                                                                    : @tr("Open to see the files inside.");
-                                                                color: root.secondary-text;
-                                                                font-size: TypeScale.caption;
-                                                                overflow: elide;
-                                                                vertical-alignment: center;
-                                                            }
-
-                                                            attachment-hit := TouchArea {
-                                                                accessible-role: button;
-                                                                accessible-label: attachment.name;
-                                                                accessible-description: attachment-about.text;
-                                                                accessible-action-default => {
-                                                                    attachment-focus.focus();
-                                                                    MailAttachments.command(attachment.previewable ? "preview" : "download", attachment.id);
-                                                                }
-                                                                clicked => {
-                                                                    attachment-focus.focus();
-                                                                    attachment-focus.pointer-activated();
-                                                                    MailAttachments.command(attachment.previewable ? "preview" : "download", attachment.id);
-                                                                }
-                                                                mouse-cursor: ControlMetrics.press-cursor;
-                                                            }
-                                                        }
-                                                    }
-                                                    ToolbarIconButton {
-                                                        compact: root.compact;
-                                                        icon: Icons.download;
-                                                        icon-color: AppTheme.secondary;
-                                                        tooltip-text: @tr("Download");
-                                                        clicked => { MailAttachments.command("download", attachment.id); }
-                                                    }
-                                                }
+                                                compact: root.compact;
+                                                accent: root.accent;
+                                                accent-soft: root.accent-soft;
+                                                border: root.border-subtle;
+                                                control-bg: root.control-bg;
+                                                heading: root.heading;
+                                                secondary-text: root.secondary-text;
                                             }
 
-                                            // Then whom the server refused of a message the user
+                                            // Whom the server refused of a message the user
                                             // sent, lined up with the attachments.
                                             refused-section := RefusedRecipientList {
                                                 visible: RefusedRecipients.groups.length > 0;

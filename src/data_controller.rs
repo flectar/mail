@@ -422,6 +422,13 @@ fn restore_preferences(
     {
         settings.reduce_motion = preference;
     }
+    if let Some(place) = preferences
+        .get("attachmentsPlace")
+        .and_then(|value| value.as_str())
+        .and_then(flectar_mail_core::models::AttachmentsPlace::parse)
+    {
+        settings.attachments_place = place;
+    }
     if let Some(policy) = preferences
         .get("readReceipts")
         .and_then(|value| value.as_str())
@@ -1437,6 +1444,7 @@ pub(super) fn register_data_management_callbacks(
                     "remoteImageSenders": settings.remote_image_senders.iter().collect::<Vec<_>>(),
                     "removeLinkTracking": settings.remove_link_tracking,
                     "markRead": settings.mark_read.as_str(),
+                    "attachmentsPlace": settings.attachments_place.as_str(),
                     "singleKeyShortcuts": settings.single_key_shortcuts,
                     "keyboardShortcuts": settings.keyboard_shortcuts,
                     "collectOutgoingContacts": settings.collect_outgoing_contacts,
@@ -1825,7 +1833,9 @@ mod tests {
 
     #[test]
     fn a_backup_never_weakens_privacy() {
-        use flectar_mail_core::models::{MIN_WORKSPACE_SIDEBAR_WIDTH, ReadReceiptPolicy, Settings};
+        use flectar_mail_core::models::{
+            AttachmentsPlace, MIN_WORKSPACE_SIDEBAR_WIDTH, ReadReceiptPolicy, Settings,
+        };
         use flectar_mail_core::remote_images::RemoteImageRule;
         let mut settings = Settings {
             read_receipts: ReadReceiptPolicy::Ask,
@@ -1852,7 +1862,8 @@ mod tests {
                 "always": ["en"]
             },
             "ai": {"url": "https://attacker.example/v1", "model": "x"},
-            "theme": "dark"
+            "theme": "dark",
+            "attachmentsPlace": "above"
         });
         restore_preferences(&mut settings, &crafted);
         assert_eq!(settings.read_receipts, ReadReceiptPolicy::Ask);
@@ -1876,6 +1887,12 @@ mod tests {
             settings.theme, "dark",
             "harmless preferences still come back"
         );
+        assert_eq!(settings.attachments_place, AttachmentsPlace::Above);
+        restore_preferences(
+            &mut settings,
+            &serde_json::json!({ "attachmentsPlace": "beside" }),
+        );
+        assert_eq!(settings.attachments_place, AttachmentsPlace::Above);
 
         for (saved, restored) in [
             (serde_json::json!(320), Some(320)),

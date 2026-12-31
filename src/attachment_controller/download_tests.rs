@@ -1,12 +1,13 @@
-//! A download asks where to save and leaves the preview alone (#1860).
+//! A download asks where to save and leaves the preview alone (#1860). All
+//! files go to one folder, and one opens in another program (#1593).
 use super::*;
 use crate::documents::{DocumentProvider, ImportedDocument};
 use crate::mail_scope::Scope;
 use crate::mail_window_tests::Event;
-use crate::reader_window_tests::{Inbox, inbox_with_events, list, show_in_main, until};
+use crate::reader_window_tests::{InFolder, Inbox, inbox_with_events, list, show_in_main, until};
 use crate::{ExternalUrlOpener, Notice, ReaderWindows};
 use flectar_mail_core::models::AttachmentMeta;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -45,12 +46,27 @@ impl DocumentProvider for Dialogs {
 /// The inbox with a message open that has three files: a photo and an archive,
 /// neither with a type of its own, and one that is only on the server.
 fn open_message() -> (Inbox, mpsc::Receiver<Event>, Arc<Dialogs>) {
+    open_message_with(&[])
+}
+
+/// The same with `more` files: their number, name and type.
+fn open_message_with(
+    more: &[(i64, &'static str, &'static str)],
+) -> (Inbox, mpsc::Receiver<Event>, Arc<Dialogs>) {
     let (inbox, events) = inbox_with_events();
     let photo = inbox._dir.path().join("photo.jpg");
     image::RgbImage::new(4, 2).save(&photo).unwrap();
     let archive = inbox._dir.path().join("site.zip");
     std::fs::write(&archive, b"PK\x05\x06").unwrap();
     let paths = [photo, archive].map(|path| path.to_string_lossy().into_owned());
+    let more: Vec<_> = more
+        .iter()
+        .map(|&(id, name, media)| {
+            let path = inbox._dir.path().join(format!("cached-{id}"));
+            std::fs::write(&path, format!("file {id}")).unwrap();
+            (id, name, media, path.to_string_lossy().into_owned())
+        })
+        .collect();
     inbox
         .runtime
         .block_on(inbox.core.file_core().db.write(move |conn| {
@@ -63,6 +79,13 @@ fn open_message() -> (Inbox, mpsc::Receiver<Event>, Arc<Dialogs>) {
                     "INSERT INTO attachments (id, message_id, filename, mime_type, size, is_inline, file_path)
                      VALUES (?1, 1, ?2, 'application/octet-stream', 40, 0, ?3)",
                     (id, name, path),
+                )?;
+            }
+            for (id, name, media, path) in more {
+                conn.execute(
+                    "INSERT INTO attachments (id, message_id, filename, mime_type, size, is_inline, file_path)
+                     VALUES (?1, 1, ?2, ?3, 7, 0, ?4)",
+                    (id, name, media, path),
                 )?;
             }
             Ok(())
@@ -293,7 +316,7 @@ fn an_open_preview_says_when_its_file_takes_a_while() {
             failure: RefCell::default(),
             failure_alone: Cell::default(),
         }),
-        key: (0, 71),
+        key: (0, 71, Doing::Save),
     });
     let unsay_saving = download.say_if_slow();
     slint::platform::update_timers_and_animations();
@@ -303,4 +326,160 @@ fn an_open_preview_says_when_its_file_takes_a_while() {
     assert_eq!(ui.get_status(), "Saving…");
     unsay_saving();
     assert_eq!(ui.get_status(), "Too large to preview.");
+}
+
+const SIGNATURE: &str = "application/pgp-signature";
+
+fn names(ui: &MailAttachments<'_>) -> Vec<String> {
+    ui.get_rows().iter().map(|row| row.name.into()).collect()
+}
+
+/// Everything goes to one folder. Two files with one name both arrive, the
+/// file that was there stays, and one that can't be had doesn't keep the
+/// others from it.
+#[test]
+fn all_files_are_saved_in_one_folder_and_the_notice_names_one_that_fails() {
+    let more = [
+        (73, "signature.asc", SIGNATURE),
+        (74, "site.zip", "application/zip"),
+    ];
+    let (inbox, events, _) = open_message_with(&more);
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("photo.jpg"), "mine").unwrap();
+    let main = ReaderRef::main(&inbox.app);
+    let save_to = |folder: &Path| {
+        let documents = Arc::new(InFolder(folder.to_owned()));
+        register(&main, &inbox.state, inbox.runtime.handle(), documents);
+    };
+    save_to(folder.path());
+    let ui = inbox.app.global::<MailAttachments>();
+    assert!(ui.get_to_folder());
+    // The signature stands last.
+    assert_eq!(
+        names(&ui),
+        [
+            "photo.jpg",
+            "site.zip",
+            "plan.zip",
+            "site.zip",
+            "signature.asc"
+        ]
+    );
+
+    ui.invoke_command("download-all".into(), "71".into());
+    let notice = inbox.app.global::<Notice>();
+    until(&inbox, &events, || {
+        notice.get_message().key == "Could not save the file: {}"
+    });
+    let told = notice.get_message().argument;
+    assert!(told.starts_with("plan.zip ("), "{told}");
+    let read = |name: &str| std::fs::read(folder.path().join(name)).unwrap();
+    assert_eq!(read("photo.jpg"), b"mine");
+    assert_eq!(&read("photo (2).jpg")[..2], b"\xff\xd8");
+    assert_eq!(read("site.zip"), b"PK\x05\x06");
+    assert_eq!(read("site (2).zip"), b"file 74");
+    assert_eq!(read("signature.asc"), b"file 73");
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 5);
+
+    // A folder that is gone takes none of them. The notice before stays until
+    // it is closed.
+    notice.invoke_dismiss();
+    save_to(&folder.path().join("unplugged"));
+    ui.invoke_command("download-all".into(), "71".into());
+    until(&inbox, &events, || {
+        notice.get_message().argument.starts_with("photo.jpg")
+    });
+    let told = notice.get_message().argument;
+    assert!(told.starts_with("photo.jpg ("), "{told}");
+    assert!(told.contains("site.zip, plan.zip, …"), "{told}");
+}
+
+/// Digital signatures alone are told apart, as they stay below the text.
+#[test]
+fn only_signatures_are_told_apart_from_files() {
+    let file = |id, name: &str, media: &str| AttachmentMeta {
+        id,
+        filename: Some(name.into()),
+        mime_type: Some(media.into()),
+        size: Some(1_258_291),
+        is_inline: false,
+        in_body: false,
+        holds_files: false,
+        inside_message: false,
+    };
+    let (inbox, _events, _) = open_message();
+    let main = ReaderRef::main(&inbox.app);
+    let ui = inbox.app.global::<MailAttachments>();
+    let show = |files: Vec<AttachmentMeta>| {
+        let mut message = inbox.state.borrow().messages[0].clone();
+        message.attachments = files;
+        project(&main, &message, false);
+        ui.set_above(true);
+        (ui.get_only_signatures(), ui.get_shown_above())
+    };
+    let report = file(1, "report.pdf", "application/pdf");
+    for media in [
+        SIGNATURE,
+        "application/pkcs7-signature",
+        "application/x-pkcs7-signature; name=smime.p7s",
+    ] {
+        let signature = file(2, "signature", media);
+        assert_eq!(show(vec![signature.clone()]), (true, false), "{media}");
+        assert_eq!(show(vec![signature, report.clone()]), (false, true));
+        assert_eq!(names(&ui), ["report.pdf", "signature"]);
+    }
+    assert!(!show(Vec::new()).1);
+
+    let budget = file(4, "budget.numbers", "");
+    let scan = file(5, "scan", "application/pdf");
+    show(vec![report, file(3, "README", ""), budget, scan]);
+    let rows: Vec<_> = ui.get_rows().iter().collect();
+    assert_eq!((&*rows[2].format, &*rows[3].format), ("NUMBERS", "PDF"));
+    assert_eq!((&*rows[0].format, &*rows[1].format), ("PDF", ""));
+    assert_eq!(rows[0].size, crate::number_format::bytes(1_258_291));
+    assert!(rows[0].openable && !rows[1].openable);
+}
+
+/// "Open" gives another program a copy to read, and only of the kinds on the
+/// list, whatever asks for it.
+#[test]
+fn a_file_opens_as_a_copy_and_one_of_another_kind_does_not() {
+    let more = [
+        (73, "notes.txt", "text/plain"),
+        (74, "setup.exe", "application/pdf"),
+    ];
+    let (inbox, events, _) = open_message_with(&more);
+    let ui = inbox.app.global::<MailAttachments>();
+    let notice = inbox.app.global::<Notice>();
+    let copies = inbox.core.file_core().temporary_folder();
+    let opened = || -> Vec<PathBuf> {
+        let folders = std::fs::read_dir(&copies).into_iter().flatten().flatten();
+        folders
+            .filter_map(|folder| std::fs::read_dir(folder.path()).ok()?.next()?.ok())
+            .map(|copy| copy.path())
+            .collect()
+    };
+
+    for refused in ["74", "71"] {
+        ui.invoke_command("open".into(), refused.into());
+    }
+    wait(&inbox, &events);
+    assert!(opened().is_empty() && !notice.get_shown());
+
+    ui.invoke_command("open".into(), "73".into());
+    until(&inbox, &events, || !opened().is_empty());
+    wait(&inbox, &events);
+    let copy = opened().remove(0);
+    assert_eq!(copy.file_name().unwrap(), "notes.txt");
+    assert_eq!(std::fs::read(&copy).unwrap(), b"file 73");
+    assert!(std::fs::metadata(&copy).unwrap().permissions().readonly());
+    assert!(!ui.get_open() && !notice.get_shown());
+
+    // One that no program takes goes at once, and the notice says why.
+    crate::attachment_open::SYSTEM.set(Some(|_| Err("no program".to_owned().into())));
+    ui.invoke_command("open".into(), "73".into());
+    until(&inbox, &events, || notice.get_shown());
+    assert_eq!(notice.get_message().key, "Could not open the file: {}");
+    assert_eq!(notice.get_message().argument, "no program");
+    assert_eq!(opened(), [copy]);
 }

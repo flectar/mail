@@ -973,6 +973,7 @@ fn reset(app: &AppWindow) {
     app.set_custom_oauth_open(false);
     app.set_account_form_open(false);
     app.global::<AppTheme>().set_preset("default".into());
+    app.global::<MailAttachments>().set_above(false);
     app.global::<MailAttachments>().set_rows(model(Vec::new()));
     app.global::<AccountImport>().set_open(false);
     app.global::<FilesUi>().set_transfers_open(false);
@@ -1304,6 +1305,28 @@ fn unsent_reply() -> String {
     format!("{from}, {draft}, Thanks, I added two questions.")
 }
 
+/// A message with files, one with no type of its own, and the button for the
+/// rest of them.
+fn show_attachments(app: &AppWindow, above: bool) {
+    let files = [
+        ("Plan.pdf", "PDF", "2.4 MB"),
+        ("Launch.docx", "DOCX", "88 KB"),
+        ("Notes", "", ""),
+    ];
+    let rows = files.into_iter().cycle().take(12).enumerate();
+    let rows = rows.map(|(index, (name, format, size))| MailAttachment {
+        id: index.to_string().into(),
+        name: name.into(),
+        format: format.into(),
+        size: size.into(),
+        previewable: index == 0,
+        ..Default::default()
+    });
+    let attachments = app.global::<MailAttachments>();
+    attachments.set_above(above);
+    attachments.set_rows(model(rows.collect()));
+}
+
 fn states() -> Vec<State> {
     let mut states = vec![
         state("mail", |_| {}),
@@ -1339,23 +1362,9 @@ fn states() -> Vec<State> {
                 app.set_mail_list_entries(model(entries));
             })
         },
-        state("mail attachments", |app| {
-            app.global::<MailAttachments>().set_rows(model(
-                [
-                    ("Quarterly plan.pdf", "PDF · 2.4 MB"),
-                    ("Launch notes.docx", "Document · 88 KB"),
-                ]
-                .into_iter()
-                .enumerate()
-                .map(|(index, (name, detail))| MailAttachment {
-                    id: index.to_string().into(),
-                    name: name.into(),
-                    detail: detail.into(),
-                    previewable: index == 0,
-                    ..Default::default()
-                })
-                .collect(),
-            ))
+        state("mail attachments", |app| show_attachments(app, false)),
+        state("mail attachments above the text", |app| {
+            show_attachments(app, true)
         }),
         State {
             desktop_only: true,

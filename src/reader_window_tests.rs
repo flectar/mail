@@ -1103,6 +1103,42 @@ fn show_in_window(inbox: &Inbox, id: i64) {
     reader_window::load_now(1, &inbox.runtime);
 }
 
+/// Settings' place for a message's files (#1593) shows at once in the open
+/// windows and in those that open later, and is kept.
+#[test]
+fn the_place_for_files_changes_in_every_window_and_is_kept() {
+    use flectar_mail_core::models::AttachmentsPlace;
+    let (inbox, _events) = inbox_with_events();
+    let app = &inbox.app;
+    settings_controller::register_settings_preference_callbacks(
+        app,
+        &inbox.state,
+        inbox.runtime.handle(),
+    );
+    let rows = inbox.state.borrow().messages.clone();
+    let open = |row: usize| app.global::<ReaderWindows>().invoke_open(rows[row].id);
+    let main = app.global::<MailAttachments>();
+    let above = |id| window(id).global::<MailAttachments>().get_above();
+    let kept = || {
+        let settings = inbox
+            .runtime
+            .block_on(inbox.core.file_core().get_settings());
+        settings.unwrap().attachments_place
+    };
+    open(0);
+    assert!(!main.get_above() && !above(1));
+
+    main.invoke_choose_place(true);
+    assert!(main.get_above() && above(1));
+    assert_eq!(kept(), AttachmentsPlace::Above);
+    open(1);
+    assert!(above(2));
+
+    main.invoke_choose_place(false);
+    assert!(!main.get_above() && !above(1) && !above(2));
+    assert_eq!(kept(), AttachmentsPlace::Below);
+}
+
 /// The source view (#253) is of the message open in the conversation, also
 /// when that isn't the newest one, in both readers.
 #[test]
@@ -3311,7 +3347,7 @@ fn a_windows_try_again_asks_for_the_body_again() {
 }
 
 /// A picker that always gives the same folder.
-struct InFolder(std::path::PathBuf);
+pub(crate) struct InFolder(pub(crate) std::path::PathBuf);
 impl documents::DocumentProvider for InFolder {
     fn import(&self) -> documents::DocumentFuture<Option<documents::ImportedDocument>> {
         Box::pin(async { Ok(None) })
