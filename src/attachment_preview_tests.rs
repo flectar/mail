@@ -253,8 +253,9 @@ fn drawing(asked: &Asked) -> StandIn {
 
 /// Lets `time` pass in the app and its windows, laid out as `window` shows them.
 fn pass(inbox: &Inbox, events: &mpsc::Receiver<Event>, window: &slint::Window, time: u64) {
-    let started = std::time::Instant::now();
+    // Which takes a busy computer longer than some of the times here.
     window.take_snapshot().unwrap();
+    let started = std::time::Instant::now();
     loop {
         moment(inbox, events);
         if started.elapsed() >= Duration::from_millis(time) {
@@ -262,6 +263,26 @@ fn pass(inbox: &Inbox, events: &mpsc::Receiver<Event>, window: &slint::Window, t
         }
     }
     window.take_snapshot().unwrap();
+}
+
+/// Waits until the page is `drawn` again, however long the computer takes for
+/// it, and then as long as another drawing would need to begin.
+fn redrawn(
+    inbox: &Inbox,
+    events: &mpsc::Receiver<Event>,
+    window: &slint::Window,
+    drawn: impl Fn() -> bool,
+) {
+    window.take_snapshot().unwrap();
+    let started = std::time::Instant::now();
+    while !drawn() {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the page wasn't drawn again"
+        );
+        moment(inbox, events);
+    }
+    pass(inbox, events, window, RESTED);
 }
 
 /// Runs what is due, without a frame.
@@ -390,7 +411,9 @@ fn files_draws_a_page_once_and_again_for_another_width() {
         // A narrower window draws it again once, without a word.
         app.window()
             .set_size(slint::LogicalSize::new(width - 60.0, height));
-        pass(&inbox, &events, app.window(), RESTED);
+        redrawn(&inbox, &events, app.window(), || {
+            ui.get_preview_image().size() != first
+        });
         drawn += 1;
         assert_eq!(asked.pages().len(), drawn, "{width} at {factor}");
         assert!(!ui.get_busy());
@@ -450,7 +473,9 @@ fn a_page_is_drawn_again_once_its_zoom_rests() {
             assert_eq!((asked.pages().len(), ui.get_image().size()), (1, first));
         }
     }
-    pass(&inbox, &events, window, RESTED);
+    redrawn(&inbox, &events, window, || {
+        ui.get_image().size().height == 1152
+    });
     if quick {
         assert_eq!(asked.pages(), [0, 0]);
     }
@@ -468,7 +493,9 @@ fn a_page_is_drawn_again_once_its_zoom_rests() {
     // From twice its size on it has all the pixels a page gets.
     for zoom in [2.0, 3.0] {
         ui.invoke_page_viewed(zoomed(zoom));
-        pass(&inbox, &events, window, RESTED);
+        redrawn(&inbox, &events, window, || {
+            ui.get_image().size().height == 2880
+        });
         assert_eq!(asked.pages().len(), drawn + 1);
         assert_eq!(ui.get_image().size().height, 2880);
     }
@@ -510,14 +537,18 @@ fn a_page_follows_its_window() {
     assert_eq!((asked.pages().len(), ui.get_image().size().width), (1, 926));
 
     window.set_size(slint::LogicalSize::new(1020.0, 900.0));
-    pass(&inbox, &events, window, RESTED);
+    redrawn(&inbox, &events, window, || {
+        ui.get_image().size().width == 898
+    });
     assert_eq!((asked.pages().len(), ui.get_image().size().width), (2, 898));
     // Only its height, which a page that scrolls has no use for.
     window.set_size(slint::LogicalSize::new(1020.0, 700.0));
     pass(&inbox, &events, window, RESTED);
     assert_eq!(asked.pages().len(), 2);
     scale(window, 2.0, 1020.0, 700.0);
-    pass(&inbox, &events, window, RESTED);
+    redrawn(&inbox, &events, window, || {
+        ui.get_image().size().width == 1796
+    });
     assert_eq!(
         (asked.pages().len(), ui.get_image().size().width),
         (3, 1796)
@@ -570,15 +601,17 @@ fn a_redraw_gives_way_to_the_user() {
 
     // One drawing at a time.
     ui.invoke_page_viewed(zoomed(0.5));
-    pass(&inbox, &events, window, RESTED);
+    redrawn(&inbox, &events, window, || under_way() == 1);
     assert_eq!((under_way(), ui.get_busy()), (1, false));
     ui.invoke_page_viewed(zoomed(0.75));
-    pass(&inbox, &events, window, RESTED);
+    redrawn(&inbox, &events, window, || {
+        ui.get_image().size().height == 1080
+    });
     assert_eq!((under_way(), ui.get_image().size().height), (0, 1080));
 
     // A page turn.
     ui.invoke_page_viewed(zoomed(0.5));
-    pass(&inbox, &events, window, RESTED);
+    redrawn(&inbox, &events, window, || under_way() == 1);
     assert_eq!(under_way(), 1);
     ui.invoke_page_viewed(zoomed(1.0));
     ui.invoke_command("page".into(), "1".into());
@@ -595,7 +628,7 @@ fn a_redraw_gives_way_to_the_user() {
         open_report(&inbox, &events, &main);
         pass(&inbox, &events, window, RESTED);
         ui.invoke_page_viewed(zoomed(0.5));
-        pass(&inbox, &events, window, RESTED);
+        redrawn(&inbox, &events, window, || under_way() == 1);
         assert_eq!(under_way(), 1);
         close();
         until(&inbox, &events, || under_way() == 0);
@@ -637,12 +670,14 @@ fn a_redraw_ends_when_the_zoom_goes_back() {
     open_report(&inbox, &events, &main);
     pass(&inbox, &events, window, RESTED);
     ui.invoke_page_viewed(zoomed(1.0));
-    pass(&inbox, &events, window, RESTED);
+    redrawn(&inbox, &events, window, || {
+        ui.get_image().size().height == 1440
+    });
     let (before, drawn) = (ui.get_image(), asked.pages().len());
     assert_eq!(before.size().height, 1440);
 
     ui.invoke_page_viewed(zoomed(1.25));
-    pass(&inbox, &events, window, RESTED);
+    redrawn(&inbox, &events, window, || asked.pages().len() > drawn);
     assert_eq!(asked.pages().len(), drawn + 1);
     assert_eq!(asked.last().1.zoom, Zoom::Set(1.25));
     ui.invoke_page_viewed(zoomed(1.0));
@@ -653,7 +688,9 @@ fn a_redraw_ends_when_the_zoom_goes_back() {
 
     // The other zoom draws it again, as it was never shown for that.
     ui.invoke_page_viewed(zoomed(1.25));
-    pass(&inbox, &events, window, RESTED);
+    redrawn(&inbox, &events, window, || {
+        ui.get_image().size().height == 1800
+    });
     assert_eq!(asked.pages().len(), drawn + 2);
     assert_eq!(ui.get_image().size().height, 1800);
 }
@@ -676,7 +713,9 @@ fn a_page_follows_a_zoom_that_changed_before_it_came() {
     open_report(&inbox, &events, &main);
     pass(&inbox, &events, window, RESTED);
     ui.invoke_page_viewed(zoomed(1.0));
-    pass(&inbox, &events, window, RESTED);
+    redrawn(&inbox, &events, window, || {
+        ui.get_image().size().height == 1440
+    });
     let drawn = asked.pages().len();
     assert_eq!(ui.get_image().size().height, 1440);
 
@@ -691,7 +730,9 @@ fn a_page_follows_a_zoom_that_changed_before_it_came() {
     allowed.send_replace(1.5);
     until(&inbox, &events, || !ui.get_busy());
     assert_eq!((ui.get_page(), ui.get_image().size().height), (2, 2160));
-    pass(&inbox, &events, window, RESTED);
+    redrawn(&inbox, &events, window, || {
+        ui.get_image().size().height == 1440
+    });
     assert_eq!(asked.pages().len(), drawn + 2);
     assert_eq!((asked.last().0, asked.last().1.zoom), (2, Zoom::Set(1.0)));
     assert_eq!(ui.get_image().size().height, 1440);
