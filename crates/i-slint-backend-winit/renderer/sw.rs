@@ -471,9 +471,7 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
         #[cfg(all(target_os = "macos", feature = "renderer-software-transparency"))]
         let translucent = window_attributes.transparent;
         #[cfg(target_os = "windows")]
-        if std::env::var_os("SLINT_SOFTWARE_GDI").is_none() {
-            dxgi::prepare_device();
-        }
+        prepare();
         let winit_window =
             active_event_loop.create_window(window_attributes).map_err(|winit_os_error| {
                 PlatformError::from(format!(
@@ -903,6 +901,14 @@ mod iosurface {
     }
 }
 
+/// Starts to make what the windows present with, unless it is there or being made already.
+#[cfg(target_os = "windows")]
+pub(crate) fn prepare() {
+    if std::env::var_os("SLINT_SOFTWARE_GDI").is_none() {
+        dxgi::prepare_device();
+    }
+}
+
 #[cfg(target_os = "windows")]
 mod dxgi {
     //! Presents software rendered frames through a DXGI flip model swap chain.
@@ -963,7 +969,7 @@ mod dxgi {
         static PREPARED: RefCell<Option<JoinHandle<Option<Device>>>> = const { RefCell::new(None) };
     }
 
-    /// Starts to make the device that a window about to be created needs, on a thread of its
+    /// Starts to make the device that the first window needs, on a thread of its
     /// own, as both take several milliseconds. [`Device::shared`] waits for it. Without the
     /// thread, or if it fails, the device is made there.
     pub fn prepare_device() {

@@ -455,6 +455,12 @@ impl BackendBuilder {
     /// slint::platform::set_platform(Box::new(backend));
     /// ```
     pub fn build(self) -> Result<Backend, PlatformError> {
+        // The application makes its components before its first window is created.
+        #[cfg(all(target_os = "windows", feature = "renderer-software"))]
+        if matches!(self.renderer_name.as_deref(), Some("sw" | "software")) {
+            renderer::sw::prepare();
+        }
+
         #[allow(unused_mut)]
         let mut event_loop_builder =
             self.event_loop_builder.unwrap_or_else(winit::event_loop::EventLoop::with_user_event);

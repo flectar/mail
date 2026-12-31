@@ -1,0 +1,56 @@
+diff --git a/crates/i-slint-backend-winit/lib.rs b/crates/i-slint-backend-winit/lib.rs
+index 828355cf4d..62eb5a7c2b 100644
+--- a/crates/i-slint-backend-winit/lib.rs
++++ b/crates/i-slint-backend-winit/lib.rs
+@@ -455,6 +455,12 @@ impl BackendBuilder {
+     /// slint::platform::set_platform(Box::new(backend));
+     /// ```
+     pub fn build(self) -> Result<Backend, PlatformError> {
++        // The application makes its components before its first window is created.
++        #[cfg(all(target_os = "windows", feature = "renderer-software"))]
++        if matches!(self.renderer_name.as_deref(), Some("sw" | "software")) {
++            renderer::sw::prepare();
++        }
++
+         #[allow(unused_mut)]
+         let mut event_loop_builder =
+             self.event_loop_builder.unwrap_or_else(winit::event_loop::EventLoop::with_user_event);
+diff --git a/crates/i-slint-backend-winit/renderer/sw.rs b/crates/i-slint-backend-winit/renderer/sw.rs
+index fdcca9dc46..05f34bafad 100644
+--- a/crates/i-slint-backend-winit/renderer/sw.rs
++++ b/crates/i-slint-backend-winit/renderer/sw.rs
+@@ -471,9 +471,7 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+         #[cfg(all(target_os = "macos", feature = "renderer-software-transparency"))]
+         let translucent = window_attributes.transparent;
+         #[cfg(target_os = "windows")]
+-        if std::env::var_os("SLINT_SOFTWARE_GDI").is_none() {
+-            dxgi::prepare_device();
+-        }
++        prepare();
+         let winit_window =
+             active_event_loop.create_window(window_attributes).map_err(|winit_os_error| {
+                 PlatformError::from(format!(
+@@ -903,6 +901,14 @@ mod iosurface {
+     }
+ }
+ 
++/// Starts to make what the windows present with, unless it is there or being made already.
++#[cfg(target_os = "windows")]
++pub(crate) fn prepare() {
++    if std::env::var_os("SLINT_SOFTWARE_GDI").is_none() {
++        dxgi::prepare_device();
++    }
++}
++
+ #[cfg(target_os = "windows")]
+ mod dxgi {
+     //! Presents software rendered frames through a DXGI flip model swap chain.
+@@ -963,7 +969,7 @@ mod dxgi {
+         static PREPARED: RefCell<Option<JoinHandle<Option<Device>>>> = const { RefCell::new(None) };
+     }
+ 
+-    /// Starts to make the device that a window about to be created needs, on a thread of its
++    /// Starts to make the device that the first window needs, on a thread of its
+     /// own, as both take several milliseconds. [`Device::shared`] waits for it. Without the
+     /// thread, or if it fails, the device is made there.
+     pub fn prepare_device() {
