@@ -453,7 +453,14 @@ fn register_desktop_events(app: &AppWindow) {
                 if *focused && app.global::<WindowChrome>().get_integrated() {
                     linux::refresh(&app);
                 }
-                report_minimized(&app);
+                // A window with the focus isn't minimized, and one that shows
+                // for the first time isn't either. The X server answers that
+                // only once the window manager is done with the window.
+                if cfg!(linux_desktop) && *focused {
+                    crate::window_controller::minimized_changed(&app, false);
+                } else if crate::next_frame::is_drawn() {
+                    report_minimized(&app);
+                }
             }
             winit::event::WindowEvent::Moved(_) => {
                 crate::window_places::changed(crate::window_places::Kind::Main, &app);
