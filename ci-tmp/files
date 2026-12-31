@@ -1,0 +1,7 @@
+crates/i-slint-backend-winit/lib.rs
+crates/i-slint-backend-winit/renderer/sw.rs
+crates/i-slint-backend-winit/winitwindowadapter.rs
+crates/winit/src/platform/windows.rs
+crates/winit/src/platform_impl/windows/event_loop.rs
+crates/winit/src/platform_impl/windows/mod.rs
+crates/winit/src/platform_impl/windows/window.rs
