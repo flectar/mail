@@ -561,6 +561,21 @@ pub(crate) fn occurrence_stands(raw: &str, uid: &str, original: i64) -> bool {
     occurrence_read(raw, uid, original).is_some() && !occurrence_cancelled(raw, uid, original)
 }
 
+/// Whether the repeating event `uid` in `raw` leaves out the occurrence
+/// `original` names (EXDATE) and has no VEVENT of its own for it, as
+/// [`without_occurrence`] leaves one that was deleted here.
+pub(crate) fn leaves_out(raw: &str, uid: &str, original: i64) -> bool {
+    let parts = CalendarParts::parse(raw);
+    let zones = parts.zones();
+    occurrence_index(&parts, &zones, uid, original).is_none()
+        && series_index(&parts, uid).is_some_and(|index| {
+            parts.components[index]
+                .left_out_dates(&zones)
+                .iter()
+                .any(|date| (date - original).abs() < 60_000)
+        })
+}
+
 /// `raw`, a copy of the repeating event `uid` that no longer has the
 /// occurrence `original` names, with a VEVENT for it all the same, made from
 /// the series' at `stamp_ms`. `whole_day`: whether it was one as the series

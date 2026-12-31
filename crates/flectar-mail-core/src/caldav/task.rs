@@ -863,6 +863,23 @@ struct Cycle<'a> {
     in_front: bool,
 }
 
+/// Runs one cycle of the calendars of account 1.
+#[cfg(test)]
+pub(crate) async fn run_cycle(ctx: &crate::sync::engine::SyncCtx) {
+    let cycle = Cycle {
+        db: &ctx.calendar_db,
+        mail_db: &ctx.db,
+        bus: &ctx.bus,
+        tokens: &ctx.tokens,
+        credentials: &ctx.credentials,
+        account_id: 1,
+        metered: false,
+        in_front: true,
+    };
+    let ran = cycle.run(&mut HashMap::new(), Check::Asked).await;
+    ran.unwrap();
+}
+
 /// What the task remembers of a connection between cycles.
 #[derive(Default)]
 struct Lists {
@@ -3329,6 +3346,162 @@ mod tests {
             )),
             Outcome::Failed(_)
         ));
+    }
+
+    /// A date deleted here is left out of the copy here at once, which says
+    /// nothing of the server's: the deletion goes up, and only one whose date
+    /// the server cancelled on its own ends without it.
+    #[tokio::test]
+    async fn a_date_deleted_here_goes_up_in_the_next_cycle() {
+        const LEFT_OUT: &str = "EXDATE:20270802T090000Z";
+        let count = "RRULE:FREQ=DAILY;COUNT=5";
+        let own = "END:VEVENT\r\nBEGIN:VEVENT\r\nUID:work@server\r\n\
+                   RECURRENCE-ID:20270802T090000Z\r\nDTSTART:20270802T090000Z\r\n\
+                   DTEND:20270802T100000Z\r\nSUMMARY:Called off\r\nSTATUS:CANCELLED\r\n\
+                   END:VEVENT\r\nEND:VCALENDAR";
+        for (there, title, failed, (sent, holds)) in [
+            // Nothing changed on the server.
+            (None, None, false, (1, &[LEFT_OUT][..])),
+            // The series changed there and still has the date.
+            (
+                Some(("From the server", "Renamed")),
+                None,
+                false,
+                (1, &[LEFT_OUT, "SUMMARY:Renamed"][..]),
+            ),
+            // It leaves the date out there too, and stays as it is.
+            (
+                Some((count, "RRULE:FREQ=DAILY;COUNT=5\r\nEXDATE:20270802T090000Z")),
+                None,
+                false,
+                (1, &[LEFT_OUT][..]),
+            ),
+            // The date was cancelled there.
+            (
+                Some(("END:VEVENT\r\nEND:VCALENDAR", own)),
+                None,
+                false,
+                (0, &[][..]),
+            ),
+            (
+                Some(("END:VEVENT\r\nEND:VCALENDAR", own)),
+                None,
+                true,
+                (0, &[][..]),
+            ),
+            // A deletion that failed for good says so until then.
+            (None, None, true, (0, &[][..])),
+            // A changed date goes up as well.
+            (
+                None,
+                Some("Outside"),
+                false,
+                (
+                    1,
+                    &["RECURRENCE-ID:20270802T090000Z", "SUMMARY:Outside"][..],
+                ),
+            ),
+        ] {
+            let case = format!("{there:?} {title:?} {failed}");
+            let (puts, state, error, told) = one_changed_date(there, title, failed).await;
+            assert_eq!(puts.len(), sent, "{case} {puts:?}");
+            for part in holds {
+                assert_eq!(puts[0].matches(part).count(), 1, "{case} {puts:?}");
+            }
+            if there.is_some_and(|(from, _)| from == count) {
+                assert!(!puts[0].contains("SEQUENCE"), "{puts:?}");
+            }
+            let stays = failed && there.is_none();
+            assert_eq!(state, if stays { "failed" } else { "done" }, "{case}");
+            assert_eq!(error.as_deref(), stays.then_some("refused"), "{case}");
+            assert_eq!(told, 0, "{case}");
+        }
+    }
+
+    /// Changes or deletes the second date of a series, as the app does, and
+    /// runs two cycles, before which the server's series changed as `there`
+    /// says. Gives what went up, what became of the change, what Settings says
+    /// and how many conflicts were told of.
+    async fn one_changed_date(
+        there: Option<(&'static str, &'static str)>,
+        title: Option<&'static str>,
+        failed: bool,
+    ) -> (Vec<String>, String, Option<String>, usize) {
+        use crate::caldav::listing::tests::{Server, connected, serve};
+        let dir = tempfile::tempdir().unwrap();
+        let mail_db = Db::open(&dir.path().join("mail.db")).unwrap();
+        let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
+        let server = Arc::new(Server::with(&["work"]));
+        connected(&db, &serve(server.clone()).await).await;
+        let credentials: CredentialStoreHandle = Arc::new(MemoryStore::default());
+        credentials
+            .store(1, Slot::CaldavPassword(1), "secret")
+            .unwrap();
+        let tokens = TokenProvider::new(
+            credentials.clone(),
+            Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+        );
+        let bus = EventBus::new();
+        let cycle = Cycle {
+            db: &db,
+            mail_db: &mail_db,
+            bus: &bus,
+            tokens: &tokens,
+            credentials: &credentials,
+            account_id: 1,
+            metered: false,
+            in_front: true,
+        };
+        let mut lists = HashMap::new();
+        cycle.run(&mut lists, Check::Asked).await.unwrap();
+        let action = db
+            .write(move |conn| {
+                let (event_id, starts_at): (i64, i64) = conn.query_row(
+                    "SELECT id, starts_at FROM calendar_events WHERE ical_uid = 'work@server'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                let change = serde_json::to_value(QueuedOccurrence {
+                    event_id,
+                    occurrence: starts_at + 86_400_000,
+                    change: title.map(|title| OccurrenceChange {
+                        summary: Some(title.to_owned()),
+                        ..OccurrenceChange::default()
+                    }),
+                    at: 1,
+                    schedule: false,
+                })?;
+                let kind = OCCURRENCE_KIND;
+                let action = repo::actions::enqueue(conn, 1, kind, None, None, &change, None)?;
+                assert!(keep_waiting_occurrences(conn, 1)?);
+                if failed {
+                    repo::actions::set_state(conn, action, "failed", Some("refused"))?;
+                }
+                Ok(action)
+            })
+            .await
+            .unwrap();
+        if let Some((from, to)) = there {
+            server.rewrite(from, to);
+        }
+        let mut events = bus.subscribe();
+        for _ in 0..2 {
+            cycle.run(&mut lists, Check::Asked).await.unwrap();
+        }
+        let mut told = 0;
+        while let Ok(event) = events.try_recv() {
+            told += usize::from(matches!(event, CoreEvent::CalendarConflict { .. }));
+        }
+        let (state, error) = db
+            .read(move |conn| {
+                let state = repo::actions::get(conn, action)?.unwrap().state;
+                let error = repo::caldav::list_connections(conn)?.remove(0).last_error;
+                Ok((state, error))
+            })
+            .await
+            .unwrap();
+        let puts = server.puts.lock().unwrap().clone();
+        (puts, state, error, told)
     }
 
     /// Dates changed here that their series no longer has, as when it was

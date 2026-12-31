@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use rusqlite::Connection;
 
-use crate::calendar::edit::occurrence_stands;
+use crate::calendar::edit::{leaves_out, occurrence_stands};
 use crate::db::Db;
 use crate::db::repo;
 use crate::db::repo::calendar::SyncRow;
@@ -25,7 +25,9 @@ pub(crate) const GONE: &str =
 /// Keeps the dates changed here that the server's copies of their series no
 /// longer have, or have cancelled, whether their changes wait to go up or
 /// failed for good, and ends those changes. One that was deleted last has
-/// nothing to keep and only ends. Outlook tells of its own dates (see
+/// nothing to keep and only ends, unless the series leaves it out: the copy
+/// here does so from the deletion on, whatever the server's does, so the
+/// deletion still goes up. Outlook tells of its own dates (see
 /// [`crate::graphcal`]), whose series here don't say which there are. Whether
 /// any change ended.
 pub(crate) async fn keep(db: &Db, bus: &EventBus, account_id: i64) -> Result<bool> {
@@ -99,6 +101,9 @@ fn keep_of(tx: &Connection, row: &SyncRow) -> Result<Ended> {
         };
         let change = last.after(changes);
         if change.change.is_none() {
+            if leaves_out(raw, &row.ical_uid, occurrence) {
+                continue;
+            }
             ended = ended.max(Ended::Deleted);
         } else if let Some(copy) = change
             .alone(raw, &row.ical_uid, row.on_google)
