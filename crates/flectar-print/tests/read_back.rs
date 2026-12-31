@@ -402,3 +402,20 @@ fn a_message_of_too_many_pages_is_refused() {
         Err(flectar_print::Unwritten::Failed("too many pages".into()))
     );
 }
+
+#[test]
+fn what_is_larger_than_any_paper_is_left_out() {
+    let huge = "transform:scale(2e36);width:300px;height:300px";
+    for body in [
+        format!("<div style='{huge};background:red'></div>"),
+        format!("<div style='{huge};border:9px solid red'></div>"),
+        format!("<div style='{huge};background:linear-gradient(red,blue)'></div>"),
+        format!("<div style='{huge};overflow:hidden'>Text</div>"),
+        format!("<div style='{huge}'>Text</div>"),
+        "<div style='font-size:1e30px'>Text</div>".to_owned(),
+        "<div style='transform:scaleX(0);background:linear-gradient(red,blue)'>Text</div>"
+            .to_owned(),
+    ] {
+        assert_eq!(write(&format!("{body}<p>After</p>"), 1000.0).1, 1, "{body}");
+    }
+}

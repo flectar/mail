@@ -146,7 +146,10 @@ impl<'p, 's> PageScene<'p, 's> {
 
     /// Whether a shape is on this page. One that only touches the edge belongs
     /// to the next page or the one before, and would leave a hairline here.
-    fn is_here(&self, place: Rect) -> bool {
+    fn is_here(&self, place: Option<Rect>) -> bool {
+        let Some(place) = place else {
+            return false;
+        };
         let before = place.y1 <= 0.0 || (place.y0 < 0.0 && place.y1 < 1.0);
         let after =
             place.y0 >= self.height || (place.y1 > self.height && place.y0 > self.height - 1.0);
@@ -154,13 +157,25 @@ impl<'p, 's> PageScene<'p, 's> {
     }
 
     /// Whether to draw a shape, which is noted if it shows on white paper.
-    fn note(&mut self, brush: &PaintRef<'_>, place: Rect) -> bool {
+    fn note(&mut self, brush: &PaintRef<'_>, place: Option<Rect>) -> bool {
         let white =
             matches!(brush, Paint::Solid(color) if color.to_rgba8().to_u8_array()[..3] == [255; 3]);
         let here = self.is_here(place);
         self.drawn |= here && !white;
         here
     }
+}
+
+/// Farther than any page goes, and near enough that the PDF writer's sums and
+/// products stay within an f32. It panics where they don't.
+const FAR: f64 = 1e9;
+
+/// Where `bounds` are on the page, unless that is too far to be written.
+fn placed(transform: Affine, bounds: Rect) -> Option<Rect> {
+    let near = |values: &[f64]| values.iter().all(|value| value.abs() <= FAR);
+    let edges = |rect: Rect| [rect.x0, rect.y0, rect.x1, rect.y1];
+    let place = transform.transform_rect_bbox(bounds);
+    (near(&transform.as_coeffs()) && near(&edges(bounds)) && near(&edges(place))).then_some(place)
 }
 
 fn unit(value: f32) -> NormalizedF32 {
@@ -219,7 +234,18 @@ fn path(shape: &impl Shape) -> Option<Path> {
     path.finish()
 }
 
-fn gradient(gradient: &Gradient, transform: Affine) -> krilla::paint::Paint {
+/// None for a gradient without an extent, which the PDF writer can't write.
+fn gradient(gradient: &Gradient, transform: Affine) -> Option<krilla::paint::Paint> {
+    let bounds = match gradient.kind {
+        GradientKind::Linear(line) if line.start == line.end => return None,
+        GradientKind::Linear(line) => Rect::from_points(line.start, line.end),
+        GradientKind::Radial(circles) => {
+            Rect::from_points(circles.start_center, circles.end_center)
+                .inflate(circles.end_radius.into(), circles.end_radius.into())
+        }
+        GradientKind::Sweep(sweep) => Rect::from_points(sweep.center, sweep.center),
+    };
+    placed(transform, bounds).filter(|_| transform.determinant().abs() > 1e-9)?;
     let transform = matrix(transform);
     let spread_method = spread(gradient.extend);
     let stops = gradient
@@ -234,7 +260,7 @@ fn gradient(gradient: &Gradient, transform: Affine) -> krilla::paint::Paint {
             }
         })
         .collect();
-    match gradient.kind {
+    Some(match gradient.kind {
         GradientKind::Linear(line) => LinearGradient {
             x1: line.start.x as f32,
             y1: line.start.y as f32,
@@ -270,7 +296,7 @@ fn gradient(gradient: &Gradient, transform: Affine) -> krilla::paint::Paint {
             anti_alias: false,
         }
         .into(),
-    }
+    })
 }
 
 impl PageScene<'_, '_> {
@@ -290,7 +316,7 @@ impl PageScene<'_, '_> {
                 let (color, opacity) = color(*solid);
                 (opacity.get() > 0.0).then(|| (color.into(), opacity))
             }
-            Paint::Gradient(brush) => Some((gradient(brush, brush_transform), NormalizedF32::ONE)),
+            Paint::Gradient(brush) => Some((gradient(brush, brush_transform)?, NormalizedF32::ONE)),
             Paint::Image(_) | Paint::Resource(_) | Paint::Custom(_) => None,
         }
     }
@@ -368,7 +394,8 @@ impl PaintScene for PageScene<'_, '_> {
     }
 
     fn push_clip_layer(&mut self, fill: Fill, transform: Affine, clip: &impl Shape) {
-        let here = self.is_here(transform.transform_rect_bbox(clip.bounding_box()));
+        let place = placed(transform, clip.bounding_box());
+        let here = self.is_here(place);
         let clip = path(clip)
             .filter(|_| here)
             .and_then(|clip| clip.transform(matrix(transform)));
@@ -404,7 +431,7 @@ impl PaintScene for PageScene<'_, '_> {
         let around = shape
             .bounding_box()
             .inflate(style.width / 2.0, style.width / 2.0);
-        if !self.note(&brush, transform.transform_rect_bbox(around)) {
+        if !self.note(&brush, placed(transform, around)) {
             return;
         }
         self.surface.set_fill(None);
@@ -446,10 +473,10 @@ impl PaintScene for PageScene<'_, '_> {
         };
         let brush = brush.into();
         let brush_transform = brush_transform.unwrap_or_default();
-        let place = transform.transform_rect_bbox(shape.bounding_box());
+        let place = placed(transform, shape.bounding_box());
         self.surface.push_transform(&matrix(transform));
         if let Paint::Image(picture) = brush {
-            if self.note(&brush, place) {
+            if placed(brush_transform, Rect::ZERO).is_some() && self.note(&brush, place) {
                 self.draw_picture(picture, brush_transform, &path);
             }
         } else if let Some((paint, opacity)) = self.paint(&brush, brush_transform)
@@ -489,6 +516,16 @@ impl PaintScene for PageScene<'_, '_> {
         // only where it stands, or it would be read twice.
         let line = transform * kurbo::Point::new(first.x.into(), first.y.into());
         if !(0.0..self.height).contains(&line.y) {
+            return;
+        }
+        // A slant is drawn around the line the glyphs stand on.
+        let start = Affine::translate((f64::from(first.x), f64::from(first.y)));
+        let place = transform * start * glyph_transform.unwrap_or_default();
+        let width = glyphs.iter().fold(size, |width, glyph| {
+            let far = (glyph.x - first.x).abs().max((glyph.y - first.y).abs());
+            width.max(far + size)
+        });
+        if placed(place, Rect::new(0.0, 0.0, width.into(), size.into())).is_none() {
             return;
         }
         let Some((paint, opacity)) = self.paint(&brush.into(), Affine::IDENTITY) else {
@@ -539,10 +576,7 @@ impl PaintScene for PageScene<'_, '_> {
             opacity,
             rule: FillRule::NonZero,
         }));
-        // A slant is drawn around the line the glyphs stand on.
-        let start = Affine::translate((f64::from(first.x), f64::from(first.y)));
-        let transform = transform * start * glyph_transform.unwrap_or_default();
-        self.surface.push_transform(&matrix(transform));
+        self.surface.push_transform(&matrix(place));
         self.surface.draw_glyphs(
             Point::from_xy(0.0, 0.0),
             &placed,

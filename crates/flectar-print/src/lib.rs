@@ -8,7 +8,9 @@ use breaks::Whole;
 use krilla::Document;
 use krilla::geom::Transform;
 use krilla::page::PageSettings;
+use krilla::surface::Surface;
 use painter::{PageScene, Resources};
+use std::mem::ManuallyDrop;
 
 /// A sheet of paper and what stays empty around its edges, in points.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,6 +56,23 @@ pub struct Part<'d> {
 /// of a message for all of it.
 const MOST_PAGES: f32 = 1000.0;
 
+/// A page at the end of `pdf`, and what `draw` says about it. When the PDF
+/// writer is dropped it checks that all it opened is closed. After a panic in
+/// `draw` that would be a second one, which ends the app. So it is left alone
+/// then, and the panic goes on to who catches it.
+fn on_page<T>(
+    pdf: &mut Document,
+    settings: PageSettings,
+    draw: impl FnOnce(&mut Surface<'_>) -> T,
+) -> T {
+    let mut page = ManuallyDrop::new(pdf.start_page_with(settings));
+    let mut surface = ManuallyDrop::new(page.surface());
+    let drawn = draw(&mut surface);
+    ManuallyDrop::into_inner(surface).finish();
+    ManuallyDrop::into_inner(page).finish();
+    drawn
+}
+
 /// `parts` below each other as a PDF, and its number of pages. The first one's
 /// width decides how large a CSS pixel is on the paper to break the pages.
 /// `cancelled` is asked before each page.
@@ -94,46 +113,44 @@ pub fn write(
         let settings = PageSettings::from_wh(paper.width, paper.height)
             .ok_or_else(|| failed("no such paper"))?;
         let (start, end) = (page[0] as f32, page[1] as f32);
-        let mut drawn = false;
-        let mut sheet = pdf.start_page_with(settings);
-        let mut surface = sheet.surface();
-        for (part, (top, zoom)) in parts.iter_mut().zip(&places) {
-            // What of the page this part covers, in pixels of the page.
-            let from = start.max(*top);
-            let to = end.min(top + part.height * zoom);
-            if to <= from {
-                continue;
+        Ok(on_page(pdf, settings, |surface| {
+            let mut drawn = false;
+            for (part, (top, zoom)) in parts.iter_mut().zip(&places) {
+                // What of the page this part covers, in pixels of the page.
+                let from = start.max(*top);
+                let to = end.min(top + part.height * zoom);
+                if to <= from {
+                    continue;
+                }
+                let height = (to - from) / zoom;
+                surface.push_transform(&Transform::from_row(
+                    scale * zoom,
+                    0.0,
+                    0.0,
+                    scale * zoom,
+                    paper.left,
+                    paper.top + (from - start) * scale,
+                ));
+                let mut scene = PageScene::new(surface, resources, (part.width, height));
+                part.document.set_viewport_scroll(Point {
+                    x: 0.0,
+                    y: f64::from((from - top) / zoom),
+                });
+                blitz_paint::paint_scene(
+                    &mut scene,
+                    part.document,
+                    1.0,
+                    part.width.ceil() as u32,
+                    height.ceil() as u32,
+                    0,
+                    0,
+                );
+                part.document.set_viewport_scroll(Point::ZERO);
+                drawn |= scene.finish();
+                surface.pop();
             }
-            let height = (to - from) / zoom;
-            surface.push_transform(&Transform::from_row(
-                scale * zoom,
-                0.0,
-                0.0,
-                scale * zoom,
-                paper.left,
-                paper.top + (from - start) * scale,
-            ));
-            let mut scene = PageScene::new(&mut surface, resources, (part.width, height));
-            part.document.set_viewport_scroll(Point {
-                x: 0.0,
-                y: f64::from((from - top) / zoom),
-            });
-            blitz_paint::paint_scene(
-                &mut scene,
-                part.document,
-                1.0,
-                part.width.ceil() as u32,
-                height.ceil() as u32,
-                0,
-                0,
-            );
-            part.document.set_viewport_scroll(Point::ZERO);
-            drawn |= scene.finish();
-            surface.pop();
-        }
-        surface.finish();
-        sheet.finish();
-        Ok(drawn)
+            drawn
+        }))
     };
 
     // A message may end in empty room, such as that of a blocked picture. It gets no paper.
@@ -155,4 +172,21 @@ pub fn write(
         .finish()
         .map_err(|error| Unwritten::Failed(format!("{error:?}")))?;
     Ok((bytes, pages.len() - 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panic_on_a_page_can_be_caught() {
+        let drawn = std::panic::catch_unwind(|| {
+            let settings = PageSettings::from_wh(100.0, 100.0).unwrap();
+            on_page(&mut Document::new(), settings, |surface| {
+                surface.push_transform(&Transform::identity());
+                panic!("in the middle of a page");
+            })
+        });
+        assert!(drawn.is_err());
+    }
 }
