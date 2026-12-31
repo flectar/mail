@@ -1,7 +1,9 @@
 //! The searches for the earlier message that an opened one repeats at its end.
 //! The core finds one with the same words
 //! ([`flectar_mail_core::repeated_text`]), and only where the reader shows
-//! those alike in both ([`shows_alike`]) may the end fold.
+//! those alike in both ([`shows_alike`]) does the end fold as a repeat. Any
+//! other quote folds behind a button that says what it is, where the core can
+//! tell that nobody wrote beside it.
 //!
 //! One runs at a time. A message shows whole when its search takes longer
 //! than it may wait, and what is found later is kept for the next time that
@@ -18,7 +20,7 @@ use crate::message_appearance::EmailAppearance;
 use crate::renderer::shows_alike;
 use flectar_mail_core::Core;
 use flectar_mail_core::models::MessageDetail;
-use flectar_mail_core::repeated_text::{RepeatedEnd, ReplyBody};
+use flectar_mail_core::repeated_text::{Quoted, QuotedEnd, Quotes, RepeatedEnd, ReplyBody};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,8 +36,8 @@ const KEPT_BYTES: usize = 1024 * 1024;
 #[derive(Default)]
 pub(crate) struct RepeatedEnds {
     pub(crate) turn: tokio::sync::Mutex<()>,
-    /// By the message and the number of its body. An end without messages says
-    /// that the comparison took too long in this look.
+    /// By the message and the number of its body. One without an end says that
+    /// the comparison took too long in this look.
     found: Mutex<VecDeque<(i64, u64, RepeatedEnd)>>,
     /// The colors that the reader shows messages in.
     appearance: Mutex<EmailAppearance>,
@@ -140,7 +142,7 @@ fn bytes(end: &RepeatedEnd) -> usize {
     [&end.html, &end.text]
         .into_iter()
         .flatten()
-        .map(|end| end.len())
+        .map(|end| end.words.len())
         .sum()
 }
 
@@ -271,11 +273,11 @@ impl RepeatedEnds {
             .found_for(message.id, Some(body))
             .filter(|found| found.shown == shown);
         if let Some(found) = found {
-            if found.messages.is_empty() {
+            if found.is_none() {
                 return Search::Found(RepeatedEnd::default());
             }
-            // The user can have marked a message as unread since, and a body
-            // can have been stored anew.
+            // The user can have marked a message as unread since, a body can
+            // have been stored anew, and a message that was missing can be here.
             let found = self.if_read(core, found).await;
             if found != RepeatedEnd::default() {
                 return Search::Found(found);
@@ -287,7 +289,7 @@ impl RepeatedEnds {
         let (ends, core, id) = (Arc::clone(self), Arc::clone(core), message.id);
         Search::Runs(tokio::spawn(async move {
             let _turn = ends.turn.lock().await;
-            let candidates = core.quoted_messages(reply).await;
+            let quoted = core.quoted_messages(reply).await;
             let appearance = ends.appearance();
             let stop = Stop::default();
             let stopped = Arc::clone(&stop.0);
@@ -300,19 +302,34 @@ impl RepeatedEnds {
                     original: false,
                     ..appearance
                 };
-                for candidate in candidates {
+                for (plain, other) in quoted.others {
+                    let version = if plain { &mut end.text } else { &mut end.html };
+                    *version = Some(other);
+                }
+                end.messages = quoted.changed;
+                end.missing_in = quoted.missing_in;
+                for candidate in quoted.candidates {
+                    let version = match candidate.plain {
+                        true => &mut end.text,
+                        false => &mut end.html,
+                    };
+                    if version.is_some() {
+                        continue;
+                    }
                     let alike = shows_alike(&candidate, appearance, &stopped);
                     late |= alike.is_none();
-                    if alike == Some(true) {
-                        end.messages.push(candidate.message);
-                        let version = match candidate.plain {
-                            true => &mut end.text,
-                            false => &mut end.html,
-                        };
-                        *version = Some(candidate.end);
-                    }
+                    let (words, quotes) = match (alike, candidate.changed) {
+                        (Some(true), _) => (candidate.end, Quotes::Same),
+                        (Some(false), Some(quote)) => (quote, Quotes::Changed),
+                        _ => continue,
+                    };
+                    *version = Some(QuotedEnd { words, quotes });
+                    end.messages.push(Quoted {
+                        whole: candidate.message.whole && quotes == Quotes::Same,
+                        ..candidate.message
+                    });
                 }
-                if late || !end.messages.is_empty() {
+                if late || !end.is_none() {
                     end.look = appearance.number();
                     end.shown = shown;
                 }
@@ -325,13 +342,22 @@ impl RepeatedEnds {
     }
 
     /// `end`, unless a message that it repeats is unread, or was as the
-    /// conversation opened. The store is asked before the notes, so a message
-    /// that is noted before it is marked as read is never missed.
+    /// conversation opened, or one that wasn't here can have come. The store is
+    /// asked before the notes, so a message that is noted before it is marked
+    /// as read is never missed.
     async fn if_read(&self, core: &Core, end: RepeatedEnd) -> RepeatedEnd {
-        let read = !end.messages.is_empty()
+        let read = !end.is_none()
             && core.are_read(end.messages.clone()).await
             && !end.messages.iter().any(|quoted| self.was_unread(quoted.id));
-        if read { end } else { RepeatedEnd::default() }
+        let still_missing = match end.missing_in {
+            Some(before) if read => core.is_as_before(before).await,
+            _ => true,
+        };
+        if read && still_missing {
+            end
+        } else {
+            RepeatedEnd::default()
+        }
     }
 
     /// What `search` finds within `wait`, or nothing.
@@ -362,8 +388,7 @@ impl RepeatedEnds {
 
     /// What a search found for message `id` before.
     pub(crate) fn found(&self, id: i64) -> Option<RepeatedEnd> {
-        self.found_for(id, None)
-            .filter(|end| !end.messages.is_empty())
+        self.found_for(id, None).filter(|end| !end.is_none())
     }
 
     /// The same, for this body alone where one is given.

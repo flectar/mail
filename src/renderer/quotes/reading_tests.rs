@@ -30,7 +30,7 @@ fn alike(reply: &str, earlier: &str, end: &str, appearance: EmailAppearance) -> 
         stopped: &AtomicBool::new(false),
         until: Instant::now() + Duration::from_secs(600),
     };
-    super::alike(reply, earlier, end, appearance, &limit)
+    super::alike(reply, earlier, end, false, appearance, &limit)
 }
 
 fn words(html: &str) -> String {
@@ -40,7 +40,12 @@ fn words(html: &str) -> String {
 
 /// Whether `reply` ends with `earlier` and shows it as that does.
 fn repeats(reply: &str, earlier: &str) -> bool {
-    let end = words(earlier);
+    ends_with(reply, earlier, earlier)
+}
+
+/// Whether `reply` ends with `quoted`, and shows it as `earlier` does.
+fn ends_with(reply: &str, quoted: &str, earlier: &str) -> bool {
+    let end = words(quoted);
     let [reply, earlier] = [reply, earlier].map(flectar_mail_core::mime::sanitize_html);
     let read = |appearance| alike(&reply, &earlier, &end, appearance);
     let light = read(light());
@@ -52,7 +57,125 @@ fn repeats(reply: &str, earlier: &str) -> bool {
 /// Whether a reply that quotes `quoted` shows it as `earlier` shows.
 fn is_quote_of(quoted: &str, earlier: &str) -> bool {
     let reply = format!("<p>See my marks below</p><blockquote>{quoted}</blockquote>");
-    repeats(&reply, earlier)
+    ends_with(&reply, quoted, earlier)
+}
+
+/// Programs write addresses beside links, and lists a footer.
+#[test]
+fn what_programs_add_and_leave_out_is_no_change() {
+    let link = "<a href=\"https://example.com/list\">the list</a>";
+    let earlier = format!("<p>Hello <b>Ana</b>,</p><p>here is {link} for today.</p>");
+    let with = |link: &str| format!("<p>Hello <b>Ana</b>,</p><p>here is {link} for today.</p>");
+    for quoted in [
+        format!("{link} &lt;https://example.com/list&gt;"),
+        format!("{link} &lt;<a href=\"https://example.com/list\">https://example.com/list</a>&gt;"),
+        format!("{link}<font color=\"blue\"> [https://example.com/list]</font>"),
+        format!(
+            "{link} <span style=\"background:#ffff00\">&lt;https://example.com/list&gt;</span>"
+        ),
+    ] {
+        assert!(is_quote_of(&with(&quoted), &earlier), "{quoted}");
+    }
+    for quoted in [
+        format!("<s>{link}</s> &lt;https://example.com/list&gt;"),
+        format!("{link} &lt;https://example.org/list&gt;"),
+        "<a href=\"https://example.org/list\">the list</a>".to_owned(),
+    ] {
+        assert!(!is_quote_of(&with(&quoted), &earlier), "{quoted}");
+    }
+    let rule = "_".repeat(47);
+    let footer = format!(
+        "<pre>{rule}\nLake mailing list -- lake@example.com\n\
+         To unsubscribe send an email to lake-leave@example.com</pre>"
+    );
+    assert!(is_quote_of(&format!("{earlier}{footer}"), &earlier));
+    assert!(is_quote_of(&earlier, &format!("{earlier}{footer}")));
+}
+
+/// Mail services put a link checker before the address.
+#[test]
+fn a_link_that_is_checked_first_leads_to_the_same_page() {
+    let message = |address: &str| format!("<p>Hello</p><p><a href=\"{address}\">The list</a></p>");
+    let earlier = message("https://example.com/list");
+    let checked = |page: &str| {
+        message(&format!(
+            "https://eur01.safelinks.protection.outlook.com/?url=https%3A%2F%2F{page}&amp;data=05"
+        ))
+    };
+    assert!(is_quote_of(&checked("example.com%2Flist"), &earlier));
+    assert!(is_quote_of(&earlier, &checked("example.com%2Flist")));
+    assert!(!is_quote_of(&checked("example.org%2Flist"), &earlier));
+}
+
+/// As in a quote of a quote whose own message isn't here.
+#[test]
+fn marks_around_all_of_it_are_no_change() {
+    let earlier = "<p>Bread and <b>milk</b></p><p>Eggs</p>";
+    let quote = format!("<blockquote>{earlier}</blockquote>");
+    assert!(is_quote_of(&quote, earlier));
+    assert!(is_quote_of(earlier, &quote));
+    let reply = format!("<p>Yes</p><blockquote><p>Well,</p>{quote}</blockquote>");
+    assert!(ends_with(&reply, earlier, earlier));
+}
+
+#[test]
+fn a_quote_can_begin_at_a_later_line() {
+    let last = "<p>We meet at <b>noon</b>.</p><p>Ben</p>";
+    let earlier = format!("<p>Hello <i>Ana</i>,</p>{last}");
+    assert!(is_quote_of(last, &earlier));
+    assert!(!is_quote_of(&last.replace("noon", "<s>noon</s>"), &earlier));
+    // Something that can act on what comes after it.
+    let floats = format!("<p style=\"float:left\">Hello Ana,</p>{last}");
+    assert!(!is_quote_of(last, &floats));
+}
+
+#[test]
+fn the_same_picture_in_any_size_is_no_change() {
+    let picture = |size: &str| {
+        format!(
+            "<p>Our house</p><p><img src=\"data:image/png;base64,iVBORw0KGgo=\"{size}></p><p>Ben</p>"
+        )
+    };
+    assert!(is_quote_of(
+        &picture(" width=\"200\" height=\"100\""),
+        &picture("")
+    ));
+    assert!(is_quote_of("<p>Our house</p><p>Ben</p>", &picture("")));
+    assert!(!is_quote_of(
+        &picture(" style=\"position:absolute;top:0px;left:-300px\""),
+        &picture("")
+    ));
+}
+
+/// It says nothing of what plain text can't have, but a line through words
+/// turns them around.
+#[test]
+fn a_quote_in_plain_text_has_the_words_alone() {
+    let reads = |earlier: &str| {
+        let quote = "Hello Ana, we meet at noon. Ben";
+        let reply = crate::plain_text_view::compared_document(
+            "Yes\n\n> Hello Ana,\n> we meet at noon.\n> Ben\n",
+        );
+        let limit = Limit {
+            stopped: &AtomicBool::new(false),
+            until: Instant::now() + Duration::from_secs(600),
+        };
+        let earlier = flectar_mail_core::mime::sanitize_html(earlier);
+        super::alike(&reply, &earlier, quote, true, light(), &limit)
+    };
+    let message = |time: &str| format!("<p>Hello Ana,</p><p>we meet at {time}.</p><p>Ben</p>");
+    for time in [
+        "noon",
+        "<b>noon</b>",
+        "<a href=\"https://example.com\">noon</a>",
+        "<span style=\"color:red\">noon</span>",
+        "<u>noon</u>",
+    ] {
+        assert!(reads(&message(time)), "{time}");
+    }
+    assert!(!reads(&message("<s>noon</s>")));
+    assert!(!reads(&message("<span style=\"display:none\">noon</span>")));
+    assert!(!reads(&message("one")));
 }
 
 #[test]
@@ -826,14 +949,20 @@ fn what_an_earlier_message_goes_on_with_counts_only_where_it_acts_on_the_quote()
 
 /// They can stand for the columns of a table.
 #[test]
-fn rows_of_spaces_keep_the_message_whole() {
+fn rows_of_spaces_count_with_their_place() {
     let earlier = "<pre>Bread 2\nMilk 3</pre>";
     assert!(is_quote_of(earlier, earlier));
     for spaces in ["   ", "\t", " &nbsp; "] {
         let other = earlier.replace("Bread ", &format!("Bread{spaces}"));
         assert!(!is_quote_of(&other, earlier), "{spaces:?}");
-        assert!(!is_quote_of(&other, &other), "{spaces:?}");
+        assert!(is_quote_of(&other, &other), "{spaces:?}");
+        let longer = other.replace(spaces, &spaces.repeat(2));
+        assert!(!is_quote_of(&longer, &other), "{spaces:?}");
     }
+    let line = |line: &str| format!("<pre>{line}</pre>");
+    assert!(!is_quote_of(&line("a b   c"), &line("a   b c")));
+    let narrow = "<pre style=\"font-family:Arial\">a   b c</pre>";
+    assert!(!is_quote_of(narrow, &line("a   b c")));
     // At the begin of a line they set it in.
     let set_in = "<pre>    Bread 2\nMilk 3</pre>";
     assert!(!is_quote_of(set_in, earlier));
@@ -860,6 +989,7 @@ fn the_colors_of_the_reader_count() {
                 &reply,
                 &earlier,
                 &end,
+                false,
                 appearance,
                 &Limit { stopped, until },
             )
@@ -974,6 +1104,7 @@ fn the_exceptions_are_these_and_no_others() {
             "border-top-width",
             "bottom",
             "box-sizing",
+            "caret-color",
             "color",
             "cursor",
             "direction",
@@ -1003,6 +1134,11 @@ fn the_exceptions_are_these_and_no_others() {
             "text-decoration-line",
             "text-decoration-style",
             "top",
+            "transition-behavior",
+            "transition-delay",
+            "transition-duration",
+            "transition-property",
+            "transition-timing-function",
             "unicode-bidi",
             "white-space-collapse",
             "width",
@@ -1199,6 +1335,21 @@ fn a_box_that_cuts_off_keeps_the_message_whole() {
     }
     let not_in_a_row = row(" style=\"display:block;height:9px\"");
     assert!(!is_quote_of(&not_in_a_row, &not_in_a_row));
+}
+
+#[test]
+fn a_rule_of_any_width_keeps_no_message_whole() {
+    let message = |style: &str| {
+        format!("<p>We pay 100.</p><hr style=\"display:inline-block;{style}\"><p>Ben</p>")
+    };
+    for style in ["width:98%", "width:200px", "width:98%;height:1px"] {
+        let shown = message(style);
+        assert!(is_quote_of(&shown, &shown), "{style}");
+    }
+    assert!(!is_quote_of(
+        &message("width:98%"),
+        "<p>We pay 100.</p><p>Ben</p>"
+    ));
 }
 
 #[test]
@@ -1408,10 +1559,11 @@ fn quotes_within_the_quote_count_as_they_are_seen() {
     let set_in = format!("<div style=\"{far}\">{earlier}</div>");
     assert!(is_quote_of(&set_in, &earlier));
     assert!(is_quote_of(&message("div", far), &plain));
-    // Around the whole quote it is the program's mark, and only once.
+    // Around the whole quote it is the program's mark, also in another one, as
+    // around the quote of a quote.
     let whole = |quoted: &str| format!("<p>Yes</p><div style=\"{line}\">{quoted}</div>");
     assert!(repeats(&whole(&plain), &plain));
-    assert!(!is_quote_of(
+    assert!(is_quote_of(
         &whole(&plain).replace("<p>Yes</p>", ""),
         &plain
     ));

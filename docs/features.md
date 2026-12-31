@@ -56,11 +56,21 @@ A closer look at what the [README](../README.md) summarizes.
 Replies stay grouped in chronological order, with the active message expanded
 inside the reading pane. When a reply ends with the message it answers, and that
 message is in the conversation too, the repeated part folds behind a button with
-three dots. Click it, or press **Enter** on it, to show that part. Forwarded
-messages are left open on purpose, as you may not have seen what they carry, and
-so is a quote that holds a picture or that doesn't show the message as it was
-sent, with the same words, columns, list numbers, links, colors, markings and
-quotes within it. A message you had not read yet when you opened the
+three dots. Click it, or press **Enter** on it, to show that part. The dots mean
+that the quote says nothing new. It has the same words, numbers, columns,
+list numbers, links, pictures, colors, markings and quotes within it. Only what
+mail programs and mailing lists change on their own may differ, such as an
+address written out beside its link, or the footer of a list.
+
+Any other quote at the end of a reply folds behind a button that says so in
+words, **Quoted text with changes** or **Quoted text that isn't in this
+conversation**. A link that leads elsewhere than in the message counts as a
+change, too. Such a quote stays open where someone may have written in it or
+below it, or where nothing but a header stands above it. Where the message isn't
+in the conversation, words with a color of their own keep it open as well.
+
+Forwarded messages are left open on purpose, as you may not have seen what they
+carry. A message you had not read yet when you opened the
 conversation is never folded away that time. One that you marked as read without
 opening it, or that was read on another device, counts as one you know.
 A message that opens together with its list, as after switching folders or a

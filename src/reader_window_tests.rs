@@ -8,7 +8,7 @@ use crate::mail_window_tests::{Event, Events};
 use crate::reader_host::ChangedMail;
 use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
 use flectar_mail_core::models::{ActionKind, ActionParams, ArchiveFrom};
-use flectar_mail_core::repeated_text::RepeatedEnd;
+use flectar_mail_core::repeated_text::{Quotes, RepeatedEnd};
 use slint::platform::{
     Platform, WindowAdapter,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
@@ -3699,6 +3699,46 @@ fn a_reply_folds_the_message_it_repeats_and_a_forward_does_not() {
     ));
 }
 
+/// Then its button says what it is.
+#[test]
+fn a_quote_that_repeats_no_message_folds_with_its_reason() {
+    let inbox = inbox();
+    let ben = "<p>Would Tuesday or Wednesday suit you? We meet at the station.</p>";
+    let on = "<p>On Tue, Dec 1, 2026 at 10:05, Ben wrote:</p>";
+    let quoting = |text: &str| format!("<p>Fine!</p>{on}<blockquote>{text}</blockquote>");
+    let html = |html: &str| (Some(html.to_owned()), None);
+    let struck = ben.replace("Wednesday", "<s>Wednesday</s>");
+    let linked = |site: &str| ben.replace("station", &format!("<a href='{site}'>station</a>"));
+    let (one, two) = (linked("https://example.com"), linked("https://example.org"));
+    let garden = "<p>The garden needs water every evening in July.</p>";
+    for (at, first, quote, expected) in [
+        (0, ben, ben.to_owned(), Some(Quotes::Same)),
+        (
+            1,
+            ben,
+            ben.replace("Tuesday", "Monday"),
+            Some(Quotes::Changed),
+        ),
+        // The same words, but not as they were.
+        (2, ben, struck, Some(Quotes::Changed)),
+        (3, one.as_str(), two, Some(Quotes::Changed)),
+        (4, garden, ben.to_owned(), Some(Quotes::NotHere)),
+        (5, ben, format!("{ben}<p>Tuesday!</p>"), None),
+    ] {
+        let row = reply_row(
+            &inbox,
+            at,
+            "Re: Plan",
+            [html(first), html(&quoting(&quote))],
+        );
+        show(&inbox, &row);
+        // The second time it comes from what was found.
+        for _ in 0..2 {
+            assert_eq!(quoted(&inbox, &row), expected, "{quote}");
+        }
+    }
+}
+
 /// A hidden window lets go of the message it shows. A reply that showed whole
 /// comes back so, although what it repeats was found meanwhile, and folds when
 /// it is opened another time.
@@ -3976,16 +4016,22 @@ fn on_screen(inbox: &Inbox, row: &MailMessage) {
     ends.shown(i64::from(row.id), Some(&Default::default()));
 }
 
-/// Whether the newest message of a conversation repeats an earlier one, once
-/// the search for that is over.
+/// Whether the quote that the newest message of a conversation ends with folds,
+/// once the search for that is over.
 fn repeats(inbox: &Inbox, row: &MailMessage) -> bool {
+    quoted(inbox, row).is_some()
+}
+
+/// What that quote is, where it folds.
+fn quoted(inbox: &Inbox, row: &MailMessage) -> Option<Quotes> {
     let wait = Duration::from_secs(20);
     let loaded = inbox
         .runtime
         .block_on(inbox.core.load_stored_conversation(row, wait))
         .unwrap()
         .unwrap();
-    loaded.messages.last().unwrap().repeated_end.html.is_some()
+    let end = loaded.messages.last().unwrap().repeated_end.html.clone();
+    end.map(|end| end.quotes)
 }
 
 /// Opening a conversation marks all of it as read, often before the search
@@ -4085,19 +4131,20 @@ fn a_message_that_showed_in_part_is_not_known() {
 #[test]
 fn what_was_found_holds_for_the_bodies_that_were_compared() {
     let inbox = inbox();
-    let changed = |html: String| html.replace("Wednesday", "Thursday");
     for (number, of_reply) in [(1, false), (2, true)] {
         let row = reply_row(&inbox, number, "Re: Plan", meeting());
         show(&inbox, &row);
         assert!(repeats(&inbox, &row));
         let [(ben, _), (ana, _)] = meeting();
-        let (id, html) = if of_reply {
-            (i64::from(row.id), ana)
+        let (id, html, now) = if of_reply {
+            // Someone wrote below the quote.
+            let ana = ana.unwrap() + "<p>See you there!</p>";
+            (i64::from(row.id), ana, None)
         } else {
-            (row.thread_id.unwrap(), ben)
+            let ben = ben.unwrap().replace("Wednesday", "Thursday");
+            (row.thread_id.unwrap(), ben, Some(Quotes::Changed))
         };
         let before = opened_message(&inbox, &row);
-        let html = changed(html.unwrap());
         inbox
             .runtime
             .block_on(inbox.core.file_core().db.write(move |conn| {
@@ -4124,7 +4171,7 @@ fn what_was_found_holds_for_the_bodies_that_were_compared() {
             assert_eq!(loaded[0].repeated_end, end);
             assert!(!folds(&loaded[0], &loaded[0].repeated_end));
         }
-        assert!(!repeats(&inbox, &row), "of the reply: {of_reply}");
+        assert_eq!(quoted(&inbox, &row), now, "of the reply: {of_reply}");
     }
 }
 
