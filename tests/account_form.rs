@@ -8,7 +8,7 @@ use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
 };
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
-use i_slint_core::items::{AccessibleRole, Clip};
+use i_slint_core::items::{AccessibleRole, Clip, TextInput};
 use i_slint_core::window::WindowInner;
 use slint::ComponentHandle;
 use slint::platform::{
@@ -26,6 +26,7 @@ slint::slint! {
     #[library_path(look) = "ui/looks/flectar"]
     import { SettingsDialog } from "../ui/dialogs/settings-dialog.slint";
     import { AccountRow } from "../ui/models.slint";
+    export { FormFocus } from "../ui/form-focus.slint";
 
     export component AccountFormHarness inherits Window {
         preferred-width: 1320px;
@@ -102,6 +103,18 @@ slint::slint! {
                 provider: "generic",
                 mail_protocol: "imap",
                 username: "me",
+                calendar_connections: [{
+                    id: 2,
+                    kind: "generic",
+                    base_url: "https://calendar.example.com/",
+                    host: "calendar.example.com",
+                    username: "me",
+                    calendar_count: 1,
+                    enabled: true,
+                }],
+                carddav_connected: true,
+                carddav_url: "https://contacts.example.com/",
+                carddav_username: "me",
                 incoming_security: "tls",
                 smtp_security: "tls",
                 incoming_host: "imap.example.com",
@@ -130,6 +143,7 @@ slint::slint! {
                 carddav_connected: true,
                 carddav_url: "https://contacts.example.com/",
                 carddav_username: "refused",
+                carddav_status: "needs_reauth",
                 incoming_security: "tls",
                 smtp_security: "tls",
                 incoming_host: "imap.example.com",
@@ -540,7 +554,7 @@ fn calendars_and_contacts_that_sign_in_again_start_in_the_password() {
             EditAccountHarness::get_caldav_password as fn(&EditAccountHarness) -> _,
         ),
         (
-            "Manage",
+            "Fix CardDAV",
             "CardDAV settings",
             EditAccountHarness::get_carddav_password,
         ),
@@ -552,6 +566,40 @@ fn calendars_and_contacts_that_sign_in_again_start_in_the_password() {
         assert_eq!(password(&ui), "new-secret", "{name}");
         press_key(&ui, Key::Escape.into());
         assert!(!shows_label(ui.window(), name));
+    }
+}
+
+/// On a phone the same forms bring up its keyboard, and those of connections
+/// that work don't.
+#[test]
+fn only_a_refused_password_brings_up_a_phones_keyboard() {
+    let (ui, _) = edit_with_keys();
+    ui.global::<FormFocus>().set_on_screen_keyboard(true);
+    let keyboard_up = || {
+        let focused = WindowInner::from_pub(ui.window())
+            .focus_item
+            .borrow()
+            .upgrade();
+        focused.is_some_and(|item| item.downcast::<TextInput>().is_some())
+    };
+    for (account, contacts, asked) in [(8, "Fix CardDAV", true), (7, "Manage", false)] {
+        ui.set_open_account(account);
+        slint::platform::update_timers_and_animations();
+        for (button, name) in [
+            ("Edit calendar", "CalDAV settings"),
+            (contacts, "CardDAV settings"),
+        ] {
+            press(ui.window(), button);
+            slint::platform::update_timers_and_animations();
+            assert!(shows_label(ui.window(), name));
+            assert_eq!(keyboard_up(), asked, "{name} of account {account}");
+            type_keys(&ui, "secret");
+            let passwords = [ui.get_caldav_password(), ui.get_carddav_password()];
+            let typed = passwords.iter().any(|password| password == "secret");
+            assert_eq!(typed, asked, "{name} of account {account}");
+            press_key(&ui, Key::Escape.into());
+            assert!(!shows_label(ui.window(), name));
+        }
     }
 }
 
@@ -612,13 +660,13 @@ fn a_long_address_leaves_the_close_button_in_the_card() {
     ui.window().set_size(slint::PhysicalSize::new(360, 780));
     ui.set_compact(true);
     ui.show().unwrap();
-    let close = |account| {
+    let close = |account, address| {
         ui.set_edit_account(account);
         slint::platform::update_timers_and_animations();
         let form = shown(
             ui.window(),
             AccessibleStringProperty::Label,
-            "Edit mail account",
+            &format!("Edit {address}"),
         );
         let button = form
             .visit_descendants(|item| {
@@ -636,10 +684,10 @@ fn a_long_address_leaves_the_close_button_in_the_card() {
             .expect("the form has a button that closes it");
         button.map_to_window(button.geometry().origin).x + button.geometry().size.width
     };
-    let right = close(7);
+    let right = close(7, "me@example.com");
     // The card keeps 12 px to the window's sides.
     assert!(right < 348.0, "the button ends at {right}");
-    assert_eq!(close(9), right);
+    assert_eq!(close(9, "someone.with.a.long.name@example.com"), right);
 }
 
 /// Add Gmail starts Google's sign-in where the app has one, and opens the form

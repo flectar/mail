@@ -727,6 +727,8 @@ export component SettingsDialog inherits Rectangle {
     in-out property <string> carddav_username: "";
     in-out property <string> carddav_password: "";
     in-out property <bool> carddav_manage_existing: false;
+    // The connection's server refused its password.
+    private property <bool> carddav-signed-out: false;
     in property <bool> carddav_connecting: false;
     // The account whose contacts last failed to connect, and why.
     in property <int> contacts_connect_error_account: -1;
@@ -1924,6 +1926,7 @@ export component SettingsDialog inherits Rectangle {
             : account.username != "" ? account.username : account.email;
         root.carddav_password = "";
         root.carddav_manage_existing = account.carddav_connected;
+        root.carddav-signed-out = account.carddav_connected && account.carddav_status == "needs_reauth";
         if account.carddav_connected || account.carddav_url != "" {
             DavLookup.stop();
         } else {
@@ -5982,6 +5985,7 @@ export component SettingsDialog inherits Rectangle {
             caldav-panel := FormCard {
                 name: root.caldav_connection_id > 0 ? @tr("CalDAV settings") : @tr("Add CalDAV calendar");
                 open: root.caldav_account_id > 0;
+                typing: root.caldav-signed-out;
                 enter => {
                     if root.caldav-signed-out {
                         caldav-password-input.focus();
@@ -6126,8 +6130,9 @@ export component SettingsDialog inherits Rectangle {
             carddav-panel := FormCard {
                 name: root.carddav_manage_existing ? @tr("CardDAV settings") : @tr("Connect CardDAV");
                 // A new one starts with its address, and one that is there
-                // with the password it needs to reconnect.
-                typing: !root.carddav_manage_existing;
+                // with the password it needs to reconnect. One that works may
+                // be opened to disconnect it, without a phone's keyboard.
+                typing: !root.carddav_manage_existing || root.carddav-signed-out;
                 enter => {
                     if root.carddav_manage_existing {
                         carddav-password-input.focus();
@@ -6268,7 +6273,7 @@ export component SettingsDialog inherits Rectangle {
             InputShield { clicked => { root.account_form_open = false; } }
 
             account-panel := FormCard {
-                name: root.account_editing ? @tr("Edit mail account") : root.account_gmail ? GmailAppPassword.title : @tr("Connect a mail account");
+                name: root.account_editing ? @tr("Edit {}", root.account_email) : root.account_gmail ? GmailAppPassword.title : @tr("Connect a mail account");
                 open: root.account_form_open;
                 typing: root.asks_account_password;
                 // Adding Gmail puts its own fields in place of the others as
