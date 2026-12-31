@@ -243,7 +243,8 @@ def link(arguments):
         for name, address in places(named):
             addresses.setdefault(name, set()).add(address)
         front, found = in_order(addresses, used)
-        named.unlink()
+        Path("target/plain").mkdir(parents=True, exist_ok=True)
+        shutil.move(named, "target/plain/flectar-mail")
         listing.write_text("\n".join(without_shared(front, addresses)))
         count = f"this build has {found} of the {len(used)} listed functions"
         print(f"link-in-order: {count}", file=sys.stderr)
