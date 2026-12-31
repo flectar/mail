@@ -810,6 +810,21 @@ pub(super) fn update_connected_accounts(
     }
 }
 
+/// The state of a calendar connection's last sync, as settings explains it,
+/// and the error text kept under a code (see
+/// `flectar_mail_core::caldav::task::error_text`).
+fn connection_error(last_error: Option<&str>) -> (&str, &str) {
+    let error = last_error.unwrap_or_default();
+    match error.split_once('\n') {
+        Some((code, detail))
+            if !code.is_empty() && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') =>
+        {
+            (code, detail)
+        }
+        _ => (error, ""),
+    }
+}
+
 /// One account's calendar connections as settings shows them.
 fn calendar_connection_rows(connections: &[&CalendarConnection]) -> ModelRc<CalendarConnectionRow> {
     let rows = connections
@@ -831,7 +846,8 @@ fn calendar_connection_rows(connections: &[&CalendarConnection]) -> ModelRc<Cale
                 },
                 calendar_count: i32::try_from(connection.calendars.len()).unwrap_or(i32::MAX),
                 enabled: connection.enabled,
-                error: connection.last_error.as_deref().unwrap_or_default().into(),
+                error: connection_error(connection.last_error.as_deref()).0.into(),
+                error_detail: connection_error(connection.last_error.as_deref()).1.into(),
                 switches_to_jmap: connection.switches_to_jmap,
             })
         })
@@ -1584,6 +1600,29 @@ mod told_errors_tests {
         window.invoke_open_message_in_browser();
         told();
         crate::reader_window::close_all();
+    }
+}
+
+#[cfg(test)]
+mod calendar_connection_tests {
+    use super::*;
+
+    #[test]
+    fn a_code_keeps_the_error_text_under_it_apart() {
+        assert_eq!(connection_error(None), ("", ""));
+        assert_eq!(connection_error(Some("offline")), ("offline", ""));
+        assert_eq!(
+            connection_error(Some(
+                "too_large\njmap error: CalendarEvent/get failed: requestTooLarge"
+            )),
+            (
+                "too_large",
+                "jmap error: CalendarEvent/get failed: requestTooLarge"
+            )
+        );
+        // An error text that has a line break of its own stays whole.
+        let text = "caldav error: PROPFIND: HTTP 500\nInternal Server Error";
+        assert_eq!(connection_error(Some(text)), (text, ""));
     }
 }
 

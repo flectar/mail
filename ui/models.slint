@@ -460,8 +460,11 @@ export struct CalendarConnectionRow {
     calendar_name: string,
     calendar_count: int,
     enabled: bool,
-    // "needs_reauth", "offline" or an error message; empty while it syncs.
+    // "needs_reauth", "offline", "too_large" or an error message;
+    // empty while it syncs.
     error: string,
+    // The error message under "too_large", for the diagnostic.
+    error_detail: string,
     // A CalDAV server syncing the calendars the account's JMAP server offers,
     // which Settings offers to switch from.
     switches_to_jmap: bool,

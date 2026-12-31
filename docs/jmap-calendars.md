@@ -52,11 +52,14 @@ people](#calendars-of-other-people)).
 - The first sync lists the calendars, then the events with
   CalendarEvent/query and /get in pages of at most 500, and keeps those of the
   calendars the user subscribes to. Later syncs ask for the changes of both in
-  one request. Calendars are few, so any doubt about their changes lists them
-  again. A server that can't tell its events' changes any more
-  (`cannotCalculateChanges`) lists its events again, and so does a calendar
-  the user subscribes to again, as no change tells of the events that were
-  left out.
+  one request. When the server answers a get with `requestTooLarge`, the sync
+  asks for half as many again, down to one, and keeps to the size that worked
+  until it ends. An event it doesn't send alone either fails the sync, and
+  Settings says so. JMAP contacts sync with the same pages. Calendars are few,
+  so any doubt about their changes lists them again. A server that can't tell
+  its events' changes any more (`cannotCalculateChanges`) lists its events
+  again, and so does a calendar the user subscribes to again, as no change
+  tells of the events that were left out.
 - Whether a calendar shows (`isVisible`) and its color start as the server
   says, follow when they change there, and otherwise stay as the user chose
   here. So does the calendar new events go to, when the account has none or
