@@ -198,6 +198,7 @@ async fn one_occurrence_changes_on_its_own_here_then_on_its_server() {
         summary: Some("Planning (long)".into()),
         starts_at: Some(at(9, 10, 30)),
         length: Some(HOUR + HOUR / 2),
+        whole_day: Some(false),
         ..Default::default()
     };
     assert_eq!(change.change.as_ref(), Some(&moved));
@@ -502,6 +503,7 @@ async fn every_event_changed_from_one_takes_its_change_still_waiting_along() {
         Some(&OccurrenceChange {
             summary: Some("Review".into()),
             starts_at: Some(at(9, 10, 0)),
+            whole_day: Some(false),
             ..Default::default()
         })
     );
@@ -602,5 +604,132 @@ async fn a_changed_date_of_an_import_is_kept_beside_the_event_the_server_has() {
             }
         }
         assert_eq!(starts(shown(&core, copy.unwrap()).await), kept, "{change}");
+    }
+}
+
+/// A change of a date that failed for good, or that goes up just then, moves
+/// along when the user moves the series here, as one that waits does, so its
+/// date isn't taken for one the server lost (#2052).
+#[tokio::test]
+async fn changes_of_dates_follow_the_series_moved_here_whatever_their_state() {
+    use crate::caldav::listing::tests::Server;
+    for state in ["failed", "inflight"] {
+        let (_tmp, core) = core().await;
+        let id = made_here(&core, "/cal/planning.ics", planning("", "")).await;
+        let second = at(9, 9, 0);
+        let edit = planning_edit(id, second, "Planning (long)", second, second + HOUR);
+        core.update_event(edit).await.unwrap();
+        let (claimed, _) = queued(&core).await.remove(0);
+        core.calendar_db
+            .write(move |conn| {
+                conn.execute("UPDATE pending_actions SET state = ?1", [state])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        core.update_event(UpdateEventArgs {
+            occurrence: None,
+            ..planning_edit(id, second, "Planning", at(2, 10, 0), at(2, 11, 0))
+        })
+        .await
+        .unwrap();
+        let changes = queued(&core).await;
+        assert_eq!(
+            (changes[0].0.occurrence, changes[0].1.as_str()),
+            (second + HOUR, state)
+        );
+        // As it was claimed, the change waits for the series to go up.
+        let server = Server::with(&["cal"]);
+        let calendar = core
+            .calendar_db
+            .read(|conn| repo::caldav::get_calendar(conn, 1))
+            .await
+            .unwrap()
+            .unwrap();
+        let series = row(&core, id).await;
+        let sent =
+            caldav::push::put_occurrence(&core.calendar_db, &server, &series, &calendar, &claimed)
+                .await;
+        assert!(matches!(sent, Err(CoreError::Offline)), "{sent:?}");
+        assert!(server.seen().is_empty());
+        // Then the series is up, with the changed date in it.
+        core.calendar_db
+            .write(|conn| {
+                conn.execute_batch(
+                    "UPDATE calendar_events SET dirty = 0, server_raw = NULL;
+                     UPDATE pending_actions SET state = 'pending' WHERE state = 'inflight';",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let ended = caldav::gone_dates::keep(&core.calendar_db, &core.bus, 1).await;
+        assert!(!ended.unwrap(), "{state}");
+        assert_eq!(kept_apart(&core).await, []);
+    }
+}
+
+/// The events only this device has: their titles and starts.
+async fn kept_apart(core: &Core) -> Vec<(String, i64)> {
+    core.calendar_db
+        .read(|conn| {
+            Ok(conn
+                .prepare(
+                    "SELECT summary, starts_at FROM calendar_events
+                     WHERE calendar_id IS NULL ORDER BY starts_at",
+                )?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await
+        .unwrap()
+}
+
+/// The organizer can cancel a date with an entry of its own rather than leave
+/// it out of the series, or the whole series. A change of the date made here
+/// meanwhile is kept too.
+#[tokio::test]
+async fn a_change_of_a_date_cancelled_on_its_own_is_kept() {
+    let own = planning(
+        "",
+        "BEGIN:VEVENT\r\nUID:planning@test\r\nSEQUENCE:2\r\nRECURRENCE-ID:20261109T090000Z\r\n\
+         DTSTART:20261109T090000Z\r\nDTEND:20261109T100000Z\r\nSUMMARY:Called off\r\n\
+         STATUS:CANCELLED\r\nEND:VEVENT\r\n",
+    );
+    for cancelled in [own, planning("STATUS:CANCELLED\r\n", "")] {
+        let (_tmp, core) = core().await;
+        let id = made_here(&core, "/cal/planning.ics", planning("", "")).await;
+        let second = at(9, 9, 0);
+        let edit = planning_edit(id, second, "Planning (long)", second, second + HOUR);
+        core.update_event(edit).await.unwrap();
+        core.calendar_db
+            .write(move |conn| {
+                repo::calendar::set_server_copy(conn, id, Some("\"v2\""), &cancelled)
+            })
+            .await
+            .unwrap();
+        for ended in [true, false] {
+            let any = caldav::gone_dates::keep(&core.calendar_db, &core.bus, 1).await;
+            assert_eq!(any.unwrap(), ended);
+            assert_eq!(
+                kept_apart(&core).await,
+                [("Planning (long) (conflict copy)".to_owned(), second)]
+            );
+        }
+        let raw = core
+            .calendar_db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT ical_raw FROM calendar_events WHERE calendar_id IS NULL",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert!(
+            !raw.contains("CANCELLED") && raw.contains("LOCATION:Room 1"),
+            "{raw}"
+        );
     }
 }

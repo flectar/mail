@@ -33,6 +33,8 @@ pub(crate) struct Server {
     /// Properties it doesn't have at all.
     unknown: Mutex<Vec<&'static str>>,
     seen: Mutex<Vec<String>>,
+    /// What someone changed in its events, a text and what it is now.
+    rewritten: Mutex<Option<(&'static str, &'static str)>>,
     /// What was PUT.
     pub(crate) puts: Mutex<Vec<String>>,
     /// How long it takes over each answer, where it is served.
@@ -90,6 +92,13 @@ impl Server {
     /// Its lists leave out the property `tag`.
     pub(crate) fn leaves_out(&self, tag: &'static str) {
         self.unlisted.lock().unwrap().push(tag);
+    }
+
+    /// Someone changes `from` to `to` in the events of all its calendars,
+    /// which every check looks through from then on.
+    pub(crate) fn rewrite(&self, from: &'static str, to: &'static str) {
+        *self.rewritten.lock().unwrap() = Some((from, to));
+        self.unknown.lock().unwrap().extend(["ctag", "token"]);
     }
 
     /// How many requests came since the last look.
@@ -191,10 +200,12 @@ impl Server {
         else {
             return (404, String::new());
         };
+        let rewritten = *self.rewritten.lock().unwrap();
+        let version = if rewritten.is_some() { 2 } else { 1 };
         let event = |data: &str| {
             multistatus(&format!(
                 "<d:response><d:href>{calendar}a.ics</d:href><d:propstat><d:prop>\
-                 <d:getetag>\"1\"</d:getetag>{data}</d:prop>\
+                 <d:getetag>\"{version}\"</d:getetag>{data}</d:prop>\
                  <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
             ))
         };
@@ -204,7 +215,10 @@ impl Server {
                 207,
                 event(&format!(
                     "<c:calendar-data>{}</c:calendar-data>",
-                    ics(&format!("{name}@server"))
+                    rewritten.map_or_else(
+                        || ics(&format!("{name}@server")),
+                        |(from, to)| ics(&format!("{name}@server")).replace(from, to),
+                    )
                 )),
             ),
             "REPORT" => (207, event("")),

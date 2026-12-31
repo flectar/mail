@@ -159,6 +159,10 @@ pub struct OccurrenceChange {
     pub length: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editor: Option<crate::calendar::editor::EventEditorPatch>,
+    /// Whether the occurrence was a whole day, or days, as its series had it.
+    /// None in a change queued before this was noted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole_day: Option<bool>,
 }
 
 impl OccurrenceChange {
@@ -175,6 +179,7 @@ impl OccurrenceChange {
                 (Some(earlier), Some(later)) => Some(earlier.then(later)),
                 (earlier, later) => later.or(earlier),
             },
+            whole_day: later.whole_day.or(self.whole_day),
         }
     }
 }
@@ -182,13 +187,17 @@ impl OccurrenceChange {
 impl QueuedOccurrence {
     /// `raw`, a copy of the repeating event `uid`, with this change in it:
     /// `raw` itself when it has the change already, None when it has no such
-    /// occurrence (see [`crate::calendar::edit::occurrence_edited_on`] and
+    /// occurrence, or when a changed one was cancelled there (see
+    /// [`crate::calendar::edit::occurrence_edited_on`] and
     /// [`crate::calendar::edit::without_occurrence`]). `google`: the event is
     /// on a Google calendar (see [`crate::calendar::editor::apply_edited`]).
     pub(crate) fn applied(&self, raw: &str, uid: &str, google: bool) -> Option<String> {
         use crate::calendar::edit::{OccurrenceEdit, occurrence_edited_on, without_occurrence};
         match &self.change {
             Some(change) => {
+                if crate::calendar::edit::occurrence_cancelled(raw, uid, self.occurrence) {
+                    return None;
+                }
                 let copy = occurrence_edited_on(
                     raw,
                     uid,
@@ -219,6 +228,31 @@ impl QueuedOccurrence {
             }
             None => without_occurrence(raw, uid, self.occurrence, self.at),
         }
+    }
+
+    /// What comes of this change where the series `row` doesn't have its
+    /// occurrence: a deletion has nothing left to do, and a change says that it
+    /// is lost. While an edit of the series waits here, its server doesn't
+    /// have the series as this change means it, and the change waits too.
+    pub(crate) fn gone(&self, row: &repo::calendar::SyncRow) -> Result<bool> {
+        match self.change {
+            Some(_) if row.server_raw.is_some() => Err(CoreError::Offline),
+            Some(_) => Err(CoreError::Other(super::gone_dates::GONE.into())),
+            None => Ok(false),
+        }
+    }
+
+    /// The occurrence with this change as an event of its own, from `raw`, a
+    /// copy of the repeating event `uid` that no longer has it: the rest is
+    /// as the series has it now. None for a deletion, and where the copy
+    /// doesn't say how the occurrence was, as when a series of whole days got
+    /// a time.
+    pub(crate) fn alone(&self, raw: &str, uid: &str, google: bool) -> Option<String> {
+        use crate::calendar::edit::{occurrence_alone, with_lost_occurrence};
+        let whole_day = self.change.as_ref()?.whole_day;
+        let raw = with_lost_occurrence(raw, uid, self.occurrence, whole_day, self.at)?;
+        let changed = self.applied(&raw, uid, google)?;
+        occurrence_alone(&changed, uid, self.occurrence)
     }
 
     /// This change with the ones still waiting for the same occurrence
@@ -852,6 +886,23 @@ struct Cycle<'a> {
     in_front: bool,
 }
 
+/// Runs one cycle of the calendars of account 1.
+#[cfg(test)]
+pub(crate) async fn run_cycle(ctx: &crate::sync::engine::SyncCtx) {
+    let cycle = Cycle {
+        db: &ctx.calendar_db,
+        mail_db: &ctx.db,
+        bus: &ctx.bus,
+        tokens: &ctx.tokens,
+        credentials: &ctx.credentials,
+        account_id: 1,
+        metered: false,
+        in_front: true,
+    };
+    let ran = cycle.run(&mut HashMap::new(), Check::Asked).await;
+    ran.unwrap();
+}
+
 /// What the task remembers of a connection between cycles. The account's own
 /// to a JMAP server stands for those to others' calendars there, which are
 /// asked in its session.
@@ -1212,8 +1263,10 @@ impl Cycle<'_> {
             }
         }
 
-        // The pull brought the servers' newest copies: the occurrence
-        // changes still to go up stay in them here, the ones that wait too.
+        // The pull brought the servers' newest copies. Dates they no longer
+        // have are kept apart, and the other occurrence changes still to go up
+        // stay in them here, the ones that wait too.
+        changed |= super::gone_dates::keep(self.db, self.bus, account_id).await?;
         changed |= self
             .db
             .write(move |conn| keep_waiting_occurrences(conn, account_id))
@@ -1221,9 +1274,25 @@ impl Cycle<'_> {
 
         // Occurrences changed on their own go after the pull, over the
         // newest copies, and after the pushes, whose copies carry the
-        // changes made before them.
+        // changes made before them. Some are in a conflict copy by now.
+        let ids: Vec<i64> = occurrences.iter().map(|action| action.id).collect();
+        let settled = self
+            .db
+            .read(move |conn| {
+                let mut settled = HashSet::new();
+                for id in ids {
+                    if repo::actions::get(conn, id)?.is_none_or(|action| action.state == "done") {
+                        settled.insert(id);
+                    }
+                }
+                Ok(settled)
+            })
+            .await?;
         let mut changed_occurrences = Vec::new();
         for action in &occurrences {
+            if settled.contains(&action.id) {
+                continue;
+            }
             let outcome = if is_held(&held, action) {
                 Err(CoreError::Offline)
             } else {
@@ -1844,7 +1913,15 @@ impl Cycle<'_> {
         work: &[(ConnectionConfig, Session<'_>, Vec<PendingPush>)],
         action: &repo::actions::PendingAction,
     ) -> Result<bool> {
-        let queued: QueuedOccurrence = serde_json::from_value(action.payload.clone())?;
+        let id = action.id;
+        // Its series may have been moved here since the change was claimed,
+        // and the change with it.
+        let now = self
+            .db
+            .read(move |conn| repo::actions::get(conn, id))
+            .await?;
+        let payload = now.map_or_else(|| action.payload.clone(), |now| now.payload);
+        let queued: QueuedOccurrence = serde_json::from_value(payload)?;
         let event_id = queued.event_id;
         let (row, calendar) = self
             .db
@@ -3405,6 +3482,321 @@ mod tests {
             )),
             Outcome::Failed(_)
         ));
+    }
+
+    /// A date deleted here is left out of the copy here at once, which says
+    /// nothing of the server's: the deletion goes up, and only one whose date
+    /// the server cancelled on its own ends without it.
+    #[tokio::test]
+    async fn a_date_deleted_here_goes_up_in_the_next_cycle() {
+        const LEFT_OUT: &str = "EXDATE:20270802T090000Z";
+        let count = "RRULE:FREQ=DAILY;COUNT=5";
+        let own = "END:VEVENT\r\nBEGIN:VEVENT\r\nUID:work@server\r\n\
+                   RECURRENCE-ID:20270802T090000Z\r\nDTSTART:20270802T090000Z\r\n\
+                   DTEND:20270802T100000Z\r\nSUMMARY:Called off\r\nSTATUS:CANCELLED\r\n\
+                   END:VEVENT\r\nEND:VCALENDAR";
+        for (there, title, failed, (sent, holds)) in [
+            // Nothing changed on the server.
+            (None, None, false, (1, &[LEFT_OUT][..])),
+            // The series changed there and still has the date.
+            (
+                Some(("From the server", "Renamed")),
+                None,
+                false,
+                (1, &[LEFT_OUT, "SUMMARY:Renamed"][..]),
+            ),
+            // It leaves the date out there too, and stays as it is.
+            (
+                Some((count, "RRULE:FREQ=DAILY;COUNT=5\r\nEXDATE:20270802T090000Z")),
+                None,
+                false,
+                (1, &[LEFT_OUT][..]),
+            ),
+            // The date was cancelled there.
+            (
+                Some(("END:VEVENT\r\nEND:VCALENDAR", own)),
+                None,
+                false,
+                (0, &[][..]),
+            ),
+            (
+                Some(("END:VEVENT\r\nEND:VCALENDAR", own)),
+                None,
+                true,
+                (0, &[][..]),
+            ),
+            // A deletion that failed for good says so until then.
+            (None, None, true, (0, &[][..])),
+            // A changed date goes up as well.
+            (
+                None,
+                Some("Outside"),
+                false,
+                (
+                    1,
+                    &["RECURRENCE-ID:20270802T090000Z", "SUMMARY:Outside"][..],
+                ),
+            ),
+        ] {
+            let case = format!("{there:?} {title:?} {failed}");
+            let (puts, state, error, told) = one_changed_date(there, title, failed).await;
+            assert_eq!(puts.len(), sent, "{case} {puts:?}");
+            for part in holds {
+                assert_eq!(puts[0].matches(part).count(), 1, "{case} {puts:?}");
+            }
+            if there.is_some_and(|(from, _)| from == count) {
+                assert!(!puts[0].contains("SEQUENCE"), "{puts:?}");
+            }
+            let stays = failed && there.is_none();
+            assert_eq!(state, if stays { "failed" } else { "done" }, "{case}");
+            assert_eq!(error.as_deref(), stays.then_some("refused"), "{case}");
+            assert_eq!(told, 0, "{case}");
+        }
+    }
+
+    /// Changes or deletes the second date of a series, as the app does, and
+    /// runs two cycles, before which the server's series changed as `there`
+    /// says. Gives what went up, what became of the change, what Settings says
+    /// and how many conflicts were told of.
+    async fn one_changed_date(
+        there: Option<(&'static str, &'static str)>,
+        title: Option<&'static str>,
+        failed: bool,
+    ) -> (Vec<String>, String, Option<String>, usize) {
+        use crate::caldav::listing::tests::{Server, connected, serve};
+        let dir = tempfile::tempdir().unwrap();
+        let mail_db = Db::open(&dir.path().join("mail.db")).unwrap();
+        let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
+        let server = Arc::new(Server::with(&["work"]));
+        connected(&db, &serve(server.clone()).await).await;
+        let credentials: CredentialStoreHandle = Arc::new(MemoryStore::default());
+        credentials
+            .store(1, Slot::CaldavPassword(1), "secret")
+            .unwrap();
+        let tokens = TokenProvider::new(
+            credentials.clone(),
+            Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+        );
+        let bus = EventBus::new();
+        let cycle = Cycle {
+            db: &db,
+            mail_db: &mail_db,
+            bus: &bus,
+            tokens: &tokens,
+            credentials: &credentials,
+            account_id: 1,
+            metered: false,
+            in_front: true,
+        };
+        let mut lists = HashMap::new();
+        cycle.run(&mut lists, Check::Asked).await.unwrap();
+        let action = db
+            .write(move |conn| {
+                let (event_id, starts_at): (i64, i64) = conn.query_row(
+                    "SELECT id, starts_at FROM calendar_events WHERE ical_uid = 'work@server'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                let change = serde_json::to_value(QueuedOccurrence {
+                    event_id,
+                    occurrence: starts_at + 86_400_000,
+                    change: title.map(|title| OccurrenceChange {
+                        summary: Some(title.to_owned()),
+                        ..OccurrenceChange::default()
+                    }),
+                    at: 1,
+                    schedule: false,
+                })?;
+                let kind = OCCURRENCE_KIND;
+                let action = repo::actions::enqueue(conn, 1, kind, None, None, &change, None)?;
+                assert!(keep_waiting_occurrences(conn, 1)?);
+                if failed {
+                    repo::actions::set_state(conn, action, "failed", Some("refused"))?;
+                }
+                Ok(action)
+            })
+            .await
+            .unwrap();
+        if let Some((from, to)) = there {
+            server.rewrite(from, to);
+        }
+        let mut events = bus.subscribe();
+        for _ in 0..2 {
+            cycle.run(&mut lists, Check::Asked).await.unwrap();
+        }
+        let mut told = 0;
+        while let Ok(event) = events.try_recv() {
+            told += usize::from(matches!(event, CoreEvent::CalendarConflict { .. }));
+        }
+        let (state, error) = db
+            .read(move |conn| {
+                let state = repo::actions::get(conn, action)?.unwrap().state;
+                let error = repo::caldav::list_connections(conn)?.remove(0).last_error;
+                Ok((state, error))
+            })
+            .await
+            .unwrap();
+        let puts = server.puts.lock().unwrap().clone();
+        (puts, state, error, told)
+    }
+
+    /// Dates changed here that their series no longer has, as when it was
+    /// moved on the server, stay as events of their own on this device, once
+    /// each, whether they waited or had failed for good (#2052).
+    #[tokio::test]
+    async fn dates_a_moved_series_no_longer_has_are_kept_on_this_device() {
+        use crate::caldav::listing::tests::{Server, connected, serve};
+        const HOUR: i64 = 3_600_000;
+        let dir = tempfile::tempdir().unwrap();
+        let mail_db = Db::open(&dir.path().join("mail.db")).unwrap();
+        let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
+        let server = Arc::new(Server::with(&["work"]));
+        connected(&db, &serve(server.clone()).await).await;
+        let credentials: CredentialStoreHandle = Arc::new(MemoryStore::default());
+        credentials
+            .store(1, Slot::CaldavPassword(1), "secret")
+            .unwrap();
+        let tokens = TokenProvider::new(
+            credentials.clone(),
+            Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+        );
+        let bus = EventBus::new();
+        let cycle = Cycle {
+            db: &db,
+            mail_db: &mail_db,
+            bus: &bus,
+            tokens: &tokens,
+            credentials: &credentials,
+            account_id: 1,
+            metered: false,
+            in_front: true,
+        };
+        let mut lists = HashMap::new();
+        cycle.run(&mut lists, Check::Asked).await.unwrap();
+        // The series starts at 9:00 each day. It did at 8:00 when these were
+        // changed.
+        let (series, second) = db
+            .write(|conn| {
+                let (event_id, starts_at): (i64, i64) = conn.query_row(
+                    "SELECT id, starts_at FROM calendar_events WHERE ical_uid = 'work@server'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                let second = starts_at + 23 * HOUR;
+                let day = 24 * HOUR;
+                let changed = |title: Option<&str>, starts_at| {
+                    Some(OccurrenceChange {
+                        summary: title.map(str::to_owned),
+                        starts_at,
+                        ..OccurrenceChange::default()
+                    })
+                };
+                for (occurrence, change, state) in [
+                    (second, changed(Some("Outside"), None), "pending"),
+                    (
+                        second + day,
+                        changed(None, Some(second + day - HOUR)),
+                        "failed",
+                    ),
+                    (second + 2 * day, None, "pending"),
+                    (second + 3 * day, None, "failed"),
+                ] {
+                    let payload = serde_json::to_value(QueuedOccurrence {
+                        event_id,
+                        occurrence,
+                        change,
+                        at: 1,
+                        schedule: false,
+                    })?;
+                    let id = repo::actions::enqueue(
+                        conn,
+                        1,
+                        OCCURRENCE_KIND,
+                        None,
+                        None,
+                        &payload,
+                        None,
+                    )?;
+                    repo::actions::set_state(conn, id, state, Some("refused"))?;
+                }
+                Ok((event_id, second))
+            })
+            .await
+            .unwrap();
+        server.seen();
+        let mut told = bus.subscribe();
+        for round in 0..2 {
+            cycle.run(&mut lists, Check::Asked).await.unwrap();
+            let mut conflicts = Vec::new();
+            while let Ok(event) = told.try_recv() {
+                if let CoreEvent::CalendarConflict {
+                    event_id,
+                    summary,
+                    kept,
+                } = event
+                {
+                    conflicts.push((event_id, summary, kept));
+                }
+            }
+            let once = (series, Some("From the server".to_owned()), true);
+            assert_eq!(conflicts, if round == 0 { vec![once] } else { Vec::new() });
+            let (copies, open, error) = db
+                .read(move |conn| {
+                    let copies = conn
+                        .prepare(
+                            "SELECT summary, starts_at, ends_at, rrule IS NULL, account_id
+                             FROM calendar_events WHERE calendar_id IS NULL ORDER BY starts_at",
+                        )?
+                        .query_map([], |row| {
+                            Ok((
+                                row.get(0)?,
+                                row.get(1)?,
+                                row.get(2)?,
+                                row.get(3)?,
+                                row.get(4)?,
+                            ))
+                        })?
+                        .collect::<rusqlite::Result<Vec<(String, i64, i64, bool, i64)>>>()?;
+                    let error = repo::caldav::list_connections(conn)?.remove(0).last_error;
+                    Ok((
+                        copies,
+                        repo::actions::open_occurrences(conn, series)?,
+                        error,
+                    ))
+                })
+                .await
+                .unwrap();
+            let moved = second + 23 * HOUR;
+            assert_eq!(
+                copies,
+                [
+                    (
+                        "Outside (conflict copy)".to_owned(),
+                        second,
+                        second + HOUR,
+                        true,
+                        0
+                    ),
+                    (
+                        "From the server (conflict copy)".to_owned(),
+                        moved,
+                        moved + HOUR,
+                        true,
+                        0
+                    ),
+                ]
+            );
+            assert!(open.is_empty(), "{open:?}");
+            assert_eq!(error, None);
+            db.write(|conn| {
+                conn.execute("UPDATE pending_actions SET not_before = NULL", [])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        }
+        // The copies never go up, and the dates deleted here are gone.
+        assert!(server.puts.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
