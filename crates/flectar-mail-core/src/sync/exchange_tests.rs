@@ -110,6 +110,7 @@ async fn fixture_answering(answer: Answer, history: MailHistory) -> Fixture {
         rounds: HashMap::new(),
         alone: false,
         waited: None,
+        values: Values::default(),
     };
     let events = ctx.bus.subscribe();
     Fixture {
@@ -713,6 +714,191 @@ async fn changes_on_the_server_reach_the_folders_and_their_mail() {
     assert_eq!(fixture.announced(), vec![fixture.thread_of(just_in).await]);
 }
 
+/// The folders that a pass asked for the changes of.
+fn asked(mailbox: &Mailbox, from: usize) -> usize {
+    let operations = since(mailbox, from);
+    let of_folders = operations.iter().filter(|it| *it == "SyncFolderItems");
+    of_folders.count()
+}
+
+/// A mailbox with two folders of mail, and an account whose last two checks
+/// asked about every folder.
+async fn checked_twice() -> (Mailbox, Fixture) {
+    let mailbox = Mailbox::new();
+    mailbox.add_folder("f-projects", ROOT, "Projects");
+    mailbox.add_item(Mail::message("m-1", "f-inbox", "Lunch", &ago(2)));
+    mailbox.add_item(Mail::message("m-2", "f-projects", "Budget", &ago(3)));
+    mailbox.add_item(Mail::message("m-3", "f-projects", "Plans", &ago(4)));
+    mailbox.set_read("m-3", true);
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    fixture.pass().await;
+    (mailbox, fixture)
+}
+
+/// The check between those of every folder, with the folders events named.
+fn check(named: &[&str]) -> Scope {
+    Scope::Check(Changes {
+        folders: named.iter().map(|id| (*id).to_owned()).collect(),
+        tree: false,
+    })
+}
+
+/// Two questions tell that there is no news, whatever the number of folders,
+/// and a folder with news gets one of its own.
+#[tokio::test]
+async fn a_check_asks_only_about_folders_that_changed() {
+    let (mailbox, mut fixture) = checked_twice().await;
+    let before = mailbox.operations().len();
+    let writes = fixture.ctx.db.writes();
+    let pass = fixture.pass_of(&check(&[]), &HashSet::new()).await;
+    assert!(pass.inbox_complete && !pass.more, "{pass:?}");
+    assert_eq!(
+        since(&mailbox, before),
+        ["SyncFolderHierarchy", "GetFolder"]
+    );
+    assert!(!writes.has_changed().unwrap());
+
+    for (change, seen) in [
+        ("new", ("Projects", "Late", false, false)),
+        ("read", ("Projects", "Budget", true, false)),
+        ("flag", ("Projects", "Plans", true, true)),
+    ] {
+        match change {
+            "new" => mailbox.add_item(Mail::message("m-4", "f-projects", "Late", &ago(0))),
+            // This moves the count of unread messages only.
+            "read" => mailbox.set_read("m-2", true),
+            _ => mailbox.change_item("m-3", |item| item.flagged = true),
+        }
+        let before = mailbox.operations().len();
+        fixture.pass_of(&check(&[]), &HashSet::new()).await;
+        assert_eq!(asked(&mailbox, before), 1, "{change}");
+        let (path, subject, read, starred) = seen;
+        let messages = fixture.messages().await;
+        assert!(
+            messages.contains(&kept(path, subject, read, starred)),
+            "{change} {messages:?}"
+        );
+        // Its values are new, so it is asked about once more.
+        let before = mailbox.operations().len();
+        fixture.pass_of(&check(&[]), &HashSet::new()).await;
+        fixture.pass_of(&check(&[]), &HashSet::new()).await;
+        assert_eq!(asked(&mailbox, before), 1, "{change}");
+    }
+    mailbox.delete_item("m-3");
+    fixture.pass_of(&check(&[]), &HashSet::new()).await;
+    assert!(fixture.message_id("m-3").await.is_none());
+}
+
+/// One message read and another unread leave every value as it was. An event
+/// tells of it. Without one a check of every folder does, and from then on
+/// each check asks about all of them.
+#[tokio::test]
+async fn a_change_the_values_do_not_tell_of_is_found() {
+    for told in [true, false] {
+        let (mailbox, mut fixture) = checked_twice().await;
+        mailbox.set_read("m-2", true);
+        mailbox.set_read("m-3", false);
+        let unseen = [
+            kept("Projects", "Budget", false, false),
+            kept("Projects", "Plans", true, false),
+        ];
+        fixture.pass_of(&check(&[]), &HashSet::new()).await;
+        assert_eq!(fixture.messages().await[1..], unseen);
+        if told {
+            fixture
+                .pass_of(&check(&["f-projects"]), &HashSet::new())
+                .await;
+        } else {
+            fixture.pass().await;
+        }
+        let seen = [
+            kept("Projects", "Budget", true, false),
+            kept("Projects", "Plans", false, false),
+        ];
+        assert_eq!(fixture.messages().await[1..], seen, "{told}");
+        fixture.pass_of(&check(&[]), &HashSet::new()).await;
+        let before = mailbox.operations().len();
+        fixture.pass_of(&check(&[]), &HashSet::new()).await;
+        let folders = fixture.folders().await.len();
+        assert_eq!(asked(&mailbox, before), if told { 0 } else { folders });
+    }
+}
+
+/// Mail that comes in while a pass of every folder runs is no gap in what the
+/// values tell.
+#[tokio::test]
+async fn news_during_a_check_of_every_folder_leaves_the_values_trusted() {
+    let mailbox = Mailbox::new();
+    mailbox.add_item(Mail::message("m-1", "f-inbox", "Lunch", &ago(2)));
+    let comes = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (answered, server, now) = (mailbox.answer(), mailbox.clone(), comes.clone());
+    let answer: Answer = Arc::new(move |body| {
+        let of_inbox = body.contains("SyncFolderItems") && body.contains("f-inbox");
+        if of_inbox && now.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            server.add_item(Mail::message("m-2", "f-inbox", "Meanwhile", &ago(0)));
+        }
+        answered(body)
+    });
+    let mut fixture = fixture_answering(answer, MailHistory::All).await;
+    fixture.pass().await;
+    fixture.pass().await;
+    comes.store(true, std::sync::atomic::Ordering::SeqCst);
+    fixture.pass().await;
+    assert!(fixture.message_id("m-2").await.is_some());
+    fixture.pass_of(&check(&[]), &HashSet::new()).await;
+    fixture.pass_of(&check(&[]), &HashSet::new()).await;
+    let before = mailbox.operations().len();
+    fixture.pass_of(&check(&[]), &HashSet::new()).await;
+    assert_eq!(asked(&mailbox, before), 0);
+}
+
+/// A server that doesn't say when mail in a folder last changed, or whose
+/// time stands still, is asked about every folder.
+#[tokio::test]
+async fn a_server_without_the_values_is_asked_about_every_folder() {
+    let (mailbox, mut fixture) = checked_twice().await;
+    let folders = fixture.folders().await.len();
+    mailbox.lose_clock();
+    let before = mailbox.operations().len();
+    fixture.pass_of(&check(&[]), &HashSet::new()).await;
+    assert_eq!(asked(&mailbox, before), folders);
+    let before = mailbox.operations().len();
+    fixture.pass_of(&check(&[]), &HashSet::new()).await;
+    assert_eq!(asked(&mailbox, before), folders);
+    assert!(!since(&mailbox, before).contains(&"GetFolder".to_owned()));
+
+    let (mailbox, mut fixture) = checked_twice().await;
+    mailbox.stop_clock();
+    mailbox.change_item("m-2", |item| item.flagged = true);
+    let starred = kept("Projects", "Budget", false, true);
+    fixture.pass_of(&check(&[]), &HashSet::new()).await;
+    assert!(!fixture.messages().await.contains(&starred));
+    fixture.pass().await;
+    assert!(fixture.messages().await.contains(&starred));
+    let before = mailbox.operations().len();
+    fixture.pass_of(&check(&[]), &HashSet::new()).await;
+    assert_eq!(asked(&mailbox, before), folders);
+}
+
+/// A folder that is new is listed by the check that finds it, and one that is
+/// gone keeps no other from it.
+#[tokio::test]
+async fn a_check_finds_new_folders_and_misses_none_that_went() {
+    let (mailbox, mut fixture) = checked_twice().await;
+    mailbox.delete_folder("f-projects");
+    mailbox.add_folder("f-travel", ROOT, "Travel");
+    mailbox.add_item(Mail::message("m-5", "f-travel", "Tickets", &ago(1)));
+    fixture.pass_of(&check(&[]), &HashSet::new()).await;
+    assert_eq!(
+        fixture.messages().await,
+        [
+            kept("Inbox", "Lunch", false, false),
+            kept("Travel", "Tickets", false, false),
+        ]
+    );
+}
+
 /// A pass without news asks about each folder once and writes nothing.
 #[tokio::test]
 async fn a_pass_without_news_writes_nothing() {
@@ -728,7 +914,8 @@ async fn a_pass_without_news_writes_nothing() {
     assert!(!writes.has_changed().unwrap());
     let operations = since(&mailbox, before);
     let folders = fixture.folders().await.len();
-    assert_eq!(operations.len(), 1 + folders, "{operations:?}");
+    // The tree and the folders' values come before.
+    assert_eq!(operations.len(), 2 + folders, "{operations:?}");
 
     // What comes after it is still seen, in one folder of several.
     mailbox.add_item(Mail::message("m-2", "f-projects", "Budget", &ago(0)));
