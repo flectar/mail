@@ -2436,6 +2436,7 @@ fn startup_diagnostics(
     text
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_startup_load(
     runtime: &tokio::runtime::Handle,
     paths: Paths,
