@@ -407,6 +407,11 @@ fn restore_preferences(
         .and_then(flectar_mail_core::models::MessageAppearance::parse)
     {
         settings.message_appearance = preference;
+        // A backup without this one was made when there was no such choice.
+        settings.original_message_colors = preferences
+            .get("originalMessageColors")
+            .and_then(|value| value.as_bool())
+            .unwrap_or_default();
     }
     if let Some(size) = preferences
         .get("interfaceTextSize")
@@ -1415,6 +1420,7 @@ pub(super) fn register_data_management_callbacks(
                 serde_json::json!({
                     "theme": settings.theme,
                     "messageAppearance": settings.message_appearance,
+                    "originalMessageColors": settings.original_message_colors,
                     "reduceMotion": settings.reduce_motion,
                     "interfaceTextSize": settings.interface_text_size,
                     "readReceipts": settings.read_receipts,
@@ -2054,6 +2060,23 @@ mod tests {
         assert!(settings.background.show_tray_icon);
         assert!(!settings.background.keep_running_on_close);
         assert!(!settings.background.start_in_background);
+    }
+
+    #[test]
+    fn a_backup_brings_back_the_message_colors_it_was_made_with() {
+        use flectar_mail_core::models::Settings;
+        use serde_json::json;
+
+        let mut settings = Settings::default();
+        let mut restored = |preferences| {
+            restore_preferences(&mut settings, &preferences);
+            settings.message_colors()
+        };
+        let original = json!({"messageAppearance": "dark", "originalMessageColors": true});
+        assert_eq!(restored(original), "original");
+        assert_eq!(restored(json!({"theme": "light"})), "original");
+        // Made before there was such a choice.
+        assert_eq!(restored(json!({"messageAppearance": "light"})), "light");
     }
 
     #[test]

@@ -24,7 +24,7 @@ import { MovePickerUi } from "../dialogs/move-dialog.slint";
 import { ReminderUi, SendLaterUi, SnoozeUi } from "../dialogs/when-dialog.slint";
 import { TypeScale } from "../typography.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, MenuMetrics, MotionSettings, RailMetrics, ReaderMetrics, TabStripMetrics, ToolbarMetrics } from "../design-system.slint";
-import { MessageColors } from "../message-colors.slint";
+import { MessageColors, MessageLook } from "../message-colors.slint";
 import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
 import { MenuCommands, Shortcut, Shortcuts } from "../shortcuts.slint";
 import { LabelKeys } from "../label-keys.slint";
@@ -191,13 +191,21 @@ component MessageLoadingSkeleton inherits Rectangle {
     in property <color> base-color;
     in property <color> highlight-color;
     in property <color> text-color;
+    // The colors of the message that is to come, so that it doesn't change
+    // from dark to light, or back, as it shows. The colors above are for one
+    // in the app's own scheme.
+    in property <MessageLook> look;
+    private property <bool> themed: !root.look.original && root.look.dark == AppTheme.dark;
+    private property <color> surface: root.themed ? root.surface-color : root.look.background;
+    private property <color> base: root.themed ? root.base-color : root.look.foreground.with-alpha(0.08);
+    private property <color> highlight: root.themed ? root.highlight-color : root.look.background;
     private property <float> fade: root.active ? 1 : 0;
     animate fade { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
     visible: root.active || root.fade > 0;
     clip: true;
 
     Rectangle {
-        background: root.surface-color;
+        background: root.surface;
         opacity: root.fade;
     }
 
@@ -213,8 +221,8 @@ component MessageLoadingSkeleton inherits Rectangle {
             height: 40px;
             radius: self.height / 2;
             active: root.active;
-            base-color: root.base-color;
-            highlight-color: root.highlight-color;
+            base-color: root.base;
+            highlight-color: root.highlight;
         }
         LoadingSkeletonBlock {
             x: 70px;
@@ -222,8 +230,8 @@ component MessageLoadingSkeleton inherits Rectangle {
             width: min(180px, max(88px, parent.width * 0.34));
             height: 14px;
             active: root.active;
-            base-color: root.base-color;
-            highlight-color: root.highlight-color;
+            base-color: root.base;
+            highlight-color: root.highlight;
         }
         LoadingSkeletonBlock {
             x: 70px;
@@ -231,8 +239,8 @@ component MessageLoadingSkeleton inherits Rectangle {
             width: min(124px, max(64px, parent.width * 0.24));
             height: 10px;
             active: root.active;
-            base-color: root.base-color;
-            highlight-color: root.highlight-color;
+            base-color: root.base;
+            highlight-color: root.highlight;
         }
 
         for line[index] in 7 : LoadingSkeletonBlock {
@@ -247,8 +255,8 @@ component MessageLoadingSkeleton inherits Rectangle {
                 : 0.48)));
             height: 11px;
             active: root.active;
-            base-color: root.base-color;
-            highlight-color: root.highlight-color;
+            base-color: root.base;
+            highlight-color: root.highlight;
         }
 
         label := Text {
@@ -257,7 +265,7 @@ component MessageLoadingSkeleton inherits Rectangle {
             width: max(0px, parent.width - 36px);
             height: 24px;
             text: @tr("Rendering message…");
-            color: root.text-color;
+            color: root.themed ? root.text-color : root.look.foreground.with-alpha(0.7);
             font-size: TypeScale.secondary;
             vertical-alignment: center;
             accessible-role: text;
@@ -1307,7 +1315,7 @@ export component MailReadingPane inherits FocusScope {
         { id: "plain_text", title: EmailReader.plain-text && EmailReader.html-part ? @tr("Show formatted message") : @tr("View plain text"), icon: EmailReader.plain-text && EmailReader.html-part ? Icons.browser : Icons.file, group: 2, disabled: !EmailReader.html-part },
         { id: "text_encoding", title: TextEncoding.repaired ? @tr("Undo text encoding repair") : @tr("Repair text encoding"), icon: Icons.languages, group: 2, hidden: root.menu-draft || !TextEncoding.offered, disabled: root.body-missing || TextEncoding.working },
         { id: "find", title: @tr("Find in message"), icon: Icons.search, shortcut: Shortcuts.menu-text(Shortcuts.find), group: 2, disabled: root.body-missing || EmailReader.unshown },
-        { id: "original_colors", title: MessageColors.original ? @tr("Use message appearance") : @tr("Show original colors"), icon: Icons.contrast, group: 2 },
+        { id: "original_colors", title: !MessageColors.original ? @tr("Show original colors") : MessageColors.switched ? @tr("Use message appearance") : @tr("Follow app theme"), icon: Icons.contrast, group: 2 },
         { id: "reader_mode", title: EmailReader.reader-mode ? @tr("Show original layout") : @tr("Reader mode"), icon: Icons.book, group: 2, disabled: EmailReader.unshown },
         { id: "translate", title: Translation.state == "shown" || Translation.partial ? @tr("Show original") : Translation.with-google ? @tr("Translate with Google") : @tr("Translate message"), icon: Icons.languages, group: 3, hidden: root.menu-draft },
         { id: "summarize", title: @tr("Summarize conversation"), icon: Icons.sparkles, group: 3, hidden: root.menu-draft || !AiSummary.offered },
@@ -2098,7 +2106,7 @@ export component MailReadingPane inherits FocusScope {
     out property <bool> at-rest: !root.dialog-open && !root.alternate-body-active && !root.has_selection
         && !EmailReader.find-open && !EmailReader.caret-mode && !EmailReader.reader-mode && !EmailReader.opens-in-reader-mode
         && EmailReader.auto-fit && !EmailReader.sections-changed && email-scroll.content-x == 0px && root.translation-at-rest
-        && ReadReceipts.returned.length <= 3 && !Invitation.working && !MessageColors.original && AiSummary.state == "" && AiSummary.replies-state == ""
+        && ReadReceipts.returned.length <= 3 && !Invitation.working && !MessageColors.switched && AiSummary.state == "" && AiSummary.replies-state == ""
         && root.kept-open-total <= 0px && root.reply-at-rest && !TextEncoding.working;
     // The reply under the message is empty and says who it goes to by itself.
     // One that is written goes to Drafts once its message goes.
@@ -2281,7 +2289,7 @@ export component MailReadingPane inherits FocusScope {
                                 } else if action == "find" {
                                     root.open-find();
                                 } else if action == "original_colors" {
-                                    MessageColors.original = !MessageColors.original;
+                                    MessageColors.switched = !MessageColors.switched;
                                 } else if action == "reader_mode" {
                                     root.toggle-reader-mode();
                                 } else if action == "read" {
@@ -2844,6 +2852,12 @@ export component MailReadingPane inherits FocusScope {
                                                     height: max(0px, parent.height - self.y - row.body_extra);
                                                     clip: true;
 
+                                                    // Behind what isn't painted yet.
+                                                    Rectangle {
+                                                        visible: row.open && !row.body_pending && self.background != root.card-fill;
+                                                        background: MessageColors.setting.background;
+                                                    }
+
                                                     for tile in row.tiles : Image {
                                                         x: 0;
                                                         y: tile.y * root.email-viewport-width * max(1, row.width_ratio);
@@ -2864,6 +2878,7 @@ export component MailReadingPane inherits FocusScope {
                                                         width: root.email-viewport-width;
                                                         height: parent.height;
                                                         active: row.open && row.body_pending;
+                                                        look: MessageColors.setting;
                                                         surface-color: root.card-fill;
                                                         base-color: root.control-bg;
                                                         highlight-color: root.surface-raised;
@@ -3003,7 +3018,7 @@ export component MailReadingPane inherits FocusScope {
                                                         }
                                                     }
                                                     if root.show-find-control : ReaderControl { visible: !root.body-missing; compact: root.compact; interactive: EmailReader.available && !root.body-missing; icon: EmailReader.find-open ? Icons.search-filled : Icons.search; tooltip-text: @tr("Find in message"); active: EmailReader.find-open; clicked => { if EmailReader.find-open { EmailReader.find-open = false; } else { root.open-find(); } } }
-                                                    if root.show-colors-control : ReaderControl { compact: root.compact; icon: Icons.contrast; tooltip-text: MessageColors.original ? @tr("Use message appearance") : @tr("Show original colors"); active: MessageColors.original; accessible-checked: MessageColors.original; accessible-id: "message-original-colors"; clicked => { MessageColors.original = !MessageColors.original; } }
+                                                    if root.show-colors-control : ReaderControl { compact: root.compact; icon: Icons.contrast; tooltip-text: !MessageColors.original ? @tr("Show original colors") : MessageColors.switched ? @tr("Use message appearance") : @tr("Follow app theme"); active: MessageColors.switched; accessible-id: "message-original-colors"; clicked => { MessageColors.switched = !MessageColors.switched; } }
                                                     if root.show-reader-control : ReaderControl { compact: root.compact; icon: EmailReader.reader-mode ? Icons.code-filled : Icons.book; tooltip-text: EmailReader.reader-mode ? @tr("Show original layout") : @tr("Reader mode"); active: EmailReader.reader-mode; clicked => { root.toggle-reader-mode(); } }
                                                 }
                                                 HorizontalBox {
@@ -3113,6 +3128,7 @@ export component MailReadingPane inherits FocusScope {
                                                 height: root.message-body-content-height;
                                                 z: 50;
                                                 active: EmailReader.body-pending && EmailReader.body-failure == "";
+                                                look: MessageColors.shown;
                                                 surface-color: root.card-fill;
                                                 base-color: root.control-bg;
                                                 highlight-color: root.surface-raised;
@@ -3183,6 +3199,15 @@ export component MailReadingPane inherits FocusScope {
                                                     width: root.email-viewport-width;
                                                     height: parent.height;
                                                     clip: true;
+
+                                                    // Behind what isn't painted yet, below the banner.
+                                                    Rectangle {
+                                                        y: root.banner-offset;
+                                                        height: max(0px, parent.height - self.y);
+                                                        visible: !root.alternate-body-active && !EmailReader.body-pending
+                                                            && EmailReader.body-failure == "" && self.background != root.card-fill;
+                                                        background: MessageColors.background;
+                                                    }
 
                                                     for tile in root.email_tiles : Image {
                                                         source: tile.image;
@@ -3594,7 +3619,7 @@ export component MailReadingPane inherits FocusScope {
                                                         } else if id == "caret" {
                                                             EmailReader.caret-mode = !EmailReader.caret-mode;
                                                         } else if id == "original-colors" {
-                                                            MessageColors.original = !MessageColors.original;
+                                                            MessageColors.switched = !MessageColors.switched;
                                                         } else if id == "retry-images" {
                                                             EmailReader.retry-images();
                                                         }

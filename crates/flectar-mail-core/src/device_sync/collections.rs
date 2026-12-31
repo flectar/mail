@@ -120,6 +120,7 @@ fn account_entry(config: &crate::models::AccountConfig, body: Value) -> Entry {
 pub(crate) const SYNCED_PREFERENCES: &[&str] = &[
     "theme",
     "messageAppearance",
+    "originalMessageColors",
     "themePreset",
     "customTheme",
     "showAvatars",

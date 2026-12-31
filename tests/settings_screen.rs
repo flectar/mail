@@ -6,8 +6,8 @@ use flectar_mail::{
     AccountRow, AgentAccess, Ai, AppWindow, CalendarDescription, CalendarEditorCalendars,
     CalendarEditorForm, CalendarEditorTarget, CalendarSubscriptionRow, CalendarSubscriptions,
     ComposerUi, EmailRow, InstalledFonts, LocalizedMessage, MailListEntry, MailListNavigation,
-    MailNavigationTarget, MotionSettings, SearchChoice, SwipeSettings, SystemNotifications, TabRow,
-    TabsUi,
+    MailNavigationTarget, MessageColors, MotionSettings, SearchChoice, SwipeSettings,
+    SystemNotifications, TabRow, TabsUi,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
@@ -790,6 +790,40 @@ fn composing_offers_the_installed_fonts() {
     assert!(select_showing(&app, "Serif").is_some());
     assert!(select_showing(&app, "Arial").is_none());
     assert_eq!(saved.borrow().len(), 2);
+    app.hide().unwrap();
+}
+
+/// Message appearance has the sender's own colors as its last choice, and
+/// shows it once it is chosen.
+#[test]
+fn message_appearance_offers_the_original_colors() {
+    let (app, window) = window(1320, 800);
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    let log = chosen.clone();
+    app.global::<MessageColors>()
+        .on_choose(move |colors| log.borrow_mut().push(colors.to_string()));
+    let draw = show(&window, &app);
+    app.global::<MessageColors>().set_preference("dark".into());
+    app.set_settings_tab("General".into());
+    app.invoke_open_settings();
+    draw();
+    let select = select_showing(&app, "Dark").expect("Message appearance's row");
+    select.accessible_action(&AccessibilityAction::Default);
+    draw();
+    key(&app, Key::DownArrow);
+    key(&app, Key::Return);
+    draw();
+    assert_eq!(*chosen.borrow(), ["original"]);
+    assert!(select_showing(&app, "Original").is_some());
+
+    // As it shows when Settings opens again.
+    app.global::<MessageColors>()
+        .set_preference("original".into());
+    app.invoke_close_settings();
+    draw();
+    app.invoke_open_settings();
+    draw();
+    assert!(select_showing(&app, "Original").is_some());
     app.hide().unwrap();
 }
 

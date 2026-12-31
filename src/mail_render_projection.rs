@@ -153,7 +153,7 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     reminder.set_open_remind_time(Default::default());
     reminder.set_open_due(false);
     reminder.set_can_remind(false);
-    host.colors().set_original(false);
+    host.colors().set_switched(false);
     host.preferences().invoke_close_reader();
     host.unsubscribe().set_available(false);
     host.email().set_reply_list(Default::default());
@@ -394,7 +394,7 @@ pub(super) fn apply_email(
         0.0
     };
     if !same_message {
-        host.colors().set_original(false);
+        host.colors().set_switched(false);
         host.preferences().invoke_close_reader();
         reader.set_auto_fit(true);
         email_renderer.borrow_mut().set_auto_fit(true);

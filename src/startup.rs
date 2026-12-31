@@ -1412,7 +1412,7 @@ fn apply_reading(app: &AppWindow, settings: &Settings, change: SettingsChange) {
 /// once the database opens, and again with the rest of the settings.
 pub(crate) fn apply_presentation(app: &AppWindow, settings: &Settings, change: SettingsChange) {
     app.global::<MessageColors>()
-        .set_preference(settings.message_appearance.as_str().into());
+        .set_preference(settings.message_colors().into());
     if change.includes_device_choices() {
         // A notification can reopen the app before the mail store is ready.
         app.set_notification_open_in_window(settings.notification_open_in_window);

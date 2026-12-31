@@ -146,7 +146,7 @@ fn bytes(end: &RepeatedEnd) -> usize {
 
 impl RepeatedEnds {
     /// The reader shows messages in these colors from now on.
-    fn set_appearance(&self, appearance: EmailAppearance) {
+    pub(crate) fn set_appearance(&self, appearance: EmailAppearance) {
         *self
             .appearance
             .lock()

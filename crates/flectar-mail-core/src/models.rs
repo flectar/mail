@@ -3409,6 +3409,30 @@ impl Settings {
             MailGrouping::Messages
         }
     }
+
+    /// The colors messages show in, as Message appearance offers them.
+    pub fn message_colors(&self) -> &'static str {
+        if self.original_message_colors {
+            "original"
+        } else {
+            self.message_appearance.as_str()
+        }
+    }
+
+    /// Choose `colors`, or change nothing and say false if there are none of
+    /// that name. "original" leaves the other choice as it was, for a version
+    /// or a device that doesn't know "original".
+    pub fn set_message_colors(&mut self, colors: &str) -> bool {
+        self.original_message_colors = if colors == "original" {
+            true
+        } else if let Some(appearance) = MessageAppearance::parse(colors) {
+            self.message_appearance = appearance;
+            false
+        } else {
+            return false;
+        };
+        true
+    }
 }
 
 impl ActionKind {
@@ -4932,6 +4956,13 @@ pub struct Settings {
     pub theme: String,
     #[serde(default)]
     pub message_appearance: MessageAppearance,
+    /// Messages show in their sender's colors, whatever `message_appearance`
+    /// says. A field of its own, as a version that doesn't know the choice
+    /// couldn't read the settings with a new value in `message_appearance`.
+    /// The two sync apart, so where one device chose this and another a color
+    /// scheme before they met, this wins until someone chooses again.
+    #[serde(default)]
+    pub original_message_colors: bool,
     /// Whether the interface reduces motion.
     #[serde(default)]
     pub reduce_motion: ReduceMotion,
@@ -5570,6 +5601,7 @@ impl Default for Settings {
         Settings {
             theme: "system".into(),
             message_appearance: MessageAppearance::default(),
+            original_message_colors: false,
             reduce_motion: ReduceMotion::default(),
             interface_text_size: InterfaceTextSize::default(),
             corners: Corners::default(),
@@ -6283,6 +6315,26 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(ai.ready(), crate::ai::offered());
+    }
+
+    /// A version that doesn't know "original" skips its field, and shows
+    /// messages as they were before it was chosen.
+    #[test]
+    fn original_message_colors_leave_the_settings_readable_for_older_versions() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.message_colors(), "system");
+        for before in ["system", "light", "dark"] {
+            assert!(settings.set_message_colors(before));
+            assert!(settings.set_message_colors("original"));
+            let stored = serde_json::to_value(&settings).unwrap();
+            assert_eq!(stored["messageAppearance"], before);
+            let back: Settings = serde_json::from_value(stored).unwrap();
+            assert_eq!(back.message_colors(), "original");
+        }
+        assert!(!settings.set_message_colors("sepia"));
+        assert_eq!(settings.message_colors(), "original", "nothing changed");
+        assert!(settings.set_message_colors("light"));
+        assert_eq!(settings.message_colors(), "light");
     }
 
     #[test]

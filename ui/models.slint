@@ -443,6 +443,8 @@ export global OpenMessages {
     // The part of a message kept open whose body is in view, from the top
     // of its body. An empty part means it's out of view.
     callback region(int, length, length);
+    // The colors messages show in changed.
+    callback recolor();
 }
 
 // A calendar server an account syncs; mirrors

@@ -3665,10 +3665,14 @@ impl CoreMailSource {
     }
 
     pub async fn set_message_appearance(&self, preference: &str) -> Result<(), String> {
-        let preference = flectar_mail_core::models::MessageAppearance::parse(preference)
-            .ok_or("Unknown message appearance")?;
-        self.update_settings(move |settings| settings.message_appearance = preference)
-            .await
+        if !flectar_mail_core::models::Settings::default().set_message_colors(preference) {
+            return Err("Unknown message appearance".to_owned());
+        }
+        let preference = preference.to_owned();
+        self.update_settings(move |settings| {
+            settings.set_message_colors(&preference);
+        })
+        .await
     }
 
     pub async fn answer_read_receipt(

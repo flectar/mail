@@ -149,7 +149,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
         "selecting a message must not rebuild unchanged folders"
     );
     // Archive removes the current row, and render_current chooses the next.
-    app.global::<MessageColors>().set_original(true);
+    app.global::<MessageColors>().set_switched(true);
     state.borrow_mut().messages.remove(0);
     render_current(&app, &state, runtime.handle()).unwrap();
     assert!(
@@ -362,13 +362,13 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     let selection = renderer.borrow().selected_text();
     let loaded_key = renderer.borrow().loaded_key;
     let tile_count = renderer.borrow().tile_count;
-    app.global::<MessageColors>().set_original(true);
+    app.global::<MessageColors>().set_switched(true);
     draw("message-original-colors", 1280, 900);
     assert_eq!(app.global::<ReaderUi>().get_selected_source(), source);
     assert_eq!(renderer.borrow().selected_text(), selection);
     assert_eq!(renderer.borrow().loaded_key, loaded_key);
     assert!(renderer.borrow().tile_count > tile_count);
-    app.global::<MessageColors>().set_original(false);
+    app.global::<MessageColors>().set_switched(false);
     draw("message-adapted-colors", 1280, 900);
     assert_eq!(renderer.borrow().selected_text(), selection);
     app.global::<MessageColors>().invoke_choose("light".into());
@@ -1206,6 +1206,81 @@ fn blocks_message() -> MailMessage {
             .into(),
     );
     message
+}
+
+/// Every open message follows the setting at once, and the button for one
+/// message changes no other one, not even as the next message opens.
+#[test]
+fn open_messages_follow_the_setting_and_the_button_changes_one() {
+    let messages: Vec<_> = (0..2)
+        .map(|index| {
+            let mut message = blocks_message();
+            message.id += index;
+            message.html = Some(format!("<p style='height:300px'>Message {index}</p>"));
+            message
+        })
+        .collect();
+    let view = SoftwareReader::new(vec![messages[1].clone()]);
+    let (app, state) = (&view.app, &view.state);
+    kept_messages::install(app, state);
+    app.set_keep_messages_open(true);
+    app.set_theme_mode("dark".into());
+    // The first render opens the row, which begins with no conversation.
+    view.render();
+    {
+        let mut state = state.borrow_mut();
+        state.conversation_owner_id = Some(messages[1].id);
+        state.conversation_messages.clone_from(&messages);
+    }
+    let choose = |index: usize| {
+        state.borrow_mut().conversation_selected_index = index;
+        view.render();
+    };
+    // Handlers first, then what they ask for, then its picture.
+    let settle = || (0..3).for_each(|_| view.paint());
+    // The first pixel of the open message and of the one kept open.
+    let ground = |tiles: ModelRc<EmailTile>| {
+        let tile = tiles.row_data(0).expect("it is painted");
+        let pixels = tile.image.to_rgba8().unwrap();
+        let pixel = pixels.as_slice()[0];
+        (pixel.r, pixel.g, pixel.b)
+    };
+    let open = || ground(app.global::<ReaderUi>().get_email_tiles());
+    let kept = |index: usize| {
+        let row = state.borrow().conversation_rows.row_data(index).unwrap();
+        assert!(row.open, "message {index} is kept open");
+        ground(row.tiles)
+    };
+    let white = (255, 255, 255);
+    choose(0);
+    settle();
+    choose(1);
+    settle();
+    let dark = open();
+    assert_ne!(dark, white);
+    assert_eq!(kept(0), dark);
+
+    let colors = app.global::<MessageColors>();
+    colors.set_preference("original".into());
+    settle();
+    assert_eq!((open(), kept(0)), (white, white), "both follow the setting");
+
+    colors.set_switched(true);
+    settle();
+    assert_eq!((open(), kept(0)), (dark, white), "the button changes one");
+
+    choose(0);
+    settle();
+    assert_eq!(
+        (open(), kept(1)),
+        (white, white),
+        "it goes back for the next"
+    );
+
+    colors.set_preference("system".into());
+    settle();
+    assert_eq!((open(), kept(1)), (dark, dark));
+    app.hide().unwrap();
 }
 
 #[test]

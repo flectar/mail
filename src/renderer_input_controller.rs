@@ -180,8 +180,11 @@ pub(super) fn register_renderer_input_callbacks(
             if renderer.borrow_mut().set_appearance(colors) {
                 repaint_reader(&host, &renderer, gpu);
             }
-            // Quotes in composers follow the main window's colors.
+            // Quotes in composers follow the main window's colors, and the
+            // other open messages the setting's.
             if host.key() == ReaderKey::Main {
+                let messages = host.app().global::<crate::OpenMessages>();
+                messages.invoke_recolor();
                 crate::composer::message_colors_changed(host.app());
             }
         });

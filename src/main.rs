@@ -10234,21 +10234,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             app.set_render_status(UiMessage::detail("Message load failed: {}", error));
         }
     });
-    let app_weak = app.as_weak();
-    let state_for_regions = Rc::clone(&state);
-    app.global::<OpenMessages>()
-        .on_region(move |index, start, height| {
-            let (Some(app), Ok(index)) = (app_weak.upgrade(), usize::try_from(index)) else {
-                return;
-            };
-            let Ok(mut state) = state_for_regions.try_borrow_mut() else {
-                return;
-            };
-            kept_messages::set_region(&mut state, index, start, height);
-            if kept_messages::paint(&app, &mut state) {
-                refresh_thread_rows(&app, &state);
-            }
-        });
+    kept_messages::install(&app, &state);
 
     #[cfg(desktop)]
     if use_wgpu {
