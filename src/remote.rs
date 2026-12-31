@@ -4,7 +4,8 @@
 //! of the message. HTTP(S) loading is a separate, feature- and consent-gated
 //! capability with strict byte/pixel budgets and public-address pinning.
 
-use crate::email_document::{EmbeddedPictures, pictures::PictureFile};
+use crate::email_document::EmbeddedPictures;
+use crate::email_document::pictures::{Arrival, Coming};
 use blitz_traits::net::{Body, Bytes, NetHandler, NetProvider, NetWaker, Request};
 use image::{ImageDecoder, ImageFormat, ImageReader, Limits, metadata::Orientation};
 #[cfg(feature = "remote-content")]
@@ -13,6 +14,7 @@ use std::{
     collections::HashMap,
     io::Cursor,
     sync::{Arc, Mutex},
+    task::{Context, Poll, Waker},
 };
 #[cfg(feature = "remote-content")]
 use std::{net::SocketAddr, time::Duration};
@@ -141,18 +143,78 @@ pub fn email_image_provider_prioritized(
 /// How the body of a request starts that tells of a file. No address does.
 const IN_FILE: &str = "file:";
 
-/// Tells [`load_embedded_image`] of `file`.
-fn file_reference(file: &PictureFile) -> String {
+/// Tells [`load_embedded_image`] of the picture of `len` bytes at `path`.
+fn file_reference(path: &std::path::Path, len: usize) -> String {
     // The core stores the paths as text.
-    format!("{IN_FILE}{}:{}", file.len, file.path.display())
+    format!("{IN_FILE}{len}:{}", path.display())
+}
+
+/// The same for a picture that had to come. One that can't be had fails there
+/// as a file that is gone.
+fn arrived_reference(arrived: Option<(std::path::PathBuf, usize)>) -> String {
+    let (path, len) = arrived.unwrap_or_default();
+    file_reference(&path, len)
+}
+
+/// How a page waits for the picture that `arrival` tells of.
+pub(crate) fn once_here(arrival: flectar_mail_core::pictures::Arrival) -> Coming {
+    Arc::new(move || {
+        let arrived = arrival.clone().wait();
+        Box::pin(async { arrived.await.map(|picture| (picture.path, picture.len)) })
+    })
 }
 
 /// Hands a document's requests on, those for a picture that its page holds with
 /// the address it has there as their body, and those for one in a file with where
-/// that is. Their own is short.
+/// that is, once it's here. Their own is short.
 struct EmbeddedImageProvider {
     pictures: Arc<EmbeddedPictures>,
     provider: Arc<dyn NetProvider>,
+    ledger: Option<ResourceLedger>,
+    /// Closes with the document, the only one that keeps this provider.
+    document: tokio::sync::watch::Sender<()>,
+}
+
+impl EmbeddedImageProvider {
+    /// Hands `request` on once the picture it's for has come. It takes no turn
+    /// and none of its document's limits until then.
+    fn fetch_once_here(
+        &self,
+        coming: Arrival,
+        document_id: usize,
+        mut request: Request,
+        handler: Box<dyn NetHandler>,
+    ) {
+        let provider = Arc::clone(&self.provider);
+        let ledger = self.ledger.clone();
+        if let Some(ledger) = &ledger {
+            let loading = ResourceState::Loading;
+            record(ledger, document_id, request.url.as_str(), loading);
+        }
+        let mut document = self.document.subscribe();
+        flectar_mail_core::tasks::spawn(async move {
+            let arrived = tokio::select! {
+                arrived = coming => Some(arrived),
+                _ = document.changed() => None,
+            };
+            // Handed on, it's one that the document asks for just now.
+            if let Some(ledger) = &ledger {
+                forget_resource(ledger, document_id, request.url.as_str());
+            }
+            let Some(arrived) = arrived else {
+                return;
+            };
+            request.body = Body::Bytes(arrived_reference(arrived).into());
+            provider.fetch(document_id, request, handler);
+        });
+    }
+}
+
+/// Resolves once the document that sent `request` is gone.
+async fn aborted(request: &Request) {
+    while !request.signal.as_ref().is_some_and(|s| s.aborted()) {
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
 }
 
 impl NetProvider for EmbeddedImageProvider {
@@ -160,7 +222,19 @@ impl NetProvider for EmbeddedImageProvider {
         if let Some(address) = self.pictures.address(request.url.as_str()) {
             request.body = Body::Bytes(address);
         } else if let Some(file) = self.pictures.file(request.url.as_str()) {
-            request.body = Body::Bytes(file_reference(file).into());
+            let reference = match file.coming.as_ref().map(|coming| coming()) {
+                None => file_reference(&file.path, file.len),
+                Some(mut coming) => {
+                    let mut now = Context::from_waker(Waker::noop());
+                    match coming.as_mut().poll(&mut now) {
+                        Poll::Ready(arrived) => arrived_reference(arrived),
+                        Poll::Pending => {
+                            return self.fetch_once_here(coming, document_id, request, handler);
+                        }
+                    }
+                }
+            };
+            request.body = Body::Bytes(reference.into());
         }
         self.provider.fetch(document_id, request, handler);
     }
@@ -171,12 +245,19 @@ impl NetProvider for EmbeddedImageProvider {
 }
 
 /// `provider` for a document that names `pictures` by their short addresses.
+/// `ledger` is where it writes what became of each image.
 pub(crate) fn with_embedded_pictures(
     provider: Arc<dyn NetProvider>,
+    ledger: Option<&ResourceLedger>,
     pictures: Option<Arc<EmbeddedPictures>>,
 ) -> Arc<dyn NetProvider> {
     match pictures {
-        Some(pictures) => Arc::new(EmbeddedImageProvider { pictures, provider }),
+        Some(pictures) => Arc::new(EmbeddedImageProvider {
+            pictures,
+            provider,
+            ledger: ledger.cloned(),
+            document: Default::default(),
+        }),
         None => provider,
     }
 }
@@ -411,16 +492,8 @@ impl NetProvider for LimitedImageProvider {
                 .await
                 .ok()
             };
-            let cancelled = async {
-                loop {
-                    if request.signal.as_ref().is_some_and(|s| s.aborted()) {
-                        break;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-                }
-            };
             tokio::select! {
-                _ = cancelled => {},
+                _ = aborted(&request) => {},
                 _ = work => {},
             }
             let mut states = ledger
@@ -1227,12 +1300,7 @@ mod tests {
         let load = async |kind: &str, len: usize| {
             let address = format!("data:{kind};picture=1-2,");
             let mut request = Request::get(url::Url::parse(&address).unwrap());
-            let file = PictureFile {
-                path: path.clone(),
-                len,
-                address_len: 0,
-            };
-            request.body = Body::Bytes(file_reference(&file).into());
+            request.body = Body::Bytes(file_reference(&path, len).into());
             load_embedded_image(&request).await
         };
         assert_eq!(load("image/png", bytes.len()).await, Ok(bytes.clone()));

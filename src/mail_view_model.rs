@@ -839,6 +839,7 @@ pub(super) fn render_current(
             let colors = crate::message_appearance::EmailAppearance::from_app(app);
             core.repeated_ends
                 .show(thread_id, row.message_id, &windows, colors);
+            core.ask_for_pictures_again(thread_id);
         }
         // A conversation read ahead opens with its body now
         // instead of a frame after the snippet. It is loaded again when it
@@ -1564,6 +1565,10 @@ pub(super) fn select_thread_message(
             return Ok(());
         }
         state.conversation_selected_index = index;
+        let thread_id = selected_row(&state).and_then(|row| row.thread_id);
+        if let (Some(core), Some(thread_id)) = (&state.core, thread_id) {
+            core.ask_for_pictures_again(thread_id);
+        }
     }
     app.global::<ReaderUi>().set_text_mode(false);
     app.global::<ReaderUi>().set_source_mode(false);
