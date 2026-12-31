@@ -84,7 +84,8 @@ enum Copy {
 }
 
 pub(super) fn supported() -> bool {
-    true
+    // The trial never offers to become the mail app.
+    false
 }
 
 pub(super) fn state() -> io::Result<State> {

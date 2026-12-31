@@ -1451,7 +1451,9 @@ export component ComposerWindow inherits Window {
 }
 
 export component AppWindow inherits Window {
-    title: @tr("Flectar Mail");
+    // The trial's state, which its window shows.
+    in property <string> trial-status;
+    title: "Flectar Mail test";
     // Whether animations play, for the scrolling Slint does itself
     // (src/motion.rs).
     callback animations-changed(bool);
@@ -3873,6 +3875,26 @@ export component AppWindow inherits Window {
             calendar_event_opened_date: root.calendar_event_opened_date;
             calendar_event_untitled: root.calendar_event_untitled;
             calendar-save-event(series) => { root.calendar-save-event(series); }
+        }
+
+        Rectangle {
+            width: min(parent.width - 16px, trial-text.preferred-width + 24px);
+            height: trial-text.preferred-height + 10px;
+            x: (parent.width - self.width) / 2;
+            y: parent.height - self.height - 4px - root.compact-nav-cover;
+            z: 9500;
+            border-radius: self.height / 2;
+            background: #1a5fb4;
+
+            trial-text := Text {
+                width: parent.width - 24px;
+                height: parent.height;
+                text: root.trial-status;
+                color: #ffffff;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
         }
 
         // A message on its way out, with a way to take it back. A phone's

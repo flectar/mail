@@ -792,6 +792,21 @@ fn release_free_memory() {
     crate::memory::trim_working_set();
 }
 
+/// Shows how far the trial is, for as long as the app runs.
+fn show_trial_status(app: &AppWindow) {
+    let weak = app.as_weak();
+    let show = move || {
+        if let Some(app) = weak.upgrade() {
+            app.set_trial_status(flectar_mail_core::sync::gmail::trial_status().into());
+        }
+    };
+    show();
+    let timer = slint::Timer::default();
+    timer.start(slint::TimerMode::Repeated, Duration::from_secs(1), show);
+    // It runs until the program ends.
+    std::mem::forget(timer);
+}
+
 pub(super) fn register_window_preference_callbacks(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
@@ -802,6 +817,7 @@ pub(super) fn register_window_preference_callbacks(
     // Settings appears: from the rail, a tab or a shortcut into a settings page.
     #[cfg(desktop)]
     let launch_at_login = LaunchAtLogin::register(app, runtime);
+    show_trial_status(app);
     #[cfg(desktop)]
     let default_email_app = crate::default_email_app::DefaultEmailAppRow::register(app, runtime);
     let app_weak = app.as_weak();

@@ -384,7 +384,7 @@ mod system {
             ),
             (
                 &PKEY_AppUserModel_RelaunchDisplayNameResource,
-                Some("Flectar Mail".to_owned()),
+                Some("Flectar Mail test".to_owned()),
             ),
             (
                 &PKEY_AppUserModel_RelaunchIconResource,

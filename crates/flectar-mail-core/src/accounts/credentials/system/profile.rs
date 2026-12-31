@@ -70,7 +70,11 @@ fn random_id() -> String {
 }
 
 fn own_service(profile: &str) -> String {
-    format!("{SHARED_SERVICE}-{profile}")
+    if cfg!(target_os = "windows") {
+        format!("{SHARED_SERVICE}-test-{profile}")
+    } else {
+        format!("{SHARED_SERVICE}-{profile}")
+    }
 }
 
 /// The keyring service of one profile, settled on first use.

@@ -1,5 +1,13 @@
 use std::path::PathBuf;
 
+/// The trial's own on Windows, so that it stays apart from an installed app.
+#[cfg(desktop)]
+const FOLDER: &str = if cfg!(target_os = "windows") {
+    "flectar-mail-test"
+} else {
+    "flectar-mail"
+};
+
 #[derive(Debug, Clone)]
 pub struct Paths {
     /// Durable application state. Databases, raw mail, drafts, queues, and
@@ -26,10 +34,7 @@ impl Paths {
                 "the operating system has no application cache directory".into(),
             )
         })?;
-        Ok(Self::new(
-            data_root.join("flectar-mail"),
-            cache_root.join("flectar-mail"),
-        ))
+        Ok(Self::new(data_root.join(FOLDER), cache_root.join(FOLDER)))
     }
 
     /// Where the log goes, by each system's own rules: with the state of XDG's
@@ -40,7 +45,7 @@ impl Paths {
         if cfg!(target_os = "macos") {
             dirs::home_dir().map(|home| home.join("Library/Logs/Flectar Mail"))
         } else if cfg!(target_os = "windows") {
-            dirs::data_local_dir().map(|data| data.join("flectar-mail").join("logs"))
+            dirs::data_local_dir().map(|data| data.join(FOLDER).join("logs"))
         } else {
             dirs::state_dir().map(|state| state.join("flectar-mail"))
         }

@@ -7,8 +7,10 @@ use super::SyncCtx;
 use crate::error::{CoreError, Result};
 use crate::models::now_ms;
 use rusqlite::{Connection, params};
+use std::time::Instant;
 
 const MOST: u64 = 500 * 1000 * 1000;
+const USED_UP: &str = "what comes of a day over Gmail's IMAP came already";
 const HOUR_MS: i64 = 60 * 60 * 1000;
 
 /// The most of a day, or the MB that `FLECTAR_TRIAL_GMAIL_DAY_MB` says when
@@ -31,6 +33,8 @@ pub(super) struct Day {
 pub(super) struct Taken {
     day: Day,
     bytes: u64,
+    what: &'static str,
+    asked: Instant,
 }
 
 impl Day {
@@ -41,9 +45,9 @@ impl Day {
         }
     }
 
-    /// Counts `bytes`, or fails when that many no longer fit in the day. A
-    /// command may be sent once this went well.
-    pub(super) async fn take(&self, bytes: u64) -> Result<Taken> {
+    /// Counts `bytes` for a command of the kind `what`, or fails when that
+    /// many no longer fit in the day. It may be sent once this went well.
+    pub(super) async fn take(&self, what: &'static str, bytes: u64) -> Result<Taken> {
         let account_id = self.account_id;
         let fits = self
             .db
@@ -53,21 +57,27 @@ impl Day {
             })
             .await?;
         if !fits {
-            return Err(CoreError::Other(
-                "what comes of a day over Gmail's IMAP came already".into(),
-            ));
+            return Err(CoreError::Other(USED_UP.into()));
         }
         Ok(Taken {
             day: self.clone(),
             bytes,
+            what,
+            asked: Instant::now(),
         })
     }
+}
+
+/// Whether [`Day::take`] failed as the day is used up.
+pub(super) fn is_used_up(error: &CoreError) -> bool {
+    matches!(error, CoreError::Other(text) if text == USED_UP)
 }
 
 impl Taken {
     /// Counts what came in place of what was taken. Without it, as when the
     /// connection broke, what was taken stands.
     pub(super) async fn came(self, bytes: u64) -> Result<()> {
+        super::trial::imap(self.what, bytes, self.asked.elapsed());
         let account_id = self.day.account_id;
         let more = i64::try_from(bytes).unwrap_or(i64::MAX)
             - i64::try_from(self.bytes).unwrap_or(i64::MAX);

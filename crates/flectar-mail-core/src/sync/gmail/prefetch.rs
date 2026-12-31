@@ -92,7 +92,7 @@ async fn run_at(
     // another try, if one does.
     let mut none_left: Option<Option<i64>> = None;
     // The trial: once more than a group is missing, all mail is asked first.
-    let mut all_mail_asked = !all_mail::trial().0;
+    let mut all_mail = all_mail::Again::default();
     loop {
         let soonest = Instant::now() + delay;
         let look = async {
@@ -140,10 +140,12 @@ async fn run_at(
             none_left = Some(retry_at);
             continue;
         }
-        if !all_mail_asked && queue.len() == GROUP {
-            all_mail_asked = true;
-            if let Err(error) = from_all_mail(&ctx, &config, &settings_rx, since).await {
-                tracing::info!(account_id, %error, "Gmail's IMAP isn't there, the API goes on");
+        if queue.len() == GROUP && all_mail.is_due() {
+            match from_all_mail(&ctx, &config, &settings_rx, since).await {
+                // Those that are still missing come from the API.
+                Ok(0) => all_mail.has_no_more(),
+                Ok(_) => all_mail.worked(),
+                Err(error) => all_mail.failed(&error),
             }
             delay = Duration::ZERO;
             continue;
@@ -180,6 +182,7 @@ async fn run_at(
             };
             match fetched {
                 Ok(body) => {
+                    super::trial::messages(0, 1);
                     bytes += body.kept_bytes();
                     came.push((message.gm_msgid, body));
                     if bytes >= BYTES {
@@ -239,17 +242,18 @@ async fn run_at(
     }
 }
 
-/// Brings what is missing over IMAP, as far as it comes this way.
+/// Brings what is missing over IMAP, as far as it comes this way, and says
+/// how much that was.
 async fn from_all_mail(
     ctx: &SyncCtx,
     config: &AccountConfig,
     settings: &watch::Receiver<AccountSettings>,
     since: Option<i64>,
-) -> Result<()> {
+) -> Result<usize> {
     let account_id = config.id;
     let mut all = AllMail::open(ctx, config).await?;
     let mut left = HashSet::new();
-    let mut result = Ok(());
+    let mut result = Ok(0);
     while wanted(ctx, settings) {
         let limit = all_mail::GROUP + left.len();
         let read = ctx
@@ -265,6 +269,9 @@ async fn from_all_mail(
         if let Some(error) = walk.not_stored {
             result = Err(error);
             break;
+        }
+        if let Ok(stored) = &mut result {
+            *stored += walk.stored;
         }
         match texts {
             Ok(rest) if walk.stored == 0 && rest.is_empty() => break,
@@ -321,7 +328,7 @@ impl Walk {
 
 /// Waits until the minute has room for `wanted` bodies beside what the
 /// account's other requests spent of it, and says for how many it has.
-async fn room(pace: &AccountPace, wanted: usize) -> usize {
+pub(super) async fn room(pace: &AccountPace, wanted: usize) -> usize {
     let at = |bodies: usize| {
         let units = cost::MESSAGES_GET_CONTENT * bodies as u32;
         pace.room_at(units, cost::BACKGROUND_MINUTE)
@@ -347,13 +354,13 @@ async fn room(pace: &AccountPace, wanted: usize) -> usize {
 /// Whether bodies download ahead of time now: the account's setting wants
 /// them, as with the IMAP backfill (#253), and a metered connection doesn't
 /// hold downloads back.
-fn wanted(ctx: &SyncCtx, settings: &watch::Receiver<AccountSettings>) -> bool {
+pub(super) fn wanted(ctx: &SyncCtx, settings: &watch::Receiver<AccountSettings>) -> bool {
     settings.borrow().download != DownloadPolicy::Headers && !ctx.metered.downloads_wait()
 }
 
 /// The next bodies to download. None while the account needs signing in
 /// again: the sync asks for that, and wakes the walk once it reaches Gmail.
-fn queue(
+pub(super) fn queue(
     conn: &rusqlite::Connection,
     account_id: i64,
     since: Option<i64>,

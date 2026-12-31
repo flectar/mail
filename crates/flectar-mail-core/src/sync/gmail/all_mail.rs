@@ -4,11 +4,11 @@
 //! and stays the source of all that changes. What doesn't come this way
 //! comes from the API as before.
 
-use super::day::Day;
+use super::day::{self, Day};
 use super::prefetch::Walk;
 use super::{
     HydratedBody, PartSpec, Parts, SyncCtx, collect_part_specs, hydrate_parts, is_text_body_type,
-    read_original, shows_messages,
+    read_original, shows_messages, trial,
 };
 use crate::db::repo::{self, messages::GmailQueued, text_readings::ServerText};
 use crate::error::{CoreError, Result};
@@ -18,6 +18,9 @@ use crate::models::{AccountConfig, now_ms};
 use crate::sync::engine::reserve_background_body_bytes;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
+use std::time::Duration;
+use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::time::Instant;
 
 /// Messages asked for at a time.
 pub(super) const GROUP: usize = 100;
@@ -25,15 +28,60 @@ pub(super) const GROUP: usize = 100;
 const TEXTS: u64 = 1024 * 1024;
 const WHOLE: u64 = 4 * 1024 * 1024;
 
-/// Which of it the trial does, by `FLECTAR_TRIAL_GMAIL_IMAP`: `texts`,
-/// `all` for the headers too, or nothing.
-pub(super) fn trial() -> (bool, bool) {
-    match std::env::var("FLECTAR_TRIAL_GMAIL_IMAP").as_deref() {
-        Ok("texts") => (true, false),
-        Ok("all") => (true, true),
-        _ => (false, false),
+/// The first wait before the server is asked again after a connection broke,
+/// and the longest.
+const AGAIN_FIRST: Duration = Duration::from_secs(60);
+const AGAIN_MOST: Duration = Duration::from_secs(30 * 60);
+/// One connection at a time, besides the one that waits for new mail.
+static PLACE: Semaphore = Semaphore::const_new(1);
+
+/// When the server is asked again after it went wrong.
+#[derive(Default)]
+pub(super) struct Again {
+    at: Option<Instant>,
+    failures: u32,
+    never: bool,
+}
+
+impl Again {
+    pub(super) fn is_due(&self) -> bool {
+        !self.never && self.at.is_none_or(|at| at <= Instant::now())
+    }
+
+    pub(super) fn worked(&mut self) {
+        *self = Self::default();
+    }
+
+    /// What is missing doesn't come this way.
+    pub(super) fn has_no_more(&mut self) {
+        self.at = Some(Instant::now() + AGAIN_MOST);
+    }
+
+    /// The API goes on for now. What the server refuses or this app's own
+    /// limit of a day isn't asked for again soon.
+    pub(super) fn failed(&mut self, error: &CoreError) {
+        if matches!(error, CoreError::Other(text) if text == OPEN_ALREADY) {
+            self.at = Some(Instant::now() + Duration::from_secs(5));
+            return;
+        }
+        tracing::info!(%error, "Gmail's IMAP isn't there, the API goes on");
+        super::trial::went_back(error);
+        self.failures += 1;
+        let wait = match error {
+            // The account is close to being locked, or is it.
+            CoreError::RateLimited { .. } => {
+                self.never = true;
+                return;
+            }
+            _ if day::is_used_up(error) => Duration::from_secs(60 * 60),
+            CoreError::ImapRefused(_) => AGAIN_MOST,
+            _ => AGAIN_MOST.min(AGAIN_FIRST * 2u32.pow((self.failures - 1).min(8))),
+        };
+        self.at = Some(Instant::now() + wait);
     }
 }
+
+const OPEN_ALREADY: &str = "the folder of all mail is open already";
 
 /// A connection with the folder open, to read only.
 pub(super) struct AllMail {
@@ -41,6 +89,7 @@ pub(super) struct AllMail {
     /// The UID of each message, by its id.
     uids: Vec<(u64, u32)>,
     day: Day,
+    _place: SemaphorePermit<'static>,
 }
 
 struct Asked {
@@ -52,9 +101,12 @@ struct Asked {
 
 impl AllMail {
     pub(super) async fn open(ctx: &SyncCtx, config: &AccountConfig) -> Result<Self> {
+        let place = PLACE
+            .try_acquire()
+            .map_err(|_| CoreError::Other(OPEN_ALREADY.into()))?;
         let day = Day::of(ctx, config.id);
         // The answers to the sign-in and the list of folders.
-        let _greeting = day.take(32 * 1024).await?;
+        let greeting = day.take("sign-in", 32 * 1024).await?;
         let mut session = super::idle::sign_in(ctx, config, super::idle::GMAIL).await?;
         let uids = async {
             let folders = imap::list_folders(&mut session).await?;
@@ -62,8 +114,9 @@ impl AllMail {
                 .iter()
                 .find(|folder| folder.attributes.iter().any(|kind| is_all(kind)))
                 .ok_or_else(|| CoreError::NotFound("the folder of all mail".into()))?;
+            greeting.came(8 * 1024).await?;
             let messages = gimap::examine(&mut session, &all.name).await?;
-            let taken = day.take(64 * u64::from(messages)).await?;
+            let taken = day.take("ids", 64 * u64::from(messages)).await?;
             let uids = gimap::message_ids(&mut session).await?;
             taken.came(55 * uids.len() as u64).await?;
             Ok(uids)
@@ -76,7 +129,12 @@ impl AllMail {
                     messages = uids.len(),
                     "all mail open"
                 );
-                Ok(Self { session, uids, day })
+                Ok(Self {
+                    session,
+                    uids,
+                    day,
+                    _place: place,
+                })
             }
             Err(error) => {
                 imap::hang_up(&mut session).await;
@@ -108,17 +166,31 @@ impl AllMail {
     ) -> Result<HashMap<String, Value>> {
         let uids: Vec<u32> = ids.iter().filter_map(|id| self.uid(id)).collect();
         let mut found = HashMap::new();
-        let taken = self.day.take(4 * 1024 * uids.len() as u64).await?;
+        let taken = self
+            .day
+            .take("headers", 4 * 1024 * uids.len() as u64)
+            .await?;
         let messages = gimap::metadata(&mut self.session, &uids, names).await?;
         let sizes = messages.iter().map(|(_, one)| one.to_string().len() as u64);
         taken.came(sizes.sum()).await?;
+        trial::count(
+            "messages whose headers couldn't be read over IMAP",
+            uids.len().saturating_sub(messages.len()),
+        );
+        trial::count(
+            "messages not in the folder of all mail",
+            ids.len() - uids.len(),
+        );
         for (_, mut message) in messages {
             let mut label_ids = Vec::new();
             let mut unknown = false;
             for name in message["labels"].as_array().into_iter().flatten() {
                 match label_id(name.as_str().unwrap_or_default(), labels) {
                     Some(id) => label_ids.push(id),
-                    None => unknown = true,
+                    None => {
+                        trial::count("labels without a match", 1);
+                        unknown = true;
+                    }
                 }
             }
             if message["seen"] != json!(true) {
@@ -159,12 +231,16 @@ impl AllMail {
         let uids: Vec<u32> = asked.keys().copied().collect();
         let mut whole = Vec::new();
         let mut groups = BTreeMap::<Vec<PartLocation>, Vec<Asked>>::new();
-        let taken = self.day.take(2 * 1024 * uids.len() as u64).await?;
+        let taken = self.day.take("parts", 2 * 1024 * uids.len() as u64).await?;
         let resources = gimap::parts(&mut self.session, &uids).await?;
         let sizes = resources
             .iter()
             .map(|(_, one)| one.to_string().len() as u64);
         taken.came(sizes.sum()).await?;
+        trial::count(
+            "messages whose parts couldn't be read over IMAP",
+            uids.len().saturating_sub(resources.len()),
+        );
         for (uid, resource) in resources {
             let Some((message, known)) = asked.remove(&uid) else {
                 continue;
@@ -174,6 +250,9 @@ impl AllMail {
             let mut specs = Vec::new();
             collect_part_specs(payload, &mut specs)?;
             let parts = text_parts(&specs);
+            if parts.is_empty() {
+                trial::count("messages without a text part", 1);
+            }
             let one = Asked {
                 uid,
                 message,
@@ -195,7 +274,7 @@ impl AllMail {
                 let uids: Vec<u32> = batch.iter().map(|one| one.uid).collect();
                 // Each part comes with its own header.
                 let headers = (1024 * uids.len() * (parts.len() + 1)) as u64;
-                let taken = self.day.take(bytes + headers).await?;
+                let taken = self.day.take("texts", bytes + headers).await?;
                 let messages =
                     imap::fetch_content_sections_batch(&mut self.session, &uids, &parts).await?;
                 let sections = messages.iter().flat_map(|message| &message.sections);
@@ -214,10 +293,12 @@ impl AllMail {
                         Ok(body) => came.push((one.message.gm_msgid, body)),
                         Err(error) => {
                             tracing::debug!(%error, "a text comes from the API");
+                            trial::count("texts that couldn't be read over IMAP", 1);
                             left.push(one.message);
                         }
                     }
                 }
+                trial::texts(&names(&came));
                 walk.store(ctx, config, came).await;
             }
         }
@@ -226,7 +307,10 @@ impl AllMail {
             let _memory = reserve_background_body_bytes(bytes).await;
             let uids: Vec<u32> = batch.iter().map(|one| one.uid).collect();
             let set = imap::normalized_uid_set(&uids)?;
-            let taken = self.day.take(bytes + 1024 * uids.len() as u64).await?;
+            let taken = self
+                .day
+                .take("whole messages", bytes + 1024 * uids.len() as u64)
+                .await?;
             let mut fetched: HashMap<u32, Vec<u8>> =
                 imap::fetch_full_batch(&mut self.session, &set)
                     .await?
@@ -237,6 +321,7 @@ impl AllMail {
             let mut came = Vec::with_capacity(batch.len());
             for one in batch {
                 let Some(raw) = fetched.remove(&one.uid) else {
+                    trial::count("whole messages that didn't come over IMAP", 1);
                     left.push(one.message);
                     continue;
                 };
@@ -244,10 +329,15 @@ impl AllMail {
                 let body = read_original(ctx, config, id, &raw, one.known).await?;
                 came.push((one.message.gm_msgid, body));
             }
+            trial::texts(&names(&came));
             walk.store(ctx, config, came).await;
         }
         Ok(left)
     }
+}
+
+fn names(bodies: &[(String, HydratedBody)]) -> Vec<String> {
+    bodies.iter().map(|(id, _)| id.clone()).collect()
 }
 
 /// How the text of each of `ids` was read, without drafts: a save looks for

@@ -46,6 +46,7 @@ mod pass_tests;
 mod prefetch;
 #[cfg(test)]
 mod stand_in;
+mod trial;
 mod versions;
 
 use changes::Labels;
@@ -215,14 +216,15 @@ struct GmailApi {
     cheap_page: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
-/// Where the headers of a full sync's pages come from.
+/// Where the headers of a full sync's pages come from: all mail while it is
+/// open, else the API.
 #[derive(Default)]
-enum PagesFrom {
-    #[default]
-    NotAsked,
-    AllMail(all_mail::AllMail),
-    Api,
+struct PagesFrom {
+    all_mail: Option<all_mail::AllMail>,
+    again: all_mail::Again,
 }
+
+pub use trial::status as trial_status;
 
 /// The labels as Gmail listed them, and how they are here.
 type LabelsHere = Option<(Vec<GmailLabel>, String)>;
@@ -257,16 +259,14 @@ impl GmailApi {
     /// has them.
     async fn from_all_mail(&self, ids: &[String]) -> HashMap<String, Value> {
         let mut from = self.all_mail.lock().await;
-        if matches!(*from, PagesFrom::NotAsked) {
-            *from = match all_mail::AllMail::open(&self.ctx, &self.account).await {
-                Ok(all) => PagesFrom::AllMail(all),
-                Err(error) => {
-                    tracing::info!(%error, "Gmail's IMAP isn't there, the API goes on");
-                    PagesFrom::Api
-                }
-            };
+        let PagesFrom { all_mail, again } = &mut *from;
+        if all_mail.is_none() && again.is_due() {
+            match all_mail::AllMail::open(&self.ctx, &self.account).await {
+                Ok(all) => *all_mail = Some(all),
+                Err(error) => again.failed(&error),
+            }
         }
-        let PagesFrom::AllMail(all) = &mut *from else {
+        let Some(all) = all_mail else {
             return HashMap::new();
         };
         let account_id = self.account.id;
@@ -282,10 +282,13 @@ impl GmailApi {
             Err(error) => Err(error),
         };
         match found {
-            Ok(found) => found,
+            Ok(found) => {
+                again.worked();
+                found
+            }
             Err(error) => {
-                tracing::info!(%error, "Gmail's IMAP ended, the API goes on");
-                *from = PagesFrom::Api;
+                *all_mail = None;
+                again.failed(&error);
                 HashMap::new()
             }
         }
@@ -357,6 +360,7 @@ impl GmailApi {
     /// A request of the account goes out that costs `units` of its quota,
     /// which work in the background leaves room for (see [`cost`]).
     fn spend(&self, units: u32) {
+        trial::units(units);
         self.ctx.pace.account(self.account.id).spend(units);
     }
 
@@ -383,14 +387,14 @@ impl GmailApi {
         for attempt in 0..2 {
             let token = self.token().await?;
             self.spend(units);
-            let response = self
-                .http()
-                .get(url)
-                .bearer_auth(token)
-                .send()
-                .await
-                .map_err(network_error)?;
-            let result = google_text(response).await;
+            let asked = std::time::Instant::now();
+            let response = self.http().get(url).bearer_auth(token).send().await;
+            let result = match response {
+                Ok(response) => google_text(response).await,
+                Err(error) => Err(network_error(error)),
+            };
+            let bytes = result.as_ref().map_or(0, String::len);
+            trial::api(url, bytes, asked.elapsed(), result.as_ref().err());
             if attempt == 0 && matches!(&result, Err(CoreError::NeedsReauth)) {
                 self.ctx.tokens.invalidate(self.account.id).await;
                 continue;
@@ -603,7 +607,7 @@ impl GmailApi {
         let mut messages = Vec::with_capacity(ids.len());
         let mut here = HashMap::new();
         // The first page comes with its previews.
-        if page_token.is_some() && all_mail::trial().1 {
+        if page_token.is_some() {
             here = self.from_all_mail(&ids).await;
         }
         let missing: Vec<String> = ids
@@ -611,6 +615,7 @@ impl GmailApi {
             .filter(|id| !here.contains_key(*id))
             .cloned()
             .collect();
+        trial::messages(here.len(), missing.len());
         let cheap = !here.is_empty() && missing.len() <= BATCH_SIZE;
         self.cheap_page
             .store(cheap, std::sync::atomic::Ordering::Relaxed);
@@ -619,8 +624,7 @@ impl GmailApi {
             messages.extend(self.batch_metadata_at(batch, chunk).await?);
         }
         if next.is_none()
-            && let PagesFrom::AllMail(all) =
-                std::mem::replace(&mut *self.all_mail.lock().await, PagesFrom::NotAsked)
+            && let Some(all) = self.all_mail.lock().await.all_mail.take()
         {
             all.close().await;
         }
@@ -732,6 +736,7 @@ impl GmailApi {
         for attempt in 0..2 {
             let token = self.token().await?;
             self.spend(units);
+            let asked = std::time::Instant::now();
             let response = self
                 .http()
                 .post(url)
@@ -743,7 +748,9 @@ impl GmailApi {
                 .body(body.clone())
                 .send()
                 .await
-                .map_err(network_error)?;
+                .map_err(network_error)
+                .inspect_err(|error| trial::api(url, 0, asked.elapsed(), Some(error)))?;
+            let mut bytes = 0;
             let result = if !response.status().is_success() {
                 google_json(response).await.map(|_| (Vec::new(), 0))
             } else {
@@ -759,8 +766,10 @@ impl GmailApi {
                 let text =
                     http_body::text(response, MAX_GMAIL_BATCH_BODY_BYTES, "Gmail batch response")
                         .await?;
+                bytes = text.len();
                 parse_batch_response(&text, &response_boundary, ids.len())
             };
+            trial::api(url, bytes, asked.elapsed(), result.as_ref().err());
             if attempt == 0 && matches!(&result, Err(CoreError::NeedsReauth)) {
                 self.ctx.tokens.invalidate(self.account.id).await;
                 continue;
@@ -6602,6 +6611,9 @@ pub(super) fn spawn(
                 settings_rx.clone(),
                 prefetch_rx,
             )
+        }),
+        crate::net::timeouts::spawn_with(|| {
+            trial::run(ctx.clone(), config.clone(), settings_rx.clone())
         }),
         // New mail in seconds: Gmail's IMAP IDLE wakes the sync (#677).
         crate::net::timeouts::spawn_with(|| {
