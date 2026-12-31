@@ -16,7 +16,9 @@ import { UnsavedChanges, UnsavedForm } from "../unsaved-changes.slint";
 import { TypeScale } from "../typography.slint";
 import { MenuCommands } from "../shortcuts.slint";
 import { SendAndArchive } from "../send-and-archive.slint";
+import { ExternalEditor } from "../external-editor.slint";
 import { GoogleTranslateBadge } from "../translation.slint";
+import { Button } from "button.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { IconButton } from "controls.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings } from "../design-system.slint";
@@ -189,6 +191,13 @@ export component EmailComposer inherits Rectangle {
     // The message answers a conversation that can be archived with it.
     in property <bool> offers-archive;
     callback send-and-archive();
+    // An external editor currently holds the message body.
+    in property <bool> external-editor-open: false;
+    in property <bool> external-editor-detached: false;
+    in property <int> external-editor-focus: 0;
+    callback open-external-editor();
+    callback finish-external-editor();
+    callback cancel-external-editor();
     // What sending asks first: "subject", or "attachment" with the keyword
     // the message mentions. Answered "send", "attach" or "cancel".
     in-out property <bool> send-check-open: false;
@@ -348,7 +357,7 @@ export component EmailComposer inherits Rectangle {
     changed has-selection => { root.toolbar-has-selection = root.has-selection; }
     // Photos going out shrunk are sent once they are. A message needs someone to go to, not
     // text: a file or a subject alone is a message too, and sending asks about a missing subject.
-    private property <bool> can-send: !root.sending && !root.shrinking-photos && !root.attaching-files && root.selected-account-id > 0
+    private property <bool> can-send: !root.sending && !root.external-editor-open && !root.shrinking-photos && !root.attaching-files && root.selected-account-id > 0
         && (root.to != "" || root.cc != "" || root.bcc != "") && AccountMailPreferences.composer-preferences-ready;
 
     // Pastes what the clipboard holds with its formatting, or as plain text in the message's
@@ -361,13 +370,15 @@ export component EmailComposer inherits Rectangle {
         }
     }
 
-    // The keys for Send, and for Send and archive, from wherever the focus is in the message.
-    // The window it is in asks before a field or a button gets a key. Menus are outside of it
-    // and keep their keys. In a signature, Send's key saves it. `control` is Command on a Mac.
+    // The keys for Send, Send and archive, and External editor, from wherever the focus is in
+    // the message. The window it is in asks before a field or a button gets a key. Menus are
+    // outside of it and keep their keys. In a signature, Send's key saves it. `control` is
+    // Command on a Mac.
     public function takes-send-key(event: KeyEvent) -> bool {
-        // Before Send, as people chose this key.
-        let archives = !root.signature-mode && SendAndArchive.is-asked-by(event);
-        if !archives && (!event.modifiers.control || event.modifiers.meta || event.text != Key.Return) {
+        // Before Send, as people chose these keys.
+        let external = !root.signature-mode && ExternalEditor.is-asked-by(event);
+        let archives = !external && !root.signature-mode && SendAndArchive.is-asked-by(event);
+        if !external && !archives && (!event.modifiers.control || event.modifiers.meta || event.text != Key.Return) {
             return false;
         }
         // The input method finishes its word first, and the find bar keeps its keys.
@@ -381,8 +392,14 @@ export component EmailComposer inherits Rectangle {
         if root.asks || root.covered {
             return body-input.has-focus;
         }
-        // Held down it sends once, and doesn't go past what the first press was told.
+        // Held down it acts once, and doesn't go past what the first press was told.
         if event.repeat {
+            return true;
+        }
+        if external {
+            if !root.sending && !root.external-editor-open {
+                root.open-external-editor();
+            }
             return true;
         }
         if root.signature-mode {
@@ -766,6 +783,11 @@ export component EmailComposer inherits Rectangle {
             root.templates-open = false;
         }
     }
+    changed external-editor-focus => {
+        if root.open && !root.external-editor-open {
+            body-input.focus();
+        }
+    }
     // Each message that opens, also one opened in place of another with
     // `open` true all along. A question about that one is over.
     changed openings => {
@@ -1078,11 +1100,16 @@ export component EmailComposer inherits Rectangle {
         }
         if !root.short : ComposerToolbar {
             height: root.toolbar-height;
+            opacity: root.external-editor-open ? 0.5 : 1;
             compact: root.compact;
             templates-shown: !root.signature-mode;
             plain-text: root.plain-text;
             format-switch-shown: !root.signature-mode;
-            plain-text-chosen(plain) => { root.plain-text-chosen(plain); }
+            plain-text-chosen(plain) => {
+                if !root.external-editor-open {
+                    root.plain-text-chosen(plain);
+                }
+            }
             accent-background: root.accent-background;
             accent-color: root.accent-color;
             control-hover-color: root.control-hover-color;
@@ -1107,36 +1134,110 @@ export component EmailComposer inherits Rectangle {
             active-heading: root.active-heading;
             link-active: root.active-link-url != "";
             can-link: root.toolbar-has-selection && !root.active-layout;
-            apply-format(kind) => { root.apply-format(kind); }
-            insert-image => {
-                root.insert-images();
-                // The button took the focus. What is typed next goes after the picture.
-                body-input.set-selection-offsets(root.selection-start, root.selection-end);
-                body-input.focus();
+            apply-format(kind) => {
+                if !root.external-editor-open {
+                    root.apply-format(kind);
+                }
             }
-            open-templates => { root.open-templates(); }
-            choose-installed-font => { root.open-font-picker(); }
+            insert-image => {
+                if !root.external-editor-open {
+                    root.insert-images();
+                    // The button took the focus. What is typed next goes after the picture.
+                    body-input.set-selection-offsets(root.selection-start, root.selection-end);
+                    body-input.focus();
+                }
+            }
+            open-templates => {
+                if !root.external-editor-open {
+                    root.open-templates();
+                }
+            }
+            choose-installed-font => {
+                if !root.external-editor-open {
+                    root.open-font-picker();
+                }
+            }
             translate-shown: root.translate-shown && !root.signature-mode;
             improve-shown: root.improve-shown && !root.signature-mode;
             ai-prompts: root.ai-prompts;
             improving: root.improving;
-            improve(index) => { root.improve-requested(index, root.body, root.selection-start, root.selection-end); }
+            improve(index) => {
+                if !root.external-editor-open {
+                    root.improve-requested(index, root.body, root.selection-start, root.selection-end);
+                }
+            }
             edit-prompts => { root.edit-prompts(); }
             open-translate => {
-                root.translate-selection-start = root.selection-start;
-                root.translate-selection-end = root.selection-end;
-                root.translate-open = true;
-                root.translate-opened();
+                if !root.external-editor-open {
+                    root.translate-selection-start = root.selection-start;
+                    root.translate-selection-end = root.selection-end;
+                    root.translate-open = true;
+                    root.translate-opened();
+                }
             }
             undo => {
-                root.history-requested("undo");
-                body-input.set-selection-offsets(root.selection-start, root.selection-end);
-                body-input.focus();
+                if !root.external-editor-open {
+                    root.history-requested("undo");
+                    body-input.set-selection-offsets(root.selection-start, root.selection-end);
+                    body-input.focus();
+                }
             }
             redo => {
-                root.history-requested("redo");
-                body-input.set-selection-offsets(root.selection-start, root.selection-end);
-                body-input.focus();
+                if !root.external-editor-open {
+                    root.history-requested("redo");
+                    body-input.set-selection-offsets(root.selection-start, root.selection-end);
+                    body-input.focus();
+                }
+            }
+        }
+
+        if root.external-editor-open : Rectangle {
+            background: root.accent-background;
+            height: external-editor-row.preferred-height;
+            accessible-role: text;
+            accessible-label: root.external-editor-detached
+                ? @tr("External editor opened in the background. Save there to sync changes, then click Done.")
+                : @tr("Editing in external editor. Changes sync when you save or close it.");
+            accessible-live-region: polite;
+            external-editor-row := HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 12px;
+                padding-top: 8px;
+                padding-bottom: 8px;
+                spacing: 10px;
+                Image {
+                    y: (parent.height - self.height) / 2;
+                    width: 18px;
+                    height: 18px;
+                    source: Icons.external-link;
+                    colorize: root.accent-color;
+                    accessible-role: none;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.external-editor-detached
+                        ? @tr("External editor opened in the background. Save there to sync changes, then click Done.")
+                        : @tr("Editing in external editor. Changes sync when you save or close it.");
+                    color: root.title-color;
+                    font-size: TypeScale.secondary;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+                if root.external-editor-detached : Button {
+                    y: (parent.height - self.height) / 2;
+                    min-width: max(64px, self.content-width);
+                    height: LayoutMetrics.small-control-height;
+                    text: @tr("Done");
+                    primary: true;
+                    clicked => { root.finish-external-editor(); }
+                }
+                if !root.external-editor-detached : Button {
+                    y: (parent.height - self.height) / 2;
+                    min-width: max(64px, self.content-width);
+                    height: LayoutMetrics.small-control-height;
+                    text: @tr("Cancel");
+                    clicked => { root.cancel-external-editor(); }
+                }
             }
         }
 
@@ -1154,6 +1255,7 @@ export component EmailComposer inherits Rectangle {
 
         editor-surface := Rectangle {
             vertical-stretch: 1;
+            opacity: root.external-editor-open ? 0.65 : 1;
             // Beside a phone's keyboard a few lines have to do, or one on a small phone
             // held sideways, so that the bar with Send stays above it. In a small window it
             // stays there above the find bar's rows too.
@@ -1234,7 +1336,7 @@ export component EmailComposer inherits Rectangle {
                     font-size: TypeScale.body-large;
                     text-cursor-width: 0px;
                     single-line: false;
-                    enabled: !root.sending;
+                    enabled: !root.sending && !root.external-editor-open;
                     wrap: word-wrap;
                     page-height: body-scroll.visible-height;
                     changed has-focus => { root.show-caret(); }
@@ -1529,6 +1631,7 @@ export component EmailComposer inherits Rectangle {
                     }
 
                     editor-hit := TextPressArea {
+                        visible: !root.external-editor-open;
                         width: parent.width;
                         height: parent.height;
                         preedit-text: root.editor-preedit-text;
@@ -1616,7 +1719,7 @@ export component EmailComposer inherits Rectangle {
                     }
 
                     // Its text can only be edited once it is here.
-                    if !root.missing.original : IconButton {
+                    if !root.missing.original && !root.external-editor-open : IconButton {
                         x: parent.width - 72px;
                         width: LayoutMetrics.small-control-height;
                         height: LayoutMetrics.small-control-height;
@@ -1882,6 +1985,8 @@ export component EmailComposer inherits Rectangle {
             submit(send-now) => { root.submit(send-now); }
             offers-archive: root.offers-archive;
             send-and-archive => { root.send-and-archive(); }
+            external-editor-open: root.external-editor-open;
+            open-external-editor => { root.open-external-editor(); }
             schedule-send => {
                 root.keep-focus();
                 root.schedule-send();

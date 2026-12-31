@@ -1,0 +1,19 @@
+// External editor (src/composer/external_editor.rs): edit a message's text
+// in an external desktop editor such as Vim, Emacs or VS Code.
+export global ExternalEditor {
+    // True on desktop builds; mobile platforms don't launch local editors.
+    in property <bool> available: false;
+    // The saved command template, e.g. "alacritty -e vim %f".
+    in-out property <string> command: "";
+    // Updates the command as it is edited and schedules saving it.
+    callback set-command(command: string);
+    // Persists any pending edit immediately (on Enter, blur, tab switch or close).
+    callback flush();
+
+    pure callback has-key(text: string, control: bool, alt: bool, shift: bool, meta: bool) -> bool;
+
+    // Whether `event` is a key Settings give the external editor action.
+    public pure function is-asked-by(event: KeyEvent) -> bool {
+        return available && has-key(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, event.modifiers.meta);
+    }
+}

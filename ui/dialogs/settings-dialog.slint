@@ -61,6 +61,7 @@ import { ShortcutEditor } from "shortcut-editor.slint";
 import { LinkTracking } from "../link-tracking.slint";
 import { QuickReply } from "../quick-reply.slint";
 import { SendAndArchive } from "../send-and-archive.slint";
+import { ExternalEditor } from "../external-editor.slint";
 import { ReaderWindows } from "../reader-ui.slint";
 import { TabsUi } from "../components/workspace-navigation.slint";
 import { AccountProfilePicker, ProfileColorChoice, ProfileMemberChoice, ProfilePalette } from "../components/profile-controls.slint";
@@ -626,6 +627,8 @@ export component SettingsDialog inherits Rectangle {
     // or Automatic replies. Cards are built again when the accounts change,
     // so it's kept here, and a card opens on General.
     private property <int> account-tab: 0;
+    changed settings_tab => { ExternalEditor.flush(); }
+    changed general-tab => { ExternalEditor.flush(); }
     changed open-account => { root.account-tab = 0; }
     // The tab of the General page that shows. The app keeps it while
     // Settings is closed, so Settings opens on the tab last seen.
@@ -1316,6 +1319,7 @@ export component SettingsDialog inherits Rectangle {
                 + " " + @tr("Send and archive")
                 + " " + @tr("Format Markdown as you type")
                 + (root.spelling_available ? " " + @tr("Check spelling") + " " + @tr("spelling spell check dictionary misspelled words") : "")
+                + (ExternalEditor.available ? " " + @tr("External editor") + " " + @tr("external editor vim emacs code terminal command") : "")
                 + " " + @tr("writing default text style font typeface text size")
                 + " " + @tr("send new messages from account sender address")
             : card == 10 ? @tr("Sending") + " " + @tr("Undo send") + " " + @tr("sending undo send delay take back")
@@ -2109,6 +2113,7 @@ export component SettingsDialog inherits Rectangle {
                     return accept;
                 }
                 if !root.overlay-open {
+                    ExternalEditor.flush();
                     root.close-requested();
                     return accept;
                 }
@@ -2914,6 +2919,25 @@ export component SettingsDialog inherits Rectangle {
                                                 root.spelling_enabled = checked;
                                                 root.save_spelling_enabled(checked);
                                             }
+                                        }
+                                        if ExternalEditor.available : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        if ExternalEditor.available : SettingsTextRow {
+                                            compact: root.compact;
+                                            title: @tr("External editor");
+                                            description: @tr("Command to edit a message in another editor. Use %f for the file path, or leave it out to append it.");
+                                            value: ExternalEditor.command;
+                                            placeholder: "alacritty -e vim %f";
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            edited(command) => {
+                                                ExternalEditor.command = command;
+                                                ExternalEditor.set-command(command);
+                                            }
+                                            committed(command) => {
+                                                ExternalEditor.command = command;
+                                                ExternalEditor.set-command(command);
+                                            }
+                                            finished => { ExternalEditor.flush(); }
                                         }
                                     }
                                 }
@@ -5370,9 +5394,13 @@ export component SettingsDialog inherits Rectangle {
                             // Each action's row opens the editor for its keys. The
                             // order is the one `src/shortcuts.rs` lists them in.
                             ShortcutSection { vertical-stretch: 0; title: @tr("Mail"); surface: TabStripMetrics.layered ? TabStripMetrics.content : root.surface; card-border-color: root.border-subtle; heading: root.heading;
-                                for action in ["compose", "reply", "reply-all", "reply-list", "forward", "edit-as-new", "message-source", "undo", "send-and-archive",
-                                    "check-mail", "check-all-mail", "search", "toggle-read", "mark-read", "mark-unread", "toggle-star",
-                                    "archive", "move-to", "copy-to", "spam", "trash"] : ShortcutRow {
+                                for action in ExternalEditor.available
+                                    ? ["compose", "reply", "reply-all", "reply-list", "forward", "edit-as-new", "message-source", "undo", "send-and-archive", "external-editor",
+                                        "check-mail", "check-all-mail", "search", "toggle-read", "mark-read", "mark-unread", "toggle-star",
+                                        "archive", "move-to", "copy-to", "spam", "trash"]
+                                    : ["compose", "reply", "reply-all", "reply-list", "forward", "edit-as-new", "message-source", "undo", "send-and-archive",
+                                        "check-mail", "check-all-mail", "search", "toggle-read", "mark-read", "mark-unread", "toggle-star",
+                                        "archive", "move-to", "copy-to", "spam", "trash"] : ShortcutRow {
                                     action: action;
                                     compact: root.compact;
                                     title-color: root.body-text;
@@ -5915,6 +5943,7 @@ export component SettingsDialog inherits Rectangle {
                     accessible-id: "settings-close-button";
                     clicked => {
                         root.compact-nav-open = false;
+                        ExternalEditor.flush();
                         root.close-requested();
                     }
                 }

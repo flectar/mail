@@ -22,6 +22,8 @@ export { MessageSource } from "message-source.slint";
 export { MessageFiles } from "message-files.slint";
 export { QuickReply } from "quick-reply.slint";
 export { SendAndArchive } from "send-and-archive.slint";
+import { ExternalEditor } from "external-editor.slint";
+export { ExternalEditor }
 export { FolderVisibility, FolderShownRow } from "folder-visibility.slint";
 export { ArchiveByDate } from "archive-by-date.slint";
 export { AddressBooksUi, AddressBookRow } from "address-books.slint";
@@ -562,6 +564,7 @@ export global I18n {
         if (key == "Could not save the update preference: {}") { return @tr("Could not save the update preference: {}", argument); }
         if (key == "Could not save the link preference: {}") { return @tr("Could not save the link preference: {}", argument); }
         if (key == "Could not save the reply preference: {}") { return @tr("Could not save the reply preference: {}", argument); }
+        if (key == "Could not save the external editor preference: {}") { return @tr("Could not save the external editor preference: {}", argument); }
         if (key == "Could not save the shortcut preference: {}") { return @tr("Could not save the shortcut preference: {}", argument); }
         if (key == "Could not save the undo send preference: {}") { return @tr("Could not save the undo send preference: {}", argument); }
         if (key == "Could not save the text style preference: {}") { return @tr("Could not save the text style preference: {}", argument); }
@@ -1189,6 +1192,13 @@ export global I18n {
         if (key == "Images and attachments can take up to 25 MB in all.") { return @tr("Images and attachments can take up to 25 MB in all."); }
         if (key == "At full size, the photos would take the message over 25 MB.") { return @tr("At full size, the photos would take the message over 25 MB."); }
         if (key == "Formatting and pictures removed. Undo restores them.") { return @tr("Formatting and pictures removed. Undo restores them."); }
+        if (key == "The original message is still loading.") { return @tr("The original message is still loading."); }
+        if (key == "Set an external editor command in Settings → General → Composing.") { return @tr("Set an external editor command in Settings → General → Composing."); }
+        if (key == "The external editor command has an unclosed quote.") { return @tr("The external editor command has an unclosed quote."); }
+        if (key == "Could not create a temporary file for the external editor: {}") { return @tr("Could not create a temporary file for the external editor: {}", argument); }
+        if (key == "Could not start the external editor: {}") { return @tr("Could not start the external editor: {}", argument); }
+        if (key == "The external editor stopped unexpectedly: {}") { return @tr("The external editor stopped unexpectedly: {}", argument); }
+        if (key == "The external editor exited with an error.") { return @tr("The external editor exited with an error."); }
         if (key == "Give the signature a name.") { return @tr("Give the signature a name."); }
         if (key == "A signature can hold pictures, but not attachments.") { return @tr("A signature can hold pictures, but not attachments."); }
         if (key == "Downloading the signature's pictures…") { return @tr("Downloading the signature's pictures…"); }
@@ -2039,6 +2049,7 @@ export component AppWindow inherits Window {
         }
     }
     public function close-settings() {
+        ExternalEditor.flush();
         if root.active_view == "settings" {
             root.active_view = root.settings_return_view;
         }

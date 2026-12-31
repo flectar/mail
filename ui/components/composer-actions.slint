@@ -13,6 +13,8 @@ import { SettingsSelect } from "settings-components.slint";
 import { GoogleTranslateBadge, TranslationWords } from "../translation.slint";
 import { PopupMenu, PopupMenuEntry, PopupMenuSpace } from "popup-menu.slint";
 import { KeyboardKeys } from "kbd.slint";
+import { ExternalEditor } from "../external-editor.slint";
+import { Shortcuts } from "../shortcuts.slint";
 import { NumberKeys } from "number-keys.slint";
 import { FormCard } from "form-card.slint";
 import { FormFocus } from "../form-focus.slint";
@@ -1420,6 +1422,9 @@ export component ComposerFooter inherits Rectangle {
     // show the button for that.
     in property <bool> offers-archive: false;
     callback send-and-archive();
+    // An external editor currently holds the message body.
+    in property <bool> external-editor-open: false;
+    callback open-external-editor();
     // Pick when the message goes out.
     callback schedule-send();
     // When the message reminds the user unless someone replies, as shown,
@@ -1452,7 +1457,7 @@ export component ComposerFooter inherits Rectangle {
     private property <bool> archive-in-bar: root.can-archive && !root.compact
         && send-button.x + send-button.width + 8px + archive-button.content-width + 6px + schedule-button.width
             + root.attach-group + 8px <= more-area.x;
-    private property <bool> can-save-draft: root.has-content && !root.shrinking-photos && !root.attaching-files;
+    private property <bool> can-save-draft: root.has-content && !root.shrinking-photos && !root.attaching-files && !root.external-editor-open;
     // "Attach files", or what's attached, shows whole beside Attach or not at
     // all, as the paperclip says it too, 12 px before what follows it.
     private property <length> attach-label-room: (root.save-draft-in-bar ? save-draft.x : more-area.x) - attach-label.x - 12px;
@@ -1644,6 +1649,14 @@ export component ComposerFooter inherits Rectangle {
                             hidden: root.reminder-in-bar,
                         },
                         { id: "find", title: @tr("Find and replace…"), icon: Icons.search, shortcut: KeyboardKeys.text(@keys(Control + F)) },
+                        {
+                            id: "external-editor",
+                            title: @tr("Edit in external editor"),
+                            icon: Icons.external-link,
+                            shortcut: Shortcuts.menu-text(Shortcuts.external-editor),
+                            hidden: !ExternalEditor.available,
+                            disabled: root.sending || root.external-editor-open,
+                        },
                         { id: "receipt", title: @tr("Request a read receipt"), checkable: true, checked: root.request-receipt, group: 1 },
                         { id: "high", title: @tr("High importance"), checkable: true, checked: root.importance > 0, group: 1 },
                         { id: "low", title: @tr("Low importance"), checkable: true, checked: root.importance < 0, group: 1 },
@@ -1659,6 +1672,8 @@ export component ComposerFooter inherits Rectangle {
                             root.remind();
                         } else if id == "find" {
                             FindInText.show();
+                        } else if id == "external-editor" {
+                            root.open-external-editor();
                         } else if id == "receipt" {
                             root.request-receipt = !root.request-receipt;
                         } else if id == "high" {
