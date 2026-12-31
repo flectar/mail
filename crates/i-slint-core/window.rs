@@ -716,6 +716,7 @@ pub struct WindowInner {
     /// When the scroll event that is being handled happened, on the animation clock, where the
     /// backend knows.
     pub(crate) scroll_time: Cell<Option<crate::animations::Instant>>,
+    press_time: Cell<Option<u32>>,
     pub(crate) swipe_glide: Cell<crate::input::SwipeGlide>,
     /// How the window adapter shows the current mouse cursor, `None` before the window asked.
     mouse_cursor_handling: RefCell<Option<MouseCursorHandling>>,
@@ -806,6 +807,7 @@ impl WindowInner {
             scrolling_timer: Default::default(),
             scrolling_pointer: Default::default(),
             scroll_time: Default::default(),
+            press_time: Default::default(),
             swipe_glide: Default::default(),
             mouse_cursor_handling: Default::default(),
             software_cursor_position: Default::default(),
@@ -985,7 +987,7 @@ impl WindowInner {
         self.track_scrolling_pointer(&event);
 
         // handle multiple press release
-        event = self.click_state.check_repeat(event, self.context());
+        event = self.click_state.check_repeat(event, self.press_time.get(), self.context());
 
         let window_adapter = self.window_adapter();
         let mut mouse_input_state = self.mouse_input_state.take();
@@ -1255,7 +1257,7 @@ impl WindowInner {
 
         if last_top_item != mouse_input_state.top_item_including_delayed() {
             self.click_state.reset();
-            self.click_state.check_repeat(event, self.context());
+            self.click_state.check_repeat(event, self.press_time.get(), self.context());
         }
 
         if !had_delay && mouse_input_state.has_delayed_event() {
@@ -1321,6 +1323,18 @@ impl WindowInner {
     /// application is busy, and get here all at once then.
     pub fn set_scroll_time(&self, time: Option<crate::animations::Instant>) {
         self.scroll_time.set(time);
+    }
+
+    /// Tells when the system says the next press is made, in milliseconds on a clock that starts
+    /// anywhere and wraps around. A 0 is what some give that don't know it. See
+    /// [`crate::input::PressTime`].
+    pub fn set_press_time(&self, time: Option<u32>) {
+        self.press_time.set(time.filter(|time| *time != 0));
+    }
+
+    /// When the last press in the window was made, to count clicks as the window does.
+    pub fn last_press(&self) -> Option<crate::input::PressTime> {
+        self.click_state.last_press()
     }
 
     /// Tells how the content glides on after a swipe on a touchpad under Linux.

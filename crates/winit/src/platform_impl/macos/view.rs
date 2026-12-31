@@ -1316,6 +1316,8 @@ impl WinitView {
             device_id: DEVICE_ID,
             state: button_state,
             button,
+            // Seconds since the system started.
+            time: Some((unsafe { event.timestamp() } * 1000.) as u64 as u32),
         });
     }
 

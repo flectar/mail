@@ -2087,7 +2087,7 @@ impl WinitWindowAdapter {
                 });
                 runtime_window.set_scroll_time(None);
             }
-            WinitWindowEvent::MouseInput { state, button, .. } => {
+            WinitWindowEvent::MouseInput { state, button, time, .. } => {
                 let button = match button {
                     #[cfg(target_os = "macos")]
                     winit::event::MouseButton::Left => {
@@ -2128,7 +2128,9 @@ impl WinitWindowAdapter {
                         }
                     }
                 };
+                runtime_window.set_press_time(*time);
                 self.dispatch_internal_event(ev);
+                runtime_window.set_press_time(None);
             }
             WinitWindowEvent::Touch(touch) => {
                 let location = touch.location.to_logical(runtime_window.scale_factor() as f64);
@@ -2142,6 +2144,7 @@ impl WinitWindowAdapter {
                     }
                 };
                 if let Some(finger_id) = finger_id {
+                    runtime_window.set_press_time(touch.time);
                     self.dispatch_internal_event(corelib::platform::InternalEvent::Touch {
                         id: finger_id,
                         position,
@@ -2149,6 +2152,7 @@ impl WinitWindowAdapter {
                         event_time: None,
                         history: Default::default(),
                     });
+                    runtime_window.set_press_time(None);
                 }
             }
             WinitWindowEvent::ScaleFactorChanged { scale_factor, inner_size_writer } => {

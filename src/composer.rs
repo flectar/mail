@@ -5156,6 +5156,9 @@ impl ComposeSession {
         };
         let dragged =
             self.select_from_surface(&host, |editor, document, width, scale, style, preedit| {
+                editor.set_press_time(
+                    i_slint_core::window::WindowInner::from_pub(host.window()).last_press(),
+                );
                 editor.handle_pointer(
                     document,
                     document.selection(),
