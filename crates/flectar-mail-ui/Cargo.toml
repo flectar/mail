@@ -1,0 +1,29 @@
+[package]
+name = "flectar-mail-ui"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "AGPL-3.0-only"
+repository = "https://github.com/flectar/mail"
+homepage = "https://flectar.com"
+publish = false
+
+[features]
+# The look the interface is drawn with, when it isn't Flectar Mail's own. The
+# app's features of the same names turn these on.
+look-material = []
+look-windows = []
+look-apple = []
+
+[dependencies]
+# What the generated code itself uses. The app chooses the renderers and the
+# backends.
+slint = { version = "1.19.1", default-features = false, features = ["std", "system-tray", "compat-1-2"] }
+
+[build-dependencies]
+slint-build = "1.19.1"
+
+# `slint` is used by the generated code and `slint-build` by build.rs, neither of
+# which cargo-machete scans.
+[package.metadata.cargo-machete]
+ignored = ["slint", "slint-build"]
