@@ -3643,7 +3643,10 @@ export component MailReadingPane inherits FocusScope {
                                                     }
                                                 }
                                                 key-pressed(event) => {
-                                                    if event.text == Key.Return || event.text == " " { EmailReader.open-link(link.url, link.text); return accept; }
+                                                    if event.text == Key.Return || event.text == " " {
+                                                        if !event.repeat { EmailReader.open-link(link.url, link.text); }
+                                                        return accept;
+                                                    }
                                                     reject
                                                 }
                                                 Rectangle {
@@ -3802,6 +3805,7 @@ export component MailReadingPane inherits FocusScope {
                                             reader-focus := FocusVisibleScope {
                                                 visible: EmailReader.reader-mode;
                                                 enabled: root.has_selected && EmailReader.reader-mode;
+                                                scrolls: true;
                                                 focus-on-tab-navigation: true;
                                                 accessible-role: text;
                                                 accessible-label: root.selected_plain_text;

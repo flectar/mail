@@ -492,7 +492,8 @@ component PopupMenuList inherits FocusScope {
             return accept;
         }
         if event.text == Key.Return || event.text == Key.Space {
-            root.choose(root.highlighted, true);
+            // The key that opened another page of the menu chooses nothing there.
+            if !event.repeat { root.choose(root.highlighted, true); }
             return accept;
         }
         if event.text == Key.RightArrow && root.shown(root.highlighted) && root.entry-at(root.highlighted).submenu != "" {

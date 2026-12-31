@@ -430,6 +430,12 @@ the frame in one go, so a handler came too late to see what had the focus. A
 window that is resized from a change handler, or while its properties are
 evaluated, leaves the handlers for the next round, and none runs inside itself.
 
+`0077-a-held-key-stays-where-it-was-pressed.patch` drops the repeats of a held
+key where the focus came while it was down. A dialog, a form or a menu that a
+key opens got them as its first letters or its first choice. Only Return, Space
+and what types in a text input stop. Tab, the arrows and Backspace go on, and so
+do letters in a list, whose rows take the focus one after the other.
+
 `0078-undo-behind-the-end-of-a-password.patch` puts the cursor where the text
 changed as an edit is undone or redone. It went to where it was before the edit,
 which is behind the end of the text after a selection was typed over, and a
@@ -480,8 +486,9 @@ and which part of it shows, lets a list on iOS give at its top, taps nothing
 with a finger that stops a list, takes a swipe by the finger's own times, asks
 the application where the text is that it draws itself, places each end of a
 selection beside its own letter, pastes a line without its line break and a
-password without any, keeps the cursor in the text as an edit is undone, ends
-Redo with a new edit, asks the
+password without any, keeps a held key from what gets the focus meanwhile,
+keeps the cursor in the text as an edit is undone, ends Redo with a new edit,
+asks the
 font for emoji first for an emoji and glides after a touchpad as other apps do
 (the times of patch 0032 can go before that, once a release has slint#15678 and
 its winit backend passes the time, which master doesn't yet, and GTK's measure

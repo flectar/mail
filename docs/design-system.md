@@ -644,6 +644,10 @@ faces draw the focus in their own shape, a pill or a circle, says so with
 `ControlMetrics.faces-draw-focus`, and `Button`, `IconButton` and `Select`
 then leave the ring out.
 
+One press of Return or Space presses a control once, however long the key is
+held. A control on `FocusVisibleScope` gets that from it, and one with a plain
+`FocusScope` checks `event.repeat` itself. Arrows, paging and Delete go on.
+
 Where each use of a control can bring its own colors, such as an icon button's
 hover fill or a sidebar's selected row, the control works out the color for the
 state it's in and hands the face that one `fill`.
