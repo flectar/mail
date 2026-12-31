@@ -4,6 +4,7 @@
 //! and stays the source of all that changes. What doesn't come this way
 //! comes from the API as before.
 
+use super::day::Day;
 use super::prefetch::Walk;
 use super::{
     HydratedBody, PartSpec, Parts, SyncCtx, collect_part_specs, hydrate_parts, is_text_body_type,
@@ -23,10 +24,6 @@ pub(super) const GROUP: usize = 100;
 /// About how many bytes of texts one answer brings, or of whole messages.
 const TEXTS: u64 = 1024 * 1024;
 const WHOLE: u64 = 4 * 1024 * 1024;
-/// What it brings of a day. Google locks an account's IMAP at 2,500 MB,
-/// together with the user's other apps. The trial doesn't keep the count
-/// across restarts.
-const DAY: u64 = 500 * 1000 * 1000;
 
 /// Which of it the trial does, by `FLECTAR_TRIAL_GMAIL_IMAP`: `texts`,
 /// `all` for the headers too, or nothing.
@@ -43,7 +40,7 @@ pub(super) struct AllMail {
     session: Session,
     /// The UID of each message, by its id.
     uids: Vec<(u64, u32)>,
-    bytes: u64,
+    day: Day,
 }
 
 struct Asked {
@@ -55,6 +52,9 @@ struct Asked {
 
 impl AllMail {
     pub(super) async fn open(ctx: &SyncCtx, config: &AccountConfig) -> Result<Self> {
+        let day = Day::of(ctx, config.id);
+        // The answers to the sign-in and the list of folders.
+        let _greeting = day.take(32 * 1024).await?;
         let mut session = super::idle::sign_in(ctx, config, super::idle::GMAIL).await?;
         let uids = async {
             let folders = imap::list_folders(&mut session).await?;
@@ -62,8 +62,11 @@ impl AllMail {
                 .iter()
                 .find(|folder| folder.attributes.iter().any(|kind| is_all(kind)))
                 .ok_or_else(|| CoreError::NotFound("the folder of all mail".into()))?;
-            imap::examine(&mut session, &all.name).await?;
-            gimap::message_ids(&mut session).await
+            let messages = gimap::examine(&mut session, &all.name).await?;
+            let taken = day.take(64 * u64::from(messages)).await?;
+            let uids = gimap::message_ids(&mut session).await?;
+            taken.came(55 * uids.len() as u64).await?;
+            Ok(uids)
         }
         .await;
         match uids {
@@ -73,12 +76,7 @@ impl AllMail {
                     messages = uids.len(),
                     "all mail open"
                 );
-                let bytes = uids.len() as u64 * 55;
-                Ok(Self {
-                    session,
-                    uids,
-                    bytes,
-                })
+                Ok(Self { session, uids, day })
             }
             Err(error) => {
                 imap::hang_up(&mut session).await;
@@ -88,12 +86,8 @@ impl AllMail {
     }
 
     pub(super) async fn close(self) {
-        tracing::info!(bytes = self.bytes, "all mail closed");
+        tracing::info!("all mail closed");
         imap::logout(self.session).await;
-    }
-
-    pub(super) fn day_is_over(&self) -> bool {
-        self.bytes >= DAY
     }
 
     fn uid(&self, id: &str) -> Option<u32> {
@@ -114,8 +108,11 @@ impl AllMail {
     ) -> Result<HashMap<String, Value>> {
         let uids: Vec<u32> = ids.iter().filter_map(|id| self.uid(id)).collect();
         let mut found = HashMap::new();
-        for (_, mut message) in gimap::metadata(&mut self.session, &uids, names).await? {
-            self.bytes += message.to_string().len() as u64;
+        let taken = self.day.take(4 * 1024 * uids.len() as u64).await?;
+        let messages = gimap::metadata(&mut self.session, &uids, names).await?;
+        let sizes = messages.iter().map(|(_, one)| one.to_string().len() as u64);
+        taken.came(sizes.sum()).await?;
+        for (_, mut message) in messages {
             let mut label_ids = Vec::new();
             let mut unknown = false;
             for name in message["labels"].as_array().into_iter().flatten() {
@@ -162,11 +159,16 @@ impl AllMail {
         let uids: Vec<u32> = asked.keys().copied().collect();
         let mut whole = Vec::new();
         let mut groups = BTreeMap::<Vec<PartLocation>, Vec<Asked>>::new();
-        for (uid, resource) in gimap::parts(&mut self.session, &uids).await? {
+        let taken = self.day.take(2 * 1024 * uids.len() as u64).await?;
+        let resources = gimap::parts(&mut self.session, &uids).await?;
+        let sizes = resources
+            .iter()
+            .map(|(_, one)| one.to_string().len() as u64);
+        taken.came(sizes.sum()).await?;
+        for (uid, resource) in resources {
             let Some((message, known)) = asked.remove(&uid) else {
                 continue;
             };
-            self.bytes += 600;
             let payload = &resource["payload"];
             let original = known.repaired || known.broken_header || shows_messages(payload);
             let mut specs = Vec::new();
@@ -191,13 +193,20 @@ impl AllMail {
                 let bytes: u64 = batch.iter().map(|one| encoded(&one.resource, &parts)).sum();
                 let _memory = reserve_background_body_bytes(bytes).await;
                 let uids: Vec<u32> = batch.iter().map(|one| one.uid).collect();
-                let mut fetched: HashMap<u32, _> =
-                    imap::fetch_content_sections_batch(&mut self.session, &uids, &parts)
-                        .await?
-                        .into_iter()
-                        .map(|message| (message.uid, message.sections))
-                        .collect();
-                self.bytes += bytes + 100 * uids.len() as u64;
+                // Each part comes with its own header.
+                let headers = (1024 * uids.len() * (parts.len() + 1)) as u64;
+                let taken = self.day.take(bytes + headers).await?;
+                let messages =
+                    imap::fetch_content_sections_batch(&mut self.session, &uids, &parts).await?;
+                let sections = messages.iter().flat_map(|message| &message.sections);
+                let came: usize = sections
+                    .map(|section| section.mime_header.len() + section.body.len() + 100)
+                    .sum();
+                taken.came(came as u64).await?;
+                let mut fetched: HashMap<u32, _> = messages
+                    .into_iter()
+                    .map(|message| (message.uid, message.sections))
+                    .collect();
                 let mut came = Vec::with_capacity(batch.len());
                 for one in batch {
                     let sections = fetched.remove(&one.uid).unwrap_or_default();
@@ -217,12 +226,14 @@ impl AllMail {
             let _memory = reserve_background_body_bytes(bytes).await;
             let uids: Vec<u32> = batch.iter().map(|one| one.uid).collect();
             let set = imap::normalized_uid_set(&uids)?;
+            let taken = self.day.take(bytes + 1024 * uids.len() as u64).await?;
             let mut fetched: HashMap<u32, Vec<u8>> =
                 imap::fetch_full_batch(&mut self.session, &set)
                     .await?
                     .into_iter()
                     .collect();
-            self.bytes += bytes;
+            let sizes = fetched.values().map(|raw| raw.len() as u64 + 100);
+            taken.came(sizes.sum()).await?;
             let mut came = Vec::with_capacity(batch.len());
             for one in batch {
                 let Some(raw) = fetched.remove(&one.uid) else {

@@ -37,6 +37,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 mod all_mail;
 mod changes;
+mod day;
 mod filing;
 mod history;
 mod idle;
@@ -281,11 +282,7 @@ impl GmailApi {
             Err(error) => Err(error),
         };
         match found {
-            Ok(found) if !all.day_is_over() => found,
-            Ok(found) => {
-                *from = PagesFrom::Api;
-                found
-            }
+            Ok(found) => found,
             Err(error) => {
                 tracing::info!(%error, "Gmail's IMAP ended, the API goes on");
                 *from = PagesFrom::Api;

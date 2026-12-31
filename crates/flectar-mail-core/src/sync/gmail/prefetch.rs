@@ -250,7 +250,7 @@ async fn from_all_mail(
     let mut all = AllMail::open(ctx, config).await?;
     let mut left = HashSet::new();
     let mut result = Ok(());
-    while wanted(ctx, settings) && !all.day_is_over() {
+    while wanted(ctx, settings) {
         let limit = all_mail::GROUP + left.len();
         let read = ctx
             .db

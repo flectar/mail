@@ -3,12 +3,22 @@
 //! (<https://developers.google.com/workspace/gmail/imap/imap-extensions>).
 
 use super::{
-    CONTENT_TIMEOUT, Session, fetched_header, normalized_uid_set, selective_fetch, with_deadline,
+    CONTENT_TIMEOUT, METADATA_TIMEOUT, Session, command_error, fetched_header, normalized_uid_set,
+    selective_fetch, with_deadline,
 };
 use crate::error::Result;
 use crate::mime::as_gmail;
 use async_imap::imap_proto::AttributeValue;
 use serde_json::{Value, json};
+
+/// Opens `folder` to read only, and says how many messages it has.
+pub(crate) async fn examine(session: &mut Session, folder: &str) -> Result<u32> {
+    let examine = async {
+        let opened = session.examine(folder).await;
+        opened.map(|opened| opened.exists).map_err(command_error)
+    };
+    with_deadline("EXAMINE", METADATA_TIMEOUT, examine).await
+}
 
 /// The API's id of each message in the open mailbox, as a number, with its
 /// UID, by id.
