@@ -271,7 +271,8 @@ pub(crate) fn data_address(request: &Request) -> &str {
 }
 
 impl NetProvider for LimitedImageProvider {
-    fn fetch(&self, document_id: usize, request: Request, handler: Box<dyn NetHandler>) {
+    fn fetch(&self, document_id: usize, mut request: Request, handler: Box<dyn NetHandler>) {
+        let decoded_width = blitz_dom::net::take_decoded_width(&mut request);
         let embedded = request.url.scheme() == "data";
         let permitted = (embedded
             && request
@@ -393,8 +394,8 @@ impl NetProvider for LimitedImageProvider {
                         bytes.len()
                     );
                 }
-                let image_work = match validated_image_work(&bytes) {
-                    Ok(work) => work,
+                let image_pixels = match validated_image_work(&bytes) {
+                    Ok(pixels) => pixels,
                     Err(ImageRejection::Limited) => {
                         record(
                             &ledger,
@@ -410,18 +411,10 @@ impl NetProvider for LimitedImageProvider {
                 // The byte permit is acquired before the image decoder can
                 // allocate pixels. A cancelled waiter releases its slot; once
                 // spawned, the blocking worker owns both permits until done.
-                let Some(decode_permit) = scheduler
-                    .acquire_decode_bytes(image_work.estimated_bytes)
-                    .await
-                else {
-                    record(
-                        &ledger,
-                        document_id,
-                        request.url.as_str(),
-                        ResourceState::Limited,
-                    );
-                    waker.wake(document_id);
-                    return None;
+                // Reading only the size of an image waits for no other.
+                let decode_permit = match decode_bytes(&bytes, decoded_width) {
+                    0 => None,
+                    needed => Some(scheduler.acquire_decode_bytes(needed).await?),
                 };
                 let signal = request.signal.clone();
                 let url = request.url.to_string();
@@ -437,12 +430,7 @@ impl NetProvider for LimitedImageProvider {
                         return;
                     }
                     if again
-                        || reserve_image(
-                            &budgets,
-                            document_id,
-                            bytes.len() as u64,
-                            image_work.pixels,
-                        )
+                        || reserve_image(&budgets, document_id, bytes.len() as u64, image_pixels)
                     {
                         let decoded =
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -798,13 +786,24 @@ fn composer_shows(bytes: &[u8]) -> bool {
             })
 }
 
-#[derive(Clone, Copy)]
-struct ImageWorkEstimate {
-    pixels: u64,
-    estimated_bytes: u64,
+/// How much memory it takes to decode an image `width` pixels wide, in bytes.
+/// A width of 0 stands for one whose size is read first, which takes none
+/// unless it's small. What the limits admit may always be decoded, alone if
+/// it's that large.
+fn decode_bytes(bytes: &[u8], width: Option<u32>) -> u64 {
+    let mut limits = image_decode_limits();
+    let size_first = width == Some(0);
+    if let Some(width) = width.filter(|width| *width > 0) {
+        limits.target_dimension = width.min(limits.target_dimension);
+    }
+    match limits.working_bytes(bytes, size_first) {
+        0 => 0,
+        needed => (needed + bytes.len() as u64).min(scheduler::DECODE_BUDGET_BYTES),
+    }
 }
 
-fn validated_image_work(bytes: &[u8]) -> Result<ImageWorkEstimate, ImageRejection> {
+/// How many pixels an image keeps, if it's within the limits.
+fn validated_image_work(bytes: &[u8]) -> Result<u64, ImageRejection> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|_| ImageRejection::Failed)?;
@@ -838,34 +837,7 @@ fn validated_image_work(bytes: &[u8]) -> Result<ImageWorkEstimate, ImageRejectio
     // pixels discarded by downsampling.
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let target = image_decode_limits().target_size_oriented((width, height), orientation);
-    let retained_pixels = u64::from(target.0) * u64::from(target.1);
-    // The decoder may hold its source buffer, a resize intermediate,
-    // and RGBA output at once. Charge two RGBA buffers at both source
-    // and target sizes, plus the compressed input. For large JPEGs, IDCT
-    // scaling bounds the working allocation; the general cap also covers
-    // fallbacks. A PNG reduced row by row never has a source buffer, only
-    // the reduced image and its copy in strips.
-    let source_pixels = if in_rows && target != (width, height) {
-        0
-    } else if is_jpeg {
-        pixels.min(MAX_IMAGE_PIXELS)
-    } else {
-        pixels
-    };
-    let estimated_bytes = source_pixels
-        .checked_add(retained_pixels)
-        .and_then(|total| total.checked_mul(8))
-        .and_then(|total| total.checked_add(u64::try_from(bytes.len()).ok()?))
-        .ok_or(ImageRejection::Limited)?;
-    Ok(ImageWorkEstimate {
-        pixels: retained_pixels,
-        estimated_bytes,
-    })
-}
-
-#[cfg(test)]
-fn validated_pixel_count(bytes: &[u8]) -> Option<u64> {
-    validated_image_work(bytes).ok().map(|work| work.pixels)
+    Ok(u64::from(target.0) * u64::from(target.1))
 }
 
 fn reserve_request(
@@ -1120,14 +1092,10 @@ mod tests {
                 image::RgbImage::new(width, height)
                     .write_to(&mut bytes, format)
                     .unwrap();
-                let budget = validated_pixel_count(bytes.get_ref()).unwrap();
-                let work = validated_image_work(bytes.get_ref()).unwrap();
+                let budget = validated_image_work(bytes.get_ref()).unwrap();
                 let source_bytes = u64::from(width) * u64::from(height) * 4;
-                let retained_bytes = work.pixels * 4;
-                assert!(
-                    work.estimated_bytes
-                        >= source_bytes + retained_bytes + bytes.get_ref().len() as u64
-                );
+                let needed = decode_bytes(bytes.get_ref(), None);
+                assert!(needed >= source_bytes + budget * 4 + bytes.get_ref().len() as u64);
                 let decoded = image_decode_limits().decode(bytes.get_ref()).unwrap();
                 let retained = u64::from(decoded.pixel_width) * u64::from(decoded.pixel_height);
                 assert!(
@@ -1146,16 +1114,55 @@ mod tests {
             .write_to(&mut bytes, image::ImageFormat::Jpeg)
             .unwrap();
 
-        let budget = validated_pixel_count(bytes.get_ref())
+        let budget = validated_image_work(bytes.get_ref())
             .expect("a common 12 MP phone JPEG should fit the bounded JPEG path");
-        let work = validated_image_work(bytes.get_ref()).unwrap();
-        assert!(work.estimated_bytes <= 128 * 1024 * 1024);
         let decoded = image_decode_limits().decode(bytes.get_ref()).unwrap();
 
         assert!(decoded.pixel_width <= MAX_DECODED_WIDTH);
         let retained = u64::from(decoded.pixel_width) * u64::from(decoded.pixel_height);
         assert!(retained <= MAX_DECODED_PIXELS);
         assert!(budget >= retained);
+    }
+
+    /// A decode counts for what it holds at the size it shows, and a photo
+    /// whose size is asked for first for nothing.
+    #[test]
+    fn a_photo_takes_as_much_of_the_budget_as_its_size_on_screen() {
+        let photo = |width, height| {
+            let mut bytes = Cursor::new(Vec::new());
+            image::RgbImage::new(width, height)
+                .write_to(&mut bytes, image::ImageFormat::Jpeg)
+                .unwrap();
+            bytes.into_inner()
+        };
+        let phone = photo(4032, 3024);
+        let file = phone.len() as u64;
+        assert_eq!(decode_bytes(&phone, Some(0)), 0);
+        // It comes at a quarter, as planes and as pixels.
+        let quarter = 1008 * 756 * 3;
+        assert_eq!(decode_bytes(&phone, Some(560)), 2 * quarter + file);
+
+        // A progressive one keeps two bytes for each of its samples as well,
+        // with its colors at half the size half as many.
+        let mut progressive = photo(3000, 2000);
+        let file = progressive.len() as u64;
+        let quarter = 750 * 500 * 3;
+        assert_eq!(decode_bytes(&progressive, Some(400)), 2 * quarter + file);
+        let frame = progressive.windows(2).position(|two| two == [0xFF, 0xC0]);
+        let frame = frame.unwrap();
+        progressive[frame + 1] = 0xC2;
+        for (sampling, samples) in [(0x11, 3000 * 2000 * 3), (0x22, 3008 * 2000 * 3 / 2)] {
+            progressive[frame + 11] = sampling;
+            let needed = decode_bytes(&progressive, Some(400));
+            assert_eq!(needed, 2 * samples + 2 * quarter + file);
+            assert!(needed * 2 < scheduler::DECODE_BUDGET_BYTES);
+        }
+
+        // A small one is decoded right away.
+        let small = photo(100, 100);
+        let pixels = 100 * 100 * 8 * 2;
+        assert_eq!(decode_bytes(&small, Some(0)), pixels + small.len() as u64);
+        assert_eq!(decode_bytes(b"no image", None), 0);
     }
 
     /// The same PNG with a header that says it is interlaced.
@@ -1178,18 +1185,17 @@ mod tests {
                 .write_to(&mut bytes, format)
                 .unwrap();
 
-            let work = validated_image_work(bytes.get_ref())
+            let pixels = validated_image_work(bytes.get_ref())
                 .expect("a tall PNG and a tall JPEG fit the limits");
-            assert!(work.pixels <= MAX_DECODED_PIXELS);
-            // The PNG is never held whole, the JPEG may be.
-            let source = match format {
+            assert!(pixels <= MAX_DECODED_PIXELS);
+            // The PNG is never held whole. The JPEG is, as half its width is
+            // less than it keeps, with a byte for each pixel.
+            let whole = match format {
                 image::ImageFormat::Png => 0,
-                _ => MAX_IMAGE_PIXELS,
+                _ => 1047 * 13_968,
             };
-            assert_eq!(
-                work.estimated_bytes,
-                (source + work.pixels) * 8 + bytes.get_ref().len() as u64
-            );
+            let needed = decode_bytes(bytes.get_ref(), None);
+            assert_eq!(needed, whole + pixels * 8 + bytes.get_ref().len() as u64);
 
             let decoded = image_decode_limits().decode(bytes.get_ref()).unwrap();
             assert_eq!((decoded.width, decoded.height), (1047, 13_968));
@@ -1208,7 +1214,7 @@ mod tests {
             );
             let retained = u64::from(decoded.pixel_width) * u64::from(decoded.pixel_height);
             assert!(retained <= MAX_DECODED_PIXELS);
-            assert!(work.pixels >= retained);
+            assert!(pixels >= retained);
         }
     }
 
@@ -1222,7 +1228,6 @@ mod tests {
             validated_image_work(gif.get_ref()).err(),
             Some(ImageRejection::Limited)
         );
-        assert!(validated_pixel_count(gif.get_ref()).is_none());
 
         // A PNG over the larger limits, and an interlaced one over the general ones.
         let png = |height| {
@@ -1246,9 +1251,8 @@ mod tests {
             validated_image_work(b"<html>error</html>").err(),
             Some(ImageRejection::Failed)
         );
-        assert!(validated_pixel_count(b"<html>error</html>").is_none());
         assert_eq!(
-            validated_pixel_count(&load_data_image(PIXEL).unwrap()),
+            validated_image_work(&load_data_image(PIXEL).unwrap()).ok(),
             Some(1)
         );
     }

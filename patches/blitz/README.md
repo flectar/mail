@@ -97,6 +97,7 @@ run only in such a build.
 | 0074 unhinted text on Apple | Glyphs aren't hinted on Apple's systems, which draw outlines as designed. The bytecode of Arial and Comic Sans left steps in their curves, and automatic hinting stretched Helvetica. Renderers put only hinted glyphs on whole pixel rows, so the painter does it for these. |
 | 0080 layouts after a measurement | A box that is only measured may lay out boxes inside it, as a line does for the baseline of an inline block and a table for its width. Those boxes then had places for the measured size, and a layout kept from before was taken as if they still fit. After a change of the reader's width, text in such a table stood on one line and made the message much wider. A kept layout is now marked as outdated when that happens, and done again. Measured sizes stay. Drop when `a_measured_table_keeps_its_cells_in_their_places` passes without it. |
 | 0081 large progressive JPEGs | On top of 0057. A progressive JPEG above `max_source_pixels` is decoded if the coefficients it keeps, counted from its frame header, need no more memory than three full components of that size. Most photos store their colors at half the size, so about 16 megapixels fit. Drop when `a_progressive_jpeg_is_limited_by_the_memory_it_needs` passes without it. |
+| 0082 images say how wide they are decoded | With `decode_images_as_shown`, a request for an image notes how wide it is decoded, or that only its size is read, and `ImageDecodeLimits::working_bytes` tells from the header how much memory that takes, with 0081's count of what the scans of a progressive JPEG keep. The app's provider counted a photo of 12 megapixels as decoded in full, so that no two fit into its budget. `take_decoded_width` takes the note off before a request goes anywhere. Local, tied to 0061. Drop it with that one. |
 | 0090 SVG images load nothing | An `<image>` inside an SVG loads nothing. usvg's default resolver reads any `href` as a file path, which reached local files, devices and network shares outside the reader's resource loader. |
 
 0002–0006 are not upstream yet, except 0004's float slot clamp and shrink-to-fit
@@ -105,7 +106,7 @@ which backports #1276's `table_needs_rebuild`, and 0005's clamped `<img>` edges,
 backport open upstream #1201. Upstream main adds `cellspacing` and
 `cellpadding` hints (#1366), which overlap 0003. 0007 backports upstream #1374
 and the `<link>` part of #1318; its `@import` change is local. 0008 backports
-upstream #1342, keeping beta.4's element transform, and open upstream #1372. 0009 to 0033, 0035 to 0044, 0047 to 0050, 0052 to 0066, 0070 to 0072, 0074, 0080 to 0081 and 0090 are local, and upstream main collects selection ranges as beta.4 does. 0034 backports upstream #1375 and #1449, 0045 backports #850, 0046 backports open upstream #1668, 0051 backports #1939 and 0067 backports #1975, whose offset for text inside a pixel is left out, as beta.4 has no field for it. Upstream main paints text shadows too (#984), which overlaps 0019. Drop the backported parts
+upstream #1342, keeping beta.4's element transform, and open upstream #1372. 0009 to 0033, 0035 to 0044, 0047 to 0050, 0052 to 0066, 0070 to 0072, 0074, 0080 to 0082 and 0090 are local, and upstream main collects selection ranges as beta.4 does. 0034 backports upstream #1375 and #1449, 0045 backports #850, 0046 backports open upstream #1668, 0051 backports #1939 and 0067 backports #1975, whose offset for text inside a pixel is left out, as beta.4 has no field for it. Upstream main paints text shadows too (#984), which overlaps 0019. Drop the backported parts
 when a release contains them.
 
 Copied text, find in the reader and accessible names leave out generated
@@ -190,9 +191,10 @@ boxes in padded lines, 0046's and 0047's layout parents of freed boxes,
 0051's marker positions and numbers, 0052's punctuation, line breaks and
 copied text, 0053's link hit areas, split highlights and RTL paragraph
 breaks, 0057's tall images read by rows and painted in strips, 0058's
-marks that end inside a cluster, 0060's layouts without spare room, 0067's
-and 0070's borders and collapsed borders at fractional scales and after a zoom,
-0071's hidden parts of a cell, and 0072's rows and cells with another display.
+marks that end inside a cluster, 0060's layouts without spare room, 0061's
+images decoded at the size they show, 0067's and 0070's borders and collapsed
+borders at fractional scales and after a zoom, 0071's hidden parts of a cell, and
+0072's rows and cells with another display.
 Application renderer tests cover float
 wrapping, selection, image invalidation, caching, backgrounds, emoji, and
 0048's body overflow.

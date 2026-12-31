@@ -70,4 +70,5 @@
 0074-unhinted-text-on-apple.patch
 0080-layouts-after-a-measurement.patch
 0081-large-progressive-jpegs.patch
+0082-images-say-how-wide-they-are-decoded.patch
 0090-svg-images-load-nothing.patch
