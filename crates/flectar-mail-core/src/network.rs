@@ -14,9 +14,11 @@ use crate::net::proxy::{
     self, AccountOverride, AccountProxy, AppProxy, Bypass, Manual, ManualProxy, Owner, ProxyError,
     ProxyKind, ProxyMode, ProxySettings,
 };
+use rusqlite::{Connection, params};
 use std::collections::HashMap;
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
+use tokio::sync::Notify;
 
 /// The keyring owner of the app's own secrets.
 const APP: i64 = 0;
@@ -49,6 +51,15 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 /// the user, which can last.
 const KEYRING_ANSWERS: Duration = Duration::from_millis(500);
 
+/// How long the keyring is left alone after it didn't give the password of a
+/// proxy, or delete one. It is asked again only when there is a reason to by
+/// then ([`ProxyChoices::wanted`]), not every time this has passed.
+const READ_AGAIN: Duration = Duration::from_secs(30);
+
+/// The keys in `app_settings` that say of a proxy's password in the keyring
+/// that it no longer counts: this, and the number of its owner.
+const FORGOTTEN: &str = "proxy.password.forgotten:";
+
 /// What is chosen apart from the others, and can be chosen anew while an
 /// earlier choice still waits for the keyring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -65,6 +76,12 @@ pub(crate) struct ProxyChoices {
     /// older choice never comes after a newer one.
     turn: tokio::sync::Mutex<()>,
     latest: std::sync::Mutex<HashMap<Choice, u64>>,
+    /// Held while a password goes into the keyring or one that no longer
+    /// counts is deleted there, so that the new one isn't deleted.
+    passwords: tokio::sync::Mutex<()>,
+    /// Told of a connection that takes a proxy whose password couldn't be read,
+    /// and of a password that no longer counts.
+    wanted: Arc<Notify>,
 }
 
 impl ProxyChoices {
@@ -91,6 +108,68 @@ pub enum ProxyPassword {
     Set(String),
     /// Forget the one saved.
     Remove,
+}
+
+/// Whether the password in the keyring no longer counts.
+fn is_forgotten(conn: &Connection, owner: i64) -> Result<bool> {
+    let key = format!("{FORGOTTEN}{owner}");
+    let mut noted = conn.prepare("SELECT 1 FROM app_settings WHERE key = ?1")?;
+    Ok(noted.exists([key])?)
+}
+
+/// The owners of passwords in the keyring that no longer count.
+fn forgotten_owners(conn: &mut Connection) -> Result<Vec<i64>> {
+    let mut noted = conn.prepare("SELECT key FROM app_settings WHERE key GLOB ?1")?;
+    let keys = noted.query_map([format!("{FORGOTTEN}*")], |row| row.get::<_, String>(0))?;
+    let keys = keys.collect::<rusqlite::Result<Vec<_>>>()?;
+    let owner = |key: &String| key.strip_prefix(FORGOTTEN)?.parse().ok();
+    Ok(keys.iter().filter_map(owner).collect())
+}
+
+/// Note that the password in the keyring no longer counts, or that it does.
+fn set_forgotten(conn: &Connection, owner: i64, forgotten: bool) -> Result<()> {
+    let key = format!("{FORGOTTEN}{owner}");
+    if forgotten {
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO NOTHING",
+            params![key, "1"],
+        )?;
+    } else {
+        conn.execute("DELETE FROM app_settings WHERE key = ?1", [key])?;
+    }
+    Ok(())
+}
+
+/// Whether this proxy signs in with a password.
+fn takes_password(manual: &ManualProxy) -> bool {
+    !manual.user.trim().is_empty()
+}
+
+/// Whether an account has a proxy of its own that signs in with a password.
+fn own_takes_password(proxy: &AccountProxy) -> bool {
+    matches!(proxy, AccountProxy::Own(manual) if takes_password(manual))
+}
+
+/// Whether `password` goes into the keyring for this proxy.
+fn goes_into_keyring(manual: &ManualProxy, password: &ProxyPassword) -> bool {
+    takes_password(manual) && matches!(password, ProxyPassword::Set(typed) if !typed.is_empty())
+}
+
+/// Note whether the password in the keyring counts for the proxy now stored,
+/// which `takes` one, as the one `before` did. `typed` says that one was just
+/// put there.
+fn note_password(
+    conn: &Connection,
+    owner: i64,
+    before: bool,
+    takes: bool,
+    typed: bool,
+) -> Result<()> {
+    match takes {
+        false if before || typed => set_forgotten(conn, owner, true),
+        true if typed => set_forgotten(conn, owner, false),
+        _ => Ok(()),
+    }
 }
 
 impl Core {
@@ -121,6 +200,8 @@ impl Core {
         let choices = self.proxy_choices.clone();
         let mode_choice = choices.choose(Choice::AppMode);
         let proxy_choice = choices.choose(Choice::AppProxy);
+        let typed = goes_into_keyring(&proxy.manual, &password);
+        let passwords = self.passwords_turn(typed).await;
         self.store_proxy_password(APP, &proxy.manual, password)
             .await?;
         // Saving asks to try the proxy now, even one that turned the sign-in
@@ -133,14 +214,19 @@ impl Core {
                 if choices.is_latest(Choice::AppMode, mode_choice) {
                     settings.proxy.mode = proxy.mode;
                 }
+                let before = takes_password(&settings.proxy.manual);
                 if choices.is_latest(Choice::AppProxy, proxy_choice) {
                     settings.proxy.manual = proxy.manual;
                 }
+                let takes = takes_password(&settings.proxy.manual);
+                note_password(&tx, APP, before, takes, typed)?;
                 repo::settings::set(&tx, &settings)?;
                 tx.commit()?;
                 Ok(())
             })
             .await?;
+        drop(passwords);
+        self.proxy_choices.wanted.notify_one();
         self.use_proxy(APP, true).await
     }
 
@@ -211,6 +297,75 @@ impl Core {
         Ok(())
     }
 
+    /// The turn to put a password in the keyring, for one that was `typed`.
+    async fn passwords_turn(&self, typed: bool) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        match typed {
+            true => Some(self.proxy_choices.passwords.lock().await),
+            false => None,
+        }
+    }
+
+    /// Read the passwords of proxies again that the keyring couldn't give, once
+    /// connections take those proxies, and delete the ones there that no longer
+    /// count. A deletion that failed waits for the next such connection, save or
+    /// launch. This never calls [`credentials::CredentialStore::ask_again`], so a
+    /// prompt that the user dismissed stays away.
+    pub(crate) async fn proxy_passwords_loop(&self) {
+        loop {
+            self.proxy_choices.wanted.notified().await;
+            let read = self.read_proxy_passwords_again().await;
+            let deleted = self.delete_forgotten_proxy_passwords().await;
+            if !(read && deleted) {
+                tokio::time::sleep(READ_AGAIN).await;
+            }
+        }
+    }
+
+    /// The window is up, so the keyring may ask: delete what an earlier launch
+    /// couldn't.
+    pub(crate) fn proxy_passwords_may_go(&self) {
+        self.proxy_choices.wanted.notify_one();
+    }
+
+    /// Whether all of them are known now.
+    async fn read_proxy_passwords_again(&self) -> bool {
+        for account_id in proxy::unread_passwords(&self.proxy_choices.wanted) {
+            let owner = account_id.unwrap_or(APP);
+            if let Err(error) = self.use_proxy(owner, true).await {
+                tracing::warn!(owner, %error, "could not use the proxy password");
+            }
+        }
+        proxy::unread_passwords(&self.proxy_choices.wanted).is_empty()
+    }
+
+    /// Whether none is left.
+    async fn delete_forgotten_proxy_passwords(&self) -> bool {
+        let owners = match self.db.read(forgotten_owners).await {
+            Ok(owners) => owners,
+            Err(error) => {
+                tracing::warn!(%error, "could not read which proxy passwords no longer count");
+                return false;
+            }
+        };
+        let mut all = true;
+        for owner in owners {
+            if let Err(error) = self.delete_forgotten_proxy_password(owner).await {
+                tracing::info!(owner, %error, "a proxy password that no longer counts stays for now");
+                all = false;
+            }
+        }
+        all
+    }
+
+    async fn delete_forgotten_proxy_password(&self, owner: i64) -> Result<()> {
+        let _passwords = self.proxy_choices.passwords.lock().await;
+        // Another one may have been saved meanwhile.
+        if self.db.read(move |conn| is_forgotten(conn, owner)).await? {
+            self.forget_proxy_password(owner).await?;
+        }
+        Ok(())
+    }
+
     /// Put what is stored for the app or an account in force. `known` is what
     /// the keyring said of a proxy's password. Returns the proxy whose password
     /// is still to be asked for.
@@ -253,14 +408,20 @@ impl Core {
         };
         let known = known.filter(|(of, _)| *of == manual);
         let answered = known.is_some();
+        // The next connection asks for it again.
+        let unread = matches!(&known, Some((_, Err(_)))) && !self.credentials.repeats_prompts();
         let password = known.and_then(|(_, password)| password.ok());
-        let unknown = password.is_none() && !manual.user.trim().is_empty();
+        let unknown = password.is_none() && takes_password(&manual);
         let next = Manual::new(&manual, password.flatten());
         match (owner, unknown) {
             (APP, true) => proxy::set_app_without_password(AppProxy::Manual(next)),
             (APP, false) => proxy::set_app(AppProxy::Manual(next)),
             (_, true) => proxy::set_account_without_password(owner, next),
             (_, false) => proxy::set_account(owner, Some(AccountOverride::Own(next))),
+        }
+        if unread {
+            let account_id = (owner != APP).then_some(owner);
+            proxy::password_unread(account_id, &self.proxy_choices.wanted);
         }
         Ok((unknown && !answered).then_some(manual))
     }
@@ -313,31 +474,33 @@ impl Core {
         let choices = self.proxy_choices.clone();
         let choice = choices.choose(Choice::Account(account_id));
         proxy::try_refused_proxies_again();
-        match &proxy {
-            AccountProxy::Own(manual) => {
-                self.store_proxy_password(account_id, manual, password)
-                    .await?;
-            }
-            // Its password has no use any more.
-            AccountProxy::App | AccountProxy::Direct => {
-                self.forget_proxy_password(account_id).await?;
-            }
+        let typed =
+            matches!(&proxy, AccountProxy::Own(manual) if goes_into_keyring(manual, &password));
+        let passwords = self.passwords_turn(typed).await;
+        if let AccountProxy::Own(manual) = &proxy {
+            self.store_proxy_password(account_id, manual, password)
+                .await?;
         }
         self.db
             .write(move |conn| {
-                // Another one was chosen while the keyring asked.
-                if !choices.is_latest(Choice::Account(account_id), choice) {
-                    return Ok(());
-                }
                 let tx = conn.transaction()?;
                 let mut config = repo::accounts::get_config(&tx, account_id)?
                     .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
-                config.settings.connection.proxy = proxy;
+                let stored = &mut config.settings.connection.proxy;
+                let before = own_takes_password(stored);
+                // Another one may have been chosen while the keyring asked.
+                if choices.is_latest(Choice::Account(account_id), choice) {
+                    *stored = proxy;
+                }
+                let takes = own_takes_password(stored);
+                note_password(&tx, account_id, before, takes, typed)?;
                 repo::accounts::set_settings(&tx, account_id, &config.settings)?;
                 tx.commit()?;
                 Ok(())
             })
             .await?;
+        drop(passwords);
+        self.proxy_choices.wanted.notify_one();
         self.use_proxy(account_id, true).await
     }
 
@@ -422,12 +585,22 @@ impl Core {
         choice: &AccountProxy,
     ) -> Result<()> {
         if let AccountProxy::Own(manual) = choice
-            && !manual.user.trim().is_empty()
+            && takes_password(manual)
         {
+            let _passwords = self.proxy_choices.passwords.lock().await;
             let kept = match self.saved_proxy_password(from).await {
                 Ok(Some(password)) => {
-                    self.store_proxy_password(to, manual, ProxyPassword::Set(password))
-                        .await
+                    let password = ProxyPassword::Set(password);
+                    match self.store_proxy_password(to, manual, password).await {
+                        // A removed account that had the number may have left
+                        // the note.
+                        Ok(()) => {
+                            self.db
+                                .write(move |conn| set_forgotten(conn, to, false))
+                                .await
+                        }
+                        refused => refused,
+                    }
                 }
                 Ok(None) => Ok(()),
                 Err(error) => Err(error),
@@ -454,13 +627,16 @@ impl Core {
                 (APP, settings.manual)
             }
         };
-        if !manual.user.trim().is_empty() {
+        if takes_password(&manual) {
             self.saved_proxy_password(owner).await?;
         }
         Ok(())
     }
 
     async fn saved_proxy_password(&self, owner: i64) -> Result<Option<String>> {
+        if self.db.read(move |conn| is_forgotten(conn, owner)).await? {
+            return Ok(None);
+        }
         match credentials::load_async(self.credentials.clone(), owner, Slot::ProxyPassword).await {
             Ok(password) if !password.is_empty() => Ok(Some(password)),
             Ok(_) => Ok(None),
@@ -477,9 +653,9 @@ impl Core {
         manual: &ManualProxy,
         password: ProxyPassword,
     ) -> Result<()> {
-        // A proxy without a user name takes no password.
-        if manual.user.trim().is_empty() {
-            return self.forget_proxy_password(owner).await;
+        // One that is there no longer counts then.
+        if !takes_password(manual) {
+            return Ok(());
         }
         match password {
             ProxyPassword::Keep => Ok(()),
@@ -507,13 +683,23 @@ impl Core {
     async fn forget_proxy_password(&self, owner: i64) -> Result<()> {
         match credentials::delete_async(self.credentials.clone(), owner, Slot::ProxyPassword).await
         {
-            Ok(()) => Ok(()),
             Err(CoreError::CredentialStoreUnavailable(message)) => {
-                Err(CoreError::CredentialStoreUnavailable(message))
+                return Err(CoreError::CredentialStoreUnavailable(message));
             }
-            // Nothing was saved.
-            Err(_) => Ok(()),
+            // Or nothing was saved.
+            Ok(()) | Err(CoreError::Auth(_)) => {}
+            // It may still be there, but it doesn't count.
+            Err(error) => {
+                tracing::warn!(owner, %error, "could not delete the proxy password");
+                return self
+                    .db
+                    .write(move |conn| set_forgotten(conn, owner, true))
+                    .await;
+            }
         }
+        self.db
+            .write(move |conn| set_forgotten(conn, owner, false))
+            .await
     }
 
     async fn account_config(&self, account_id: i64) -> Result<AccountConfig> {

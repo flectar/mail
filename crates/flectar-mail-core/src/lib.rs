@@ -2428,6 +2428,7 @@ impl Core {
                     core.nudge_card(None).await;
                 }
                 // The window is up by now, so the keyring may ask the user.
+                core.proxy_passwords_may_go();
                 if let Err(error) = core.finish_removals().await {
                     tracing::warn!(%error, "could not read what is left of removed accounts");
                 }
@@ -2527,6 +2528,12 @@ impl Core {
         {
             let c = core.clone();
             tokio::spawn(async move { c.shared_mailboxes_loop().await });
+        }
+
+        // Passwords of proxies that the keyring couldn't give at first.
+        {
+            let c = core.clone();
+            tokio::spawn(async move { c.proxy_passwords_loop().await });
         }
 
         // Copies and moves of mail to other accounts, including those a
