@@ -9866,6 +9866,56 @@ mod catch_up_tests {
         assert_eq!(sync.remote().asked[2], ["b"]);
     }
 
+    /// A label is deleted between two pages of a full sync, while a move to it
+    /// waits. Its mail is back in the Inbox before the next page, and doesn't
+    /// wait for the page that lists it.
+    #[tokio::test]
+    async fn mail_of_a_deleted_label_is_read_between_the_pages_of_a_full_sync() {
+        let sync = FullSync::after(&["a", "b", "moved"]).await;
+        let list = async |labels: &[(&str, &str)]| {
+            let labels = labels.iter().map(|(id, name)| GmailLabel {
+                id: (*id).into(),
+                name: (*name).into(),
+                kind: if id == name { "system" } else { "user" }.into(),
+                background_color: None,
+                text_color: None,
+                list_visibility: LabelListVisibility::Show,
+            });
+            store_labels(&sync.ctx, 1, labels.collect()).await.unwrap();
+        };
+        let system = [("INBOX", "INBOX"), ("SENT", "SENT"), ("SPAM", "SPAM")];
+        list(&[&system[..], &[("Label_1", "Work")]].concat()).await;
+        sync.expire().await;
+        *sync.remote() = Remote::with(&["a", "b", "moved"]);
+        sync.remote().pages = ["a", "b", "moved"].map(|thread| vec![thread.into()]).into();
+        assert_eq!(sync.pass().await.unwrap(), Reached::OlderMail);
+
+        let moved = sync.ctx.db.write(|conn| {
+            let work = "SELECT folder_id FROM gmail_labels WHERE provider_id = 'Label_1'";
+            let params = crate::models::ActionParams {
+                target_folder_id: Some(conn.query_row(work, [], |row| row.get(0))?),
+                ..Default::default()
+            };
+            let thread = repo::threads::by_gm_thrid(conn, 1, "moved")?.unwrap();
+            let kind = crate::models::ActionKind::Move;
+            crate::apply_thread_action(conn, thread, None, kind, Some(&params))
+        });
+        moved.await.unwrap();
+        list(&system).await;
+        let home = || {
+            sync.ctx.db.read(|conn| {
+                let home = "SELECT f.role FROM messages m JOIN folders f ON f.id = m.folder_id
+                            WHERE m.gm_msgid = 'm-moved'";
+                Ok(conn.query_row(home, [], |row| row.get::<_, String>(0))?)
+            })
+        };
+        assert_eq!(home().await.unwrap(), roles::ALL);
+        sync.remote().asked.clear();
+        assert_eq!(sync.pass().await.unwrap(), Reached::OlderMail);
+        assert_eq!(sync.remote().asked, [["moved"], ["b"]]);
+        assert_eq!(home().await.unwrap(), roles::INBOX);
+    }
+
     /// When the history expires between two pages, the full sync starts again
     /// from the first one.
     #[tokio::test]
