@@ -89,6 +89,7 @@ run only in such a build.
 | 0063 ask before styling again | `restyles_next` tells whether the next `resolve` styles anything again for more than a new scale. The reader's colors for a message are a style sheet of its own that follows from the message's styles, and had to be taken off and made again for every picture that arrived. A new scale only styles the elements again that have a border or an outline, whose widths Stylo rounds to device pixels, or everything where an `image-set()` may pick another image. A new device also still knows that styles use viewport units while none of them is worked out again. |
 | 0064 shared style attributes | Elements made by one mutator, as a message's are by the parser, share the parsed block of style attributes with the same text, as 0003's presentational hints share theirs. Newsletters repeat a few of them hundreds of times. The block is immutable, so a change of one element copies it first. |
 | 0065 small nodes | What few nodes have sits in a box that the others don't have: the boxes positioned against them, their anonymous blocks and their stacking context, and an element's `content` image. Of the 1,766 nodes of a newsletter two have any of it. An element's list of attributes takes the room of just their number, where a new list has room for four. |
+| 0066 cell padding in percent | A cell's padding in percent is taken from the table's width, which isn't part of the key of the cell's cached sizes, and the columns were measured with the width of the layout before. After the reader's width changed, tables kept columns and widths that differed from those of a message opened at that width. A nested table as wide as its content was too wide from the start. The sizes go when that width changes, and the columns are measured with no such padding, as browsers do. Local, on top of 0016. Drop when `percent_padding_in_a_cell_lays_out_alike_from_any_width` passes without it. |
 | 0082 images say how wide they are decoded | With `decode_images_as_shown`, a request for an image notes how wide it is decoded, or that only its size is read, and `ImageDecodeLimits::working_bytes` tells from the header how much memory that takes. The app's provider counted a photo of 12 megapixels as decoded in full, so that no two fit into its budget. `take_decoded_width` takes the note off before a request goes anywhere. Local, tied to 0061. Drop it with that one. |
 | 0090 SVG images load nothing | An `<image>` inside an SVG loads nothing. usvg's default resolver reads any `href` as a file path, which reached local files, devices and network shares outside the reader's resource loader. |
 
@@ -98,7 +99,7 @@ which backports #1276's `table_needs_rebuild`, and 0005's clamped `<img>` edges,
 backport open upstream #1201. Upstream main adds `cellspacing` and
 `cellpadding` hints (#1366), which overlap 0003. 0007 backports upstream #1374
 and the `<link>` part of #1318; its `@import` change is local. 0008 backports
-upstream #1342, keeping beta.4's element transform, and open upstream #1372. 0009 to 0033, 0035 to 0044, 0047 to 0050, 0052 to 0065 and 0090 are local, and upstream main collects selection ranges as beta.4 does. 0034 backports upstream #1375 and #0045 and 1449 backports #850, 0046 backports open upstream #0051 and 1668 backports #1939. Upstream main paints text shadows too (#984), which overlaps 0019. Drop the backported parts
+upstream #1342, keeping beta.4's element transform, and open upstream #1372. 0009 to 0033, 0035 to 0044, 0047 to 0050, 0052 to 0066, 0082 and 0090 are local, and upstream main collects selection ranges as beta.4 does. 0034 backports upstream #1375 and #1449, 0045 backports #850, 0046 backports open upstream #1668 and 0051 backports #1939. Upstream main paints text shadows too (#984), which overlaps 0019. Drop the backported parts
 when a release contains them.
 
 Copied text, find in the reader and accessible names leave out generated
@@ -183,9 +184,8 @@ boxes in padded lines, 0046's and 0047's layout parents of freed boxes,
 0051's marker positions and numbers, 0052's punctuation, line breaks and
 copied text, 0053's link hit areas, split highlights and RTL paragraph
 breaks, 0057's tall images read by rows and painted in strips, 0058's
-marks that end inside a cluster, and 0060's layouts without spare room.
-marks that end inside a cluster, and 0061's images decoded at the
-size they show.
+marks that end inside a cluster, 0060's layouts without spare room, and
+0061's images decoded at the size they show.
 Application renderer tests cover float
 wrapping, selection, image invalidation, caching, backgrounds, emoji, and
 0048's body overflow.

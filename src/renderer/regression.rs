@@ -4572,3 +4572,50 @@ fn a_tall_css_image_shows_all_of_it() {
     assert_eq!(seen.len(), 4500);
     assert_eq!(size_of(&r, "logo"), (300.0, 4500.0));
 }
+
+#[test]
+fn percent_padding_in_a_cell_lays_out_alike_from_any_width() {
+    const NESTED: &str = "<body><table width='600'><tr><td width='30%'>One <b>two</b> three</td><td><table><tr><td style='padding:5%'>Four five six seven eight nine ten</td></tr></table></td></tr></table></body>";
+    const WHOLE: &str = "<body><table width='100%'><tr><td style='padding:5%'>Four five six seven eight nine ten</td><td>Side</td></tr></table></body>";
+    fn boxes(r: &mut GpuEmailRenderer, width: u32) -> Vec<String> {
+        r.render_cpu_if_needed(width, 900, 1.0).unwrap();
+        let document = &r.email.as_ref().unwrap().document;
+        let nodes = document.query_selector_all("table, td").unwrap();
+        nodes
+            .iter()
+            .map(|&id| {
+                let node = document.get_node(id).unwrap();
+                let layout = node.final_layout();
+                let name = &node.element_data().unwrap().name.local;
+                format!("{name} {:?} {:?}", layout.location, layout.size)
+            })
+            .collect()
+    }
+    // A table as wide as its content doesn't count such padding, as in browsers.
+    let width = |html: &str| {
+        let mut r = renderer(html);
+        boxes(&mut r, 520);
+        let document = &r.email.as_ref().unwrap().document;
+        let cell = document.query_selector("table table td").unwrap().unwrap();
+        document.get_node(cell).unwrap().final_layout().size.width
+    };
+    assert_eq!(
+        width(NESTED),
+        width(&NESTED.replace("padding:5%", "padding:0"))
+    );
+    for html in [NESTED, WHOLE] {
+        for width in [520, 700] {
+            let opened = boxes(&mut renderer(html), width);
+            assert!(opened.len() > 2);
+            for other in [520, 700, width - 1, width + 1] {
+                let mut kept = renderer(html);
+                boxes(&mut kept, other);
+                assert_eq!(
+                    boxes(&mut kept, width),
+                    opened,
+                    "{other} to {width}: {html}"
+                );
+            }
+        }
+    }
+}
