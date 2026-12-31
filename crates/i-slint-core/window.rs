@@ -922,8 +922,14 @@ impl WindowInner {
         // Instantiation runs first so that ListView's ensure_updated_listview
         // sees the model property before any change handler can reset it.
         for _ in 0..10 {
+            let dirty = self.pinned_fields.as_ref().project_ref().instantiation_tracker.is_dirty();
             let mut changed = self.instantiate_changed_item_trees();
+            let built = changed;
             changed |= crate::properties::ChangeTracker::run_change_handlers_once();
+            if dirty || changed {
+                let after = self.pinned_fields.as_ref().project_ref().instantiation_tracker.is_dirty();
+                crate::gap_log(&std::format!("look: dirty {dirty}, built {built}, changed {changed}, dirty after {after}"));
+            }
             if !changed {
                 return;
             }
@@ -2316,6 +2322,7 @@ impl WindowInner {
             &dyn Fn(&mut dyn crate::item_rendering::ItemRenderer),
         ) -> T,
     ) -> Option<T> {
+        crate::gap_log("draw");
         crate::properties::evaluate_no_tracking(|| self.ensure_tree_instantiated());
         #[cfg(feature = "shared-parley")]
         if let Some(cache) = self.window_adapter().renderer().text_layout_cache() {

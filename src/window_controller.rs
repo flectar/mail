@@ -501,8 +501,10 @@ fn restore_view(app: &AppWindow) {
     use i_slint_core::input::FocusReason;
     let window = i_slint_core::window::WindowInner::from_pub(app.window());
     let outside = window.focus_item.borrow().clone();
+    i_slint_core::gap_log("restore: start");
     app.invoke_restore_view();
     instantiate(app);
+    i_slint_core::gap_log("restore: built");
     if let Some(item) = outside.upgrade() {
         // An activated window leaves the focus ring as it was, but gives the
         // keys to nothing that is scrolled out of sight.

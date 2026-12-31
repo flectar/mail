@@ -1963,6 +1963,7 @@ impl ModelChangeListener for AwayRow {
 /// and filter, are laid out.
 fn request_list_restore(app: &AppWindow, offset: f32, view: String) {
     let ui = app.global::<TabsUi>();
+    i_slint_core::gap_log(&format!("tabs ask for {offset}"));
     ui.set_list_restore(offset);
     ui.set_list_restore_view(view.into());
     ui.set_list_restore_request(ui.get_list_restore_request().wrapping_add(1));

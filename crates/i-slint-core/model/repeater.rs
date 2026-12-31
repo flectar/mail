@@ -1084,6 +1084,8 @@ impl<C: RepeatedItemTree + 'static> Repeater<C> {
             typed: &RepeaterTypedOps::<C> { init: &init, model: &model },
             instance_generation: data.project_ref().instance_generation,
         };
+        let (before, asked) = (layout_state.clone(), scroll_to_row.as_ref().map(|r| r.row));
+        let from = props.content_y_get_internal().get();
         let changed = update_visible_instances(
             &mut ops,
             &mut layout_state,
@@ -1093,6 +1095,10 @@ impl<C: RepeatedItemTree + 'static> Repeater<C> {
             listview_width,
             listview_height,
         );
+        if row_count >= 20 {
+            crate::gap_log(&std::format!("list {row_count} rows, height {}, asked {asked:?}, y {from} -> {}, bound {}, changed {changed}, {before:?} -> {layout_state:?}",
+                listview_height.get(), props.content_y_get_internal().get(), props.content_y_has_binding()));
+        }
         let settled = {
             let mut inner = data.inner.borrow_mut();
             let settled = inner.layout_state == layout_state;

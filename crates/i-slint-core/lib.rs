@@ -231,3 +231,12 @@ pub fn macos_bring_all_windows_to_front() {
 
 #[cfg(not(target_os = "macos"))]
 pub fn macos_bring_all_windows_to_front() {}
+
+#[doc(hidden)]
+pub fn gap_log(line: &str) {
+    use std::io::Write;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_millis());
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open("/tmp/gap.log") {
+        let _ = writeln!(file, "{} {line}", now % 10_000_000);
+    }
+}
