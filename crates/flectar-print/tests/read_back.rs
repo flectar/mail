@@ -387,3 +387,18 @@ fn a_box_leaves_no_line_on_the_page_beside_it() {
         }
     }
 }
+
+#[test]
+fn a_message_of_too_many_pages_is_refused() {
+    let mut document = laid_out("<body>Hello</body>", 720);
+    let mut part = [Part {
+        document: &mut document,
+        width: 720.0,
+        height: 1_060_000.0,
+    }];
+    // It isn't cut off, as nobody would see that some of it is missing.
+    assert_eq!(
+        flectar_print::write(&mut part, A4, || false),
+        Err(flectar_print::Unwritten::Failed("too many pages".into()))
+    );
+}

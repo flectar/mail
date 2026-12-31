@@ -64,17 +64,26 @@ impl Whole {
         }
     }
 
-    /// Where the pages of `height` start, and where the last one ends.
-    pub(crate) fn pages(&self, height: f32, bottom: f32) -> Vec<u32> {
+    /// Where the pages of `height` start, and where the last one ends. None once
+    /// it is `cancelled`.
+    pub(crate) fn pages(
+        &self,
+        height: f32,
+        bottom: f32,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<Vec<u32>> {
         let mut starts = vec![0];
         let mut start = 0.0;
         while bottom - start > height {
+            if cancelled() {
+                return None;
+            }
             // Always goes on, as a page is at least a pixel high.
             start = self.cut(start, height).floor().max(start + 1.0);
             starts.push(start as u32);
         }
         starts.push(bottom.ceil().max(start + 1.0) as u32);
-        starts
+        Some(starts)
     }
 
     /// The best cut on the page of `height` that starts at `start`.
@@ -93,8 +102,9 @@ impl Whole {
                     .map(|(top, _)| *top)
                     .reduce(f32::min);
                 match above {
-                    Some(top) => cut = top,
-                    None => return Some(cut).filter(|cut| *cut >= least),
+                    Some(top) if top >= least => cut = top,
+                    Some(_) => return None,
+                    None => return Some(cut),
                 }
             }
         };
@@ -166,6 +176,20 @@ mod tests {
     use blitz_html::HtmlDocument;
     use blitz_traits::shell::{ColorScheme, Viewport};
 
+    fn pages(whole: &Whole, height: f32, bottom: f32) -> Vec<u32> {
+        whole.pages(height, bottom, || false).unwrap()
+    }
+
+    #[test]
+    fn a_cancelled_message_is_not_cut_any_further() {
+        let asked = std::cell::Cell::new(0);
+        let cut = Whole::default().pages(100.0, 1000.0, || {
+            asked.set(asked.get() + 1);
+            asked.get() == 3
+        });
+        assert_eq!((cut, asked.get()), (None, 3));
+    }
+
     /// The first cut of a message on pages 305 pixels high.
     fn first_cut(body: &str) -> u32 {
         let style = "margin:0;font-size:16px;line-height:20px";
@@ -179,7 +203,7 @@ mod tests {
         document.resolve(0.0);
         let mut whole = Whole::default();
         whole.add(&document, 0.0, 1.0);
-        whole.pages(305.0, 600.0)[1]
+        pages(&whole, 305.0, 600.0)[1]
     }
 
     #[test]
@@ -218,13 +242,13 @@ mod tests {
             lines: lines(10, 30.0),
             ..Whole::default()
         };
-        assert_eq!(whole.pages(100.0, 300.0), [0, 90, 180, 270, 300]);
+        assert_eq!(pages(&whole, 100.0, 300.0), [0, 90, 180, 270, 300]);
     }
 
     #[test]
     fn a_short_message_is_one_page() {
-        assert_eq!(Whole::default().pages(100.0, 100.0), [0, 100]);
-        assert_eq!(Whole::default().pages(100.0, 0.0), [0, 1]);
+        assert_eq!(pages(&Whole::default(), 100.0, 100.0), [0, 100]);
+        assert_eq!(pages(&Whole::default(), 100.0, 0.0), [0, 1]);
     }
 
     #[test]
@@ -233,7 +257,7 @@ mod tests {
             pictures: vec![(40.0, 130.0)],
             ..Whole::default()
         };
-        assert_eq!(whole.pages(100.0, 200.0), [0, 40, 140, 200]);
+        assert_eq!(pages(&whole, 100.0, 200.0), [0, 40, 140, 200]);
     }
 
     #[test]
@@ -242,7 +266,7 @@ mod tests {
             pictures: vec![(0.0, 250.0)],
             ..Whole::default()
         };
-        assert_eq!(whole.pages(100.0, 250.0), [0, 100, 200, 250]);
+        assert_eq!(pages(&whole, 100.0, 250.0), [0, 100, 200, 250]);
     }
 
     #[test]
@@ -252,9 +276,9 @@ mod tests {
             cells: vec![(80.0, 120.0)],
             ..Whole::default()
         };
-        assert_eq!(whole.pages(100.0, 200.0), [0, 80, 180, 200]);
+        assert_eq!(pages(&whole, 100.0, 200.0), [0, 80, 180, 200]);
         whole.cells = vec![(20.0, 110.0)];
-        assert_eq!(whole.pages(100.0, 200.0), [0, 100, 200]);
+        assert_eq!(pages(&whole, 100.0, 200.0), [0, 100, 200]);
     }
 
     #[test]
@@ -263,6 +287,6 @@ mod tests {
             lines: vec![(70.0, 95.0), (90.0, 110.0)],
             ..Whole::default()
         };
-        assert_eq!(whole.pages(100.0, 150.0), [0, 70, 150]);
+        assert_eq!(pages(&whole, 100.0, 150.0), [0, 70, 150]);
     }
 }

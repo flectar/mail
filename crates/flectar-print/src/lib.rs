@@ -50,6 +50,10 @@ pub struct Part<'d> {
     pub height: f32,
 }
 
+/// The most pages of a message. More is an error, so that nobody takes a part
+/// of a message for all of it.
+const MOST_PAGES: f32 = 1000.0;
+
 /// `parts` below each other as a PDF, and its number of pages. The first one's
 /// width decides how large a CSS pixel is on the paper to break the pages.
 /// `cancelled` is asked before each page.
@@ -74,7 +78,13 @@ pub fn write(
         places.push((bottom, zoom));
         bottom += part.height * zoom;
     }
-    let mut pages = whole.pages(printed_height / scale, bottom);
+    let page_height = printed_height / scale;
+    if bottom.is_nan() || bottom > page_height * MOST_PAGES {
+        return Err(failed("too many pages"));
+    }
+    let mut pages = whole
+        .pages(page_height, bottom, &cancelled)
+        .ok_or(Unwritten::Cancelled)?;
 
     // `page` at the end of `pdf`, and whether there is anything to see on it.
     let mut draw = |pdf: &mut Document, resources: &mut Resources, page: &[u32]| {
