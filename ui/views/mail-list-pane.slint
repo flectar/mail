@@ -1181,16 +1181,19 @@ export component MailListPane inherits FocusScope {
         if !root.scroll-restorable() {
             return;
         }
-        if root.settles-request != TabsUi.list-restore-request || root.settles-rows != root.list_entries.length {
+        if root.settles-request != TabsUi.list-restore-request || root.settles-rows != root.list_entries.length
+            || root.settles-height != mail-list-scroll.visible-height {
             root.settles-request = TabsUi.list-restore-request;
             root.settles-rows = root.list_entries.length;
+            root.settles-height = mail-list-scroll.visible-height;
             root.settles-tries = 0;
             restore-settle.start();
             restore-settle.restart();
         }
-        // The height follows the mean of the rows laid out. A date header that
-        // just shows or just doesn't at the position changes it each time.
-        if root.settles-tries >= 2 { return; }
+        // Each try lays out other rows, whose mean height brings the next one
+        // closer. A list with several date headers needs up to five. A header
+        // that is just in view or just out of it would go on for ever.
+        if root.settles-tries >= 6 { return; }
         root.settles-tries += 1;
         root.apply-restored-scroll();
         // A far jump starts the list at the top of a row; the rest of the
@@ -1223,10 +1226,11 @@ export component MailListPane inherits FocusScope {
         }
     }
     private property <int> restore-request: TabsUi.list-restore-request;
-    // The request that the wait for its rows belongs to, the rows there were,
-    // and how often it was applied to them.
+    // The request that the wait for its rows belongs to, the rows and the
+    // height there were, and how often it was applied to them.
     private property <int> settles-request;
     private property <int> settles-rows;
+    private property <length> settles-height;
     private property <int> settles-tries;
     // Close to the top the offset can leave room above the first row, as in
     // `scroll-to-top`. From that row on, the offset is right.
