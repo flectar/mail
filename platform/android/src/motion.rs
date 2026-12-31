@@ -54,11 +54,11 @@ pub fn install(app: &slint::android::AndroidApp) -> Result<(), String> {
             false
         })
     });
-    flectar_mail::platform::configure_screen_sharing(|hidden| {
+    flectar_mail::platform::configure_screen_sharing(|hidden, keep| {
         ask(
             "hideFromScreenSharing",
-            "(Z)Z",
-            &[JValue::Bool(hidden.into())],
+            "(ZZ)Z",
+            &[JValue::Bool(hidden.into()), JValue::Bool(keep.into())],
         )
         .unwrap_or_else(|error| {
             tracing::warn!(%error, "could not switch screen sharing");

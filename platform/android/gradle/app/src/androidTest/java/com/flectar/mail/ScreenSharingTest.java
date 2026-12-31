@@ -97,11 +97,16 @@ public final class ScreenSharingTest {
         waitFor("the app on a screenshot", () -> !empty());
         assertFalse(secure(activity));
 
-        activity.hideFromScreenSharing(true);
+        activity.hideFromScreenSharing(true, true);
         assertTrue(kept.getBoolean(HIDDEN, false));
         waitFor("an empty screenshot", this::empty);
 
-        activity.hideFromScreenSharing(false);
+        // As after a launch that failed.
+        activity.hideFromScreenSharing(false, false);
+        waitFor("the app on a screenshot for now", () -> !empty());
+        assertTrue("the kept choice stays", kept.getBoolean(HIDDEN, false));
+
+        activity.hideFromScreenSharing(false, true);
         assertFalse(kept.getBoolean(HIDDEN, true));
         waitFor("the app on a screenshot again", () -> !empty());
     }

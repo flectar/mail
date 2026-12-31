@@ -5,8 +5,9 @@
 //! `WM_CREATE` on (src/window_chrome/windows.rs). Android has a flag for the
 //! activity's window, which the activity sets as it is made
 //! (FlectarActivity.java). Menus and dialogs are drawn inside these windows
-//! and so are covered with them. The other systems have nothing that works, so
-//! they don't get the switch.
+//! and so are covered with them. Macs, Linux, iPhones and iPads have nothing
+//! that works, so they don't get the switch. OpenHarmony has a privacy mode for
+//! a window (`setWindowPrivacyMode`), which isn't built yet.
 
 use crate::ui_message::UiMessage;
 use crate::{AppWindow, ScreenSharing};
@@ -49,15 +50,16 @@ pub(crate) fn prepare(saved: Option<bool>) {
     KNOWN.set(saved.is_some());
     // Android's activity has kept the choice itself.
     if saved.is_some() && offered() {
-        system::hide(HIDDEN.get());
+        system::hide(HIDDEN.get(), true);
     }
 }
 
 /// The launch failed, so the choice stays unknown and no mail shows. People
-/// send pictures of that screen when they ask for help.
+/// send pictures of that screen when they ask for help. The choice Android's
+/// activity keeps for the next start stays as it is.
 pub(crate) fn launch_failed() {
     if !KNOWN.get() && HIDDEN.replace(false) {
-        system::hide(false);
+        system::hide(false, false);
     }
 }
 
@@ -74,7 +76,7 @@ pub(crate) fn apply(app: &AppWindow, hidden: bool) {
     KNOWN.set(true);
     HIDDEN.set(hidden);
     app.global::<ScreenSharing>().set_hidden(hidden);
-    if offered() && !system::hide(hidden) && hidden {
+    if offered() && !system::hide(hidden, true) && hidden {
         window_refused();
     }
 }
@@ -83,10 +85,10 @@ pub(crate) fn apply(app: &AppWindow, hidden: bool) {
 /// the system refuses a window, none is hidden and the switch is off again.
 pub(crate) fn choose(app: &AppWindow, hidden: bool) -> bool {
     HIDDEN.set(hidden);
-    let holds = system::hide(hidden) || !hidden;
+    let holds = system::hide(hidden, true) || !hidden;
     if !holds {
         HIDDEN.set(false);
-        system::hide(false);
+        system::hide(false, true);
         crate::undo::warn(app, refused());
     }
     TOLD.set(false);
@@ -108,15 +110,16 @@ pub(crate) fn window_refused() {
     });
 }
 
-/// Hides the windows there are, or shows them again. Returns whether the
-/// system took it for each of them.
+/// Hides the windows there are, or shows them again, and has a system that
+/// keeps the choice for the next start keep it too. Returns whether the system
+/// took it for each window.
 mod system {
     #[cfg(not(all(test, desktop)))]
     pub(super) use crate::platform::hide_from_screen_sharing as hide;
 
     #[cfg(all(test, desktop))]
-    pub(super) fn hide(hidden: bool) -> bool {
-        super::tests::ASKED.with_borrow_mut(|asked| asked.push(hidden));
+    pub(super) fn hide(hidden: bool, keep: bool) -> bool {
+        super::tests::ASKED.with_borrow_mut(|asked| asked.push((hidden, keep)));
         !(hidden && super::tests::REFUSES.get())
     }
 }
@@ -130,8 +133,8 @@ mod tests {
     thread_local! {
         pub(super) static OFFERED: Cell<Option<bool>> = const { Cell::new(None) };
         pub(super) static REFUSES: Cell<bool> = const { Cell::new(false) };
-        /// What the system was asked for.
-        pub(super) static ASKED: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
+        /// What the system was asked for, and whether it was to keep that.
+        pub(super) static ASKED: RefCell<Vec<(bool, bool)>> = const { RefCell::new(Vec::new()) };
     }
 
     /// The app on a system that can hide windows.
@@ -195,7 +198,7 @@ mod tests {
         apply(&inbox.app, false);
         assert!(!hidden());
         assert!(!shown(&inbox.app));
-        assert_eq!(ASKED.take(), [false]);
+        assert_eq!(ASKED.take(), [(false, true)]);
     }
 
     #[test]
@@ -204,6 +207,7 @@ mod tests {
         prepare(None);
         launch_failed();
         assert!(!hidden());
+        assert_eq!(ASKED.take(), [(false, false)], "the kept choice stays");
         prepare(Some(true));
         launch_failed();
         assert!(hidden());
@@ -216,7 +220,7 @@ mod tests {
         assert!(hidden() && shown(&inbox.app));
         assert!(choose(&inbox.app, false));
         assert!(!hidden() && !shown(&inbox.app));
-        assert_eq!(ASKED.take(), [true, false]);
+        assert_eq!(ASKED.take(), [(true, true), (false, true)]);
         assert!(!told(&inbox.app));
     }
 
@@ -228,7 +232,8 @@ mod tests {
         inbox.app.global::<ScreenSharing>().set_hidden(true);
         assert!(!choose(&inbox.app, true));
         assert!(!hidden() && !shown(&inbox.app));
-        assert_eq!(ASKED.take(), [true, false], "hidden windows show again");
+        let asked = [(true, true), (false, true)];
+        assert_eq!(ASKED.take(), asked, "hidden windows show again");
         assert!(told(&inbox.app));
     }
 

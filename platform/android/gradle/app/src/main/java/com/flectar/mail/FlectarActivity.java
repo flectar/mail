@@ -225,9 +225,11 @@ public final class FlectarActivity extends NativeActivity {
      * Called from Rust for the Hide from screen sharing setting, which is
      * kept here too, as Rust reads its own after the window is there.
      */
-    public boolean hideFromScreenSharing(boolean hidden) {
-        getSharedPreferences(WINDOW_PREFERENCES, MODE_PRIVATE).edit()
-                .putBoolean(HIDDEN_FROM_SCREEN_SHARING, hidden).apply();
+    public boolean hideFromScreenSharing(boolean hidden, boolean keep) {
+        if (keep) {
+            getSharedPreferences(WINDOW_PREFERENCES, MODE_PRIVATE).edit()
+                    .putBoolean(HIDDEN_FROM_SCREEN_SHARING, hidden).apply();
+        }
         runOnUiThread(() -> setSecure(hidden));
         return true;
     }

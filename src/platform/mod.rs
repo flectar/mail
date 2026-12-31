@@ -104,17 +104,19 @@ pub(crate) fn system_language() -> Option<String> {
 pub(crate) const REACHES_GOOGLE: bool = cfg!(not(target_env = "ohos"));
 
 /// The system can keep a window out of screen sharing, recordings and
-/// screenshots. The others have nothing that works.
+/// screenshots. Macs, Linux, iPhones and iPads have nothing that works, and
+/// OpenHarmony's `setWindowPrivacyMode` isn't built yet.
 pub(crate) const HIDES_WINDOWS: bool = cfg!(any(target_os = "windows", target_os = "android"));
 
 /// Hides the app's windows from screen sharing, or shows them there again.
-/// Returns whether the system took it for each of them.
+/// `keep` has a system that keeps the choice for the next start keep it.
+/// Returns whether the system took it for each window.
 #[cfg(target_os = "windows")]
 #[cfg_attr(test, allow(unused_imports))]
 pub(crate) use crate::window_chrome::hide_from_screen_sharing;
 #[cfg(not(any(target_os = "windows", target_os = "android")))]
 #[cfg_attr(test, allow(dead_code))]
-pub(crate) fn hide_from_screen_sharing(_hidden: bool) -> bool {
+pub(crate) fn hide_from_screen_sharing(_hidden: bool, _keep: bool) -> bool {
     true
 }
 

@@ -50,10 +50,11 @@ pub(crate) fn main_window() -> Option<windows_sys::Win32::Foundation::HWND> {
 }
 
 /// Hide the app's windows from screen sharing, or show them there again.
-/// Returns whether Windows took it for each of them.
+/// Returns whether Windows took it for each of them. Windows keeps nothing for
+/// the next start.
 #[cfg(target_os = "windows")]
 #[cfg_attr(test, allow(dead_code))]
-pub(crate) fn hide_from_screen_sharing(hidden: bool) -> bool {
+pub(crate) fn hide_from_screen_sharing(hidden: bool, _keep: bool) -> bool {
     windows::hide_from_screen_sharing(hidden)
 }
 
