@@ -12,9 +12,10 @@
 //! minute, and a whole message costs 60 of them (see [`cost`]). The walk only
 //! spends what the account's other requests of that minute leave of
 //! [`cost::BACKGROUND_MINUTE`], so opening mail, sync and the app on the
-//! user's other devices keep the rest.
+//! user's other devices keep the rest. The bodies come in groups that are
+//! stored together, and the device rests between them.
 
-use super::{GMAIL_API, GmailApi, SyncCtx, cost, hydrate_at, store_hydrated_body};
+use super::{GMAIL_API, GmailApi, HydratedBody, SyncCtx, cost, hydrate_at, store_hydrated_bodies};
 use crate::db::repo::{self, messages::GmailQueued};
 use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
@@ -22,20 +23,32 @@ use crate::models::{AccountConfig, AccountSettings, DownloadPolicy, now_ms};
 use crate::sync::engine::{
     note_limit, record_content_failure_details, reserve_background_body_bytes,
 };
-use crate::sync::pacing::Backoff;
+use crate::sync::pacing::{AccountPace, Backoff};
 use crate::sync::rest::more_to_download;
 use crate::waiting::large_step;
+use futures::stream::{FuturesUnordered, StreamExt};
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
-/// Between two bodies, so they spread over the minute rather than go out
-/// together: 1.8 s.
+/// The time each body takes of the minute, so that a group's ends before the
+/// next one: 1.8 s.
 const SPACING: Duration = Duration::from_millis(
     60_000 * cost::MESSAGES_GET_CONTENT as u64 / cost::BACKGROUND_MINUTE as u64,
 );
-/// Bodies looked up at a time.
-const BATCH: i64 = 10;
+/// Bodies looked up at a time, which come together. Three such groups fit in
+/// what a minute has for them.
+const GROUP: usize = 11;
+/// How many of them come at a time.
+const PLACES: usize = 3;
+/// The largest message that comes beside others. With three of them that is
+/// no more memory than a large one takes on its own.
+const SHARE: i64 = 5 * 1024 * 1024;
+/// What came is stored before the end of its group from this many bytes on.
+const BYTES: usize = 1024 * 1024;
+/// How long a group waits until the minute has room for all of it. Then those
+/// come that there is room for.
+const PATIENCE: Duration = Duration::from_secs(60);
 /// How often to look for missing bodies while mail changes, or when the walk
 /// stopped and nothing woke it.
 const IDLE_INTERVAL: Duration = Duration::from_secs(60);
@@ -72,7 +85,6 @@ async fn run_at(
     // Waits after the walk stopped on something other than the quota.
     let mut failures = Backoff::default();
     let mut delay = IDLE_INTERVAL;
-    let mut last_sent: Option<Instant> = None;
     let mut writes = ctx.db.writes();
     // Set while no body is left to download: when the next that failed gets
     // another try, if one does.
@@ -124,41 +136,57 @@ async fn run_at(
             none_left = Some(retry_at);
             continue;
         }
+        // The account's own requests come first.
+        let fits = room(&pace, queue.len()).await;
+        let next_group = Instant::now() + SPACING * fits as u32;
         let mut walk = Walk::default();
-        for message in queue {
-            // The account's own requests come first: wait for the minute to
-            // leave room, and spread the bodies over it.
-            let room = pace.room_at(cost::MESSAGES_GET_CONTENT, cost::BACKGROUND_MINUTE);
-            let spaced = last_sent.map_or(room, |sent| room.max(sent + SPACING));
-            tokio::time::sleep_until(spaced).await;
-            if !wanted(&ctx, &settings_rx) || pace.paused().is_some() {
-                walk.stop = Some(Duration::ZERO);
-                break;
+        let mut rest = queue.into_iter().take(fits).peekable();
+        let mut downloads = FuturesUnordered::new();
+        let mut alone = false;
+        let mut came = Vec::new();
+        let mut bytes = 0;
+        loop {
+            while walk.stop.is_none()
+                && downloads.len() < PLACES
+                && let Some(next) = rest.peek()
+            {
+                let large = next.size > SHARE;
+                if !downloads.is_empty() && (alone || large) {
+                    break;
+                }
+                if !wanted(&ctx, &settings_rx) || pace.paused().is_some() {
+                    walk.stop = Some(Duration::ZERO);
+                    break;
+                }
+                alone = large;
+                if let Some(next) = rest.next() {
+                    downloads.push(fetch(&ctx, &config, &api, base, next));
+                }
             }
-            let _memory = reserve_background_body_bytes(message.size.max(0) as u64).await;
-            last_sent = Some(Instant::now());
-            match large_step(fetch(&ctx, &config, &api, base, &message.gm_msgid)).await {
-                Ok(thread_ids) => {
-                    walk.stored += 1;
-                    for thread_id in thread_ids {
-                        if !walk.touched.contains(&thread_id) {
-                            walk.touched.push(thread_id);
-                        }
+            let Some((message, fetched)) = downloads.next().await else {
+                break;
+            };
+            match fetched {
+                Ok(body) => {
+                    bytes += body.kept_bytes();
+                    came.push((message.gm_msgid, body));
+                    if bytes >= BYTES {
+                        bytes = 0;
+                        walk.store(&ctx, &config, std::mem::take(&mut came)).await;
                     }
                 }
                 Err(error) => match outcome(&error) {
+                    // Those under way still come, and no other starts.
                     Outcome::Limited => {
                         tracing::debug!(account_id, %error, "Gmail prefetch: asked to wait");
                         walk.stop = Some(
                             note_limit(&ctx, account_id, &error)
                                 .map_or(IDLE_INTERVAL, |pause| until(pause.until)),
                         );
-                        break;
                     }
                     Outcome::Later => {
                         tracing::debug!(account_id, %error, "Gmail prefetch: paused");
-                        walk.stop = Some(failures.after(&error).duration.max(IDLE_INTERVAL));
-                        break;
+                        walk.pause(failures.after(&error).duration);
                     }
                     Outcome::Skip => {
                         tracing::warn!(
@@ -173,14 +201,15 @@ async fn run_at(
                 },
             }
         }
+        drop(downloads);
+        walk.store(&ctx, &config, came).await;
+        if let Some(error) = walk.not_stored.take() {
+            tracing::warn!(account_id, %error, "Gmail prefetch: could not store bodies");
+            walk.pause(failures.after(&error).duration);
+        }
         // Each waits as a body that failed does, and comes when it's opened.
         if let Err(error) = record_content_failure_details(&ctx, walk.failed).await {
             tracing::warn!(account_id, %error, "Gmail prefetch: could not note failures");
-        }
-        if !walk.touched.is_empty() {
-            ctx.bus.emit(CoreEvent::MailUpdated {
-                thread_ids: walk.touched,
-            });
         }
         delay = match (walk.stop, walk.last_error) {
             (Some(wait), _) => wait,
@@ -189,24 +218,78 @@ async fn run_at(
             (None, Some(error)) if walk.stored == 0 => {
                 failures.after(&error).duration.max(IDLE_INTERVAL)
             }
-            // Bodies may still wait; the quota paces the next batch.
+            // Bodies may still wait.
             _ => {
                 failures.reset();
-                Duration::ZERO
+                until(next_group)
             }
         };
     }
 }
 
-/// One batch's walk: what it stored and why it stopped.
+/// One group's walk: what it stored and why it stopped.
 #[derive(Default)]
 struct Walk {
     stored: usize,
-    touched: Vec<i64>,
     failed: Vec<(i64, String)>,
     last_error: Option<CoreError>,
+    /// What went wrong with storing what came.
+    not_stored: Option<CoreError>,
     /// The walk stopped early, and the next looks this much later.
     stop: Option<Duration>,
+}
+
+impl Walk {
+    async fn store(
+        &mut self,
+        ctx: &SyncCtx,
+        config: &AccountConfig,
+        bodies: Vec<(String, HydratedBody)>,
+    ) {
+        if bodies.is_empty() {
+            return;
+        }
+        let count = bodies.len();
+        match large_step(store_hydrated_bodies(ctx, config, bodies)).await {
+            Ok((thread_ids, _)) => {
+                self.stored += count;
+                if !thread_ids.is_empty() {
+                    ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
+                }
+            }
+            Err(error) => self.not_stored = Some(error),
+        }
+    }
+
+    /// Stops for as long, unless it stopped already.
+    fn pause(&mut self, wait: Duration) {
+        self.stop.get_or_insert(wait.max(IDLE_INTERVAL));
+    }
+}
+
+/// Waits until the minute has room for `wanted` bodies beside what the
+/// account's other requests spent of it, and says for how many it has.
+async fn room(pace: &AccountPace, wanted: usize) -> usize {
+    let at = |bodies: usize| {
+        let units = cost::MESSAGES_GET_CONTENT * bodies as u32;
+        pace.room_at(units, cost::BACKGROUND_MINUTE)
+    };
+    let enough = Instant::now() + PATIENCE;
+    loop {
+        // The clock is read last: what has room now is told as of now.
+        let all = at(wanted);
+        let now = Instant::now();
+        if all <= now {
+            return wanted;
+        }
+        if now < enough {
+            tokio::time::sleep_until(all.min(enough)).await;
+        } else if let Some(some) = (1..wanted).rev().find(|some| at(*some) <= Instant::now()) {
+            return some;
+        } else {
+            tokio::time::sleep_until(at(1)).await;
+        }
+    }
 }
 
 /// Whether bodies download ahead of time now: the account's setting wants
@@ -228,21 +311,31 @@ fn queue(
     if signed_out {
         return Ok(Vec::new());
     }
-    repo::messages::gmail_body_download_queue(conn, account_id, since, MAX_MESSAGE_BYTES, BATCH)
+    repo::messages::gmail_body_download_queue(
+        conn,
+        account_id,
+        since,
+        MAX_MESSAGE_BYTES,
+        GROUP as i64,
+    )
 }
 
-/// Downloads a message whole and stores it as an open does, so a message
-/// with a forwarded message inside keeps its content (#455).
+/// Downloads a message whole as an open does, so a message with a forwarded
+/// message inside keeps its content (#455).
 async fn fetch(
     ctx: &SyncCtx,
     config: &AccountConfig,
     api: &GmailApi,
     base: &str,
-    gm_msgid: &str,
-) -> Result<Vec<i64>> {
-    let resource = api.message_full_at(base, gm_msgid).await?;
-    let body = hydrate_at(ctx, config, api, base, &resource, false).await?;
-    store_hydrated_body(ctx, config, gm_msgid.to_owned(), body).await
+    message: GmailQueued,
+) -> (GmailQueued, Result<HydratedBody>) {
+    let _memory = reserve_background_body_bytes(message.size.max(0) as u64).await;
+    let body = async {
+        let resource = api.message_full_at(base, &message.gm_msgid).await?;
+        hydrate_at(ctx, config, api, base, &resource, false).await
+    };
+    let body = body.await;
+    (message, body)
 }
 
 /// What a failed download means for the walk.
@@ -279,7 +372,7 @@ fn until(instant: Instant) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sync::gmail::search_tests::stand_in_answering;
+    use crate::sync::gmail::search_tests::{stand_in_answering, stand_in_holding};
     use crate::sync::gmail::tests::gmail_account;
     use serde_json::{Value, json};
     use std::sync::{Arc, Mutex};
@@ -316,11 +409,11 @@ mod tests {
     }
 
     #[test]
-    fn bodies_spread_over_a_minute_within_a_third_of_the_quota() {
+    fn bodies_take_a_third_of_the_quota() {
         assert_eq!(cost::BACKGROUND_MINUTE, 2_000);
         assert_eq!(SPACING, Duration::from_millis(1_800));
         // At most 33 bodies a minute, about 2,000 an hour.
-        assert_eq!(60_000 / SPACING.as_millis(), 33);
+        assert_eq!(60_000 / SPACING.as_millis(), 3 * GROUP as u128);
     }
 
     /// Gmail account 1 with its metadata in: `m3` in the Inbox, then `m2`
@@ -376,6 +469,15 @@ mod tests {
         })
     }
 
+    /// On a clock that runs, as the others here stand still between steps.
+    #[tokio::test]
+    async fn a_minute_with_room_is_not_waited_for() {
+        let pace = crate::sync::pacing::Pace::default().account(1);
+        pace.spend(cost::BACKGROUND_MINUTE / 2);
+        let found = tokio::time::timeout(Duration::from_secs(5), room(&pace, GROUP));
+        assert_eq!(found.await, Ok(GROUP));
+    }
+
     #[tokio::test]
     async fn the_walk_stores_bodies_inbox_first_and_counts_their_quota() {
         let (_dir, ctx, config) = queued_account().await;
@@ -408,12 +510,14 @@ mod tests {
         .await;
         walk.abort();
         assert!(stored.is_ok(), "no body was stored");
-        let targets: Vec<String> = requests
+        let mut targets: Vec<String> = requests
             .lock()
             .unwrap()
             .iter()
             .map(|(_, target, _)| target.clone())
             .collect();
+        // They were asked for together.
+        targets.sort_unstable_by(|one, other| other.cmp(one));
         assert_eq!(
             targets,
             [
@@ -513,7 +617,144 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(300)).await;
         walk.abort();
         assert!(paused.is_ok(), "the account didn't pause");
-        assert_eq!(requests.lock().unwrap().len(), 1);
+        assert_eq!(requests.lock().unwrap().len(), 3);
+    }
+
+    /// As many bodies as `room` says, for `minutes`, while the account's other
+    /// requests spend `others` units every five seconds. Returns how many came
+    /// when.
+    async fn groups(others: u32, minutes: u64) -> Vec<(Duration, usize)> {
+        let pace = crate::sync::pacing::Pace::default().account(1);
+        let began = Instant::now();
+        let ends = began + Duration::from_secs(60 * minutes);
+        let spend = {
+            let pace = Arc::clone(&pace);
+            async move {
+                while Instant::now() < ends {
+                    pace.spend(others);
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+            }
+        };
+        let walk = async {
+            let mut groups = Vec::new();
+            while Instant::now() < ends {
+                let fits = room(&pace, GROUP).await;
+                groups.push((began.elapsed(), fits));
+                for _ in 0..fits {
+                    pace.spend(cost::MESSAGES_GET_CONTENT);
+                }
+                // In no minute more than there is for it.
+                let share = cost::BACKGROUND_MINUTE;
+                assert!(pace.room_at(0, share) <= Instant::now());
+                tokio::time::sleep(SPACING * fits as u32).await;
+            }
+            groups
+        };
+        tokio::join!(walk, spend).0
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn three_groups_come_in_a_minute() {
+        let came = groups(0, 10).await;
+        assert!(came.iter().all(|(_, bodies)| *bodies == GROUP), "{came:?}");
+        assert!((30..=31).contains(&came.len()), "{came:?}");
+    }
+
+    /// 1,620 units a minute go to other requests, so a group never has room.
+    #[tokio::test(start_paused = true)]
+    async fn beside_many_other_requests_fewer_bodies_come() {
+        let mut came = groups(135, 10).await;
+        // They have it at the start.
+        came.retain(|(at, _)| at.as_secs() > 120);
+        assert!(came.iter().all(|(_, bodies)| *bodies < GROUP), "{came:?}");
+        let bodies: usize = came.iter().map(|(_, bodies)| bodies).sum();
+        assert!(bodies >= 20, "{came:?}");
+        // With no room at all, none comes.
+        let came = groups(cost::BACKGROUND_MINUTE / 10, 10).await;
+        assert!(came.len() <= 3, "{came:?}");
+    }
+
+    /// Fourteen messages: eleven come three at a time and are stored
+    /// together, the others later. One that is opened doesn't wait for them.
+    #[tokio::test]
+    async fn a_group_comes_three_at_a_time_and_is_stored_together() {
+        let (_dir, ctx, config) = queued_account().await;
+        ctx.db
+            .write(|conn| {
+                for id in 11..22 {
+                    conn.execute(
+                        "INSERT INTO messages (id, account_id, thread_id, folder_id, subject,
+                                               from_addr, date, body_state, gm_msgid, size)
+                         VALUES (?1, 1, 1, 1, 's', 'a@mail.example', 1000 + ?1, 'none',
+                                 'm' || ?1, 400)",
+                        [id],
+                    )?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        // The three newest get their answers once all of them were asked for.
+        let first = Arc::new(tokio::sync::Barrier::new(3));
+        let (origin, requests) = stand_in_holding(
+            |(_, target, _)| {
+                let id = target.trim_start_matches("/gmail/v1/users/me/messages/");
+                let id = id.split('?').next().unwrap();
+                (200, "application/json".into(), full(id).to_string())
+            },
+            move |target| {
+                let newest = ["/m21?", "/m20?", "/m19?"];
+                let is_one = newest.iter().any(|id| target.contains(id));
+                is_one.then(|| Arc::clone(&first))
+            },
+        )
+        .await;
+        let mut events = ctx.bus.subscribe();
+        let (_settings_tx, settings_rx) = watch::channel(config.settings.clone());
+        let (nudge, nudges) = mpsc::channel(1);
+        let base = format!("{origin}/gmail/v1/users/me");
+        let walk = tokio::spawn({
+            let (ctx, config, base) = (ctx.clone(), config.clone(), base.clone());
+            async move { run_at(ctx, config, settings_rx, nudges, &base).await }
+        });
+        nudge.send(()).await.unwrap();
+        let mut updates = 0;
+        let here = async |what: &'static str| {
+            let count = ctx.db.read(move |conn| {
+                let sql = format!("SELECT COUNT(*) FROM messages WHERE body_state = '{what}'");
+                Ok(conn.query_row(&sql, [], |row| row.get::<_, i64>(0))?)
+            });
+            count.await.unwrap()
+        };
+        let stored = async {
+            while updates == 0 {
+                let event = events.recv().await.unwrap();
+                updates += usize::from(matches!(event, CoreEvent::MailUpdated { .. }));
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(30), stored)
+            .await
+            .expect("the first group came");
+        // One was here before.
+        assert_eq!(here("cached").await, 1 + GROUP as i64);
+        assert_eq!(requests.lock().unwrap().len(), GROUP);
+
+        let api = GmailApi::new(ctx.clone(), config.clone()).unwrap();
+        let opened = GmailQueued {
+            message_id: 1,
+            gm_msgid: "m1".into(),
+            size: 400,
+        };
+        let open = fetch(&ctx, &config, &api, &base, opened);
+        let (opened, body) = tokio::time::timeout(Duration::from_secs(10), open)
+            .await
+            .expect("it waits for no group");
+        let body = vec![(opened.gm_msgid, body.unwrap())];
+        store_hydrated_bodies(&ctx, &config, body).await.unwrap();
+        assert_eq!(here("cached").await, 2 + GROUP as i64);
+        assert_eq!(requests.lock().unwrap().len(), GROUP + 1);
+        walk.abort();
     }
 
     #[tokio::test]
