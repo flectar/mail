@@ -434,20 +434,26 @@ fn hide(hwnd: HWND, hidden: bool) -> bool {
     } else {
         WDA_NONE
     };
-    let mut now = WDA_NONE;
-    // SAFETY: a window of this thread, and a place for the answer that
-    // outlives the call.
-    let (set, read) = unsafe {
-        (
-            SetWindowDisplayAffinity(hwnd, affinity) != 0,
-            GetWindowDisplayAffinity(hwnd, &raw mut now) != 0,
-        )
-    };
-    let holds = set && (!read || (now != WDA_NONE) == hidden);
+    // Nothing is set for people who don't use the switch.
+    if display_affinity(hwnd) == Some(affinity) {
+        return true;
+    }
+    // SAFETY: a window of this thread.
+    let set = unsafe { SetWindowDisplayAffinity(hwnd, affinity) } != 0;
+    let now = display_affinity(hwnd);
+    let holds = set && now.is_none_or(|now| (now != WDA_NONE) == hidden);
     if !holds {
-        tracing::warn!(hidden, set, read, now, "Windows refused a display affinity");
+        tracing::warn!(hidden, set, ?now, "Windows refused a display affinity");
     }
     holds
+}
+
+/// The display affinity of `hwnd`, or `None` if Windows doesn't tell.
+fn display_affinity(hwnd: HWND) -> Option<u32> {
+    let mut affinity = WDA_NONE;
+    // SAFETY: the place for the answer outlives the call.
+    let read = unsafe { GetWindowDisplayAffinity(hwnd, &raw mut affinity) } != 0;
+    read.then_some(affinity)
 }
 
 /// Follow "Text size" in Windows' settings. The app may have had no window to
