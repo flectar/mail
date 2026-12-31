@@ -679,6 +679,7 @@ async fn actor(
         // Bodies download in idle time, one at a time, and give way as soon
         // as anything else needs the worker.
         let mut downloading = connected.is_some();
+        let mut ahead = Ahead::default();
         // The network came back, so the connection may be dead.
         let mut fresh = false;
         loop {
@@ -691,9 +692,14 @@ async fn actor(
             );
             let wake = match &connected {
                 Some(session) if downloading => match wake.now_or_never() {
-                    Some(wake) => wake,
+                    Some(wake) => {
+                        if let Err(error) = ahead.store(&ctx, &config).await {
+                            tracing::warn!(account_id = config.id, %error, "Exchange: bodies that came ahead weren't stored");
+                        }
+                        wake
+                    }
                     None => {
-                        let download = download_ahead(&ctx, &config, &session.client);
+                        let download = download_ahead(&ctx, &config, &session.client, &mut ahead);
                         downloading = match large_step(download).await {
                             Ok(more) => more,
                             Err(error) => {
@@ -3128,13 +3134,111 @@ pub(crate) async fn publish(ctx: &SyncCtx, thread_ids: Vec<i64>, paths: Vec<Stri
     }
 }
 
+/// Bodies that come ahead of time. Each is a request of its own, but they
+/// are stored together, because a transaction for each writes the same
+/// pages of the database and its search index again every time.
+#[derive(Default)]
+struct Ahead {
+    waiting: std::collections::VecDeque<repo::ews::QueuedBody>,
+    fetched: Vec<FetchedBody>,
+    bytes: usize,
+    since: Option<tokio::time::Instant>,
+}
+
+impl Ahead {
+    /// The most bodies, bytes and time that wait to be stored.
+    const MOST: usize = 20;
+    const BYTES: usize = 1024 * 1024;
+    const TIME: std::time::Duration = std::time::Duration::from_secs(2);
+
+    fn keep(&mut self, body: FetchedBody) {
+        self.bytes += body.bytes;
+        self.since.get_or_insert_with(tokio::time::Instant::now);
+        self.fetched.push(body);
+    }
+
+    fn is_due(&self) -> bool {
+        self.fetched.len() >= Self::MOST
+            || self.bytes >= Self::BYTES
+            || self
+                .since
+                .is_some_and(|since| since.elapsed() >= Self::TIME)
+    }
+
+    async fn store(&mut self, ctx: &SyncCtx, config: &AccountConfig) -> Result<()> {
+        self.bytes = 0;
+        self.since = None;
+        let thread_ids = store_fetched(ctx, config, std::mem::take(&mut self.fetched)).await?;
+        if !thread_ids.is_empty() {
+            ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
+        }
+        Ok(())
+    }
+}
+
 /// Downloads the next body that waits to come ahead of time (#253), when
 /// the account's settings want bodies and the connection isn't metered.
-/// Returns whether more may wait.
-async fn download_ahead(ctx: &SyncCtx, config: &AccountConfig, client: &Mailbox) -> Result<bool> {
+/// Returns whether more may wait. Those in `ahead` are stored by then if not.
+async fn download_ahead(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    client: &Mailbox,
+    ahead: &mut Ahead,
+) -> Result<bool> {
+    let step = next_ahead(ctx, config, client, ahead).await;
+    if ahead.is_due() || !matches!(step, Ok(true)) {
+        ahead.store(ctx, config).await?;
+    }
+    step
+}
+
+async fn next_ahead(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    client: &Mailbox,
+    ahead: &mut Ahead,
+) -> Result<bool> {
     if config.settings.download == DownloadPolicy::Headers || ctx.metered.downloads_wait() {
         return Ok(false);
     }
+    if ahead.waiting.is_empty() {
+        // The list leaves out what is stored, so that comes first.
+        ahead.store(ctx, config).await?;
+        ahead.waiting = bodies_to_come(ctx, config).await?.into();
+    }
+    let Some(next) = ahead.waiting.pop_front() else {
+        return Ok(false);
+    };
+    // Graph does not include MIME size in message deltas.
+    let budget = if next.size <= 0 {
+        LARGEST_AHEAD
+    } else {
+        next.size
+    };
+    let _memory = reserve_background_body_bytes(budget as u64).await;
+    match download_body(ctx, config, client, next.message_id, BodyFetch::Background).await {
+        Ok(body) => {
+            if let Some(body) = body {
+                ahead.keep(body);
+            }
+            Ok(true)
+        }
+        // Something about this message: it waits as a body that failed does,
+        // and comes when it's opened.
+        Err(error) if about_the_message(&error) => {
+            tracing::warn!(account_id = config.id, message_id = next.message_id, %error, "Exchange: a body didn't download");
+            record_content_failure_details(ctx, vec![(next.message_id, error.to_string())]).await?;
+            Ok(true)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// The next bodies that wait to come ahead of time.
+async fn bodies_to_come(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+) -> Result<Vec<repo::ews::QueuedBody>> {
     let account_id = config.id;
     let since = config.settings.mail_history.cutoff_ms_at(now_ms());
     let unsynced = config.settings.unsynced_folders.clone();
@@ -3142,8 +3246,7 @@ async fn download_ahead(ctx: &SyncCtx, config: &AccountConfig, client: &Mailbox)
     // attachments on the server unless the user chose to download both.
     let include_attachments = config.mail_protocol != MailProtocol::Graph
         || config.settings.download == DownloadPolicy::Everything;
-    let queued = ctx
-        .db
+    ctx.db
         .read(move |conn| {
             let left_out = repo::folders::left_out(conn, account_id, &unsynced)?
                 .into_iter()
@@ -3154,38 +3257,12 @@ async fn download_ahead(ctx: &SyncCtx, config: &AccountConfig, client: &Mailbox)
                 account_id,
                 since,
                 LARGEST_AHEAD,
-                1,
+                Ahead::MOST as i64,
                 &left_out,
                 include_attachments,
             )
         })
-        .await?;
-    let Some(next) = queued.into_iter().next() else {
-        return Ok(false);
-    };
-    // Graph does not include MIME size in message deltas.
-    let budget = if next.size <= 0 {
-        LARGEST_AHEAD
-    } else {
-        next.size
-    };
-    let _memory = reserve_background_body_bytes(budget as u64).await;
-    match fetch_body(ctx, config, client, next.message_id, BodyFetch::Background).await {
-        Ok(thread_ids) => {
-            if !thread_ids.is_empty() {
-                ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
-            }
-            Ok(true)
-        }
-        // Something about this message: it waits as a body that failed does,
-        // and comes when it's opened.
-        Err(error) if about_the_message(&error) => {
-            tracing::warn!(account_id, message_id = next.message_id, %error, "Exchange: a body didn't download");
-            record_content_failure_details(ctx, vec![(next.message_id, error.to_string())]).await?;
-            Ok(true)
-        }
-        Err(error) => Err(error),
-    }
+        .await
 }
 
 /// What fetching a body needs to know of a message.
@@ -3252,6 +3329,18 @@ pub(crate) async fn download(client: &Mailbox, ews_id: &str, size: Option<i64>) 
     Ok(raw)
 }
 
+/// A message that was downloaded and parsed, and isn't stored yet.
+struct FetchedBody {
+    message_id: i64,
+    ews_id: String,
+    /// Its size, when the server hadn't said it.
+    size: Option<i64>,
+    bytes: usize,
+    path: std::path::PathBuf,
+    parsed: ParsedBody,
+    calendar_events: Vec<String>,
+}
+
 /// Fetch the whole message and resume any rules waiting for it.
 async fn fetch_body(
     ctx: &SyncCtx,
@@ -3260,10 +3349,24 @@ async fn fetch_body(
     message_id: i64,
     fetch: BodyFetch,
 ) -> Result<Vec<i64>> {
+    match download_body(ctx, config, client, message_id, fetch).await? {
+        Some(body) => store_fetched(ctx, config, vec![body]).await,
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Fetch the whole message, unless it's here already.
+async fn download_body(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    client: &Mailbox,
+    message_id: i64,
+    fetch: BodyFetch,
+) -> Result<Option<FetchedBody>> {
     let account_id = config.id;
     let message = remote(ctx, account_id, message_id).await?;
     if message.cached && !matches!(fetch, BodyFetch::Refresh) {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let raw = match (client, fetch) {
         (Mailbox::Graph(graph), BodyFetch::Background) => {
@@ -3281,7 +3384,7 @@ async fn fetch_body(
                         )?;
                         Ok(())
                     }).await?;
-                    return Ok(Vec::new());
+                    return Ok(None);
                 }
                 result => result?,
             }
@@ -3302,65 +3405,99 @@ async fn fetch_body(
         "Exchange message cache",
     )
     .await?;
-    drop(raw);
-    let path_string = path.to_string_lossy().into_owned();
-    let ews_id = message.ews_id;
-    let stored = ctx
+    Ok(Some(FetchedBody {
+        message_id,
+        ews_id: message.ews_id,
+        size: graph_size,
+        bytes: raw.len(),
+        path,
+        parsed,
+        calendar_events,
+    }))
+}
+
+/// Store downloaded messages in one transaction, and resume the rules that
+/// waited for them. Returns the conversations that changed.
+async fn store_fetched(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    bodies: Vec<FetchedBody>,
+) -> Result<Vec<i64>> {
+    if bodies.is_empty() {
+        return Ok(Vec::new());
+    }
+    let account_id = config.id;
+    let (thread_ids, fresh, stored, gone) = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
-            // The message may have gone, or come again, while it downloaded.
-            let current = tx
-                .query_row(
-                    "SELECT thread_id FROM messages WHERE id = ?1 AND ews_id = ?2",
-                    params![message_id, ews_id],
-                    |row| row.get::<_, Option<i64>>(0),
-                )
-                .optional()?;
-            let Some(thread_id) = current else {
-                return Ok(None);
-            };
-            if let Some(size) = graph_size {
-                tx.execute(
-                    "UPDATE messages SET size = ?2 WHERE id = ?1",
-                    params![message_id, size],
-                )?;
-            }
-            let mut thread_ids = ingest::store_body(&tx, message_id, &path_string, &parsed)?;
-            // Rules that waited for this body go on (#238).
-            let fresh = crate::rules::resume(&tx, message_id)?
-                .filter(|resumed| resumed.announced)
-                .map(|resumed| resumed.thread_id);
-            if let Some(thread_id) = thread_id {
-                repo::threads::recompute(&tx, thread_id)?;
-                if !thread_ids.contains(&thread_id) {
-                    thread_ids.push(thread_id);
+            let mut changed = std::collections::BTreeSet::new();
+            let mut recompute = std::collections::BTreeSet::new();
+            let (mut fresh, mut stored, mut gone) = (Vec::new(), Vec::new(), Vec::new());
+            for body in bodies {
+                let message_id = body.message_id;
+                // The message may have gone, or come again, while it
+                // downloaded.
+                let current = tx
+                    .query_row(
+                        "SELECT thread_id FROM messages WHERE id = ?1 AND ews_id = ?2",
+                        params![message_id, body.ews_id],
+                        |row| row.get::<_, Option<i64>>(0),
+                    )
+                    .optional()?;
+                let Some(thread_id) = current else {
+                    gone.push(body.path);
+                    continue;
+                };
+                if let Some(size) = body.size {
+                    tx.execute(
+                        "UPDATE messages SET size = ?2 WHERE id = ?1",
+                        params![message_id, size],
+                    )?;
                 }
+                let path = body.path.to_string_lossy();
+                changed.extend(ingest::store_body_unindexed(
+                    &tx,
+                    message_id,
+                    &path,
+                    &body.parsed,
+                )?);
+                // Rules that waited for this body go on (#238).
+                if let Some(resumed) = crate::rules::resume(&tx, message_id)?
+                    && resumed.announced
+                {
+                    fresh.push(resumed.thread_id);
+                }
+                recompute.extend(thread_id);
+                stored.push((message_id, body.calendar_events));
             }
+            for thread_id in &recompute {
+                repo::threads::recompute(&tx, *thread_id)?;
+            }
+            repo::search::index_messages(
+                &tx,
+                stored.iter().map(|(message_id, _)| *message_id).collect(),
+            )?;
+            changed.extend(recompute);
             tx.commit()?;
-            Ok(Some((thread_ids, fresh)))
+            let changed: Vec<i64> = changed.into_iter().collect();
+            Ok((changed, fresh, stored, gone))
         })
         .await?;
-    let Some((thread_ids, fresh)) = stored else {
+    for path in gone {
         let _ = tokio::fs::remove_file(path).await;
-        return Ok(Vec::new());
-    };
-    if let Some(thread_id) = fresh {
+    }
+    if !fresh.is_empty() {
         ctx.bus.emit(CoreEvent::MailNew {
             account_id,
-            thread_ids: vec![thread_id],
+            thread_ids: fresh,
         });
     }
-    // The message shows without its invitation's card if this fails.
-    if let Err(error) = ingest::store_calendar_events(
-        ctx,
-        account_id,
-        vec![(message_id, calendar_events)],
-        ingest::Arrival::Received,
-    )
-    .await
+    // The messages show without their invitations' cards if this fails.
+    if let Err(error) =
+        ingest::store_calendar_events(ctx, account_id, stored, ingest::Arrival::Received).await
     {
-        tracing::warn!(account_id, message_id, %error, "could not record an Exchange message's invitations");
+        tracing::warn!(account_id, %error, "could not record the invitations of Exchange messages");
     }
     Ok(thread_ids)
 }
