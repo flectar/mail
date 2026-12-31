@@ -3001,6 +3001,22 @@ msgstr[0] ""
 msgstr[1] ""
 
 #: ui/app.slint
+msgid ""
+"“{}” was removed from its calendar on the server. Your change is in a "
+"copy on this device."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"{0} event was removed from its calendar on the server. Your change is in a "
+"copy on this device."
+msgid_plural ""
+"{0} events were removed from their calendars on the server. Your changes are "
+"in copies on this device."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
 msgid "{} (conflict copy)"
 msgstr ""
 

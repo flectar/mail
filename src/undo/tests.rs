@@ -447,7 +447,7 @@ fn a_message_that_may_be_out_is_told_of_until_closed() {
     let lunch = Overruled {
         event_id: 1,
         title: "Lunch".into(),
-        kept: true,
+        outcome: Overruling::Kept,
     };
     overruled(app, vec![lunch]);
     assert_eq!(said(), plans);
@@ -658,29 +658,35 @@ fn moved_drafts_are_told_of_until_closed() {
 /// (#2046), and after a notice that took its place.
 #[test]
 fn events_the_server_overruled_are_told_of_until_closed() {
+    use Overruling::{Deleted, Kept, Restored};
     let inbox = open_app();
     let app = &inbox.app;
     let notice = app.global::<Notice>();
     let said = || {
         let message = notice.get_message();
-        let kept = message.key.ends_with("on this device.");
-        assert_ne!(kept, message.key.ends_with("so what you deleted is back."));
+        let says = |part: &str| message.key.contains(part);
+        let outcome = match (says("removed from"), says("is back.")) {
+            (true, false) => Deleted,
+            (false, true) => Restored,
+            _ => Kept,
+        };
+        assert_eq!(says("on this device."), outcome != Restored);
         notice
             .get_shown()
-            .then(|| (message.argument.to_string(), kept))
+            .then(|| (message.argument.to_string(), outcome))
     };
-    let lost = |event_id, title: &str, kept| Overruled {
+    let lost = |event_id, title: &str, outcome| Overruled {
         event_id,
         title: title.into(),
-        kept,
+        outcome,
     };
-    let lunch = Some(("Lunch".to_owned(), true));
+    let lunch = Some(("Lunch".to_owned(), Kept));
     overruled(
         app,
         vec![
-            lost(1, "Lunch", true),
-            lost(2, "", false),
-            lost(1, "Lunch", true),
+            lost(1, "Lunch", Kept),
+            lost(2, "", Restored),
+            lost(1, "Lunch", Kept),
         ],
     );
     assert_eq!(said(), lunch);
@@ -688,10 +694,10 @@ fn events_the_server_overruled_are_told_of_until_closed() {
     notice.invoke_dismiss();
     assert_eq!(said(), lunch);
     // Another one of that title.
-    overruled(app, vec![lost(3, "Lunch", true)]);
+    overruled(app, vec![lost(3, "Lunch", Kept)]);
     assert_eq!(said(), lunch);
     notice.invoke_dismiss();
-    assert_eq!(said(), Some(("(untitled event)".to_owned(), false)));
+    assert_eq!(said(), Some(("(untitled event)".to_owned(), Restored)));
     notice.invoke_dismiss();
     assert_eq!(said(), lunch);
     notice.invoke_dismiss();
@@ -699,14 +705,29 @@ fn events_the_server_overruled_are_told_of_until_closed() {
 
     // Many are told of by their number, one notice for each kind, also when
     // the last comes while the first shows.
-    overruled(app, vec![lost(1, "Lunch", true), lost(2, "Review", true)]);
+    overruled(app, vec![lost(1, "Lunch", Kept), lost(2, "Review", Kept)]);
     assert_eq!(said(), lunch);
-    overruled(app, vec![lost(4, "Choir", false), lost(3, "Lunch", true)]);
-    assert_eq!(said(), Some(("3".to_owned(), true)));
-    overruled(app, (5..9).map(|id| lost(id, "Yoga", false)).collect());
-    assert_eq!(said(), Some(("3".to_owned(), true)));
+    overruled(
+        app,
+        vec![lost(4, "Choir", Restored), lost(3, "Lunch", Kept)],
+    );
+    assert_eq!(said(), Some(("3".to_owned(), Kept)));
+    overruled(app, (5..9).map(|id| lost(id, "Yoga", Restored)).collect());
+    assert_eq!(said(), Some(("3".to_owned(), Kept)));
     notice.invoke_dismiss();
-    assert_eq!(said(), Some(("5".to_owned(), false)));
+    assert_eq!(said(), Some(("5".to_owned(), Restored)));
+    notice.invoke_dismiss();
+    assert_eq!(said(), None);
+
+    // One the server deleted is of a kind of its own.
+    let choir = Some(("Choir".to_owned(), Deleted));
+    overruled(app, vec![lost(4, "Choir", Deleted), lost(4, "Choir", Kept)]);
+    assert_eq!(said(), choir);
+    notice.invoke_dismiss();
+    assert_eq!(said(), Some(("Choir".to_owned(), Kept)));
+    notice.invoke_dismiss();
+    overruled(app, (5..8).map(|id| lost(id, "Yoga", Deleted)).collect());
+    assert_eq!(said(), Some(("3".to_owned(), Deleted)));
     notice.invoke_dismiss();
     assert_eq!(said(), None);
 }

@@ -7,7 +7,7 @@ use crate::caldav::lies_in;
 use crate::error::Result;
 use crate::models::{Calendar, CalendarConnection, CalendarConnectionKind, CalendarOwner, now_ms};
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 macro_rules! connection_select {
     ($tail:literal) => {
@@ -867,34 +867,39 @@ pub fn forget_calendar(conn: &Connection, calendar_id: i64) -> Result<()> {
     else {
         return Ok(());
     };
+    let open = super::actions::open_occurrence();
     let occurrences = conn
-        .prepare(
-            "SELECT a.id FROM pending_actions a
+        .prepare(&format!(
+            "SELECT a.id, e.id FROM pending_actions a
              JOIN calendar_events e ON e.id = json_extract(a.payload, '$.eventId')
-             WHERE a.kind = 'cal_occurrence' AND a.state IN ('pending', 'inflight')
-               AND e.calendar_id = ?1",
-        )?
-        .query_map(params![calendar_id], |row| row.get::<_, i64>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    // A series whose occurrence changed isn't dirty: the change waits in the
-    // queue, and the copy here reads as changed already. An occurrence that
-    // was only deleted is no reason to keep the others. An edited event that
-    // belongs to a message leaves it, as a calendar that is back takes over
-    // what does (see `super::calendar::upsert_remote`). An invitation that is
-    // only answered stays the message's.
+             WHERE {open} AND e.calendar_id = ?1",
+        ))?
+        .query_map(params![calendar_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(i64, i64)>>>()?;
+    // The copies here read as changed while a change waits, but may not once
+    // it failed for good and a pull brought the server's.
+    let changed: BTreeSet<i64> = occurrences.iter().map(|&(_, event_id)| event_id).collect();
+    for event_id in changed {
+        crate::caldav::gone_dates::write_open(conn, event_id)?;
+    }
+    // A series whose occurrence changed isn't dirty: the change is in the
+    // queue, and in the copy here. An occurrence that was only deleted is no
+    // reason to keep the others. An edited event that belongs to a message
+    // leaves it, as a calendar that is back takes over what does (see
+    // `super::calendar::upsert_remote`). An invitation that is only answered
+    // stays the message's.
     let kept = conn
-        .prepare(
+        .prepare(&format!(
             "UPDATE calendar_events
          SET calendar_id = NULL, caldav_href = NULL, etag = NULL, dirty = 0, edited_fields = 0,
              server_raw = NULL, server_schedules = 0, is_local = 1, message_id = NULL,
              account_id = 0
          WHERE calendar_id = ?1 AND deleted = 0
            AND ((dirty = 1 AND (message_id IS NULL OR is_local = 1 OR edited_fields <> 0))
-                OR id IN (SELECT json_extract(payload, '$.eventId') FROM pending_actions
-                          WHERE kind = 'cal_occurrence' AND state IN ('pending', 'inflight')
-                            AND json_extract(payload, '$.change') IS NOT NULL))
+                OR id IN (SELECT json_extract(a.payload, '$.eventId') FROM pending_actions a
+                          WHERE {open} AND json_extract(a.payload, '$.change') IS NOT NULL))
          RETURNING ical_uid",
-        )?
+        ))?
         .query_map(params![calendar_id], |row| row.get(0))?
         .collect::<rusqlite::Result<Vec<String>>>()?;
     conn.execute(
@@ -909,7 +914,7 @@ pub fn forget_calendar(conn: &Connection, calendar_id: i64) -> Result<()> {
         params![calendar_id],
     )?;
     // No server is left to take them.
-    for id in occurrences {
+    for (id, _) in occurrences {
         conn.execute("DELETE FROM pending_actions WHERE id = ?1", params![id])?;
     }
     conn.execute("DELETE FROM calendars WHERE id = ?1", params![calendar_id])?;
@@ -1563,7 +1568,7 @@ pub(crate) mod tests {
         };
         let queue = |event: i64, change: serde_json::Value, state: &str| {
             let payload = serde_json::json!({
-                "eventId": event, "occurrence": 1000, "change": change,
+                "eventId": event, "occurrence": 1000, "change": change, "at": 1,
             });
             let id = crate::db::repo::actions::enqueue(
                 &c,
@@ -1582,6 +1587,19 @@ pub(crate) mod tests {
             queue(series(state, gone), changed.clone(), state);
         }
         queue(series("deleted", gone), serde_json::Value::Null, "pending");
+        // The server's copy came here again since this one failed.
+        let failed = series("failed", gone);
+        c.execute(
+            "UPDATE calendar_events SET ical_raw = ?2 WHERE id = ?1",
+            params![
+                failed,
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:failed\r\n\
+                 DTSTART:19700101T000001Z\r\nDTEND:19700101T010001Z\r\nRRULE:FREQ=DAILY\r\n\
+                 SUMMARY:Lunch\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            ],
+        )
+        .unwrap();
+        queue(failed, changed.clone(), "failed");
         series("untouched", gone);
         queue(series("elsewhere", kept), changed.clone(), "pending");
         // Made here, and not filed in a calendar yet.
@@ -1596,7 +1614,7 @@ pub(crate) mod tests {
 
         forget_calendar(&c, gone).unwrap();
 
-        let left: Vec<(String, Option<i64>, bool, String)> = c
+        let mut left: Vec<(String, Option<i64>, bool, String)> = c
             .prepare(
                 "SELECT ical_uid, calendar_id, is_local, ical_raw FROM calendar_events
                  ORDER BY id",
@@ -1609,6 +1627,10 @@ pub(crate) mod tests {
             .collect::<rusqlite::Result<_>>()
             .unwrap();
         let copy = "changed here".to_owned();
+        let at = left.iter().position(|row| row.0 == "failed").unwrap();
+        let (_, calendar, local, raw) = left.remove(at);
+        assert_eq!((calendar, local), (None, true));
+        assert!(raw.contains("SUMMARY:Moved"), "{raw}");
         assert_eq!(
             left,
             [
@@ -1620,6 +1642,8 @@ pub(crate) mod tests {
         );
         let waiting = crate::db::repo::actions::waiting_occurrences(&c, 1).unwrap();
         assert_eq!(waiting.len(), 2, "those of the forgotten calendar are gone");
+        let open = crate::db::repo::actions::open_occurrences(&c, failed).unwrap();
+        assert!(open.is_empty(), "{open:?}");
     }
 
     /// A switch to the server's JMAP calendars keeps them the same way.

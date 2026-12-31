@@ -733,3 +733,28 @@ async fn a_change_of_a_date_cancelled_on_its_own_is_kept() {
         );
     }
 }
+
+/// A series deleted here takes the dates changed before along, also once its
+/// server doesn't have it any more (#2059).
+#[tokio::test]
+async fn nothing_is_kept_of_a_series_deleted_here() {
+    let (_tmp, core) = core().await;
+    let id = made_here(&core, "/cal/planning.ics", planning("", "")).await;
+    let second = at(9, 9, 0);
+    let edit = planning_edit(id, second, "Planning (long)", second, second + HOUR);
+    core.update_event(edit).await.unwrap();
+    core.delete_event(id, false).await.unwrap();
+    let kept = core
+        .calendar_db
+        .write(|conn| {
+            let kept = repo::calendar::delete_by_href(conn, 1, "/cal/planning.ics")?;
+            conn.execute("UPDATE pending_actions SET not_before = NULL", [])?;
+            Ok(kept)
+        })
+        .await
+        .unwrap();
+    assert_eq!(kept, []);
+    let ended = caldav::gone_dates::keep(&core.calendar_db, &core.bus, 1).await;
+    assert!(!ended.unwrap());
+    assert_eq!(kept_apart(&core).await, []);
+}

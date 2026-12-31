@@ -1,3 +1,4 @@
+use crate::caldav::gone_dates::{DeletedSeries, keep_deleted};
 use crate::calendar::IcsEvent;
 use crate::calendar::lone_occurrence::Named;
 use crate::db::repo::sender_identities::OwnAddresses;
@@ -1797,10 +1798,15 @@ pub fn take_copy(
 /// The event `row`, which went up with answers heard here alone, when its
 /// server's copy, `href` in calendar `calendar_id`, was removed meanwhile:
 /// the event goes too, as a pull would take it away, unless it was edited
-/// here meanwhile.
-pub fn take_removal(conn: &Connection, row: &SyncRow, calendar_id: i64, href: &str) -> Result<()> {
+/// here meanwhile. Gives it as [`delete_by_href`] does.
+pub fn take_removal(
+    conn: &Connection,
+    row: &SyncRow,
+    calendar_id: i64,
+    href: &str,
+) -> Result<Vec<DeletedSeries>> {
     if !waits_with_answers_alone(conn, row)? {
-        return Ok(());
+        return Ok(Vec::new());
     }
     conn.execute(
         "UPDATE calendar_events SET dirty = 0 WHERE id = ?1",
@@ -2180,7 +2186,23 @@ pub fn hrefs_for_calendar(
 /// item carrying the series master's id, which was never stored as its own
 /// row - see `graphcal.rs` - so it must cascade to every occurrence row that
 /// recorded it as their master).
-pub fn delete_by_href(conn: &Connection, calendar_id: i64, href: &str) -> Result<()> {
+///
+/// Dates of a series that were changed here and never went up stay in
+/// copies (see [`keep_deleted`]). Gives the series they are of.
+pub fn delete_by_href(
+    conn: &Connection,
+    calendar_id: i64,
+    href: &str,
+) -> Result<Vec<DeletedSeries>> {
+    let series: Vec<i64> = conn
+        .prepare(
+            "SELECT id FROM calendar_events
+             WHERE calendar_id = ?1 AND (caldav_href = ?2 OR series_master_id = ?2)
+               AND rrule IS NOT NULL AND dirty = 0 AND deleted = 0",
+        )?
+        .query_map(params![calendar_id, href], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let kept = keep_deleted(conn, &series)?;
     conn.execute(
         "UPDATE calendar_events
          SET deleted = 1, status = 'CANCELLED',
@@ -2195,7 +2217,7 @@ pub fn delete_by_href(conn: &Connection, calendar_id: i64, href: &str) -> Result
            AND dirty = 0 AND deleted = 0",
         params![calendar_id, href],
     )?;
-    Ok(())
+    Ok(kept)
 }
 
 /// The columns that [`Place::of`] reads.
@@ -2265,7 +2287,7 @@ pub fn delete_by_href_between(
     href: &str,
     from: i64,
     until: i64,
-) -> Result<()> {
+) -> Result<Vec<DeletedSeries>> {
     let gone: Vec<Option<i64>> = conn
         .prepare(&format!(
             "SELECT id, {PLACE} FROM calendar_events
@@ -2280,10 +2302,12 @@ pub fn delete_by_href_between(
             touches.then(|| row.get(0)).transpose()
         })?
         .collect::<rusqlite::Result<_>>()?;
-    for id in gone.into_iter().flatten() {
+    let gone: Vec<i64> = gone.into_iter().flatten().collect();
+    let kept = keep_deleted(conn, &gone)?;
+    for id in gone {
         remove_row(conn, id)?;
     }
-    Ok(())
+    Ok(kept)
 }
 
 /// An event that its server didn't name.
@@ -2359,8 +2383,8 @@ pub fn unnamed(
         .collect())
 }
 
-/// Removes the [`unnamed`] events, as [`delete_by_href`] does. True when any
-/// went.
+/// Removes the [`unnamed`] events, as [`delete_by_href`] does. Whether any went,
+/// and the series of which dates stay.
 pub fn remove_unnamed(
     conn: &Connection,
     calendar_id: i64,
@@ -2368,12 +2392,16 @@ pub fn remove_unnamed(
     sent: &HashSet<i64>,
     from: i64,
     until: i64,
-) -> Result<bool> {
-    let gone = unnamed(conn, calendar_id, named, sent, from, until)?;
-    for event in &gone {
-        remove_row(conn, event.id)?;
+) -> Result<(bool, Vec<DeletedSeries>)> {
+    let gone: Vec<i64> = unnamed(conn, calendar_id, named, sent, from, until)?
+        .into_iter()
+        .map(|event| event.id)
+        .collect();
+    let kept = keep_deleted(conn, &gone)?;
+    for &id in &gone {
+        remove_row(conn, id)?;
     }
-    Ok(!gone.is_empty())
+    Ok((!gone.is_empty(), kept))
 }
 
 /// Take a server's copy of an event off its calendar here, as

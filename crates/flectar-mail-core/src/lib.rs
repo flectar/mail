@@ -16295,17 +16295,19 @@ impl Core {
     }
 
     pub async fn set_calendar_enabled(&self, calendar_id: i64, enabled: bool) -> Result<()> {
-        self.calendar_db
+        let settled = self
+            .calendar_db
             .write(move |conn| {
                 let tx = conn.transaction()?;
                 repo::caldav::set_calendar_enabled(&tx, calendar_id, enabled)?;
                 // An event in several calendars of a JMAP account shows in
                 // one of them that shows.
-                repo::jmap_calendars::rehome(&tx, calendar_id)?;
+                let settled = repo::jmap_calendars::rehome(&tx, calendar_id)?;
                 tx.commit()?;
-                Ok(())
+                Ok(settled)
             })
             .await?;
+        caldav::gone_dates::tell_deleted(&self.bus, settled.deleted);
         let cal = self
             .calendar_db
             .read(move |conn| repo::caldav::get_calendar(conn, calendar_id))
