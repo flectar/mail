@@ -444,6 +444,14 @@ export component SidebarItem inherits SidebarRowSurface {
                     checked: root.view.visibility == SidebarVisibility.under-more,
                     parent: "sidebar-view",
                 },
+                {
+                    id: "view-never",
+                    title: @tr("when the sidebar shows a mailbox" => "Never"),
+                    checkable: true,
+                    checked: root.view.visibility == SidebarVisibility.never,
+                    hidden: !root.view.offers_never,
+                    parent: "sidebar-view",
+                },
             ];
             activated(id, index) => {
                 if id == "mark-all-read" {
@@ -486,6 +494,8 @@ export component SidebarItem inherits SidebarRowSurface {
                     SidebarViewsUi.choose(root.view.role, SidebarVisibility.if-not-empty);
                 } else if id == "view-under-more" {
                     SidebarViewsUi.choose(root.view.role, SidebarVisibility.under-more);
+                } else if id == "view-never" {
+                    SidebarViewsUi.choose(root.view.role, SidebarVisibility.never);
                 }
             }
         }

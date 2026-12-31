@@ -602,7 +602,7 @@ fn apply_fixture(app: &AppWindow) {
             (MailboxRole::Snoozed, SidebarVisibility::IfNotEmpty, true),
             (MailboxRole::Sent, SidebarVisibility::UnderMore, false),
             (MailboxRole::Scheduled, SidebarVisibility::IfNotEmpty, true),
-            (MailboxRole::Archive, SidebarVisibility::UnderMore, false),
+            (MailboxRole::Archive, SidebarVisibility::UnderMore, true),
             (MailboxRole::Spam, SidebarVisibility::UnderMore, true),
             (MailboxRole::Trash, SidebarVisibility::UnderMore, true),
             (MailboxRole::Drafts, SidebarVisibility::Always, true),
@@ -612,6 +612,7 @@ fn apply_fixture(app: &AppWindow) {
                 role,
                 visibility,
                 offers_if_not_empty,
+                offers_never: role == MailboxRole::Starred,
             },
         )
         .to_vec(),
