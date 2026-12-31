@@ -3609,6 +3609,17 @@ struct HydratedBody {
     read_again: bool,
 }
 
+impl HydratedBody {
+    /// About the memory it takes until it's stored.
+    fn kept_bytes(&self) -> usize {
+        let texts = [&self.text, &self.html];
+        let texts = texts.into_iter().flatten().map(String::len);
+        let parts = self.attachments.iter();
+        let parts = parts.filter_map(|part| part.inline_bytes.as_ref().map(Vec::len));
+        texts.chain(parts).sum()
+    }
+}
+
 /// A message's body: from its parts as Gmail gives them, or from its
 /// original when it carries a message its body shows (#455). Gmail's parts
 /// don't say which message a part belongs to, so such a message is read the
@@ -3899,249 +3910,88 @@ async fn store_hydrated_body(
     provider_message_id: String,
     body: HydratedBody,
 ) -> Result<Vec<i64>> {
+    let (thread_ids, gone) =
+        store_hydrated_bodies(ctx, config, vec![(provider_message_id, body)]).await?;
+    if gone.is_empty() {
+        Ok(thread_ids)
+    } else {
+        Err(CoreError::NotFound("Gmail message".into()))
+    }
+}
+
+/// [`store_hydrated_body`] for several messages in one transaction. Returns
+/// the conversations that changed, and the messages that aren't here any more.
+async fn store_hydrated_bodies(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    bodies: Vec<(String, HydratedBody)>,
+) -> Result<(Vec<i64>, Vec<String>)> {
     let account_id = config.id;
-    let text = body.text.clone();
-    let html = body.html.clone();
-    let written = body.written;
-    let snippet = crate::mime::make_body_snippet(text.as_deref(), html.as_deref());
-    let has_files = body.attachments.iter().any(|attachment| {
-        crate::mime::is_file_part(
-            attachment.is_inline,
-            attachment.content_id.as_deref(),
-            Some(&attachment.mime_type),
-        )
-    });
-    let attachments = body.attachments;
-    let calendar_parts = body.calendar_parts;
-    let disposition_report = body.disposition_report;
-    let raw_path = body.raw_path;
-    let headers = body.headers;
-    let (repairable, repaired) = (body.repairable, body.repaired);
-    let read_again = body.read_again;
-    let stored = ctx
+    let (thread_ids, fresh, stored, gone) = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
-            let local_message_id: i64 = tx
-                .query_row(
-                    "SELECT id FROM messages WHERE account_id = ?1 AND gm_msgid = ?2",
-                    params![account_id, provider_message_id],
-                    |row| row.get(0),
-                )
-                .optional()?
-                .ok_or_else(|| CoreError::NotFound("Gmail message".into()))?;
-            // A draft whose save or send waits has its newest text and files
-            // here, and these are of its previous upload. So has one whose
-            // save or send failed for good. One that another device scheduled
-            // can wait without its text.
-            let has_text = tx.query_row(
-                "SELECT body_state = 'cached' FROM messages WHERE id = ?1",
-                params![local_message_id],
-                |row| row.get::<_, bool>(0),
-            )?;
-            if has_text
-                && (repo::actions::has_pending_remote_creation(&tx, local_message_id)?
-                    || repo::actions::text_is_only_here(&tx, local_message_id)?)
-            {
-                return Ok(None);
-            }
-            // Files read from an original are numbered as the original's
-            // parts, not as Gmail's: the first time a message is read whole,
-            // the files it had are those of another numbering.
-            let read_whole_before = tx.query_row(
-                "SELECT raw_path IS NOT NULL FROM messages WHERE id = ?1",
-                params![local_message_id],
-                |row| row.get::<_, bool>(0),
-            )?;
-            if raw_path.is_some() && !read_whole_before {
-                tx.execute(
-                    "DELETE FROM attachments WHERE message_id = ?1",
-                    params![local_message_id],
-                )?;
-            }
-            if let Some(headers) = &headers {
-                repo::text_readings::store_header(&tx, local_message_id, headers)?;
-            }
-            let own_header =
-                headers.is_some() || repo::text_readings::has_own_header(&tx, local_message_id)?;
-            repo::text_readings::note(
-                &tx,
-                local_message_id,
-                repo::text_readings::TextReading {
-                    repairable,
-                    repaired,
-                    own_header,
-                },
-            )?;
-            repo::messages::store_body(
-                &tx,
-                local_message_id,
-                text.as_deref(),
-                html.as_deref(),
-                raw_path.as_deref(),
-                has_files,
-                Some(&snippet),
-            )?;
-            if let Some(written) = &written {
-                repo::messages::store_written_body(&tx, local_message_id, written)?;
-            }
-            if read_again {
-                repo::messages::read_body_again_later(&tx, local_message_id)?;
-            }
-
-            let mut seen_ids = Vec::<i64>::new();
-            let mut cached_inline = Vec::<(i64, Vec<u8>)>::new();
-            for attachment in attachments {
-                let existing: Option<i64> =
-                    if let Some(provider_id) = attachment.provider_attachment_id.as_deref() {
-                        // Gmail names a part anew each time it's read, and
-                        // the old name still works: a message's file is the
-                        // same while its part's number, name, type and size
-                        // are, and keeps what was downloaded of it. A draft's
-                        // files can change under the same numbers.
-                        tx.query_row(
-                            "SELECT a.id FROM attachments a JOIN messages m ON m.id = a.message_id
-                             WHERE a.message_id = ?1
-                               AND (a.provider_attachment_id = ?2
-                                    OR (m.is_draft = 0 AND a.provider_attachment_id IS NOT NULL
-                                        AND a.part_id = ?3 AND a.filename IS ?4
-                                        AND a.mime_type IS ?5 AND a.size = ?6))
-                             ORDER BY a.provider_attachment_id = ?2 DESC
-                             LIMIT 1",
-                            params![
-                                local_message_id,
-                                provider_id,
-                                attachment.part_id,
-                                attachment.filename,
-                                attachment.mime_type,
-                                attachment.size,
-                            ],
-                            |row| row.get(0),
-                        )
-                        .optional()?
-                    } else {
-                        tx.query_row(
-                            "SELECT id FROM attachments
-                         WHERE message_id = ?1 AND part_id = ?2
-                           AND provider_attachment_id IS NULL AND parent_id IS NULL",
-                            params![local_message_id, attachment.part_id],
-                            |row| row.get(0),
-                        )
-                        .optional()?
-                    };
-                let id = match existing {
-                    Some(id) => {
-                        tx.execute(
-                            "UPDATE attachments SET
-                                 part_id = ?2, provider_attachment_id = ?3,
-                                 filename = ?4, mime_type = ?5, size = ?6,
-                                 content_id = ?7, is_inline = ?8, inside_message = ?9
-                             WHERE id = ?1",
-                            params![
-                                id,
-                                attachment.part_id,
-                                attachment.provider_attachment_id,
-                                attachment.filename,
-                                attachment.mime_type,
-                                attachment.size,
-                                attachment.content_id,
-                                attachment.is_inline as i64,
-                                attachment.inside_message,
-                            ],
-                        )?;
-                        id
-                    }
-                    None => {
-                        tx.execute(
-                            "INSERT INTO attachments (
-                                 message_id, part_id, provider_attachment_id,
-                                 filename, mime_type, size, content_id, is_inline,
-                                 inside_message
-                             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                            params![
-                                local_message_id,
-                                attachment.part_id,
-                                attachment.provider_attachment_id,
-                                attachment.filename,
-                                attachment.mime_type,
-                                attachment.size,
-                                attachment.content_id,
-                                attachment.is_inline as i64,
-                                attachment.inside_message,
-                            ],
-                        )?;
-                        tx.last_insert_rowid()
+            let mut changed = BTreeSet::new();
+            let mut recompute = BTreeSet::new();
+            let (mut fresh, mut stored, mut gone) = (Vec::new(), Vec::new(), Vec::new());
+            for (provider_message_id, mut body) in bodies {
+                let calendar_parts = std::mem::take(&mut body.calendar_parts);
+                let report = body.disposition_report.take();
+                let (id, inline) = match keep_hydrated(&tx, account_id, &provider_message_id, body)?
+                {
+                    Kept::As(id, inline) => (id, inline),
+                    Kept::Not => continue,
+                    Kept::Gone => {
+                        gone.push(provider_message_id);
+                        continue;
                     }
                 };
-                seen_ids.push(id);
-                if let Some(bytes) = attachment.inline_bytes {
-                    cached_inline.push((id, bytes));
+                // A body that failed to download before has it now.
+                repo::sync_failures::clear_content(&tx, id)?;
+                // Rules that waited for this body go on (#238).
+                if let Some(resumed) = crate::rules::resume(&tx, id)?
+                    && resumed.announced
+                {
+                    fresh.push(resumed.thread_id);
                 }
+                if let Some(report) = &report {
+                    changed.extend(crate::sync::ingest::record_returned_receipt(
+                        &tx, id, report,
+                    )?);
+                }
+                recompute.extend(repo::messages::get_row(&tx, id)?.and_then(|row| row.thread_id));
+                stored.push((id, calendar_parts, inline));
             }
-
-            // The full Gmail payload is authoritative. A changed draft can
-            // replace an attachment id while the older part is cached; keeping
-            // that descriptor would show a removed file and could add it back
-            // on the next save.
-            let stale = {
-                let mut stmt = tx.prepare(
-                    "SELECT id FROM attachments
-                     WHERE message_id = ?1 AND imap_section IS NULL
-                       AND parent_id IS NULL",
-                )?;
-                stmt.query_map(params![local_message_id], |row| row.get::<_, i64>(0))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?
-            };
-            for id in stale {
-                if !seen_ids.contains(&id) {
-                    tx.execute("DELETE FROM attachments WHERE id = ?1", params![id])?;
-                }
+            for thread_id in &recompute {
+                repo::threads::recompute(&tx, *thread_id)?;
             }
-
-            repo::search::index_message(&tx, local_message_id)?;
-            // A body that failed to download before has it now.
-            repo::sync_failures::clear_content(&tx, local_message_id)?;
-            // Rules that waited for this body go on (#238).
-            let fresh = crate::rules::resume(&tx, local_message_id)?
-                .filter(|resumed| resumed.announced)
-                .map(|resumed| resumed.thread_id);
-            let mut thread_ids = match &disposition_report {
-                Some(report) => {
-                    crate::sync::ingest::record_returned_receipt(&tx, local_message_id, report)?
-                }
-                None => Vec::new(),
-            };
-            if let Some(thread_id) =
-                repo::messages::get_row(&tx, local_message_id)?.and_then(|row| row.thread_id)
-            {
-                repo::threads::recompute(&tx, thread_id)?;
-                if !thread_ids.contains(&thread_id) {
-                    thread_ids.push(thread_id);
-                }
-            }
+            repo::search::index_messages(&tx, stored.iter().map(|(id, ..)| *id).collect())?;
+            changed.extend(recompute);
             tx.commit()?;
-            Ok(Some((local_message_id, thread_ids, cached_inline, fresh)))
+            Ok((Vec::from_iter(changed), fresh, stored, gone))
         })
         .await?;
-    let Some((local_message_id, thread_ids, cached_inline, fresh)) = stored else {
-        return Ok(Vec::new());
-    };
-    if let Some(thread_id) = fresh {
+    if !fresh.is_empty() {
         ctx.bus.emit(CoreEvent::MailNew {
             account_id,
-            thread_ids: vec![thread_id],
+            thread_ids: fresh,
         });
     }
-
+    let mut calendars = Vec::new();
+    let mut inline = Vec::new();
+    for (id, calendar_parts, parts) in stored {
+        calendars.push((id, calendar_parts));
+        inline.extend(parts.into_iter().map(|(part, bytes)| (id, part, bytes)));
+    }
     crate::sync::ingest::store_calendar_events(
         ctx,
         account_id,
-        vec![(local_message_id, calendar_parts)],
+        calendars,
         crate::sync::ingest::Arrival::Received,
     )
     .await?;
 
-    for (attachment_id, bytes) in cached_inline {
+    for (local_message_id, attachment_id, bytes) in inline {
         let dir = crate::attachment_cache_dir(
             &ctx.db,
             &ctx.paths,
@@ -4164,7 +4014,224 @@ async fn store_hydrated_body(
             })
             .await?;
     }
-    Ok(thread_ids)
+    Ok((thread_ids, gone))
+}
+
+/// What became of a text that came.
+enum Kept {
+    /// It's stored as the message with this id. These are the bytes of its
+    /// parts, by their ids, that Gmail sent along.
+    As(i64, Vec<(i64, Vec<u8>)>),
+    /// The draft here is newer.
+    Not,
+    /// The message isn't here any more.
+    Gone,
+}
+
+fn keep_hydrated(
+    tx: &rusqlite::Connection,
+    account_id: i64,
+    provider_message_id: &str,
+    body: HydratedBody,
+) -> Result<Kept> {
+    let HydratedBody {
+        text,
+        html,
+        written,
+        attachments,
+        raw_path,
+        headers,
+        repairable,
+        repaired,
+        read_again,
+        ..
+    } = body;
+    let snippet = crate::mime::make_body_snippet(text.as_deref(), html.as_deref());
+    let has_files = attachments.iter().any(|attachment| {
+        crate::mime::is_file_part(
+            attachment.is_inline,
+            attachment.content_id.as_deref(),
+            Some(&attachment.mime_type),
+        )
+    });
+    let local_message_id: Option<i64> = tx
+        .query_row(
+            "SELECT id FROM messages WHERE account_id = ?1 AND gm_msgid = ?2",
+            params![account_id, provider_message_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(local_message_id) = local_message_id else {
+        return Ok(Kept::Gone);
+    };
+    // A draft whose save or send waits has its newest text and files
+    // here, and these are of its previous upload. So has one whose
+    // save or send failed for good. One that another device scheduled
+    // can wait without its text.
+    let has_text = tx.query_row(
+        "SELECT body_state = 'cached' FROM messages WHERE id = ?1",
+        params![local_message_id],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if has_text
+        && (repo::actions::has_pending_remote_creation(tx, local_message_id)?
+            || repo::actions::text_is_only_here(tx, local_message_id)?)
+    {
+        return Ok(Kept::Not);
+    }
+    // Files read from an original are numbered as the original's
+    // parts, not as Gmail's: the first time a message is read whole,
+    // the files it had are those of another numbering.
+    let read_whole_before = tx.query_row(
+        "SELECT raw_path IS NOT NULL FROM messages WHERE id = ?1",
+        params![local_message_id],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if raw_path.is_some() && !read_whole_before {
+        tx.execute(
+            "DELETE FROM attachments WHERE message_id = ?1",
+            params![local_message_id],
+        )?;
+    }
+    if let Some(headers) = &headers {
+        repo::text_readings::store_header(tx, local_message_id, headers)?;
+    }
+    let own_header =
+        headers.is_some() || repo::text_readings::has_own_header(tx, local_message_id)?;
+    repo::text_readings::note(
+        tx,
+        local_message_id,
+        repo::text_readings::TextReading {
+            repairable,
+            repaired,
+            own_header,
+        },
+    )?;
+    repo::messages::store_body(
+        tx,
+        local_message_id,
+        text.as_deref(),
+        html.as_deref(),
+        raw_path.as_deref(),
+        has_files,
+        Some(&snippet),
+    )?;
+    if let Some(written) = &written {
+        repo::messages::store_written_body(tx, local_message_id, written)?;
+    }
+    if read_again {
+        repo::messages::read_body_again_later(tx, local_message_id)?;
+    }
+
+    let mut seen_ids = Vec::<i64>::new();
+    let mut cached_inline = Vec::<(i64, Vec<u8>)>::new();
+    for attachment in attachments {
+        let existing: Option<i64> =
+            if let Some(provider_id) = attachment.provider_attachment_id.as_deref() {
+                // Gmail names a part anew each time it's read, and
+                // the old name still works: a message's file is the
+                // same while its part's number, name, type and size
+                // are, and keeps what was downloaded of it. A draft's
+                // files can change under the same numbers.
+                tx.query_row(
+                    "SELECT a.id FROM attachments a JOIN messages m ON m.id = a.message_id
+                     WHERE a.message_id = ?1
+                       AND (a.provider_attachment_id = ?2
+                            OR (m.is_draft = 0 AND a.provider_attachment_id IS NOT NULL
+                                AND a.part_id = ?3 AND a.filename IS ?4
+                                AND a.mime_type IS ?5 AND a.size = ?6))
+                     ORDER BY a.provider_attachment_id = ?2 DESC
+                     LIMIT 1",
+                    params![
+                        local_message_id,
+                        provider_id,
+                        attachment.part_id,
+                        attachment.filename,
+                        attachment.mime_type,
+                        attachment.size,
+                    ],
+                    |row| row.get(0),
+                )
+                .optional()?
+            } else {
+                tx.query_row(
+                    "SELECT id FROM attachments
+                 WHERE message_id = ?1 AND part_id = ?2
+                   AND provider_attachment_id IS NULL AND parent_id IS NULL",
+                    params![local_message_id, attachment.part_id],
+                    |row| row.get(0),
+                )
+                .optional()?
+            };
+        let id = match existing {
+            Some(id) => {
+                tx.execute(
+                    "UPDATE attachments SET
+                         part_id = ?2, provider_attachment_id = ?3,
+                         filename = ?4, mime_type = ?5, size = ?6,
+                         content_id = ?7, is_inline = ?8, inside_message = ?9
+                     WHERE id = ?1",
+                    params![
+                        id,
+                        attachment.part_id,
+                        attachment.provider_attachment_id,
+                        attachment.filename,
+                        attachment.mime_type,
+                        attachment.size,
+                        attachment.content_id,
+                        attachment.is_inline as i64,
+                        attachment.inside_message,
+                    ],
+                )?;
+                id
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO attachments (
+                         message_id, part_id, provider_attachment_id,
+                         filename, mime_type, size, content_id, is_inline,
+                         inside_message
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![
+                        local_message_id,
+                        attachment.part_id,
+                        attachment.provider_attachment_id,
+                        attachment.filename,
+                        attachment.mime_type,
+                        attachment.size,
+                        attachment.content_id,
+                        attachment.is_inline as i64,
+                        attachment.inside_message,
+                    ],
+                )?;
+                tx.last_insert_rowid()
+            }
+        };
+        seen_ids.push(id);
+        if let Some(bytes) = attachment.inline_bytes {
+            cached_inline.push((id, bytes));
+        }
+    }
+
+    // The full Gmail payload is authoritative. A changed draft can
+    // replace an attachment id while the older part is cached; keeping
+    // that descriptor would show a removed file and could add it back
+    // on the next save.
+    let stale = {
+        let mut stmt = tx.prepare(
+            "SELECT id FROM attachments
+             WHERE message_id = ?1 AND imap_section IS NULL
+               AND parent_id IS NULL",
+        )?;
+        stmt.query_map(params![local_message_id], |row| row.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for id in stale {
+        if !seen_ids.contains(&id) {
+            tx.execute("DELETE FROM attachments WHERE id = ?1", params![id])?;
+        }
+    }
+    Ok(Kept::As(local_message_id, cached_inline))
 }
 
 /// Read new read receipts whole, so what they report shows on the sent
