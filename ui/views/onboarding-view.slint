@@ -390,7 +390,7 @@ export component OnboardingView inherits Rectangle {
                     text: root.gmail-app-password ? GmailAppPassword.help
                         : root.account-protocol == "jmap" ? @tr("Connect using JMAP for mail sync and sending.")
                         : root.account-protocol == "exchange" ? @tr("Connect to your organization's Exchange Server through Exchange Web Services.")
-                        : root.web ? @tr("Opens the mailbox through Outlook on the web. You sign in in a browser window. At first the account only reads; its settings allow changes and sending.")
+                        : root.web ? @tr("Opens the mailbox through Outlook on the web. A browser window opens for you to sign in. At first the account only reads; its settings allow changes and sending.")
                         : root.account-protocol == "pop3" ? @tr("Connect using POP3 and SMTP. Mail is downloaded to this device and kept here.")
                         : @tr("Enter your email address to look up IMAP and SMTP settings.");
                     wrap: word-wrap; height: self.preferred-height;

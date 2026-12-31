@@ -307,7 +307,7 @@ pub(super) fn add_outlook_web_account(
         return;
     };
     app.set_sync_status(UiMessage::plain(
-        "Sign in in the browser window that opens. It closes by itself.",
+        "Sign in to your mailbox in the browser window that opens. It closes by itself.",
     ));
     app.set_account_setup_in_progress(true);
     let updates = ui_tasks.clone();

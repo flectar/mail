@@ -4227,6 +4227,12 @@ msgid "Signing in to Exchange…"
 msgstr ""
 
 #: ui/app.slint
+msgid ""
+"Sign in to your mailbox in the browser window that opens. It closes by "
+"itself."
+msgstr ""
+
+#: ui/app.slint
 msgid "No Exchange server was found for {}. Enter its server address."
 msgstr ""
 
@@ -14498,7 +14504,17 @@ msgid "How often this account checks its server."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Allow changes and sending"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Instant updates"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Marking, moving and deleting mail here changes it in Outlook on the web too, "
+"and you can send. Off, the account only reads."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -15107,6 +15123,14 @@ msgid "Uses Exchange Web Services on your organization's Exchange Server."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid ""
+"Opens the mailbox through Outlook on the web. A browser window opens for you "
+"to sign in. At first the account only reads; its settings allow changes and "
+"sending."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Downloads mail from a POP3 server to this device and sends through SMTP."
 msgstr ""
 
@@ -15137,6 +15161,11 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 #: ui/views/onboarding-view.slint
 msgid "POP3"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "Outlook on the web"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
