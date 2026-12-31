@@ -422,7 +422,7 @@ what stands beside the sidebar reads that.
   button, so its search is at the top.
 - `SidebarGroupLabel` names a group in 11 px small capitals in the secondary
   text color: ALL ACCOUNTS for the rows that span every account, ACCOUNTS above
-  the accounts, MY CALENDARS and SETTINGS. It keeps 12 px above it after
+  the accounts, CALENDARS and SETTINGS. It keeps 12 px above it after
   another group and 12 px between its text and the first row, so it reads as
   part of the rows below. An action that adds to the group, such as the + that
   adds an account, sits at the end of its label.

@@ -786,6 +786,16 @@ export struct CalendarSourceRow {
     id: int,
     account_id: int,
     group_start: bool,
+    // The collapsible list under the account: its key among the sidebar's
+    // sections, empty where the account has no lists; whether it is "Other
+    // calendars"; whether this row carries its heading; and whether it is
+    // closed.
+    list_key: string,
+    list_others: bool,
+    list_start: bool,
+    list_closed: bool,
+    // In the sidebar, a row with the heading it carries and no calendar.
+    heading_only: bool,
     name: string,
     account_name: string,
     email: string,

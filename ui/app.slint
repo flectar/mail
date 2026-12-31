@@ -1851,6 +1851,8 @@ export component AppWindow inherits Window {
     in property <int> calendar_agenda_scroll_request: 0;
     in property <string> calendar_timezone: "";
     in property <[CalendarSourceRow]> calendar_sources: [];
+    // As the sidebar lists them, without those in its closed lists.
+    in property <[CalendarSourceRow]> calendar_sidebar_sources: root.calendar_sources;
     in property <[ContactRow]> contacts: [];
     in-out property <[ContactValueRow]> contact-emails;
     in-out property <[ContactValueRow]> contact-phones;
@@ -3322,6 +3324,7 @@ export component AppWindow inherits Window {
             agenda-scroll-request: root.calendar_agenda_scroll_request;
             timezone: root.calendar_timezone;
             sources: root.calendar_sources;
+            sidebar-sources: root.calendar_sidebar_sources;
             month-title: root.calendar_month_title;
             period-title: root.calendar_period_title;
             date-samples: root.calendar_date_samples;
@@ -3350,6 +3353,7 @@ export component AppWindow inherits Window {
             select-date(date) => { root.calendar-select-date(date); }
             set-view(mode) => { root.calendar-set-view(mode); }
             set-source-enabled(calendar-id, enabled) => { root.calendar-set-source-enabled(calendar-id, enabled); }
+            toggle-section(key, open) => { root.toggle_sidebar_section(key, open); }
             toggle-agenda-filter(id, checked) => { root.calendar-toggle-agenda-filter(id, checked); }
             clear-agenda-filters => { root.calendar-clear-agenda-filters(); }
             today => { root.calendar-today(); }

@@ -7137,7 +7137,7 @@ msgid "Select {}"
 msgstr ""
 
 #: ui/components/calendar.slint
-msgid "MY CALENDARS"
+msgid "CALENDARS"
 msgstr ""
 
 #: ui/components/calendar.slint
@@ -7146,6 +7146,14 @@ msgstr ""
 
 #: ui/components/calendar.slint
 msgid "Subscriptions"
+msgstr ""
+
+#: ui/components/calendar.slint
+msgid "Other calendars"
+msgstr ""
+
+#: ui/components/calendar.slint
+msgid "My calendars"
 msgstr ""
 
 #: ui/components/calendar.slint

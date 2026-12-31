@@ -2286,15 +2286,15 @@ mod interaction_tests {
         }
     }
 
-    /// Bounds of the visible control in window coordinates.
-    fn control_bounds(app: &AppWindow, label: &str) -> [f32; 4] {
+    /// The visible button or checkbox named `label`.
+    fn find_control(app: &AppWindow, label: &str) -> Option<i_slint_core::item_tree::ItemRc> {
         use i_slint_core::accessibility::AccessibleStringProperty;
         use i_slint_core::item_tree::ItemRc;
         use i_slint_core::items::AccessibleRole;
         use i_slint_core::window::WindowInner;
         use std::ops::ControlFlow;
         let inner = WindowInner::from_pub(app.window());
-        let item = ItemRc::new_root(inner.component())
+        ItemRc::new_root(inner.component())
             .visit_descendants(|item| {
                 if item.is_visible()
                     && matches!(
@@ -2311,7 +2311,12 @@ mod interaction_tests {
                     ControlFlow::Continue(())
                 }
             })
-            .unwrap_or_else(|| panic!("no control labelled {label:?}"));
+    }
+
+    /// Bounds of the visible control in window coordinates.
+    fn control_bounds(app: &AppWindow, label: &str) -> [f32; 4] {
+        let item =
+            find_control(app, label).unwrap_or_else(|| panic!("no control labelled {label:?}"));
         let geometry = item.geometry();
         let origin = item.map_to_window(geometry.origin);
         [origin.x, origin.y, geometry.width(), geometry.height()]
@@ -2645,10 +2650,12 @@ mod interaction_tests {
                 owner: None,
                 plain_events_only: false,
                 shared_in: false,
+                others: false,
             })
             .collect();
         let calendar = Rc::new(RefCell::new(calendar));
         app.set_calendar_sources(calendar.borrow().source_rows.clone().into());
+        app.set_calendar_sidebar_sources(calendar.borrow().sidebar_rows.clone().into());
         calendar::apply_calendar(&app, &calendar.borrow(), today);
         app.set_active_view("calendar".into());
         let calendar_for_click = calendar.clone();
@@ -2689,6 +2696,58 @@ mod interaction_tests {
         let toggle = control_centre(&app, "Show Calendar 1");
         click(toggle.0, toggle.1);
         assert!(calendar.borrow().sources[0].enabled);
+
+        // A Google account's "Other calendars" closes and opens again.
+        {
+            let mut calendar = calendar.borrow_mut();
+            calendar.sources.truncate(2);
+            calendar.sources[0].provider = "gmail";
+            calendar.sources[1].provider = "gmail";
+            calendar.sources[1].others = true;
+            calendar::apply_calendar(&app, &calendar, today);
+        }
+        let data = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        crate::sidebar_state::install(data.path(), runtime.handle());
+        let (favicons, _) = bounded_ui_channel();
+        let (avatars, _) = bounded_ui_channel();
+        let inbox = RefCell::new(InboxState::empty(
+            None,
+            UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+            None,
+            UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+            false,
+            false,
+            WarmStartCacheWriter::spawn(runtime.handle(), data.path().join("warm.json")),
+        ));
+        let calendar_for_lists = calendar.clone();
+        let weak = app.as_weak();
+        app.on_toggle_sidebar_section(move |key, open| {
+            let mut inbox = inbox.borrow_mut();
+            if open {
+                inbox.collapsed_sidebar_sections.remove(key.as_str());
+            } else {
+                inbox.collapsed_sidebar_sections.insert(key.to_string());
+            }
+            crate::sidebar_state::changed(&inbox);
+            calendar::apply_calendar(&weak.unwrap(), &calendar_for_lists.borrow(), today);
+        });
+        draw();
+        control_centre(&app, "My calendars");
+        let others = control_centre(&app, "Other calendars");
+        click(others.0, others.1);
+        for gone in ["Hide Calendar 2", "View details for Calendar 2"] {
+            assert!(find_control(&app, gone).is_none(), "{gone}");
+        }
+        control_centre(&app, "Hide Calendar 1");
+        assert!(calendar.borrow().sources[1].enabled, "closing hides no events");
+        let others = control_centre(&app, "Other calendars");
+        click(others.0, others.1);
+        control_centre(&app, "Hide Calendar 2");
+        control_centre(&app, "View details for Calendar 2");
         app.hide().unwrap();
     }
 }

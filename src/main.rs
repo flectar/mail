@@ -4124,6 +4124,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         .on_index(calendar::agenda_row_index);
     let calendar_state = Rc::new(RefCell::new(LocalCalendarState::new(calendar_today)));
     app.set_calendar_sources(Rc::clone(&calendar_state.borrow().source_rows).into());
+    app.set_calendar_sidebar_sources(Rc::clone(&calendar_state.borrow().sidebar_rows).into());
     let calendar_editing_event_id = Rc::new(Cell::new(None::<i64>));
     // For one occurrence of a repeating event in the editor, its
     // RECURRENCE-ID.
@@ -5177,6 +5178,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let section_toggle_state = Rc::clone(&state);
     let section_toggle_app = app.as_weak();
+    let section_toggle_calendar = Rc::clone(&calendar_state);
     app.on_toggle_sidebar_section(move |key, open| {
         {
             let state = &mut *section_toggle_state.borrow_mut();
@@ -5192,6 +5194,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             .upgrade()
             .is_some_and(|app| app.global::<MotionSettings>().get_movement());
         refresh_sidebar_with_motion(&section_toggle_state, animate);
+        // The calendar's sidebar keeps its closed lists with Mail's sections.
+        if key.starts_with("calendars-")
+            && let Some(app) = section_toggle_app.upgrade()
+        {
+            apply_calendar(
+                &app,
+                &section_toggle_calendar.borrow(),
+                Local::now().date_naive(),
+            );
+        }
     });
 
     let all_accounts_toggle_state = Rc::clone(&state);
@@ -6654,9 +6666,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 app.set_calendar_week_bars(Default::default());
                 app.set_calendar_timed_blocks(Default::default());
                 app.set_calendar_selected_day_events(Default::default());
-                calendar
-                    .source_rows
-                    .reconcile_by(Vec::new(), |row| row.id, |_, _| true);
+                for rows in [&calendar.source_rows, &calendar.sidebar_rows] {
+                    rows.reconcile_by(Vec::new(), |row| row.id, |_, _| true);
+                }
             }
             if previous == "contacts" {
                 // Invalidate pending pages even when keeping a dirty editor.

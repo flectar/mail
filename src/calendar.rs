@@ -195,6 +195,9 @@ pub(crate) struct LocalCalendarSource {
     pub(crate) plain_events_only: bool,
     /// A CalDAV server says it is someone else's.
     pub(crate) shared_in: bool,
+    /// Someone else's, whichever service says so: the sidebar lists a Google
+    /// account's under "Other calendars".
+    pub(crate) others: bool,
 }
 
 /// What the filter calls the events that are in no calendar of a server.
@@ -208,6 +211,7 @@ pub(crate) struct LocalCalendarState {
     pub(crate) accounts: Vec<LocalCalendarAccount>,
     pub(crate) sources: Vec<LocalCalendarSource>,
     pub(crate) source_rows: Rc<crate::retained_model::RetainedModel<CalendarSourceRow>>,
+    pub(crate) sidebar_rows: Rc<crate::retained_model::RetainedModel<CalendarSourceRow>>,
     pub(crate) agenda_rows: Rc<crate::retained_model::RetainedModel<CalendarAgendaRow>>,
     pub(crate) agenda_filters: Rc<crate::retained_model::RetainedModel<CalendarAgendaFilterRow>>,
     /// The calendars the filter hides in every view. They sync and remind as
@@ -252,6 +256,7 @@ impl LocalCalendarState {
             accounts: Vec::new(),
             sources: Vec::new(),
             source_rows: Rc::default(),
+            sidebar_rows: Rc::default(),
             agenda_rows: Rc::default(),
             agenda_filters: Rc::default(),
             agenda_hidden: HashSet::new(),
@@ -374,6 +379,7 @@ pub(crate) fn calendar_sources(mut calendars: Vec<Calendar>) -> Vec<LocalCalenda
             owner: calendar.owner,
             plain_events_only: calendar.plain_events_only,
             shared_in: calendar.shared_in && calendar.kind == CalendarConnectionKind::Generic,
+            others: calendar.shared_in,
             id: calendar.id,
             account_id: calendar.account_id,
             provider: match calendar.kind {
@@ -393,6 +399,31 @@ pub(crate) fn calendar_sources(mut calendars: Vec<Calendar>) -> Vec<LocalCalenda
             last_synced_at: calendar.last_synced_at,
         })
         .collect()
+}
+
+/// The calendars in the order of the sidebar's rows, each with the key of the
+/// collapsible list it is in. Accounts with Google calendars have two, the
+/// user's own calendars first, and the others none.
+fn sidebar_sources(state: &LocalCalendarState) -> Vec<(&LocalCalendarSource, Option<String>)> {
+    let mut rows = Vec::with_capacity(state.sources.len());
+    for account in state
+        .sources
+        .chunk_by(|one, next| one.account_id == next.account_id)
+    {
+        let lists = account.iter().any(|source| source.provider == "gmail");
+        let mut account: Vec<_> = account.iter().collect();
+        if lists {
+            account.sort_by_key(|source| source.others);
+        }
+        rows.extend(account.into_iter().map(|source| {
+            let key = lists.then(|| {
+                let list = if source.others { "other" } else { "mine" };
+                format!("calendars-{list}:{}", source.account_id)
+            });
+            (source, key)
+        }));
+    }
+    rows
 }
 
 /// Snapshot the editor's destinations so a background refresh cannot change
@@ -1036,12 +1067,11 @@ pub(crate) fn apply_agenda(
         ..Default::default()
     }];
     filters.extend(
-        state
-            .sources
-            .iter()
+        sidebar_sources(state)
+            .into_iter()
             .enumerate()
-            .filter(|(_, source)| source.enabled)
-            .map(|(index, source)| CalendarAgendaFilterRow {
+            .filter(|(_, (source, _))| source.enabled)
+            .map(|(index, (source, _))| CalendarAgendaFilterRow {
                 source: index as i32,
                 id: i32::try_from(source.id).unwrap_or(i32::MAX),
                 name: if source.name.is_empty() {
@@ -1420,6 +1450,11 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
     app.set_calendar_week_bars(ModelRc::new(VecModel::from(week_bars)));
     app.set_calendar_week_lanes(i32::try_from(strip.lanes).unwrap_or(i32::MAX));
     app.set_calendar_timed_blocks(ModelRc::new(VecModel::from(timed_blocks)));
+    state.sidebar_rows.reconcile_by(
+        sidebar_rows(&source_rows),
+        |row| (row.id, row.heading_only, row.list_start),
+        PartialEq::eq,
+    );
     state
         .source_rows
         .reconcile_by(source_rows, |row| row.id, PartialEq::eq);
@@ -1480,19 +1515,26 @@ fn source_rows(
         .map(|account| (account.id, account))
         .collect();
     let mut group = None;
-    state
-        .sources
-        .iter()
-        .map(|source| {
+    let mut previous_list = None;
+    sidebar_sources(state)
+        .into_iter()
+        .map(|(source, list)| {
             let theirs = source.owner.as_ref().map(|_| source.connection_id);
             let whose = Some((source.account_id, theirs));
             let group_start = group != whose;
             group = whose;
+            let list_start = list.is_some() && previous_list != list;
+            previous_list.clone_from(&list);
+            let list_key = list.unwrap_or_default();
             let account = accounts.get(&source.account_id);
             let row = CalendarSourceRow {
                 id: i32::try_from(source.id).unwrap_or(i32::MAX),
                 account_id: i32::try_from(source.account_id).unwrap_or(i32::MAX),
                 group_start,
+                list_others: source.others && !list_key.is_empty(),
+                list_start,
+                list_closed: !list_key.is_empty() && crate::sidebar_state::is_closed(&list_key),
+                list_key: list_key.into(),
                 name: source.name.clone().into(),
                 account_name: account
                     .map(|account| account.name.as_str())
@@ -1545,6 +1587,36 @@ fn source_rows(
             }
         })
         .collect()
+}
+
+/// The rows the sidebar draws: without the calendars of closed lists, and with
+/// the headings above lists in rows of their own. A `ListView` takes its length
+/// from the average height of the rows on screen, so hidden or much taller rows
+/// make the scrollbar jump.
+fn sidebar_rows(sources: &[CalendarSourceRow]) -> Vec<CalendarSourceRow> {
+    let mut rows = Vec::with_capacity(sources.len());
+    for source in sources {
+        if source.list_key.is_empty() {
+            rows.push(source.clone());
+            continue;
+        }
+        let row = |heading_only, group_start, list_start| CalendarSourceRow {
+            heading_only,
+            group_start,
+            list_start,
+            ..source.clone()
+        };
+        if source.group_start {
+            rows.push(row(true, true, false));
+        }
+        if source.list_start {
+            rows.push(row(true, false, true));
+        }
+        if !source.list_closed {
+            rows.push(row(false, false, false));
+        }
+    }
+    rows
 }
 
 /// The week view's hour ruler. The model is replaced only when the labels
@@ -1606,6 +1678,7 @@ mod tests {
             owner: None,
             plain_events_only: false,
             shared_in: false,
+            others: false,
         };
         // Calendar 7's connection has its sync turned off.
         let paused = HashSet::from([7]);
@@ -1686,6 +1759,108 @@ mod tests {
         ]);
         let ids: Vec<_> = sources.iter().map(|source| source.id).collect();
         assert_eq!(ids, [3, 2, 1]);
+    }
+
+    #[test]
+    fn a_google_accounts_calendars_are_listed_owned_first() {
+        use CalendarConnectionKind::{Generic, Google, Subscription};
+        let calendar = |id, account_id, kind, is_default, shared_in| Calendar {
+            id,
+            account_id,
+            connection_id: id,
+            kind,
+            url: String::new(),
+            display_name: None,
+            color: None,
+            color_here: false,
+            read_only: false,
+            shared_in,
+            owner: None,
+            plain_events_only: false,
+            enabled: true,
+            is_default,
+            last_synced_at: None,
+        };
+        let (app, _window) = week_window();
+        let mut state = LocalCalendarState::new(date(14));
+        // As the core lists them: by account, the default first.
+        state.sources = calendar_sources(vec![
+            calendar(1, 1, Google, true, true),
+            calendar(2, 1, Google, false, false),
+            calendar(3, 1, Generic, false, false),
+            calendar(4, 1, Generic, false, true),
+            calendar(5, 2, Generic, true, true),
+            calendar(6, 2, Generic, false, false),
+            calendar(7, 0, Subscription, false, false),
+        ]);
+        app.set_calendar_sources(state.source_rows.clone().into());
+        apply_calendar(&app, &state, date(14));
+
+        let rows: Vec<_> = (0..state.source_rows.row_count())
+            .map(|index| state.source_rows.row_data(index).unwrap())
+            .collect();
+        let listed: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.id,
+                    row.list_key.as_str(),
+                    row.group_start,
+                    row.list_start,
+                    row.list_others,
+                    row.list_closed,
+                )
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (2, "calendars-mine:1", true, true, false, false),
+                (3, "calendars-mine:1", false, false, false, false),
+                (1, "calendars-other:1", false, true, true, false),
+                (4, "calendars-other:1", false, false, true, false),
+                (5, "", true, false, false, false),
+                (6, "", false, false, false, false),
+                (7, "", true, false, false, false),
+            ]
+        );
+        // The sidebar gives headings rows of their own, and leaves out the
+        // calendars of a closed list, which the full rows keep.
+        let drawn = |rows: &[CalendarSourceRow]| {
+            sidebar_rows(rows)
+                .iter()
+                .map(|row| (row.id, row.heading_only, row.group_start, row.list_start))
+                .collect::<Vec<_>>()
+        };
+        let ungrouped = [
+            (5, false, true, false),
+            (6, false, false, false),
+            (7, false, true, false),
+        ];
+        let open = [
+            (2, true, true, false),
+            (2, true, false, true),
+            (2, false, false, false),
+            (3, false, false, false),
+            (1, true, false, true),
+            (1, false, false, false),
+            (4, false, false, false),
+        ];
+        assert_eq!(drawn(&rows), [&open[..], &ungrouped].concat());
+        let mut closed = rows.clone();
+        for row in closed.iter_mut().filter(|row| row.list_others) {
+            row.list_closed = true;
+        }
+        assert_eq!(drawn(&closed), [&open[..5], &ungrouped].concat());
+
+        // The agenda's filters point at the full rows.
+        let filters = app.get_calendar_agenda_filters();
+        for filter in filters.iter().filter(|filter| filter.source >= 0) {
+            assert_eq!(rows[filter.source as usize].id, filter.id);
+        }
+        // The editor keeps the order it was given.
+        let ids: Vec<_> = state.sources.iter().map(|source| source.id).collect();
+        assert_eq!(ids, [1, 2, 3, 4, 5, 6, 7]);
     }
 
     fn event(id: i32, day: u32, start: i32, duration: i64, all_day: bool) -> LocalCalendarEvent {
@@ -2129,6 +2304,7 @@ mod tests {
             }),
             plain_events_only: false,
             shared_in: false,
+            others: false,
         }
     }
 
@@ -2578,6 +2754,7 @@ mod tests {
             owner: None,
             plain_events_only: false,
             shared_in: false,
+            others: false,
         });
         let days = agenda_occurrences(&state);
         assert_eq!(days.keys().next(), Some(&date(1)));
@@ -2885,6 +3062,7 @@ mod tests {
             owner: None,
             plain_events_only: false,
             shared_in: false,
+            others: false,
         });
         let shown = |app: &AppWindow| {
             let ids = |mut ids: Vec<i32>| {
