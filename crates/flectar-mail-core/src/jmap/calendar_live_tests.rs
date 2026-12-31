@@ -153,7 +153,8 @@ mod server_changes {
         assert_eq!(known, Some(Some(account.clone())));
         let connection = jmap_connection(&ctx).await.unwrap().id;
         let me = calendar_address(&c).await;
-        let synced = calendars::sync(&ctx.calendar_db, &ctx.bus, &c, connection, &[], &me)
+        let place = Place::of(&c).unwrap();
+        let synced = calendars::sync(&ctx.calendar_db, &ctx.bus, &place, connection, &[], &me)
             .await
             .unwrap();
         assert_eq!(synced.calendar_error, None);

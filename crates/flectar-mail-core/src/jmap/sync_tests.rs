@@ -11128,11 +11128,12 @@ async fn a_jmap_calendar_event_too_large_to_send_alone_fails_the_sync() {
     calendars.lock().unwrap().most_events_in_get = Some(0);
     let mock = server.start().await;
     let connection = calendars_offered(&ctx, &mock).await;
+    let place = mock.place();
     let sync = || {
         super::super::calendars::sync(
             &ctx.calendar_db,
             &ctx.bus,
-            &mock.connected,
+            &place,
             connection,
             &[],
             "me@test.dev",
@@ -12142,7 +12143,7 @@ async fn send_dates(
         let sent = super::super::calendars::change_occurrence(
             &ctx.calendar_db,
             &ctx.bus,
-            &mock.connected,
+            &mock.place(),
             connection,
             &row,
             date,
@@ -12821,7 +12822,7 @@ async fn jmap_dates_a_moved_meeting_no_longer_has_are_kept_on_this_device() {
         let sent = super::super::calendars::change_occurrence(
             &ctx.calendar_db,
             &ctx.bus,
-            &mock.connected,
+            &mock.place(),
             connection,
             &row,
             date,
@@ -12836,7 +12837,7 @@ async fn jmap_dates_a_moved_meeting_no_longer_has_are_kept_on_this_device() {
     let sent = super::super::calendars::change_occurrence(
         &ctx.calendar_db,
         &ctx.bus,
-        &mock.connected,
+        &mock.place(),
         connection,
         &row,
         &dates[0],
@@ -13016,7 +13017,7 @@ async fn send_date(
     super::super::calendars::change_occurrence(
         &ctx.calendar_db,
         &ctx.bus,
-        &mock.connected,
+        &mock.place(),
         connection,
         &row,
         date,
