@@ -93,13 +93,15 @@ fn stand_in(does: Vec<Does>) -> Arc<StandIn> {
 /// Browsers in which the user of `token` is signed in or not, one after the
 /// other.
 pub(crate) fn opening(token: &str, signed_in: &[bool]) -> Arc<dyn Browsers> {
-    let does = signed_in.iter().map(|signed_in| match signed_in {
-        true => Does::Asks(token.to_owned()),
-        false => Does::WaitsForUser,
+    let does = signed_in.iter().flat_map(|signed_in| match signed_in {
+        true => vec![Does::Asks(token.to_owned())],
+        // A second one makes sure.
+        false => vec![Does::WaitsForUser; 2],
     });
     let stand_in = stand_in(does.collect());
     let mut stand_in = Arc::into_inner(stand_in).unwrap();
     stand_in.limits.rest = Duration::from_millis(50);
+    stand_in.limits.again = Duration::from_millis(50);
     Arc::new(stand_in)
 }
 
@@ -207,9 +209,9 @@ async fn behave(mut stream: tokio::io::DuplexStream, does: Does, slow_to_close: 
                     }
                     Does::ComesBack(token) => {
                         tell(&mut stream, at(SIGN_IN_PAGE)).await;
-                        tokio::time::sleep(Duration::from_secs(8)).await;
+                        tokio::time::sleep(Duration::from_secs(25)).await;
                         tell(&mut stream, at("https://outlook.cloud.microsoft/mail/")).await;
-                        tokio::time::sleep(Duration::from_secs(20)).await;
+                        tokio::time::sleep(Duration::from_secs(100)).await;
                         tell(&mut stream, asks(token, 1)).await;
                     }
                     Does::SignsInAnew(old, new) => {
@@ -360,43 +362,86 @@ async fn a_token_about_to_end_is_not_used() {
     let f = fixture(vec![ending]);
     let session = f.account().session(None).await;
     assert!(
-        matches!(session, Err(CoreError::Exchange(_))),
+        matches!(&session, Err(CoreError::Exchange(why)) if why.contains("clock")),
         "{session:?}"
     );
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_token_that_does_not_say_whose_it_is_is_not_used() {
+    let whole = json!({ "oid": number("ana"), "tid": ORGANIZATION, "exp": 32_503_680_000_i64 });
+    for field in ["oid", "tid", "exp"] {
+        let mut claims = whole.clone();
+        claims.as_object_mut().unwrap().remove(field);
+        let token = format!("e30.{}.c2ln", BASE64.encode(claims.to_string()));
+        let f = fixture(vec![Does::Asks(token)]);
+        let session = f.account().session(None).await;
+        assert!(
+            matches!(session, Err(CoreError::Exchange(_))),
+            "{field}: {session:?}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn only_a_page_that_waits_for_the_user_needs_them() {
-    let f = fixture(vec![Does::WaitsForUser]);
+    let f = fixture(vec![Does::WaitsForUser, Does::WaitsForUser]);
     let account = f.account();
     let started = Instant::now();
-    assert!(matches!(
-        account.session(None).await,
-        Err(CoreError::NeedsReauth)
-    ));
-    assert!(started.elapsed() < Duration::from_secs(12));
-    // From then on nothing starts until they sign in.
-    tokio::time::sleep(Duration::from_secs(24 * 60 * 60)).await;
-    assert!(matches!(
-        account.session(None).await,
-        Err(CoreError::NeedsReauth)
-    ));
+    // It may be on its way still, so a second look decides.
+    for _ in 0..2 {
+        let session = account.session(None).await;
+        assert!(matches!(session, Err(CoreError::Offline)), "{session:?}");
+    }
+    assert!(started.elapsed() < Duration::from_secs(35));
     assert_eq!(f.starts(), 1);
+    tokio::time::sleep(Duration::from_secs(181)).await;
+    // From then on nothing starts until they sign in.
+    for _ in 0..2 {
+        let session = account.session(None).await;
+        assert!(
+            matches!(session, Err(CoreError::NeedsReauth)),
+            "{session:?}"
+        );
+        tokio::time::sleep(Duration::from_secs(24 * 60 * 60)).await;
+    }
+    assert_eq!(f.starts(), 2);
 
     // A sign-in that still holds passes that page by itself, however slowly.
     let f = fixture(vec![Does::ComesBack(token("ana", 60, "1"))]);
     f.account().session(None).await.unwrap();
 
-    // It rests there as well when the network goes away on the way.
     let f = fixture(vec![Does::WaitsForUser, asks("ana", "1")]);
-    lock(&f.browsers.reachable).extend([true, false]);
     let account = f.account();
-    assert!(matches!(
-        account.session(None).await,
-        Err(CoreError::Offline)
-    ));
-    tokio::time::sleep(Duration::from_secs(61)).await;
+    assert!(account.session(None).await.is_err());
+    tokio::time::sleep(Duration::from_secs(181)).await;
     account.session(None).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_network_that_goes_away_on_the_way_is_no_fault_of_the_page() {
+    for does in [Does::WaitsForUser, Does::ShowsOutlook] {
+        let f = fixture(vec![does.clone(), does, asks("ana", "1")]);
+        let account = f.account();
+        for _ in 0..2 {
+            lock(&f.browsers.reachable).extend([true, false]);
+            let session = account.session(None).await;
+            assert!(matches!(session, Err(CoreError::Offline)), "{session:?}");
+            tokio::time::sleep(Duration::from_secs(61)).await;
+        }
+        account.session(None).await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn hidden_browsers_run_one_at_a_time() {
+    let f = fixture(vec![asks("ana", "1"), asks("ana", "2")]);
+    f.sign_ins.shared.home("2").make(Kind::Edge).unwrap();
+    let other = f.sign_ins.of(&config(2, "ana")).unwrap();
+    let account = f.account();
+    let (a, b) = tokio::join!(account.session(None), other.session(None));
+    assert_ne!(a.unwrap(), b.unwrap());
+    assert_eq!(lock(&f.browsers.running).1, 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -442,8 +487,15 @@ async fn every_wait_has_an_end_and_says_which() {
     for does in [Does::Nothing, Does::Ends, Does::ShowsOutlook] {
         let f = fixture(vec![does]);
         let started = Instant::now();
-        all.push(said(f.account().session(None).await.unwrap_err()));
-        assert!(started.elapsed() < Duration::from_secs(90));
+        let account = f.account();
+        all.push(said(account.session(None).await.unwrap_err()));
+        assert!(started.elapsed() < Duration::from_secs(200));
+        // While nothing starts, it says the same.
+        assert_eq!(
+            all.last(),
+            Some(&said(account.session(None).await.unwrap_err()))
+        );
+        assert_eq!(f.starts(), 1);
     }
     let f = fixture(vec![Does::WaitsForUser]);
     let started = Instant::now();
@@ -452,7 +504,7 @@ async fn every_wait_has_an_end_and_says_which() {
     let f = fixture(vec![Does::Nothing]);
     let started = Instant::now();
     assert_eq!(said(f.account().sign_in().await.unwrap_err()), all[0]);
-    assert!(started.elapsed() < Duration::from_secs(30));
+    assert!(started.elapsed() < Duration::from_secs(45));
     let distinct: std::collections::HashSet<_> = all.iter().collect();
     assert_eq!(distinct.len(), all.len(), "{all:?}");
 }
@@ -607,10 +659,15 @@ async fn the_account_keeps_the_browser_that_made_its_profile() {
     lock(&account.state).held = None;
     let old = f.sign_ins.profile(1).join("Cookies");
     std::fs::write(&old, "").unwrap();
-    assert!(matches!(
-        account.session(None).await,
-        Err(CoreError::NeedsReauth)
-    ));
+    // It may only be missing for its own update.
+    let session = account.session(None).await;
+    assert!(matches!(session, Err(CoreError::Offline)), "{session:?}");
+    tokio::time::sleep(Duration::from_secs(181)).await;
+    let session = account.session(None).await;
+    assert!(
+        matches!(session, Err(CoreError::NeedsReauth)),
+        "{session:?}"
+    );
     assert_eq!(f.starts(), 1);
     assert!(account.sign_in().await.is_err());
     assert_eq!(account.home.browser(), Some(Kind::Chrome));
@@ -759,6 +816,46 @@ fn a_browser_starts_with_its_own_folders_and_a_window_only_for_the_user() {
             .iter()
             .any(|argument| argument == "--headless")
     );
+}
+
+#[test]
+fn the_browser_takes_the_proxy_of_the_settings() {
+    let argument = |kind: Option<ProxyKind>, password: Option<&str>| {
+        const ACCOUNT: i64 = 9_140;
+        let own = kind.map(|kind| {
+            let server = proxy::ManualProxy {
+                kind,
+                host: "proxy.example.com".into(),
+                port: 1080,
+                user: password.map_or("", |_| "ana").into(),
+                bypass: String::new(),
+            };
+            let password = password.map(str::to_owned);
+            proxy::AccountOverride::Own(proxy::Manual::new(&server, password))
+        });
+        proxy::set_account(ACCOUNT, Some(own.unwrap_or(proxy::AccountOverride::Direct)));
+        let argument = proxy_argument(Owner::Account(ACCOUNT), &Site::outlook());
+        proxy::set_account(ACCOUNT, None);
+        argument
+    };
+    for (kind, expected) in [
+        (None, "--no-proxy-server"),
+        (
+            Some(ProxyKind::Http),
+            "--proxy-server=http://proxy.example.com:1080",
+        ),
+        (
+            Some(ProxyKind::Socks5),
+            "--proxy-server=socks5://proxy.example.com:1080",
+        ),
+        (
+            Some(ProxyKind::Socks4a),
+            "--proxy-server=socks4://proxy.example.com:1080",
+        ),
+    ] {
+        assert_eq!(argument(kind, None).unwrap().as_deref(), Some(expected));
+    }
+    assert!(argument(Some(ProxyKind::Http), Some("password")).is_err());
 }
 
 #[test]

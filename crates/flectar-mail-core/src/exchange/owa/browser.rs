@@ -57,6 +57,8 @@ pub(crate) struct WaitLimits {
     /// How long the tab stays on a page to sign in at before that page needs
     /// the user. It leads on by itself while the sign-in still holds.
     rest: Duration,
+    /// How long after that a second browser decides whether it does.
+    again: Duration,
     /// A sign-in without a window.
     hidden: Duration,
     /// A sign-in of the user in a window.
@@ -71,9 +73,10 @@ pub(crate) struct WaitLimits {
 impl Default for WaitLimits {
     fn default() -> Self {
         Self {
-            first_answer: Duration::from_secs(15),
-            rest: Duration::from_secs(10),
-            hidden: Duration::from_secs(60),
+            first_answer: Duration::from_secs(30),
+            rest: Duration::from_secs(30),
+            again: Duration::from_secs(3 * 60),
+            hidden: Duration::from_secs(3 * 60),
             window: Duration::from_secs(10 * 60),
             refused: Duration::from_secs(60),
             close: Duration::from_secs(5),
@@ -279,19 +282,18 @@ pub(crate) struct SignedIn {
 
 impl SignedIn {
     /// Reads whose the token of `session` is, and until when. None for one
-    /// that doesn't say or has ended.
+    /// that doesn't say.
     fn read(session: Session) -> Option<Self> {
         let claims = session.token().split('.').nth(1)?;
         let claims = URL_SAFE_NO_PAD.decode(claims.trim_end_matches('=')).ok()?;
         let claims: serde_json::Value = serde_json::from_slice(&claims).ok()?;
         let text = |name: &str| claims[name].as_str();
         let identity = Identity::parse(&format!("{}@{}", text("oid")?, text("tid")?))?;
-        let signed_in = Self {
+        Some(Self {
             identity,
             ends: claims["exp"].as_i64()?,
             session,
-        };
-        signed_in.holds().then_some(signed_in)
+        })
     }
 
     fn holds(&self) -> bool {
@@ -317,6 +319,12 @@ fn browser_ended() -> CoreError {
 fn not_understood() -> CoreError {
     CoreError::Exchange(format!(
         "{SERVICE} opened in the browser, but Flectar Mail can't use it that way"
+    ))
+}
+
+fn clock_wrong() -> CoreError {
+    CoreError::Exchange(format!(
+        "by this computer's clock, the sign-in at {SERVICE} has already ended. Check the date and time."
     ))
 }
 
@@ -497,9 +505,46 @@ struct State {
     held: Option<SignedIn>,
     /// The page waits for the user to sign in.
     needs_user: bool,
-    /// Until when no hidden browser starts, how often one was in vain, and
-    /// whether the network was the reason.
-    pause: Option<(Instant, usize, bool)>,
+    /// The last hidden browser found that too, so the next one decides.
+    seemed_to: bool,
+    /// How often a hidden browser was in vain.
+    tries: usize,
+    pause: Option<Pause>,
+}
+
+/// While it lasts, no hidden browser starts.
+struct Pause {
+    until: Instant,
+    /// What went wrong, or none for the network.
+    why: Option<String>,
+}
+
+impl Pause {
+    fn after(wait: Duration, error: &CoreError) -> Self {
+        Self {
+            until: Instant::now() + wait,
+            why: match error {
+                CoreError::Offline => None,
+                CoreError::Exchange(why) => Some(why.clone()),
+                other => Some(other.to_string()),
+            },
+        }
+    }
+}
+
+impl State {
+    /// Notes that only the user seems to get on. A slow network or the
+    /// browser's own update can look like that for a moment, so a second time
+    /// `again` later decides.
+    fn seems_to_need_user(&mut self, again: Duration) -> CoreError {
+        if self.seemed_to {
+            self.needs_user = true;
+            return CoreError::NeedsReauth;
+        }
+        self.seemed_to = true;
+        self.pause = Some(Pause::after(again, &CoreError::Offline));
+        CoreError::Offline
+    }
 }
 
 /// The sign-in of one account.
@@ -513,6 +558,8 @@ pub(crate) struct Account {
     turn: Arc<tokio::sync::Mutex<()>>,
     /// Ends the browser that runs.
     stop: Notify,
+    /// Held by the one hidden browser that runs, whatever account it is for.
+    hidden: Arc<tokio::sync::Mutex<()>>,
     /// How many windows are open or about to be.
     windows: AtomicUsize,
     /// The account is removed.
@@ -539,13 +586,13 @@ impl Account {
         {
             return Some(Err(CoreError::NeedsReauth));
         }
-        match state.pause {
-            Some((until, _, offline)) if Instant::now() < until => Some(Err(match offline {
-                true => CoreError::Offline,
-                false => not_understood(),
-            })),
-            _ => None,
-        }
+        let pause = state.pause.as_ref()?;
+        (Instant::now() < pause.until).then(|| {
+            Err(match &pause.why {
+                None => CoreError::Offline,
+                Some(why) => CoreError::Exchange(why.clone()),
+            })
+        })
     }
 
     /// Opens the page without a window for a new token.
@@ -556,27 +603,34 @@ impl Account {
             return ready;
         }
         // Without a network nothing starts, and nothing is held against it.
-        let reachable = tokio::select! {
-            reachable = self.browsers.reachable(self.owner) => reachable,
+        let ready = async {
+            let alone = self.hidden.clone().lock_owned().await;
+            let reachable = self.browsers.reachable(self.owner).await;
+            reachable.then_some(alone)
+        };
+        let _alone = tokio::select! {
+            ready = ready => ready.ok_or(CoreError::Offline)?,
             () = self.stop.notified() => return Err(CoreError::NeedsReauth),
         };
-        if !reachable {
-            return Err(CoreError::Offline);
-        }
         // The user may have asked for a window meanwhile.
         if let Some(ready) = self.at_hand(rejected) {
             return ready;
         }
-        let usable = self.browsers.usable().map_err(missing)?;
-        let kept = self.home.browser();
-        let Some(browser) = usable.iter().find(|browser| Some(browser.kind) == kept) else {
-            // Its profile is another browser's, or there is none.
+        let limits = self.browsers.limits();
+        let Some(kept) = self.home.browser() else {
+            // There is no profile.
             lock(&self.state).needs_user = true;
             return Err(CoreError::NeedsReauth);
         };
+        // No sign-in would help with this.
+        let missing = |why: BrowserMissing| CoreError::Exchange(why.to_string());
+        let usable = self.browsers.usable().map_err(missing)?;
+        let Some(browser) = usable.iter().find(|browser| browser.kind == kept) else {
+            return Err(lock(&self.state).seems_to_need_user(limits.again));
+        };
         let mut running = self.start(browser, false, turn)?;
         let outcome = tokio::select! {
-            outcome = self.watch_hidden(&mut running, rejected) => outcome,
+            outcome = self.watch_hidden(&mut running, rejected, limits) => outcome,
             () = self.stop.notified() => {
                 running.end().await;
                 return Err(CoreError::NeedsReauth);
@@ -585,7 +639,8 @@ impl Account {
         let _turn = running.end().await;
         let mut state = lock(&self.state);
         match outcome {
-            Ok(signed_in) => {
+            Ok(None) => Err(state.seems_to_need_user(limits.again)),
+            Ok(Some(signed_in)) => {
                 let session = signed_in.session.clone();
                 *state = State {
                     held: Some(signed_in),
@@ -598,14 +653,14 @@ impl Account {
                 Err(CoreError::NeedsReauth)
             }
             Err(error) => {
-                let offline = matches!(error, CoreError::Offline);
                 // A network that is slow now is no reason to wait longer.
-                let times = state.pause.map_or(0, |(_, times, _)| times);
-                let (wait, times) = match offline {
-                    true => (PAUSES[0], times),
-                    false => (PAUSES[times.min(PAUSES.len() - 1)], times + 1),
+                let wait = if matches!(error, CoreError::Offline) {
+                    PAUSES[0]
+                } else {
+                    state.tries += 1;
+                    PAUSES[state.tries.min(PAUSES.len()) - 1]
                 };
-                state.pause = Some((Instant::now() + wait, times, offline));
+                state.pause = Some(Pause::after(wait, &error));
                 Err(error)
             }
         }
@@ -622,15 +677,17 @@ impl Account {
         )
     }
 
+    /// The page's sign-in, or none when it rests on a page to sign in at.
     async fn watch_hidden(
         &self,
         running: &mut Running,
         rejected: Option<&str>,
-    ) -> Result<SignedIn> {
-        let limits = self.browsers.limits();
+        limits: WaitLimits,
+    ) -> Result<Option<SignedIn>> {
         let page = running.page()?;
         opened(page, limits).await?;
         let end = Instant::now() + limits.hidden;
+        let mut ended = false;
         loop {
             let (place, since) = page.place();
             let rests = match place {
@@ -639,19 +696,21 @@ impl Account {
             };
             let Ok(event) = tokio::time::timeout_at(rests.min(end), page.next()).await else {
                 // A slow network keeps the tab on its way as well.
-                return Err(match place {
-                    Place::Elsewhere if self.browsers.reachable(self.owner).await => {
-                        CoreError::NeedsReauth
-                    }
-                    Place::Outlook => not_understood(),
-                    Place::Elsewhere | Place::Nowhere => CoreError::Offline,
-                });
+                if place == Place::Nowhere || !self.browsers.reachable(self.owner).await {
+                    return Err(CoreError::Offline);
+                }
+                return match place {
+                    Place::Elsewhere => Ok(None),
+                    _ if ended => Err(clock_wrong()),
+                    _ => Err(not_understood()),
+                };
             };
             match event {
                 Event::Request(session) if rejected != Some(session.token()) => {
                     match SignedIn::read(session) {
+                        Some(signed_in) if !signed_in.holds() => ended = true,
                         Some(signed_in) if signed_in.identity == self.identity => {
-                            return Ok(signed_in);
+                            return Ok(Some(signed_in));
                         }
                         Some(_) => return Err(CoreError::NeedsReauth),
                         None => {}
@@ -793,6 +852,7 @@ async fn watch_window(running: &mut Running, owner: Owner, limits: WaitLimits) -
     let mut refused: Vec<Session> = Vec::new();
     let mut refused_since: Option<Instant> = None;
     let mut waiting: Option<Session> = None;
+    let mut ended = false;
     loop {
         // The page goes on while its token is tried, as its requests wait for
         // this app.
@@ -825,6 +885,7 @@ async fn watch_window(running: &mut Running, owner: Owner, limits: WaitLimits) -
                 },
                 () = tokio::time::sleep_until(end) => {
                     return Err(match refused_since {
+                        Some(_) if ended => clock_wrong(),
                         Some(_) => not_understood(),
                         None => took_too_long(),
                     });
@@ -838,8 +899,9 @@ async fn watch_window(running: &mut Running, owner: Owner, limits: WaitLimits) -
         match answer {
             Ok(opens) => {
                 let signed_in = opens.then(|| SignedIn::read(session.clone())).flatten();
-                if let Some(signed_in) = signed_in {
-                    return Ok(signed_in);
+                match signed_in {
+                    Some(signed_in) if signed_in.holds() => return Ok(signed_in),
+                    signed_in => ended = signed_in.is_some(),
                 }
                 refused.push(session);
                 if !page.elsewhere() {
@@ -877,6 +939,8 @@ struct Shared {
     data: PathBuf,
     cache: PathBuf,
     accounts: Mutex<HashMap<i64, Arc<Account>>>,
+    /// See [`Account::hidden`].
+    hidden: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Shared {
@@ -899,6 +963,7 @@ impl Shared {
                 state: Mutex::default(),
                 turn: Arc::default(),
                 stop: Notify::new(),
+                hidden: self.hidden.clone(),
                 windows: AtomicUsize::new(0),
                 gone: AtomicBool::new(false),
             })
@@ -923,6 +988,7 @@ impl SignIns {
             data: paths.data_dir.join("outlook-web"),
             cache: paths.cache_dir.join("outlook-web"),
             accounts: Mutex::default(),
+            hidden: Arc::default(),
         });
         // An adding that this app didn't live to see the end of.
         if let Err(error) = shared.home(NEW).delete() {
