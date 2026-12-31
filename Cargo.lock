@@ -2533,6 +2533,7 @@ dependencies = [
  "data-url",
  "flectar-macos-sandbox",
  "flectar-mail-core",
+ "flectar-print",
  "flectar-spell",
  "fontique",
  "futures-util",

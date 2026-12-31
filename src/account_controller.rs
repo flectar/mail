@@ -1095,6 +1095,12 @@ pub(super) fn print_shown_message(
     let pictures = crate::reader_host::renderer(state, reader)
         .map(|renderer| renderer.borrow().pictures_from_the_web())
         .unwrap_or_default();
+    #[cfg(feature = "print-pages")]
+    if let Some(host) = crate::print_job::host() {
+        return host
+            .print(crate::print_page::job(app, message, pictures))
+            .map_err(failed);
+    }
     let page = crate::print_page::of(app, &message, pictures);
     open_temporary_html(PRINTED_FILE, &page, tell_later(app, failed)).map_err(failed)
 }

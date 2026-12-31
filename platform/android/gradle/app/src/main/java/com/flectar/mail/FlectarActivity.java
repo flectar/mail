@@ -473,6 +473,7 @@ public final class FlectarActivity extends NativeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         FlectarApplication.windowOpened();
         SharedCopies.sweep(this);
+        PrintJob.sweep(this);
         super.onCreate(savedInstanceState);
         if (Build.VERSION.SDK_INT >= 35) {
             // Without a color for their bar, Android colors its buttons for

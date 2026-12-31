@@ -280,7 +280,7 @@ jobs:
         run: ./scripts/ci-swap.sh on
       - name: Build the app, the core and their own tests
         # One at a time, because the app's tests alone need 16 GB.
-        run: ./scripts/ci-build-scope.sh cargo test --workspace --lib --bins --locked --no-run
+        run: ./scripts/ci-build-scope.sh cargo test --workspace --exclude flectar-print --lib --bins --locked --no-run
       # Nothing after this compiles the app again, and the tests run on the
       # machine as it was.
       - name: Take the build's swap away again
@@ -291,7 +291,9 @@ jobs:
         #
         # Nextest runs each test in a process of its own, and the tests of
         # different binaries at the same time. Cargo runs one binary at a time.
-        run: cargo nextest run --workspace --all-targets --locked --no-fail-fast --build-jobs 2
+        #
+        # The tests of flectar-print run in "Feature builds".
+        run: cargo nextest run --workspace --exclude flectar-print --all-targets --locked --no-fail-fast --build-jobs 2
       - name: Test the vendored Blitz patches
         run: cargo test -p blitz-dom --lib --locked
       - name: Exercise the mobile PDF renderer with bundled PDFium on the host
@@ -303,7 +305,7 @@ jobs:
           python3 scripts/test-pdf-preview.py --fixture "$RUNNER_TEMP/mobile-preview.pdf"
           FLECTAR_TEST_PDFIUM="$PWD/target/pdfium-mobile-test/libpdfium.so" \
           FLECTAR_TEST_PDF="$RUNNER_TEMP/mobile-preview.pdf" \
-            cargo test --workspace --lib --locked mobile_native_pages_and_rejection -- --ignored
+            cargo test --workspace --exclude flectar-print --lib --locked mobile_native_pages_and_rejection -- --ignored
 
   features:
     if: github.event_name != 'schedule'
@@ -346,6 +348,27 @@ jobs:
         run: cargo clippy -p flectar-mail --no-default-features --features remote-content,look-material --locked -- -D warnings
       - name: Lint the Apple-style look
         run: cargo clippy -p flectar-mail --no-default-features --features remote-content,look-apple --locked -- -D warnings
+      # The phones write a printed message as a PDF themselves.
+      - name: Lint the printing on phones
+        run: cargo clippy -p flectar-mail --no-default-features --features remote-content,print-pages --locked -- -D warnings
+      - name: Install fonts and a second PDF reader for the printed pages
+        run: >-
+          sudo apt-get install -y fonts-dejavu-core fonts-dejavu-extra
+          fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji poppler-utils
+      - name: Test the printed pages
+        run: |
+          python3 scripts/stage-pdfium.py linux-x64 target/pdfium-print-test
+          FLECTAR_TEST_PDFIUM="$PWD/target/pdfium-print-test/libpdfium.so" \
+            cargo test -p flectar-print --locked
+      - name: Make room for the build of the app's tests
+        run: ./scripts/ci-swap.sh on
+      - name: Test the printing on phones
+        run: >-
+          ./scripts/ci-build-scope.sh cargo test -p flectar-mail --lib
+          --no-default-features --features remote-content,print-pages --locked
+          -- print_job:: renderer::paper::
+      - name: Take the build's swap away again
+        run: ./scripts/ci-swap.sh off
 
   platforms:
     if: github.event_name != 'schedule'

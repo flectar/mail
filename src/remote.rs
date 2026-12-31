@@ -570,6 +570,12 @@ pub(crate) fn load_data_image(url: &str) -> Option<Vec<u8>> {
         .filter(|bytes| composer_shows(bytes))
 }
 
+/// The embedded picture at `url`, for a printed message.
+#[cfg(feature = "print-pages")]
+pub(crate) fn load_printed_image(url: &str) -> Option<Vec<u8>> {
+    load_data_image_checked(url).ok()
+}
+
 /// The composer reads its pictures one after another as it draws, without the
 /// reader's budgets, so a PNG has to fit the general limits there.
 fn composer_shows(bytes: &[u8]) -> bool {

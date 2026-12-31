@@ -11,10 +11,40 @@ use slint::{ComponentHandle, Model};
 /// The page for `message`. Nothing in it is fetched: `pictures` holds those from the web that are
 /// here already.
 pub(crate) fn of(app: &AppWindow, message: &MailMessage, pictures: Pictures) -> String {
-    let html = match &message.html {
-        Some(html) => html,
-        None => &crate::mail::preview_document(&message.preview),
+    let (subject, head) = title_and_head(app, message);
+    let page = PrintedPage {
+        title: &subject,
+        head: &head,
+        pictures,
     };
+    print_html(&html(message), page)
+}
+
+/// The same for the phones, which lay the page out themselves.
+#[cfg(feature = "print-pages")]
+pub(crate) fn job(
+    app: &AppWindow,
+    message: MailMessage,
+    pictures: Pictures,
+) -> crate::print_job::PrintJob {
+    let (title, head) = title_and_head(app, &message);
+    crate::print_job::PrintJob {
+        title,
+        head: format!("<body style=\"margin:0\">{head}</body>"),
+        message: html(&message).into_owned(),
+        pictures: pictures.into(),
+    }
+}
+
+fn html(message: &MailMessage) -> std::borrow::Cow<'_, str> {
+    match &message.html {
+        Some(html) => html.as_str().into(),
+        None => crate::mail::preview_document(&message.preview).into(),
+    }
+}
+
+/// The subject, and the lines above the message with it.
+fn title_and_head(app: &AppWindow, message: &MailMessage) -> (String, String) {
     let line = |line: UiMessage| translated(app, &line).to_string();
     // As the reader names a message without one.
     let subject = match message.subject.as_str() {
@@ -33,12 +63,7 @@ pub(crate) fn of(app: &AppWindow, message: &MailMessage, pictures: Pictures) -> 
             line(UiMessage::detail("Date: {}", HEADER_VALUE)),
         ],
     );
-    let page = PrintedPage {
-        title: &subject,
-        head: &head,
-        pictures,
-    };
-    print_html(html, page)
+    (subject, head)
 }
 
 /// The lines above the message: who it is from, to and copied to, and when it was sent. `lines`

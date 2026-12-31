@@ -151,6 +151,7 @@ fn run_app(app: slint::android::AndroidApp) {
         Err(error) => tracing::warn!(%error, "spell checking unavailable"),
     }
     platform.qr_scanner = Some(std::sync::Arc::new(qr_scanner::AndroidQrScanner::new(&app)));
+    print::install(&app);
     slint::android::init(app).expect("failed to initialize Slint's Android backend");
     flectar_mail::run(platform)
         .inspect_err(|error| tracing::error!(%error, "the app ended with an error"))
@@ -192,6 +193,8 @@ mod metered;
 mod motion;
 #[cfg(target_os = "android")]
 mod pdf;
+#[cfg(target_os = "android")]
+mod print;
 #[cfg(target_os = "android")]
 mod proxy;
 mod qr_scanner;
