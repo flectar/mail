@@ -89,6 +89,12 @@ Opening an unread message marks it read. **Mark messages as read** in Settings �
 General → Reading can wait 2 or 5 seconds instead, so messages you only pass
 over, such as with the arrow keys, stay unread. **Never** leaves marking to you.
 
+When the open message leaves the list, because you delete, archive, move or
+snooze it or mark it as spam, the next one opens. **After deleting or archiving**
+in Settings → General → Reading can open the previous message instead, or the
+next unread one, which is the nearest above or below, or go back to the list. A
+message in a window of its own closes the window, as before.
+
 From the keyboard, **M** marks the message read or unread, and **S** stars it
 or takes its star away. **Shift+I** marks it read, **Shift+U** marks it unread
 and **Insert** stars it too. With messages checked, **M** marks them all read,
