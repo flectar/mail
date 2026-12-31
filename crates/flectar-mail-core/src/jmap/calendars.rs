@@ -630,7 +630,7 @@ impl Present {
             let names: Vec<String> = names.filter(|name| !name.is_empty()).collect();
             self.over_caldav
                 .iter()
-                .any(|(url, user)| same_calendars(kind, url, user, &c.base_url, &names))
+                .any(|(url, user)| same_calendars(kind, url, user, &[], &c.base_url, &names))
         };
         c.client
             .session()
