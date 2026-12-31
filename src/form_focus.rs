@@ -7,7 +7,7 @@ use i_slint_core::items::{AccessibleRole, Clip, TextInput};
 use i_slint_core::window::WindowInner;
 use slint::{ComponentHandle, Global};
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 /// Whether nothing around the control is hidden. It may be scrolled out of
 /// view.
@@ -99,6 +99,58 @@ impl Opened {
     }
 }
 
+/// The controls of a window that may get the focus back, and its forms.
+#[derive(Default)]
+struct Remembered {
+    opened: RefCell<Opened>,
+    /// The control that opened the form over the page.
+    opener: RefCell<ItemWeak>,
+    /// What had the focus before each question. One can open over another.
+    left: RefCell<Vec<ItemWeak>>,
+    before_composer: RefCell<Vec<ItemWeak>>,
+}
+
+thread_local! {
+    /// What each window remembers.
+    static WINDOWS: RefCell<Vec<Weak<Remembered>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Forgets the forms and controls that are gone, once the windows rest. A part
+/// of the window keeps its memory for as long as one of its controls is
+/// remembered, and a form that closes is still there until the next layout.
+/// Says how many there were.
+pub fn let_go_of_closed() -> usize {
+    let gone = |item: &ItemWeak| *item != ItemWeak::default() && item.upgrade().is_none();
+    let mut forgotten = 0;
+    WINDOWS.with_borrow_mut(|windows| {
+        windows.retain(|window| {
+            let Some(window) = window.upgrade() else {
+                return false;
+            };
+            let mut opened = window.opened.borrow_mut();
+            let forms = opened.0.len();
+            opened.0.retain(|form| !gone(form));
+            forgotten += forms - opened.0.len();
+            let mut opener = window.opener.borrow_mut();
+            let mut left = window.left.borrow_mut();
+            let mut before = window.before_composer.borrow_mut();
+            // Their places count, so each keeps its own.
+            for item in left
+                .iter_mut()
+                .chain(before.iter_mut())
+                .chain([&mut *opener])
+            {
+                if gone(item) {
+                    *item = ItemWeak::default();
+                    forgotten += 1;
+                }
+            }
+            true
+        });
+    });
+    forgotten
+}
+
 /// Serves the forms of one window. Each window has a `FormFocus` of its own.
 pub fn connect<Window>(window: &Window)
 where
@@ -124,30 +176,27 @@ where
         weak.upgrade()
             .is_some_and(|window| crate::input_method::finish_word(window.window()))
     });
-    let opened = Rc::new(RefCell::new(Opened::default()));
+    let kept = Rc::new(Remembered::default());
+    WINDOWS.with_borrow_mut(|windows| windows.push(Rc::downgrade(&kept)));
     let weak = window.as_weak();
     forms.on_took_focus({
-        let opened = opened.clone();
+        let kept = kept.clone();
         move || {
             if let Some(item) = weak.upgrade().and_then(|window| focused(window.window())) {
-                opened.borrow_mut().add(&item);
+                kept.opened.borrow_mut().add(&item);
             }
         }
     });
-    // The control that opened the form over the page.
-    let opener = Rc::new(RefCell::new(ItemWeak::default()));
-    // One question can open over another.
-    let left = Rc::new(RefCell::new(Vec::<ItemWeak>::new()));
     let weak = window.as_weak();
     forms.on_question_opened({
-        let (left, opened, opener) = (left.clone(), opened.clone(), opener.clone());
+        let kept = kept.clone();
         move || {
             let item = weak.upgrade().and_then(|window| focused(window.window()));
             // Over the page itself, no form is open whose opener still counts.
-            if !opened.borrow().covers(item.as_ref()) {
-                opener.take();
+            if !kept.opened.borrow().covers(item.as_ref()) {
+                kept.opener.take();
             }
-            let mut left = left.borrow_mut();
+            let mut left = kept.left.borrow_mut();
             // Those at the end whose control is gone are left from questions
             // that were taken away without closing.
             while left.last().is_some_and(|item| item.upgrade().is_none()) {
@@ -157,11 +206,9 @@ where
             left.len() as i32 - 1
         }
     });
-    let before_composer = Rc::new(RefCell::new(Vec::<ItemWeak>::new()));
     let weak = window.as_weak();
     forms.on_composer_opens({
-        let before_composer = before_composer.clone();
-        let (left, opened, opener) = (left.clone(), opened.clone(), opener.clone());
+        let kept = kept.clone();
         move || {
             let Some(window) = weak.upgrade() else {
                 return;
@@ -170,22 +217,23 @@ where
                 return;
             }
             let item = focused(window.window());
-            let mut before = before_composer.borrow_mut();
+            let mut before = kept.before_composer.borrow_mut();
             before.clear();
             before.extend(item.as_ref().map(|item| item.downgrade()));
             // A form or a question can go away meanwhile, but what had the focus
             // before it stays.
-            if opened.borrow().covers(item.as_ref()) {
-                before.extend(left.borrow().iter().rev().cloned());
-                before.push(opener.borrow().clone());
+            if kept.opened.borrow().covers(item.as_ref()) {
+                before.extend(kept.left.borrow().iter().rev().cloned());
+                before.push(kept.opener.borrow().clone());
             }
         }
     });
     let weak = window.as_weak();
+    let closing = kept.clone();
     forms.on_question_closed(move |place, give_back| {
         // With it go those over it that closed without a word.
         let item = {
-            let mut left = left.borrow_mut();
+            let mut left = closing.left.borrow_mut();
             let place = usize::try_from(place).map_or(left.len(), |place| place.min(left.len()));
             left.drain(place..).next()
         };
@@ -199,18 +247,19 @@ where
     });
     let weak = window.as_weak();
     forms.on_form_opened({
-        let (opened, opener) = (opened.clone(), opener.clone());
+        let kept = kept.clone();
         move || {
             let item = weak.upgrade().and_then(|window| focused(window.window()));
-            if !opened.borrow().covers(item.as_ref()) {
-                opener.replace(item.map(|item| item.downgrade()).unwrap_or_default());
+            if !kept.opened.borrow().covers(item.as_ref()) {
+                kept.opener
+                    .replace(item.map(|item| item.downgrade()).unwrap_or_default());
             }
         }
     });
-    let forms_open = opened.clone();
+    let returning = kept.clone();
     let weak = window.as_weak();
     forms.on_page_returned(move |to_opener| {
-        let opener = opener.take();
+        let opener = returning.opener.take();
         let Some(window) = weak.upgrade() else {
             return false;
         };
@@ -219,7 +268,9 @@ where
         // A question over the page gave the focus back by itself, and one that
         // the system asks never took it. A form that goes away is still there
         // with its focus until the window is laid out again.
-        if focused(window).is_some_and(|item| shown(&item) && !opened.borrow().hold(&item)) {
+        if focused(window)
+            .is_some_and(|item| shown(&item) && !returning.opened.borrow().hold(&item))
+        {
             return true;
         }
         if let Some(item) = opener.upgrade().filter(shown) {
@@ -235,7 +286,7 @@ where
     });
     let weak = window.as_weak();
     forms.on_composer_closed(move |page_has_keys| {
-        let before = before_composer.take();
+        let before = kept.before_composer.take();
         let Some(window) = weak.upgrade() else {
             return false;
         };
@@ -248,7 +299,7 @@ where
         let before = before.iter().filter_map(ItemWeak::upgrade).find(shown);
         let Some(item) = before.filter(|item| {
             !(phone && item.downcast::<TextInput>().is_some())
-                && !(page_has_keys && is_button(item) && !forms_open.borrow().hold(item))
+                && !(page_has_keys && is_button(item) && !kept.opened.borrow().hold(item))
         }) else {
             return false;
         };
