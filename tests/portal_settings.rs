@@ -2,6 +2,7 @@
 //! window (patches/slint-winit, 0057). The portal is played by a service on a bus that only the
 //! test uses.
 #![cfg(linux_desktop)]
+#![allow(unexpected_cfgs)] // slint_nightly_test, which only Slint's crates declare
 
 use futures::StreamExt;
 use std::io::{BufRead, BufReader};
