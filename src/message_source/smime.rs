@@ -3,10 +3,41 @@
 
 use super::*;
 use crate::date_format::{self, DateStyle};
-use flectar_mail_core::smime::{Address, Failure, Signature};
+use flectar_mail_core::smime::{Address, CertificateStatus, Failure, Signature};
+use std::time::Duration;
 
 /// One check across the main window and all detached readers.
 pub(super) static CHECK_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+pub(super) const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Slint polls this future outside the Tokio runtime. Enter it only to
+/// register the timer. Dropping the wait leaves a running worker in charge
+/// of the slot, so a slow system service cannot start a second check.
+pub(super) async fn wait<T>(
+    runtime: &tokio::runtime::Handle,
+    current: &impl Fn() -> Option<ReaderRef>,
+    timeout: Duration,
+    work: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    let timed = {
+        let _entered = runtime.enter();
+        tokio::time::timeout(timeout, work)
+    };
+    match timed.await {
+        Ok(value) => Some(value),
+        Err(_) => {
+            let reader = current()?;
+            let ui = reader.global::<MessageSource>();
+            ui.set_report(SmimeReport {
+                result: "timeout".into(),
+                ..Default::default()
+            });
+            ui.set_loading(false);
+            None
+        }
+    }
+}
 
 pub(super) fn show(ui: &MessageSource<'_>, checked: Result<Box<Signature>, Failure>) {
     let report = match checked {
@@ -67,6 +98,19 @@ fn describe(signature: Signature, now: i64) -> SmimeReport {
     let validity = signature.not_before..=signature.not_after;
     SmimeReport {
         result: "match".into(),
+        certificate_status: match signature.certificate_status {
+            CertificateStatus::NotChecked => "",
+            CertificateStatus::Unavailable => "unavailable",
+            CertificateStatus::Incomplete => "incomplete",
+            CertificateStatus::UnknownIssuer => "unknown-issuer",
+            CertificateStatus::OutsideDates => "outside-dates",
+            CertificateStatus::Rejected => "rejected",
+            CertificateStatus::Revoked => "revoked",
+            CertificateStatus::RevocationUnknown => "unknown",
+            CertificateStatus::Unbound => "unbound",
+            CertificateStatus::Accepted => "accepted",
+        }
+        .into(),
         raw: flectar_mail_core::mime::without_bidi_controls(&raw)
             .as_ref()
             .into(),
@@ -107,6 +151,63 @@ fn describe(signature: Signature, now: i64) -> SmimeReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_check_stops_both_waits_without_starting_another_check() {
+        let (inbox, _) = crate::reader_window_tests::inbox_with_events();
+        let view = inbox.app.global::<MessageSource>();
+        let runtime = &inbox.runtime;
+        let current = || Some(ReaderRef::main(&inbox.app));
+        let permit = CHECK_SLOT.try_acquire().unwrap();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let task = runtime.spawn_blocking(move || {
+            let _permit = permit;
+            let _ = blocked.recv_timeout(Duration::from_secs(10));
+        });
+        view.set_loading(true);
+        assert!(
+            runtime
+                .block_on(wait(runtime.handle(), &current, Duration::ZERO, task))
+                .is_none()
+        );
+        assert!(!view.get_loading());
+        assert!(view.get_signature_note().contains("Couldn't confirm"));
+        assert_eq!(CHECK_SLOT.available_permits(), 0);
+
+        view.set_loading(true);
+        let queued = || {
+            wait(
+                runtime.handle(),
+                &current,
+                Duration::ZERO,
+                CHECK_SLOT.acquire(),
+            )
+        };
+        assert!(runtime.block_on(queued()).is_none());
+        assert!(!view.get_loading());
+        assert!(view.get_signature_note().contains("Couldn't confirm"));
+        // A timeout belonging to another message cannot close the new view.
+        view.set_loading(true);
+        assert!(
+            runtime
+                .block_on(wait(
+                    runtime.handle(),
+                    &|| None,
+                    Duration::ZERO,
+                    CHECK_SLOT.acquire()
+                ))
+                .is_none()
+        );
+        assert!(view.get_loading());
+        release.send(()).unwrap();
+        let next = runtime.block_on(wait(
+            runtime.handle(),
+            &current,
+            Duration::from_secs(5),
+            CHECK_SLOT.acquire(),
+        ));
+        assert!(matches!(next, Some(Ok(_))));
+    }
 
     #[test]
     fn a_queued_check_leaves_the_original_alone_until_its_turn() {
@@ -214,10 +315,76 @@ mod tests {
     }
 
     #[test]
+    fn certificate_details_belong_to_only_the_current_result() {
+        let (inbox, _) = crate::reader_window_tests::inbox_with_events();
+        let view = inbox.app.global::<MessageSource>();
+        let raw = include_str!("../../crates/flectar-mail-core/src/smime/examples/cades.eml")
+            .replace("pat@example.test", "other@example.test");
+        for (status, words) in [
+            (
+                CertificateStatus::Accepted,
+                "Local records show no revocation",
+            ),
+            (CertificateStatus::Rejected, "doesn't trust"),
+            (CertificateStatus::Incomplete, "complete certificate chain"),
+            (
+                CertificateStatus::UnknownIssuer,
+                "doesn't know the certificate's issuer",
+            ),
+            (CertificateStatus::OutsideDates, "isn't valid today"),
+            (
+                CertificateStatus::Unavailable,
+                "Couldn't confirm certificate trust",
+            ),
+            (CertificateStatus::Unbound, "which certificate"),
+            (
+                CertificateStatus::RevocationUnknown,
+                "Revocation not checked",
+            ),
+            (CertificateStatus::Revoked, "has been revoked"),
+            (
+                CertificateStatus::NotChecked,
+                "trust and revocation not checked",
+            ),
+        ] {
+            let mut signature = flectar_mail_core::smime::check(raw.as_bytes()).unwrap();
+            signature.certificate_status = status;
+            show(&view, Ok(Box::new(signature)));
+            let details = view.invoke_signature_details();
+            assert!(details.contains(words), "{details}");
+            assert!(view.get_signature_note().contains("doesn't confirm"));
+            let address = details.find("doesn't match the certificate").unwrap();
+            let issuer = matches!(
+                status,
+                CertificateStatus::Accepted | CertificateStatus::RevocationUnknown
+            );
+            assert_eq!(details.contains("Anyone can make"), !issuer);
+            assert_eq!(
+                details.contains("This computer trusts the certificate's issuer."),
+                issuer
+            );
+            if issuer {
+                assert!(address < details.find("This computer trusts").unwrap());
+            }
+            if status == CertificateStatus::OutsideDates {
+                assert!(address < details.find(words).unwrap());
+                assert!(!details.contains("doesn't trust"));
+            }
+            if status == CertificateStatus::Revoked {
+                assert!(details.find(words).unwrap() < address);
+            }
+        }
+        show(&view, Err(Failure::NoSignature));
+        assert!(view.get_report().certificate_status.is_empty());
+        assert!(view.invoke_signature_details().is_empty());
+    }
+
+    #[test]
     fn expiry_today_is_separate_from_the_date_claimed_by_the_signer() {
         let report = |signing_time| {
             describe(
                 Signature {
+                    certificate_status: CertificateStatus::NotChecked,
                     from: Address::Missing,
                     sender: Address::Missing,
                     addresses: vec![],

@@ -1,8 +1,8 @@
 //! RFC 5035 §5.4.1. The first identifier names the signer's certificate.
-//! Further identifiers and policies are for path validation, which this
-//! reader does not perform.
+//! Further identifiers or policies may constrain the acceptable path.
+//! The system's default email policy alone cannot establish that path.
 
-use super::{Failure, Result};
+use super::{Failure, Result, trust::Binding};
 use der::{
     Any, Encode, Sequence,
     asn1::OctetString,
@@ -25,20 +25,20 @@ struct SigningCertificateV2 {
     policies: Option<CertificatePolicies>,
 }
 
-#[derive(Sequence)]
+#[derive(Clone, Sequence)]
 struct CertificateId {
     algorithm: Option<AlgorithmIdentifierOwned>,
     hash: OctetString,
     issuer_serial: Option<IssuerSerial>,
 }
 
-#[derive(Sequence)]
+#[derive(Clone, Sequence)]
 struct IssuerSerial {
     issuer: GeneralNames,
     serial: SerialNumber,
 }
 
-pub(super) fn check(value: &Any, cert: &Certificate) -> Result<()> {
+pub(super) fn check(value: &Any, cert: &Certificate) -> Result<Binding> {
     let ids = value.decode_as::<SigningCertificateV2>()?;
     let first = ids.certs.first().ok_or(Failure::Malformed)?;
     let algorithm = match &first.algorithm {
@@ -62,7 +62,11 @@ pub(super) fn check(value: &Any, cert: &Certificate) -> Result<()> {
             return Err(Failure::Mismatch);
         }
     }
-    Ok(())
+    Ok(if ids.certs.len() == 1 && ids.policies.is_none() {
+        Binding::Signer
+    } else {
+        Binding::Restricted
+    })
 }
 
 #[cfg(test)]
@@ -95,7 +99,10 @@ mod tests {
         let value = &attr.values.as_slice()[0];
         let mut ids = value.decode_as::<SigningCertificateV2>().unwrap();
         let check_id = |ids: &SigningCertificateV2| check(&Any::encode_from(ids).unwrap(), cert);
-        assert!(check_id(&ids).is_ok());
+        assert_eq!(check_id(&ids), Ok(Binding::Signer));
+        ids.certs.push(ids.certs[0].clone());
+        assert_eq!(check_id(&ids), Ok(Binding::Restricted));
+        ids.certs.pop();
         ids.certs[0].issuer_serial = Some(IssuerSerial {
             issuer: vec![GeneralName::DirectoryName(
                 cert.tbs_certificate().issuer().clone(),
