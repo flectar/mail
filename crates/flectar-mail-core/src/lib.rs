@@ -31,6 +31,15 @@ mod event_edit;
 mod event_editor;
 mod event_reminders;
 pub mod events;
+
+/// Throwaway: when `what` happened, on the error output.
+pub fn mark(what: std::fmt::Arguments<'_>) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("PHOTO_MARKS").is_some()) {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+        eprintln!("mark {:.2} {what}", now.as_secs_f64() * 1000.0);
+    }
+}
 pub mod exchange;
 mod exchangecal;
 mod file_io;
@@ -7522,6 +7531,7 @@ impl Core {
         limits: InlineImageLimits,
         as_shown: bool,
     ) -> Result<(MessageDetail, PictureFiles)> {
+        mark(format_args!("reading message {message_id}"));
         self.read_body_again(message_id).await;
         let (mut detail, cached_raw_path) = self
             .db
@@ -7576,6 +7586,7 @@ impl Core {
         // A winmail.dat lists the files inside it, and an Outlook message
         // file the message it holds.
         self.unpack_on_open(detail.attachments.iter());
+        mark(format_args!("read message {message_id} files {} html {}", files.len(), detail.html_body.as_ref().map_or(0, String::len)));
         Ok((detail, files))
     }
 
@@ -12483,7 +12494,9 @@ impl Core {
                 "attachment name did not reduce to a safe file name".into(),
             ));
         }
+        mark(format_args!("storing {attachment_id}"));
         fetched.store(&path).await?;
+        mark(format_args!("renamed {attachment_id}"));
 
         let path_str = path.to_string_lossy().to_string();
         let p = path_str.clone();
@@ -12496,6 +12509,7 @@ impl Core {
                 Ok(())
             })
             .await?;
+        mark(format_args!("listed {attachment_id}"));
         if let Err(error) = self.index_attachment_text(attachment_id, &path).await {
             tracing::debug!(%error,"attachment text indexing deferred");
         }
