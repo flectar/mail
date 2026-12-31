@@ -137,6 +137,7 @@ type PhysicalPoint = euclid::Point2D<f32, PhysicalPx>;
 
 pub use super::DEFAULT_FONT_SIZE;
 
+mod bidi_cursor;
 mod cache;
 mod draw;
 mod layout;
@@ -175,10 +176,25 @@ fn with_text_layout<R>(
     item_rc: Option<&crate::item_tree::ItemRc>,
     text: Pin<&dyn crate::item_rendering::RenderString>,
     layout_builder: &LayoutWithoutLineBreaksBuilder,
-    options: LayoutOptions,
+    mut options: LayoutOptions,
     window: &crate::api::Window,
     f: impl FnOnce(&Layout) -> R,
 ) -> Option<R> {
+    let right_to_left = crate::mirroring::is_right_to_left();
+    let is_long = options.horizontal_align == TextHorizontalAlignment::Start
+        && layout_builder.text_wrap != TextWrap::NoWrap;
+    if let Some(item) = item_rc
+        && (right_to_left || options.follows_letters || is_long)
+    {
+        let keeps_sides = item.keeps_sides();
+        // The input there lies over an email that the application draws
+        options.digits_from_left = options.follows_letters && keeps_sides;
+        // A long text in a part that keeps its sides isn't the interface's own
+        options.follows_letters |= keeps_sides && is_long;
+        if right_to_left && (!keeps_sides || options.follows_letters) {
+            options.horizontal_align = crate::mirroring::opposite_side(options.horizontal_align);
+        }
+    }
     let ctx = crate::window::WindowInner::from_pub(window).try_context()?;
     let font_context = ctx.font_context();
 
@@ -339,6 +355,8 @@ fn with_render_text_layout<R>(
         &layout_builder,
         LayoutOptions {
             horizontal_align,
+            follows_letters: false,
+            digits_from_left: false,
             vertical_align,
             max_height: Some(size.height_length()),
             max_width: Some(size.width_length()),
@@ -538,11 +556,14 @@ pub fn draw_text_input(
                 );
 
                 if let Some((cursor_pos, cursor_width)) = cursor {
-                    let cursor_rect = layout.cursor_rect_for_byte_offset(
+                    let mut cursor_rect = layout.cursor_rect_for_byte_offset(
                         cursor_pos,
                         visual_representation.cursor_affinity,
                         cursor_width,
                     );
+                    // A text from right to left starts at the edge it is clipped at
+                    let last = (width * scale_factor - cursor_width).get();
+                    cursor_rect.origin.x = cursor_rect.origin.x.min(last).max(0.);
                     item_renderer
                         .fill_rectangle_with_color(cursor_rect, visual_representation.cursor_color);
                 }
@@ -600,7 +621,10 @@ fn text_size_impl(
             max_width,
             max_height: None,
             max_lines: text_item.line_limit(),
-            horizontal_align: TextHorizontalAlignment::Left,
+            // As most texts are drawn, which finds their lines broken then
+            horizontal_align: TextHorizontalAlignment::Start,
+            follows_letters: text_item.follows_letters(),
+            digits_from_left: false,
             vertical_align: TextVerticalAlignment::Top,
             text_overflow: TextOverflow::Clip,
         },
@@ -875,6 +899,29 @@ fn text_input_cursor_rect_for_byte_offset_impl(
         },
     )
     .unwrap_or_default()
+}
+
+/// Where a key takes the cursor in a paragraph with letters that go from right to left. An arrow
+/// leads to the letter on its own side there, which can be the next one or the one before, and a
+/// line can start at its right end. An arrow leaves a selection at the end on its side. If it
+/// `extends` the selection it goes on in the order of the text, one letter at a time.
+///
+/// Anywhere else this is `next`, which is where the key leads in the order of the text.
+pub(crate) fn text_input_cursor_after_key(
+    renderer: &(impl RendererSealed + ?Sized),
+    text_input: Pin<&crate::items::TextInput>,
+    item_rc: &crate::item_tree::ItemRc,
+    direction: &crate::items::TextCursorDirection,
+    extends: bool,
+    next: (usize, crate::items::TextCursorAffinity),
+) -> (usize, crate::items::TextCursorAffinity) {
+    let size = LogicalSize::from_lengths(text_input.width(), text_input.height());
+    let (start, end) = text_input.selection_anchor_and_cursor();
+    with_text_input_layout(renderer, text_input, item_rc, size, |text| {
+        let cursor = (text_input.cursor_position(text.text), text_input.cursor_position_affinity());
+        text.layout.cursor_after_key(text.text, cursor, start..end, direction, extends, next)
+    })
+    .unwrap_or(next)
 }
 
 /// A `TextInput`'s laid-out text, lent to [`with_text_input_layout`]'s callback for one call.

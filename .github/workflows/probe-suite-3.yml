@@ -1,0 +1,100 @@
+name: The programs in tests on the merged state
+
+# Temporary, on a throwaway branch.
+on:
+  push:
+    branches:
+      - "tmp/rtl-suite-3"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: "1"
+
+jobs:
+  tests:
+    name: ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["programs in tests"]
+    timeout-minutes: 120
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      FLECTAR_TEST_OPENSSL: openssl
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          ref: tmp/rtl-work
+      - run: git log -1 --format='tried %H %s %cI'
+      - uses: ./.github/actions/linux-build-setup
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: quality-default
+          save-if: false
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest@0.9.152
+          fallback: none
+      - run: ./scripts/ci-swap.sh on
+      - name: Build the app, the core and their own tests
+        if: matrix.part == 'own tests'
+        run: ./scripts/ci-build-scope.sh cargo test --workspace --lib --bins --locked --no-run
+      - name: Build the app for the programs in tests
+        if: matrix.part != 'own tests'
+        run: ./scripts/ci-build-scope.sh cargo build --profile test --workspace --lib --bins --locked --keep-going
+      - run: ./scripts/ci-swap.sh off
+      - name: Run the app's and the core's own tests
+        if: matrix.part == 'own tests'
+        run: cargo nextest run --workspace --lib --bins --locked --no-fail-fast --status-level fail
+      - name: Name the programs in tests
+        if: matrix.part != 'own tests'
+        # A test that needs a feature stops a build that names it by a pattern.
+        run: |
+          cargo metadata --no-deps --format-version 1 --locked \
+            | jq -r '.packages[].targets[] | select(.kind | index("test")) | select(.["required-features"] == null) | "--test=" + .name' \
+            | tr '\n' ' ' > "$RUNNER_TEMP/programs"
+          wc -w "$RUNNER_TEMP/programs"
+      - name: Build the programs in tests, with every error at once
+        if: matrix.part != 'own tests'
+        run: cargo build --profile test --workspace $(cat "$RUNNER_TEMP/programs") --locked --keep-going --jobs 2
+      - name: Run the programs in tests
+        if: always() && matrix.part != 'own tests'
+        run: cargo nextest run --workspace $(cat "$RUNNER_TEMP/programs") --locked --no-fail-fast --build-jobs 2 --status-level fail
+      - name: Run the test that needs a feature
+        if: always() && matrix.part != 'own tests'
+        run: cargo test -p flectar-renderer-probe --features compose-document --test compose_document --locked
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          ref: tmp/rtl-work
+      - run: git log -1 --format='tried %H %s %cI'
+      - uses: ./.github/actions/linux-build-setup
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: stable
+          components: clippy,rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: quality-lint
+          save-if: false
+      - run: bash scripts/lint-workspace.sh --keep-going

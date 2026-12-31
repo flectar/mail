@@ -1,0 +1,124 @@
+diff --git a/crates/i-slint-core/textlayout/sharedparley/shaping.rs b/crates/i-slint-core/textlayout/sharedparley/shaping.rs
+index 5c8cb1de..e36f19df 100644
+--- a/crates/i-slint-core/textlayout/sharedparley/shaping.rs
++++ b/crates/i-slint-core/textlayout/sharedparley/shaping.rs
+@@ -195,6 +195,13 @@ impl LayoutWithoutLineBreaksBuilder {
+ 
+         LAYOUT_CONTEXT.with_borrow_mut(|layout_ctx| {
+             let mut builder = self.ranged_builder(layout_ctx, font_context, text);
++            if let Some(right_to_left) = crate::translations::text_direction(text) {
++                builder.set_base_direction(if right_to_left {
++                    parley::BaseDirection::Rtl
++                } else {
++                    parley::BaseDirection::Ltr
++                });
++            }
+ 
+             // filter empty ranges otherwise parley will panic on assert
+             for span in formatting.into_iter().filter(|s| !s.range.is_empty()) {
+diff --git a/crates/i-slint-core/textlayout/sharedparley/tests.rs b/crates/i-slint-core/textlayout/sharedparley/tests.rs
+index 655cfb85..7d0b66a8 100644
+--- a/crates/i-slint-core/textlayout/sharedparley/tests.rs
++++ b/crates/i-slint-core/textlayout/sharedparley/tests.rs
+@@ -445,6 +445,25 @@ fn a_paragraph_is_on_the_side_its_letters_start_from() {
+     }
+ }
+ 
++#[test]
++fn a_text_goes_the_way_that_the_application_knows() {
++    // The prefixes of an answer, one from each side. No other text here has them.
++    crate::translations::set_text_direction(|text| {
++        let words = text.strip_prefix("Re: ").or_else(|| text.strip_prefix("\u{5d4}: "))?;
++        Some(words.starts_with('\u{5d0}'))
++    });
++    for (text, right_to_left, mark) in [
++        ("Re: \u{5d0} (ab)", true, '\u{2067}'),
++        ("\u{5d4}: ab (\u{5d0})", false, '\u{2066}'),
++        ("\u{5d0} (ab)", true, '\u{2068}'),
++        ("ab (\u{5d0})", false, '\u{2068}'),
++    ] {
++        assert_eq!(layout_text(text).paragraphs[0].layout.is_rtl(), right_to_left, "{text}");
++        let isolated = format!("{mark}{text}\u{2069}");
++        assert_eq!(crate::translations::isolate(text), isolated);
++    }
++}
++
+ #[test]
+ fn the_cursor_of_an_empty_text_is_at_its_side() {
+     for (horizontal_align, x) in [
+diff --git a/crates/i-slint-core/translations.rs b/crates/i-slint-core/translations.rs
+index 1a187d9a..57da4229 100644
+--- a/crates/i-slint-core/translations.rs
++++ b/crates/i-slint-core/translations.rs
+@@ -6,7 +6,9 @@ use crate::SharedString;
+ use core::cell::Cell;
+ use core::fmt::Display;
+ use core::ops::Range;
+-pub use direction::{follow_interface, isolate};
++#[cfg(feature = "shared-parley")]
++pub(crate) use direction::text_direction;
++pub use direction::{follow_interface, isolate, set_text_direction};
+ pub use formatter::FormatArgs;
+ #[cfg(feature = "tr")]
+ pub use tr::Translator;
+@@ -161,7 +163,14 @@ mod direction {
+     use alloc::string::String;
+     use core::fmt::{Display, Formatter, Result, Write};
+ 
++    #[cfg(not(feature = "std"))]
++    use crate::unsafe_single_threaded::OnceCell;
++    #[cfg(feature = "std")]
++    use once_cell::sync::OnceCell;
++
+     const RIGHT_TO_LEFT_MARK: char = '\u{200F}';
++    const LEFT_TO_RIGHT_ISOLATE: char = '\u{2066}';
++    const RIGHT_TO_LEFT_ISOLATE: char = '\u{2067}';
+     const FIRST_STRONG_ISOLATE: char = '\u{2068}';
+     const POP_ISOLATE: char = '\u{2069}';
+ 
+@@ -184,7 +193,7 @@ mod direction {
+                 '\u{61C}' | '\u{200E}'..=RIGHT_TO_LEFT_MARK | '\u{202A}'..='\u{202E}' => {
+                     Self::OtherMark
+                 }
+-                '\u{2066}'..=FIRST_STRONG_ISOLATE => Self::StartsIsolate,
++                LEFT_TO_RIGHT_ISOLATE..=FIRST_STRONG_ISOLATE => Self::StartsIsolate,
+                 POP_ISOLATE => Self::EndsIsolate,
+                 // The blocks that Unicode sets aside for scripts written from right to left
+                 '\u{590}'..='\u{8FF}'
+@@ -237,6 +246,23 @@ mod direction {
+         }
+     }
+ 
++    /// See [`set_text_direction`].
++    static TEXT_DIRECTION: OnceCell<fn(&str) -> Option<bool>> = OnceCell::new();
++
++    /// A text reads the way of its first letter, unless the application knows better, as for a
++    /// reply to an email. Its subject starts with a Latin "Re:" in every language. The function
++    /// gets each paragraph and each value of a translated text, on any thread, and returns true
++    /// for right to left, false for left to right and None for the way of the first letter. Set
++    /// it once, before the first text shows (<https://www.unicode.org/reports/tr9/#HL1>).
++    pub fn set_text_direction(right_to_left: fn(&str) -> Option<bool>) {
++        let _ = TEXT_DIRECTION.set(right_to_left);
++    }
++
++    /// What the application says about the direction of a paragraph.
++    pub(crate) fn text_direction(text: &str) -> Option<bool> {
++        TEXT_DIRECTION.get()?(text)
++    }
++
+     /// The value with marks around it if it needs them where the interface puts it into a text.
+     pub fn isolate(value: &str) -> Cow<'_, str> {
+         let mut scan = Scan::new();
+@@ -245,7 +271,11 @@ mod direction {
+             return Cow::Borrowed(value);
+         }
+         let mut isolated = String::with_capacity(value.len() + 6);
+-        isolated.push(FIRST_STRONG_ISOLATE);
++        isolated.push(match text_direction(value) {
++            Some(true) => RIGHT_TO_LEFT_ISOLATE,
++            Some(false) => LEFT_TO_RIGHT_ISOLATE,
++            None => FIRST_STRONG_ISOLATE,
++        });
+         // A mark in the value must not end the part that begins here
+         let mut open = 0;
+         for c in value.chars() {

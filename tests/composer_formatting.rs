@@ -18,7 +18,7 @@ slint::slint! {
     #[library_path(look) = "ui/looks/flectar"]
     import { EmailComposer } from "../ui/components/email-composer.slint";
     export { KeyChord, KeyboardKeys } from "../ui/components/kbd.slint";
-    export { MotionSettings } from "../ui/design-system.slint";
+    export { MotionSettings, UiDirection } from "../ui/design-system.slint";
     export { NumberKeys } from "../ui/components/number-keys.slint";
 
     export component ComposerHarness inherits Window {
@@ -185,13 +185,21 @@ impl Harness {
     }
 }
 
+/// Turns the interface around, as the app does (src/direction.rs).
+fn turn(ui: &ComposerHarness, right_to_left: bool) {
+    i_slint_core::mirroring::set_right_to_left(right_to_left);
+    ui.global::<UiDirection>().set_right_to_left(right_to_left);
+}
+
 /// The shown element labelled `label` in the window.
 fn find(window: &slint::Window, label: &str) -> Option<ItemRc> {
     let root = ItemRc::new_root(WindowInner::from_pub(window).component());
     root.visit_descendants(|item| {
+        // From right to left, marks keep the keys of a shortcut in order.
         if item.is_visible()
             && item
                 .accessible_string_property(AccessibleStringProperty::Label)
+                .map(|text| text.replace(['\u{2066}', '\u{2069}'], ""))
                 .as_deref()
                 == Some(label)
         {
@@ -226,6 +234,43 @@ fn toolbar_buttons_format_the_selected_text() {
     ] {
         harness.click(label);
         assert_eq!(harness.take_format(), (kind.to_owned(), 0, 5), "{label}");
+    }
+}
+
+/// The toolbar starts on the side the interface does, and the arrow keys go to
+/// the color they point at.
+#[test]
+fn the_toolbar_works_from_either_side() {
+    let harness = Harness::new();
+    harness.select_first_word();
+    let x = |label| {
+        let item = find(harness.ui.window(), label).unwrap();
+        item.map_to_window(item.geometry().origin).x
+    };
+    for (right_to_left, next, previous) in [
+        (false, Key::RightArrow, Key::LeftArrow),
+        (true, Key::LeftArrow, Key::RightArrow),
+    ] {
+        turn(&harness.ui, right_to_left);
+        harness.settle();
+        assert_eq!(x("Bold · Ctrl+B") > x("Italic · Ctrl+I"), right_to_left);
+        harness.click("Bold · Ctrl+B");
+        assert_eq!(harness.take_format(), ("bold".to_owned(), 0, 5));
+
+        // The first Down shows where the keyboard is, on "No color", and the
+        // second goes to black. From there two colors on and one back.
+        harness.click("Text color");
+        for key in [
+            Key::DownArrow,
+            Key::DownArrow,
+            next,
+            next,
+            previous,
+            Key::Return,
+        ] {
+            harness.key(key);
+        }
+        assert_eq!(harness.take_format(), ("color:#444444".to_owned(), 0, 5));
     }
 }
 

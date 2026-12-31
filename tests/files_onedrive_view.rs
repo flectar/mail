@@ -347,21 +347,28 @@ fn onedrive_is_connected_opened_and_changed() {
     assert!(files.get_dialog().is_empty());
     files.set_setup_open(false);
 
-    let row = |name: &str, directory: bool| FileRow {
-        identity: name.into(),
-        name: name.into(),
-        directory,
-        kind: if directory { "folder" } else { "text" }.into(),
+    let row = |stem: &str, extension: &str| FileRow {
+        identity: format!("{stem}{extension}").into(),
+        name: format!("{stem}{extension}").into(),
+        stem: stem.into(),
+        extension: extension.into(),
+        directory: extension.is_empty(),
+        kind: if extension.is_empty() {
+            "folder"
+        } else {
+            "text"
+        }
+        .into(),
         readable: true,
-        writable: !directory,
+        writable: !extension.is_empty(),
         renameable: true,
         deletable: true,
         shareable: true,
         ..Default::default()
     };
     files.set_rows(ModelRc::new(VecModel::from(vec![
-        row("Reports", true),
-        row("plan.txt", false),
+        row("Reports", ""),
+        row("plan", ".txt"),
     ])));
     stage.draw();
 
@@ -406,9 +413,9 @@ fn onedrive_is_connected_opened_and_changed() {
     assert!(!stage.says("cannot be undone"));
     stage.picture("delete");
     // Neither a shortcut nor what is in someone else's folder goes there.
-    let mut shortcut = row("Reports", true);
+    let mut shortcut = row("Reports", "");
     shortcut.shortcut = true;
-    let mut foreign = row("Reports", true);
+    let mut foreign = row("Reports", "");
     foreign.foreign = true;
     for (row, words) in [
         (shortcut, "What it leads to stays"),
@@ -419,7 +426,7 @@ fn onedrive_is_connected_opened_and_changed() {
         assert!(stage.says(words));
         assert!(!stage.says("recycle bin"));
     }
-    files.get_rows().set_row_data(0, row("Reports", true));
+    files.get_rows().set_row_data(0, row("Reports", ""));
     files.set_dialog("share".into());
     stage.draw();
     assert!(stage.says("anyone can open without signing in until you remove it"));

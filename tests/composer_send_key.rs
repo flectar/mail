@@ -99,7 +99,8 @@ impl Writing {
         composer.set_bcc("cleo@example.com".into());
         composer.set_subject("Plan".into());
         composer.set_attachments(ModelRc::new(VecModel::from(vec![ComposeAttachment {
-            name: "plan.pdf".into(),
+            stem: "plan".into(),
+            extension: ".pdf".into(),
             format: "PDF".into(),
             size: "1 MB".into(),
         }])));

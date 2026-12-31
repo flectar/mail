@@ -3,6 +3,8 @@
 // from ui/icons/lucide; scripts/check-looks.py --fix writes it. A `nav-` role
 // is a destination as the navigation at the bottom of a phone shows it, the
 // filled drawing in every look.
+import { UiDirection } from "../../direction.slint";
+
 export global Icons {
     out property <image> account-filled: @image-url("../../icons/lucide/filled/account.svg");
     out property <image> alarm-clock: @image-url("../../icons/lucide/outline/alarm-clock.svg");
@@ -15,7 +17,9 @@ export global Icons {
     out property <image> align-right: @image-url("../../icons/lucide/outline/align-right.svg");
     out property <image> archive: @image-url("../../icons/lucide/outline/archive.svg");
     out property <image> archive-filled: @image-url("../../icons/lucide/filled/archive.svg");
-    out property <image> arrow-left: @image-url("../../icons/lucide/outline/arrow-left.svg");
+    out property <image> arrow-left: UiDirection.right-to-left
+        ? @image-url("../../icons/lucide/rtl/arrow-left.svg")
+        : @image-url("../../icons/lucide/outline/arrow-left.svg");
     out property <image> ban: @image-url("../../icons/lucide/outline/ban.svg");
     out property <image> bell: @image-url("../../icons/lucide/outline/bell.svg");
     out property <image> bell-filled: @image-url("../../icons/lucide/filled/bell.svg");
@@ -33,8 +37,12 @@ export global Icons {
     out property <image> check: @image-url("../../icons/lucide/outline/check.svg");
     out property <image> check-circle: @image-url("../../icons/lucide/outline/check-circle.svg");
     out property <image> chevron-down: @image-url("../../icons/lucide/outline/chevron-down.svg");
-    out property <image> chevron-left: @image-url("../../icons/lucide/outline/chevron-left.svg");
-    out property <image> chevron-right: @image-url("../../icons/lucide/outline/chevron-right.svg");
+    out property <image> chevron-left: UiDirection.right-to-left
+        ? @image-url("../../icons/lucide/rtl/chevron-left.svg")
+        : @image-url("../../icons/lucide/outline/chevron-left.svg");
+    out property <image> chevron-right: UiDirection.right-to-left
+        ? @image-url("../../icons/lucide/rtl/chevron-right.svg")
+        : @image-url("../../icons/lucide/outline/chevron-right.svg");
     out property <image> chevron-up: @image-url("../../icons/lucide/outline/chevron-up.svg");
     out property <image> clock: @image-url("../../icons/lucide/outline/clock.svg");
     out property <image> clock-filled: @image-url("../../icons/lucide/filled/clock.svg");
@@ -54,7 +62,9 @@ export global Icons {
     out property <image> database-filled: @image-url("../../icons/lucide/filled/database.svg");
     out property <image> download: @image-url("../../icons/lucide/outline/download.svg");
     out property <image> draft-filled: @image-url("../../icons/lucide/filled/draft.svg");
-    out property <image> external-link: @image-url("../../icons/lucide/outline/external-link.svg");
+    out property <image> external-link: UiDirection.right-to-left
+        ? @image-url("../../icons/lucide/rtl/external-link.svg")
+        : @image-url("../../icons/lucide/outline/external-link.svg");
     out property <image> eye: @image-url("../../icons/lucide/outline/eye.svg");
     out property <image> eye-off: @image-url("../../icons/lucide/outline/eye-off.svg");
     out property <image> file: @image-url("../../icons/lucide/outline/file.svg");
@@ -67,18 +77,24 @@ export global Icons {
     out property <image> file-filled: @image-url("../../icons/lucide/filled/file.svg");
     out property <image> file-image-filled: @image-url("../../icons/lucide/filled/file-image.svg");
     out property <image> file-spreadsheet-filled: @image-url("../../icons/lucide/filled/file-spreadsheet.svg");
-    out property <image> file-text-filled: @image-url("../../icons/lucide/filled/file-text.svg");
+    out property <image> file-text-filled: UiDirection.right-to-left
+        ? @image-url("../../icons/lucide/rtl/file-text-filled.svg")
+        : @image-url("../../icons/lucide/filled/file-text.svg");
     out property <image> file-video-filled: @image-url("../../icons/lucide/filled/file-video.svg");
     out property <image> files: @image-url("../../icons/lucide/outline/files.svg");
     out property <image> files-filled: @image-url("../../icons/lucide/filled/files.svg");
     out property <image> filter: @image-url("../../icons/lucide/outline/filter.svg");
     out property <image> filter-filled: @image-url("../../icons/lucide/filled/filter.svg");
     out property <image> folder-add: @image-url("../../icons/lucide/outline/folder-add.svg");
-    out property <image> folder-move: @image-url("../../icons/lucide/outline/folder-move.svg");
+    out property <image> folder-move: UiDirection.right-to-left
+        ? @image-url("../../icons/lucide/rtl/folder-move.svg")
+        : @image-url("../../icons/lucide/outline/folder-move.svg");
     out property <image> folder-open-filled: @image-url("../../icons/lucide/filled/folder-open.svg");
     out property <image> folders-filled: @image-url("../../icons/lucide/filled/folders.svg");
     out property <image> font: @image-url("../../icons/lucide/outline/font.svg");
-    out property <image> forward: @image-url("../../icons/lucide/outline/forward.svg");
+    out property <image> forward: UiDirection.right-to-left
+        ? @image-url("../../icons/lucide/rtl/forward.svg")
+        : @image-url("../../icons/lucide/outline/forward.svg");
     out property <image> gear: @image-url("../../icons/lucide/outline/gear.svg");
     out property <image> gear-filled: @image-url("../../icons/lucide/filled/gear.svg");
     out property <image> globe: @image-url("../../icons/lucide/outline/globe.svg");
@@ -91,8 +107,12 @@ export global Icons {
     out property <image> inbox-filled: @image-url("../../icons/lucide/filled/inbox.svg");
     out property <image> inbox-flectar-filled: @image-url("../../icons/lucide/filled/inbox-flectar.svg");
     out property <image> inbox-flectar-old-filled: @image-url("../../icons/lucide/filled/inbox-flectar-old.svg");
-    out property <image> indent-decrease: @image-url("../../icons/lucide/outline/indent-decrease.svg");
-    out property <image> indent-increase: @image-url("../../icons/lucide/outline/indent-increase.svg");
+    out property <image> indent-decrease: UiDirection.right-to-left
+        ? @image-url("../../icons/lucide/rtl/indent-decrease.svg")
+        : @image-url("../../icons/lucide/outline/indent-decrease.svg");
+    out property <image> indent-increase: UiDirection.right-to-left
+        ? @image-url("../../icons/lucide/rtl/indent-increase.svg")
+        : @image-url("../../icons/lucide/outline/indent-increase.svg");
     out property <image> info: @image-url("../../icons/lucide/outline/info.svg");
     out property <image> info-filled: @image-url("../../icons/lucide/filled/info.svg");
     out property <image> insert-image: @image-url("../../icons/lucide/outline/insert-image.svg");
@@ -108,8 +128,12 @@ export global Icons {
     out property <image> link-filled: @image-url("../../icons/lucide/filled/link.svg");
     out property <image> list-filter: @image-url("../../icons/lucide/outline/list-filter.svg");
     out property <image> list-filter-plus: @image-url("../../icons/lucide/outline/list-filter-plus.svg");
-    out property <image> list-ordered: @image-url("../../icons/lucide/outline/list-ordered.svg");
-    out property <image> list-unordered: @image-url("../../icons/lucide/outline/list-unordered.svg");
+    out property <image> list-ordered: UiDirection.right-to-left
+        ? @image-url("../../icons/lucide/rtl/list-ordered.svg")
+        : @image-url("../../icons/lucide/outline/list-ordered.svg");
+    out property <image> list-unordered: UiDirection.right-to-left
+        ? @image-url("../../icons/lucide/rtl/list-unordered.svg")
+        : @image-url("../../icons/lucide/outline/list-unordered.svg");
     out property <image> lock: @image-url("../../icons/lucide/outline/lock.svg");
     out property <image> mail: @image-url("../../icons/lucide/outline/mail.svg");
     out property <image> mail-check: @image-url("../../icons/lucide/outline/mail-check.svg");
@@ -121,8 +145,12 @@ export global Icons {
     out property <image> nav-contacts: @image-url("../../icons/lucide/filled/contacts.svg");
     out property <image> nav-files: @image-url("../../icons/lucide/filled/files.svg");
     out property <image> nav-mail: @image-url("../../icons/lucide/filled/mail.svg");
-    out property <image> paper-airplane: @image-url("../../icons/lucide/outline/paper-airplane.svg");
-    out property <image> paper-airplane-filled: @image-url("../../icons/lucide/filled/paper-airplane.svg");
+    out property <image> paper-airplane: UiDirection.right-to-left
+        ? @image-url("../../icons/lucide/rtl/paper-airplane.svg")
+        : @image-url("../../icons/lucide/outline/paper-airplane.svg");
+    out property <image> paper-airplane-filled: UiDirection.right-to-left
+        ? @image-url("../../icons/lucide/rtl/paper-airplane-filled.svg")
+        : @image-url("../../icons/lucide/filled/paper-airplane.svg");
     out property <image> paperclip: @image-url("../../icons/lucide/outline/paperclip.svg");
     out property <image> paperclip-filled: @image-url("../../icons/lucide/filled/paperclip.svg");
     out property <image> pencil: @image-url("../../icons/lucide/outline/pencil.svg");
@@ -133,10 +161,16 @@ export global Icons {
     out property <image> printer: @image-url("../../icons/lucide/outline/printer.svg");
     out property <image> qr-code: @image-url("../../icons/lucide/outline/qr-code.svg");
     out property <image> quote: @image-url("../../icons/lucide/outline/quote.svg");
-    out property <image> redo: @image-url("../../icons/lucide/outline/redo.svg");
+    out property <image> redo: UiDirection.right-to-left
+        ? @image-url("../../icons/lucide/rtl/redo.svg")
+        : @image-url("../../icons/lucide/outline/redo.svg");
     out property <image> remove-formatting: @image-url("../../icons/lucide/outline/remove-formatting.svg");
-    out property <image> reply: @image-url("../../icons/lucide/outline/reply.svg");
-    out property <image> reply-all: @image-url("../../icons/lucide/outline/reply-all.svg");
+    out property <image> reply: UiDirection.right-to-left
+        ? @image-url("../../icons/lucide/rtl/reply.svg")
+        : @image-url("../../icons/lucide/outline/reply.svg");
+    out property <image> reply-all: UiDirection.right-to-left
+        ? @image-url("../../icons/lucide/rtl/reply-all.svg")
+        : @image-url("../../icons/lucide/outline/reply-all.svg");
     out property <image> scan-qr: @image-url("../../icons/lucide/outline/scan-qr.svg");
     out property <image> screen-full: @image-url("../../icons/lucide/outline/screen-full.svg");
     out property <image> screen-full-filled: @image-url("../../icons/lucide/filled/screen-full.svg");
@@ -145,9 +179,15 @@ export global Icons {
     out property <image> search-filled: @image-url("../../icons/lucide/filled/search.svg");
     out property <image> share: @image-url("../../icons/lucide/outline/share.svg");
     out property <image> shield: @image-url("../../icons/lucide/outline/shield.svg");
-    out property <image> sidebar-collapse: @image-url("../../icons/lucide/outline/sidebar-collapse.svg");
-    out property <image> sidebar-expand: @image-url("../../icons/lucide/outline/sidebar-expand.svg");
-    out property <image> sign-in: @image-url("../../icons/lucide/outline/sign-in.svg");
+    out property <image> sidebar-collapse: UiDirection.right-to-left
+        ? @image-url("../../icons/lucide/rtl/sidebar-collapse.svg")
+        : @image-url("../../icons/lucide/outline/sidebar-collapse.svg");
+    out property <image> sidebar-expand: UiDirection.right-to-left
+        ? @image-url("../../icons/lucide/rtl/sidebar-expand.svg")
+        : @image-url("../../icons/lucide/outline/sidebar-expand.svg");
+    out property <image> sign-in: UiDirection.right-to-left
+        ? @image-url("../../icons/lucide/rtl/sign-in.svg")
+        : @image-url("../../icons/lucide/outline/sign-in.svg");
     out property <image> sliders-filled: @image-url("../../icons/lucide/filled/sliders.svg");
     out property <image> sparkles: @image-url("../../icons/lucide/outline/sparkles.svg");
     out property <image> sparkles-filled: @image-url("../../icons/lucide/filled/sparkles.svg");
@@ -164,7 +204,9 @@ export global Icons {
     out property <image> trash-filled: @image-url("../../icons/lucide/filled/trash.svg");
     out property <image> underline: @image-url("../../icons/lucide/outline/underline.svg");
     out property <image> underline-filled: @image-url("../../icons/lucide/filled/underline.svg");
-    out property <image> undo: @image-url("../../icons/lucide/outline/undo.svg");
+    out property <image> undo: UiDirection.right-to-left
+        ? @image-url("../../icons/lucide/rtl/undo.svg")
+        : @image-url("../../icons/lucide/outline/undo.svg");
     out property <image> upload: @image-url("../../icons/lucide/outline/upload.svg");
     out property <image> x: @image-url("../../icons/lucide/outline/x.svg");
     out property <image> zoom-in: @image-url("../../icons/lucide/outline/zoom-in.svg");

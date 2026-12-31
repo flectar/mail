@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../../design-system.slint";
 import { ThemeUtilities } from "../../theme-utilities.slint";
 import { WindowsContrast } from "tokens.slint";
 
@@ -174,7 +174,7 @@ export global Win {
         : AppTheme.dark ? #ffffff5d : #0000005c;
 }
 
-// The top left corner of the stroke around the layer an app's content is on,
+// The corner where the stroke around the layer an app's content is on starts,
 // in a square of the corner's radius: the card's stroke as a ring one pixel
 // wide. A layer's stroke lies outside its fill in WinUI
 // (BackgroundSizing InnerBorderEdge), so it is on the window, which it
@@ -182,6 +182,9 @@ export global Win {
 // TabStripSurface and LayerEdge each draw their rows of it.
 export component LayerCorner inherits Rectangle {
     private property <float> r: Win.overlay-radius / 1px;
+    private property <bool> on-right: UiDirection.right-to-left;
+    // A path is drawn from the left in every language.
+    pure function across(x: float) -> float { return root.on-right ? root.r - x : x; }
 
     width: Win.overlay-radius;
     height: Win.overlay-radius;
@@ -194,10 +197,10 @@ export component LayerCorner inherits Rectangle {
         fill: Win.card-stroke;
         accessible-role: none;
 
-        MoveTo { x: 0; y: root.r; }
-        ArcTo { x: root.r; y: 0; radius-x: root.r; radius-y: root.r; sweep: true; }
-        LineTo { x: root.r; y: 1; }
-        ArcTo { x: 1; y: root.r; radius-x: root.r - 1; radius-y: root.r - 1; sweep: false; }
+        MoveTo { x: root.across(0); y: root.r; }
+        ArcTo { x: root.across(root.r); y: 0; radius-x: root.r; radius-y: root.r; sweep: !root.on-right; }
+        LineTo { x: root.across(root.r); y: 1; }
+        ArcTo { x: root.across(1); y: root.r; radius-x: root.r - 1; radius-y: root.r - 1; sweep: root.on-right; }
         Close {}
     }
 }

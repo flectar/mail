@@ -25,6 +25,14 @@ mod menu_titles {
     }
 }
 
+/// Shows which titles are written as someone's name and address. How they are
+/// is tested in src/direction.rs.
+mod direction {
+    pub(crate) fn person_label(person: &str) -> slint::SharedString {
+        slint::format!("[{person}]")
+    }
+}
+
 use alerts::{ALTERNATIVE, CONFIRM};
 use menus::{Choice, Does, Page, pages, title};
 
@@ -225,8 +233,8 @@ fn a_senders_accounts_come_before_its_addresses() {
     assert_eq!(
         lines(&page),
         [
-            "Alex Rivera  <alex@flectar.com>",
-            "support@flectar.com ✓",
+            "[Alex Rivera  <alex@flectar.com>]",
+            "[support@flectar.com] ✓",
             "",
             "Support <support@flectar.com>",
             "Help <help@flectar.com> ✓",
@@ -266,7 +274,7 @@ fn the_only_account_makes_way_for_its_addresses() {
         model_titles: list([]),
         ..request
     };
-    assert_eq!(shown(&request), ["Alex Rivera  <alex@flectar.com> ✓"]);
+    assert_eq!(shown(&request), ["[Alex Rivera  <alex@flectar.com>] ✓"]);
 }
 
 #[test]

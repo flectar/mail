@@ -526,7 +526,8 @@ const FORMS: [Form; 56] = [
         "Quarterly plan.pdf",
         |app| {
             let attachments = app.app.global::<MailAttachments>();
-            attachments.set_name("Quarterly plan.pdf".into());
+            attachments.set_stem("Quarterly plan".into());
+            attachments.set_extension(".pdf".into());
             attachments.set_open(true);
             Ok(())
         },
@@ -2272,7 +2273,8 @@ fn the_disconnect_question_goes_back_to_its_form() {
 fn a_preview_gives_the_keyboard_back() {
     let app = App::new();
     let attachments = app.app.global::<MailAttachments>();
-    attachments.set_name("plan.zip".into());
+    attachments.set_stem("plan".into());
+    attachments.set_extension(".zip".into());
     app.tab_to("Calendar");
     let before = app.focused();
     for phone in [false, true] {

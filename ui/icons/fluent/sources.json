@@ -146,6 +146,7 @@
     "filled/star.svg": "star_16_filled.svg",
     "filled/strikethrough.svg": "text_strikethrough_16_filled.svg",
     "filled/tag.svg": "tag_16_regular.svg",
-    "filled/underline.svg": "text_underline_16_filled.svg"
+    "filled/underline.svg": "text_underline_16_filled.svg",
+    "rtl/list-ordered.svg": "text_number_list_rtl_16_regular.svg"
   }
 }

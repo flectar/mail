@@ -133,7 +133,7 @@ impl Composers {
         };
         session.show("forward", Some(sender_email));
         session.record_opened(&ui);
-        let fallback = translated(app, &UiMessage::plain("Forwarded message")).to_string();
+        let fallback = translated_unmarked(app, &UiMessage::plain("Forwarded message"));
         let files = file_names(&messages, &fallback)
             .into_iter()
             .map(|(message_id, name)| MissingFile {

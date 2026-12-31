@@ -1,0 +1,57 @@
+name: A few of the app's own tests
+
+# Temporary, on a throwaway branch: what changed after the whole suite ran.
+on:
+  push:
+    branches:
+      - "tmp/rtl-few"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: "1"
+
+jobs:
+  few:
+    name: The changed tests
+    timeout-minutes: 90
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      SLINT_EMIT_DEBUG_INFO: "1"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          ref: tmp/rtl-work
+      - run: git log -1 --format='tried %H %s %cI'
+      - uses: ./.github/actions/linux-build-setup
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: quality-default
+          save-if: false
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest@0.9.152
+          fallback: none
+      - name: The tests
+        run: |
+          failed=0
+          cargo nextest run -p flectar-mail --locked --no-fail-fast --lib --test certificate_trust_layout --test certificate_trust_focus \
+            --test right_to_left --test text_fit -E 'kind(test) + test(reader_window_tests) + test(direction) + test(recipients)' || failed=1
+          exit $failed
+      - name: Lint the app and its tests
+        if: success() || failure()
+        run: cargo clippy -p flectar-mail --locked --lib --tests -- -D warnings

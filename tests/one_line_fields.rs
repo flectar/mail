@@ -25,6 +25,7 @@ slint::slint! {
     #[library_path(look) = "ui/looks/flectar"]
     import { LineEdit } from "../ui/components/controls.slint";
     import { ComposerSubject } from "../ui/components/composer-fields.slint";
+    export { UiDirection } from "../ui/design-system.slint";
     export { WindowChrome } from "../ui/window-chrome.slint";
 
     export component FieldsHarness inherits Window {
@@ -121,12 +122,18 @@ fn type_keys(ui: &FieldsHarness, text: &str) {
 /// that part is.
 fn caret(ui: &FieldsHarness, field: &ItemRc) -> (f32, f32) {
     let input = field.downcast::<TextInput>().unwrap();
-    let input = input.as_pin_ref();
+    let offset = input.as_pin_ref().cursor_position_byte_offset();
+    caret_at(ui, field, offset as usize)
+}
+
+/// The same for a caret at `offset` in the text.
+fn caret_at(ui: &FieldsHarness, field: &ItemRc, offset: usize) -> (f32, f32) {
+    let input = field.downcast::<TextInput>().unwrap();
     let adapter = WindowInner::from_pub(ui.window()).window_adapter();
     let rect = adapter.renderer().text_input_cursor_rect_for_byte_offset(
-        input,
+        input.as_pin_ref(),
         field,
-        input.cursor_position_byte_offset() as usize,
+        offset,
         TextCursorAffinity::NextCharacter,
     );
     let view = field
@@ -240,6 +247,10 @@ fn a_word_being_composed_stays_in_view() {
     slint::platform::update_timers_and_animations();
     compose(&ui, "lighthouse");
     assert_eq!(untouched.geometry().origin.x, 0.);
+    // The first words can be longer than the field.
+    let empty = focused(&ui, "Name");
+    compose(&ui, LONG);
+    assert!((text_end(&empty) - caret(&ui, &empty).1).abs() < 1.);
 }
 
 /// With the button that shows it used from the keyboard, the focus stays on
@@ -285,6 +296,98 @@ fn a_field_without_the_keyboard_shows_the_start_of_its_text() {
         caret_shows(&ui, &field);
         assert!((field.geometry().origin.x - typed_at).abs() < 1., "{label}");
     }
+}
+
+/// Turns the interface around, as the app does (src/direction.rs).
+fn turn(ui: &FieldsHarness, right_to_left: bool) {
+    let direction = ui.global::<UiDirection>();
+    i_slint_core::translations::set_text_direction(|text| text.strip_prefix("Re: ").map(is_hebrew));
+    direction.on_starts_far(move |text| {
+        let words = text.strip_prefix("Re: ").unwrap_or(&text);
+        !text.is_empty() && is_hebrew(words) != right_to_left
+    });
+    direction.set_right_to_left(right_to_left);
+    i_slint_core::mirroring::set_right_to_left(right_to_left);
+}
+
+fn is_hebrew(text: &str) -> bool {
+    text.starts_with(|letter: char| matches!(letter, 'א'..='ת'))
+}
+
+/// Whether the letter at `offset` shows. The caret in front of it can be drawn
+/// just inside the edge that the text starts at.
+#[track_caller]
+fn assert_shows(ui: &FieldsHarness, field: &ItemRc, offset: usize, shows: bool) {
+    let (caret, view) = caret_at(ui, field, offset);
+    assert_eq!(
+        (-1. ..=view).contains(&caret),
+        shows,
+        "from right to left {}, letter {offset} of {:?} is at {caret}px of {view}px",
+        i_slint_core::mirroring::is_right_to_left(),
+        ui.get_subject()
+    );
+}
+
+/// A text starts at its own side, whichever way the interface goes. A reply
+/// to a Hebrew message starts at the right too.
+#[test]
+fn a_field_shows_the_start_of_a_text_in_either_direction() {
+    let (ui, _) = shown_harness();
+    let hebrew = "סיכום הפגישה ".repeat(6);
+    let reply = format!("Re: {hebrew}");
+    for (right_to_left, text) in [
+        (false, LONG),
+        (false, hebrew.trim_end()),
+        (false, reply.trim_end()),
+        (true, LONG),
+        (true, hebrew.trim_end()),
+        (true, reply.trim_end()),
+    ] {
+        turn(&ui, right_to_left);
+        ui.set_subject("".into());
+        let field = focused(&ui, "Subject");
+        let end = text.len();
+        press(&ui, "a");
+        press(&ui, Key::Backspace);
+        compose(&ui, text);
+        assert_shows(&ui, &field, end, true);
+        compose(&ui, "");
+        for character in text.chars() {
+            press(&ui, character.to_string());
+            assert_shows(&ui, &field, ui.get_subject().len(), true);
+        }
+        assert_shows(&ui, &field, 0, false);
+        compose(&ui, "אבג");
+        assert_shows(&ui, &field, end, true);
+        compose(&ui, "");
+        let typed_at = field.geometry().origin.x;
+
+        focused(&ui, "Name");
+        slint::platform::update_timers_and_animations();
+        assert_shows(&ui, &field, 0, true);
+        assert_shows(&ui, &field, end, false);
+        // The caret is where it was once the keyboard is back.
+        focused(&ui, "Subject");
+        slint::platform::update_timers_and_animations();
+        assert_shows(&ui, &field, end, true);
+        assert!((field.geometry().origin.x - typed_at).abs() < 3.);
+
+        // A word in front of the text can turn the line around.
+        press(&ui, Key::Home);
+        for word in ["אבג", "abc"] {
+            compose(&ui, word);
+            assert_shows(&ui, &field, 0, true);
+        }
+        compose(&ui, "");
+
+        // Nobody has touched this one, whose caret is in front of its text.
+        ui.set_subject("".into());
+        focused(&ui, "Name");
+        ui.set_subject(text.into());
+        slint::platform::update_timers_and_animations();
+        assert_shows(&ui, &field, 0, true);
+    }
+    turn(&ui, false);
 }
 
 /// Another window comes to the front, or this one returns.

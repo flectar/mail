@@ -4,8 +4,9 @@
 use crate::email_document::{Pictures, PrintedPage, append_escaped, print_html};
 use crate::mail::MailMessage;
 use crate::renderer::HEADER_VALUE;
-use crate::ui_message::{UiMessage, translated};
-use crate::{AppWindow, I18n, MessageDetails, ui_language};
+use crate::ui_message::{UiMessage, translated_unmarked};
+use crate::{AppWindow, I18n, MessageDetails};
+use flectar_mail_core::display::subject_right_to_left;
 use slint::{ComponentHandle, Model};
 
 /// The page for `message`. Nothing in it is fetched: `pictures` holds those from the web that are
@@ -15,15 +16,14 @@ pub(crate) fn of(app: &AppWindow, message: &MailMessage, pictures: Pictures) -> 
         Some(html) => html,
         None => &crate::mail::preview_document(&message.preview),
     };
-    let line = |line: UiMessage| translated(app, &line).to_string();
+    let line = |line: UiMessage| translated_unmarked(app, &line);
     // As the reader names a message without one.
     let subject = match message.subject.as_str() {
         "" => app.global::<I18n>().invoke_notification_no_subject().into(),
         subject => subject.to_owned(),
     };
-    let language = ui_language::normalized_language_preference(&app.get_language_mode());
     let head = head(
-        &ui_language::selected_language(language).replace('_', "-"),
+        &crate::number_format::language().replace('_', "-"),
         &subject,
         &crate::mail_render_projection::message_details(message, false, &[]),
         [
@@ -64,8 +64,13 @@ fn head(language: &str, subject: &str, details: &MessageDetails, lines: [String;
          margin:0 0 16pt;padding:0 0 8pt;border-bottom:1pt solid #999;position:relative;z-index:1;\
          background:#fff;color:#000;font:10pt/1.4 sans-serif;overflow-wrap:anywhere\">"
     );
+    let subject_direction = match subject_right_to_left(subject) {
+        Some(true) => "direction:rtl",
+        Some(false) => "direction:ltr",
+        None => "unicode-bidi:plaintext",
+    };
     let subject_style = format!(
-        "margin:0 0 6pt;font-size:15pt;font-weight:bold;unicode-bidi:plaintext;text-align:{side}"
+        "margin:0 0 6pt;font-size:15pt;font-weight:bold;{subject_direction};text-align:{side}"
     );
     element(&mut head, "div", &subject_style, subject);
     for (line, values) in lines.iter().zip(&values) {
@@ -160,6 +165,19 @@ mod tests {
         assert!(head.contains("text-align:right"));
         assert!(head.contains("direction:rtl") && !head.contains("direction:ltr"));
         assert!(lines(&head)[1].starts_with("من: Ada"));
+    }
+
+    #[test]
+    fn the_subject_of_a_reply_follows_its_own_direction() {
+        for (subject, direction) in [
+            ("Re: موعد Q3", "direction:rtl"),
+            ("Re: Q3 موعد", "direction:ltr"),
+            ("موعد Q3", "unicode-bidi:plaintext"),
+        ] {
+            let head = head("en", subject, &details(), english());
+            let start = format!(";{direction};text-align:left\">{subject}</div>");
+            assert!(head.contains(&start), "{subject}: {head}");
+        }
     }
 
     #[test]

@@ -9,7 +9,7 @@ import { IconButton } from "controls.slint";
 import { ProfileSwitcher } from "profile-switcher.slint";
 import { CollapsibleWorkspaceSidebar } from "workspace-layout.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
-import { ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics, SidebarMetrics } from "../design-system.slint";
+import { ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics, SidebarMetrics, UiDirection } from "../design-system.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { SavedSearchUi } from "../saved-searches.slint";
 import { Updates } from "../updates.slint";
@@ -867,8 +867,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
-                        label: self.local ? @tr("On this device") : entry.mailbox.label;
-                        detail: entry.mailbox.detail;
+                        label: self.local ? @tr("On this device") : UiDirection.person-label(entry.mailbox.label);
+                        detail: UiDirection.address-label(entry.mailbox.detail);
                         avatar: entry.mailbox.avatar;
                         avatar-image: entry.mailbox.avatar_image;
                         has-avatar-image: entry.mailbox.has_avatar;
@@ -900,7 +900,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     // account it's in.
                     if entry.kind == SidebarRowKind.folder || entry.kind == SidebarRowKind.favorite: SidebarItem {
                         private property <string> favorite-account: entry.kind != SidebarRowKind.favorite ? ""
-                            : entry.mailbox.account_id == LocalMailUi.account-id ? @tr("On this device") : entry.mailbox.context;
+                            : entry.mailbox.account_id == LocalMailUi.account-id ? @tr("On this device") : UiDirection.person-label(entry.mailbox.context);
                         x: 0px;
                         interactive: entry.show_row;
                         cursor: line.at-cursor;
@@ -1020,10 +1020,10 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         row-height: root.touch-row;
                         label: entry.label.display_name;
                         label-path: entry.label.name;
-                        accessible-name: @tr("{} label, {} account", entry.label.name, entry.label.account_name);
+                        accessible-name: @tr("{} label, {} account", entry.label.name, UiDirection.person-label(entry.label.account_name));
                         count: entry.label.count;
                         can-mark-all-read: entry.label.count != "" && entry.label.count != "0";
-                        account-name: entry.mailbox.context;
+                        account-name: UiDirection.person-label(entry.mailbox.context);
                         can-favorite: entry.label.gmail;
                         is-favorite: entry.mailbox.favorite;
                         favorite-row: entry.kind == SidebarRowKind.favorite-label;

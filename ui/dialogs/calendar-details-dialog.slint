@@ -3,11 +3,12 @@ import { VerticalBox } from "std-widgets.slint";
 import { ScrollView } from "../scroll-view.slint";
 import { ActionButtons } from "../components/action-buttons.slint";
 import { Button } from "../components/button.slint";
-import { AppTheme, DialogMetrics, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, DialogMetrics, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Badge } from "../components/badge.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { InputShield } from "../components/input-shield.slint";
+import { LeftToRight } from "../components/left-to-right.slint";
 import { ReminderRow } from "../components/reminder-row.slint";
 import { EventReminderChoice } from "../event-reminders.slint";
 import { CalendarColorChoice } from "../calendar-colors.slint";
@@ -62,6 +63,9 @@ component LinkedField inherits Rectangle {
     in property <color> value-color;
     in property <color> link-color;
     in property <length> min-value-height: 29px;
+    // Someone wrote it at length, so each paragraph is on the side it reads
+    // from, and not where the interface starts.
+    in property <bool> prose;
     callback open-link(string);
     // The keyboard came to the field, which should then show.
     callback reached();
@@ -127,19 +131,25 @@ component LinkedField inherits Rectangle {
             reject
         }
     }
-    field-value := StyledText {
+    field-value := LeftToRight {
         x: 0px;
         y: field-label.y + field-label.height + 3px;
         width: parent.width;
-        height: max(root.min-value-height, self.preferred-height);
-        text: TextLinks.styled(root.value, keys.focus-visible ? root.chosen : -1);
-        default-color: root.value-color;
-        default-font-size: TypeScale.secondary;
-        link-color: root.link-color;
-        selectable: true;
-        accessible-role: text;
-        accessible-label: root.value;
-        link-clicked(link) => { root.open-link(link); }
+        height: max(root.min-value-height, value-text.preferred-height);
+
+        value-text := StyledText {
+            width: parent.width;
+            height: parent.height;
+            horizontal-alignment: root.prose ? start : UiDirection.right-to-left ? right : left;
+            text: TextLinks.styled(root.value, keys.focus-visible ? root.chosen : -1);
+            default-color: root.value-color;
+            default-font-size: TypeScale.secondary;
+            link-color: root.link-color;
+            selectable: true;
+            accessible-role: text;
+            accessible-label: root.value;
+            link-clicked(link) => { root.open-link(link); }
+        }
     }
     // Around the text, a little away from it.
     if keys.focus-visible : FocusRing {
@@ -147,7 +157,7 @@ component LinkedField inherits Rectangle {
         y: field-value.y - 1px - LayoutMetrics.focus-ring-width;
         radius: LayoutMetrics.small-radius;
         around-width: field-value.width + 2px;
-        around-height: field-value.preferred-height + 2px;
+        around-height: value-text.preferred-height + 2px;
     }
 }
 
@@ -169,7 +179,7 @@ component JoinField inherits HorizontalLayout {
         clicked => { root.join(); }
     }
     Text {
-        text: TextLinks.address(root.url);
+        text: UiDirection.address-label(TextLinks.address(root.url));
         color: root.text-color;
         font-size: TypeScale.secondary;
         vertical-alignment: center;
@@ -616,7 +626,7 @@ export component CalendarDetailsDialog inherits Rectangle {
                 LinkedField { label: @tr("LOCATION"); value: root.location; label-color: root.muted-text; value-color: root.title-color; link-color: AppTheme.accent-text; open-link(url) => { root.open-link(url); } reached => { root.reveal(self.y, self.height); } }
                 if root.url != "" && root.url != root.join-url : LinkedField { label: @tr("LINK"); value: root.url; label-color: root.muted-text; value-color: root.title-color; link-color: AppTheme.accent-text; open-link(url) => { root.open-link(url); } reached => { root.reveal(self.y, self.height); } }
                 if root.message-link != "" : EmailField { link: root.message-link; compact: root.compact; label-color: root.muted-text; }
-                DetailField { label: @tr("ORGANIZER"); value: root.organizer; label-color: root.muted-text; value-color: root.title-color; }
+                DetailField { label: @tr("ORGANIZER"); value: UiDirection.address-label(root.organizer); label-color: root.muted-text; value-color: root.title-color; }
                 DetailField { label: @tr("ACCESS"); value: root.access; label-color: root.muted-text; value-color: root.title-color; }
                 DetailField { label: @tr("SYNC"); value: root.sync; label-color: root.muted-text; value-color: root.title-color; }
                 DetailField { label: @tr("STATUS"); value: root.status; label-color: root.muted-text; value-color: root.title-color; }
@@ -632,7 +642,7 @@ export component CalendarDetailsDialog inherits Rectangle {
                 }
                 DetailField { label: @tr("RECURRENCE"); value: root.recurrence; label-color: root.muted-text; value-color: root.title-color; }
                 DetailField { label: @tr("ATTENDEES"); value: root.attendees; multiline: true; label-color: root.muted-text; value-color: root.title-color; }
-                LinkedField { label: @tr("DESCRIPTION"); value: root.description; min-value-height: 57px; label-color: root.muted-text; value-color: root.title-color; link-color: AppTheme.accent-text; open-link(url) => { root.open-link(url); } reached => { root.reveal(self.y, self.height); } }
+                LinkedField { label: @tr("DESCRIPTION"); value: root.description; prose: true; min-value-height: 57px; label-color: root.muted-text; value-color: root.title-color; link-color: AppTheme.accent-text; open-link(url) => { root.open-link(url); } reached => { root.reveal(self.y, self.height); } }
             }
         }
 

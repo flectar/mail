@@ -1,4 +1,5 @@
 import { PopupMenuEntry } from "components/menu-entry.slint";
+import { UiDirection } from "design-system.slint";
 import { EmailRow, MailboxRole } from "models.slint";
 import { MailboxWords } from "mailbox-words.slint";
 
@@ -117,7 +118,7 @@ export global ListColumnsUi {
         if key == "subject" { return mail.subject == "" ? @tr("(No subject)") : mail.subject; }
         if key == "date" { return mail.time; }
         if key == "size" { return mail.size; }
-        if key == "account" { return account; }
+        if key == "account" { return UiDirection.person-label(account); }
         if key == "folder" {
             return mail.mailbox_role == MailboxRole.none ? mail.mailbox : MailboxWords.name(mail.mailbox_role);
         }

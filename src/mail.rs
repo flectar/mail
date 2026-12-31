@@ -79,13 +79,24 @@ pub struct ReceiptAsk {
     pub request: flectar_mail_core::models::ReceiptRequest,
 }
 
+/// The people of a row for display, where that takes more than the text that
+/// names them. The names have marks between them if one is written from right
+/// to left, and the interface writes the number of the others.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct PeopleLabel {
+    pub names: Box<str>,
+    /// How many people there are besides those.
+    pub more: usize,
+}
+
 /// What only the columns of a list show of a row. A conversation has the
 /// recipients and the folder of its latest message, and the size of all its
 /// messages together.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RowDetails {
-    /// Named as the sender of a row is.
+    /// Named as the sender of a row is, with its `sender_label`.
     pub recipients: String,
+    pub recipients_label: Option<PeopleLabel>,
     pub size: Option<u64>,
     pub folder: String,
     /// The folder is the account's own Inbox, Sent and so on, which the
@@ -105,6 +116,8 @@ pub struct MailMessage {
     pub account: String,
     pub folder: String,
     pub sender: String,
+    /// `sender` for display, when it names several people.
+    pub sender_label: Option<PeopleLabel>,
     /// `sender` names the people the user's own mail went to.
     pub to_others: bool,
     pub address: String,
@@ -242,6 +255,7 @@ impl MailMessage {
             account: email.account.to_owned(),
             folder: email.folder.to_owned(),
             sender: email.sender.to_owned(),
+            sender_label: None,
             to_others: false,
             address: email.address.to_owned(),
             domain: domain_from_address(&email.address).unwrap_or_default(),
@@ -6758,6 +6772,7 @@ fn summary_to_message(
         account,
         folder: folder.to_owned(),
         sender,
+        sender_label: people_label(&display_participants),
         to_others: !thread.sent_to.is_empty(),
         address,
         domain,
@@ -6837,6 +6852,23 @@ pub(crate) fn display_name(person: &Address) -> &str {
         .unwrap_or(&person.email)
 }
 
+/// The people of a row as `display_people` names them, for display. None when
+/// that text shows as it is.
+fn people_label(people: &[&Address]) -> Option<PeopleLabel> {
+    let [first, second, rest @ ..] = people else {
+        return None;
+    };
+    let named = [display_name(first), display_name(second)];
+    let marked = flectar_mail_core::display::people(named.into_iter());
+    if marked.is_none() && rest.is_empty() {
+        return None;
+    }
+    Some(PeopleLabel {
+        names: marked.unwrap_or_else(|| named.join(", ")).into(),
+        more: rest.len(),
+    })
+}
+
 /// Everyone a message went to, on one line, its To recipients before its Cc
 /// ones, as in "Ada, Grace, alan@example.com".
 fn recipients_line(to: &[Address], cc: &[Address]) -> String {
@@ -6900,6 +6932,7 @@ fn message_summary_to_message(
         account,
         folder: folder.to_owned(),
         sender,
+        sender_label: people_label(&people),
         to_others: !message.sent_to.is_empty(),
         address,
         domain,
@@ -7091,6 +7124,7 @@ fn detail_to_message(
         account: row.account.clone(),
         folder: row.folder.clone(),
         sender,
+        sender_label: None,
         to_others: false,
         address: message.from.email.clone(),
         domain: domain_from_address(&message.from.email).unwrap_or_default(),
@@ -7329,6 +7363,7 @@ fn shown_details(
         .or_else(|| folders.iter().find(|folder| main == Some(folder.id)));
     RowDetails {
         recipients: display_people(&recipients).0,
+        recipients_label: people_label(&recipients),
         size: details.size.and_then(|size| u64::try_from(size).ok()),
         folder: folder.map(folder_label).unwrap_or_default(),
         standard_folder: folder.is_some_and(|folder| folder.role.is_some()),
@@ -8054,6 +8089,26 @@ mod tests {
         assert_eq!(row.sender, "person@example.com");
     }
 
+    #[test]
+    fn a_mixed_conversation_keeps_search_text_separate_from_the_displayed_names() {
+        let mut sent = message_summary(
+            "person@example.com",
+            &["ada@team.example", "dana@team.example", "alex@team.example"],
+            true,
+        );
+        sent.sent_to[0].name = Some("ليلى, Ada".into());
+        sent.sent_to[1].name = Some("דנה".into());
+        let row = message_summary_to_message(sent, &[test_account()], "Sent").unwrap();
+        assert_eq!(row.sender, "ليلى, Ada, דנה +1");
+        assert_eq!(row.address, "ada@team.example");
+        let label = row.sender_label.unwrap();
+        assert_eq!(
+            &*label.names,
+            "\u{2068}ليلى, Ada\u{2069}, \u{2068}דנה\u{2069}"
+        );
+        assert_eq!(label.more, 1);
+    }
+
     /// A scheduled draft says when it goes out, why it hasn't yet while its
     /// send is tried again, or why it didn't.
     #[test]
@@ -8180,6 +8235,8 @@ mod tests {
             "Shop"
         );
         assert_eq!(row.sender, "Maya, Alex +1");
+        let label = row.sender_label.as_ref().unwrap();
+        assert_eq!((&*label.names, label.more), ("Maya, Alex", 1));
         assert_eq!(row.address, "maya@example.com");
         assert_eq!(MailTarget::of(&row), Some(MailTarget::Thread(22)));
         assert_eq!(row.subject, "Launch review");
@@ -9309,6 +9366,7 @@ mod search_pagination_adapter_tests {
         );
         let shown = RowDetails {
             recipients: "Ada Moss".into(),
+            recipients_label: None,
             size: Some(3000),
             folder: "Inbox".into(),
             standard_folder: true,

@@ -1,10 +1,11 @@
 import { ConfirmationDialog } from "components/confirmation-dialog.slint";
-import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "design-system.slint";
 import { ListView } from "scroll-view.slint";
 import { Button } from "components/button.slint";
 import { LineEdit } from "components/controls.slint";
 import { TypeScale } from "typography.slint";
 import { Icons } from "look.slint";
+import { Numbers } from "numbers.slint";
 
 export struct RemoteImageEntry {
     key: string,
@@ -43,11 +44,11 @@ export component RemoteImageDialog inherits ConfirmationDialog {
     safe-default: true;
     stacked-buttons: true;
     title: @tr("Always load images?");
-    subject: RemoteImages.sender;
+    subject: UiDirection.address-label(RemoteImages.sender);
     // No domain is offered where anyone can have an address.
     description: RemoteImages.domain == ""
         ? @tr("Allow images from this address across all your accounts.")
-        : @tr("Allow just this address or everyone at {} across all your accounts. Subdomains stay blocked.", RemoteImages.domain);
+        : @tr("Allow just this address or everyone at {} across all your accounts. Subdomains stay blocked.", UiDirection.address-label(RemoteImages.domain));
     detail: RemoteImages.domain == ""
         ? @tr("Loading images can tell senders when you read their mail.")
         : @tr("Loading images can tell senders when you read their mail. Anyone can have an address at a shared domain.");
@@ -136,7 +137,7 @@ export component RemoteImageSettings inherits VerticalLayout {
     HorizontalLayout {
         alignment: start;
         Button {
-            text: @tr("Allowed senders ({})", root.count);
+            text: @tr("Allowed senders ({})", Numbers.count(root.count));
             width: min(parent.width, self.content-width);
             height: max(root.control-height, self.label-height + 8px);
             wrap-label: true;
