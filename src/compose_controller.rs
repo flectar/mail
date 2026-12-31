@@ -555,6 +555,7 @@ pub(super) fn compose_editor_style(ui: &ComposerUi<'_>) -> ComposeEditorStyle {
         // Plain text is written in the font it's read in (#544).
         fixed_width: ui.get_plain_text() && crate::plain_text_view::look().fixed_width,
         layout_colors: crate::composer::message_colors(),
+        zoom: crate::compose_zoom::factor(),
     }
 }
 
@@ -601,9 +602,6 @@ pub(super) fn apply_rich_compose_state(
     ui.set_active_image_alt(image.map_or("", |image| &*image.alt).into());
     ui.set_active_image_width(image.map_or(0, |image| image.width.min(i32::MAX as u32) as i32));
     ui.set_signature_edited(document.changed_since_saved());
-    ui.set_active_image_shown_width(
-        image.map_or(0, |image| image.shown_size().0.min(i32::MAX as u32) as i32),
-    );
     ui.set_active_layout(document.selected_layout().is_some());
 }
 

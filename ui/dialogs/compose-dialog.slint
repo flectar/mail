@@ -118,7 +118,7 @@ export component ComposeDialog inherits Rectangle {
     FocusScope {
         focus-on-click: false;
         focus-on-tab-navigation: false;
-        capture-key-pressed(event) => { composer.takes-send-key(event) ? accept : reject }
+        capture-key-pressed(event) => { composer.takes-key(event) ? accept : reject }
 
         composer := BoundComposer {
             x: root.compact ? 0px : (root.width - self.width) / 2;

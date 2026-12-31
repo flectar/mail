@@ -9,7 +9,8 @@ use super::*;
 use crate::mail::backup::{AccountBackup, account_backup_bytes};
 use flectar_mail_core::accounts::{backup as account_backup, mailbox_key};
 use flectar_mail_core::models::{
-    MailExport, Settings, normalized_workspace_list_pane_width, normalized_workspace_sidebar_width,
+    MAX_COMPOSE_ZOOM, MIN_COMPOSE_ZOOM, MailExport, Settings, normalized_workspace_list_pane_width,
+    normalized_workspace_sidebar_width,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -414,6 +415,13 @@ fn restore_preferences(
         .and_then(flectar_mail_core::models::InterfaceTextSize::parse)
     {
         settings.interface_text_size = size;
+    }
+    if let Some(percent) = preferences
+        .get("composeZoom")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|percent| u16::try_from(percent).ok())
+    {
+        settings.compose_zoom = percent.clamp(MIN_COMPOSE_ZOOM, MAX_COMPOSE_ZOOM);
     }
     if let Some(preference) = preferences
         .get("reduceMotion")
@@ -1424,6 +1432,7 @@ pub(super) fn register_data_management_callbacks(
                     "messageAppearance": settings.message_appearance,
                     "reduceMotion": settings.reduce_motion,
                     "interfaceTextSize": settings.interface_text_size,
+                    "composeZoom": settings.compose_zoom,
                     "readReceipts": settings.read_receipts,
                     "emptyTrashAfterDays": settings.empty_trash_after_days,
                     "emptyJunkAfterDays": settings.empty_junk_after_days,
@@ -1913,6 +1922,23 @@ mod tests {
         assert!(settings.remove_link_tracking);
         assert_eq!(settings.empty_junk_after_days, 60);
         assert_eq!(settings.ai.model, "bigger");
+    }
+
+    #[test]
+    fn a_backup_brings_back_the_zoom_for_writing() {
+        let mut settings = flectar_mail_core::models::Settings::default();
+        for (saved, restored) in [(144, 144), (900, 200), (5, 100)] {
+            restore_preferences(&mut settings, &serde_json::json!({ "composeZoom": saved }));
+            assert_eq!(settings.compose_zoom, restored);
+        }
+        settings.compose_zoom = 173;
+        for other in [
+            serde_json::json!({}),
+            serde_json::json!({ "composeZoom": "big" }),
+        ] {
+            restore_preferences(&mut settings, &other);
+            assert_eq!(settings.compose_zoom, 173);
+        }
     }
 
     /// The columns aren't in a backup, so neither is the width they take.
