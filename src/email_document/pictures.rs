@@ -5,6 +5,7 @@
 //! finds the decoded picture by. So the document gets a short address for each
 //! long one, and the picture is read from the page once it is asked for.
 use blitz_traits::net::Bytes;
+use flectar_mail_core::pictures::Arrival;
 use foldhash::{SharedSeed, quality::SeedableRandomState};
 use std::{
     collections::{HashMap, hash_map::Entry},
@@ -40,6 +41,8 @@ pub(crate) struct PictureFile {
     pub(crate) len: usize,
     /// How long the address is that holds the picture itself.
     pub(crate) address_len: usize,
+    /// For one that isn't here yet, which has no path.
+    pub(crate) coming: Option<Arrival>,
 }
 
 /// Such pictures by their addresses in the page.
@@ -332,6 +335,7 @@ mod tests {
                 path: "picture".into(),
                 len: 9,
                 address_len,
+                coming: None,
             };
             Arc::new(HashMap::from([(file.to_owned(), picture)]))
         };

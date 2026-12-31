@@ -72,6 +72,7 @@ pub mod new_file;
 pub mod oauth;
 mod open_drafts;
 pub mod open_messages;
+pub mod pictures;
 pub mod pop3;
 mod prefetch;
 pub mod queue;
@@ -1719,6 +1720,8 @@ pub struct Core {
     /// share one remote fetch and cannot race the same `.download.part` file.
     attachment_locks:
         Arc<tokio::sync::Mutex<HashMap<i64, std::sync::Weak<tokio::sync::Mutex<()>>>>>,
+    /// The pictures of open messages that weren't here at first.
+    pictures: pictures::Pictures,
     #[cfg(feature = "local-embeddings")]
     embed: Arc<embed::EmbedState>,
     /// Fired by `cancel_oauth` to abort a pending browser sign-in (the
@@ -2063,6 +2066,7 @@ impl Core {
             cal_tasks,
             card_handles: Arc::new(RwLock::new(HashMap::new())),
             attachment_locks: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            pictures: Default::default(),
             #[cfg(feature = "local-embeddings")]
             embed: Arc::new(embed::EmbedState::new()),
             oauth_cancel: Arc::new(tokio::sync::Notify::new()),
@@ -8286,8 +8290,9 @@ impl Core {
     }
 
     /// As [`Self::inline_cid_images`], fetching the images not on this device only when
-    /// `fetch_missing`, and otherwise leaving them out. An image over `limits` isn't drawn
-    /// either, and for the reader it names its attachment all the same.
+    /// `fetch_missing`, and otherwise leaving them out. A page whose images stay in their
+    /// files doesn't wait for those, and has an address for each already. An image over
+    /// `limits` isn't drawn either, and for the reader it names its attachment all the same.
     async fn draw_cid_images(
         &self,
         message_id: i64,
@@ -8329,7 +8334,9 @@ impl Core {
             _ => return DrawnBody::unchanged(html),
         };
         let mut fetched = Vec::new();
-        let mut files: Vec<PictureFile> = Vec::new();
+        // With the address that pages had for it before it was here.
+        let mut files: Vec<(PictureFile, Option<String>)> = Vec::new();
+        let mut wanted = Vec::new();
         // The parts read, also those that turn out to be no image.
         let mut read = 0;
         let mut over_limits = HashMap::new();
@@ -8351,12 +8358,23 @@ impl Core {
             if file_path.is_none() && declared_size.is_none() {
                 continue;
             }
-            let path = if fetch_missing {
+            let path = if fetch_missing && !limits.in_files {
                 self.get_attachment(attachment_id).await.ok()
             } else {
                 self.still_cached(attachment_id, file_path).await
             };
             let Some(path) = path else {
+                if fetch_missing && limits.in_files {
+                    let len = declared_size.unwrap_or(0);
+                    let coming =
+                        self.pictures
+                            .coming(attachment_id, normalized, mime, len, &mut wanted);
+                    if let Some(file) = coming {
+                        read += 1;
+                        remaining -= len;
+                        files.push((file, None));
+                    }
+                }
                 continue;
             };
             // A message can declare less than its file holds.
@@ -8377,13 +8395,16 @@ impl Core {
                 let Some(mime_type) = mime_type else {
                     continue;
                 };
-                files.push(PictureFile {
+                let address = self.pictures.address(attachment_id, &path);
+                let file = PictureFile {
                     attachment_id,
                     content_id: normalized,
                     mime_type,
                     len,
                     path: path.into(),
-                });
+                    coming: None,
+                };
+                files.push((file, address));
                 continue;
             }
             let Ok(bytes) = crate::file_io::read(path, max_bytes, "inline image").await else {
@@ -8403,9 +8424,10 @@ impl Core {
                 },
             ));
         }
+        self.download_pictures(message_id, wanted);
         // Two files can share an ID, and the one that fits is drawn.
         let drawn = fetched.iter().map(|(content_id, _)| content_id);
-        for content_id in drawn.chain(files.iter().map(|file| &file.content_id)) {
+        for content_id in drawn.chain(files.iter().map(|(file, _)| &file.content_id)) {
             over_limits.remove(content_id);
         }
         let html = if limits.mark && !over_limits.is_empty() {
