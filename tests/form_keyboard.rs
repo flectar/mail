@@ -11,10 +11,11 @@ use flectar_mail::{
     CalendarAgendaNavigation, CalendarAgendaRow, CalendarConnectionRow, CalendarEditorCalendars,
     CalendarEditorForm, CalendarEditorTarget, CalendarEditorTimes, CalendarEventRow,
     CalendarSourceRow, CalendarsUi, CompanyDirectory, ComposerUi, ContactEditor, ContactImport,
-    EmailTemplateRow, FilesUi, FormFocus, InstalledFonts, MailAttachments, MailRules, MailboxRow,
-    MenuCommands, MotionSettings, MovePickerUi, MoveTargetRow, Notice, ProfileEditor,
-    SavedSearchUi, SidebarNavigation, SidebarRow, SidebarRowKind, SidebarTarget, StoreDamage,
-    SyncUi, TemplateForm, UnsavedChanges, UnsavedForm, Unsubscribe, WhatsNew, WhenUi,
+    EmailRow, EmailTemplateRow, FilesUi, FormFocus, InstalledFonts, MailAttachments, MailListEntry,
+    MailListNavigation, MailNavigationTarget, MailRules, MailboxRow, MenuCommands, MotionSettings,
+    MovePickerUi, MoveTargetRow, Notice, ProfileEditor, RuleConditionRow, SavedSearchUi,
+    SidebarNavigation, SidebarRow, SidebarRowKind, SidebarTarget, StoreDamage, SyncUi,
+    TemplateForm, UnsavedChanges, UnsavedForm, Unsubscribe, WhatsNew, WhenUi,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -33,6 +34,11 @@ use std::{
     ops::ControlFlow,
     rc::Rc,
 };
+
+// The list asks it which message its keys act on.
+#[path = "../src/mail_navigation.rs"]
+#[allow(dead_code)]
+mod mail_navigation;
 
 struct Headless(Rc<MinimalSoftwareWindow>);
 
@@ -2613,5 +2619,342 @@ fn an_unfinished_word_is_saved() {
         app.reset();
     }
     assert_eq!(*saved.borrow(), ["한", "한"]);
+    app.app.hide().unwrap();
+}
+
+/// Mail in the list, one of them open, and what was done to it.
+fn with_mail(app: &App) -> Rc<RefCell<Vec<String>>> {
+    let rows: Vec<EmailRow> = (1..=9)
+        .map(|id| EmailRow {
+            id,
+            account_id: 1,
+            sender: format!("Sender {id}").into(),
+            subject: format!("Message {id}").into(),
+            selected: id == 2,
+            ..Default::default()
+        })
+        .collect();
+    app.app.set_mail_list_entries(model(
+        rows.iter()
+            .zip(0..)
+            .map(|(email, email_index)| MailListEntry {
+                email: email.clone(),
+                email_index,
+                ..Default::default()
+            })
+            .collect(),
+    ));
+    app.app.set_emails(model(rows));
+    app.app
+        .global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    app.app.set_has_selected(true);
+    let done = Rc::new(RefCell::new(Vec::new()));
+    let note = done.clone();
+    app.app.on_message_action_for_email(move |id, action| {
+        note.borrow_mut().push(format!("{action} {id}"));
+    });
+    let note = done.clone();
+    app.app
+        .on_message_action(move |action| note.borrow_mut().push(action.into()));
+    let note = done.clone();
+    app.app
+        .on_open_compose(move |_| note.borrow_mut().push("compose".into()));
+    app.settle();
+    done
+}
+
+/// Makes the window this wide and lets what follows from it happen.
+fn width(app: &App, width: u32) {
+    app.app
+        .window()
+        .set_size(slint::PhysicalSize::new(width, 900));
+    for _ in 0..3 {
+        app.settle();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+}
+
+/// What the field with the cursor holds.
+fn typed(app: &App) -> Option<String> {
+    let field = app.focused()?.downcast::<TextInput>()?;
+    Some(field.as_pin_ref().text().into())
+}
+
+/// What a letter typed into the field with the cursor makes of it.
+fn with_letter(app: &App, letter: &str) -> Option<String> {
+    let field = app.focused()?.downcast::<TextInput>()?;
+    let field = field.as_pin_ref();
+    let mut text = String::from(field.text());
+    let cursor = field.cursor_position_byte_offset() as usize;
+    text.insert_str(cursor, letter);
+    Some(text)
+}
+
+fn keeps_the_keyboard((name, open, _): Form) -> Result<(), String> {
+    let app = App::new();
+    let done = with_mail(&app);
+    open(&app)?;
+    app.settle();
+    // One that starts on a button can have a field further on.
+    for _ in 0..12 {
+        if app.keyboard_up() || app.focused_form().as_deref() != Some(name) {
+            break;
+        }
+        app.step(Key::Tab);
+    }
+    app.settle();
+    let wanted = with_letter(&app, "a");
+    app.key("a");
+    let writes = wanted.is_some() && typed(&app) == wanted;
+    if writes {
+        app.key("b");
+        app.key(Key::LeftArrow);
+    }
+    done.take();
+    for size in [900, 1320] {
+        let label = app.focused_label();
+        let wanted = with_letter(&app, "c");
+        width(&app, size);
+        if app.focused_form().as_deref() != Some(name) {
+            return Err(format!(
+                "at {size} the focus is on {:?} in {:?}",
+                app.focused_label(),
+                app.focused_form()
+            ));
+        }
+        app.key(if writes { "c" } else { "j" });
+        if writes && (app.focused_label() != label || typed(&app) != wanted) {
+            return Err(format!(
+                "at {size} {wanted:?} in {label:?} is {:?} in {:?}",
+                typed(&app),
+                app.focused_label()
+            ));
+        }
+    }
+    let done = done.take();
+    if !done.is_empty() {
+        return Err(format!("the mail had {done:?}"));
+    }
+    app.app.hide().unwrap();
+    Ok(())
+}
+
+/// Every form keeps the keyboard in a window that gets narrower and wider, with
+/// the cursor where it was, and no key does anything to the mail (#2152).
+#[test]
+fn every_form_keeps_the_keyboard_in_a_narrower_window() {
+    // Each has an app of its own, which belongs to its thread.
+    let problems: Vec<String> = std::thread::scope(|scope| {
+        let runs: Vec<_> = FORMS
+            .chunks(FORMS.len().div_ceil(4))
+            .map(|forms| {
+                scope.spawn(move || {
+                    let problem = |form: &Form| {
+                        let form = *form;
+                        std::thread::spawn(move || keeps_the_keyboard(form))
+                            .join()
+                            .unwrap_or_else(|_| Err("it panics".into()))
+                            .err()
+                            .map(|problem| format!("{}: {problem}", form.0))
+                    };
+                    forms.iter().filter_map(problem).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        runs.into_iter()
+            .flat_map(|run| run.join().unwrap())
+            .collect()
+    });
+    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+}
+
+/// A narrow window lays the fields of these forms out anew. Each of them keeps
+/// the cursor, wherever it is in the text, also as the window gets wide again.
+#[test]
+fn every_field_keeps_the_cursor_in_another_layout() {
+    let forms: [(&str, fn(&App), usize); 2] = [
+        (
+            "a rule",
+            |app| {
+                app.settings("Rules");
+                let rules = app.app.global::<MailRules>();
+                rules.set_conditions(model(vec![RuleConditionRow::default(); 2]));
+                rules.set_editing(true);
+            },
+            3,
+        ),
+        (
+            "an account",
+            |app| {
+                app.settings("Accounts");
+                app.app.set_account_form_open(true);
+            },
+            6,
+        ),
+    ];
+    let mut problems = Vec::new();
+    let app = App::new();
+    for (name, open, least) in forms {
+        open(&app);
+        app.settle();
+        let mut fields = Vec::new();
+        for _ in 0..80 {
+            if !app.keyboard_up() {
+                app.step(Key::Tab);
+                continue;
+            }
+            // The first one again.
+            if typed(&app).is_some_and(|text| text.contains("1332")) {
+                break;
+            }
+            app.key("1");
+            app.key("2");
+            app.key(Key::LeftArrow);
+            let label = app.focused_label();
+            for size in [900, 1320] {
+                let wanted = with_letter(&app, "3");
+                width(&app, size);
+                app.key("3");
+                if app.focused_label() != label || typed(&app) != wanted {
+                    problems.push(format!(
+                        "{name} at {size}: {wanted:?} in {label:?} is {:?} in {:?}",
+                        typed(&app),
+                        app.focused_label()
+                    ));
+                }
+            }
+            fields.push(label);
+            app.step(Key::Tab);
+        }
+        if fields.len() < least {
+            problems.push(format!("{name} has only {fields:?}"));
+        }
+        app.app.global::<MailRules>().set_editing(false);
+        app.app.set_account_form_open(false);
+        app.reset();
+    }
+    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+    app.app.hide().unwrap();
+}
+
+/// What screen readers call the text of a message.
+const TEXT: &str = "Write your message…";
+
+/// The same for a message in each of its fields, for its menus and for what
+/// opens over it.
+#[test]
+fn a_message_keeps_the_keyboard_in_a_narrower_window() {
+    let app = App::new();
+    let done = with_mail(&app);
+    let composer = app.app.global::<ComposerUi>();
+    app.compose();
+    for field in ["Subject", TEXT] {
+        app.tab_to(field);
+        for size in [900, 1320, 700, 1320] {
+            let before = typed(&app).unwrap_or_default();
+            width(&app, size);
+            assert_eq!(app.focused_label(), field, "at {size}");
+            for letter in ["a", "j"] {
+                app.key(letter);
+            }
+            assert_eq!(
+                typed(&app).unwrap_or_default().len(),
+                before.len() + 2,
+                "{field} at {size}"
+            );
+        }
+    }
+    // Without the app's editor each letter goes to the start.
+    assert_eq!(composer.get_body(), "jajajajaHello there");
+    // Bigger text and another place for the message.
+    app.app.set_workspace_layout("minimal".into());
+    width(&app, 1320);
+    app.app.set_mail_sidebar_collapsed(true);
+    width(&app, 1320);
+    assert_eq!(app.focused_label(), TEXT);
+    // One that waits as a bar comes back up in a narrow window.
+    composer.set_minimized(true);
+    app.settle();
+    width(&app, 900);
+    assert_eq!(app.focused_label(), TEXT);
+    app.key("a");
+    assert_eq!(done.take(), Vec::<String>::new());
+    composer.set_open(false);
+    width(&app, 900);
+    app.key(Key::Control);
+    let focused = app.focused();
+    assert!(
+        focused.is_some_and(|item| !hidden(&item)),
+        "the page has the keys"
+    );
+    app.app.hide().unwrap();
+}
+
+/// A menu keeps the keys while the window changes, and gives them to the page
+/// that shows then.
+#[test]
+fn a_menu_keeps_the_keys_in_a_narrower_window() {
+    let app = App::new();
+    let done = with_mail(&app);
+    app.press("More message actions").unwrap();
+    let menus = || {
+        WindowInner::from_pub(app.app.window())
+            .active_popups()
+            .len()
+    };
+    assert_eq!(menus(), 1);
+    for size in [900, 1320, 900] {
+        width(&app, size);
+        assert_eq!(menus(), 1, "at {size}");
+        app.key("a");
+        assert_eq!(done.take(), Vec::<String>::new(), "at {size}");
+    }
+    app.key(Key::Escape);
+    assert_eq!(menus(), 0);
+    width(&app, 900);
+    app.key("a");
+    assert_eq!(done.take().len(), 1, "the page has the keys again");
+    app.app.hide().unwrap();
+}
+
+/// Whatever has the focus, no key acts on a view that something lies over.
+#[test]
+fn no_key_reaches_a_view_beneath_something() {
+    let app = App::new();
+    let done = with_mail(&app);
+    app.key(Key::DownArrow);
+    let list = app.focused().unwrap();
+    done.take();
+    app.key("a");
+    assert_eq!(done.take().len(), 1, "keys act on the mail");
+    let focus_list = || {
+        WindowInner::from_pub(app.app.window()).set_focus_item(
+            &list,
+            true,
+            FocusReason::Programmatic,
+        );
+    };
+    app.compose();
+    let covers: [(&str, fn(&AppWindow, bool)); 3] = [
+        ("a message", |_, _| ()),
+        ("What's new", |app, open| {
+            app.global::<WhatsNew>().set_open(open)
+        }),
+        ("a form", |app, open| app.global::<WhenUi>().set_open(open)),
+    ];
+    for (name, open) in covers {
+        open(&app.app, true);
+        app.settle();
+        focus_list();
+        for key in ["a", "j", "i", "u"] {
+            app.key(key);
+        }
+        app.key(Key::Delete);
+        app.key(Key::Return);
+        assert_eq!(done.take(), Vec::<String>::new(), "beneath {name}");
+        open(&app.app, false);
+        app.settle();
+    }
     app.app.hide().unwrap();
 }

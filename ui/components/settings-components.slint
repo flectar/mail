@@ -869,6 +869,9 @@ export component SettingsTextRow inherits Rectangle {
     in property <color> title-color;
     in property <color> description-color;
     callback committed(string);
+    // What either layout's field holds.
+    private property <string> typed;
+    init => { root.typed = root.value; }
 
     function commit(text: string) {
         if text != root.value {
@@ -878,8 +881,7 @@ export component SettingsTextRow inherits Rectangle {
 
     changed value => {
         if !desktop-field.has-focus && !compact-field.has-focus {
-            desktop-field.text = root.value;
-            compact-field.text = root.value;
+            root.typed = root.value;
         }
     }
 
@@ -917,7 +919,7 @@ export component SettingsTextRow inherits Rectangle {
         desktop-field := LineEdit {
             width: 210px;
             enabled: root.enabled;
-            text: root.value;
+            text <=> root.typed;
             placeholder-text: root.placeholder;
             input-label: root.title;
             accepted(text) => { root.commit(text); }
@@ -951,7 +953,7 @@ export component SettingsTextRow inherits Rectangle {
         compact-field := LineEdit {
             horizontal-stretch: 1;
             enabled: root.enabled;
-            text: root.value;
+            text <=> root.typed;
             placeholder-text: root.placeholder;
             input-label: root.title;
             accepted(text) => { root.commit(text); }

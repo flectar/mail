@@ -1279,10 +1279,14 @@ export component MailReadingPane inherits FocusScope {
     private property <bool> room-for-reply;
     private property <bool> room-for-reply-now: root.height >= root.heading-height + max(460px, 29.5 * TypeScale.body);
     changed room-for-reply-now => { root.room-for-reply = self.room-for-reply-now; }
-    private property <bool> quick-reply: QuickReply.offered && !root.compact && root.has_selected && !root.selected_is_draft
-        && LocalMailUi.can-send && (root.room-for-reply || QuickReply.written != "");
+    // One that is being written stays in a narrower window too.
+    private property <bool> quick-reply: QuickReply.offered && root.has_selected && !root.selected_is_draft
+        && LocalMailUi.can-send && ((!root.compact && root.room-for-reply) || root.writing-reply || QuickReply.written != "");
     changed quick-reply => {
-        if !root.quick-reply { QuickReply.focused = false; }
+        if !root.quick-reply {
+            root.writing-reply = false;
+            QuickReply.focused = false;
+        }
     }
     private property <int> message-left: QuickReply.message-left;
     changed message-left => { typed-on.focus(); }
