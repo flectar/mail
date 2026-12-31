@@ -143,12 +143,14 @@ pub(crate) fn removable(event: &CalendarEvent, calendar: Option<&Calendar>) -> b
     cancelled(event) && !event.is_local && may_remove(event, calendar)
 }
 
-/// The right to delete an event made here follows the right to edit it.
+/// The right to delete an event made here follows the right to edit it,
+/// where the calendar lets events go (see [`Calendar::keeps_events`]).
 /// For an event from another client the calendar must also let the user
 /// remove events whose creator it doesn't identify (see [`may_remove`]).
 pub(crate) fn may_delete(event: &CalendarEvent, calendar: Option<&Calendar>) -> bool {
     if event.is_local {
         allowed(event, calendar, None, None)
+            && calendar.is_none_or(|calendar| !calendar.keeps_events)
     } else {
         may_remove(event, calendar)
     }
@@ -167,11 +169,13 @@ pub(crate) fn check_deletion(event: &CalendarEvent, calendar: Option<&Calendar>)
 
 /// Whether the user may take `event`, which someone else made, out of
 /// `calendar`, if one holds it, as only the right to write all events there
-/// allows, and not one its owner keeps private (see
-/// [`CalendarEvent::private`]).
+/// and to take them out allows (see [`Calendar::keeps_events`]), and not one
+/// its owner keeps private (see [`CalendarEvent::private`]).
 pub(crate) fn may_remove(event: &CalendarEvent, calendar: Option<&Calendar>) -> bool {
     !event.private
-        && calendar.is_none_or(|calendar| !calendar.read_only && !calendar.plain_events_only)
+        && calendar.is_none_or(|calendar| {
+            !calendar.read_only && !calendar.plain_events_only && !calendar.keeps_events
+        })
 }
 
 /// Whether `calendar` is a shared mailbox's on a JMAP server. Its meetings

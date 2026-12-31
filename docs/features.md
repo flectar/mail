@@ -1221,6 +1221,8 @@ calendar server tells its guests if it sends invitations for you, and Flectar
 Mail mails an updated invitation to the guests it doesn't tell. When you delete
 one that isn't over, its guests hear of it from a calendar server that sends
 invitations for you. The question before it says if they will.
+A CalDAV server can let you change events and not remove them. **Delete** isn't
+offered there.
 The event editor includes a title, location, categories, an all-day switch,
 start and end date/time pickers, reminders and a formatted description.
 Separate categories with semicolons, or choose a suggestion from the selected

@@ -554,6 +554,13 @@ END:VCALENDAR</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:
         assert!(sync_account(&db, &bus, &t, 1, "me@test.dev").await.unwrap());
         let calendar = calendar_10(&db).await;
         assert!(!calendar.read_only && !calendar.shared_in);
+        assert!(!calendar.keeps_events);
+        // To add and change events, and no more.
+        let adds = ["read", "bind", "write-content"];
+        let t = MockTransport::new(vec![rights(&adds, "/principals/me/")]);
+        assert!(sync_account(&db, &bus, &t, 1, "me@test.dev").await.unwrap());
+        let calendar = calendar_10(&db).await;
+        assert!(!calendar.read_only && calendar.keeps_events);
         // What the server doesn't say stays as it was.
         db.write(|c| {
             c.execute("UPDATE calendars SET read_only = 1 WHERE id = 10", [])?;
@@ -563,7 +570,8 @@ END:VCALENDAR</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:
         .unwrap();
         let t = MockTransport::new(vec![ms207(CTAG_1)]);
         assert!(!sync_account(&db, &bus, &t, 1, "me@test.dev").await.unwrap());
-        assert!(calendar_10(&db).await.read_only);
+        let calendar = calendar_10(&db).await;
+        assert!(calendar.read_only && calendar.keeps_events);
     }
 
     #[tokio::test]

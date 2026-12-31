@@ -451,6 +451,10 @@ pub struct Rights {
     /// The user may change its events: write, write-content or all (RFC 3744
     /// §3.1).
     pub writable: Option<bool>,
+    /// The user may take events out of it, as deleting one takes the right to
+    /// remove it from the calendar and changing one doesn't (RFC 3744 §3.10
+    /// and appendix B).
+    pub removes: Option<bool>,
     /// Another's calendar, shared with the user: the owner it names isn't
     /// the user.
     pub shared_in: Option<bool>,
@@ -460,11 +464,18 @@ impl Rights {
     /// From `item`, the server's answer for the calendar at `calendar_url`.
     /// The user is the principal the server names, else `principal_url`.
     pub fn of(item: &xml::DavItem, calendar_url: &str, principal_url: Option<&str>) -> Self {
-        let writable = item.privileges.as_ref().map(|privileges| {
-            privileges
-                .iter()
-                .any(|privilege| matches!(privilege.as_str(), "write" | "write-content" | "all"))
-        });
+        let may = |names: &[&str]| {
+            let privileges = item.privileges.as_ref()?;
+            Some(privileges.iter().any(|one| names.contains(&one.as_str())))
+        };
+        let writable = may(&["write", "write-content", "all"]);
+        // A server can let the user delete events without listing `unbind`, so
+        // that it is missing counts only where `bind` is listed, its
+        // counterpart for adding events, or where no event can be changed.
+        let removes = may(&["write", "unbind", "all", "remove-resource"])
+            .zip(writable)
+            .zip(may(&["bind"]))
+            .map(|((removes, writable), binds)| removes || (writable && !binds));
         let user = item.current_user_principal.as_deref().or(principal_url);
         let shared_in = item
             .owner
@@ -473,6 +484,7 @@ impl Rights {
             .map(|(owner, user)| !same_resource(calendar_url, owner, user));
         Self {
             writable,
+            removes,
             shared_in,
         }
     }
@@ -845,6 +857,62 @@ mod tests {
         assert!(!found.answers_for("me@example.com"));
     }
 
+    /// As servers list a user's rights to a calendar: a privilege that holds
+    /// others with or without those (RFC 3744 §5.4), and their own beside
+    /// them.
+    #[test]
+    fn changing_events_and_taking_them_out_are_rights_apart() {
+        const FULL: &[&str] = &["all", "read", "write", "write-properties", "write-content"];
+        const PARTS: &[&str] = &[
+            "read",
+            "bind",
+            "unbind",
+            "write-properties",
+            "write-content",
+        ];
+        for (privileges, writable, removes) in [
+            (FULL, true, true),
+            (PARTS, true, true),
+            (&["read", "write"], true, true),
+            (&["all"], true, true),
+            // Adds and changes events, and no more.
+            (
+                &["read", "bind", "write-content", "write-properties"],
+                true,
+                false,
+            ),
+            (&["read", "bind", "write-content"], true, false),
+            // Doesn't tell adding and taking out apart from changing.
+            (&["read", "write-content"], true, true),
+            // Takes events out by a right of the server's own.
+            (&["read", "write-content", "remove-resource"], true, true),
+            (
+                &["read", "bind", "write-content", "remove-resource"],
+                true,
+                true,
+            ),
+            // Only takes away, or only reads.
+            (&["read", "unbind"], false, true),
+            (&["read", "read-free-busy"], false, false),
+            (&[], false, false),
+        ] {
+            let item = xml::DavItem {
+                privileges: Some(privileges.iter().map(|one| one.to_string()).collect()),
+                ..Default::default()
+            };
+            let rights = Rights::of(&item, "https://dav.example.com/cal/me/work/", None);
+            let expected = (Some(writable), Some(removes));
+            assert_eq!(
+                (rights.writable, rights.removes),
+                expected,
+                "{privileges:?}"
+            );
+        }
+        // No word on them says nothing.
+        let rights = Rights::of(&xml::DavItem::default(), "https://dav.example.com/", None);
+        assert_eq!(rights, Rights::default());
+    }
+
     #[tokio::test]
     async fn asks_whose_a_calendar_is_and_what_the_user_may_do() {
         let calendar = "https://dav.example.com/cal/me/work/";
@@ -1023,6 +1091,7 @@ mod tests {
                 shared.as_str(),
                 Rights {
                     writable: Some(false),
+                    removes: Some(false),
                     shared_in: Some(true),
                 },
             ),

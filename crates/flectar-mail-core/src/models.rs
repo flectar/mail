@@ -5840,6 +5840,9 @@ pub struct Calendar {
     /// it.
     pub color_here: bool,
     pub read_only: bool,
+    /// The user may change its events and not take any out, as its CalDAV
+    /// server says (see [`crate::caldav::discovery::Rights`]).
+    pub keeps_events: bool,
     /// Another's calendar, shared with the user, as its CalDAV server says
     /// (see [`crate::caldav::discovery::Rights`]), or one of a shared
     /// mailbox on a JMAP server. The user's own meetings there are their
