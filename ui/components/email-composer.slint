@@ -1675,7 +1675,7 @@ export component EmailComposer inherits Rectangle {
                         accessible-expandable: true;
                         accessible-expanded: root.quote-expanded;
                         accessible-description: root.quote-expanded ? @tr("Hide the quoted message") : @tr("Show the quoted message");
-                        accessible-action-expand => { if !root.quote-expanded { self.activated(); } }
+                        accessible-action-expand => { self.activated(); }
                         activated => { root.quote-expanded = !root.quote-expanded; }
                         // The quoted text takes no focus, so these keys
                         // scroll through it from here.

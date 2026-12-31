@@ -483,6 +483,12 @@ application handler, which can still ask for them. They woke the application for
 every move of the mouse while its window had the focus, on Windows too, and on
 X11 also in the tray. winit's patch 0019 goes with it.
 
+`0037-close-what-a-screen-reader-opened.patch` hands on a screen reader's
+command to close a control. Slint has only the action to open one, so the
+command did nothing on Windows. Both now come to that action, and only when the
+control isn't in the asked state yet, because AccessKit compares with the last
+tree it got.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -571,5 +577,6 @@ patched module directly. Patch 0032 goes with the first Slint release that has
 #14852. Of patch 0033 the times go once a release has
 [slint#15678](https://github.com/slint-ui/slint/pull/15678) and its winit
 backend passes them, and the kind of glide goes with the core's 0032.
-Patch 0034 stays until a Slint release turns these reports off.
+Patch 0034 stays until a Slint release turns these reports off, and patch 0037
+until one hands on the command to close.
 Remove the vendored crate when none is left.

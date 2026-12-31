@@ -252,7 +252,7 @@ component MailGroupHeader inherits PressSurface {
     accessible-expandable: true;
     accessible-expanded: root.expanded;
     accessible-action-default => { root.toggled(root.group-key); }
-    accessible-action-expand => { if !root.expanded { root.toggled(root.group-key); } }
+    accessible-action-expand => { root.toggled(root.group-key); }
     animate background { duration: 150ms; easing: ease-out; enabled: MotionSettings.enabled; }
 
     Rectangle {

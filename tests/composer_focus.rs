@@ -686,6 +686,15 @@ fn the_quoted_text_opens_from_the_keyboard() {
             assert_eq!(writing.focused(), name, "{at}");
             assert_eq!(composer.get_body(), "", "{at}");
 
+            // A screen reader's command to open or to close it.
+            for open in [false, true] {
+                writing
+                    .find(name)
+                    .accessible_action(&AccessibilityAction::Expand);
+                writing.settle();
+                assert_eq!(composer.get_quote_expanded(), open, "{at}");
+            }
+
             // A click leaves the cursor in the text.
             writing.key(Key::Backtab);
             assert_eq!(writing.focused(), TEXT, "{at}");

@@ -233,7 +233,8 @@ fn the_button_has_a_name_a_state_the_keyboard_and_room_for_a_finger() {
             state(AccessibleStringProperty::Description).as_deref(),
             Some("Hide the quoted message")
         );
+        // The command to close comes as the same action.
         item.accessible_action(&AccessibilityAction::Expand);
-        assert!(toggled.take().is_empty(), "it is open already");
+        assert_eq!(toggled.take(), [3], "phone {phone}: closed again");
     }
 }
