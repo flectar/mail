@@ -26,6 +26,7 @@ type Work = Rc<Cell<Option<Box<dyn FnOnce()>>>>;
 
 thread_local! {
     static REPORTED: Cell<bool> = const { Cell::new(false) };
+    static DRAWN: Cell<bool> = const { Cell::new(false) };
     static WAITING: RefCell<Vec<Work>> = const { RefCell::new(Vec::new()) };
     /// What the first frame goes before, in order.
     static PIECES: RefCell<VecDeque<Box<dyn FnOnce()>>> = const { RefCell::new(VecDeque::new()) };
@@ -43,10 +44,17 @@ pub(crate) fn is_reported() -> bool {
     REPORTED.get()
 }
 
+/// Whether the main window has drawn a frame that shows.
+#[cfg_attr(not(desktop), allow(dead_code))]
+pub(crate) fn is_drawn() -> bool {
+    DRAWN.get()
+}
+
 /// Called when the main window is about to draw a frame: the work waiting
 /// for it runs once the frame is drawn.
 #[cfg_attr(not(desktop), allow(dead_code))]
 pub(crate) fn redraw() {
+    DRAWN.set(true);
     let waiting = WAITING.take();
     if waiting.is_empty() && PIECES.with_borrow(VecDeque::is_empty) {
         return;
