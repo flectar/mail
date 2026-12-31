@@ -4731,6 +4731,7 @@ msgstr ""
 #: ui/components/workspace-navigation.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/menu-bar.slint
+#: ui/reader-window.slint
 #: ui/tray.slint
 #: ui/views/onboarding-view.slint
 msgid "Flectar Mail"

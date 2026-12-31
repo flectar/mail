@@ -259,7 +259,7 @@ fn settle(app: &AppWindow, runtime: &tokio::runtime::Runtime, state: &Rc<RefCell
 }
 
 /// The window of conversation window `id`.
-fn window(id: u64) -> ReaderWindow {
+pub(crate) fn window(id: u64) -> ReaderWindow {
     match reader_window::host(id).and_then(|host| host.upgrade()) {
         Some(ReaderRef::Window { window, .. }) => window,
         _ => panic!("window {id} is not open"),

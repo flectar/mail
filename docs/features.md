@@ -2253,10 +2253,10 @@ recordings and screenshots. You still see them yourself. Neither system
 guarantees that every app respects it.
 
 Notifications, the tray icon with its menu, and the system's own file dialogs
-stay visible. So do the names of windows in the Windows taskbar, which are the
-subjects of messages and drafts open in windows of their own. On Android the
-picture in the app switcher is empty too, and the app doesn't show on a screen
-you cast to.
+stay visible. Messages and drafts in windows of their own are named "Flectar
+Mail" in the taskbar, and not by their subject. On Android the picture in the
+app switcher is empty too, and the app usually doesn't show on a screen you
+cast to.
 
 Remote control and remote desktop don't show the window either, so if you turn
 this on from afar, you can turn it off only at the device itself.

@@ -75,9 +75,20 @@ pub(crate) fn apply(app: &AppWindow, hidden: bool) {
     let hidden = offered() && hidden;
     KNOWN.set(true);
     HIDDEN.set(hidden);
-    app.global::<ScreenSharing>().set_hidden(hidden);
+    show(app);
     if offered() && !system::hide(hidden, true) && hidden {
         window_refused();
+    }
+}
+
+/// The switch, and the names of the messages' windows, which are their
+/// subjects otherwise.
+fn show(app: &AppWindow) {
+    app.global::<ScreenSharing>().set_hidden(HIDDEN.get());
+    #[cfg(desktop)]
+    {
+        crate::composer::appearance_changed(app);
+        crate::reader_window::appearance_changed(app);
     }
 }
 
@@ -92,7 +103,7 @@ pub(crate) fn choose(app: &AppWindow, hidden: bool) -> bool {
         crate::undo::warn(app, refused());
     }
     TOLD.set(false);
-    app.global::<ScreenSharing>().set_hidden(HIDDEN.get());
+    show(app);
     holds
 }
 
@@ -127,8 +138,8 @@ mod system {
 #[cfg(all(test, desktop))]
 mod tests {
     use super::*;
-    use crate::reader_window_tests::{Inbox, inbox};
-    use crate::{ExternalUrlOpener, Notice};
+    use crate::reader_window_tests::{Inbox, inbox, window};
+    use crate::{ExternalUrlOpener, Notice, ReaderWindows};
 
     thread_local! {
         pub(super) static OFFERED: Cell<Option<bool>> = const { Cell::new(None) };
@@ -222,6 +233,23 @@ mod tests {
         assert!(!hidden() && !shown(&inbox.app));
         assert_eq!(ASKED.take(), [(true, true), (false, true)]);
         assert!(!told(&inbox.app));
+    }
+
+    #[test]
+    fn a_messages_window_is_named_by_its_subject_only_while_it_shows() {
+        let inbox = open_app();
+        let app = &inbox.app;
+        let rows = inbox.state.borrow().messages.clone();
+        let subjects = [rows[0].subject.as_str(), rows[1].subject.as_str()];
+        let windows = app.global::<ReaderWindows>();
+        windows.invoke_open(rows[0].id);
+        assert_eq!(window(1).get_name(), subjects[0]);
+        assert!(choose(app, true));
+        assert_eq!(window(1).get_name(), "Flectar Mail");
+        windows.invoke_open(rows[1].id);
+        assert_eq!(window(2).get_name(), "Flectar Mail");
+        assert!(choose(app, false));
+        assert_eq!([window(1).get_name(), window(2).get_name()], subjects);
     }
 
     #[test]
