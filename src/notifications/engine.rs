@@ -131,7 +131,7 @@ fn open(services: impl FnOnce() -> Result<EngineServices, String>) -> Result<Hol
         .build()
         .map_err(|error| error.to_string())?;
     let handle = runtime.handle().clone();
-    runtime.spawn_task(async move {
+    runtime.handle().spawn_task(async move {
         let core =
             match Core::start_mail_ui_with_platform(paths, credentials, oauth_redirects).await {
                 Ok(core) => core,
