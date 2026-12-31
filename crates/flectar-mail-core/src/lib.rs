@@ -4494,7 +4494,8 @@ impl Core {
     /// many, and say whether there were, see [`Db::release_read_pages`].
     pub async fn release_read_pages(&self) -> Result<bool> {
         let mail = self.db.release_read_pages().await?;
-        Ok(self.calendar_db.release_read_pages().await? || mail)
+        let calendar = self.calendar_db.release_read_pages().await?;
+        Ok(self.files_db.release_read_pages().await? || calendar || mail)
     }
 
     /// Free the SQLite page caches of every open store once a burst of work
