@@ -344,6 +344,10 @@ fn local_status_alone_cannot_clear_a_message_with_revocation_data() {
         CertificateStatus::Unavailable
     );
     assert_eq!(
+        trust::evaluate(checked.binding, None, CertificateStatus::RevocationUnknown),
+        CertificateStatus::Unavailable
+    );
+    assert_eq!(
         trust::evaluate(checked.binding, None, CertificateStatus::Revoked),
         CertificateStatus::Revoked
     );

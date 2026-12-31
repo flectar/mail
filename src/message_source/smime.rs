@@ -4,9 +4,40 @@
 use super::*;
 use crate::date_format::{self, DateStyle};
 use flectar_mail_core::smime::{Address, CertificateStatus, Failure, Signature};
+use std::time::Duration;
 
 /// One check across the main window and all detached readers.
 pub(super) static CHECK_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+pub(super) const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Slint polls this future outside the Tokio runtime. Enter it only to
+/// register the timer. Dropping the wait leaves a running worker in charge
+/// of the slot, so a slow system service cannot start a second check.
+pub(super) async fn wait<T>(
+    runtime: &tokio::runtime::Handle,
+    current: &impl Fn() -> Option<ReaderRef>,
+    timeout: Duration,
+    work: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    let timed = {
+        let _entered = runtime.enter();
+        tokio::time::timeout(timeout, work)
+    };
+    match timed.await {
+        Ok(value) => Some(value),
+        Err(_) => {
+            let reader = current()?;
+            let ui = reader.global::<MessageSource>();
+            ui.set_report(SmimeReport {
+                result: "timeout".into(),
+                ..Default::default()
+            });
+            ui.set_loading(false);
+            None
+        }
+    }
+}
 
 pub(super) fn show(ui: &MessageSource<'_>, checked: Result<Box<Signature>, Failure>) {
     let report = match checked {
@@ -71,6 +102,8 @@ fn describe(signature: Signature, now: i64) -> SmimeReport {
             CertificateStatus::NotChecked => "",
             CertificateStatus::Unavailable => "unavailable",
             CertificateStatus::Incomplete => "incomplete",
+            CertificateStatus::UnknownIssuer => "unknown-issuer",
+            CertificateStatus::OutsideDates => "outside-dates",
             CertificateStatus::Rejected => "rejected",
             CertificateStatus::Revoked => "revoked",
             CertificateStatus::RevocationUnknown => "unknown",
@@ -118,6 +151,63 @@ fn describe(signature: Signature, now: i64) -> SmimeReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_check_stops_both_waits_without_starting_another_check() {
+        let (inbox, _) = crate::reader_window_tests::inbox_with_events();
+        let view = inbox.app.global::<MessageSource>();
+        let runtime = &inbox.runtime;
+        let current = || Some(ReaderRef::main(&inbox.app));
+        let permit = CHECK_SLOT.try_acquire().unwrap();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let task = runtime.spawn_blocking(move || {
+            let _permit = permit;
+            let _ = blocked.recv_timeout(Duration::from_secs(10));
+        });
+        view.set_loading(true);
+        assert!(
+            runtime
+                .block_on(wait(runtime.handle(), &current, Duration::ZERO, task))
+                .is_none()
+        );
+        assert!(!view.get_loading());
+        assert!(view.get_signature_note().contains("Couldn't confirm"));
+        assert_eq!(CHECK_SLOT.available_permits(), 0);
+
+        view.set_loading(true);
+        let queued = || {
+            wait(
+                runtime.handle(),
+                &current,
+                Duration::ZERO,
+                CHECK_SLOT.acquire(),
+            )
+        };
+        assert!(runtime.block_on(queued()).is_none());
+        assert!(!view.get_loading());
+        assert!(view.get_signature_note().contains("Couldn't confirm"));
+        // A timeout belonging to another message cannot close the new view.
+        view.set_loading(true);
+        assert!(
+            runtime
+                .block_on(wait(
+                    runtime.handle(),
+                    &|| None,
+                    Duration::ZERO,
+                    CHECK_SLOT.acquire()
+                ))
+                .is_none()
+        );
+        assert!(view.get_loading());
+        release.send(()).unwrap();
+        let next = runtime.block_on(wait(
+            runtime.handle(),
+            &current,
+            Duration::from_secs(5),
+            CHECK_SLOT.acquire(),
+        ));
+        assert!(matches!(next, Some(Ok(_))));
+    }
 
     #[test]
     fn a_queued_check_leaves_the_original_alone_until_its_turn() {
@@ -231,9 +321,17 @@ mod tests {
         let raw = include_str!("../../crates/flectar-mail-core/src/smime/examples/cades.eml")
             .replace("pat@example.test", "other@example.test");
         for (status, words) in [
-            (CertificateStatus::Accepted, "This computer trusts"),
+            (
+                CertificateStatus::Accepted,
+                "Local records show no revocation",
+            ),
             (CertificateStatus::Rejected, "doesn't trust"),
             (CertificateStatus::Incomplete, "complete certificate chain"),
+            (
+                CertificateStatus::UnknownIssuer,
+                "doesn't know the certificate's issuer",
+            ),
+            (CertificateStatus::OutsideDates, "isn't valid today"),
             (
                 CertificateStatus::Unavailable,
                 "Couldn't confirm certificate trust",
@@ -256,10 +354,21 @@ mod tests {
             assert!(details.contains(words), "{details}");
             assert!(view.get_signature_note().contains("doesn't confirm"));
             let address = details.find("doesn't match the certificate").unwrap();
-            if status == CertificateStatus::Accepted {
+            let issuer = matches!(
+                status,
+                CertificateStatus::Accepted | CertificateStatus::RevocationUnknown
+            );
+            assert_eq!(details.contains("Anyone can make"), !issuer);
+            assert_eq!(
+                details.contains("This computer trusts the certificate's issuer."),
+                issuer
+            );
+            if issuer {
+                assert!(address < details.find("This computer trusts").unwrap());
+            }
+            if status == CertificateStatus::OutsideDates {
                 assert!(address < details.find(words).unwrap());
-            } else {
-                assert!(!details.contains("This computer trusts"));
+                assert!(!details.contains("doesn't trust"));
             }
             if status == CertificateStatus::Revoked {
                 assert!(details.find(words).unwrap() < address);

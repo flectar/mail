@@ -3,6 +3,8 @@
 
 use x509_cert::ext::pkix::KeyUsage;
 
+#[cfg(all(test, any(windows, target_os = "macos")))]
+mod hosted;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
@@ -24,6 +26,8 @@ pub enum CertificateStatus {
     NotChecked,
     Unavailable,
     Incomplete,
+    UnknownIssuer,
+    OutsideDates,
     Rejected,
     Revoked,
     RevocationUnknown,
@@ -56,9 +60,10 @@ pub(super) fn evaluate(
     // The certificate identifier in SignerInfo isn't signed. Preserve
     // negative findings, but require a signed certificate hash before
     // reporting that the system accepts this particular certificate.
+    use CertificateStatus::{Accepted, RevocationUnknown};
     match (status, binding) {
-        (CertificateStatus::Accepted, Binding::Missing) => CertificateStatus::Unbound,
-        (CertificateStatus::Accepted, Binding::Restricted) => CertificateStatus::Unavailable,
+        (Accepted | RevocationUnknown, Binding::Missing) => CertificateStatus::Unbound,
+        (Accepted | RevocationUnknown, Binding::Restricted) => CertificateStatus::Unavailable,
         (status, _) => status,
     }
 }
@@ -90,8 +95,13 @@ mod tests {
             include_bytes!("examples/direct.eml").as_slice(),
             include_bytes!("examples/identified.eml"),
         ] {
-            let accepted = check_with(raw, |_, _| CertificateStatus::Accepted).unwrap();
-            assert_eq!(accepted.certificate_status, CertificateStatus::Unbound);
+            for status in [
+                CertificateStatus::Accepted,
+                CertificateStatus::RevocationUnknown,
+            ] {
+                let checked = check_with(raw, |_, _| status).unwrap();
+                assert_eq!(checked.certificate_status, CertificateStatus::Unbound);
+            }
             let revoked = check_with(raw, |_, _| CertificateStatus::Revoked).unwrap();
             assert_eq!(revoked.certificate_status, CertificateStatus::Revoked);
         }
@@ -105,6 +115,11 @@ mod tests {
         .unwrap();
         assert_eq!(checked.fingerprint, fingerprint);
         assert_eq!(checked.certificate_status, CertificateStatus::Accepted);
+        let offline = check_with(raw, |_, _| CertificateStatus::RevocationUnknown).unwrap();
+        assert_eq!(
+            offline.certificate_status,
+            CertificateStatus::RevocationUnknown
+        );
     }
 
     #[test]
@@ -112,8 +127,9 @@ mod tests {
         let raw = include_bytes!("examples/chain.eml");
         for outcome in [
             CertificateStatus::Incomplete,
+            CertificateStatus::UnknownIssuer,
             CertificateStatus::Unavailable,
-            CertificateStatus::RevocationUnknown,
+            CertificateStatus::OutsideDates,
             CertificateStatus::Rejected,
             CertificateStatus::Revoked,
         ] {

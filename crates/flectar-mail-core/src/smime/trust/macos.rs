@@ -23,10 +23,10 @@ fn evaluate(
     issuers: &[Vec<u8>],
     configure: impl Fn(&SecTrust) -> Option<()>,
 ) -> Option<CertificateStatus> {
-    let certificates = std::iter::once(leaf)
-        .chain(issuers.iter().map(Vec::as_slice))
-        .map(certificate)
-        .collect::<Option<Vec<_>>>()?;
+    // The signer is mandatory. The other entries are optional hints.
+    let certificates = std::iter::once(certificate(leaf)?)
+        .chain(issuers.iter().filter_map(|der| certificate(der)))
+        .collect::<Vec<_>>();
     let certificates = CFArray::from_retained_objects(&certificates);
     // SAFETY: this is the system-defined mail policy identifier, with
     // no custom properties. Address comparisons belong to the reader.
@@ -38,7 +38,8 @@ fn evaluate(
     };
     match check(true)? {
         // A missing response can mask an expired or untrusted certificate.
-        // A second offline evaluation can explain a refusal, never approve.
+        // Only a successful second pass can establish trust in the issuer.
+        // It can never confirm revocation status.
         CertificateStatus::RevocationUnknown => check(false),
         status => Some(status),
     }
@@ -82,7 +83,10 @@ fn result(trust: &SecTrust, strict: bool) -> Option<CertificateStatus> {
     unsafe {
         let mut error: *mut CFError = null_mut();
         if trust.evaluate_with_error(&mut error) {
-            if !strict || trust.certificate_count() < 2 {
+            if trust.certificate_count() < 2 {
+                return Some(Unavailable);
+            }
+            if !strict {
                 return Some(RevocationUnknown);
             }
             let info =
@@ -94,28 +98,77 @@ fn result(trust: &SecTrust, strict: bool) -> Option<CertificateStatus> {
             return Some(if checked { Accepted } else { RevocationUnknown });
         }
         let error = CFRetained::from_raw(NonNull::new(error)?);
-        if error.domain().as_deref()? != kCFErrorDomainOSStatus? {
+        let mut decision = sec::SecTrustResultType::Invalid;
+        if trust.trust_result(NonNull::from(&mut decision)) != 0
+            || decision == sec::SecTrustResultType::Invalid
+            || error.domain().as_deref()? != kCFErrorDomainOSStatus?
+        {
             return None;
         }
         Some(match i32::try_from(error.code()).ok()? {
             sec::errSecCertificateRevoked => Revoked,
-            sec::errSecIncompleteCertRevocationCheck => RevocationUnknown,
+            sec::errSecCertificateExpired | sec::errSecCertificateNotValidYet => OutsideDates,
+            sec::errSecIncompleteCertRevocationCheck if strict => RevocationUnknown,
             sec::errSecCreateChainFailed => Incomplete,
-            sec::errSecNotAvailable | sec::errSecInternalComponent | sec::errSecInternalError => {
-                Unavailable
-            }
+            sec::errSecIncompleteCertRevocationCheck
+            | sec::errSecNotAvailable
+            | sec::errSecServiceNotAvailable
+            | sec::errSecAllocate
+            | sec::errSecIO
+            | sec::errSecInternalComponent
+            | sec::errSecInternalError => Unavailable,
             _ => Rejected,
         })
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
     fn a_message_cannot_install_its_own_trust_anchor() {
+        // Dates alone would return OutsideDates once this fixture expires.
         let checked = crate::smime::check(include_bytes!("../examples/cades.eml")).unwrap();
         assert_eq!(checked.certificate_status, CertificateStatus::Rejected);
+    }
+
+    use super::super::hosted::sample;
+
+    fn configure_test(trust: &SecTrust, name: &str, with_ocsp: bool) -> Option<()> {
+        let anchors = CFArray::from_retained_objects(&[certificate(&sample("root.der"))?]);
+        // SAFETY: this array holds only test certificates and only applies
+        // to the current evaluation. Both status objects contain DER OCSP.
+        unsafe {
+            assert_eq!(trust.set_anchor_certificates(Some((*anchors).as_ref())), 0);
+            assert_eq!(trust.set_anchor_certificates_only(true), 0);
+            if with_ocsp {
+                let answers = CFArray::from_retained_objects(&[
+                    CFData::from_bytes(&sample(&format!("{name}.ocsp"))),
+                    CFData::from_bytes(&sample("issuer.ocsp")),
+                ]);
+                assert_eq!(trust.set_ocsp_response(Some(&answers)), 0);
+            }
+        }
+        Some(())
+    }
+
+    pub(in crate::smime::trust) fn policy(
+        case: &str,
+        name: &str,
+        leaf: &[u8],
+        issuers: &[Vec<u8>],
+    ) -> CertificateStatus {
+        evaluate(leaf, issuers, |trust| {
+            configure_test(
+                trust,
+                name,
+                matches!(
+                    case,
+                    "valid" | "other-address" | "no-binding" | "revoked" | "extra"
+                ),
+            )
+        })
+        .unwrap_or(CertificateStatus::Unavailable)
     }
 }

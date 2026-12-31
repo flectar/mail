@@ -6,9 +6,11 @@ can put someone else's address in a certificate. Neither result may change
 a contact, authorize a sender logo or dismiss a sender warning.
 
 The desktop reader can fetch the original from the mail account. The check
-itself runs offline, one message at a time across all windows. It returns
-the signed MIME entity separately from the outer headers, which can
-change independently. Even when [protected
+itself runs offline, one message at a time across all windows. The reader
+waits up to 30 seconds for its turn and another 30 for the check after
+fetching the original. A system call still in progress keeps its turn
+until it returns. The signed MIME entity is separate from the outer
+headers, which can change independently. Even when [protected
 headers](https://www.rfc-editor.org/rfc/rfc9788.html) occur inside the
 entity, the reader leaves the outer message as received. After a match,
 the reader joins the text parts, includes forwarded messages under their
@@ -84,8 +86,10 @@ package and update on every desktop platform, including offline Flatpak builds.
 
 The reader checks the signature and the signer's key usages first. It
 gives the system the same certificate it fingerprints. Other certificates
-from the message can supply intermediate issuers. Only the system's trust
-settings can establish trust in a root.
+from the message can supply intermediate issuers. The system can skip an
+unreadable extra certificate. Only the system's trust settings can
+establish trust in a root. The check uses today's date, even if the signer
+reports an earlier time. A date error on its own has a separate result.
 
 On Windows, the current user's chain engine builds a
 path for `emailProtection` at the time of the check, with the
@@ -94,11 +98,14 @@ path for `emailProtection` at the time of the check, with the
 The [chain request](https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/nf-wincrypt-certgetcertificatechain)
 disables issuer downloads and automatic root updates. Separate cache-only
 flags cover ordinary retrieval and revocation checks for the chain through
-the last intermediate. Acceptance requires a clear chain status, a zero
+the last intermediate. To report no revocation in local records, the
+reader requires a clear chain status, a zero
 [base policy error](https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/nf-wincrypt-certverifycertificatechainpolicy)
-and a successful revocation result for the signer. Missing or stale status
-cannot establish trust. The check never uses the signer's claimed time to
-override a failure today.
+and a successful revocation result for the signer. With missing or stale
+status and no other errors the reader can report trust in the issuer
+but says that revocation was not checked. An unknown root on its own
+can mean that a public issuer is missing from this computer. The reader
+reports that separately from a policy refusal.
 
 On macOS, the reader uses the public
 [S/MIME and revocation policies](https://github.com/apple-oss-distributions/Security/blob/main/trust/headers/SecPolicy.h).
@@ -106,9 +113,12 @@ Apple's [general mail policy](https://github.com/apple-oss-distributions/Securit
 covers encryption too. The reader applies the signing requirement separately.
 If key usage is present, macOS requires `digitalSignature` for signing.
 The [trust evaluation](https://github.com/apple-oss-distributions/Security/blob/main/trust/headers/SecTrust.h)
-disables network access and requires positive revocation evidence. When
-missing status masks another error, a second offline check can explain the
-failure. Only the strict check can establish trust.
+disables network access and first requires positive revocation evidence.
+If status is missing, a second offline check can establish issuer trust
+or identify another error. Only the first check can confirm revocation
+status. [Apple's policy](https://github.com/apple-oss-distributions/Security/blob/main/trust/trustd/SecCertificateServer.c#L905-L917)
+allows an intermediate without an OCSP address to lack a response.
+Windows asks for status for every certificate below the root.
 
 On both systems the reader also requires the signed certificate hash
 in `SigningCertificateV2`. A signature can match a key without identifying
@@ -119,6 +129,14 @@ cannot get a positive result either. A rejection or revocation still shows.
 On Linux, [mail certificate validation](https://www.rfc-editor.org/rfc/rfc8550.html#section-4)
 is still unavailable. The app's TLS verifier and web roots don't establish
 trust for email.
+
+The manual [S/MIME certificate checks workflow](../../../../.github/workflows/smime-certificates.yml)
+exercises both system policies with fresh signed messages, including
+expired, future and revoked certificates and missing status. It runs only
+on GitHub-hosted Windows and macOS machines. Each test trusts its temporary
+root only for that evaluation. A local listener records connections to
+the URLs in the test certificates, and the workflow compares certificate
+stores before and after the checks.
 
 ## Examples
 

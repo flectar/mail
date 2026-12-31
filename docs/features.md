@@ -1530,7 +1530,8 @@ addresses with the certificate and show its dates and fingerprint. The
 signer supplies the signing time.
 
 On Windows and macOS, the details also show whether your computer trusts
-the signing certificate for email today. Flectar Mail uses only information
+the certificate's issuer for email. A certificate that has expired or
+isn't valid yet has a separate message. Flectar Mail uses only information
 on this computer. It doesn't install certificates or contact the issuer.
 If current revocation information is missing, the details say **Revocation
 not checked**. To confirm trust, Flectar Mail also needs the signature to

@@ -275,11 +275,17 @@ fn show(
         // original, and may already have been replaced when its turn comes.
         #[cfg(desktop)]
         let permit = if signature {
-            let permit = smime::CHECK_SLOT
-                .acquire()
-                .await
-                .expect("slot never closed");
-            Some(permit)
+            let Some(permit) = smime::wait(
+                &runtime,
+                &current,
+                smime::CHECK_TIMEOUT,
+                smime::CHECK_SLOT.acquire(),
+            )
+            .await
+            else {
+                return;
+            };
+            Some(permit.expect("slot never closed"))
         } else {
             None
         };
@@ -320,14 +326,17 @@ fn show(
                 if current().is_none() {
                     return;
                 }
-                runtime
-                    .spawn_blocking(move || {
-                        // Closing a window cannot interrupt spawn_blocking.
-                        let _permit = permit;
-                        View::Signature(flectar_mail_core::smime::check(&bytes).map(Box::new))
-                    })
-                    .await
-                    .map_err(|error| error.to_string())
+                let task = runtime.spawn_blocking(move || {
+                    // Closing a window cannot interrupt spawn_blocking.
+                    let _permit = permit;
+                    View::Signature(flectar_mail_core::smime::check(&bytes).map(Box::new))
+                });
+                let Some(result) =
+                    smime::wait(&runtime, &current, smime::CHECK_TIMEOUT, task).await
+                else {
+                    return;
+                };
+                result.map_err(|error| error.to_string())
             }
             other => other.map(View::Original),
         };

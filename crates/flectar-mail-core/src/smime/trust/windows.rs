@@ -6,8 +6,9 @@ use std::mem::size_of;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::{
     Foundation::{
-        CERT_E_CHAINING, CERT_E_REVOCATION_FAILURE, CERT_E_REVOKED, CRYPT_E_NO_REVOCATION_CHECK,
-        CRYPT_E_REVOCATION_OFFLINE, CRYPT_E_REVOKED,
+        CERT_E_CHAINING, CERT_E_EXPIRED, CERT_E_REVOCATION_FAILURE, CERT_E_REVOKED,
+        CERT_E_UNTRUSTEDROOT, CRYPT_E_NO_REVOCATION_CHECK, CRYPT_E_REVOCATION_OFFLINE,
+        CRYPT_E_REVOKED,
     },
     Security::Cryptography::*,
 };
@@ -46,9 +47,10 @@ impl Store {
         }
         let store = Self(handle);
         for issuer in issuers {
-            // SAFETY: the store copies the input and owns its copy. No
-            // certificate context is requested by the caller.
-            let added = unsafe {
+            // Every extra is optional. If Windows cannot decode one,
+            // it can still build a chain using the remaining issuers.
+            // SAFETY: the store copies the input and owns its copy.
+            unsafe {
                 CertAddEncodedCertificateToStore(
                     store.0,
                     X509_ASN_ENCODING,
@@ -58,9 +60,6 @@ impl Store {
                     null_mut(),
                 )
             };
-            if added == 0 {
-                return None;
-            }
         }
         Some(store)
     }
@@ -135,19 +134,24 @@ unsafe fn evaluate(leaf: &[u8], store: &Store, engine: HCERTCHAINENGINE) -> Cert
             CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_BASE, chain, &policy, &mut status);
         // EXCLUDE_ROOT doesn't check the signer if it is itself a root.
         // The first element of the first simple chain is the end certificate.
-        let signer_checked = (*chain).cChain > 0
-            && (*(*chain).rgpChain)
-                .as_ref()
-                .filter(|first| first.cElement > 1)
-                .and_then(|first| (*first.rgpElement).as_ref())
-                .and_then(|signer| signer.pRevocationInfo.as_ref())
-                .is_some_and(|info| info.dwRevocationResult == 0);
+        let issued = ((*chain).cChain > 0)
+            .then(|| (*(*chain).rgpChain).as_ref())
+            .flatten()
+            .filter(|first| first.cElement > 1);
+        let signer_checked = issued
+            .and_then(|first| (*first.rgpElement).as_ref())
+            .and_then(|signer| signer.pRevocationInfo.as_ref())
+            .is_some_and(|info| info.dwRevocationResult == 0);
+        let has_issuer = issued.is_some();
         CertFreeCertificateChain(chain);
         if checked == 0 {
             return CertificateStatus::Unavailable;
         }
         // A successful call only says that Windows evaluated the policy.
-        classify(errors, status.dwError as i32, signer_checked)
+        match classify(errors, status.dwError as i32, signer_checked) {
+            CertificateStatus::RevocationUnknown if !has_issuer => CertificateStatus::Unavailable,
+            status => status,
+        }
     }
 }
 
@@ -156,31 +160,32 @@ fn classify(errors: u32, policy: i32, signer_checked: bool) -> CertificateStatus
     const UNKNOWN: u32 = CERT_TRUST_REVOCATION_STATUS_UNKNOWN | CERT_TRUST_IS_OFFLINE_REVOCATION;
 
     if errors & CERT_TRUST_IS_REVOKED != 0 || matches!(policy, CRYPT_E_REVOKED | CERT_E_REVOKED) {
-        Revoked
-    } else if errors & !(UNKNOWN | CERT_TRUST_IS_PARTIAL_CHAIN) != 0
-        || !matches!(
-            policy,
-            0 | CERT_E_CHAINING
-                | CERT_E_REVOCATION_FAILURE
-                | CRYPT_E_NO_REVOCATION_CHECK
-                | CRYPT_E_REVOCATION_OFFLINE
-        )
-    {
-        Rejected
-    } else if errors & CERT_TRUST_IS_PARTIAL_CHAIN != 0 || policy == CERT_E_CHAINING {
-        Incomplete
-    } else if errors != 0 || policy != 0 || !signer_checked {
-        RevocationUnknown
-    } else {
-        Accepted
+        return Revoked;
+    }
+    // The policy can report only one error. Check the entire chain
+    // before attributing the result solely to dates or a missing issuer.
+    let only_status = matches!(
+        policy,
+        0 | CERT_E_REVOCATION_FAILURE | CRYPT_E_NO_REVOCATION_CHECK | CRYPT_E_REVOCATION_OFFLINE
+    );
+    match errors & !UNKNOWN {
+        CERT_TRUST_IS_NOT_TIME_VALID if only_status || policy == CERT_E_EXPIRED => OutsideDates,
+        CERT_TRUST_IS_PARTIAL_CHAIN if only_status || policy == CERT_E_CHAINING => Incomplete,
+        // A public root may be missing locally. The check never downloads it.
+        CERT_TRUST_IS_UNTRUSTED_ROOT if only_status || policy == CERT_E_UNTRUSTEDROOT => {
+            UnknownIssuer
+        }
+        0 if policy == CERT_E_CHAINING => Incomplete,
+        0 if errors == 0 && policy == 0 && signer_checked => Accepted,
+        0 if only_status => RevocationUnknown,
+        _ => Rejected,
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use CertificateStatus::*;
-    use windows_sys::Win32::Foundation::CERT_E_UNTRUSTEDROOT;
 
     #[test]
     fn only_a_clear_chain_and_policy_with_status_can_pass() {
@@ -188,14 +193,36 @@ mod tests {
         assert_eq!(classify(0, 0, false), RevocationUnknown);
         assert_eq!(classify(0, CERT_E_UNTRUSTEDROOT, true), Rejected);
         assert_eq!(classify(0, CRYPT_E_REVOKED, false), Revoked);
+        let dates = CERT_TRUST_IS_NOT_TIME_VALID;
+        assert_eq!(classify(dates, CERT_E_EXPIRED, false), OutsideDates);
+        assert_eq!(classify(0, CERT_E_EXPIRED, true), Rejected);
+        assert_eq!(classify(dates, CERT_E_UNTRUSTEDROOT, false), Rejected);
+        assert_eq!(
+            classify(dates | CERT_TRUST_IS_UNTRUSTED_ROOT, CERT_E_EXPIRED, false),
+            Rejected
+        );
+        assert_eq!(
+            classify(dates | CERT_TRUST_IS_REVOKED, CERT_E_EXPIRED, false),
+            Revoked
+        );
         let offline = CERT_TRUST_IS_OFFLINE_REVOCATION | CERT_TRUST_REVOCATION_STATUS_UNKNOWN;
+        let absent = CERT_TRUST_IS_UNTRUSTED_ROOT | offline;
+        assert_eq!(classify(absent, CERT_E_UNTRUSTEDROOT, false), UnknownIssuer);
+        assert_eq!(
+            classify(
+                absent | CERT_TRUST_IS_EXPLICIT_DISTRUST,
+                CERT_E_UNTRUSTEDROOT,
+                false
+            ),
+            Rejected
+        );
         for (error, expected) in [
             (0, RevocationUnknown),
             (CERT_TRUST_IS_PARTIAL_CHAIN, Incomplete),
-            (CERT_TRUST_IS_UNTRUSTED_ROOT, Rejected),
+            (CERT_TRUST_IS_UNTRUSTED_ROOT, UnknownIssuer),
             (CERT_TRUST_HAS_WEAK_SIGNATURE, Rejected),
             (CERT_TRUST_IS_EXPLICIT_DISTRUST, Rejected),
-            (CERT_TRUST_IS_NOT_TIME_VALID, Rejected),
+            (CERT_TRUST_IS_NOT_TIME_VALID, OutsideDates),
             (CERT_TRUST_IS_REVOKED, Revoked),
         ] {
             assert_eq!(
@@ -207,7 +234,80 @@ mod tests {
 
     #[test]
     fn a_root_supplied_with_a_message_confers_no_trust() {
+        // Dates alone would return OutsideDates once this fixture expires.
         let checked = crate::smime::check(include_bytes!("../examples/cades.eml")).unwrap();
-        assert_eq!(checked.certificate_status, Rejected);
+        assert!(matches!(
+            checked.certificate_status,
+            UnknownIssuer | Rejected
+        ));
+    }
+
+    use super::super::hosted::sample;
+
+    struct Engine(HCERTCHAINENGINE);
+    impl Engine {
+        fn exclusive(roots: &Store) -> Self {
+            let config = CERT_CHAIN_ENGINE_CONFIG {
+                cbSize: size_of::<CERT_CHAIN_ENGINE_CONFIG>() as u32,
+                hExclusiveRoot: roots.0,
+                dwFlags: CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL | CERT_CHAIN_DISABLE_AIA,
+                ..Default::default()
+            };
+            let mut engine = null_mut();
+            // SAFETY: a sized configuration, a live root store and a writable handle.
+            assert_ne!(
+                unsafe { CertCreateCertificateChainEngine(&config, &mut engine) },
+                0
+            );
+            Self(engine)
+        }
+    }
+    impl Drop for Engine {
+        fn drop(&mut self) {
+            // SAFETY: the process's default engine never passes through this type.
+            unsafe { CertFreeCertificateChainEngine(self.0) };
+        }
+    }
+
+    fn add_list(store: &Store, name: &str) {
+        let der = sample(name);
+        // SAFETY: the store owns the copy. No context is requested.
+        assert_ne!(
+            unsafe {
+                CertAddEncodedCRLToStore(
+                    store.0,
+                    X509_ASN_ENCODING,
+                    der.as_ptr(),
+                    der.len().try_into().unwrap(),
+                    CERT_STORE_ADD_ALWAYS,
+                    null_mut(),
+                )
+            },
+            0
+        );
+    }
+
+    pub(in crate::smime::trust) fn policy(
+        case: &str,
+        _: &str,
+        leaf: &[u8],
+        issuers: &[Vec<u8>],
+    ) -> CertificateStatus {
+        let roots = Store::new(&[sample("root.der")]).unwrap();
+        let engine = Engine::exclusive(&roots);
+        let store = Store::new(issuers).unwrap();
+        if !matches!(case, "no-status" | "unbound-offline") {
+            add_list(&store, "root.crl");
+            add_list(
+                &store,
+                if case == "stale" {
+                    "stale.crl"
+                } else {
+                    "issuer.crl"
+                },
+            );
+        }
+        // SAFETY: our engine and its anchors live through this call.
+        unsafe { evaluate(leaf, &store, engine.0) }
     }
 }

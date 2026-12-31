@@ -1188,7 +1188,10 @@ fn smime_checks_only_the_message_open_in_each_reader() {
             assert!(view.get_signature_note().contains("doesn't confirm"));
             let details = view.invoke_signature_details();
             #[cfg(any(windows, target_os = "macos"))]
-            assert!(details.contains("This computer doesn't trust"));
+            assert!(
+                details.contains("This computer doesn't trust")
+                    || details.contains("This computer doesn't know the certificate's issuer")
+            );
             #[cfg(not(any(windows, target_os = "macos")))]
             assert!(details.contains("revocation not checked"));
             assert!(

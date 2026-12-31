@@ -16802,6 +16802,10 @@ msgid "Couldn't check the signature with this key."
 msgstr ""
 
 #: ui/message-source.slint
+msgid "Couldn't confirm the signature in time. Try again."
+msgstr ""
+
+#: ui/message-source.slint
 msgid "The signature doesn't match."
 msgstr ""
 
@@ -16902,12 +16906,19 @@ msgid "This computer couldn't build a complete certificate chain."
 msgstr ""
 
 #: ui/message-source.slint
+msgid "This computer doesn't know the certificate's issuer."
+msgstr ""
+
+#: ui/message-source.slint
+msgid "A certificate in the signing chain isn't valid today."
+msgstr ""
+
+#: ui/message-source.slint
 msgid "Couldn't confirm certificate trust for this message."
 msgstr ""
 
 #: ui/message-source.slint
-msgid ""
-"Revocation not checked. This computer has no current revocation information."
+msgid "This computer trusts the certificate's issuer. Revocation not checked."
 msgstr ""
 
 #: ui/message-source.slint
@@ -16916,7 +16927,7 @@ msgstr ""
 
 #: ui/message-source.slint
 msgid ""
-"This computer trusts the certificate for email. Local records show no "
+"This computer trusts the certificate's issuer. Local records show no "
 "revocation."
 msgstr ""
 
@@ -16967,9 +16978,11 @@ msgstr ""
 
 #. The signed part is the content covered by the signature.
 #: ui/message-source.slint
-msgid ""
-"The signed part matches its signature. Anyone can make a certificate with "
-"any address in it."
+msgid "The signed part matches its signature."
+msgstr ""
+
+#: ui/message-source.slint
+msgid "Anyone can make a certificate with any address in it."
 msgstr ""
 
 #. The first {} is the start date and the second is the end date.
