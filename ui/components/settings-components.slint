@@ -1,6 +1,7 @@
 import { HorizontalBox, StyleMetrics, VerticalBox } from "std-widgets.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, SettingsMetrics, SidebarMetrics } from "../design-system.slint";
 import { MailboxWords } from "../mailbox-words.slint";
+import { WindowChrome } from "../window-chrome.slint";
 import { MailboxRole, SidebarViewChoice, SidebarVisibility } from "../models.slint";
 import { SidebarViewsUi } from "../sidebar-views.slint";
 import { Select } from "select.slint";
@@ -981,6 +982,25 @@ export component FormField inherits VerticalBox {
     // Return was pressed.
     callback accepted();
     forward-focus: field;
+
+    // The field is disabled while a server checks the password. A form that
+    // is still there afterwards has failed, so if the cursor is still in the
+    // password, that is selected and the next one replaces it.
+    private property <bool> in-check: false;
+    private property <bool> has-cursor: field.has-focus;
+    changed enabled => {
+        if !root.enabled {
+            root.in-check = root.input-type == InputType.password && field.has-focus;
+        } else if root.in-check {
+            root.in-check = false;
+            field.select-all();
+        }
+    }
+    // The cursor stays in the field while the person is in another window,
+    // as to look the password up.
+    changed has-cursor => {
+        if !root.has-cursor && WindowChrome.active { root.in-check = false; }
+    }
 
     padding: 0px;
     spacing: 5px;
