@@ -254,7 +254,9 @@ fn drawing(asked: &Asked) -> StandIn {
 /// Lets `time` pass in the app and its windows, laid out as `window` shows them.
 fn pass(inbox: &Inbox, events: &mpsc::Receiver<Event>, window: &slint::Window, time: u64) {
     // Which takes a busy computer longer than some of the times here.
+    let before = std::time::Instant::now();
     window.take_snapshot().unwrap();
+    eprintln!("picture of the window: {} ms", before.elapsed().as_millis());
     let started = std::time::Instant::now();
     loop {
         moment(inbox, events);
