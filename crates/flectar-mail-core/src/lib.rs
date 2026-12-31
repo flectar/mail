@@ -14939,7 +14939,29 @@ impl Core {
         if let (Some(calendar), Some(scheduling)) = (&calendar, &scheduling) {
             event_edit::add_owner(&mut own, calendar, scheduling);
         }
-        let copy = caldav::push::build_put_body(&row, None);
+        // The deletion goes up alone, so an edit that still waits doesn't count.
+        let copy = row
+            .caldav_href
+            .as_ref()
+            .and(row.server_raw.as_ref().or(row.ical_raw.as_ref()))
+            .cloned()
+            .unwrap_or_else(|| caldav::push::build_put_body(&row, None));
+        let elsewhere = match &calendar {
+            Some(calendar) if calendar.kind == CalendarConnectionKind::Jmap => {
+                let connection_id = calendar.connection_id;
+                self.calendar_db
+                    .read(move |conn| {
+                        let Some(connection) = repo::jmap_calendars::get(conn, connection_id)?
+                        else {
+                            return Ok(false);
+                        };
+                        let events = repo::jmap_calendars::row_events(conn, &connection, event_id)?;
+                        Ok(!events.elsewhere.is_empty())
+                    })
+                    .await?
+            }
+            _ => false,
+        };
         // As the series has the date, unless it was moved on its own.
         let repeats = row.event.rrule.is_some();
         let date = occurrence.filter(|_| repeats).map(|original| {
@@ -14958,7 +14980,10 @@ impl Core {
         Ok(event_edit::cancellation_notice(
             &row,
             date.as_ref(),
-            &copy,
+            &event_edit::ServerCopy {
+                ics: &copy,
+                elsewhere,
+            },
             calendar.as_ref(),
             scheduling.as_ref(),
             &own,

@@ -312,13 +312,20 @@ pub(crate) fn server_cancels(
     now: i64,
 ) -> bool {
     server_schedules(event, calendar, scheduling, false)
-        && !removable(event, calendar)
+        && !cancelled(event)
         && !is_over(event, raw, now)
+}
+
+/// A meeting as its server has it, or as it would go there.
+pub(crate) struct ServerCopy<'a> {
+    pub ics: &'a str,
+    /// Also in a JMAP server's calendar that this app can't take it out of.
+    pub elsewhere: bool,
 }
 
 /// Whether the guests of the meeting `row` hear that it is deleted at `now`
 /// without a mail from here, for the question before it. `copy` is the
-/// meeting as its server has it, and `own` are the account's addresses.
+/// meeting on its server, and `own` are the account's addresses.
 ///
 /// With `date`, one date of a series, the question offers that date and the
 /// whole series. Where the two differ, the guests may hear of it. They may,
@@ -328,15 +335,31 @@ pub(crate) fn server_cancels(
 pub(crate) fn cancellation_notice(
     row: &SyncRow,
     date: Option<&CalendarEvent>,
-    copy: &str,
+    copy: &ServerCopy,
     calendar: Option<&Calendar>,
     scheduling: Option<&Scheduling>,
     own: &OwnAddresses,
     now: i64,
 ) -> CancellationNotice {
     let event = &row.event;
-    let guests = guests_but(copy, scheduling, own);
+    let guests = guests_but(copy.ics, scheduling, own);
     if guests.is_empty() {
+        return CancellationNotice::NoGuests;
+    }
+    let organizer = event.organizer.as_deref().unwrap_or_default().trim();
+    let anothers = !organizer.is_empty()
+        && !own.contains(organizer)
+        && !scheduling.is_some_and(|scheduling| scheduling.knows(organizer));
+    let unsaid = scheduling
+        .is_none_or(|scheduling| scheduling.auto_schedule && scheduling.addresses.is_empty());
+    // Only its organizer's deletion cancels a meeting. The owner of a shared
+    // calendar may be the one, and so may the user, by an address that isn't
+    // known here as long as the server hasn't named theirs. A JMAP server
+    // tells the guests only when asked to.
+    let may_be_theirs = |calendar: &Calendar| {
+        calendar.shared_in || (unsaid && calendar.kind != CalendarConnectionKind::Jmap)
+    };
+    if anothers && !calendar.is_some_and(may_be_theirs) {
         return CancellationNotice::NoGuests;
     }
     let Some(calendar) = calendar else {
@@ -352,7 +375,9 @@ pub(crate) fn cancellation_notice(
     let (whole, one) = match calendar.kind {
         CalendarConnectionKind::Jmap => {
             let raw = row.ical_raw.as_deref();
-            let whole = server_cancels(event, Some(calendar), scheduling, raw, now);
+            // The server isn't asked to tell of one that stays there.
+            let whole =
+                !copy.elsewhere && server_cancels(event, Some(calendar), scheduling, raw, now);
             let one = server_schedules(event, Some(calendar), scheduling, false);
             // One not known to be there, as an event from a file, may be.
             let unsure = row.caldav_href.is_none();
@@ -362,12 +387,11 @@ pub(crate) fn cancellation_notice(
         _ if row.caldav_href.is_none() => return CancellationNotice::NotTold,
         // Deleting a meeting in its organizer's calendar cancels it for its
         // guests (Microsoft Graph, "Delete event").
-        CalendarConnectionKind::Microsoft => (told(true, over), told(true, date_over)),
+        CalendarConnectionKind::Microsoft => (
+            told(true, over || anothers),
+            told(true, date_over || anothers),
+        ),
         _ => {
-            let organizer = event.organizer.as_deref().unwrap_or_default();
-            let unsaid = scheduling.is_none_or(|scheduling| {
-                scheduling.auto_schedule && scheduling.addresses.is_empty()
-            });
             if unsaid || calendar.shared_in {
                 return CancellationNotice::MayBeTold;
             }
@@ -397,14 +421,7 @@ pub(crate) fn cancellation_notice(
 /// The guests of the meeting `copy` that aren't the user: not one of `own`
 /// nor of the addresses the server knows as theirs, as `scheduling` says.
 fn guests_but(copy: &str, scheduling: Option<&Scheduling>, own: &OwnAddresses) -> Vec<Invitee> {
-    let server_has = |address: &str| {
-        scheduling.is_some_and(|scheduling| {
-            scheduling
-                .addresses
-                .iter()
-                .any(|own| own.eq_ignore_ascii_case(address.trim()))
-        })
-    };
+    let server_has = |address: &str| scheduling.is_some_and(|server| server.knows(address));
     invitees(copy)
         .into_iter()
         .filter(|guest| {

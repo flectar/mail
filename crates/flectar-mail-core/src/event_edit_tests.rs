@@ -4046,6 +4046,7 @@ async fn the_question_before_a_deletion_says_if_the_guests_hear_of_it() {
         "CATEGORIES:",
         "ATTENDEE:mailto:other@calendar.example\r\nCATEGORIES:",
     );
+    let anothers = || meeting_in(1, "").replace("mailto:owner@", "mailto:other@");
     let connection = |set: &str| format!("UPDATE calendar_connections SET {set}");
     for (raw, sql, expected) in [
         (meeting_in(1, ""), String::new(), Told),
@@ -4094,6 +4095,40 @@ async fn the_question_before_a_deletion_says_if_the_guests_hear_of_it() {
             connection("kind = 'microsoft'"),
             MayBeTold,
         ),
+        // One that someone else organizes isn't cancelled by it.
+        (anothers(), String::new(), NoGuests),
+        (
+            anothers(),
+            "UPDATE calendar_events SET calendar_id = NULL".into(),
+            NoGuests,
+        ),
+        // The server knows the organizer as the user, or might.
+        (
+            anothers(),
+            connection("schedule_addresses = '[\"Other@calendar.example\"]'"),
+            Told,
+        ),
+        (
+            anothers(),
+            "UPDATE calendars SET shared_in = 1".into(),
+            MayBeTold,
+        ),
+        // Outlook and Google are never asked for the user's addresses.
+        (
+            anothers(),
+            connection("kind = 'microsoft', schedule_checked_at = NULL"),
+            MayBeTold,
+        ),
+        (
+            anothers(),
+            connection("kind = 'google', schedule_checked_at = NULL"),
+            MayBeTold,
+        ),
+        (
+            anothers(),
+            connection("schedule_checked_at = NULL"),
+            MayBeTold,
+        ),
     ] {
         let (_temp, core, id) = core(&raw).await;
         let case = format!("{sql}: {raw}");
@@ -4103,6 +4138,111 @@ async fn the_question_before_a_deletion_says_if_the_guests_hear_of_it() {
             .unwrap();
         let notice = core.cancellation_notice(id, None).await.unwrap();
         assert_eq!(notice, expected, "{case}");
+    }
+}
+
+async fn change_events(core: &Core, set: &'static str) {
+    core.calendar_db
+        .write(move |conn| {
+            conn.execute(&format!("UPDATE calendar_events SET {set}"), [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+/// The deletion goes up without an edit that still waits, so the server
+/// tells the guests its copy has.
+#[tokio::test]
+async fn the_question_counts_a_guest_the_server_still_has() {
+    use CancellationNotice::Told;
+    let (_temp, core, id) = core(&meeting_in(1, "")).await;
+    let event = listed(&core, id).await;
+    core.update_event(UpdateEventArgs {
+        attendees: Vec::new(),
+        ..edit(&event)
+    })
+    .await
+    .unwrap();
+    assert!(listed(&core, id).await.attendees.is_empty());
+    assert_eq!(core.cancellation_notice(id, None).await.unwrap(), Told);
+    // Also where the edit is in the copy here, and the server's is beside it.
+    change_events(
+        &core,
+        "server_raw = COALESCE(server_raw, ical_raw),
+         ical_raw = replace(ical_raw, 'mailto:guest@', 'mailto:owner@')",
+    )
+    .await;
+    assert_eq!(core.cancellation_notice(id, None).await.unwrap(), Told);
+}
+
+/// Nor does it tell one added here whom it hasn't invited yet.
+#[tokio::test]
+async fn the_question_leaves_out_a_guest_the_server_never_had() {
+    use CancellationNotice::{NoGuests, NotTold};
+    let alone = meeting_in(1, "").replace("mailto:guest@", "mailto:owner@");
+    let (_temp, core, id) = core(&alone).await;
+    let event = listed(&core, id).await;
+    core.update_event(UpdateEventArgs {
+        attendees: vec![Address {
+            name: None,
+            email: "guest@calendar.example".into(),
+        }],
+        ..edit(&event)
+    })
+    .await
+    .unwrap();
+    assert_eq!(listed(&core, id).await.attendees.len(), 1);
+    assert_eq!(core.cancellation_notice(id, None).await.unwrap(), NoGuests);
+    // One the server never had has the guests it has here.
+    change_events(&core, "caldav_href = NULL").await;
+    assert_eq!(core.cancellation_notice(id, None).await.unwrap(), NotTold);
+}
+
+/// A JMAP server isn't asked to tell the guests of a meeting made here that
+/// was cancelled on another device.
+#[tokio::test]
+async fn a_meeting_cancelled_already_is_deleted_without_a_word() {
+    use CancellationNotice::{NotTold, Told};
+    for (line, asked) in [("", true), ("STATUS:CANCELLED\r\n", false)] {
+        let (_temp, core, id) = core_on_jmap_with(&meeting_in(1, line)).await;
+        change_events(&core, "is_local = 1").await;
+        assert!(listed(&core, id).await.deletable, "{line}");
+        let notice = core.cancellation_notice(id, None).await.unwrap();
+        assert_eq!(notice, if asked { Told } else { NotTold }, "{line}");
+        core.delete_event(id, false).await.unwrap();
+        assert_eq!(server_schedules_of(&core, id).await, asked, "{line}");
+    }
+}
+
+/// Nor of one that stays in a calendar the app can't take it out of.
+#[tokio::test]
+async fn a_meeting_that_stays_in_another_calendar_isnt_cancelled() {
+    use CancellationNotice::{MayBeTold, NotTold, Told};
+    let daily = meeting_in(1, "RRULE:FREQ=DAILY;COUNT=5\r\n");
+    let start = calendar::parse_ics(&daily)[0].starts_at_ms;
+    for (calendars, whole, one) in [
+        ("[\"b\"]", Told, Told),
+        // One date goes from every calendar, as a change of the series.
+        ("[\"b\", \"hidden\"]", NotTold, MayBeTold),
+    ] {
+        let (_temp, core, id) = core_on_shared_mailbox(&daily, WRITES_ALL).await;
+        core.calendar_db
+            .write(move |conn| {
+                conn.execute(
+                    "INSERT INTO jmap_calendar_events
+                         (connection_id, remote_id, uid, calendar_ids, object)
+                     VALUES (1, 'e1', 'appointment@calendar.example', ?1, '{}')",
+                    [calendars],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let notice = core.cancellation_notice(id, None).await.unwrap();
+        assert_eq!(notice, whole, "{calendars}");
+        let notice = core.cancellation_notice(id, Some(start)).await.unwrap();
+        assert_eq!(notice, one, "{calendars}");
     }
 }
 
