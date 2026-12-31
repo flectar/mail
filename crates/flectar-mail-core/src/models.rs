@@ -5018,6 +5018,11 @@ pub struct Settings {
     /// "integrated" draws the title bar and window controls in the app.
     #[serde(default = "default_window_frame")]
     pub window_frame: String,
+    /// The app's windows stay out of screen sharing, recordings and
+    /// screenshots, where the system can do that (#1577). Each device keeps
+    /// its own.
+    #[serde(default)]
+    pub hide_from_screen_sharing: bool,
     /// Render mailbox and folder icons with a single neutral color instead of
     /// the default semantic palette.
     #[serde(default)]
@@ -5536,6 +5541,9 @@ pub struct StartupPresentation {
     pub workspace_list_pane_width: Option<i64>,
     pub workspace_sidebar_width: Option<i64>,
     pub window_frame: Option<String>,
+    /// `None` when saved settings couldn't be read, or there are none yet in
+    /// a store that exists.
+    pub hide_from_screen_sharing: Option<bool>,
     /// Resolved before the tray or the main window is shown.
     pub background: BackgroundSettings,
     pub app_icon: AppIcon,
@@ -5594,6 +5602,7 @@ impl Default for Settings {
             list_pane_width_before_table: None,
             workspace_sidebar_width: None,
             window_frame: default_window_frame(),
+            hide_from_screen_sharing: false,
             monochrome_sidebar_icons: false,
             sidebar_views: SidebarViews::default(),
             app_icon: AppIcon::default(),

@@ -717,7 +717,11 @@ fn configured(mut conn: Connection, kind: StoreKind) -> Result<Connection> {
 /// shown without putting database startup or mailbox loading on that path.
 pub(crate) fn startup_presentation(path: &Path) -> StartupPresentation {
     let Some(value) = startup_settings_value(path) else {
-        return StartupPresentation::default();
+        return StartupPresentation {
+            // A first start has chosen nothing.
+            hide_from_screen_sharing: (!path.exists()).then_some(false),
+            ..StartupPresentation::default()
+        };
     };
     let mut background = BackgroundSettings::default();
     background.restore(&value);
@@ -734,6 +738,12 @@ pub(crate) fn startup_presentation(path: &Path) -> StartupPresentation {
             .get("windowFrame")
             .and_then(serde_json::Value::as_str)
             .map(|frame| normalized_window_frame(frame).to_owned()),
+        hide_from_screen_sharing: Some(
+            value
+                .get("hideFromScreenSharing")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or_default(),
+        ),
         background,
         app_icon: value
             .get("appIcon")
@@ -2389,6 +2399,32 @@ mod startup_preference_tests {
             startup_presentation(&path).window_frame.as_deref(),
             Some("system")
         );
+    }
+
+    #[test]
+    fn startup_knows_whether_windows_hide_from_screen_sharing() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        let hides = || startup_presentation(&path).hide_from_screen_sharing;
+        assert_eq!(hides(), Some(false), "a first start");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO app_settings (key, value) VALUES ('settings', '{}');",
+        )
+        .unwrap();
+        assert_eq!(hides(), Some(false), "settings from before the choice");
+        for hidden in [true, false] {
+            conn.execute(
+                "UPDATE app_settings SET value = ?1",
+                [format!("{{\"hideFromScreenSharing\": {hidden}}}")],
+            )
+            .unwrap();
+            assert_eq!(hides(), Some(hidden));
+        }
+        conn.execute("UPDATE app_settings SET value = 'damaged'", [])
+            .unwrap();
+        assert_eq!(hides(), None, "settings that can't be read");
     }
 
     #[test]
