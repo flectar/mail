@@ -207,6 +207,7 @@ fixture_row!(SidebarRow {
 });
 fixture_row!(EmailRow {
     id,
+    link,
     account_id,
     account,
     account_color,

@@ -8376,6 +8376,7 @@ msgstr ""
 
 #: ui/components/email-link-context-area.slint
 #: ui/dialogs/company-directory-dialog.slint
+#: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Copy link"
 msgstr ""

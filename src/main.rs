@@ -118,6 +118,7 @@ mod menu_bar;
 mod menu_titles;
 mod message_appearance;
 mod message_files;
+mod message_link;
 mod message_source;
 mod model_rows;
 mod motion;
@@ -8617,6 +8618,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     list_columns::install(&app, &state, &runtime);
     mail_rules::install(&app, &state, &runtime, platform.external_urls.clone());
     invitation::install(&app, &state, &calendar_state, &runtime);
+    message_link::install(&app, &state, &runtime);
     event_from_message::install(&app, &state, &calendar_state, &runtime);
     event_reminder_choice::install(&app, &state, &runtime);
     exchange_setup::install(

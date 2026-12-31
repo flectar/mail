@@ -26,6 +26,7 @@ import { KeyboardKeys } from "../components/kbd.slint";
 import { ReaderUi, ReaderWindows } from "../reader-ui.slint";
 import { MessageSource } from "../message-source.slint";
 import { MessageFiles } from "../message-files.slint";
+import { MessageLink } from "../message-link.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { MailLimits, MailLimitsUi } from "../mail-limits.slint";
 import { SavedSearchUi } from "../saved-searches.slint";
@@ -1256,10 +1257,14 @@ export component MailListPane inherits FocusScope {
     private property <int> copied-code-email-id: -1;
     private property <string> copied-code-spelled;
 
-    function copy-code(id: int, code: string, spelled: string) {
-        code-clipboard.text = code;
+    function put-on-clipboard(text: string) {
+        code-clipboard.text = text;
         code-clipboard.select-all();
         code-clipboard.copy();
+    }
+
+    function copy-code(id: int, code: string, spelled: string) {
+        root.put-on-clipboard(code);
         root.copied-code-email-id = id;
         root.copied-code-spelled = spelled;
         // `restart` alone only re-arms a timer that has run before.
@@ -2910,6 +2915,8 @@ export component MailListPane inherits FocusScope {
     // The row is in Trash, and whether it can be deleted there.
     private property <bool> row-menu-deletes: false;
     private property <bool> row-menu-stays: false;
+    // The row's own, also when others are checked.
+    private property <string> row-menu-link;
 
     function open-row-menu(email: EmailRow, x: length, y: length) {
         root.row-menu-id = email.id;
@@ -2921,6 +2928,7 @@ export component MailListPane inherits FocusScope {
         root.row-menu-limits = email.checked ? MailLimitsUi.checked : email.limits;
         root.row-menu-deletes = email.limits.deletes_for_good;
         root.row-menu-stays = email.limits.no_moving;
+        root.row-menu-link = email.link;
         row-menu.open-at(x, y, false);
     }
 
@@ -2949,6 +2957,7 @@ export component MailListPane inherits FocusScope {
             { id: "move", title: @tr("Move to…"), shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 1, hidden: root.row-menu-limits.no_moving },
             { id: "copy", title: @tr("Copy to…"), shortcut: Shortcuts.menu-text(Shortcuts.copy-to), group: 1, hidden: root.row-menu-limits.no_copying },
             { id: "save_eml", title: @tr("Save as .eml…"), group: 1, hidden: !root.can-save-files },
+            { id: "copy_link", title: @tr("Copy link"), group: 1, hidden: root.row-menu-link == "" },
             { id: "spam", title: @tr("Move to spam"), shortcut: Shortcuts.menu-text(Shortcuts.spam), group: 1, hidden: root.row-menu-local || root.row-menu-limits.no_spam },
             {
                 id: root.row-menu-deletes ? "delete_permanently" : "trash",
@@ -2966,6 +2975,9 @@ export component MailListPane inherits FocusScope {
                 ReaderWindows.open(root.row-menu-id);
             } else if id == "ignore" {
                 IgnoreMail.ignore-row(root.row-menu-id, !root.row-menu-ignored);
+            } else if id == "copy_link" {
+                root.put-on-clipboard(root.row-menu-link);
+                MessageLink.copied();
             } else {
                 root.act-on-row(root.row-menu-id, id);
             }

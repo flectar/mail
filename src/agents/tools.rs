@@ -401,7 +401,7 @@ fn search_messages() -> Value {
 fn read_message() -> Value {
     json!({
         "type": "object",
-        "properties": { "message_id": { "type": "integer" } },
+        "properties": { "message_id": message_id() },
         "required": ["message_id"],
         "additionalProperties": false,
     })
@@ -411,7 +411,7 @@ fn save_attachment() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "message_id": { "type": "integer" },
+            "message_id": message_id(),
             "attachment_id": { "type": "integer", "description": "From read_message." },
             "path": {
                 "type": "string",
@@ -475,7 +475,7 @@ fn create_draft() -> Value {
     account, and one to mail on this device from the account the message reached, unless you pass \
     one.",
             },
-            "reply_to_message_id": { "type": "integer" },
+            "reply_to_message_id": message_id(),
             "to": recipients("Addresses, as alex@example.com or Alex Morgan <alex@example.com>."),
             "cc": recipients("Like to."),
             "bcc": recipients("Like to."),
@@ -509,10 +509,20 @@ fn update_draft() -> Value {
     })
 }
 
+/// A message by its id, or by the `mid:` link that "Copy link" copies.
+fn message_id() -> Value {
+    json!({
+        "type": ["integer", "string"],
+        "pattern": "^[Mm][Ii][Dd]:",
+        "maxLength": flectar_mail_core::mid_url::MAX_BYTES,
+        "description": "A message's id, or its mid: link.",
+    })
+}
+
 fn message_ids() -> Value {
     json!({
         "type": "array",
-        "items": { "type": "integer" },
+        "items": message_id(),
         "minItems": 1,
         "maxItems": 100,
         "description": "Ids from list_messages, search_messages or read_conversation.",

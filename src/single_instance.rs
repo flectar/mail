@@ -18,7 +18,7 @@
 //! Both the lock and the endpoint are released by the kernel when the owner
 //! exits, even after a crash, so a stale endpoint never blocks a later launch.
 
-use crate::mailto_links::MAX_LAUNCH_LINKS;
+use crate::mailto_links::{MAX_LAUNCH_LINKS, is_link};
 use flectar_mail_core::mailto;
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
 use sha2::{Digest, Sha256};
@@ -77,7 +77,7 @@ pub(crate) enum Request {
 pub(crate) struct Activation {
     /// The launcher's token, for the compositor to let the window take focus.
     pub(crate) activation_token: Option<String>,
-    /// `mailto:` links the launch was opened with.
+    /// `mailto:` and `mid:` links the launch was opened with.
     pub(crate) links: Vec<String>,
 }
 
@@ -336,7 +336,7 @@ fn parse_show(request: &[u8]) -> Option<Activation> {
 }
 
 fn valid_link(link: &str) -> bool {
-    mailto::is_mailto(link) && link.len() <= mailto::MAX_URI_BYTES && !link.contains(['\r', '\n'])
+    is_link(link) && link.len() <= mailto::MAX_URI_BYTES && !link.contains(['\r', '\n'])
 }
 
 fn handle_request(request: Option<Vec<u8>>, show: &(dyn Fn(Activation) + Send + Sync)) {
@@ -692,14 +692,15 @@ mod tests {
             "mailto:a+b@example.com?subject=Hi&body={}%0D%0Aend",
             "x".repeat(100_000)
         );
-        let request = Request::Show(activation(None, &[&link, "mailto:"]));
+        let message = "mid:a%2Fb%28c%29@mail.example.com";
+        let request = Request::Show(activation(None, &[&link, "mailto:", message]));
         assert!(matches!(
             acquire(runtime.handle(), directory.path(), request).unwrap(),
             Acquired::Forwarded
         ));
         assert_eq!(
             shown_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
-            activation(None, &[&link, "mailto:"])
+            activation(None, &[&link, "mailto:", message])
         );
 
         assert!(matches!(

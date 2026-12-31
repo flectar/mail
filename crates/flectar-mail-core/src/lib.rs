@@ -7799,35 +7799,38 @@ impl Core {
             .await
     }
 
-    /// The stored message a `mid:` link names: in `account_id`, the event's
-    /// account, first, then in the other accounts.
+    /// The stored message to open for a `mid:` link: the first of
+    /// [`Self::messages_for_link`].
     pub async fn message_for_link(
         &self,
         link: &str,
         account_id: i64,
     ) -> Result<Option<LinkedMessage>> {
+        let found = self.messages_for_link(link, account_id).await?;
+        Ok(found.into_iter().next())
+    }
+
+    /// The stored messages that a `mid:` link can mean, as different ones can
+    /// have one Message-ID, and copies of one can be in several accounts:
+    /// those in Trash and Spam after the others, and else those of
+    /// `account_id` first, and mail kept on this device last. No drafts.
+    pub async fn messages_for_link(
+        &self,
+        link: &str,
+        account_id: i64,
+    ) -> Result<Vec<LinkedMessage>> {
         let Some(header_id) = mid_url::message_id(link) else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         self.db
             .read(move |conn| {
-                let mut accounts = repo::accounts::list(conn)?
-                    .into_iter()
+                let accounts = repo::accounts::list(conn)?;
+                let mut accounts = accounts
+                    .iter()
                     .map(|account| account.id)
                     .collect::<Vec<_>>();
-                accounts.sort_by_key(|id| *id != account_id);
-                for id in accounts {
-                    if let Some(row) = repo::messages::by_message_id(conn, id, &header_id)?
-                        && let Some(thread_id) = row.thread_id
-                    {
-                        return Ok(Some(LinkedMessage {
-                            account_id: row.account_id,
-                            thread_id,
-                            message_id: row.id,
-                        }));
-                    }
-                }
-                Ok(None)
+                accounts.extend(repo::local::id(conn)?);
+                repo::messages::linked(conn, &header_id, account_id, &accounts)
             })
             .await
     }

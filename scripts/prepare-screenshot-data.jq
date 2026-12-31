@@ -188,6 +188,7 @@ def event_defaults:
 | .emails |= map(
     .has_replied = (.has_replied // false)
     | .high_importance = (.high_importance // false)
+    | .link = (.link // "")
     | .account_uses_labels = (.account_uses_labels // false)
     | .verification_code = (.verification_code // "")
     | .verification_code_spelled = (.verification_code_spelled // "")

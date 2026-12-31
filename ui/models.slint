@@ -307,6 +307,9 @@ export struct EmailRow {
     attachment: ListAttachment,
     attachment_total: int,
     limits: MailLimits,
+    // The mid: link to the message, or to the conversation's newest one, if
+    // it has one (src/message_link.rs).
+    link: string,
     selected: bool,
     checked: bool,
 }

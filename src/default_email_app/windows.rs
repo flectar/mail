@@ -64,6 +64,10 @@ impl Registration {
         format!(r"{}\Capabilities", self.client())
     }
 
+    fn associations(&self) -> String {
+        format!(r"{}\URLAssociations", self.capabilities())
+    }
+
     fn class(&self) -> String {
         format!(r"Software\Classes\{}", self.prog_id)
     }
@@ -112,14 +116,19 @@ pub(super) fn state() -> io::Result<State> {
 }
 
 /// Point a portable copy's registration at this executable when it moved, so
-/// its links keep arriving. Runs once at startup, like the sign-in entry's
+/// its links keep arriving, and add the links to a message to one that an
+/// earlier version made. Runs once at startup, like the sign-in entry's
 /// repair: with several portable copies, the one last started gets them.
 pub(super) fn repair() -> io::Result<()> {
     if !matches!(copy()?, Copy::Portable) {
         return Ok(());
     }
     match registered_executable(&PORTABLE)? {
-        Some(registered) if !same_file(&registered, &std::env::current_exe()?) => {
+        Some(registered)
+            if !same_file(&registered, &std::env::current_exe()?)
+                || get_value(HKEY_CURRENT_USER, &PORTABLE.associations(), Some("mid"))?
+                    .is_none() =>
+        {
             register(&PORTABLE)
         }
         _ => Ok(()),
@@ -199,11 +208,14 @@ fn register(registration: &Registration) -> io::Result<()> {
         OsStr::new(DESCRIPTION),
     )?;
     set_value(&capabilities, Some("ApplicationIcon"), &icon)?;
-    set_value(
-        &format!(r"{capabilities}\URLAssociations"),
-        Some("mailto"),
-        OsStr::new(registration.prog_id),
-    )?;
+    // A link to a message takes the same command.
+    for scheme in ["mailto", "mid"] {
+        set_value(
+            &registration.associations(),
+            Some(scheme),
+            OsStr::new(registration.prog_id),
+        )?;
+    }
     set_value(
         REGISTERED_APPLICATIONS,
         Some(registration.name),

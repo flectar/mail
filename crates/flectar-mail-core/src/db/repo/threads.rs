@@ -10,6 +10,7 @@ fn summary_from_row(row: &Row) -> rusqlite::Result<ThreadSummary> {
     let participants = parse_addrs(&row.get::<_, String>("participants_json")?, 6)?;
     Ok(ThreadSummary {
         id: row.get("id")?,
+        link: super::messages::link(row.get("header_id")?, false),
         account_id: row.get("account_id")?,
         account_email: row.get("account_email")?,
         sent_to: sent_to(row, &account_addresses, &participants)?,
@@ -161,6 +162,8 @@ const SUMMARY_SELECT: &str = concat!(
              AS account_addresses,
            (SELECT COALESCE(m.local_subject_prefix, '') || m.subject
               FROM messages m WHERE m.thread_id = t.id ORDER BY m.date DESC LIMIT 1) AS subject,
+           (SELECT m.message_id FROM messages m WHERE m.thread_id = t.id AND m.is_draft = 0
+              ORDER BY m.date DESC, m.id DESC LIMIT 1) AS header_id,
            t.snippet, t.participants_json, t.last_message_at, t.message_count,
            t.unread_count, t.starred_count, t.attachment_count, t.important_count,
            CASE WHEN EXISTS (
@@ -1505,6 +1508,7 @@ fn message_summary_from_row(row: &Row) -> rusqlite::Result<MessageSummary> {
     };
     Ok(MessageSummary {
         id: row.get("id")?,
+        link: super::messages::link(row.get("header_id")?, row.get("is_draft")?),
         thread_id: row.get("thread_id")?,
         account_id: row.get("account_id")?,
         account_email: row.get("account_email")?,
@@ -1557,7 +1561,7 @@ const MESSAGE_SUMMARY_SELECT: &str = concat!(
                  AND (si.is_primary = 1 OR si.verification_status = 'accepted')
                  AND si.email = m.from_addr COLLATE NOCASE
            ) THEN '[' || m.to_json || ',' || m.cc_json || ',' || m.bcc_json || ']' END AS sent_to,
-           m.date,
+           m.date, m.message_id AS header_id,
            m.is_read, m.is_starred, m.is_draft, m.is_outgoing, m.has_attachments, m.importance,
            (m.message_id IS NOT NULL AND EXISTS (
                SELECT 1 FROM message_refs mr

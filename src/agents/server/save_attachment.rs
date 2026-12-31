@@ -39,11 +39,12 @@ pub(super) async fn save_attachment(
         return Err(Failure::Refused(turned_off("Saving attachments")));
     }
     let started = Instant::now();
-    let message_id = arguments.required_integer("message_id")?;
+    let message_id = arguments.required_message("message_id")?;
     let attachment_id = arguments.required_integer("attachment_id")?;
     let path = arguments
         .string("path")?
         .ok_or_else(|| Failure::Failed("path is missing.".into()))?;
+    let message_id = message_id.to_read(core, scope).await?;
     let (message, folder_ids) = readable_message(core, scope, message_id).await?;
     check_attachment(&message, attachment_id)?;
     let destination = new_file(core, path).await?;

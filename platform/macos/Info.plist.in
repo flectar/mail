@@ -49,6 +49,17 @@
         <string>mailto</string>
       </array>
     </dict>
+    <!-- Links to a message. -->
+    <dict>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>CFBundleURLName</key>
+      <string>com.flectar.mail.mid</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>mid</string>
+      </array>
+    </dict>
   </array>
   <key>CFBundleShortVersionString</key>
   <string>@VERSION@</string>

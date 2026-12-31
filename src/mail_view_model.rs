@@ -2077,6 +2077,13 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
                 reply_due: email.reply_reminder_due,
                 ignored: crate::ignored_mail::is_ignored(email),
                 high_importance: email.high_importance,
+                // A row that is about a draft doesn't show the message that a
+                // link would open.
+                link: Some(email.listed_for())
+                    .filter(|listed| matches!(listed, ListedFor::Mail | ListedFor::Trash))
+                    .and(email.link.as_deref())
+                    .unwrap_or_default()
+                    .into(),
                 message_count: i32::try_from(email.message_count)
                     .unwrap_or(i32::MAX)
                     .max(1),
@@ -3335,6 +3342,7 @@ mod tests {
             remote_image_sender: None,
             can_unsubscribe: false,
             can_block: false,
+            link: None,
             reply_list: None,
             in_drafts: false,
             in_scheduled: false,

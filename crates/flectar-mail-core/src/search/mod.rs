@@ -3,7 +3,8 @@
 //! Words and `"quoted phrases"` become an FTS5 prefix query that every one of them has to
 //! match. Operators filter: `from:` / `to:` / `in:` / `is:` / `has:`, the dates of
 //! `before:` / `after:` / `older_than:` / `newer_than:`, the sizes of `larger:` (or `size:`)
-//! / `smaller:`, `filename:`, and `rfc822msgid:` for the message with that Message-ID.
+//! / `smaller:`, `filename:`, and `rfc822msgid:` or a `mid:` link for the message with that
+//! Message-ID.
 //! `exclude:term` and `-term` drop any thread whose messages match `term`.
 //!
 //! `OR` between two parts, in capitals, matches either, and binds tighter than the space
@@ -268,6 +269,13 @@ fn tokenize(input: &str) -> Vec<Token> {
                 }
                 in_quote = true;
             }
+            // A link to a message can hold brackets as they are.
+            '(' if crate::mid_url::is_mid(&cur) => cur.push(c),
+            ')' if crate::mid_url::is_mid(&cur)
+                && cur.matches('(').count() > cur.matches(')').count() =>
+            {
+                cur.push(c);
+            }
             '(' => {
                 end_word(&mut cur, &mut out);
                 out.push(Token::Open);
@@ -434,6 +442,8 @@ impl<'a, Tz: TimeZone> Parser<'a, Tz> {
                 let id = value.trim_start_matches('<').trim_end_matches('>');
                 filter((!id.is_empty()).then(|| Filter::MessageId(id.to_owned())))
             }
+            // A copied link to one message (RFC 2392).
+            "mid" => filter(crate::mid_url::message_id(token).map(Filter::MessageId)),
             // Column-scoped text: `subject:foo` / `body:foo` restrict the FTS
             // match to that column. A bare `subject:` / `body:` is a no-op.
             // Free-text (embedding) still sees the word; sender-boost does not.
@@ -1012,6 +1022,28 @@ mod tests {
             [Filter::MessageId("abc.123@example.com".into())]
         );
         assert!(parse("rfc822msgid:<>").filters.is_empty());
+    }
+
+    #[test]
+    fn a_link_to_a_message_names_its_message_id() {
+        for id in [
+            "CAF=x+y@Mail.example.com",
+            "\"a b\"@host",
+            "a (b",
+            "x,",
+            "€;)",
+        ] {
+            let link = crate::mid_url::for_message_id(id).unwrap();
+            for query in [link.clone(), format!("({link})"), format!("  {link} ")] {
+                assert_eq!(parse(&query).filters, [Filter::MessageId(id.into())]);
+            }
+        }
+        // One made elsewhere can have its brackets as they are.
+        assert_eq!(
+            parse("(MID:a(b)@host/part@host) in:anywhere").filters,
+            [Filter::MessageId("a(b)@host".into()), Filter::Anywhere]
+        );
+        assert!(parse("mid:").filters.is_empty());
     }
 
     #[test]

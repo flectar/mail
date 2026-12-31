@@ -53,6 +53,7 @@
   <provides>
     <binary>flectar-mail</binary>
     <mediatype>x-scheme-handler/mailto</mediatype>
+    <mediatype>x-scheme-handler/mid</mediatype>
   </provides>
   <!-- Every published release, newest first. Preparing a release adds its
        entry here; packaging dates an unlisted version from its source. -->

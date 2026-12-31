@@ -791,6 +791,8 @@ struct Mailbox {
     runtime: tokio::runtime::Runtime,
     /// The messages the reader asked the mail store for.
     asked: Rc<RefCell<Vec<i32>>>,
+    /// What comes back to the window's thread.
+    events: mpsc::Receiver<Event>,
     _dir: tempfile::TempDir,
 }
 
@@ -806,10 +808,13 @@ fn newest_first(rows: std::ops::RangeInclusive<i32>) -> Vec<i32> {
 
 impl Mailbox {
     fn new(runtime: tokio::runtime::Runtime, one_step: Duration) -> Self {
-        struct Timed(Headless, Rc<Cell<Duration>>);
+        struct Timed(WithEvents, Rc<Cell<Duration>>);
         impl Platform for Timed {
             fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
                 self.0.create_window_adapter()
+            }
+            fn new_event_loop_proxy(&self) -> Option<Box<dyn slint::platform::EventLoopProxy>> {
+                self.0.new_event_loop_proxy()
             }
             fn duration_since_start(&self) -> Duration {
                 self.1.get()
@@ -817,7 +822,11 @@ impl Mailbox {
         }
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         let clock = Rc::new(Cell::new(Duration::ZERO));
-        let platform = Timed(Headless(window.clone()), Rc::clone(&clock));
+        let (sent, events) = mpsc::channel();
+        let platform = Timed(
+            WithEvents(Headless(window.clone()), sent),
+            Rc::clone(&clock),
+        );
         slint::platform::set_platform(Box::new(platform)).unwrap();
         // As in the app, a selected message waits for the frame its row is
         // highlighted in.
@@ -883,6 +892,7 @@ impl Mailbox {
             core,
             runtime,
             asked,
+            events,
             _dir: dir,
         };
         mailbox.write("UPDATE messages SET folder_id = 2 WHERE id <= 3");
@@ -1144,6 +1154,71 @@ fn a_notification_opens_its_message_with_the_mailbox() {
     );
     assert_eq!(mail.shown(), found);
     assert_eq!(app.get_search_query(), "window");
+    app.hide().unwrap();
+}
+
+/// A link to a message shows it wherever it is, with the others that have its
+/// Message-ID beside it. One that comes in before the mail store is ready
+/// waits, and one to a message that isn't here says so and changes nothing.
+#[test]
+fn a_link_shows_its_message() {
+    let mail = Mailbox::new(two_threads(), Duration::from_secs(60));
+    let (app, state) = (&mail.app, &mail.state);
+    mail.write("UPDATE messages SET message_id = 'a/b (c)@mail.example' WHERE id = 2");
+    mail.write("UPDATE messages SET message_id = 'same@mail.example' WHERE id IN (3, 9)");
+    mail.write("UPDATE messages SET is_read = 0 WHERE id = 9");
+    crate::undo::install(app, state, mail.runtime.handle(), Default::default());
+    crate::message_link::install(app, state, mail.runtime.handle());
+    let notice = app.global::<Notice>();
+    // Follows the link, until the window says or shows what came of it.
+    let follow = |link: &str| {
+        let before = app.get_search_query();
+        crate::mailto_links::note([link]);
+        crate::mailto_links::open_noted(app, "test", [link]);
+        for _ in 0..400 {
+            mail.later(1);
+            mail.runtime
+                .block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+            while let Ok(event) = mail.events.try_recv() {
+                event();
+            }
+            if app.get_search_query() != before {
+                break;
+            }
+        }
+        mail.settle();
+        (app.get_search_query().to_string(), mail.shown())
+    };
+    let everywhere = Scope::UNIFIED_INBOX.to_string();
+    mail.choose(Scope::UNIFIED_INBOX);
+
+    app.set_startup_ready(false);
+    let link = "mid:a%2Fb%20%28c%29@mail.example";
+    let (query, _) = follow(link);
+    assert_eq!(query, "", "the mail store isn't ready");
+    assert_eq!(crate::mailto_links::unopened(), [link]);
+    app.set_startup_ready(true);
+    let (query, shown) = follow("mid:");
+    assert_eq!(query, format!("{link} in:anywhere"));
+    let (scope, rows, message) = shown;
+    assert_eq!((scope, rows), (everywhere.clone(), vec![2]));
+    assert_eq!(message.map(|(id, _)| id), Some(2));
+    assert!(crate::mailto_links::unopened().is_empty());
+
+    // As its sender or another app may write it.
+    let (query, shown) = follow("MID:%3Csame%40mail.example%3E");
+    assert_eq!(query, "mid:same@mail.example in:anywhere");
+    assert_eq!(shown.1, [9, 3]);
+    assert_eq!(shown.2.map(|(id, _)| id), Some(3));
+
+    notice.set_message(LocalizedMessage::default());
+    let (query, shown) = follow("mid:gone@mail.example");
+    assert_eq!(query, "mid:gone@mail.example in:anywhere");
+    assert_eq!(shown, (everywhere, Vec::new(), None));
+    assert_eq!(
+        notice.get_message().key,
+        "The email isn't on this device. It may have been deleted."
+    );
     app.hide().unwrap();
 }
 
@@ -1821,6 +1896,7 @@ fn a_suggested_address_shows_as_in_the_open_message() {
     );
     let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
     let calendar = Rc::new(RefCell::new(LocalCalendarState::new(today)));
+    crate::message_link::install(&app, &state, runtime.handle());
     crate::event_from_message::install(&app, &state, &calendar, runtime.handle());
     // The rows once there are two, each with its name and address.
     let suggested = |rows: &dyn Fn() -> ModelRc<ComposeContact>| {
