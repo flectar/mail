@@ -118,6 +118,10 @@ struct GlyphCache {
     bytes: usize,
     /// Counts the runs of glyphs, and starts over after the last number.
     runs: u32,
+    /// The first run of the last picture that has any.
+    picture: u32,
+    /// Whether the next run is the first one of a picture.
+    picture_begins: bool,
     /// The kinds with their numbers, the most recently used last.
     kinds: Vec<(GlyphKind, u32)>,
     next_kind: u32,
@@ -125,6 +129,8 @@ struct GlyphCache {
 
 impl GlyphCache {
     const BUDGET: usize = 1024 * 1024;
+    /// What stays at rest, or more if the last picture shows more.
+    const BUDGET_AT_REST: usize = 100_000;
 
     fn new() -> Self {
         Self {
@@ -132,6 +138,8 @@ impl GlyphCache {
             places: Vec::new(),
             bytes: 0,
             runs: 0,
+            picture: 0,
+            picture_begins: false,
             kinds: Vec::new(),
             next_kind: 0,
         }
@@ -179,18 +187,32 @@ impl GlyphCache {
     /// Leaves the most recently used glyphs, in three quarters of the budget or less, for `bytes`
     /// more to fit.
     fn make_room(&mut self, bytes: usize) {
-        let most = (Self::BUDGET / 4 * 3).min(Self::BUDGET - bytes);
+        self.leave((Self::BUDGET / 4 * 3).min(Self::BUDGET - bytes), 0);
+    }
+
+    /// Leaves the glyphs of the last picture, and of the others the most recently used.
+    fn rest(&mut self) {
+        if self.bytes > Self::BUDGET_AT_REST {
+            let shown = self.runs.wrapping_sub(self.picture).saturating_add(1);
+            self.leave(Self::BUDGET_AT_REST, shown);
+            self.glyphs.shrink_to_fit();
+        }
+    }
+
+    /// Leaves the most recently used glyphs in `most` bytes, and those of the last `shown` runs
+    /// in any case.
+    fn leave(&mut self, most: usize, shown: u32) {
         let runs = self.runs;
         self.glyphs.sort_unstable_by_key(|kept| runs.wrapping_sub(kept.last_run));
         let mut bytes = 0;
         let kept = self
             .glyphs
             .iter()
-            .map(|kept| kept.glyph.byte_size() + 1)
-            .take_while(|size| {
-                let fits = bytes + size <= most;
-                bytes += if fits { *size } else { 0 };
-                fits
+            .take_while(|kept| {
+                let size = kept.glyph.byte_size() + 1;
+                let stays = bytes + size <= most || runs.wrapping_sub(kept.last_run) < shown;
+                bytes += if stays { size } else { 0 };
+                stays
             })
             .count();
         self.glyphs.truncate(kept);
@@ -211,6 +233,9 @@ impl GlyphCache {
     /// glyphs that starts.
     fn kind_number(&mut self, kind: GlyphKind) -> u32 {
         self.runs = self.runs.wrapping_add(1);
+        if core::mem::take(&mut self.picture_begins) {
+            self.picture = self.runs;
+        }
         if let Some(at) = self.kinds.iter().rposition(|(known, _)| *known == kind) {
             self.kinds[at..].rotate_left(1);
         } else {
@@ -236,6 +261,17 @@ pub(crate) fn clear_glyph_cache() {
         let next_kind = cache.next_kind;
         *cache = GlyphCache { next_kind, ..GlyphCache::new() };
     });
+}
+
+/// Says that the runs which follow belong to another picture. One without any leaves the last
+/// picture as it is.
+pub(crate) fn begin_picture() {
+    GLYPH_CACHE.with(|cache| cache.borrow_mut().picture_begins = true);
+}
+
+/// Drops glyphs that the last picture doesn't show, the least recently used first.
+pub(crate) fn drop_old_glyphs() {
+    GLYPH_CACHE.with(|cache| cache.borrow_mut().rest());
 }
 
 struct VectorFontMetrics {
@@ -710,5 +746,63 @@ fn glyphs_are_found_and_the_least_recently_used_go() {
     assert_eq!(cache.bytes, bytes);
     for number in last_runs.keys() {
         assert!(cache.get(key(*number)).is_some());
+    }
+}
+
+#[test]
+fn a_rest_leaves_the_glyphs_of_the_last_picture() {
+    let key = |glyph: u16| GlyphCacheKey::new(0, NonZeroU16::new(glyph).unwrap(), 0);
+    // Runs of ten glyphs with a thousand bytes each.
+    let draw = |cache: &mut GlyphCache, glyphs: core::ops::Range<u16>| {
+        for glyph in glyphs {
+            if glyph % 10 == 1 {
+                cache.kind_number(test_kind(12));
+            }
+            if cache.get(key(glyph)).is_none() {
+                let glyph_of_a_kilobyte = RenderableVectorGlyph {
+                    left: 0,
+                    bottom: 0,
+                    width: PhysicalLength::new(999),
+                    height: PhysicalLength::new(1),
+                    pixels: VectorGlyphPixels::AlphaMap(alloc::vec![0u8; 999].into()),
+                };
+                cache.insert(key(glyph), glyph_of_a_kilobyte);
+            }
+        }
+    };
+    let kept = |cache: &GlyphCache| {
+        let mut kept: Vec<_> = cache.glyphs.iter().map(|kept| (kept.key.0 >> 8) as u16).collect();
+        kept.sort_unstable();
+        kept
+    };
+    // The count of runs starts over within the second picture.
+    for runs in [0, u32::MAX - 45] {
+        let mut cache = GlyphCache::new();
+        cache.runs = runs;
+        cache.picture_begins = true;
+        draw(&mut cache, 1..301);
+        cache.picture_begins = true;
+        draw(&mut cache, 301..501);
+        // Twice as much as may stay otherwise, and one of the picture before.
+        draw(&mut cache, 11..21);
+        cache.rest();
+        let shown: Vec<_> = (11..21).chain(301..501).collect();
+        assert_eq!(kept(&cache), shown);
+        // Neither a rest without a picture nor a picture without text changes that.
+        cache.picture_begins = true;
+        cache.rest();
+        assert_eq!(kept(&cache), shown);
+        assert_eq!(cache.bytes, 210_000);
+        assert_eq!(cache.glyphs.capacity(), cache.glyphs.len());
+
+        // A small picture leaves room for what was used before it.
+        draw(&mut cache, 501..521);
+        cache.rest();
+        let shown: Vec<_> = (11..21).chain(431..521).collect();
+        assert_eq!(kept(&cache), shown);
+        for glyph in shown {
+            assert!(cache.get(key(glyph)).is_some());
+        }
+        assert!(cache.get(key(301)).is_none());
     }
 }

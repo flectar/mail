@@ -624,6 +624,8 @@ impl SoftwareRenderer {
             "buffer of size {} with {pixels_per_line} pixels per line is too small to handle a window of size {size:?}",
             buffer_pixel_count
         );
+        #[cfg(feature = "systemfonts")]
+        crate::fonts::vectorfont::begin_picture();
         let keeps_fills = !buffer.may_draw();
         let buffer_renderer = SceneBuilder::new(
             size,
@@ -1529,6 +1531,8 @@ fn prepare_scene(
     size: PhysicalSize,
     software_renderer: &SoftwareRenderer,
 ) -> (Scene, Brush) {
+    #[cfg(feature = "systemfonts")]
+    crate::fonts::vectorfont::begin_picture();
     let factor = ScaleFactor::new(window.scale_factor());
     let prepare_scene = SceneBuilder::new(
         size,
