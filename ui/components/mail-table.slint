@@ -2,11 +2,12 @@ import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { LabelChip } from "label-chip.slint";
 import { PopupMenu } from "popup-menu.slint";
 import { ActionTooltip, ActionTooltipSource } from "tooltip-bubble.slint";
-import { AppTheme, LayoutMetrics, MailIconPalette, MailListMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, MailIconPalette, MailListMetrics, UiDirection } from "../design-system.slint";
 import { ColumnRoom, ListColumn, ListColumnsUi } from "../list-columns.slint";
 import { Icons } from "../look.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { EmailRow } from "../models.slint";
+import { Numbers } from "../numbers.slint";
 import { TypeScale } from "../typography.slint";
 
 // The mail list as a table (#1270): its head, and the cells of a row, which
@@ -351,8 +352,8 @@ export component MailTableHead inherits FocusVisibleScope {
     menu := PopupMenu {
         label: ListColumnsUi.name(root.column.key);
         entries: [
-            { id: "left", title: @tr("Move left"), disabled: root.current == 0 },
-            { id: "right", title: @tr("Move right"), disabled: root.current == root.last },
+            { id: "back", title: UiDirection.right-to-left ? @tr("Move right") : @tr("Move left"), disabled: root.current == 0 },
+            { id: "on", title: UiDirection.right-to-left ? @tr("Move left") : @tr("Move right"), disabled: root.current == root.last },
             { id: "wider", title: @tr("Wider"), group: 1, disabled: root.column.key == "subject" },
             { id: "narrower", title: @tr("Narrower"), group: 1, disabled: root.column.key == "subject" },
             { id: "hide", title: @tr("Hide column"), group: 2, disabled: root.column.key == "subject" },
@@ -360,8 +361,8 @@ export component MailTableHead inherits FocusVisibleScope {
         ];
         model: ListColumnsUi.choices;
         activated(id) => {
-            if id == "left" { root.shift(-1); }
-            else if id == "right" { root.shift(1); }
+            if id == "back" { root.shift(-1); }
+            else if id == "on" { root.shift(1); }
             else if id == "wider" { root.resize(LayoutMetrics.pane-resize-keyboard-step); }
             else if id == "narrower" { root.resize(-LayoutMetrics.pane-resize-keyboard-step); }
             else if id == "hide" { ListColumnsUi.toggle(root.column.key); }
@@ -464,7 +465,7 @@ export component MailTableRow inherits HorizontalLayout {
             }
             if root.mail.labels.length > labels.shown : Text {
                 width: min(self.preferred-width, root.count-width);
-                text: "+" + (root.mail.labels.length - labels.shown);
+                text: Numbers.more(root.mail.labels.length - labels.shown);
                 color: root.soft-ink;
                 font-size: TypeScale.caption;
                 vertical-alignment: center;
@@ -521,7 +522,7 @@ export component MailTableRow inherits HorizontalLayout {
                 accessible-role: none;
 
                 count := Text {
-                    text: root.mail.message_count;
+                    text: Numbers.count(root.mail.message_count);
                     color: root.on-accent ? root.ink : AppTheme.accent-text;
                     font-size: TypeScale.caption;
                     font-weight: 700;

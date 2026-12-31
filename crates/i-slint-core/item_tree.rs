@@ -257,6 +257,7 @@ pub fn unregister_item_tree<Base>(
         if let Some(w) = window_adapter.internal(crate::InternalToken) {
             w.unregister_item_tree(item_tree, &mut items());
         }
+        crate::mirroring::forget_tree(item_tree);
 
         // Close popups that were part of a component that just got deleted
         let window_inner = crate::window::WindowInner::from_pub(window_adapter.window());
@@ -727,9 +728,21 @@ impl ItemRc {
         })
     }
 
+    /// The item's place in its parent on the screen.
+    #[inline]
     pub fn geometry(&self) -> LogicalRect {
         let comp_ref_pin = vtable::VRc::borrow_pin(&self.item_tree);
-        comp_ref_pin.as_ref().item_geometry(self.index)
+        let geometry = comp_ref_pin.as_ref().item_geometry(self.index);
+        if crate::mirroring::is_right_to_left() {
+            return self.mirror_in_parent(geometry);
+        }
+        geometry
+    }
+
+    /// The item's size, which doesn't depend on its parent.
+    pub(crate) fn own_size(&self) -> crate::lengths::LogicalSize {
+        let comp_ref_pin = vtable::VRc::borrow_pin(&self.item_tree);
+        comp_ref_pin.as_ref().item_geometry(self.index).size
     }
 
     /// Returns the rendering bounding rect for that particular item in the parent's item coordinate
@@ -1222,13 +1235,15 @@ impl ItemRc {
                 };
                 let offset =
                     LogicalVector::from_lengths(flickable.content_x(), flickable.content_y());
-                let content_points = points.map(|p| p - offset);
+                let content_points = points.map(|p| parent.mirror_point(p) - offset);
                 let (geo, least) = content_points.split_at(2);
                 let target =
                     flickable.reveal_points(&parent, room.size, geo, least, scroll_behavior);
                 // The Flickables around this one can only bring into view what this one shows.
                 let shown = parent.geometry().size.to_vector().to_point();
-                points = content_points.map(|p| (p + target).clamp(LogicalPoint::default(), shown));
+                points = content_points.map(|p| {
+                    parent.mirror_point((p + target).clamp(LogicalPoint::default(), shown))
+                });
             }
             let step = parent.step_transform(supports_transformations);
             points = points.map(|p| step.transform_point(p.cast()).cast());
@@ -3214,6 +3229,32 @@ mod tests {
             Point2D::new(leaf_geometry.width(), leaf_geometry.height()),
             Point2D::new(20., 30.),
         );
+    }
+
+    #[test]
+    fn test_geometry_from_right_to_left() {
+        let (_window_adapter, item_tree) = create_transform_test_items();
+        let root = ItemRc::new_root(item_tree);
+        let transform = root.first_child().unwrap();
+        let clip = transform.first_child().unwrap();
+        let leaf = clip.first_child().unwrap();
+        let sides = || [&root, &transform, &clip, &leaf].map(|item| item.geometry().origin.x);
+        assert_eq!(sides(), [0., 10., 5., 8.]);
+
+        crate::mirroring::set_right_to_left(true);
+        // As far from the right edge of the item each is in as before from the left one
+        assert_eq!(sides(), [0., 50., 15., 2.]);
+        assert_eq!(leaf.geometry().size, LogicalSize::new(10., 10.));
+        // 50 + 2 * (15 + 2)
+        let place = leaf.map_to_window(leaf.geometry().origin);
+        assert_point_approx_eq(place, Point2D::new(84., 50.));
+        // `.slint` code goes on seeing the place it gave the item
+        assert_eq!(transform.absolute_position(), Point2D::new(10., 20.));
+        // Transforms stay as they are, so the leaf ends at 84 + 2 * 10 of 100
+        assert_point_approx_eq(leaf.absolute_position(), Point2D::new(-4., 50.));
+
+        crate::mirroring::set_right_to_left(false);
+        assert_eq!(sides(), [0., 10., 5., 8.]);
     }
 
     #[test]

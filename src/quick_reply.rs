@@ -348,7 +348,7 @@ pub(crate) fn archive_changed(reader: &ReaderRef) {
 fn address(reader: &ReaderRef, addressed: Option<Addressed>) {
     let ui = reader.global::<QuickReply>();
     let addressed = addressed.unwrap_or_default();
-    ui.set_to(addressed.names.into());
+    ui.set_to(addressed.names);
     ui.set_everyone(addressed.everyone.into());
     ui.set_from(addressed.from.into());
 }

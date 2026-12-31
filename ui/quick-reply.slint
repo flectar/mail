@@ -1,7 +1,7 @@
 import { Button } from "components/button.slint";
 import { TextEdit, ToolbarIconButton } from "components/controls.slint";
 import { Select } from "components/select.slint";
-import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "design-system.slint";
 import { Icons } from "look.slint";
 import { SendAndArchive } from "send-and-archive.slint";
 import { TypeScale } from "typography.slint";
@@ -220,7 +220,7 @@ export component QuickReplyCard inherits Rectangle {
                     }
                     if QuickReply.to != "" && QuickReply.from != "" : ReplyAddress {
                         label: @tr("From");
-                        text: QuickReply.from;
+                        text: UiDirection.person-label(QuickReply.from);
                         full: QuickReply.from;
                     }
                 }
@@ -239,7 +239,7 @@ export component QuickReplyCard inherits Rectangle {
                         }
                         if QuickReply.to != "" && QuickReply.from != "" : ReplyAddress {
                             label: @tr("From");
-                            text: QuickReply.from;
+                            text: UiDirection.person-label(QuickReply.from);
                             full: QuickReply.from;
                         }
                     }

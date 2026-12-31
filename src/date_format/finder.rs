@@ -12,7 +12,7 @@
 //! translated date vocabulary and from CLDR 49, as `Phrases` cites. The scan
 //! is linear in the text, which is cut to 16 KB, so no message can slow it.
 
-use super::{DateFormats, DatePart, Number, decimal_digit, fold};
+use super::{DateFormats, DatePart, Number, fold};
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, Weekday};
 use flectar_mail_core::calendar::{WrittenZone, written_zone};
 
@@ -174,7 +174,58 @@ const ENGLISH: Phrases = Phrases {
 };
 
 /// The other UI languages, by their `ui_language` code.
-const LANGUAGES: [(&str, Phrases); 13] = [
+const LANGUAGES: &[(&str, Phrases)] = &[
+    (
+        "ar",
+        Phrases {
+            days: ["اليوم", "غدًا", "بعد الغد"],
+            next_week: "الأسبوع القادم",
+            this_weekday: [
+                "الإثنين الحالي",
+                "الثلاثاء الحالي",
+                "الأربعاء الحالي",
+                "الخميس الحالي",
+                "الجمعة الحالي",
+                "السبت الحالي",
+                "الأحد الحالي",
+            ],
+            next_weekday: [
+                "الإثنين القادم",
+                "الثلاثاء القادم",
+                "الأربعاء القادم",
+                "الخميس القادم",
+                "الجمعة القادم",
+                "السبت القادم",
+                "الأحد القادم",
+            ],
+            noon: "الظهر",
+            midnight: "منتصف الليل",
+            periods: &[
+                ("في الصباح", 3, 6),
+                ("صباحًا", 6, 12),
+                ("ظهرًا", 12, 13),
+                ("بعد الظهر", 13, 18),
+                ("مساءً", 18, 24),
+                ("في المساء", 0, 1),
+                ("ليلاً", 1, 3),
+            ],
+            periods_first: false,
+            hour_words: &[],
+            loose_hour_words: &[],
+            at: &["الساعة", "في الساعة", "عند"],
+            to: &["إلى", "حتى"],
+            // CLDR spells Monday differently in relative and standalone names.
+            weekday_forms: ["الإثنين", "", "", "", "", "", ""],
+            month_forms: NO_MONTHS,
+            not_months: &[],
+            short_weekdays_alone: false,
+            dotted_times: false,
+            spaced_dates: false,
+            date_words: &[],
+            not_days_after: &[],
+            capital_nouns: false,
+        },
+    ),
     (
         "cs",
         Phrases {
@@ -839,7 +890,8 @@ enum Kind {
     /// together their words or, in Korean, their particles.
     Word(String),
     /// Anything else but space. Dashes read as '-', tildes as '~',
-    /// apostrophes as '\'', and CJK full-width forms as ASCII.
+    /// apostrophes as '\'', and CJK full-width forms and Arabic marks as
+    /// ASCII.
     Mark(char),
 }
 
@@ -882,7 +934,12 @@ impl Token {
 fn tokenize(text: &str, first_line: usize, subject: bool, tokens: &mut Vec<Token>) {
     let mut line = first_line;
     let (mut spaced, mut starts_sentence) = (true, true);
-    let mut chars = text.chars().peekable();
+    // CLDR includes direction marks around separators and optional Arabic
+    // vowel marks in phrases such as "غدًا". Mail often omits both.
+    let mut chars = text
+        .chars()
+        .filter(|&ch| !super::direction_mark(ch) && !matches!(ch, '\u{064b}'..='\u{0652}'))
+        .peekable();
     while let Some(&ch) = chars.peek() {
         if ch == '\n' {
             chars.next();
@@ -896,13 +953,7 @@ fn tokenize(text: &str, first_line: usize, subject: bool, tokens: &mut Vec<Token
             continue;
         }
         let (mut capital, mut upper) = (false, false);
-        let kind = if decimal_digit(ch).is_some() {
-            let mut number = Number::default();
-            while let Some(digit) = chars.peek().copied().and_then(decimal_digit) {
-                chars.next();
-                number.value = number.value.saturating_mul(10).saturating_add(digit);
-                number.digits += 1;
-            }
+        let kind = if let Some(number) = Number::read(&mut chars) {
             Kind::Number(number)
         } else if is_cjk(ch) {
             chars.next();
@@ -968,7 +1019,9 @@ fn normalized(mark: char) -> char {
         '\u{FF0F}' => '/',
         '\u{FF1A}' => ':',
         '\u{FF01}' => '!',
-        '\u{FF1F}' => '?',
+        '\u{FF1F}' | '\u{061F}' => '?',
+        '\u{060C}' => ',',
+        '\u{061B}' => ';',
         '\u{FF0B}' => '+',
         _ => mark,
     }
@@ -1532,6 +1585,12 @@ impl Lexicon {
         let third = joined(tokens, at + 3)
             .filter(|token| token.is_mark(separator))
             .and_then(|_| part(at + 4));
+        // Iran and Afghanistan count their own years, and only a full year
+        // tells which calendar a date in Persian digits is from.
+        let full_year = |number: Number| number.digits == 4;
+        if first.zero == '۰' && !full_year(first) && !third.is_some_and(full_year) {
+            return None;
+        }
         if let Some(third) = third {
             if continues(at + 5) {
                 return None;
@@ -1601,19 +1660,20 @@ impl Lexicon {
         })
     }
 
-    /// Which of two numbers is the month and which the day: as the language
-    /// orders them, or the other way round when only that is a date. Dotted
-    /// dates put the day first, as German "22.12." does, unless the language
-    /// writes the year first, as Korean "12. 22." does.
+    /// Which of two numbers is the month and which the day: as their digits
+    /// or the language order them, or the other way round when only that is
+    /// a date. Dotted dates put the day first, as German "22.12." does,
+    /// unless the language writes the year first, as Korean "12. 22." does.
     fn day_and_month(
         &self,
         first: Number,
         second: Number,
         separator: char,
     ) -> Option<(Number, Number)> {
-        let position = |part| self.order.iter().position(|candidate| *candidate == part);
+        let order = first.date_order(self.order);
+        let position = |part| order.iter().position(|candidate| *candidate == part);
         let day_first = position(DatePart::Day) < position(DatePart::Month)
-            || (separator == '.' && self.order[0] != DatePart::Year);
+            || (separator == '.' && order[0] != DatePart::Year);
         let (month, day) = if day_first {
             (second, first)
         } else {
@@ -2547,6 +2607,61 @@ mod tests {
         }
     }
 
+    const ARABIC: Cldr = Cldr {
+        months: [
+            "يناير",
+            "فبراير",
+            "مارس",
+            "أبريل",
+            "مايو",
+            "يونيو",
+            "يوليو",
+            "أغسطس",
+            "سبتمبر",
+            "أكتوبر",
+            "نوفمبر",
+            "ديسمبر",
+        ],
+        abbreviated_months: [
+            "يناير",
+            "فبراير",
+            "مارس",
+            "أبريل",
+            "مايو",
+            "يونيو",
+            "يوليو",
+            "أغسطس",
+            "سبتمبر",
+            "أكتوبر",
+            "نوفمبر",
+            "ديسمبر",
+        ],
+        weekdays: [
+            "الاثنين",
+            "الثلاثاء",
+            "الأربعاء",
+            "الخميس",
+            "الجمعة",
+            "السبت",
+            "الأحد",
+        ],
+        abbreviated_weekdays: [
+            "الاثنين",
+            "الثلاثاء",
+            "الأربعاء",
+            "الخميس",
+            "الجمعة",
+            "السبت",
+            "الأحد",
+        ],
+        day_periods: ("ص", "م"),
+        patterns: &[
+            (PatternKey::Date, "dd\u{200f}/MM\u{200f}/y"),
+            (PatternKey::ShortDate, "d\u{200f}/M\u{200f}/y"),
+            (PatternKey::Time12, "h:mm a"),
+        ],
+    };
+
     const GERMAN: Cldr = Cldr {
         months: [
             "Januar",
@@ -2931,6 +3046,46 @@ mod tests {
 
     fn time(start: NaiveDateTime, end: Option<NaiveDateTime>) -> Option<FoundTime> {
         Some(FoundTime::At { start, end })
+    }
+
+    #[test]
+    fn arabic_mail_reads_both_numbering_systems_and_optional_marks() {
+        let arabic = DateFormats::from_vocabulary(&ARABIC, HourCycle::Twelve);
+        for text in [
+            "غدًا الساعة ٢:٣٠ م",
+            "غدا الساعة 2:30 م",
+            "١١\u{200f}/١٢\u{200f}/٢٠٢٦ الساعة ١٤:٣٠",
+            "١١ ديسمبر ٢٠٢٦ في الساعة ٢:٣٠ بعد الظهر",
+            "١١ ديسمبر، ٢٠٢٦، الساعة ١٤:٣٠؟",
+            "۲۰۲۶-۱۲-۱۱ ۱۴:۳۰",
+        ] {
+            assert_eq!(
+                read(&arabic, "ar", text),
+                time(at(2026, 12, 11, 14, 30), None),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            read(&arabic, "ar", "بعد الغد الساعة ٩:٣٠ صباحا إلى ١١:٠٠ صباحًا"),
+            time(at(2026, 12, 12, 9, 30), Some(at(2026, 12, 12, 11, 0)))
+        );
+        assert_eq!(read(&arabic, "ar", "المبلغ ١٬٢٣٤٫٥٦"), None);
+        // A numeric date remains readable on an English UI, which would
+        // read 5/1 as May 1.
+        for (text, expected) in [
+            ("Meeting ٢٠٢٦-١٢-١١ at ١٤:٣٠", at(2026, 12, 11, 14, 30)),
+            ("Meeting ٥/١/٢٠٢٧ at ١٤:٣٠", at(2027, 1, 5, 14, 30)),
+            ("Meeting ٠١/٠٢ at ١٤:٣٠", at(2027, 2, 1, 14, 30)),
+            ("Meeting ۵/۱/۲۰۲۷ at ۱۴:۳۰", at(2027, 1, 5, 14, 30)),
+            ("Meeting 5/1/2027 at 14:30", at(2027, 5, 1, 14, 30)),
+        ] {
+            assert_eq!(read(&english(), "en", text), time(expected, None), "{text}");
+        }
+        // The 2nd and the 27th of the tenth month of 1405 are in December
+        // and January.
+        for text in ["۱۴۰۵/۱۰/۲", "۰۵/۱۰/۲۷", "شنبه ۲۷/۱۰"] {
+            assert_eq!(read(&english(), "en", text), None, "{text}");
+        }
     }
 
     #[test]

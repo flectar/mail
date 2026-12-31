@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::notifications::Route;
+use flectar_mail_core::display;
 use flectar_mail_core::product_news::{NewsError, address, ask};
 use std::future::Future;
 
@@ -135,6 +136,9 @@ pub(super) fn accounts_changed(app: &AppWindow) {
             own.push(account.email);
         }
     }
+    for address in &mut own {
+        *address = display::address(address).as_ref().into();
+    }
     if !news.get_own_addresses().iter().eq(own.iter().cloned()) {
         news.set_own_addresses(ModelRc::new(VecModel::from(own)));
     }
@@ -223,6 +227,11 @@ mod tests {
             ],
         );
         assert!(news.get_own_addresses() == own);
+        // One from right to left has the marks that keep its parts in order.
+        list(app, vec![account(1, "דנה@example.com", "")]);
+        let own = news.get_own_addresses().row_data(0).unwrap();
+        assert_eq!(own, *display::address("דנה@example.com"));
+        assert_ne!(own, "דנה@example.com");
     }
 
     #[test]

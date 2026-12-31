@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 mod detect;
 pub(crate) mod document;
+pub use detect::right_to_left;
 pub(crate) use detect::{WROTE, own_text, starts_quote};
 mod languages;
 mod parts;

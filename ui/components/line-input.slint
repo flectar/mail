@@ -1,3 +1,4 @@
+import { UiDirection } from "../direction.slint";
 import { WindowChrome } from "../window-chrome.slint";
 
 // The text of a field with one line. Text longer than the field scrolls
@@ -6,44 +7,60 @@ import { WindowChrome } from "../window-chrome.slint";
 // shows its start. It stands in a parent that clips, as wide as `view-width`.
 export component LineInput inherits TextInput {
     in property <length> view-width;
+    // An Arabic subject starts at the far end of its line in an English window.
+    // The word that an input method is at counts as well. A hidden password is
+    // a line of dots, whatever its letters.
+    private property <bool> starts-far: UiDirection.starts-far(
+        root.input-type == InputType.password ? "•"
+        : root.cursor-position-byte-offset == 0 ? root.preedit-text + root.text : root.text);
     private property <length> caret-room: 2px;
+    private property <bool> shows-start: true;
     private property <length> scrolled: 0px;
-    // The text behind the caret, to know where the caret is when nothing tells
-    // it: while an input method is at a word, and as the keyboard comes. The
-    // caret starts in front of the text.
-    private property <length> behind-caret: root.preferred-width;
+    // An empty text measures as a space.
+    private property <length> text-width: root.text == "" ? 0px : root.preferred-width;
+    // The text on each side of the caret, to know where the caret is when
+    // nothing tells it: while an input method is at a word, which is between
+    // them, and as the keyboard comes. The caret starts in front of the text.
+    private property <length> before-caret: 0px;
+    private property <length> behind-caret: root.text-width;
+    private property <length> word-x: root.starts-far ? root.preferred-width - root.before-caret : root.before-caret;
+    private property <length> caret-x: root.starts-far ? root.behind-caret : root.preferred-width - root.behind-caret;
     private property <bool> window-active: WindowChrome.active;
+    // The word shows from its start, unless that hides the caret behind it.
     private property <length> composed-to: root.preedit-text == "" ? root.scrolled
-        : min(root.scrolled, root.view-width - root.caret-room - (root.preferred-width - root.behind-caret));
+        : root.showing(root.caret-x, root.showing(root.word-x, root.scrolled));
 
-    x: min(0px, max(root.view-width - root.width, root.composed-to));
+    x: !root.shows-start ? min(0px, max(root.view-width - root.width, root.composed-to))
+        : root.starts-far ? root.view-width - root.width : 0px;
     width: max(root.view-width, root.preferred-width + root.caret-room);
     single-line: true;
     vertical-alignment: center;
 
+    // The place nearest to `place` where the text shows a caret at `caret`.
+    pure function showing(caret: length, place: length) -> length {
+        clamp(place, -caret, root.view-width - root.caret-room - caret)
+    }
+
     function scroll-to(caret: length) {
-        if !root.has-focus {
-            // The place stays while the person is in another window, so a
-            // click that comes back meets the letter it was aimed at.
-            if root.window-active {
-                root.scrolled = 0px;
-            }
-        } else if caret + root.x < 0px {
-            root.scrolled = -caret;
-        } else if caret + root.x > root.view-width - root.caret-room {
-            root.scrolled = root.view-width - root.caret-room - caret;
-        } else {
-            root.scrolled = root.x;
+        if root.has-focus {
+            root.scrolled = root.showing(caret, root.x);
+            root.shows-start = false;
+        } else if root.window-active {
+            // The place stays while the person is in another window, so a click
+            // that comes back meets the letter it was aimed at.
+            root.shows-start = true;
         }
     }
 
     function scroll-to-caret() {
-        root.scroll-to(root.preferred-width - root.behind-caret);
+        root.scroll-to(root.caret-x);
     }
 
     cursor-position-changed(cursor) => {
         if root.preedit-text == "" {
-            root.behind-caret = root.preferred-width - cursor.x;
+            root.behind-caret = root.starts-far ? cursor.x : root.text-width - cursor.x;
+            // The caret takes some of the width itself.
+            root.before-caret = max(0px, root.text-width - root.behind-caret - root.caret-room);
         }
         root.scroll-to(cursor.x);
     }

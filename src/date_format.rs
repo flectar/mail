@@ -7,11 +7,14 @@
 //! They are reloaded whenever the language or the time format changes, and
 //! the window's `date-formats-changed` callback then rebuilds its date text.
 
+use crate::number_format::Digits;
+use crate::ui_language::language_and_region;
 use crate::{AppWindow, I18n};
 use chrono::{Datelike, NaiveDate, NaiveDateTime, Timelike, Weekday};
 use flectar_mail_core::models::{FirstWeekday, TimeFormat};
+use i_slint_core::translations::isolate;
 use slint::ComponentHandle;
-use std::{cell::RefCell, fmt::Write, rc::Rc, time::Duration};
+use std::{borrow::Cow, cell::RefCell, fmt::Write, iter::Peekable, rc::Rc, time::Duration};
 
 pub(crate) mod finder;
 
@@ -66,6 +69,7 @@ impl DateStyle {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DateFormats {
     hour_cycle: HourCycle,
+    digits: Digits,
     months: [String; 12],
     abbreviated_months: [String; 12],
     standalone_months: [String; 12],
@@ -101,6 +105,7 @@ impl DateFormats {
         };
         Self {
             hour_cycle,
+            digits: Digits::Latin,
             months: months(MonthForm::Wide),
             abbreviated_months: months(MonthForm::Abbreviated),
             standalone_months: months(MonthForm::Standalone),
@@ -127,6 +132,10 @@ impl DateFormats {
                 .expect("source date and time template parses"),
             first_weekday: Weekday::Mon,
         }
+    }
+
+    pub(crate) fn with_digits(self, digits: Digits) -> Self {
+        Self { digits, ..self }
     }
 
     /// These formats with weeks that start on `first_weekday`.
@@ -160,7 +169,7 @@ impl DateFormats {
     pub(crate) fn parse_time(&self, text: &str) -> Option<(u32, u32)> {
         let compact = |text: &str| {
             text.chars()
-                .filter(|ch| !ch.is_whitespace())
+                .filter(|&ch| !ch.is_whitespace() && !direction_mark(ch))
                 .flat_map(char::to_lowercase)
                 .collect::<String>()
         };
@@ -187,13 +196,19 @@ impl DateFormats {
         let clock = clock.trim_matches('.');
         let separated = clock.split_once([':', '.']);
         let (hour, minute) = separated.unwrap_or((clock, "0"));
-        let all_digits = |part: &str| {
-            (1..=2).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_digit())
-        };
-        if !all_digits(hour) || !all_digits(minute) || (pm.is_none() && separated.is_none()) {
+        if pm.is_none() && separated.is_none() {
             return None;
         }
-        let (hour, minute) = (hour.parse::<u32>().ok()?, minute.parse::<u32>().ok()?);
+        let part = |value: &str| {
+            let mut chars = value.chars();
+            let first = decimal_digit(chars.next()?)?;
+            match chars.next() {
+                None => Some(first),
+                Some(second) if chars.next().is_none() => Some(first * 10 + decimal_digit(second)?),
+                _ => None,
+            }
+        };
+        let (hour, minute) = (part(hour)?, part(minute)?);
         // A 12-hour clock may count from 0 ("午後0:05") or from 12 ("12:05 PM").
         let hour = match pm {
             Some(pm) if hour <= 12 => hour % 12 + if pm { 12 } else { 0 },
@@ -266,13 +281,7 @@ impl DateFormats {
                 }
             }
             (None, [first, second, third]) => {
-                // Four digits first is a year, as ISO 8601 and East Asian
-                // dates put it.
-                let order = if first.digits == 4 {
-                    [DatePart::Year, DatePart::Month, DatePart::Day]
-                } else {
-                    order
-                };
+                let order = first.date_order(order);
                 let mut parts = (None, 0, Number::default());
                 for (part, number) in order.into_iter().zip([*first, *second, *third]) {
                     match part {
@@ -287,6 +296,7 @@ impl DateFormats {
                 if first.digits > 2 || second.digits > 2 {
                     return None;
                 }
+                let order = first.date_order(order);
                 let day_first = order.iter().position(|part| *part == DatePart::Day)
                     < order.iter().position(|part| *part == DatePart::Month);
                 let (day, month) = if day_first {
@@ -303,10 +313,12 @@ impl DateFormats {
         }
         let day = day.value;
         match year {
-            Some(Number { value, digits: 4 }) => {
-                NaiveDate::from_ymd_opt(value as i32, month, day).filter(|date| date.year() >= 1)
-            }
-            Some(Number { value, digits: 2 }) => {
+            Some(Number {
+                value, digits: 4, ..
+            }) => NaiveDate::from_ymd_opt(value as i32, month, day).filter(|date| date.year() >= 1),
+            Some(Number {
+                value, digits: 2, ..
+            }) => {
                 // ICU: within 80 years before and 20 years after.
                 let earliest = reference.year() - 80;
                 let mut year = earliest - earliest.rem_euclid(100) + value as i32;
@@ -480,6 +492,13 @@ impl DateFormats {
     }
 
     fn format(&self, key: PatternKey, date: NaiveDate, hour: u32, minute: u32) -> String {
+        let push_number = |text: &mut String, value: i32, width: usize| {
+            if self.digits == Digits::Latin {
+                let _ = write!(text, "{value:0width$}");
+            } else {
+                text.push_str(&self.digits.localize(format!("{value:0width$}")));
+            }
+        };
         let mut text = String::new();
         for field in &self.patterns[key as usize].0 {
             match *field {
@@ -518,16 +537,43 @@ impl DateFormats {
     }
 }
 
-/// Writes `value` zero-padded to `width` digits.
-fn push_number(text: &mut String, value: i32, width: usize) {
-    let _ = write!(text, "{value:0width$}");
-}
-
-/// A run of digits in typed text, with how many digits it has.
+/// A run of digits in typed text, with how many digits it has and their
+/// script's zero.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Number {
     value: u32,
     digits: usize,
+    zero: char,
+}
+
+impl Number {
+    /// Takes the number `chars` goes on with.
+    fn read(chars: &mut Peekable<impl Iterator<Item = char>>) -> Option<Self> {
+        let mut number = Self {
+            zero: chars.peek().copied().and_then(zero_of)?,
+            ..Self::default()
+        };
+        while let Some(digit) = chars.peek().copied().and_then(decimal_digit) {
+            chars.next();
+            number.value = number.value.saturating_mul(10).saturating_add(digit);
+            number.digits += 1;
+        }
+        Some(number)
+    }
+
+    /// The order of a numeric date that starts with this number. Four
+    /// digits are a year, as ISO 8601 and East Asian dates put it. Arabic
+    /// and Urdu put the day first, so a date in their digits does too, in
+    /// whatever language it is read. Any other follows `language`.
+    fn date_order(self, language: [DatePart; 3]) -> [DatePart; 3] {
+        if self.digits == 4 {
+            [DatePart::Year, DatePart::Month, DatePart::Day]
+        } else if matches!(self.zero, '٠' | '۰') {
+            [DatePart::Day, DatePart::Month, DatePart::Year]
+        } else {
+            language
+        }
+    }
 }
 
 /// A run of digits, or of letters, in typed text. Anything else only
@@ -543,13 +589,7 @@ fn tokens(text: &str) -> Vec<Token> {
     let mut tokens = Vec::new();
     let mut chars = text.chars().peekable();
     while let Some(&ch) = chars.peek() {
-        if decimal_digit(ch).is_some() {
-            let mut number = Number::default();
-            while let Some(digit) = chars.peek().copied().and_then(decimal_digit) {
-                chars.next();
-                number.value = number.value.saturating_mul(10).saturating_add(digit);
-                number.digits += 1;
-            }
+        if let Some(number) = Number::read(&mut chars) {
             tokens.push(Token::Number(number));
         } else if ch.is_alphabetic() {
             let mut word = String::new();
@@ -565,11 +605,26 @@ fn tokens(text: &str) -> Vec<Token> {
     tokens
 }
 
-/// An ASCII digit, or a full-width one as Japanese and Chinese input methods
-/// may type.
-fn decimal_digit(ch: char) -> Option<u32> {
-    ch.to_digit(10)
-        .or_else(|| ('０'..='９').contains(&ch).then(|| ch as u32 - '０' as u32))
+/// The zero of the digits `ch` belongs to. A date or time may be typed with
+/// a different keyboard than the UI uses.
+fn zero_of(ch: char) -> Option<char> {
+    match ch {
+        '0'..='9' => Some('0'),
+        '٠'..='٩' => Some('٠'),
+        '۰'..='۹' => Some('۰'),
+        '０'..='９' => Some('０'),
+        _ => None,
+    }
+}
+
+/// The value of a digit of any script.
+pub(crate) fn decimal_digit(ch: char) -> Option<u32> {
+    zero_of(ch).map(|zero| ch as u32 - zero as u32)
+}
+
+/// CLDR may put direction marks beside the separators in a date or time.
+fn direction_mark(ch: char) -> bool {
+    matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}')
 }
 
 /// Matches lowercased words whatever the dotted and dotless i that Turkish
@@ -679,6 +734,10 @@ impl DateWords {
 /// The date and time fields write and read the UI language's dates and the
 /// user's clock.
 impl crate::date_fields::FieldText for DateFormats {
+    fn calendar_number(&self, value: i32) -> String {
+        self.digits.localize(value.to_string())
+    }
+
     fn date(&self, date: NaiveDate) -> String {
         DateFormats::date(self, DateStyle::WeekdayMedium, date)
     }
@@ -734,6 +793,7 @@ pub(crate) fn reload(app: &AppWindow) {
         FirstWeekday::Saturday => Weekday::Sat,
     };
     let formats = DateFormats::load(&app.global::<I18n>(), HourCycle::for_preference(preference))
+        .with_digits(crate::number_format::date_digits())
         .with_first_weekday(first_weekday);
     app.set_time_format_sample(formats.time(13, 30).into());
     app.set_regional_first_weekday(
@@ -784,23 +844,6 @@ const TWELVE_HOUR_LANGUAGES: [&str; 51] = [
     "ng", "nv", "ny", "oj", "om", "or", "pa", "qu", "sa", "sd", "sm", "so", "sq", "ta", "te", "ti",
     "tl", "to", "ur",
 ];
-
-/// The language and region a locale such as `en_US.UTF-8` or `zh-Hans-TW`
-/// names, such as "en" and "US", or "zh" and "TW".
-fn language_and_region(locale: Option<&str>) -> (String, Option<String>) {
-    let tag = locale
-        .and_then(|locale| locale.split(['.', '@']).next())
-        .unwrap_or_default();
-    let mut subtags = tag.split(['-', '_']).filter(|subtag| !subtag.is_empty());
-    let language = subtags.next().unwrap_or_default().to_ascii_lowercase();
-    let region = subtags
-        .find(|subtag| {
-            (subtag.len() == 2 && subtag.bytes().all(|byte| byte.is_ascii_alphabetic()))
-                || (subtag.len() == 3 && subtag.bytes().all(|byte| byte.is_ascii_digit()))
-        })
-        .map(str::to_ascii_uppercase);
-    (language, region)
-}
 
 /// The clock a locale such as `en_US.UTF-8` or `zh-Hans-TW` prefers.
 fn regional_hour_cycle(locale: Option<&str>) -> HourCycle {
@@ -885,20 +928,9 @@ fn regional_first_weekday(locale: Option<&str>) -> Weekday {
         .map_or(Weekday::Mon, |(_, day)| day)
 }
 
-/// The locale whose conventions govern times. POSIX systems can set the time
-/// locale apart from the display language.
+/// The clock and first day of the week follow the system's time locale.
 fn time_locale() -> Option<String> {
-    #[cfg(all(desktop, unix, not(target_os = "macos")))]
-    {
-        for name in ["LC_ALL", "LC_TIME", "LANG"] {
-            if let Ok(value) = std::env::var(name)
-                && !value.is_empty()
-            {
-                return Some(value);
-            }
-        }
-    }
-    crate::platform::system_language()
+    crate::ui_language::regional_locale("LC_TIME").or_else(crate::platform::system_language)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1247,13 +1279,16 @@ impl Join {
         Some(Self(parts))
     }
 
+    /// As in any translated text, a part keeps its own order where it is
+    /// written the other way around, such as "9:00 AM" in a language that
+    /// reads from right to left.
     fn apply(&self, first: &str, second: &str) -> String {
         self.0
             .iter()
             .map(|part| match part {
-                JoinPart::Text(text) => text.as_str(),
-                JoinPart::First => first,
-                JoinPart::Second => second,
+                JoinPart::Text(text) => Cow::Borrowed(text.as_str()),
+                JoinPart::First => isolate(first),
+                JoinPart::Second => isolate(second),
             })
             .collect()
     }
@@ -1440,6 +1475,63 @@ mod tests {
         assert_eq!(twenty_four.time(9, 5), "09:05");
         assert_eq!(twenty_four.time(24, 0), "24:00");
         assert_eq!(twenty_four.hour(8), "08:00");
+    }
+
+    #[test]
+    fn arabic_dates_and_times_round_trip_with_either_keyboard() {
+        use crate::date_fields::FieldText as _;
+        let vocabulary = Translation {
+            patterns: &[
+                (PatternKey::ShortDate, "d\u{200f}/M\u{200f}/y"),
+                (PatternKey::Time12, "h:mm a"),
+                (PatternKey::Time24, "HH:mm"),
+            ],
+            day_periods: Some(("ص", "م")),
+            ..Default::default()
+        };
+        let day = date(2026, 12, 24);
+        for (locale, short, clock, grid) in [
+            ("ar-MA", "24\u{200f}/12\u{200f}/2026", "14:05", "24"),
+            ("ar-EG", "٢٤\u{200f}/١٢\u{200f}/٢٠٢٦", "٢:٠٥ م", "٢٤"),
+        ] {
+            let (_, digits) = crate::number_format::notification_digits("ar", locale);
+            let formats =
+                DateFormats::from_vocabulary(&vocabulary, regional_hour_cycle(Some(locale)))
+                    .with_digits(digits);
+            assert_eq!(formats.calendar_number(day.day() as i32), grid);
+            assert_eq!(
+                formats.calendar_number(day.year()),
+                short.split('/').next_back().unwrap()
+            );
+            assert_eq!(formats.date(DateStyle::Short, day), short);
+            assert_eq!(formats.time(14, 5), clock);
+            for input in [short, "24/12/2026", "٢٤/١٢/٢٠٢٦", "۲۰۲۶-۱۲-۲۴"] {
+                assert_eq!(formats.parse_date(input, day), Some(day), "{input}");
+            }
+            assert_eq!(formats.parse_date("٣١/٠٢/٢٠٢٦", day), None);
+            for hour in 0..24 {
+                let time = formats.time(hour, 5);
+                assert_eq!(formats.parse_time(&time), Some((hour, 5)), "{time}");
+            }
+            for input in ["14:05", "٢:٠٥ م", "١٤\u{200f}:٠٥", "۱۴:۰۵", "１４:０５"]
+            {
+                assert_eq!(formats.parse_time(input), Some((14, 5)), "{input}");
+            }
+            for input in ["٢٤:٠٠", "١:٦٠", "١٢٣:٤٥", "١:٠٥٠", "١٣ م", "١:"] {
+                assert_eq!(formats.parse_time(input), None, "{input}");
+            }
+        }
+        // The digits tell the order where the language writes another one.
+        let english = DateFormats::english(HourCycle::Twelve);
+        for (input, expected) in [
+            ("5/1/2027", date(2027, 5, 1)),
+            ("٥/١/٢٠٢٧", date(2027, 1, 5)),
+            ("۵/۱/۲۰۲۷", date(2027, 1, 5)),
+            ("٢٤/١٢", day),
+            ("٢٠٢٧/٥/١", date(2027, 5, 1)),
+        ] {
+            assert_eq!(english.parse_date(input, day), Some(expected), "{input}");
+        }
     }
 
     #[test]
@@ -1898,6 +1990,27 @@ mod tests {
         assert_eq!(join.apply("{1}", "{0}"), "{0}: {1}");
     }
 
+    #[test]
+    fn times_keep_their_order_in_a_range_from_right_to_left() {
+        let english = DateFormats::from_vocabulary(&English, HourCycle::Twelve);
+        let arabic = DateFormats::from_vocabulary(
+            &Translation {
+                day_periods: Some(("ص", "م")),
+                ..Default::default()
+            },
+            HourCycle::Twelve,
+        );
+        let range =
+            |formats: &DateFormats| formats.range(&formats.time(9, 0), &formats.time(13, 30));
+        let apart =
+            |start: &str, end: &str| format!("\u{2068}{start}\u{2069} – \u{2068}{end}\u{2069}");
+        i_slint_core::mirroring::with_direction(true, || {
+            assert_eq!(range(&arabic), apart("9:00 ص", "1:30 م"));
+            assert_eq!(range(&english), apart("9:00 AM", "1:30 PM"));
+        });
+        assert_eq!(range(&english), "9:00 AM – 1:30 PM");
+    }
+
     fn headless_app() -> AppWindow {
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
         struct Headless(Rc<MinimalSoftwareWindow>);
@@ -1966,6 +2079,8 @@ mod tests {
     #[test]
     fn regional_clocks_follow_cldr() {
         for (locale, expected) in [
+            (Some("ar-EG"), HourCycle::Twelve),
+            (Some("ar-MA"), HourCycle::TwentyFour),
             (Some("en_US.UTF-8"), HourCycle::Twelve),
             (Some("en-GB"), HourCycle::TwentyFour),
             (Some("en"), HourCycle::Twelve),

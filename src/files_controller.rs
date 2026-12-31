@@ -14,6 +14,7 @@ use flectar_mail_core::files::{
         Preview as ServicePreview, Selection, Status,
     },
 };
+use flectar_mail_core::{display, mime::without_bidi_controls};
 use slint::{
     ComponentHandle, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel,
 };
@@ -682,22 +683,27 @@ fn own_reason(error: &str) -> Option<UiMessage> {
 fn show_transfers(app: &AppWindow, changes: Vec<files::store::Operation>) {
     let ui = app.global::<FilesUi>();
     ui.set_review_needed(changes.iter().any(|change| change.state == "uncertain"));
-    let row = |change: files::store::Operation| OperationRow {
-        id: change.id.to_string().into(),
-        action: change.action.into(),
-        folder: change.folder.into(),
-        name: change.name.into(),
-        state: change.state.into(),
-        error: match own_reason(&change.error) {
-            Some(reason) => translated(app, &reason),
-            // Errors stay in English, as elsewhere in the app.
-            None => change.error.into(),
-        },
-        bytes: if change.bytes > 0 {
-            crate::number_format::bytes(change.bytes).into()
-        } else {
-            Default::default()
-        },
+    let row = |change: files::store::Operation| {
+        let (stem, extension) = shown_name(&change.name, change.directory);
+        OperationRow {
+            id: change.id.to_string().into(),
+            action: change.action.into(),
+            folder: crate::direction::path(&change.folder),
+            name: change.name.into(),
+            stem,
+            extension,
+            state: change.state.into(),
+            error: match own_reason(&change.error) {
+                Some(reason) => translated(app, &reason),
+                // Errors stay in English, as elsewhere in the app.
+                None => change.error.into(),
+            },
+            bytes: if change.bytes > 0 {
+                crate::number_format::bytes(change.bytes).into()
+            } else {
+                Default::default()
+            },
+        }
     };
     ui.set_operations(ModelRc::new(VecModel::from(
         changes.into_iter().map(row).collect::<Vec<_>>(),
@@ -837,14 +843,13 @@ fn described(app: &AppWindow, description: Description) -> String {
         Description::Notifications(changes) => changes
             .iter()
             .map(|change| {
+                let name = change.name.as_deref().map_or_else(
+                    || kind(("file", String::new())),
+                    |name| display::label(name).into_owned(),
+                );
                 format!(
-                    "{}\n{} · {}\n{}",
-                    change
-                        .name
-                        .clone()
-                        .unwrap_or_else(|| kind(("file", String::new()))),
-                    change.changed_by,
-                    time(&change.created),
+                    "{name}\n{}\n{}",
+                    crate::direction::join(&[&change.changed_by, &time(&change.created)], " · "),
                     say(if change.access_removed {
                         UiMessage::plain("Access removed")
                     } else {
@@ -856,11 +861,13 @@ fn described(app: &AppWindow, description: Description) -> String {
             .join("\n\n"),
         Description::Details { entry, properties } => match *entry {
             Entry::Attachment(a) => format!(
-                "{}\n{} · {}\n\n{}\n{}\n\n{}",
-                a.filename,
-                a.media_type,
-                crate::number_format::bytes(a.size),
-                say(UiMessage::detail("From: {}", &a.sender)),
+                "{}\n{}\n\n{}\n{}\n\n{}",
+                display::label(&a.filename),
+                crate::direction::join(
+                    &[&a.media_type, &crate::number_format::bytes(a.size)],
+                    " · "
+                ),
+                say(UiMessage::detail("From: {}", display::person(&a.sender))),
                 say(UiMessage::detail("Subject: {}", &a.subject)),
                 say(if a.cached {
                     UiMessage::plain("Available offline")
@@ -874,7 +881,10 @@ fn described(app: &AppWindow, description: Description) -> String {
                     .clone()
                     .unwrap_or_else(|| kind(stored_kind(n.is_directory(), &n.name, None)));
                 let what = match n.size {
-                    Some(size) => format!("{what} · {}", crate::number_format::bytes(size)),
+                    Some(size) => {
+                        crate::direction::join(&[&what, &crate::number_format::bytes(size)], " · ")
+                            .into()
+                    }
                     None => what,
                 };
                 let date =
@@ -904,7 +914,7 @@ fn described(app: &AppWindow, description: Description) -> String {
                 );
                 let mut text = format!(
                     "{}\n{what}\n\n{}\n\n{}\n{sharing}",
-                    n.name,
+                    display::label(&n.name),
                     facts.join("\n"),
                     say(UiMessage::plain("Sharing:")),
                 );
@@ -1059,6 +1069,30 @@ fn stored_kind(directory: bool, name: &str, media_type: Option<&str>) -> (&'stat
     }
 }
 
+/// A name in the parts that a row shows, without directional controls. A dot
+/// in a folder name is ordinary text.
+fn shown_name(name: &str, directory: bool) -> (SharedString, SharedString) {
+    let label = display::label(name);
+    let (stem, extension) = if directory {
+        (label.as_ref(), "")
+    } else {
+        file_kinds::split_extension(&label)
+    };
+    (stem.into(), extension.into())
+}
+
+/// Rename, move and copy need the exact storage name.
+fn named_row(name: &str, directory: bool) -> FileRow {
+    let (stem, extension) = shown_name(name, directory);
+    FileRow {
+        name: name.into(),
+        directory,
+        stem,
+        extension,
+        ..Default::default()
+    }
+}
+
 /// A file's size in the UI language, from the bytes its row keeps. A
 /// folder, or a file whose storage doesn't say, has none.
 fn size_words(bytes: &str) -> SharedString {
@@ -1092,6 +1126,13 @@ pub(crate) fn refresh_words(app: &AppWindow) {
             }
         }
     }
+    let transfers = ui.get_operations();
+    for index in 0..transfers.row_count() {
+        if let Some(mut row) = transfers.row_data(index) {
+            row.folder = crate::direction::path(&without_bidi_controls(&row.folder));
+            transfers.set_row_data(index, row);
+        }
+    }
 }
 
 impl Snapshot {
@@ -1102,8 +1143,8 @@ impl Snapshot {
             .map(|entry| match entry {
                 Entry::Attachment(a) => FileRow {
                     identity: dir.identity(entry).into(),
-                    name: a.filename.clone().into(),
-                    detail: format!("{} · {}", a.sender, a.subject).into(),
+                    sender: a.sender.as_str().into(),
+                    subject: a.subject.as_str().into(),
                     bytes: a.size.to_string().into(),
                     iso_date: chrono::DateTime::from_timestamp_millis(a.date)
                         .map(|date| iso_day(date.with_timezone(&chrono::Local)))
@@ -1111,7 +1152,7 @@ impl Snapshot {
                         .into(),
                     attachment: true,
                     readable: true,
-                    ..Default::default()
+                    ..named_row(&a.filename, false)
                 },
                 Entry::Remote(n) => {
                     let (kind, format) =
@@ -1123,7 +1164,6 @@ impl Snapshot {
                         accessed: n.accessed.clone().unwrap_or_default().into(),
                         executable: n.executable,
                         subscribed: n.is_subscribed.unwrap_or(true),
-                        name: n.name.clone().into(),
                         kind: kind.into(),
                         format: format.into(),
                         bytes: n
@@ -1137,7 +1177,6 @@ impl Snapshot {
                             .and_then(modified_day)
                             .unwrap_or_default()
                             .into(),
-                        directory: n.is_directory(),
                         shortcut: n.target.is_some(),
                         foreign: n.is_foreign(),
                         readable: n.my_rights.may_read,
@@ -1150,7 +1189,7 @@ impl Snapshot {
                             &dir.client,
                             Some(FileClient::Dav(c)) if c.owns_lock(&n.id)
                         ),
-                        ..Default::default()
+                        ..named_row(&n.name, n.is_directory())
                     }
                 }
             })
@@ -1296,6 +1335,18 @@ mod tests {
     use super::*;
     use crate::date_format::HourCycle;
 
+    #[test]
+    fn file_labels_keep_the_extension_and_leave_the_storage_name_intact() {
+        let name = "تقرير_\u{202e}fdp.exe";
+        let file = named_row(name, false);
+        assert_eq!(file.name, name);
+        assert_eq!(file.stem, "تقرير_fdp");
+        assert_eq!(file.extension, ".exe");
+        let folder = named_row("צוות.v2", true);
+        assert_eq!(folder.stem, folder.name);
+        assert!(folder.extension.is_empty());
+    }
+
     /// The day the demo data calls today.
     fn demo_today() -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, 9, 9).unwrap()
@@ -1382,6 +1433,8 @@ mod tests {
         #[derive(serde::Deserialize)]
         struct DemoRow {
             name: String,
+            stem: String,
+            extension: String,
             directory: bool,
             kind: String,
             format: String,
@@ -1396,6 +1449,9 @@ mod tests {
         let formats = DateFormats::english(HourCycle::Twelve);
         assert!(!demo.files.rows.is_empty());
         for row in &demo.files.rows {
+            let shown = named_row(&row.name, row.directory);
+            assert_eq!(shown.stem, row.stem.as_str());
+            assert_eq!(shown.extension, row.extension.as_str());
             let (kind, format) = stored_kind(row.directory, &row.name, None);
             assert_eq!(
                 (kind, format.as_str()),
@@ -1558,7 +1614,7 @@ mod tests {
     fn sizes_follow_the_ui_language() {
         let app = headless_app();
         let ui = app.global::<FilesUi>();
-        crate::number_format::set_language("en");
+        crate::number_format::set_language("en", "en");
         let row = |bytes: &str| FileRow {
             bytes: bytes.into(),
             size: size_words(bytes),
@@ -1577,16 +1633,16 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(sizes(), ["1.5\u{a0}kB", "2.4\u{a0}GB", ""]);
-        crate::number_format::set_language("fr");
+        crate::number_format::set_language("fr", "fr");
         refresh_words(&app);
         assert_eq!(sizes(), ["1,5\u{a0}ko", "2,4\u{a0}Go", ""]);
-        crate::number_format::set_language("en");
+        crate::number_format::set_language("en", "en");
     }
 
     /// A transfer says how far it has come in the UI language's sizes.
     #[test]
     fn a_transfer_says_how_far_it_has_come() {
-        crate::number_format::set_language("fr");
+        crate::number_format::set_language("fr", "fr");
         let said = |phase, done, total| {
             progress_message(files::progress::Snapshot { done, total, phase }).english()
         };
@@ -1599,7 +1655,7 @@ mod tests {
         assert_eq!(said(7, 512, 0), "Working · 512\u{a0}o");
         // Before it begins.
         assert_eq!(said(0, 0, 0), "");
-        crate::number_format::set_language("en");
+        crate::number_format::set_language("en", "en");
     }
 
     /// What a finished action says, with a count in its plural form.
@@ -1632,7 +1688,7 @@ mod tests {
     fn details_are_written_out_in_the_ui_language() {
         let app = headless_app();
         slint::select_bundled_translation("en").unwrap();
-        crate::number_format::set_language("en");
+        crate::number_format::set_language("en", "en");
         let attachment = files::AttachmentFile {
             remote: None,
             id: 1,
@@ -1744,7 +1800,37 @@ mod tests {
             bytes: 0,
             folder: "/Documents".into(),
             name: format!("{id}.txt"),
+            directory: false,
         }
+    }
+
+    /// A name has the parts it has in the list of files, and each folder on
+    /// the way to it stays apart from the next.
+    #[test]
+    fn a_transfer_shows_names_as_the_files_do() {
+        let app = headless_app();
+        let named = |name: &str, directory| files::store::Operation {
+            folder: "/Work / עבודה / תוכניות".into(),
+            name: name.into(),
+            directory,
+            ..change(1, "queued", "")
+        };
+        show_transfers(
+            &app,
+            vec![named("דוח.pdf", false), named("תוכנית 2.0", true)],
+        );
+        let rows = app.global::<FilesUi>().get_operations();
+        let shown = |index| {
+            let row = rows.row_data(index).unwrap();
+            assert_eq!(row.name, slint::format!("{}{}", row.stem, row.extension));
+            (row.stem.to_string(), row.extension.to_string())
+        };
+        assert_eq!(shown(0), ("דוח".into(), ".pdf".into()));
+        assert_eq!(shown(1), ("תוכנית 2.0".into(), String::new()));
+        assert_eq!(
+            rows.row_data(0).unwrap().folder,
+            "/Work / \u{2068}עבודה\u{2069} / \u{2068}תוכניות\u{2069}"
+        );
     }
 
     /// The reasons that are the app's own come from its catalog, and an entry

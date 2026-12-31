@@ -10,6 +10,7 @@ import { TabRow, TabsUi, WorkspaceIcon } from "tabs-ui.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { Icons } from "../look.slint";
 import { EndButtonsGround, WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
+import { Numbers } from "../numbers.slint";
 
 // Opens the tab overview. The number of open tabs sits in a rounded square,
 // as in mobile browsers.
@@ -36,7 +37,7 @@ export component TabSwitcherButton inherits ToolbarIconButton {
         Text {
             width: parent.width;
             height: parent.height;
-            text: root.count;
+            text: Numbers.count(root.count);
             color: root.icon-color;
             font-size: root.count > 9 ? 9px : 11px;
             font-weight: 700;

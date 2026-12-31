@@ -4,6 +4,7 @@ import { LayoutMetrics, SettingsIconPalette } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { AiWords } from "ai.slint";
 import { Icons } from "look.slint";
+import { Numbers } from "numbers.slint";
 
 // A conversation's summary and suggested replies from the AI server (#241,
 // src/ai_features.rs). Shown only when the user asks for them.
@@ -214,7 +215,7 @@ export component SummaryCard inherits Rectangle {
 
         if AiSummary.state == "shown" && AiSummary.mode == "summary" && AiSummary.omitted > 0 : Text {
             text: AiSummary.omitted == 1 ? @tr("Leaves out the oldest message, which didn't fit.")
-                : @tr("Leaves out the {} oldest messages, which didn't fit.", AiSummary.omitted);
+                : @tr("Leaves out the {} oldest messages, which didn't fit.", Numbers.count(AiSummary.omitted));
             color: root.secondary-text;
             font-size: TypeScale.caption;
             wrap: word-wrap;
