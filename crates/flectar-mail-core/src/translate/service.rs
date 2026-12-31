@@ -66,6 +66,9 @@ const MODEL_BYTES_LEAST: usize = MODEL_BYTES / 8;
 /// this small can add a quarter of a usual request to a slow model's work.
 const MODEL_BYTES_SMALL: usize = MODEL_BYTES / 4;
 const MODEL_TEXTS: usize = 40;
+/// Room for a model's hidden reasoning, which `max_completion_tokens` counts
+/// along with the answer. OpenAI recommends to reserve this much.
+const MODEL_REASONING_TOKENS: usize = 25_000;
 /// How long one request to a model may take. A server on the user's device
 /// may load the model first, which Ollama gives up on only when it stalls for
 /// 5 minutes, and then writes the whole answer before it sends any of it.
@@ -1391,12 +1394,12 @@ async fn model_translate(
                 { "role": "user", "content": user.to_string() },
             ],
         });
-        let limit = if completion_limit {
-            "max_completion_tokens"
+        let answer_tokens = (chars * 2 + 256).clamp(1024, 16_384);
+        if completion_limit {
+            body["max_completion_tokens"] = json!(answer_tokens + MODEL_REASONING_TOKENS);
         } else {
-            "max_tokens"
-        };
-        body[limit] = json!((chars * 2 + 256).clamp(1024, 16_384));
+            body["max_tokens"] = json!(answer_tokens);
+        }
         if !own_temperature {
             body["temperature"] = json!(0);
         }

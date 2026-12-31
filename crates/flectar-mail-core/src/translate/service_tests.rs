@@ -377,10 +377,12 @@ async fn a_model_that_refuses_max_tokens_and_temperature_is_asked_without_them()
     assert_eq!(requests.len(), 4);
     let first = requests[0].json();
     assert_eq!(first["temperature"], 0);
+    assert_eq!(first["max_tokens"], 1024);
     assert!(first.get("max_completion_tokens").is_none());
     for request in &requests[2..] {
         let body = request.json();
-        assert_eq!(body["max_completion_tokens"], first["max_tokens"]);
+        // The same room for the answer, and more for the hidden reasoning.
+        assert_eq!(body["max_completion_tokens"], 1024 + 25_000);
         assert!(body.get("max_tokens").is_none());
         assert!(body.get("temperature").is_none());
         // JSON mode stays on.
