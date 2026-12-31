@@ -1226,20 +1226,22 @@ export component RecoveryWordsDialog inherits SyncModal {
         secondary-text: root.secondary-text;
         fill: root.fill;
     }
-    // Ways to keep the words, below them, as GitHub and Element place theirs.
+    // Ways to keep the words, below them.
     Rectangle {
-        // Room for the label that comes once the words are copied, so that the
-        // buttons keep their places.
+        // Room for the labels before and after the words are copied and saved,
+        // so that the buttons keep their places.
         property <length> copy-width: max(110px, copied-measure.width);
+        property <length> save-width: root.compact ? max(130px, save-measure.width) : 130px;
         height: keep-words.height;
         copied-measure := Button { visible: false; width: self.content-width; text: @tr("Copied"); has-icon: true; }
+        save-measure := Button { visible: false; width: self.content-width; text: @tr("Save as file"); has-icon: true; }
         keep-words := ButtonPair {
             x: 0px;
             width: root.compact ? parent.width : self.preferred-width;
             compact: root.compact;
             button-height: LayoutMetrics.small-control-height;
             first: { text: root.copied ? @tr("Copied") : @tr("Copy"), icon: root.copied ? Icons.check : Icons.copy, has-icon: true, enabled: true, least: parent.copy-width };
-            second: { text: SyncUi.recovery-saved ? @tr("Saved") : @tr("Save as file"), icon: SyncUi.recovery-saved ? Icons.check : Icons.download, has-icon: true, enabled: true, least: 130px };
+            second: { text: SyncUi.recovery-saved ? @tr("Saved") : @tr("Save as file"), icon: SyncUi.recovery-saved ? Icons.check : Icons.download, has-icon: true, enabled: true, least: parent.save-width };
             first-clicked => {
                 if (!SyncUi.copy-secret(SyncUi.recovery-text)) {
                     words-clipboard.text = SyncUi.recovery-text;

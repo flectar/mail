@@ -45,7 +45,7 @@ export component ButtonPair inherits Rectangle {
             row: 0;
             col: 0;
             min-width: root.compact && (root.stacked || root.alone) ? 64px : root.first-width;
-            height: root.compact ? max(root.button-height, self.label-height + 8px) : root.button-height;
+            height: root.compact ? max(LayoutMetrics.touch-target, root.button-height, self.label-height + 8px) : root.button-height;
             wrap-label: root.compact;
             text: root.first.text;
             icon: root.first.icon;
@@ -60,7 +60,7 @@ export component ButtonPair inherits Rectangle {
             row: root.stacked ? 1 : 0;
             col: root.stacked || root.alone ? 0 : 1;
             min-width: root.stacked ? 64px : root.second-width;
-            height: root.compact ? max(root.button-height, self.label-height + 8px) : root.button-height;
+            height: root.compact ? max(LayoutMetrics.touch-target, root.button-height, self.label-height + 8px) : root.button-height;
             wrap-label: root.compact;
             text: root.second.text;
             icon: root.second.icon;

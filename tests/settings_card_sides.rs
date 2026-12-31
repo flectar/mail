@@ -61,6 +61,9 @@ look!(windows, "ui/looks/windows");
 /// A desktop and a phone.
 const SIZES: [(u32, u32, bool); 2] = [(1320, 1000, false), (390, 1400, true)];
 
+/// The least a finger needs on a phone.
+const TOUCH_TARGET: f32 = 44.0;
+
 struct Headless(Rc<MinimalSoftwareWindow>);
 
 impl Platform for Headless {
@@ -268,6 +271,27 @@ fn storage_buttons_stay_inside_their_cards_on_a_phone() {
                     }
                     assert_eq!(first.1 <= second.0, beside, "{case}, {first:?} {second:?}");
                 }
+                // One button or two, they are equally tall, unless the screen
+                // is so narrow that a label needs a second line.
+                let heights = [
+                    "Export mail…",
+                    "Delete…",
+                    "Export snapshot",
+                    "Import",
+                    "Export",
+                    "Delete everything",
+                ]
+                .map(|label| {
+                    shown(&ui, AccessibleRole::Button, label)
+                        .geometry()
+                        .height()
+                });
+                assert!(
+                    heights.iter().all(|height| *height >= TOUCH_TARGET)
+                        && (width < 390 || heights.iter().all(|height| *height == heights[0])),
+                    "{}, {font} px text, {width} wide, {heights:?}",
+                    stringify!($look)
+                );
             }
             ui.hide().unwrap();
         };
@@ -279,7 +303,7 @@ fn storage_buttons_stay_inside_their_cards_on_a_phone() {
 /// Draws the page at the normal text size, where two buttons fit beside each
 /// other, and at the largest one on a small phone, where the first goes above
 /// the second. Tells which of them don't, or leave the sides of `around`, which
-/// fills their card's width.
+/// fills their card's width, or are too low for a finger.
 fn misplaced_pair(
     window: &Rc<MinimalSoftwareWindow>,
     ui: &impl ComponentHandle,
@@ -308,6 +332,9 @@ fn misplaced_pair(
                     "{case}, {label} from {} to {right} in {start} to {end}",
                     at.x
                 ));
+            }
+            if geometry.height() < TOUCH_TARGET {
+                wrong.push(format!("{case}, {label} is {} tall", geometry.height()));
             }
             Some((at, geometry.size))
         });
@@ -420,6 +447,19 @@ fn two_buttons_go_one_under_the_other_where_a_phone_has_no_room() {
                 (AccessibleRole::Text, "Save your recovery code"),
                 ["Copy", "Save as file"],
             ));
+            // Stacked, they stay so when their labels get shorter.
+            draw(&window, 390, 4000);
+            for (label, saved) in [("Save as file", false), ("Saved", true)] {
+                sync.set_recovery_saved(saved);
+                draw(&window, 390, 4000);
+                let [copy, save] = ["Copy", label].map(|label| {
+                    let button = shown(&ui, AccessibleRole::Button, label);
+                    button.map_to_window(button.geometry().origin).y
+                });
+                if copy >= save {
+                    wrong.push(format!("{label}, {look}, at {save}, Copy at {copy}"));
+                }
+            }
             ui.hide().unwrap();
         };
     }
