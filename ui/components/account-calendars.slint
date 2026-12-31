@@ -86,7 +86,7 @@ component CalendarConnectionItem inherits Rectangle {
         : root.connection.error == "needs_reauth"
             ? (root.provider || root.with-mail ? @tr("Sign-in required") : @tr("The server did not accept the username or app password."))
         : root.connection.error == "offline" ? @tr("Offline · retrying automatically")
-        : root.connection.error == "too_large" ? @tr("Events are too large for the server to send.")
+        : root.connection.error == "too_large" ? @tr("Some events are too large for the server to send.")
         : "";
     // Errors the state explains, which show in the color of an error.
     private property <bool> explained-error: root.connection.error == "needs_reauth"

@@ -5740,7 +5740,7 @@ msgid "Sign-in required"
 msgstr ""
 
 #: ui/components/account-calendars.slint
-msgid "Events are too large for the server to send."
+msgid "Some events are too large for the server to send."
 msgstr ""
 
 #: ui/components/account-calendars.slint
