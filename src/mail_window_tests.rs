@@ -1111,6 +1111,28 @@ fn a_start_shows_the_open_message_with_its_list() {
     mail.app.hide().unwrap();
 }
 
+/// A message that a slow disk still holds back leaves its list alone: that
+/// goes to the window at once and without it.
+#[test]
+fn a_list_goes_ahead_of_a_message_still_being_read() {
+    use crate::startup::FirstMessage;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (disk, waits) = tokio::sync::oneshot::channel::<()>();
+    let reading = runtime.spawn(async move {
+        let _ = waits.await;
+        None
+    });
+    let list = async {
+        tokio::time::timeout(
+            Duration::from_secs(60),
+            FirstMessage::if_read(Some(reading)),
+        )
+        .await
+    };
+    assert!(matches!(runtime.block_on(list), Ok(None)));
+    assert!(!disk.is_closed(), "the message was still being read");
+}
+
 /// A long message takes a while to lay out, which its list doesn't wait for:
 /// that shows with what it says of the message, whose body follows.
 #[test]

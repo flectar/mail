@@ -2504,11 +2504,8 @@ fn spawn_startup_load(
             tokio::time::timeout(Duration::from_millis(250), painted),
             load,
         );
-        // The list doesn't wait for a message that takes longer.
-        if let Ok(snapshot) = &mut result
-            && let Some(message) = message.filter(|message| message.is_finished())
-        {
-            snapshot.opens = message.await.ok().flatten();
+        if let Ok(snapshot) = &mut result {
+            snapshot.opens = FirstMessage::if_read(message).await;
         }
         metrics.emit(
             "local_startup_loaded",

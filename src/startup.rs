@@ -880,6 +880,15 @@ impl FirstMessage {
             Some((row, conversation))
         }))
     }
+
+    /// The message if it is there by now. Its list doesn't wait for one that
+    /// takes longer, which then loads the usual way.
+    pub(crate) async fn if_read(
+        reading: Option<tokio::task::JoinHandle<Option<OpenMessage>>>,
+    ) -> Option<OpenMessage> {
+        let read = reading.filter(tokio::task::JoinHandle::is_finished)?;
+        read.await.ok().flatten()
+    }
 }
 
 pub(crate) struct StartupCalendarSnapshot {
