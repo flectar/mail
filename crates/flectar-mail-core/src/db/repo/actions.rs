@@ -797,6 +797,34 @@ pub fn take_waiting_occurrences(
     Ok(payloads)
 }
 
+/// The next change after the action `id` of the same occurrence that still has
+/// to go up, by its id and payload. None when `id` is of another kind.
+pub fn next_occurrence_change(
+    conn: &Connection,
+    id: i64,
+) -> Result<Option<(i64, serde_json::Value)>> {
+    Ok(conn
+        .query_row(
+            "SELECT later.id, later.payload FROM pending_actions a
+             JOIN pending_actions later
+               ON later.kind = a.kind AND later.id > a.id
+                  AND later.state IN ('pending', 'inflight')
+             WHERE a.id = ?1 AND a.kind = 'cal_occurrence'
+               AND json_extract(later.payload, '$.eventId') = json_extract(a.payload, '$.eventId')
+               AND json_extract(later.payload, '$.occurrence')
+                   = json_extract(a.payload, '$.occurrence')
+             ORDER BY later.id LIMIT 1",
+            [id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    parse_json_column(&row.get::<_, String>(1)?, 1)?,
+                ))
+            },
+        )
+        .optional()?)
+}
+
 /// A change of an occurrence `a` that failed for good, and that no later one
 /// of the same occurrence made up for.
 const FAILED_OCCURRENCE: &str = "a.kind = 'cal_occurrence' AND a.state = 'failed'

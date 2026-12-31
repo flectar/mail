@@ -308,6 +308,30 @@ pub(crate) fn keep_waiting_occurrences(
     Ok(changed)
 }
 
+/// Has a later change of the same occurrence that still has to go up take over
+/// the change `id`, which didn't get through, as it does one that waits when
+/// it is made (see [`QueuedOccurrence::after`]): tried again on its own, the
+/// earlier one would go over the later one, or find its date deleted here.
+/// Whether there is such a change.
+fn fold_into_later(conn: &rusqlite::Connection, id: i64) -> Result<bool> {
+    let Some((later_id, later)) = repo::actions::next_occurrence_change(conn, id)? else {
+        return Ok(false);
+    };
+    let Some(earlier) = repo::actions::get(conn, id)? else {
+        return Ok(false);
+    };
+    let (Ok(earlier), Ok(later)) = (
+        serde_json::from_value::<QueuedOccurrence>(earlier.payload),
+        serde_json::from_value::<QueuedOccurrence>(later),
+    ) else {
+        return Ok(false);
+    };
+    let both = serde_json::to_value(later.after([earlier]))?;
+    repo::actions::set_payload(conn, later_id, &both)?;
+    repo::actions::set_state(conn, id, "cancelled", None)?;
+    Ok(true)
+}
+
 #[derive(Clone)]
 pub struct CalTaskHandle {
     pub account_id: i64,
@@ -998,9 +1022,11 @@ impl Cycle<'_> {
         let (acknowledgements, claimed): (Vec<_>, Vec<_>) = claimed
             .into_iter()
             .partition(|action| action.kind == ACKNOWLEDGE_KIND);
-        let (occurrences, claimed): (Vec<_>, Vec<_>) = claimed
+        let (mut occurrences, claimed): (Vec<_>, Vec<_>) = claimed
             .into_iter()
             .partition(|action| action.kind == OCCURRENCE_KIND);
+        // In the order they were made, whatever the clock said then.
+        occurrences.sort_by_key(|action| action.id);
         let claimed: Vec<(i64, i64)> = claimed
             .into_iter()
             .map(|action| (action.id, action.attempts))
@@ -1206,6 +1232,18 @@ impl Cycle<'_> {
         let mut changed_occurrences = Vec::new();
         for action in &occurrences {
             if settled.contains(&action.id) {
+                continue;
+            }
+            // One changed again since goes with that change, in its turn or
+            // in the next cycle.
+            let id = action.id;
+            let folded = self.db.write(move |conn| {
+                let tx = conn.transaction()?;
+                let folded = fold_into_later(&tx, id)?;
+                tx.commit()?;
+                Ok(folded)
+            });
+            if folded.await? {
                 continue;
             }
             let outcome = if is_held(&held, action) {
@@ -2126,7 +2164,8 @@ impl Outcome {
 
 /// Keep what became of actions the cycle carried out on their own: done,
 /// tried again later, each time later than the last, until
-/// [`MAX_ATTEMPTS`], or waiting for their calendar.
+/// [`MAX_ATTEMPTS`], or waiting for their calendar. A change of an occurrence
+/// that was changed again meanwhile goes with the later change.
 async fn settle(db: &Db, outcomes: Vec<(i64, i64, Outcome)>) -> Result<bool> {
     if outcomes.is_empty() {
         return Ok(false);
@@ -2136,6 +2175,10 @@ async fn settle(db: &Db, outcomes: Vec<(i64, i64, Outcome)>) -> Result<bool> {
         let conn = &tx;
         let mut changed = false;
         for (id, attempts, outcome) in &outcomes {
+            // Its occurrence may have been changed again while it went up.
+            if *outcome != Outcome::Done && fold_into_later(conn, *id)? {
+                continue;
+            }
             match outcome {
                 Outcome::Done => repo::actions::set_state(conn, *id, "done", None)?,
                 Outcome::Waiting(message) => {
@@ -2154,7 +2197,7 @@ async fn settle(db: &Db, outcomes: Vec<(i64, i64, Outcome)>) -> Result<bool> {
                         && let Some(raw) = row.ical_raw.as_deref()
                     {
                         // Keep the failed payload for review, not as an active
-                        // exception. A newer edit may have arrived in flight.
+                        // exception. Changes of other occurrences still wait.
                         let copy = crate::calendar::editor::without_graph_override(
                             raw,
                             &row.ical_uid,
@@ -3418,6 +3461,206 @@ mod tests {
         }
     }
 
+    /// A CalDAV server with one calendar, of account 1, and what its cycles
+    /// need.
+    struct Served {
+        _dir: tempfile::TempDir,
+        db: Db,
+        mail_db: Db,
+        server: Arc<crate::caldav::listing::tests::Server>,
+        credentials: CredentialStoreHandle,
+        tokens: TokenProvider,
+        bus: EventBus,
+    }
+
+    impl Served {
+        async fn new() -> Self {
+            use crate::caldav::listing::tests::{Server, connected, serve};
+            let dir = tempfile::tempdir().unwrap();
+            let mail_db = Db::open(&dir.path().join("mail.db")).unwrap();
+            let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
+            let server = Arc::new(Server::with(&["work"]));
+            connected(&db, &serve(server.clone()).await).await;
+            let credentials: CredentialStoreHandle = Arc::new(MemoryStore::default());
+            credentials
+                .store(1, Slot::CaldavPassword(1), "secret")
+                .unwrap();
+            let tokens = TokenProvider::new(
+                credentials.clone(),
+                Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+            );
+            Self {
+                _dir: dir,
+                db,
+                mail_db,
+                server,
+                credentials,
+                tokens,
+                bus: EventBus::new(),
+            }
+        }
+
+        fn cycle(&self) -> Cycle<'_> {
+            Cycle {
+                db: &self.db,
+                mail_db: &self.mail_db,
+                bus: &self.bus,
+                tokens: &self.tokens,
+                credentials: &self.credentials,
+                account_id: 1,
+                metered: false,
+                in_front: true,
+            }
+        }
+
+        /// Changes the second date of the series, or deletes it.
+        async fn change_date(&self, change: Option<OccurrenceChange>) {
+            let queue = move |conn: &mut rusqlite::Connection| {
+                let (event_id, starts_at): (i64, i64) = conn.query_row(
+                    "SELECT id, starts_at FROM calendar_events WHERE ical_uid = 'work@server'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                let queued = serde_json::to_value(QueuedOccurrence {
+                    event_id,
+                    occurrence: starts_at + 86_400_000,
+                    change,
+                    at: 1,
+                    schedule: false,
+                })?;
+                repo::actions::enqueue(conn, 1, OCCURRENCE_KIND, None, None, &queued, None)?;
+                assert!(keep_waiting_occurrences(conn, 1)?);
+                Ok(())
+            };
+            self.db.write(queue).await.unwrap();
+        }
+
+        /// The states of the changes of dates, oldest first.
+        async fn states(&self) -> Vec<String> {
+            let states = |conn: &mut rusqlite::Connection| {
+                Ok(conn
+                    .prepare("SELECT state FROM pending_actions WHERE kind = ?1 ORDER BY id")?
+                    .query_map([OCCURRENCE_KIND], |row| row.get(0))?
+                    .collect::<rusqlite::Result<Vec<String>>>()?)
+            };
+            self.db.read(states).await.unwrap()
+        }
+    }
+
+    /// A date changed here and changed again, or deleted, while the first
+    /// change is on its way reads as it was left last, on the server and here,
+    /// whatever became of the first one.
+    #[tokio::test]
+    async fn a_date_changed_again_while_it_goes_up_ends_as_it_was_left() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum First {
+            /// Its turn comes after the second was made.
+            Waits,
+            Refused,
+            AnswerLost,
+            /// The app is closed before its answer.
+            Closed,
+        }
+        for deleted in [false, true] {
+            for first in [
+                First::Waits,
+                First::Refused,
+                First::AnswerLost,
+                First::Closed,
+            ] {
+                let case = format!("{first:?}, then deleted: {deleted}");
+                let served = Served::new().await;
+                let (server, cycle) = (&served.server, served.cycle());
+                let mut lists = HashMap::new();
+                cycle.run(&mut lists, Check::Asked).await.unwrap();
+                let mut events = served.bus.subscribe();
+                served
+                    .change_date(Some(OccurrenceChange {
+                        summary: Some("Earlier".into()),
+                        location: Some("Room 1".into()),
+                        ..OccurrenceChange::default()
+                    }))
+                    .await;
+
+                let held = match first {
+                    First::Waits => "PROPFIND",
+                    _ => "PUT",
+                };
+                server.seen();
+                *server.holds.lock().unwrap() = Some(held);
+                if first == First::Refused {
+                    *server.refuses.lock().unwrap() = Some((500, ""));
+                }
+                *server.loses.lock().unwrap() =
+                    matches!(first, First::AnswerLost | First::Closed).then_some("PUT");
+                let again = async {
+                    while !server.seen().iter().any(|seen| seen.starts_with(held)) {
+                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                    }
+                    assert_eq!(served.states().await, ["inflight"], "{case}");
+                    let later = OccurrenceChange {
+                        summary: Some("Later".into()),
+                        ..OccurrenceChange::default()
+                    };
+                    served.change_date((!deleted).then_some(later)).await;
+                    *server.refuses.lock().unwrap() = None;
+                };
+                if first == First::Closed {
+                    tokio::select! {
+                        _ = cycle.run(&mut lists, Check::Asked) => panic!("it wasn't held"),
+                        () = again => {}
+                    }
+                    *server.holds.lock().unwrap() = None;
+                    let recover = |conn: &mut rusqlite::Connection| {
+                        repo::actions::recover_inflight(conn).map(|_| ())
+                    };
+                    served.db.write(recover).await.unwrap();
+                } else {
+                    let again = async {
+                        again.await;
+                        *server.holds.lock().unwrap() = None;
+                    };
+                    tokio::join!(cycle.run(&mut lists, Check::Asked), again)
+                        .0
+                        .unwrap();
+                }
+                for _ in 0..2 {
+                    cycle.run(&mut lists, Check::Asked).await.unwrap();
+                }
+
+                assert_eq!(served.states().await, ["cancelled", "done"], "{case}");
+                let puts = server.puts.lock().unwrap().clone();
+                let lost = matches!(first, First::AnswerLost | First::Closed);
+                assert_eq!(puts.len(), if lost { 2 } else { 1 }, "{case} {puts:?}");
+                let (here, error) = served
+                    .db
+                    .read(|conn| {
+                        // Only the series, without a conflict copy.
+                        let here: Vec<String> = conn
+                            .prepare("SELECT ical_raw FROM calendar_events")?
+                            .query_map([], |row| row.get(0))?
+                            .collect::<rusqlite::Result<_>>()?;
+                        let error = repo::caldav::list_connections(conn)?.remove(0).last_error;
+                        Ok((here, error))
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(here.len(), 1, "{case} {here:?}");
+                assert_eq!(error, None, "{case}");
+                for copy in [puts.last().unwrap(), &here[0]] {
+                    assert!(!copy.contains("Earlier"), "{case} {copy}");
+                    assert_eq!(copy.contains("EXDATE:20270802T090000Z"), deleted, "{case}");
+                    assert_eq!(copy.contains("SUMMARY:Later"), !deleted, "{case} {copy}");
+                    assert_eq!(copy.contains("LOCATION:Room 1"), !deleted, "{case} {copy}");
+                }
+                while let Ok(event) = events.try_recv() {
+                    let conflict = matches!(event, CoreEvent::CalendarConflict { .. });
+                    assert!(!conflict, "{case}");
+                }
+            }
+        }
+    }
+
     /// Changes or deletes the second date of a series, as the app does, and
     /// runs two cycles, before which the server's series changed as `there`
     /// says. Gives what went up, what became of the change, what Settings says
@@ -3427,31 +3670,8 @@ mod tests {
         title: Option<&'static str>,
         failed: bool,
     ) -> (Vec<String>, String, Option<String>, usize) {
-        use crate::caldav::listing::tests::{Server, connected, serve};
-        let dir = tempfile::tempdir().unwrap();
-        let mail_db = Db::open(&dir.path().join("mail.db")).unwrap();
-        let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
-        let server = Arc::new(Server::with(&["work"]));
-        connected(&db, &serve(server.clone()).await).await;
-        let credentials: CredentialStoreHandle = Arc::new(MemoryStore::default());
-        credentials
-            .store(1, Slot::CaldavPassword(1), "secret")
-            .unwrap();
-        let tokens = TokenProvider::new(
-            credentials.clone(),
-            Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
-        );
-        let bus = EventBus::new();
-        let cycle = Cycle {
-            db: &db,
-            mail_db: &mail_db,
-            bus: &bus,
-            tokens: &tokens,
-            credentials: &credentials,
-            account_id: 1,
-            metered: false,
-            in_front: true,
-        };
+        let served = Served::new().await;
+        let (db, server, cycle) = (&served.db, &served.server, served.cycle());
         let mut lists = HashMap::new();
         cycle.run(&mut lists, Check::Asked).await.unwrap();
         let action = db
@@ -3484,7 +3704,7 @@ mod tests {
         if let Some((from, to)) = there {
             server.rewrite(from, to);
         }
-        let mut events = bus.subscribe();
+        let mut events = served.bus.subscribe();
         for _ in 0..2 {
             cycle.run(&mut lists, Check::Asked).await.unwrap();
         }

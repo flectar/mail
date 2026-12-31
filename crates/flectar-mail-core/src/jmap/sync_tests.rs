@@ -252,6 +252,11 @@ struct MockJmap {
     /// The connection ends at the next request that calls this method, which
     /// then changes nothing.
     cut_at: Arc<std::sync::Mutex<Option<&'static str>>>,
+    /// The answers to requests that call this method are held back until a
+    /// test ends that.
+    holds: Arc<std::sync::Mutex<Option<&'static str>>>,
+    /// The answer to the next request that calls this method is lost.
+    loses: Arc<std::sync::Mutex<Option<&'static str>>>,
     /// EmailSubmission/get fails, until a test ends it.
     submissions_down: Arc<AtomicBool>,
     /// What goes wrong with every Email/set, until a test ends it.
@@ -382,6 +387,8 @@ impl Default for MockJmap {
             refuse_recipients: Arc::default(),
             broken_look: None,
             cut_at: Arc::default(),
+            holds: Arc::default(),
+            loses: Arc::default(),
             submissions_down: Arc::default(),
             trouble: Arc::default(),
             guard_scheduled: false,
@@ -617,6 +624,7 @@ impl MockJmap {
             }
             let mut status = "200 OK";
             let mut hold = Duration::ZERO;
+            let mut called = Vec::new();
             let request = !get && !upload;
             let beside = request && self.answering.fetch_add(1, Ordering::SeqCst) > 0;
             let cancelled = calls.lock().unwrap().last().is_some_and(|(method, args)| {
@@ -725,6 +733,7 @@ impl MockJmap {
                             .lock()
                             .unwrap()
                             .push((method.to_owned(), call[1].clone()));
+                        called.push(method.to_owned());
                         if let Some(delay) = self.delay.and_then(|delay| delay(method, &call[1])) {
                             hold = hold.max(delay);
                         }
@@ -771,8 +780,16 @@ impl MockJmap {
                 response
             );
             tokio::time::sleep(hold).await;
+            let asked = |method: &&str| called.iter().any(|called| called == method);
+            while self.holds.lock().unwrap().as_ref().is_some_and(asked) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
             if request {
                 self.answering.fetch_sub(1, Ordering::SeqCst);
+            }
+            let lost = self.loses.lock().unwrap().take_if(|lost| asked(lost));
+            if lost.is_some() {
+                return;
             }
             if let Some(whole) = self.slow_downloads.filter(|_| download) {
                 // Its headers come at once.
@@ -12017,6 +12034,132 @@ async fn jmap_dates_deleted_here_go_up_in_the_next_cycle() {
         assert!(owed_mail(&ctx).await.is_empty(), "{case}");
         mock.task.abort();
     }
+}
+
+/// As a CalDAV server's, a date changed again or deleted while its first
+/// change is on its way ends as it was left last, whatever became of that one.
+#[tokio::test]
+async fn jmap_dates_changed_again_while_they_go_up_end_as_they_were_left() {
+    const SECOND: i64 = 1_798_444_800_000;
+    const SET: &str = "CalendarEvent/set";
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum First {
+        /// Its turn comes after the second was made.
+        Waits,
+        Refused,
+        AnswerLost,
+        /// The app is closed before its answer.
+        Closed,
+    }
+    for second in [Some("Later"), None] {
+        for first in [
+            First::Waits,
+            First::Refused,
+            First::AnswerLost,
+            First::Closed,
+        ] {
+            let case = format!("{first:?}, then {second:?}");
+            let (_dir, ctx, _config) = fixture().await;
+            let mut event = calendar_event("e1", &["work"], "Standup");
+            event["recurrenceRule"] = json!({"@type": "RecurrenceRule", "frequency": "weekly"});
+            let (server, calendars) =
+                calendars_server(vec![writable_calendar("work", "Work", 1)], vec![event]);
+            let (holds, loses) = (server.holds.clone(), server.loses.clone());
+            let mock = server.start().await;
+            let connection = calendars_offered(&ctx, &mock).await;
+            calendar_sync(&ctx, &mock, connection).await;
+            let origin = mock.connected.client.session().api_url().to_owned();
+            let origin = origin.trim_end_matches("/api").to_owned();
+            ctx.credentials
+                .store(1, Slot::Password, "example-password")
+                .unwrap();
+            ctx.db
+                .write(move |conn| {
+                    conn.execute("UPDATE accounts SET jmap_url = ?1 WHERE id = 1", [origin])?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            let standup = event_id(&ctx, "Standup").await;
+            let mut told = ctx.bus.subscribe();
+            change_dates(&ctx, standup, &[(SECOND, Some("Earlier"))]).await;
+
+            let held = match first {
+                First::Waits => "CalendarEvent/changes",
+                _ => SET,
+            };
+            let before = mock.calls(held).len();
+            *holds.lock().unwrap() = Some(held);
+            if first == First::Refused {
+                let refused = json!({"type": "forbidden", "description": "refused"});
+                calendars.lock().unwrap().refuse = Some(refused);
+            }
+            let lost = matches!(first, First::AnswerLost | First::Closed);
+            *loses.lock().unwrap() = lost.then_some(SET);
+            let again = async {
+                while mock.calls(held).len() == before {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                assert_eq!(date_states(&ctx).await, ["inflight"], "{case}");
+                change_dates(&ctx, standup, &[(SECOND, second)]).await;
+                calendars.lock().unwrap().refuse = None;
+            };
+            if first == First::Closed {
+                tokio::select! {
+                    () = crate::caldav::task::run_cycle(&ctx) => panic!("it wasn't held"),
+                    () = again => {}
+                }
+                *holds.lock().unwrap() = None;
+                ctx.calendar_db
+                    .write(|conn| repo::actions::recover_inflight(conn).map(|_| ()))
+                    .await
+                    .unwrap();
+            } else {
+                let again = async {
+                    again.await;
+                    *holds.lock().unwrap() = None;
+                };
+                tokio::join!(crate::caldav::task::run_cycle(&ctx), again);
+            }
+            for _ in 0..2 {
+                crate::caldav::task::run_cycle(&ctx).await;
+            }
+
+            assert_eq!(date_states(&ctx).await, ["cancelled", "done"], "{case}");
+            let sets = mock.calls(SET).len();
+            assert_eq!(sets, if first == First::Waits { 1 } else { 2 }, "{case}");
+            let there = calendars.lock().unwrap().events.clone();
+            assert_eq!(there.len(), 1, "{case}");
+            let date = &there[0]["recurrenceOverrides"]["2026-12-28T09:00:00"];
+            match second {
+                Some(title) => assert_eq!(date["title"], title, "{case} {date}"),
+                None => assert_eq!(date["excluded"], true, "{case} {date}"),
+            }
+            let copy = event_row(&ctx, standup).await.ical_raw.unwrap();
+            assert!(!copy.contains("Earlier"), "{case} {copy}");
+            let shown = shown_events(&ctx).await;
+            assert_eq!(shown.len(), 1, "no conflict copy, {case} {shown:?}");
+            assert_eq!(told_in_settings(&ctx).await, None, "{case}");
+            assert!(overruled(&mut told).is_empty(), "{case}");
+            mock.task.abort();
+        }
+    }
+}
+
+/// The states of the changes of dates, oldest first.
+async fn date_states(ctx: &SyncCtx) -> Vec<String> {
+    ctx.calendar_db
+        .read(|conn| {
+            let states = conn
+                .prepare(
+                    "SELECT state FROM pending_actions WHERE kind = 'cal_occurrence' ORDER BY id",
+                )?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(states)
+        })
+        .await
+        .unwrap()
 }
 
 /// What the account's calendar task does with the dates changed here that

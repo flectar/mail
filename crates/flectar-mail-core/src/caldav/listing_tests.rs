@@ -43,6 +43,11 @@ pub(crate) struct Server {
     pub(crate) asks_to_wait: Mutex<Option<u64>>,
     /// What it answers to every change, when it takes none.
     pub(crate) refuses: Mutex<Option<(u16, &'static str)>>,
+    /// It holds back its answers to this method, where it is served, until a
+    /// test ends that.
+    pub(crate) holds: Mutex<Option<&'static str>>,
+    /// Its next answer to this method is lost, where it is served.
+    pub(crate) loses: Mutex<Option<&'static str>>,
 }
 
 impl Server {
@@ -2047,6 +2052,18 @@ pub(crate) fn serve_on(listener: tokio::net::TcpListener, server: Arc<Server>) -
             let (mut status, body) = server.answer(method, path, &sent);
             let takes = *server.takes.lock().unwrap();
             tokio::time::sleep(takes).await;
+            while server
+                .holds
+                .lock()
+                .unwrap()
+                .is_some_and(|held| held == method)
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+            let lost = (server.loses.lock().unwrap()).take_if(|lost| *lost == method);
+            if lost.is_some() {
+                continue;
+            }
             let mut wait = String::new();
             if let Some(seconds) = *server.asks_to_wait.lock().unwrap() {
                 status = 429;
