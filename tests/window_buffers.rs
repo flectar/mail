@@ -258,6 +258,11 @@ impl Shown {
                 .collect::<Vec<_>>();
             self.drawn = parts.iter().map(|(_, _, w, h)| (w * h) as usize).sum();
             let everything = (0, 0, WIDTH, HEIGHT);
+            if self.kept.begins_unseen() {
+                self.kept.drawn_unseen(parts.contains(&everything));
+                self.buffer.age = 1;
+                return;
+            }
             if self.kept.drawn(parts.contains(&everything)) {
                 parts = vec![everything];
             }
@@ -309,6 +314,17 @@ fn a_window_shown_again_has_every_pixel() {
         shown.draw(&windows[0]);
         assert_eq!(shown.drawn, 0, "the first picture is drawn once");
         assert!(shown.screen == expected());
+
+        // On X11 the window manager has it meanwhile, so the picture is not
+        // put into the window before that is done.
+        let mut mapped = Shown::new();
+        mapped.kept.draw_unseen();
+        mapped.draw(&windows[0]);
+        assert_eq!(mapped.drawn, all);
+        assert!(mapped.screen.iter().all(|pixel| *pixel == BLACK));
+        mapped.draw(&windows[0]);
+        assert_eq!(mapped.drawn, 0);
+        assert!(mapped.screen == expected());
 
         // A small change after a rest doesn't bring the whole picture back.
         shown.rest();

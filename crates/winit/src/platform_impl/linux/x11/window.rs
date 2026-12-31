@@ -1174,6 +1174,18 @@ impl UnownedWindow {
         }
     }
 
+    pub fn set_background(&self, background: Option<u32>) {
+        // A pixel takes precedence over the pixmap, so either request sets one of them only.
+        let aux = match background {
+            Some(pixel) => xproto::ChangeWindowAttributesAux::new().background_pixel(pixel),
+            None => xproto::ChangeWindowAttributesAux::new().background_pixmap(x11rb::NONE),
+        };
+        self.xconn
+            .xcb_connection()
+            .change_window_attributes(self.xwindow, &aux)
+            .expect_then_ignore_error("Failed to set the window's background");
+    }
+
     #[inline]
     pub fn is_visible(&self) -> Option<bool> {
         Some(self.shared_state_lock().visibility == Visibility::Yes)

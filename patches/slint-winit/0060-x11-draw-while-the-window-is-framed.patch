@@ -1,0 +1,203 @@
+diff --git a/crates/i-slint-backend-winit/lib.rs b/crates/i-slint-backend-winit/lib.rs
+index 0f3d11d..61ba8e6 100644
+--- a/crates/i-slint-backend-winit/lib.rs
++++ b/crates/i-slint-backend-winit/lib.rs
+@@ -106,6 +106,13 @@ mod renderer {
+             false
+         }
+ 
++        // Draws the next frame without presenting it, so that present_again() can show it. Returns
++        // false when the renderer can't.
++        #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
++        fn draw_unseen(&self) -> bool {
++            false
++        }
++
+         // The application took the window off the screen a while ago. Unlike a covered or minimized
+         // one, no window list shows its picture, and the next frame is drawn before the window is
+         // shown.
+diff --git a/crates/i-slint-backend-winit/renderer/sw.rs b/crates/i-slint-backend-winit/renderer/sw.rs
+index a181063..791835d 100644
+--- a/crates/i-slint-backend-winit/renderer/sw.rs
++++ b/crates/i-slint-backend-winit/renderer/sw.rs
+@@ -278,6 +278,7 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+ 
+         let age = target_buffer.age();
+         let kept = self.kept.borrow();
++        let unseen = kept.begins_unseen();
+         let draws_all = kept.draws_all(age);
+         if draws_all {
+             let all = logical_size_from_api(size.to_logical(window.scale_factor()));
+@@ -329,7 +330,10 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+         let everything = region.iter().any(|(pos, size)| {
+             (pos.x, pos.y) == (0, 0) && (size.width, size.height) == (width.get(), height.get())
+         });
+-        let damage = if kept.drawn(everything) {
++        let damage = if unseen {
++            kept.drawn_unseen(everything);
++            Vec::new()
++        } else if kept.drawn(everything) {
+             vec![softbuffer::Rect { x: 0, y: 0, width, height }]
+         } else {
+             region
+@@ -344,7 +348,8 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+                 })
+                 .collect::<Vec<_>>()
+         };
+-        if !damage.is_empty() {
++        // Presenting nothing of a frame nobody sees still keeps the buffer for the next one.
++        if unseen || !damage.is_empty() {
+             winit_window.pre_present_notify();
+             target_buffer
+                 .present_with_damage(&damage)
+@@ -398,6 +403,12 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+         self.surface.borrow().is_some()
+     }
+ 
++    #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
++    fn draw_unseen(&self) -> bool {
++        self.kept.borrow().draw_unseen();
++        true
++    }
++
+     #[cfg(target_os = "macos")]
+     fn hidden(&self) {
+         if let Some(presenter) = self.layer.borrow_mut().as_mut() {
+diff --git a/crates/i-slint-backend-winit/renderer/sw/kept_picture.rs b/crates/i-slint-backend-winit/renderer/sw/kept_picture.rs
+index ad3fc69..83b9255 100644
+--- a/crates/i-slint-backend-winit/renderer/sw/kept_picture.rs
++++ b/crates/i-slint-backend-winit/renderer/sw/kept_picture.rs
+@@ -10,6 +10,8 @@ pub struct KeptPicture {
+     whole: Cell<bool>,
+     /// The window doesn't show what was presented.
+     discarded: Cell<bool>,
++    /// The next frame isn't to be presented.
++    unseen: Cell<bool>,
+ }
+ 
+ impl KeptPicture {
+@@ -18,6 +20,7 @@ impl KeptPicture {
+         Self {
+             whole: Cell::new(false),
+             discarded: Cell::new(true),
++            unseen: Cell::new(false),
+         }
+     }
+ 
+@@ -26,6 +29,17 @@ impl KeptPicture {
+         self.discarded.set(true);
+     }
+ 
++    /// The next frame is drawn before the window can show it, which only happens on X11.
++    #[allow(dead_code)]
++    pub fn draw_unseen(&self) {
++        self.unseen.set(true);
++    }
++
++    /// Asked once by each frame as it begins: whether it isn't to be presented.
++    pub fn begins_unseen(&self) -> bool {
++        self.unseen.take()
++    }
++
+     /// The buffer's pages were given back. Its age stays 1, as frames that only draw what changed
+     /// still can.
+     pub fn give_back(&self) {
+@@ -48,4 +62,10 @@ impl KeptPicture {
+         }
+         self.discarded.take()
+     }
++
++    /// After a frame that isn't presented.
++    pub fn drawn_unseen(&self, everything: bool) {
++        self.drawn(everything);
++        self.discard();
++    }
+ }
+diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
+index 8e32123..94a79e6 100644
+--- a/crates/i-slint-backend-winit/winitwindowadapter.rs
++++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
+@@ -721,6 +721,10 @@ pub struct WinitWindowAdapter {
+ 
+     has_presentable_frame: Cell<bool>,
+ 
++    /// The X server fills the window with its background color, until its first frame is there.
++    #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
++    has_ground: Cell<bool>,
++
+     #[cfg(target_arch = "wasm32")]
+     virtual_keyboard_helper: RefCell<Option<super::wasm_input_helper::WasmInputHelper>>,
+ 
+@@ -816,6 +820,8 @@ impl WinitWindowAdapter {
+             pending_resize_event_after_show: Default::default(),
+             place_before_hiding: Default::default(),
+             has_presentable_frame: Default::default(),
++            #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
++            has_ground: Default::default(),
+             renderer,
+             #[cfg(target_arch = "wasm32")]
+             virtual_keyboard_helper: Default::default(),
+@@ -1319,6 +1325,14 @@ impl WinitWindowAdapter {
+         }
+         if matches!(outcome?, DrawOutcome::Success) {
+             self.has_presentable_frame.set(true);
++            // A window that grows would show it for a moment.
++            #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
++            if self.has_ground.take()
++                && let Some(window) = self.winit_window()
++            {
++                use winit::platform::x11::WindowExtX11;
++                window.set_background(None);
++            }
+         } else {
+             // Frame was skipped (e.g. surface occluded). pending_redraw was already
+             // cleared above, so re-arm it so we try again.
+@@ -2343,7 +2357,27 @@ impl WinitWindowAdapter {
+             // uninitialized VRAM on X11 (no background_pixmap). Skipped on Wayland, where
+             // rendering before the initial configure makes the compositor mis-size the window.
+             if !self.has_presentable_frame.get() && !self.shared_backend_data.is_wayland {
++                // An X11 window manager takes as long to put its frame around the window as half
++                // a picture takes to draw, so it is asked first. As it may also give the window
++                // another size, the picture waits for the `Expose` that says the window is there,
++                // which comes after the size. Until then the window has its background color.
++                #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
++                let is_mapped = matches!(visibility, WindowVisibility::ShownFirstTime)
++                    && self.renderer().draw_unseen();
++                #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
++                if is_mapped {
++                    // This asks the X server, which wouldn't answer before the window manager is
++                    // done.
++                    if self.pending_resize_event_after_show.take() {
++                        self.resize_event(winit_window.surface_size())?;
++                    }
++                    use winit::platform::x11::WindowExtX11;
++                    winit_window.set_background(self.ground());
++                    winit_window.set_visible(true);
++                }
+                 let _ = self.draw();
++                #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
++                self.has_ground.set(is_mapped);
+                 #[cfg(target_os = "macos")]
+                 if !self.has_presentable_frame.get() {
+                     *self.reveal_on_first_frame.borrow_mut() =
+@@ -2441,6 +2475,20 @@ impl WinitWindowAdapter {
+         }
+     }
+ 
++    /// The window's background color as X11 takes it.
++    #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
++    fn ground(&self) -> Option<u32> {
++        let window_item = WindowInner::from_pub(self.window()).window_item()?;
++        let color = window_item.as_pin_ref().background().color().to_argb_u8();
++        let blend = |value: u8| (value as u32 * color.alpha as u32 + 127) / 255;
++        Some(
++            (color.alpha as u32) << 24
++                | blend(color.red) << 16
++                | blend(color.green) << 8
++                | blend(color.blue),
++        )
++    }
++
+     pub(crate) fn visibility(&self) -> WindowVisibility {
+         self.shown.get()
+     }
