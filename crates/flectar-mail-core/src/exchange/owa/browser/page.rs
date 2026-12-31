@@ -2,7 +2,9 @@
 //! DevTools protocol: <https://chromedevtools.github.io/devtools-protocol/>.
 //!
 //! The browser reports the requests that match [`patterns`] and nothing else
-//! of a page. It compares them itself.
+//! that a page asks for. It compares them itself. It also says where each tab
+//! is, so this app sees the addresses and titles of the pages, but nothing that
+//! is typed into them.
 
 use super::super::{HOSTS, Session};
 use crate::error::Result;
@@ -101,6 +103,9 @@ pub(super) struct Page {
     searched: usize,
     output: VecDeque<u8>,
     last_id: u64,
+    /// The commands that the first page waits for, and its session.
+    clearing: Vec<u64>,
+    first_session: String,
     /// The command that opens the first page.
     navigation: Option<u64>,
     /// The tabs by their ids, with where each is. The user may sign in in a
@@ -122,6 +127,8 @@ impl Page {
             searched: 0,
             output: VecDeque::new(),
             last_id: 0,
+            clearing: Vec::new(),
+            first_session: String::new(),
             navigation: None,
             tabs: HashMap::new(),
             first: None,
@@ -235,7 +242,7 @@ impl Page {
                 if first {
                     self.first = target["targetId"].as_str().map(str::to_owned);
                     self.moved = Instant::now();
-                    self.open(session);
+                    self.clear(session);
                     return Some(Event::Opened);
                 }
                 None
@@ -261,6 +268,14 @@ impl Page {
                 self.tabs.remove(params["targetId"].as_str()?);
                 self.tabs.is_empty().then_some(Event::Closed)
             }
+            None if !self.clearing.is_empty() => {
+                let id = message["id"].as_u64()?;
+                self.clearing.retain(|waits| *waits != id);
+                if self.clearing.is_empty() {
+                    self.open();
+                }
+                None
+            }
             None if self.navigation.is_some() && message["id"].as_u64() == self.navigation => {
                 let error = message["result"]["errorText"].as_str()?;
                 // Another page took the place of this one.
@@ -282,22 +297,26 @@ impl Page {
         self.send(session, "Runtime.runIfWaitingForDebugger", json!({}));
     }
 
-    fn open(&mut self, session: &str) {
+    /// Readies the browser for the first page in the tab of `session`.
+    fn clear(&mut self, session: &str) {
         // A service worker kept from an earlier start sends its first request
         // before the browser can report it. The page adds it again.
         for origin in self.site.origins.clone() {
-            self.send(
+            let cleared = self.send(
                 Some(session),
                 "Storage.clearDataForOrigin",
                 json!({ "origin": origin, "storageTypes": "service_workers" }),
             );
+            self.clearing.push(cleared);
         }
-        let opened = self.send(
-            Some(session),
-            "Page.navigate",
-            json!({ "url": self.site.start }),
-        );
-        self.navigation = Some(opened);
+        self.first_session = session.to_owned();
+    }
+
+    /// Opens the first page.
+    fn open(&mut self) {
+        let session = self.first_session.clone();
+        let page = json!({ "url": self.site.start });
+        self.navigation = Some(self.send(Some(&session), "Page.navigate", page));
     }
 }
 

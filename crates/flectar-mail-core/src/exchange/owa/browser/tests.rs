@@ -169,6 +169,7 @@ async fn behave(mut stream: tokio::io::DuplexStream, does: Does, slow_to_close: 
     };
     let mut bytes = Vec::new();
     let mut reported = false;
+    let mut cleared = 0;
     loop {
         let Some(end) = bytes.iter().position(|b| *b == 0) else {
             if stream.read_buf(&mut bytes).await.unwrap_or(0) == 0 {
@@ -199,7 +200,13 @@ async fn behave(mut stream: tokio::io::DuplexStream, does: Does, slow_to_close: 
                 reported = true;
             }
             "Runtime.runIfWaitingForDebugger" => assert!(reported, "it waits for the patterns"),
+            "Storage.clearDataForOrigin" => {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                tell(&mut stream, answer(json!({}))).await;
+                cleared += 1;
+            }
             "Page.navigate" => {
+                assert_eq!(cleared, 3, "it waits for the service workers");
                 assert_eq!(message["params"]["url"], "https://outlook.office.com/mail/");
                 match &does {
                     Does::Asks(token) => {
