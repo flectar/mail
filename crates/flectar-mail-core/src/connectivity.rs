@@ -421,6 +421,7 @@ impl Core {
             crate::net::proxy::system_changed();
         }
         self.bus.emit(CoreEvent::NetworkBack);
+        self.pictures_after_return();
         self.device_sync_network(returned);
         // It may be metered again since.
         let unmetered = unmetered && !self.metered.is_metered();

@@ -358,6 +358,7 @@ pub(super) fn scanned(page: &MessagePage) -> ScannedHtml {
         path: file.path.clone(),
         len: file.len,
         address_len: file.whole_len(),
+        coming: file.coming.clone().map(crate::remote::once_here),
     };
     let files = page.files().iter();
     let files = files.map(|(address, picture)| (address.clone(), file(picture)));

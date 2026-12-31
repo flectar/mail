@@ -15,6 +15,7 @@ use std::sync::{Arc, LazyLock};
 use base64::Engine;
 
 use crate::error::{CoreError, Result};
+use crate::pictures::{Arrival, Arrived};
 use crate::{Core, MAX_INLINE_CID_BYTES_PER_IMAGE};
 
 const START: &str = "data:image/";
@@ -36,10 +37,20 @@ pub struct PictureFile {
     pub mime_type: String,
     /// How many bytes the file has. One with another length isn't it any more.
     pub len: usize,
+    /// Empty for one that is still coming, and for one that couldn't be had.
     pub path: PathBuf,
+    /// For one that isn't here yet, which has no path, and the length and the
+    /// type that its message gives it.
+    pub coming: Option<Arrival>,
 }
 
 impl PictureFile {
+    /// Whether it couldn't be had. The page keeps its place, where the reader
+    /// says so, and has another address for it than while it was coming.
+    pub(crate) fn is_lost(&self) -> bool {
+        self.coming.is_none() && self.path.as_os_str().is_empty()
+    }
+
     /// How long the address is that holds the picture itself.
     pub fn whole_len(&self) -> usize {
         let encoded = base64::encoded_len(self.len, true).unwrap_or(usize::MAX);
@@ -48,20 +59,28 @@ impl PictureFile {
 
     /// The address for it in a page. It is another one for another file, so that
     /// the reader takes the page with a file that was fetched again for a new one.
-    fn short_address(&self) -> String {
-        let number = KEY.hash_one((self.attachment_id, &self.path, self.len, &self.mime_type));
+    pub(crate) fn short_address(&self) -> String {
+        let file = (&self.path, self.len, &self.mime_type);
+        let number = KEY.hash_one((self.attachment_id, file, self.is_lost()));
         format!(
             "data:{};picture={number:016x}-{:x},",
             self.mime_type, self.len
         )
     }
+}
 
-    fn write_whole(&self, page: &mut String, bytes: &[u8]) {
-        page.push_str("data:");
-        page.push_str(&self.mime_type);
-        page.push_str(";base64,");
-        base64::engine::general_purpose::STANDARD.encode_string(bytes, page);
-    }
+/// Writes the address that holds the picture `bytes` itself.
+fn write_whole(page: &mut String, mime_type: &str, bytes: &[u8]) {
+    page.push_str("data:");
+    page.push_str(mime_type);
+    page.push_str(";base64,");
+    base64::engine::general_purpose::STANDARD.encode_string(bytes, page);
+}
+
+/// Writes how the message itself names a picture.
+fn write_name(page: &mut String, file: &PictureFile) {
+    page.push_str("cid:");
+    page.push_str(&file.content_id);
 }
 
 /// The files of a page's pictures, by the short addresses in it. Only the core
@@ -103,7 +122,8 @@ impl MessagePage {
         &self.files
     }
 
-    /// How many bytes [`Core::whole_page`] has.
+    /// How many bytes [`Core::whole_page`] has, by what the message says of the
+    /// pictures that were still coming.
     pub fn whole_len(&self) -> usize {
         self.whole_len
     }
@@ -112,18 +132,19 @@ impl MessagePage {
     /// had.
     pub fn without_pictures(&self) -> String {
         let mut page = String::with_capacity(self.short.len());
-        self.write(&mut page, |page, _, file| {
-            page.push_str("cid:");
-            page.push_str(&file.content_id);
-        });
+        self.write(&mut page, |page, _, file| write_name(page, file));
         page
     }
 
-    /// The page with its pictures in it, read from `bytes` by their addresses.
-    fn filled(&self, bytes: &HashMap<String, Vec<u8>>) -> String {
+    /// The page with its pictures in it, each a type and bytes in `pictures` by
+    /// its address. One that isn't there is named as in the message.
+    fn filled(&self, pictures: &HashMap<String, (String, Vec<u8>)>) -> String {
         let mut page = String::with_capacity(self.whole_len);
         self.write(&mut page, |page, address, file| {
-            file.write_whole(page, &bytes[address]);
+            match pictures.get(address) {
+                Some((mime_type, bytes)) => write_whole(page, mime_type, bytes),
+                None => write_name(page, file),
+            }
         });
         page
     }
@@ -192,10 +213,11 @@ pub(crate) async fn look(
 }
 
 /// `html` with short addresses for `files`, the attachments that its addresses
-/// stand for and the files by those. With `mark`, each image names its attachment.
+/// stand for and the files by those. One that pages have an address for already
+/// comes with that. With `mark`, each image names its attachment.
 pub(crate) async fn with_files(
     html: String,
-    files: Vec<PictureFile>,
+    files: Vec<(PictureFile, Option<String>)>,
     mark: bool,
 ) -> (String, HashSet<i64>, PictureFiles) {
     let html = Arc::new(html);
@@ -203,29 +225,36 @@ pub(crate) async fn with_files(
     let made = tokio::task::spawn_blocking(move || {
         // Of files that share a Content-ID the last one is shown.
         let mut by_id = HashMap::new();
-        for file in files {
-            by_id.insert(file.content_id.clone(), file);
+        for (file, address) in files {
+            by_id.insert(file.content_id.clone(), (file, address));
         }
         let mut files: Vec<_> = by_id.into_values().collect();
-        files.sort_by_key(|file| file.attachment_id);
+        files.sort_by_key(|(file, _)| file.attachment_id);
         let mut addresses = HashMap::with_capacity(files.len());
         let mut by_address: HashMap<String, PictureFile> = HashMap::with_capacity(files.len());
-        for file in files {
+        for (file, address) in files {
             // A long conversation has the same logo many times, which the
             // reader then decodes and holds once.
-            let same = by_address
-                .iter()
-                .find(|(_, other)| {
+            let same = || {
+                let same = by_address.iter().find(|(_, other)| {
                     (other.len, &other.mime_type) == (file.len, &file.mime_type)
                         && same_bytes(&other.path, &file.path).unwrap_or(false)
-                })
-                .map(|(address, _)| address.clone());
-            let address = same.unwrap_or_else(|| file.short_address());
+                });
+                same.map(|(address, _)| address.clone())
+            };
+            let address = address
+                .or_else(same)
+                .unwrap_or_else(|| file.short_address());
             let named = (address.clone(), file.attachment_id);
             addresses.insert(file.content_id.clone(), named);
             by_address.entry(address).or_insert(file);
         }
-        let (html, shown) = crate::mime::rewrite_cid_src_with_addresses(&read, &addresses, mark);
+        let (html, mut shown) =
+            crate::mime::rewrite_cid_src_with_addresses(&read, &addresses, mark);
+        // Those are still listed as files.
+        for file in by_address.values().filter(|file| file.is_lost()) {
+            shown.remove(&file.attachment_id);
+        }
         (html, shown, Arc::new(by_address))
     });
     made.await.unwrap_or_else(|_| {
@@ -256,36 +285,50 @@ fn same_bytes(one: &Path, other: &Path) -> io::Result<bool> {
 
 impl Core {
     /// `page` with its pictures in it, byte for byte as [`Core::get_body`] gives
-    /// it. A file that is gone, or is another one by now, is fetched again. An
-    /// error when that fails, as nothing would tell that a picture is missing.
+    /// it, once those that are still coming are here. A file that is gone, or is
+    /// another one by now, is fetched again. An error when that fails, as nothing would tell that a picture is missing.
+    /// One that the page shows as lost is left out.
     pub async fn whole_page(&self, page: &MessagePage) -> Result<Arc<str>> {
         if page.files.is_empty() {
             return Ok(Arc::clone(&page.short));
         }
-        let mut bytes = HashMap::with_capacity(page.files.len());
-        for (address, file) in page.files.iter() {
-            bytes.insert(address.clone(), self.picture_bytes(file).await?);
+        let mut pictures = HashMap::with_capacity(page.files.len());
+        for (address, file) in page.files.iter().filter(|(_, file)| !file.is_lost()) {
+            pictures.insert(address.clone(), self.whole_picture(file).await?);
         }
         let page = page.clone();
         // Encoding large pictures takes the processor for a while.
-        tokio::task::spawn_blocking(move || page.filled(&bytes).into())
+        tokio::task::spawn_blocking(move || page.filled(&pictures).into())
             .await
             .map_err(|error| CoreError::Other(error.to_string()))
     }
 
-    async fn picture_bytes(&self, file: &PictureFile) -> Result<Vec<u8>> {
+    /// The type of a page's picture, and its bytes.
+    async fn whole_picture(&self, file: &PictureFile) -> Result<(String, Vec<u8>)> {
+        let missing = || CoreError::NotFound("a picture of the message".into());
+        let Arrived {
+            path,
+            len,
+            mime_type,
+        } = match &file.coming {
+            Some(coming) => coming.clone().wait().await.ok_or_else(missing)?,
+            None => Arrived {
+                path: file.path.clone(),
+                len: file.len,
+                mime_type: file.mime_type.clone(),
+            },
+        };
         let read = async |path: &Path| {
             let bytes =
                 crate::file_io::read(path, MAX_INLINE_CID_BYTES_PER_IMAGE, "inline image").await;
-            bytes.ok().filter(|bytes| bytes.len() == file.len)
+            bytes.ok().filter(|bytes| bytes.len() == len)
         };
-        if let Some(bytes) = read(&file.path).await {
-            return Ok(bytes);
+        if let Some(bytes) = read(&path).await {
+            return Ok((mime_type, bytes));
         }
         let path = PathBuf::from(self.get_attachment(file.attachment_id).await?);
-        read(&path)
-            .await
-            .ok_or_else(|| CoreError::NotFound("a picture of the message".into()))
+        let bytes = read(&path).await.ok_or_else(missing)?;
+        Ok((mime_type, bytes))
     }
 }
 
@@ -303,6 +346,7 @@ mod tests {
             mime_type: "image/png".into(),
             len: bytes.len(),
             path,
+            coming: None,
         }
     }
 

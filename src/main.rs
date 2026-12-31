@@ -8068,7 +8068,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = retry_app.upgrade() else {
             return;
         };
-        retry_state.borrow().email_renderer.borrow_mut().loaded_key = None;
+        let state = retry_state.borrow();
+        state.email_renderer.borrow_mut().loaded_key = None;
+        let thread_id = selected_row(&state).and_then(|row| row.thread_id);
+        if let (Some(core), Some(thread_id)) = (&state.core, thread_id) {
+            core.ask_for_pictures_again(thread_id);
+        }
+        drop(state);
         if let Err(error) = render_current(&app, &retry_state, &retry_runtime) {
             app.set_render_status(UiMessage::detail(
                 "Could not load message images: {}",
