@@ -624,8 +624,8 @@ Needs patch 0025 of `patches/winit`.
 `0063-windows-open-maximized.patch` does the same on Windows. winit shows a window
 that is made maximized at once, before its first picture and before it has the
 place it is restored to. The window is made without that state and keeps hidden
-until its place is right and the first picture is drawn at the size of the work
-area. Then it shows maximized in one step. Needs patch 0026 of `patches/winit`.
+until its place is right and the first picture is drawn at the size it gets, the
+work area less a caption if it has one. Then it shows maximized in one step. Needs patch 0026 of `patches/winit`.
 
 `0064-windows-frame-a-window-made-hidden.patch` gives the size that patch 0007 sets
 to a window that the event loop made while the application kept it hidden, as at a
