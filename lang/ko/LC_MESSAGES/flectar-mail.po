@@ -5440,6 +5440,19 @@ msgstr ""
 "서버에 남습니다."
 
 #: ui/calendars.slint
+#, fuzzy
+#| msgid ""
+#| "The calendars on this account's server. New events go to the default one, "
+#| "and events only in calendars that don't sync stay on the server."
+msgid ""
+"The calendars on this account's server, and those other people share with "
+"it. New events go to the default one, and events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+"이 계정 서버의 캘린더입니다. 새 일정은 기본 캘린더에 저장되며, 동기화하지 않"
+"는 캘린더에만 있는 일정은 서버에 남습니다."
+
+#: ui/calendars.slint
 msgid ""
 "The calendars on this account's server. New events go to the default one, "
 "and events only in calendars that don't sync stay on the server."
@@ -5698,7 +5711,8 @@ msgstr "Outlook 캘린더 연결"
 msgid "Add CalDAV calendar"
 msgstr "CalDAV 캘린더 추가"
 
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
+#: ui/components/account-calendars.slint ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Invitations for events you create here are sent from {}."
 msgstr "여기서 만든 일정의 초대는 {} 주소로 보냅니다."
 
@@ -7112,6 +7126,12 @@ msgid ""
 msgstr ""
 "아직 캘린더가 없습니다. 설정에서 Google 캘린더, Outlook 또는 CalDAV 서버를 연"
 "결하십시오."
+
+#: ui/components/calendar.slint
+#, fuzzy
+#| msgid "Read by {}"
+msgid "Shared by {}"
+msgstr "{} 님이 읽었습니다"
 
 #: ui/components/calendar.slint
 msgid "Read only"
@@ -15287,10 +15307,6 @@ msgstr "CardDAV 설정"
 msgid "https://contacts.example.com/"
 msgstr "https://contacts.example.com/"
 
-#: ui/dialogs/settings-dialog.slint
-msgid "Edit mail account"
-msgstr "메일 계정 편집"
-
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Connect a mail account"
 msgstr "메일 계정 연결"
@@ -19281,6 +19297,9 @@ msgstr "다른 앱의 사진, 파일, 링크를 새 메일로 보낼 수 있습�
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "이전 크기로 복원"
+
+#~ msgid "Edit mail account"
+#~ msgstr "메일 계정 편집"
 
 #~ msgid "OAuth app credentials"
 #~ msgstr "OAuth 앱 인증 정보"

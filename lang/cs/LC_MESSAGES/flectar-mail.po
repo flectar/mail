@@ -5637,6 +5637,20 @@ msgstr ""
 "kalendářích, které se nesynchronizují, zůstávají pouze na serveru."
 
 #: ui/calendars.slint
+#, fuzzy
+#| msgid ""
+#| "The calendars on this account's server. New events go to the default one, "
+#| "and events only in calendars that don't sync stay on the server."
+msgid ""
+"The calendars on this account's server, and those other people share with "
+"it. New events go to the default one, and events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+"Kalendáře na serveru tohoto účtu. Nové události se ukládají do výchozího "
+"kalendáře a události v kalendářích, které se nesynchronizují, zůstávají "
+"pouze na serveru."
+
+#: ui/calendars.slint
 msgid ""
 "The calendars on this account's server. New events go to the default one, "
 "and events only in calendars that don't sync stay on the server."
@@ -5900,7 +5914,8 @@ msgstr "Připojit Kalendář Outlook"
 msgid "Add CalDAV calendar"
 msgstr "Přidat kalendář CalDAV"
 
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
+#: ui/components/account-calendars.slint ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Invitations for events you create here are sent from {}."
 msgstr "Pozvánky na události vytvořené zde se odesílají z {}."
 
@@ -7344,6 +7359,12 @@ msgid ""
 msgstr ""
 "Zatím žádné kalendáře. V Nastavení připojte Kalendář Google, Outlook nebo "
 "libovolný server CalDAV."
+
+#: ui/components/calendar.slint
+#, fuzzy
+#| msgid "Read by {}"
+msgid "Shared by {}"
+msgstr "Přečteno uživatelem {}"
 
 #: ui/components/calendar.slint
 msgid "Read only"
@@ -15734,10 +15755,6 @@ msgstr "Nastavení CardDAV"
 msgid "https://contacts.example.com/"
 msgstr "https://contacts.example.com/"
 
-#: ui/dialogs/settings-dialog.slint
-msgid "Edit mail account"
-msgstr "Upravit poštovní účet"
-
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Connect a mail account"
 msgstr "Připojit poštovní účet"
@@ -19829,6 +19846,9 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Obnovit"
+
+#~ msgid "Edit mail account"
+#~ msgstr "Upravit poštovní účet"
 
 #~ msgid "OAuth app credentials"
 #~ msgstr "Přihlašovací údaje aplikace OAuth"

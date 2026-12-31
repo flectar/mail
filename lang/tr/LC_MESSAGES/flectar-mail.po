@@ -5521,6 +5521,19 @@ msgstr ""
 "etkinlikler sunucuda kalır."
 
 #: ui/calendars.slint
+#, fuzzy
+#| msgid ""
+#| "The calendars on this account's server. New events go to the default one, "
+#| "and events only in calendars that don't sync stay on the server."
+msgid ""
+"The calendars on this account's server, and those other people share with "
+"it. New events go to the default one, and events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+"Bu hesabın sunucusundaki takvimler. Yeni etkinlikler varsayılan takvime "
+"gider; yalnızca eşitlenmeyen takvimlerdeki etkinlikler sunucuda kalır."
+
+#: ui/calendars.slint
 msgid ""
 "The calendars on this account's server. New events go to the default one, "
 "and events only in calendars that don't sync stay on the server."
@@ -5780,7 +5793,8 @@ msgstr "Outlook takvimini bağla"
 msgid "Add CalDAV calendar"
 msgstr "CalDAV takvimi ekle"
 
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
+#: ui/components/account-calendars.slint ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Invitations for events you create here are sent from {}."
 msgstr ""
 "Burada oluşturduğun etkinliklerin davetiyeleri {} adresinden gönderilir."
@@ -7219,6 +7233,12 @@ msgid ""
 msgstr ""
 "Henüz takvim yok. Ayarlar'da Google Takvim, Outlook veya herhangi bir CalDAV "
 "sunucusunu bağla."
+
+#: ui/components/calendar.slint
+#, fuzzy
+#| msgid "Read by {}"
+msgid "Shared by {}"
+msgstr "{} tarafından okundu"
 
 #: ui/components/calendar.slint
 msgid "Read only"
@@ -15531,10 +15551,6 @@ msgstr "CardDAV ayarları"
 msgid "https://contacts.example.com/"
 msgstr "https://kisiler.ornek.com/"
 
-#: ui/dialogs/settings-dialog.slint
-msgid "Edit mail account"
-msgstr "E-posta hesabını düzenle"
-
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Connect a mail account"
 msgstr "E-posta hesabı bağla"
@@ -19582,6 +19598,9 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Önceki boyuta getir"
+
+#~ msgid "Edit mail account"
+#~ msgstr "E-posta hesabını düzenle"
 
 #~ msgid "OAuth app credentials"
 #~ msgstr "OAuth uygulama kimlik bilgileri"

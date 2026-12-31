@@ -5333,6 +5333,19 @@ msgid ""
 msgstr "與此信箱一併共用的行事曆。僅存在於未同步行事曆中的活動會留在伺服器上。"
 
 #: ui/calendars.slint
+#, fuzzy
+#| msgid ""
+#| "The calendars on this account's server. New events go to the default one, "
+#| "and events only in calendars that don't sync stay on the server."
+msgid ""
+"The calendars on this account's server, and those other people share with "
+"it. New events go to the default one, and events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+"此帳號伺服器上的行事曆。新活動會新增到預設行事曆中，而僅存在於未同步行事曆中"
+"的活動會保留在伺服器上。"
+
+#: ui/calendars.slint
 msgid ""
 "The calendars on this account's server. New events go to the default one, "
 "and events only in calendars that don't sync stay on the server."
@@ -5586,7 +5599,8 @@ msgstr "連線 Outlook 行事曆"
 msgid "Add CalDAV calendar"
 msgstr "新增 CalDAV 行事曆"
 
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
+#: ui/components/account-calendars.slint ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Invitations for events you create here are sent from {}."
 msgstr "您在此建立的活動邀請將由 {} 寄出。"
 
@@ -6955,6 +6969,12 @@ msgid ""
 "Settings."
 msgstr ""
 "尚無行事曆。請在設定中連線 Google 行事曆、Outlook 或任何 CalDAV 伺服器。"
+
+#: ui/components/calendar.slint
+#, fuzzy
+#| msgid "Read by {}"
+msgid "Shared by {}"
+msgstr "已由 {} 讀取"
 
 #: ui/components/calendar.slint
 msgid "Read only"
@@ -14973,10 +14993,6 @@ msgstr "CardDAV 設定"
 msgid "https://contacts.example.com/"
 msgstr "https://contacts.example.com/"
 
-#: ui/dialogs/settings-dialog.slint
-msgid "Edit mail account"
-msgstr "編輯郵件帳號"
-
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Connect a mail account"
 msgstr "連接郵件帳號"
@@ -18868,6 +18884,9 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "還原"
+
+#~ msgid "Edit mail account"
+#~ msgstr "編輯郵件帳號"
 
 #~ msgid "OAuth app credentials"
 #~ msgstr "OAuth 應用程式認證資訊"

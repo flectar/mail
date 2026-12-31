@@ -5622,6 +5622,20 @@ msgstr ""
 "которые есть только в календарях без синхронизации, остаются на сервере."
 
 #: ui/calendars.slint
+#, fuzzy
+#| msgid ""
+#| "The calendars on this account's server. New events go to the default one, "
+#| "and events only in calendars that don't sync stay on the server."
+msgid ""
+"The calendars on this account's server, and those other people share with "
+"it. New events go to the default one, and events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+"Календари на сервере этой учётной записи. Новые события попадают в календарь "
+"по умолчанию, а события, которые есть только в несинхронизируемых "
+"календарях, остаются на сервере."
+
+#: ui/calendars.slint
 msgid ""
 "The calendars on this account's server. New events go to the default one, "
 "and events only in calendars that don't sync stay on the server."
@@ -5883,7 +5897,8 @@ msgstr "Подключить календарь Outlook"
 msgid "Add CalDAV calendar"
 msgstr "Добавить календарь CalDAV"
 
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
+#: ui/components/account-calendars.slint ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Invitations for events you create here are sent from {}."
 msgstr "Приглашения на созданные здесь события отправляются с адреса {}."
 
@@ -7335,6 +7350,12 @@ msgid ""
 msgstr ""
 "Календарей пока нет. Подключите Google Календарь, Outlook или любой сервер "
 "CalDAV в настройках."
+
+#: ui/components/calendar.slint
+#, fuzzy
+#| msgid "Read by {}"
+msgid "Shared by {}"
+msgstr "{} прочитал(а)"
 
 #: ui/components/calendar.slint
 msgid "Read only"
@@ -15760,10 +15781,6 @@ msgstr "Настройки CardDAV"
 msgid "https://contacts.example.com/"
 msgstr "https://contacts.example.com/"
 
-#: ui/dialogs/settings-dialog.slint
-msgid "Edit mail account"
-msgstr "Изменить почтовую учётную запись"
-
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Connect a mail account"
 msgstr "Подключить почтовую учётную запись"
@@ -19888,6 +19905,9 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Восстановить"
+
+#~ msgid "Edit mail account"
+#~ msgstr "Изменить почтовую учётную запись"
 
 #~ msgid "OAuth app credentials"
 #~ msgstr "Ключи приложения OAuth"

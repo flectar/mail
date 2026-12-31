@@ -5610,6 +5610,20 @@ msgstr ""
 "calendarios que no se sincronizan se quedan en el servidor."
 
 #: ui/calendars.slint
+#, fuzzy
+#| msgid ""
+#| "The calendars on this account's server. New events go to the default one, "
+#| "and events only in calendars that don't sync stay on the server."
+msgid ""
+"The calendars on this account's server, and those other people share with "
+"it. New events go to the default one, and events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+"Los calendarios del servidor de esta cuenta. Los eventos nuevos van al "
+"predeterminado, y los que solo están en calendarios que no se sincronizan se "
+"quedan en el servidor."
+
+#: ui/calendars.slint
 msgid ""
 "The calendars on this account's server. New events go to the default one, "
 "and events only in calendars that don't sync stay on the server."
@@ -5871,7 +5885,8 @@ msgstr "Conectar calendario de Outlook"
 msgid "Add CalDAV calendar"
 msgstr "Añadir calendario CalDAV"
 
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
+#: ui/components/account-calendars.slint ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Invitations for events you create here are sent from {}."
 msgstr "Las invitaciones a los eventos que crees aquí se envían desde {}."
 
@@ -7324,6 +7339,12 @@ msgid ""
 msgstr ""
 "Aún no hay calendarios. Conecta Google Calendar, Outlook o cualquier "
 "servidor CalDAV en Ajustes."
+
+#: ui/components/calendar.slint
+#, fuzzy
+#| msgid "Read by {}"
+msgid "Shared by {}"
+msgstr "Leído por {}"
 
 #: ui/components/calendar.slint
 msgid "Read only"
@@ -15731,10 +15752,6 @@ msgstr "Configuración de CardDAV"
 msgid "https://contacts.example.com/"
 msgstr "https://contacts.example.com/"
 
-#: ui/dialogs/settings-dialog.slint
-msgid "Edit mail account"
-msgstr "Editar cuenta de correo"
-
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Connect a mail account"
 msgstr "Conectar una cuenta de correo"
@@ -19822,6 +19839,9 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Restaurar"
+
+#~ msgid "Edit mail account"
+#~ msgstr "Editar cuenta de correo"
 
 #~ msgid "OAuth app credentials"
 #~ msgstr "Credenciales de la aplicación OAuth"

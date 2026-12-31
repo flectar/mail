@@ -5540,6 +5540,20 @@ msgstr ""
 "findes i kalendere, som ikke synkroniseres, bliver på serveren."
 
 #: ui/calendars.slint
+#, fuzzy
+#| msgid ""
+#| "The calendars on this account's server. New events go to the default one, "
+#| "and events only in calendars that don't sync stay on the server."
+msgid ""
+"The calendars on this account's server, and those other people share with "
+"it. New events go to the default one, and events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+"Kalenderne på denne kontos server. Nye begivenheder gemmes i "
+"standardkalenderen, og begivenheder, der kun findes i kalendere, som ikke "
+"synkroniseres, bliver på serveren."
+
+#: ui/calendars.slint
 msgid ""
 "The calendars on this account's server. New events go to the default one, "
 "and events only in calendars that don't sync stay on the server."
@@ -5800,7 +5814,8 @@ msgstr "Forbind Outlook-kalender"
 msgid "Add CalDAV calendar"
 msgstr "Tilføj CalDAV-kalender"
 
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
+#: ui/components/account-calendars.slint ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Invitations for events you create here are sent from {}."
 msgstr "Invitationer til begivenheder, du opretter her, sendes fra {}."
 
@@ -7233,6 +7248,12 @@ msgid ""
 msgstr ""
 "Ingen kalendere endnu. Forbind Google Kalender, Outlook eller enhver CalDAV-"
 "server under Indstillinger."
+
+#: ui/components/calendar.slint
+#, fuzzy
+#| msgid "Read by {}"
+msgid "Shared by {}"
+msgstr "Læst af {}"
 
 #: ui/components/calendar.slint
 msgid "Read only"
@@ -15540,10 +15561,6 @@ msgstr "CardDAV-indstillinger"
 msgid "https://contacts.example.com/"
 msgstr "https://contacts.example.com/"
 
-#: ui/dialogs/settings-dialog.slint
-msgid "Edit mail account"
-msgstr "Redigér mailkonto"
-
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Connect a mail account"
 msgstr "Forbind en mailkonto"
@@ -19602,6 +19619,9 @@ msgstr "Send fotos, filer og links fra andre apps som en ny besked."
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Gendan"
+
+#~ msgid "Edit mail account"
+#~ msgstr "Redigér mailkonto"
 
 #~ msgid "OAuth app credentials"
 #~ msgstr "OAuth-appoplysninger"
