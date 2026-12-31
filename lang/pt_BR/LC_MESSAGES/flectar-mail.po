@@ -3504,10 +3504,8 @@ msgid "This can no longer be undone."
 msgstr "Não é mais possível desfazer esta ação."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "The app was closed before the server answered."
 msgid "The mail wasn't moved, because the folder was deleted."
-msgstr "O aplicativo foi fechado antes que o servidor respondesse."
+msgstr "O e-mail não foi movido porque a pasta foi excluída."
 
 #: ui/app.slint
 msgid "Could not undo. The mail was moved or deleted in the meantime."
@@ -3694,11 +3692,10 @@ msgid "Could not rename folder: {}"
 msgstr "Não foi possível renomear a pasta: {}"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Microsoft is limiting requests. Try again later."
 msgid "Mail is still being moved out of this folder. Try again later."
 msgstr ""
-"A Microsoft está limitando as solicitações. Tente novamente mais tarde."
+"Ainda há e-mails sendo movidos para fora desta pasta. Tente novamente mais "
+"tarde."
 
 #: ui/app.slint
 msgid "Could not delete folder: {}"
@@ -6309,16 +6306,13 @@ msgstr ""
 "permitem que os destinatários verifiquem quem assinou uma mensagem."
 
 #: ui/components/account-mail-preferences.slint
-#, fuzzy
-#| msgid ""
-#| "Uses installed GnuPG 2.x and its secure key storage. Passphrases are "
-#| "entered in GnuPG's unlock dialog."
 msgid ""
 "Uses installed GnuPG 2.x and its secure key storage. GnuPG asks for a key's "
 "passphrase when the key is first used, not when you import it."
 msgstr ""
-"Usa o GnuPG 2.x instalado e seu armazenamento seguro de chaves. As frases "
-"secretas são inseridas na janela de desbloqueio do GnuPG."
+"Usa o GnuPG 2.x instalado e seu armazenamento seguro de chaves. O GnuPG pede "
+"a frase secreta de uma chave quando ela é usada pela primeira vez, não "
+"quando você a importa."
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
@@ -11793,6 +11787,8 @@ msgid ""
 "Not everything could be looked through, so some mail may be missing. Keep "
 "the original, and import a missing folder on its own."
 msgstr ""
+"Não foi possível examinar tudo, então alguns e-mails podem estar faltando. "
+"Guarde o original e importe separadamente a pasta que faltar."
 
 #: ui/dialogs/import-dialog.slint
 msgid "No valid email address was found."
@@ -12031,6 +12027,8 @@ msgid ""
 "No mail was found, but not everything here could be looked through. Choose "
 "the folder or file the mail is in."
 msgstr ""
+"Nenhum e-mail foi encontrado, mas não foi possível examinar tudo aqui. "
+"Escolha a pasta ou o arquivo em que os e-mails estão."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -12147,6 +12145,8 @@ msgid ""
 "Not everything here could be looked through, so some mail may be missing. If "
 "a folder isn't listed, import it on its own afterwards."
 msgstr ""
+"Não foi possível examinar tudo aqui, então alguns e-mails podem estar "
+"faltando. Se uma pasta não estiver na lista, importe-a depois separadamente."
 
 #. after the messages being stored.
 #: ui/dialogs/import-dialog.slint
@@ -15483,7 +15483,7 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "What's new"
-msgstr ""
+msgstr "Novidades"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Updates"
@@ -16666,16 +16666,12 @@ msgid "Keep them"
 msgstr "Mantê-los"
 
 #: ui/dialogs/whats-new-dialog.slint
-#, fuzzy
-#| msgid "Created in Flectar Mail"
 msgid "What's new in Flectar Mail"
-msgstr "Criado no Flectar Mail"
+msgstr "Novidades do Flectar Mail"
 
 #: ui/dialogs/whats-new-dialog.slint
-#, fuzzy
-#| msgid "All messages"
 msgid "All changes"
-msgstr "Todas as mensagens"
+msgstr "Todas as alterações"
 
 #: ui/dialogs/when-dialog.slint
 msgid "Later today"
@@ -19665,7 +19661,7 @@ msgstr ""
 
 #: ui/whats-new.slint
 msgid "What you write is kept"
-msgstr ""
+msgstr "O que você escreve não se perde"
 
 #. Drafts is the folder, by the name it has in the sidebar.
 #: ui/whats-new.slint
@@ -19673,72 +19669,67 @@ msgid ""
 "Messages are saved while you write. After a crash or a power outage they're "
 "waiting in Drafts."
 msgstr ""
+"As mensagens são salvas enquanto você escreve. Depois de uma falha ou queda "
+"de energia, elas estarão em Rascunhos."
 
 #: ui/whats-new.slint
-#, fuzzy
-#| msgid "Removed from your calendar."
 msgid "More in your calendar"
-msgstr "Removido do seu calendário."
+msgstr "Mais no seu calendário"
 
 #: ui/whats-new.slint
 msgid ""
 "Subscribe to public holidays or a team's games, and give each calendar its "
 "own color."
 msgstr ""
+"Assine feriados ou os jogos de um time e dê a cada calendário sua própria "
+"cor."
 
 #: ui/whats-new.slint
-#, fuzzy
-#| msgid "Listed folders"
 msgid "Favorite folders"
-msgstr "Pastas listadas"
+msgstr "Pastas favoritas"
 
 #: ui/whats-new.slint
 msgid "Keep the folders you use most at the top of the sidebar."
-msgstr ""
+msgstr "Mantenha as pastas que você mais usa no topo da barra lateral."
 
 #. A heading. The menu says "Ignore conversation".
 #: ui/whats-new.slint
-#, fuzzy
-#| msgid "Ignore conversation"
 msgid "Ignore a conversation"
-msgstr "Ignorar conversa"
+msgstr "Ignorar uma conversa"
 
 #. "Its" is the conversation of the heading above.
 #: ui/whats-new.slint
 msgid "Its new messages arrive without a notification."
-msgstr ""
+msgstr "As novas mensagens dela chegam sem notificação."
 
 #: ui/whats-new.slint
-#, fuzzy
-#| msgid "Find and replace"
 msgid "Undo in more places"
-msgstr "Localizar e substituir"
+msgstr "Desfazer em mais lugares"
 
 #. Archive and Spam are the folders, as the sidebar names them.
 #: ui/whats-new.slint
 msgid "Take back a change of labels, or a move out of Archive or Spam."
 msgstr ""
+"Desfaça uma alteração de marcadores ou uma movimentação para fora de Arquivo "
+"ou Spam."
 
 #: ui/whats-new.slint
-#, fuzzy
-#| msgid "The mail database is damaged"
 msgid "The mail list as a table"
-msgstr "O banco de dados de e-mails está danificado"
+msgstr "A lista de mensagens como tabela"
 
 #: ui/whats-new.slint
 msgid "Choose the columns you want to see, and move or widen them."
-msgstr ""
+msgstr "Escolha as colunas que quer ver e mova ou alargue cada uma."
 
 #. A heading. Android lists the app when something is shared.
 #: ui/whats-new.slint
-#, fuzzy
-#| msgid "Show Flectar Mail"
 msgid "Share to Flectar Mail"
-msgstr "Exibir Flectar Mail"
+msgstr "Compartilhar com o Flectar Mail"
 
 #: ui/whats-new.slint
 msgid "Send photos, files and links from other apps as a new message."
 msgstr ""
+"Envie fotos, arquivos e links de outros aplicativos em uma nova mensagem."
 
 #: ui/window-chrome.slint
 msgid "Restore"

@@ -3461,10 +3461,8 @@ msgid "This can no longer be undone."
 msgstr "Bu artık geri alınamaz."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "The app was closed before the server answered."
 msgid "The mail wasn't moved, because the folder was deleted."
-msgstr "Sunucu yanıt vermeden önce uygulama kapatıldı."
+msgstr "Klasör silindiği için posta taşınmadı."
 
 #: ui/app.slint
 msgid "Could not undo. The mail was moved or deleted in the meantime."
@@ -3649,10 +3647,8 @@ msgid "Could not rename folder: {}"
 msgstr "Klasör yeniden adlandırılamadı: {}"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Microsoft is limiting requests. Try again later."
 msgid "Mail is still being moved out of this folder. Try again later."
-msgstr "Microsoft istekleri sınırlıyor. Daha sonra yeniden dene."
+msgstr "Bu klasörden hâlâ e-posta taşınıyor. Daha sonra yeniden dene."
 
 #: ui/app.slint
 msgid "Could not delete folder: {}"
@@ -6228,16 +6224,13 @@ msgstr ""
 "iletiyi kimin imzaladığını denetlemesini sağlar."
 
 #: ui/components/account-mail-preferences.slint
-#, fuzzy
-#| msgid ""
-#| "Uses installed GnuPG 2.x and its secure key storage. Passphrases are "
-#| "entered in GnuPG's unlock dialog."
 msgid ""
 "Uses installed GnuPG 2.x and its secure key storage. GnuPG asks for a key's "
 "passphrase when the key is first used, not when you import it."
 msgstr ""
-"Yüklü GnuPG 2.x'i ve onun güvenli anahtar deposunu kullanır. Parolalar "
-"GnuPG'nin kilit açma penceresinde girilir."
+"Yüklü GnuPG 2.x'i ve onun güvenli anahtar deposunu kullanır. GnuPG, bir "
+"anahtarın parolasını anahtar içe aktarılırken değil, ilk kez kullanıldığında "
+"sorar."
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
@@ -11662,6 +11655,8 @@ msgid ""
 "Not everything could be looked through, so some mail may be missing. Keep "
 "the original, and import a missing folder on its own."
 msgstr ""
+"Her şey incelenemedi, bu yüzden bazı e-postalar eksik olabilir. Aslını "
+"saklayın ve eksik bir klasörü ayrıca içe aktarın."
 
 #: ui/dialogs/import-dialog.slint
 msgid "No valid email address was found."
@@ -11901,6 +11896,8 @@ msgid ""
 "No mail was found, but not everything here could be looked through. Choose "
 "the folder or file the mail is in."
 msgstr ""
+"E-posta bulunamadı, ancak buradaki her şey incelenemedi. E-postaların "
+"bulunduğu klasörü veya dosyayı seçin."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -12016,6 +12013,8 @@ msgid ""
 "Not everything here could be looked through, so some mail may be missing. If "
 "a folder isn't listed, import it on its own afterwards."
 msgstr ""
+"Buradaki her şey incelenemedi, bu yüzden bazı e-postalar eksik olabilir. Bir "
+"klasör listede yoksa onu daha sonra ayrıca içe aktarın."
 
 #. after the messages being stored.
 #: ui/dialogs/import-dialog.slint
@@ -15306,7 +15305,7 @@ msgstr "Sakin ve özel bir gelen kutusu için yerel bir e-posta istemcisi."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "What's new"
-msgstr ""
+msgstr "Yenilikler"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Updates"
@@ -16465,16 +16464,12 @@ msgid "Keep them"
 msgstr "Sakla"
 
 #: ui/dialogs/whats-new-dialog.slint
-#, fuzzy
-#| msgid "Created in Flectar Mail"
 msgid "What's new in Flectar Mail"
-msgstr "Flectar Mail'de oluşturuldu"
+msgstr "Flectar Mail'deki yenilikler"
 
 #: ui/dialogs/whats-new-dialog.slint
-#, fuzzy
-#| msgid "All messages"
 msgid "All changes"
-msgstr "Tüm iletiler"
+msgstr "Tüm değişiklikler"
 
 #: ui/dialogs/when-dialog.slint
 msgid "Later today"
@@ -19443,7 +19438,7 @@ msgstr ""
 
 #: ui/whats-new.slint
 msgid "What you write is kept"
-msgstr ""
+msgstr "Yazdıkların kaybolmaz"
 
 #. Drafts is the folder, by the name it has in the sidebar.
 #: ui/whats-new.slint
@@ -19451,72 +19446,66 @@ msgid ""
 "Messages are saved while you write. After a crash or a power outage they're "
 "waiting in Drafts."
 msgstr ""
+"İletiler sen yazarken kaydedilir. Bir çökme veya elektrik kesintisinden "
+"sonra Taslaklar'da seni bekler."
 
 #: ui/whats-new.slint
-#, fuzzy
-#| msgid "Removed from your calendar."
 msgid "More in your calendar"
-msgstr "Takviminden kaldırıldı."
+msgstr "Takviminde daha fazlası"
 
 #: ui/whats-new.slint
 msgid ""
 "Subscribe to public holidays or a team's games, and give each calendar its "
 "own color."
 msgstr ""
+"Resmî tatillere veya bir takımın maçlarına abone ol ve her takvime kendi "
+"rengini ver."
 
 #: ui/whats-new.slint
-#, fuzzy
-#| msgid "Listed folders"
 msgid "Favorite folders"
-msgstr "Listelenen klasörler"
+msgstr "Sık kullanılan klasörler"
 
 #: ui/whats-new.slint
 msgid "Keep the folders you use most at the top of the sidebar."
-msgstr ""
+msgstr "En çok kullandığın klasörleri kenar çubuğunun en üstünde tut."
 
 #. A heading. The menu says "Ignore conversation".
 #: ui/whats-new.slint
-#, fuzzy
-#| msgid "Ignore conversation"
 msgid "Ignore a conversation"
-msgstr "Görüşmeyi yoksay"
+msgstr "Bir görüşmeyi yoksay"
 
 #. "Its" is the conversation of the heading above.
 #: ui/whats-new.slint
 msgid "Its new messages arrive without a notification."
-msgstr ""
+msgstr "Yeni iletileri bildirim olmadan gelir."
 
 #: ui/whats-new.slint
-#, fuzzy
-#| msgid "Find and replace"
 msgid "Undo in more places"
-msgstr "Bul ve değiştir"
+msgstr "Daha çok yerde geri al"
 
 #. Archive and Spam are the folders, as the sidebar names them.
 #: ui/whats-new.slint
 msgid "Take back a change of labels, or a move out of Archive or Spam."
-msgstr ""
+msgstr "Etiket değişikliğini ya da Arşiv veya Spam'den taşımayı geri al."
 
 #: ui/whats-new.slint
-#, fuzzy
-#| msgid "The mail database is damaged"
 msgid "The mail list as a table"
-msgstr "Posta veritabanı hasarlı"
+msgstr "Tablo olarak ileti listesi"
 
 #: ui/whats-new.slint
 msgid "Choose the columns you want to see, and move or widen them."
-msgstr ""
+msgstr "Görmek istediğin sütunları seç, yerlerini değiştir veya genişlet."
 
 #. A heading. Android lists the app when something is shared.
 #: ui/whats-new.slint
-#, fuzzy
-#| msgid "Show Flectar Mail"
 msgid "Share to Flectar Mail"
-msgstr "Flectar Mail'i göster"
+msgstr "Flectar Mail ile paylaş"
 
 #: ui/whats-new.slint
 msgid "Send photos, files and links from other apps as a new message."
 msgstr ""
+"Diğer uygulamalardaki fotoğrafları, dosyaları ve bağlantıları yeni bir ileti "
+"olarak gönder."
 
 #: ui/window-chrome.slint
 msgid "Restore"

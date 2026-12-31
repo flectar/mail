@@ -6345,9 +6345,8 @@ msgid ""
 "Uses installed GnuPG 2.x and its secure key storage. GnuPG asks for a key's "
 "passphrase when the key is first used, not when you import it."
 msgstr ""
-"Využívá nainstalovaný GnuPG 2.x a jeho bezpečné úložiště klíčů. GnuPG "
-"vyžaduje přístupové heslo ke klíči až při jeho prvním použití, nikoliv v "
-"okamžiku importu."
+"Používá nainstalovaný GnuPG 2.x a jeho zabezpečené úložiště klíčů. GnuPG se "
+"na přihlašovací frázi klíče zeptá při jeho prvním použití, ne při importu."
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
@@ -19697,8 +19696,8 @@ msgid ""
 "Messages are saved while you write. After a crash or a power outage they're "
 "waiting in Drafts."
 msgstr ""
-"Zprávy se během psaní ukládají. V případě pádu aplikace nebo výpadku proudu "
-"na vás čekají v konceptu."
+"Zprávy se ukládají, zatímco píšete. Po pádu aplikace nebo výpadku proudu na "
+"vás čekají v Konceptech."
 
 #: ui/whats-new.slint
 msgid "More in your calendar"
@@ -19728,7 +19727,7 @@ msgstr "Ignorovat konverzaci"
 #. "Its" is the conversation of the heading above.
 #: ui/whats-new.slint
 msgid "Its new messages arrive without a notification."
-msgstr "Jeho nové zprávy přicházejí bez upozornění."
+msgstr "Nové zprávy v ní přicházejí bez oznámení."
 
 #: ui/whats-new.slint
 msgid "Undo in more places"
@@ -19741,7 +19740,7 @@ msgstr "Vezměte zpět změnu štítků nebo přesun z archivu či složky Spam.
 
 #: ui/whats-new.slint
 msgid "The mail list as a table"
-msgstr "Seznam adres jako tabulka"
+msgstr "Seznam zpráv jako tabulka"
 
 #: ui/whats-new.slint
 msgid "Choose the columns you want to see, and move or widen them."
