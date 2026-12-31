@@ -235,7 +235,7 @@ export component NewsCard inherits CardSurface {
     // Where the ground of the list begins. The software renderer rounds a fade
     // from a see-through color into faint stripes on a dark card, so it starts
     // from the card's own color where that is a solid one.
-    private property <color> ground: SidebarMetrics.see-through ? AppTheme.accent-pale.with-alpha(0) : AppTheme.surface;
+    private property <color> ground: SidebarMetrics.see-through ? AppTheme.accent-pale.with-alpha(0) : root.fill;
     private property <length> control-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
     private property <string> typed: ProductNews.own-addresses.length > 0 ? ProductNews.own-addresses[0] : "";
     private property <string> problem: ProductNews.problem == NewsProblem.address
@@ -260,8 +260,6 @@ export component NewsCard inherits CardSurface {
         ProductNews.use-another();
     }
 
-    fill: AppTheme.surface;
-    edge: AppTheme.border-subtle;
     border-radius: LayoutMetrics.container-radius;
     vertical-stretch: 0;
     height: root.settled ? settled-row.height + 40px : words.y + words.height + 16px;

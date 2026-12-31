@@ -5759,6 +5759,8 @@ export component SettingsDialog inherits Rectangle {
                             }
 
                             if ProductNews.offered : NewsCard {
+                                fill: root.surface;
+                                edge: root.border-subtle;
                                 compact: root.compact;
                                 open-privacy-policy => { root.open-link(root.privacy-policy-url); }
                             }
