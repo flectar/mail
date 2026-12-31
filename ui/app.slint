@@ -2934,6 +2934,10 @@ export component AppWindow inherits Window {
     changed height => { PopupMenuSpace.window-height = self.height; }
     changed full-screen => { root.sync-window-chrome(); }
     changed compact-layout => { root.sync-window-chrome(); }
+    // Fields can change places as the page gets narrower or its text bigger.
+    changed content-width => { FormFocus.layout-changes(); }
+    private property <length> text-size: TypeScale.body;
+    changed text-size => { FormFocus.layout-changes(); }
     private property <length> chrome-band: WindowChrome.band-height;
     private property <length> chrome-trailing: WindowChrome.trailing-width;
     changed chrome-band => { WindowChrome.geometry-changed(); }
@@ -3091,6 +3095,7 @@ export component AppWindow inherits Window {
         // of it, so that it can slide away while the list scrolls.
         if root.active_view == "mail" && !root.view-released : WorkspaceFrame {
             compact: root.compact-layout;
+            covered: root.view-covered;
             available-width: parent.width;
             available-height: parent.height;
 
@@ -3115,6 +3120,7 @@ export component AppWindow inherits Window {
                 }
                 root.mail-at-rest = self.at-rest;
             }
+            covered: root.view-covered;
             keys-place <=> root.mail-keys-place;
             cursor-ring <=> root.mail-cursor-ring;
             cursor-id <=> root.mail-cursor-id;
@@ -3279,6 +3285,7 @@ export component AppWindow inherits Window {
         // too, which keep clear of it and slide it away with their bars.
         if root.active_view == "calendar" && root.startup_ready : WorkspaceFrame {
             compact: root.compact-layout;
+            covered: root.view-covered;
             available-width: parent.width;
             available-height: parent.height;
 
@@ -3359,6 +3366,7 @@ export component AppWindow inherits Window {
 
         if root.active_view == "contacts" && root.startup_ready : WorkspaceFrame {
             compact: root.compact-layout;
+            covered: root.view-covered;
             available-width: parent.width;
             available-height: parent.height;
 
@@ -3470,6 +3478,7 @@ export component AppWindow inherits Window {
 
         if root.active_view == "files" && root.startup_ready : WorkspaceFrame {
             compact: root.compact-layout;
+            covered: root.view-covered;
             available-width: parent.width;
             available-height: parent.height;
             files-view := FilesView {
@@ -3535,6 +3544,7 @@ export component AppWindow inherits Window {
 
         if root.settings-pages-shown : WorkspaceFrame {
             compact: root.compact-layout;
+            covered: root.view-covered;
             available-width: parent.width;
             available-height: parent.height;
 

@@ -18,6 +18,9 @@ export component WorkspaceFrame inherits PageSurface {
     in property <bool> compact: false;
     in property <length> available-width;
     in property <length> available-height;
+    // Something lies over the view. Whatever has the focus, no key acts on what
+    // can't be reached then. Tab still finds the way out of it.
+    in property <bool> covered;
 
     // A look that shows the destinations itself gives the rail no column.
     x: root.compact || RailMetrics.in-switcher ? 0px : LayoutMetrics.product-rail-width;
@@ -29,7 +32,15 @@ export component WorkspaceFrame inherits PageSurface {
     clip: true;
     flat: root.compact;
 
-    @children
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            root.covered && event.text != Key.Tab && event.text != Key.Backtab ? accept : reject
+        }
+
+        @children
+    }
 }
 
 // How wide a phone's drawers are in a page of this width. The window has them

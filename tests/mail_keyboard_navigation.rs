@@ -37,6 +37,9 @@ slint::slint! {
     import { MailView } from "../ui/views/mail-view.slint";
     import { ReaderUi, ReaderWindows } from "../ui/reader-ui.slint";
     export { ReaderUi, ReaderWindows }
+    export { FormFocus } from "../ui/form-focus.slint";
+    export { LocalMailUi } from "../ui/local-mail.slint";
+    export { QuickReply } from "../ui/quick-reply.slint";
 
     export component MailKeyboardHarness inherits Window {
         preferred-width: 500px;
@@ -115,6 +118,10 @@ slint::slint! {
         in-out property <bool> replacing: false;
         in-out property <string> query;
         in-out property <string> page <=> view.compact-page;
+        // A message is written over the mail.
+        in property <bool> covered;
+        in-out property <string> written;
+        public function write() { text.focus(); }
         out property <bool> list-ring: view.list-focus-visible;
         callback selected(int);
         callback closed();
@@ -144,6 +151,7 @@ slint::slint! {
             list_entries: root.entries;
             layout-mode: root.layout-mode;
             compact: root.compact;
+            covered: root.covered;
             search_query <=> root.query;
             selection-count: root.checked-count;
             has_selected: !root.reader-empty;
@@ -173,6 +181,15 @@ slint::slint! {
             check_mail_in_view => { root.checked-mail(); }
             sync_mail => { root.checked-all-mail(); }
         }
+        if root.covered : Rectangle {
+            background: AppTheme.surface;
+        }
+        text := TextInput {
+            visible: root.covered;
+            text <=> root.written;
+            width: 200px;
+            height: 30px;
+        }
     }
 
     // The app makes a new mail view when it comes back to mail.
@@ -199,6 +216,12 @@ mod mail_navigation;
 
 #[path = "../src/keyboard_keys.rs"]
 mod keyboard_keys;
+
+#[path = "../src/form_focus.rs"]
+mod form_focus;
+#[path = "../src/input_method.rs"]
+#[allow(dead_code)]
+mod input_method;
 
 struct Headless(Rc<MinimalSoftwareWindow>);
 impl Platform for Headless {
@@ -2300,4 +2323,221 @@ fn the_toolbar_counts_the_selection_and_its_box_takes_the_whole_list() {
     ui.set_checked_count(0);
     render(&software, 500, 1000, "nothing selected");
     assert!(find(window, Label, "0 selected").is_none());
+}
+
+/// The mail view with messages, one of them open, and what was done to them.
+struct Mail {
+    ui: MailViewKeyboardHarness,
+    window: Rc<MinimalSoftwareWindow>,
+    done: Rc<RefCell<Vec<String>>>,
+}
+
+impl Mail {
+    fn new() -> Self {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+        let ui = MailViewKeyboardHarness::new().unwrap();
+        form_focus::connect(&ui);
+        ui.global::<MailListNavigation>()
+            .on_target(mail_navigation::target);
+        ui.global::<MotionSettings>().set_enabled(false);
+        ui.global::<LocalMailUi>().set_can_send(true);
+        ui.global::<QuickReply>().set_ready(true);
+        ui.window().set_size(slint::PhysicalSize::new(1320, 900));
+        let mut entries: Vec<_> = (1..=20).map(message).collect();
+        entries[1].email.selected = true;
+        ui.set_emails(ModelRc::new(VecModel::from(
+            entries
+                .iter()
+                .map(|entry| entry.email.clone())
+                .collect::<Vec<_>>(),
+        )));
+        ui.set_entries(ModelRc::new(VecModel::from(entries)));
+        let done = Rc::new(RefCell::new(Vec::new()));
+        let noting = |done: &Rc<RefCell<Vec<String>>>| {
+            let done = done.clone();
+            move |what: String| done.borrow_mut().push(what)
+        };
+        let noted_down = noting(&done);
+        ui.on_acted(move |id, action| noted_down(format!("{action} {id}")));
+        let noted_down = noting(&done);
+        ui.on_acted_on_open(move |action| noted_down(format!("{action} the open one")));
+        let noted_down = noting(&done);
+        ui.on_acted_on_checked(move |action| noted_down(format!("{action} the checked ones")));
+        let noted_down = noting(&done);
+        ui.on_composed(move || noted_down("compose".into()));
+        let noted_down = noting(&done);
+        ui.on_composed_from(move |action| noted_down(action.into()));
+        ui.show().unwrap();
+        let mail = Self { ui, window, done };
+        mail.settle();
+        mail
+    }
+
+    /// Lets what follows from a change of layout happen. The window can be drawn
+    /// before the timers run.
+    fn changed(&self, draws_first: bool) {
+        if draws_first {
+            self.window.request_redraw();
+            self.window.draw_if_needed(|renderer| {
+                let mut pixels = vec![Rgb8Pixel::default(); 1320 * 900];
+                renderer.render(&mut pixels, 1320);
+            });
+        }
+        self.settle();
+    }
+
+    /// Long enough for keys that wait to come back to the page.
+    fn settle(&self) {
+        for _ in 0..4 {
+            render(&self.window, 1320, 900, "layout");
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+    }
+
+    fn type_in(&self, text: &str) {
+        for letter in text.chars() {
+            key(self.ui.window(), letter);
+        }
+        self.settle();
+    }
+
+    fn done(&self) -> Vec<String> {
+        self.done.take()
+    }
+
+    fn click(&self, label: &str) {
+        let item = find(self.ui.window(), AccessibleStringProperty::Label, label)
+            .unwrap_or_else(|| panic!("no {label}"));
+        let size = item.geometry().size;
+        let position = item.map_to_window(
+            item.geometry().origin
+                + i_slint_core::lengths::LogicalVector::new(size.width / 2., size.height / 2.),
+        );
+        let position = slint::LogicalPosition::new(position.x, position.y);
+        let button = PointerEventButton::Left;
+        self.ui
+            .window()
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        self.ui
+            .window()
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+        self.settle();
+    }
+}
+
+type Changes = fn(&MailViewKeyboardHarness);
+type Change = (&'static str, Changes);
+
+const CHANGES: [Change; 6] = [
+    ("narrower", |ui| ui.set_compact(true)),
+    ("wider", |ui| ui.set_compact(false)),
+    ("the one pane", |ui| ui.set_layout_mode("minimal".into())),
+    ("both panes", |ui| ui.set_layout_mode("default".into())),
+    ("the message's page", |ui| ui.set_page("message".into())),
+    ("the list's page", |ui| ui.set_page("list".into())),
+];
+
+fn both_orders(changes: &[Change]) -> impl Iterator<Item = (&'static str, Changes, bool)> {
+    [false, true].into_iter().flat_map(move |draws_first| {
+        changes
+            .iter()
+            .map(move |(name, change)| (*name, *change, draws_first))
+    })
+}
+
+/// The cursor stays in a message that is written over the mail, whatever
+/// changes behind it, and the page has the keys again afterwards (#2152).
+#[test]
+fn another_layout_leaves_the_cursor_in_what_lies_over_the_mail() {
+    let mail = Mail::new();
+    let ui = &mail.ui;
+    key(ui.window(), "a");
+    assert_eq!(mail.done().len(), 1, "keys act on mail");
+    ui.set_covered(true);
+    mail.settle();
+    ui.invoke_write();
+    let mut written = String::new();
+    for (name, change, draws_first) in both_orders(&CHANGES) {
+        change(ui);
+        mail.changed(draws_first);
+        mail.type_in("maybe");
+        written += "maybe";
+        assert_eq!(ui.get_written(), written.as_str(), "{name}");
+        assert_eq!(mail.done(), [""; 0], "{name}");
+    }
+    // What had the keys before may be gone, and closing gives them to nothing.
+    ui.set_compact(true);
+    mail.settle();
+    ui.set_covered(false);
+    mail.settle();
+    key(ui.window(), "a");
+    assert_eq!(mail.done().len(), 1, "the page has the keys again");
+    assert_eq!(ui.get_written(), written.as_str());
+}
+
+/// With nothing over the mail, a field in it keeps the cursor as well.
+#[test]
+fn another_layout_leaves_the_cursor_in_the_search() {
+    let mail = Mail::new();
+    let ui = &mail.ui;
+    // The narrow window would show the message.
+    ui.set_page("message".into());
+    mail.settle();
+    key(ui.window(), "/");
+    mail.settle();
+    let mut written = String::new();
+    for (compact, draws_first) in [(true, false), (false, false), (true, true), (false, true)] {
+        ui.set_compact(compact);
+        mail.changed(draws_first);
+        mail.type_in("reader");
+        written += "reader";
+        assert_eq!(ui.get_query(), written.as_str(), "narrow: {compact}");
+        assert_eq!(mail.done(), [""; 0], "narrow: {compact}");
+    }
+}
+
+#[test]
+fn another_layout_leaves_the_cursor_in_the_reply() {
+    let mail = Mail::new();
+    let ui = &mail.ui;
+    let reply = ui.global::<QuickReply>();
+    reply.set_offered(true);
+    mail.settle();
+    mail.click("Your reply");
+    mail.type_in("a");
+    let mut written = String::from("a");
+    assert_eq!(reply.get_written(), "a");
+    key(ui.window(), slint::platform::Key::Backspace);
+    written.clear();
+    for (name, change, draws_first) in both_orders(&CHANGES[..4]) {
+        change(ui);
+        mail.changed(draws_first);
+        mail.type_in("maybe");
+        written += "maybe";
+        assert_eq!(reply.get_written(), written.as_str(), "{name}");
+        assert_eq!(mail.done(), [""; 0], "{name}");
+    }
+}
+
+/// A reply that was begun stays in a narrow window while its buttons are used,
+/// until another message shows.
+#[test]
+fn a_begun_reply_stays_in_another_layout() {
+    let mail = Mail::new();
+    let ui = &mail.ui;
+    ui.global::<QuickReply>().set_offered(true);
+    mail.settle();
+    mail.click("Your reply");
+    ui.set_compact(true);
+    mail.settle();
+    let card = || find(ui.window(), AccessibleStringProperty::Label, "Your reply").is_some();
+    assert!(card(), "while it has the cursor");
+    input_method::leave_field(ui.window());
+    mail.settle();
+    assert!(!ui.global::<QuickReply>().get_focused());
+    assert!(card(), "without the cursor");
+    ui.global::<EmailReader>().set_message_id(3);
+    mail.settle();
+    assert!(!card(), "under another message");
 }

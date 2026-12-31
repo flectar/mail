@@ -1279,14 +1279,25 @@ export component MailReadingPane inherits FocusScope {
     private property <bool> room-for-reply;
     private property <bool> room-for-reply-now: root.height >= root.heading-height + max(460px, 29.5 * TypeScale.body);
     changed room-for-reply-now => { root.room-for-reply = self.room-for-reply-now; }
-    private property <bool> quick-reply: QuickReply.offered && !root.compact && root.has_selected && !root.selected_is_draft
-        && LocalMailUi.can-send && (root.room-for-reply || QuickReply.written != "");
+    // One that was begun stays in a narrower window too, until another
+    // message shows.
+    private property <bool> quick-reply: QuickReply.offered && root.has_selected && !root.selected_is_draft
+        && LocalMailUi.can-send && ((!root.compact && root.room-for-reply) || root.reply-begun || QuickReply.written != "");
     changed quick-reply => {
-        if !root.quick-reply { QuickReply.focused = false; }
+        if !root.quick-reply {
+            root.writing-reply = false;
+            root.reply-begun = false;
+            QuickReply.focused = false;
+        }
     }
     private property <int> message-left: QuickReply.message-left;
-    changed message-left => { typed-on.focus(); }
+    changed message-left => {
+        root.writing-reply = false;
+        root.reply-begun = false;
+        typed-on.focus();
+    }
     private property <bool> writing-reply;
+    private property <bool> reply-begun;
     private property <[PopupMenuEntry]> message-menu-entries: [
         { id: "edit_draft", title: @tr("Continue editing"), icon: Icons.compose, hidden: !root.menu-draft && !root.draft_beside },
         { id: "reply", title: @tr("Reply"), icon: Icons.reply, shortcut: Shortcuts.menu-text(Shortcuts.reply), hidden: root.menu-draft, disabled: root.menu-send-off },
@@ -1838,6 +1849,7 @@ export component MailReadingPane inherits FocusScope {
     changed transition-message-id => {
         root.returning = false;
         root.returning-hidden = false;
+        root.reply-begun = root.writing-reply;
         root.show-message-header();
         // The labels were those of the message before.
         root.close-labels();
@@ -4229,7 +4241,10 @@ export component MailReadingPane inherits FocusScope {
                                     changed writing => {
                                         root.writing-reply = self.writing;
                                         QuickReply.focused = self.writing;
-                                        if self.writing { QuickReply.entered(); }
+                                        if self.writing {
+                                            root.reply-begun = true;
+                                            QuickReply.entered();
+                                        }
                                     }
                                     left => { root.focus-content(); }
                                 }
