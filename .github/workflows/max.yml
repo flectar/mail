@@ -1,0 +1,49 @@
+name: Maximized starts on a Mac
+on:
+  push:
+    branches: [tmp/mac-max]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  states:
+    name: ${{ matrix.what }}
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [max]
+    runs-on: macos-15
+    timeout-minutes: 180
+    env:
+      PYTHONUTF8: "1"
+      ROUNDS: "12"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: joint-mac-app
+          path: before
+          run-id: "52904079674"
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: joint-mac-app
+          path: new
+          run-id: "52954808420"
+          github-token: ${{ github.token }}
+      - name: Make the photos
+        run: |
+          python3 -m venv /tmp/v && /tmp/v/bin/pip install --disable-pip-version-check -q pillow==11.3.0
+          /tmp/v/bin/python photos.py photos
+      - name: Measure
+        run: |
+          for n in before new; do mkdir -p a/$n; ditto -x -k "$(find $n -name '*.zip' | head -1)" a/$n; done
+          python3 -I max.py out "before=$(ls -d a/before/*.app)" "new=$(ls -d a/new/*.app)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: max
+          path: out
+          retention-days: 14

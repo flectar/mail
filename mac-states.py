@@ -1,0 +1,246 @@
+"""mac-states.py WHAT OUT LABEL=APP... : builds against each other on a Mac, in turns on one machine, each start from the same store of its own. The parts and options are those of win-states.py;
+the tray is here the app without a window. Memory: the physical footprint, as Activity Monitor shows it, in MB of 10^6. "highest" is read every 5 ms from the action on."""
+import ctypes, json, os, shutil, statistics, struct, subprocess, sys, threading, time, traceback, zlib
+from pathlib import Path
+HERE = Path(__file__).resolve().parent; sys.path.insert(0, str(HERE))
+import made, macstat
+WHAT, OUT = sys.argv[1], Path(sys.argv[2]).resolve(); OUT.mkdir(parents=True, exist_ok=True); BUILDS = {a.split("=", 1)[0]: Path(a.split("=", 1)[1]).resolve() for a in sys.argv[3:]}; E = os.environ
+DATA, CACHE = Path.home() / "Library/Application Support/flectar-mail", Path.home() / "Library/Caches/flectar-mail"; KEEP = Path.home() / "states"; KEYS = Path.home() / "Library/Keychains/made.keychain-db"
+SHORT = E.get("SHORT") == "1"; ROUNDS = int(E.get("ROUNDS", "3")); REST = float(E.get("REST", "300")); made.OUT, made.DATA, made.PHOTOS = OUT, DATA, HERE / "photos"
+now = time.perf_counter; BEGAN = now(); ROWS = []; SHOTS = {}; BAD = []; SAID = []
+def say(*a): print(f"{now() - BEGAN:6.1f}", *a, flush=True)
+def sh(*c, limit=60):
+    try: r = subprocess.run([str(x) for x in c], capture_output=True, text=True, timeout=limit); return (r.stdout + r.stderr).strip()
+    except subprocess.TimeoutExpired: return f"{c[0]}: took too long"
+def osa(s): return sh("osascript", "-e", s, limit=40)
+# --- CoreGraphics: windows, the mouse, the keys and pictures
+V, D_ = ctypes.c_void_p, ctypes.c_double; cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"); cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+class PT(ctypes.Structure): _fields_ = [("x", D_), ("y", D_)]
+class RECT(ctypes.Structure): _fields_ = [("x", D_), ("y", D_), ("w", D_), ("h", D_)]
+for f, r, a in ((cg.CGWindowListCopyWindowInfo, V, [ctypes.c_uint32] * 2), (cf.CFArrayGetCount, ctypes.c_long, [V]), (cf.CFArrayGetValueAtIndex, V, [V, ctypes.c_long]), (cf.CFDictionaryGetValue, V, [V, V]), (cf.CFNumberGetValue, ctypes.c_bool, [V, ctypes.c_long, V]), (cf.CFRelease, None, [V]),
+                (cg.CGRectMakeWithDictionaryRepresentation, ctypes.c_bool, [V, V]), (cg.CGEventCreateMouseEvent, V, [V, ctypes.c_uint32, PT, ctypes.c_uint32]), (cg.CGEventPost, None, [ctypes.c_uint32, V]), (cg.CGEventCreateKeyboardEvent, V, [V, ctypes.c_uint16, ctypes.c_bool]),
+                (cg.CGEventSetFlags, None, [V, ctypes.c_uint64]), (cg.CGEventSetIntegerValueField, None, [V, ctypes.c_uint32, ctypes.c_int64]), (cg.CGWindowListCreateImage, V, [RECT, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32]), (cg.CGImageGetDataProvider, V, [V]),
+                (cg.CGDataProviderCopyData, V, [V]), (cf.CFDataGetLength, ctypes.c_long, [V]), (cf.CFDataGetBytePtr, V, [V]), (cg.CGImageGetWidth, ctypes.c_size_t, [V]), (cg.CGImageGetHeight, ctypes.c_size_t, [V]), (cg.CGImageGetBytesPerRow, ctypes.c_size_t, [V]), (cg.CGImageRelease, None, [V])): f.restype, f.argtypes = r, a
+cg.CGEventCreateScrollWheelEvent.restype = V; OWNER, BOUNDS = V.in_dll(cg, "kCGWindowOwnerPID"), V.in_dll(cg, "kCGWindowBounds")
+def window(pid):
+    a = cg.CGWindowListCopyWindowInfo(1, 0); best = None
+    for i in range(cf.CFArrayGetCount(a)):
+        d = cf.CFArrayGetValueAtIndex(a, i); n = ctypes.c_int32(); cf.CFNumberGetValue(cf.CFDictionaryGetValue(d, OWNER), 3, ctypes.byref(n))
+        if n.value != pid: continue
+        r = RECT(); cg.CGRectMakeWithDictionaryRepresentation(cf.CFDictionaryGetValue(d, BOUNDS), ctypes.byref(r))
+        if r.w * r.h > 10000 and (not best or r.w * r.h > best[2] * best[3]): best = (r.x, r.y, r.w, r.h)
+    cf.CFRelease(a); return best
+def post(e): cg.CGEventPost(0, e); cf.CFRelease(e)
+def mouse(kind, x, y):
+    e = cg.CGEventCreateMouseEvent(None, kind, PT(x, y), 0)
+    if kind in (1, 2): cg.CGEventSetIntegerValueField(e, 1, 1)
+    post(e)
+KEYS_ = dict(zip("asdfhgzxcv", range(10))) | dict(b=11, q=12, w=13, e=14, r=15, y=16, t=17, o=31, u=32, i=34, p=35, l=37, j=38, k=40, n=45, m=46) | {" ": 49, "\n": 36, "back": 51, "esc": 53}
+def tap(c, flags=0):
+    for down in (True, False): e = cg.CGEventCreateKeyboardEvent(None, KEYS_[c], down); cg.CGEventSetFlags(e, flags); post(e); time.sleep(.03)
+def typ(t): [tap(c) for c in t]
+def look(r, crop=True):
+    """The pixels of a part of the screen (BGRA) without the bytes that fill up the rows."""
+    im = cg.CGWindowListCreateImage(RECT(*r), 1, 0, 0)
+    if not im: raise RuntimeError("no picture of the screen")
+    w, h, row = cg.CGImageGetWidth(im), cg.CGImageGetHeight(im), cg.CGImageGetBytesPerRow(im); d = cg.CGDataProviderCopyData(cg.CGImageGetDataProvider(im)); b = ctypes.string_at(cf.CFDataGetBytePtr(d), cf.CFDataGetLength(d)); cf.CFRelease(d); cg.CGImageRelease(im); return b, w, h, row
+def differ(a, b):
+    (p, w, h, r), (q, *s) = a, b
+    if (w, h, r) != tuple(s): return "another size"
+    return 0 if p == q else sum(p[y * r + x:y * r + x + 3] != q[y * r + x:y * r + x + 3] for y in range(h) if p[y * r:y * r + w * 4] != q[y * r:y * r + w * 4] for x in range(0, w * 4, 4))
+def png(file, pic):
+    b, w, h, row = pic; rows = bytearray(); part = lambda n, x: struct.pack(">I", len(x)) + n + x + struct.pack(">I", zlib.crc32(n + x))
+    for y in range(h): l = b[y * row:y * row + w * 4]; o = bytearray(w * 3); o[0::3], o[1::3], o[2::3] = l[2::4], l[1::4], l[0::4]; rows += b"\0" + o
+    Path(file).write_bytes(b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(bytes(rows), 6)) + part(b"IEND", b""))
+# --- keychain and store
+def keychain():
+    for c in (("create-keychain", "-p", made.WORD, KEYS), ("set-keychain-settings", KEYS), ("list-keychains", "-d", "user", "-s", KEYS), ("default-keychain", "-s", KEYS), ("unlock-keychain", "-p", made.WORD, KEYS)): r = sh("security", *c); r and say("security", c[0], r[:200])
+def password(app, service, account):
+    facts = dict(l.split("=", 1) for l in reversed(sh("codesign", "-dvvv", app).splitlines()) if "=" in l); team = facts.get("TeamIdentifier", "not set"); reader = f"teamid:{team}" if team != "not set" else f"cdhash:{facts['CDHash'].lower()}"
+    for c in (("add-generic-password", "-s", service, "-a", account, "-w", made.WORD, "-A", KEYS), ("set-generic-password-partition-list", "-S", f"apple-tool:,apple:,{reader}", "-s", service, "-a", account, "-k", made.WORD, KEYS)):
+        r = subprocess.run(["security", *map(str, c)], capture_output=True, text=True, timeout=60); r.returncode and say("security", c[0], r.stderr[:300])
+def clear():
+    for d in (DATA, CACHE): shutil.rmtree(d, ignore_errors=True)
+def looked(): CACHE.mkdir(parents=True, exist_ok=True); (CACHE / "update-check.json").write_text(json.dumps({"checked_at": int(time.time() * 1000), "newest": None, "dismissed": None}))
+def fresh(b): clear(); shutil.copytree(KEEP / b / "data", DATA); shutil.copytree(KEEP / b / "cache", CACHE); looked()
+WANT = (0.0, 30.0, 1000.0, 684.0)
+class App:
+    def __init__(self, b, quick=False):
+        self.b = b; self.t0 = now(); self.lines = []; self.top = 0; self.on = True; self.p = subprocess.Popen([str(BUILDS[b] / "Contents/MacOS/flectar-mail")], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        def read():
+            for l in iter(self.p.stderr.readline, b""):
+                t = l.decode("utf-8", "replace").rstrip()
+                if "panic" in t or "rror" in t: self.lines.append(t)
+        threading.Thread(target=read, daemon=True).start()
+        def high():
+            while self.on and self.p.poll() is None: self.top = max(self.top, self.memory()); time.sleep(.005)
+        if not quick: threading.Thread(target=high, daemon=True).start()
+        end = now() + 60; r = None
+        while not r and now() < end and self.p.poll() is None: time.sleep(.02); r = window(self.p.pid)
+        if not r: raise RuntimeError(f"{b}: no window, ended with {self.p.poll()}")
+        self.who = f"(first process whose unix id is {self.p.pid})"
+    def memory(self): r = macstat.rusage(self.p.pid); return r["footprint_mib"] * 1.048576 if r else 0
+    def place(self, change=False):
+        time.sleep(1.5)
+        if change or window(self.p.pid)[2:] != WANT[2:]:
+            if not change: say(self.b, "has another size:", window(self.p.pid))
+            osa(f'tell application "System Events" to set position of window 1 of {self.who} to {{0, 30}}'); osa(f'tell application "System Events" to set size of window 1 of {self.who} to {{1000, 684}}'); time.sleep(1)
+        osa(f'tell application "System Events" to set frontmost of {self.who} to true'); self.r = window(self.p.pid); time.sleep(.3); self.click(560, 15); self.away()
+    def at(self, x, y): mouse(5, self.r[0] + x, self.r[1] + y + 8)
+    def away(self): mouse(5, 1015, 760); time.sleep(.1)
+    def look(self): return look(self.r)
+    def settle(self, least=.4, most=6, quiet=.7):
+        time.sleep(least); b = self.look(); q = now(); end = now() + most
+        while now() < end and now() - q < quiet:
+            time.sleep(.05); n = self.look()
+            if n != b: b, q = n, now()
+        return b
+    def press(self, x, y): X, Y = self.r[0] + x, self.r[1] + y + 8; mouse(1, X, Y); mouse(2, X, Y)
+    def click(self, x, y): self.at(x, y); time.sleep(.08); self.press(x, y); self.settle()
+    def wheel(self, x, y, n):
+        self.at(x, y)
+        for _ in range(n): post(cg.CGEventCreateScrollWheelEvent(None, ctypes.c_uint32(1), ctypes.c_uint32(1), ctypes.c_int32(-3))); time.sleep(.02)
+    def bottom(self, x, y):
+        last, same = None, 0
+        for i in range(200):
+            self.wheel(x, y, 20); b = self.settle(.15, 3, .25); same = same + 1 if b == last else 0; last = b
+            if same == 3: say(self.b, "at the end after", i + 1, "rounds"); return
+        BAD.append(f"{self.b}: did not reach the end of the list")
+    def until(self, s): time.sleep(max(0, self.t0 + s - now()))
+    def alive(self):
+        if self.p.poll() is not None: raise RuntimeError(f"{self.b} ENDED BY ITSELF with {self.p.returncode}")
+    def note(self, state, rnd, picture=True):
+        self.alive(); high = self.top; q = dict(build=self.b, round=rnd, state=state, footprint=round(self.memory(), 2), highest=round(high, 2)); ROWS.append(q); say(json.dumps(q)); picture and self.shot(state, rnd)
+        if rnd == 1: (OUT / f"{state}-{self.b}-footprint.txt".replace(" ", "-")).write_text(sh("sudo", "footprint", "-p", self.p.pid))
+        self.top = 0
+    def shot(self, state, rnd):
+        b = self.look(); SHOTS.setdefault(state, {})[self.b, rnd] = b
+        if rnd == 1 or SHORT: png(OUT / f"{state}-{self.b}-{rnd}.png".replace(" ", "-"), b)
+    def last_change(self, act, most=6.0):
+        b = self.look(); act(); t = now(); first = last = None; n = 0
+        while now() - t < most:
+            c = self.look()
+            if c != b: b = c; last = (now() - t) * 1000; first = first or last; n += 1
+        return first, last, n
+    def end(self): self.on = False; self.p.kill(); self.p.wait(20); time.sleep(1)
+row = lambda i: (480, 190 + 96 * i)   # 0 a usual message, 1 four photos, 2 one photo, 3 the newsletter, 4 and on usual mail
+CALM = 8 if SHORT else 45; START = 12 if SHORT else 25
+def seen(sql="SELECT count(*) FROM messages WHERE body_state = 'cached'"): return (made.ask(sql) or [(0,)])[0][0]
+def close(a):
+    a.at(26, 18); time.sleep(.3); a.press(26, 18); time.sleep(1); a.away()
+    if window(a.p.pid): BAD.append(f"{a.b}: the window is still there after a click on its close button")
+def mail(b, rnd):
+    for state, act in (("list", None), ("newsletter", 3), ("one photo", 2), ("four photos", 1)):
+        def go(a, state=state, act=act):
+            a.until(START); a.top = 0
+            if act is not None: a.click(*row(act)); a.away()
+            time.sleep(CALM); a.note(state, rnd)
+        yield state, go
+def views(b, rnd):
+    def people(a): a.until(START); a.top = 0; a.click(28, 244); a.away(); time.sleep(CALM / 3); a.note("contacts", rnd); a.bottom(480, 500); a.away(); time.sleep(CALM); a.note("contacts at the end", rnd)
+    def search(a): a.until(START); a.top = 0; a.click(450, 76); typ("invoice"); a.settle(1); a.click(*row(0)); a.shot("search", rnd); a.click(450, 76); tap("a", 0x100000); tap("back"); tap("esc"); a.away(); time.sleep(CALM); a.note("after a search", rnd)
+    def letter(a): a.until(START); a.top = 0; a.click(170, 77); time.sleep(1.5); a.shot("new letter, empty", rnd); a.click(500, 234); typ("plans"); a.click(500, 420); typ("hello ana\nhere is the plan"); a.away(); time.sleep(CALM); a.note("new letter", rnd)
+    def closed(a):
+        a.until(START); a.click(*row(3)); a.away(); time.sleep(5); close(a); time.sleep(CALM / 2); a.note("closed", rnd, False)
+        for i in range(3): deliver(i); time.sleep(5)
+        time.sleep(CALM); n = seen("SELECT count(*) FROM messages WHERE subject LIKE 'Arrived while hidden%'"); a.note("closed after three mails", rnd, False)
+        if n != 3: BAD.append(f"{b}: {n} of 3 mails arrived without a window")
+        sh("open", BUILDS[b]); end = now() + 15
+        while not window(a.p.pid) and now() < end: time.sleep(.05)
+        if not window(a.p.pid): BAD.append(f"{b}: the window did not come back"); return
+        time.sleep(CALM / 3); a.note("back", rnd)
+    for x in (("contacts", people), ("after a search", search), ("new letter", letter), ("closed", closed)): yield x
+CASES = {"plain": {}, "scrolled": dict(scroll=3), "none open": dict(row=None), "20 s": dict(hidden=20, mails=1), "no mail": dict(mails=0), "deleted": dict(mails=0, delete=True),
+         "row 1": dict(row=1), "narrow": dict(size=(640, 684)), "tall": dict(size=(1000, 720)), "one mail": dict(mails=1)}
+def gap(b, rnd):
+    def case(name, scroll=0, row_=3, hidden=65, mails=3, delete=False, size=None, **k):
+        r_ = k.get("row", row_)
+        def go(a):
+            a.until(12)
+            if size:
+                osa(f'tell application "System Events" to set size of window 1 of {a.who} to {{{size[0]}, {size[1]}}}'); time.sleep(1); a.r = window(a.p.pid)
+            if scroll: a.wheel(480, 400, scroll); a.settle()
+            if r_ is not None: a.click(*row(r_))
+            a.away(); time.sleep(2); a.shot(name + " before", rnd); say(name, "window before", window(a.p.pid)); close(a); t = now()
+            time.sleep(min(20, hidden / 3))
+            for i in range(mails): deliver(i); time.sleep(3)
+            if delete: say('told', made.gone())
+            time.sleep(max(3, t + hidden - now())); sh("open", BUILDS[b]); end = now() + 15; sizes = []; s = now()
+            while not window(a.p.pid) and now() < end: time.sleep(.005)
+            film, last = [], None; s = now()
+            while now() - s < 2.5:
+                w = window(a.p.pid)
+                if w and (not sizes or sizes[-1][1] != w): sizes.append((round((now() - s) * 1000), w))
+                px = look(a.r)
+                if px != last: last = px; film.append((round((now() - s) * 1000), px))
+            say(name, "window after", sizes, "pictures at", [t_ for t_, _ in film])
+            for t_, px in film[:14]: png(OUT / f"{name}-{b}-film-{t_:04}.png".replace(" ", "-"), px)
+            time.sleep(6); a.r = window(a.p.pid); a.shot(name + " back", rnd); a.wheel(480, 400, 2); a.settle(); a.at(480, 400)
+            for _ in range(4): post(cg.CGEventCreateScrollWheelEvent(None, ctypes.c_uint32(1), ctypes.c_uint32(1), ctypes.c_int32(3))); time.sleep(.02)
+            a.away(); a.settle(); a.shot(name + " scrolled after", rnd)
+        return go
+    for n in os.environ["GAP"].split(","): yield n, case(n, **CASES[n])
+def times(b, rnd):
+    def clicks(a):
+        a.until(10); a.click(*row(4)); a.settle(2)
+        for name, at in (("one photo", row(2)), ("four photos", row(1)), ("newsletter", row(3)), ("folder", (144, 306)), ("folder back", (144, 204)), ("folder again", (144, 306))):
+            a.at(*at); time.sleep(.4); f = a.last_change(lambda: a.press(*at)); time.sleep(.3); ROWS.append(dict(build=b, round=rnd, click=name, first=f[0], last=f[1], pictures=f[2])); say(b, rnd, name, f)
+            if name in ("one photo", "four photos", "folder"): a.shot("time " + name, rnd)
+            if name in ("one photo", "four photos"): a.click(*row(4))
+            time.sleep(1)
+    yield "clicks", clicks
+def rest(kind):
+    def steps(b, rnd):
+        def go(a):
+            a.until(START)
+            if kind == "closed": close(a)
+            a.until(START + (10 if SHORT else 40)); p, s = macstat.rusage(a.p.pid), now(); time.sleep(REST); q = macstat.rusage(a.p.pid); s = now() - s; a.alive()
+            r = dict(build=b, round=rnd, rest=kind, seconds=round(s, 1), processor_ms=round((q["cpu_s"] - p["cpu_s"]) * 1000, 1), wakeups_a_second=round((q["wakeups"] - p["wakeups"]) / s, 3)); ROWS.append(r); say(json.dumps(r))
+        yield kind, go
+    return steps
+def plain(b, seconds=3.0):
+    """A start as anybody would. When the window is there, and when the list stands (the last change where the window is). The store and the program are cached."""
+    before = last = look(WANT); s = now(); q = subprocess.Popen([str(BUILDS[b] / "Contents/MacOS/flectar-mail")], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); r = {}
+    while now() - s < seconds:
+        if "window" not in r and window(q.pid): r["window"] = (now() - s) * 1000
+        a = look(WANT)
+        if a != last: last = a; t = (now() - s) * 1000; "window" in r and r.setdefault("first", t); r["stands"] = t; r["cpu"] = macstat.rusage(q.pid)["cpu_s"] * 1000
+    q.kill(); q.wait(20); time.sleep(.8); return r
+
+say(sh("sw_vers").replace("\n", " "), sh("sysctl", "-n", "hw.model", "hw.ncpu", "hw.memsize").replace("\n", " "), BUILDS); sh("sudo", "mdutil", "-a", "-i", "off"); keychain(); clear(); shutil.rmtree(KEEP, ignore_errors=True); deliver = undo = None; mouse(5, 1015, 760)
+for b in list(BUILDS):
+    try:
+        clear(); looked(); a = App(b, True); end = now() + 60
+        while not made.ask("SELECT 1 FROM labels") and now() < end: time.sleep(.3)
+        time.sleep(3); a.place(True); png(OUT / f"welcome-{b}.png", a.look()); a.end(); made.add_account(DATA / "flectar-mail.db"); made.contacts(DATA / "flectar-mail.db"); password(BUILDS[b], json.loads((DATA / "keyring.json").read_text())["service"], "1:password")
+        if not deliver: deliver, undo = made.mailbox()
+        a = App(b, True); end = now() + 240; n = 0; a.place(True)
+        while n < made.COUNT and now() < end: time.sleep(1); n = seen()
+        time.sleep(12); say(b, "mails here:", n, "of", made.COUNT, made.ask("SELECT sync_state, sync_error FROM accounts"), made.ask("PRAGMA user_version"), "window", window(a.p.pid)); a.end(); (DATA / "tabs.json").unlink(missing_ok=True); shutil.copytree(DATA, KEEP / b / "data", ignore=shutil.ignore_patterns("*.sock")); shutil.copytree(CACHE, KEEP / b / "cache")
+        if n < made.COUNT: BAD.append(f"{b}: only {n} mails fetched")
+    except Exception as e: traceback.print_exc(); BAD.append(f"{b}: could not be prepared, {e!r}"); sh("screencapture", "-x", OUT / f"failed-prepare-{b}.png"); BUILDS.pop(b)
+names = list(BUILDS); order = lambda i: names[i % len(names):] + names[:i % len(names)]
+if WHAT == "times":
+    for b in names: fresh(b); plain(b)
+    for i in range(3 if SHORT else 20):
+        for b in order(i): fresh(b); ROWS.append(dict(build=b, round=i + 1, click="start", **plain(b)))
+STEPS = {"gap": gap, "mail": mail, "views": views, "times": times, "rest-list": rest("list"), "rest-closed": rest("closed")}[WHAT]
+for i in range(1, (ROUNDS if WHAT != "times" else 2 if SHORT else 8) + 1):
+    for s in range(len(list(STEPS(names[0], i)))):
+        for b in order(i + s):
+            state, go = list(STEPS(b, i))[s]; a = None
+            try: fresh(b); undo(); hasattr(made, 'again') and made.again(); a = App(b); a.place(); go(a)
+            except Exception as e: traceback.print_exc(); BAD.append(f"{b}, round {i}, {state}: {e!r}"); sh("screencapture", "-x", OUT / f"failed-{state}-{b}-{i}.png".replace(" ", "-"))
+            finally:
+                if a: [(BAD if "panic" in l else SAID).append(f"{b}, round {i}, {state}: {l[:300]}") for l in a.lines]; a.end()
+            (OUT / "rows.json").write_text(json.dumps(ROWS))
+med = lambda v: f"{statistics.median(v):.2f} ({min(v):.2f} to {max(v):.2f}, {len(v)})" if v else "none"
+def table(of, keys):
+    for x in dict.fromkeys(r[of] for r in ROWS if of in r):
+        for key in keys:
+            if any(r.get(of) == x and r.get(key) is not None for r in ROWS): print(f"{x:24} {key:12} " + " | ".join(f"{b} {med([r[key] for r in ROWS if r.get(of) == x and r['build'] == b and r.get(key) is not None])}" for b in names))
+print("\n== median (lowest to highest, how many)"); table("state", ("footprint", "highest")); table("click", ("window", "first", "stands", "last", "cpu", "pictures")); table("rest", ("wakeups_a_second", "processor_ms"))
+print("\n== pixels that differ: between rounds of one build, then between the builds in round 1")
+for s, v in SHOTS.items():
+    print(f"{s:24}", {b: [differ(v[b, 1], v[b, r]) for r in range(2, ROUNDS + 1) if (b, r) in v] for b in names if (b, 1) in v}, {f"{x}/{y}": differ(v[x, 1], v[y, 1]) for j, x in enumerate(names) for y in names[j + 1:] if (x, 1) in v and (y, 1) in v})
+print("\n== warnings of the app:", *dict.fromkeys(SAID or ["none"]), sep="\n   "); print("\n== what went wrong:", *(BAD or ["nothing"]), sep="\n   "); clear(); shutil.rmtree(KEEP, ignore_errors=True); sys.exit(1 if BAD else 0)
