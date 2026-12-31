@@ -1044,6 +1044,61 @@ fn a_chosen_mailbox_shows_in_one_step() {
     app.hide().unwrap();
 }
 
+/// A search for unread mail stops finding the message it opened, which is read
+/// by then. The message stays open and listed where it was, until another one
+/// opens or it leaves for another reason.
+#[test]
+fn a_search_for_unread_mail_keeps_the_message_it_opened() {
+    let mail = Mailbox::new(two_threads(), Duration::from_secs(60));
+    let app = &mail.app;
+    let refresh = |ids: &[i32]| {
+        mail_work::refresh(app, &mail.state, mail.runtime.handle(), true, ids).unwrap();
+        mail.settle();
+    };
+    let shown = || {
+        let state = mail.state.borrow();
+        assert_eq!(state.selected_id, state.rendered_id);
+        assert!(!state.messages.iter().any(|row| row.detached));
+        (row_ids(&mail.state), state.selected_id)
+    };
+    mail.write("UPDATE messages SET is_read = id NOT BETWEEN 10 AND 14");
+    mail.search("is:unread");
+    mail.settle();
+    app.invoke_select_email(12);
+    mail.settle();
+    assert_eq!(shown(), (newest_first(10..=14), Some(12)));
+
+    mail.write("UPDATE messages SET is_read = 1 WHERE id = 12");
+    for _ in 0..2 {
+        refresh(&[]);
+        assert_eq!(shown(), (newest_first(10..=14), Some(12)));
+    }
+    // A refresh that began before the message opened didn't look for it.
+    let begun_for = |open| {
+        let read = mail
+            .core
+            .refresh_page(Scope::UNIFIED_INBOX, "is:unread", None, 200, open);
+        mail.runtime.block_on(read).unwrap()
+    };
+    app.invoke_select_email(11);
+    mail.write("UPDATE messages SET is_read = 1 WHERE id = 11");
+    let page = begun_for(Some(12));
+    mail_view_model::apply_background_mail_page(app, &mail.state, mail.runtime.handle(), page, &[]);
+    assert_eq!(shown().1, Some(11));
+    mail.settle();
+    assert_eq!(shown(), (vec![14, 13, 11, 10], Some(11)));
+
+    // The user files it, and somebody deletes the next one elsewhere.
+    mail.write("UPDATE messages SET folder_id = 2 WHERE id = 11");
+    refresh(&[11]);
+    assert_eq!(shown(), (vec![14, 13, 10], Some(10)));
+    mail.write("INSERT INTO folders (id, account_id, path, role) VALUES (9, 1, 'Trash', 'trash')");
+    mail.write("UPDATE messages SET folder_id = 9, is_read = 1 WHERE id = 10");
+    refresh(&[]);
+    assert_eq!(shown(), (vec![14, 13], Some(13)));
+    app.hide().unwrap();
+}
+
 /// A long message takes a while to lay out, which its list doesn't wait for:
 /// that shows with what it says of the message, whose body follows.
 #[test]
