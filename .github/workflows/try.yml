@@ -1,0 +1,48 @@
+name: Windows test package try
+on:
+  push:
+    branches: [tmp/win-mail-try]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  try:
+    name: Try (${{ matrix.case }})
+    runs-on: windows-2025
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        case: ${{ fromJSON('["cut","cap"]') }}
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Fetch the builds
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          curl.exe -fsSL -o app.zip "https://github.com/flectar/mail/releases/download/v0.1.0-beta.2/flectar-mail-0.1.0-beta.2-windows-x64.zip"
+          Expand-Archive app.zip ../normal; Remove-Item app.zip
+          if (-not (Test-Path build-run.txt)) { New-Item ../test -ItemType Directory | Out-Null; Copy-Item (Get-ChildItem ../normal -Recurse -Filter flectar-mail.exe | Select-Object -First 1).FullName ../test/flectar-mail-test.exe; python -m pip install --quiet h2==4.2.0; exit 0 }
+          gh run download (Get-Content build-run.txt).Trim() -R ${{ github.repository }} -n flectar-mail-test-windows-x64 -D ../zip
+          if ($LASTEXITCODE -ne 0) { throw 'no build' }
+          Get-FileHash ../zip/flectar-mail-test-windows-x64.zip
+          Expand-Archive ../zip/flectar-mail-test-windows-x64.zip ../test
+          python -m pip install --quiet h2==4.2.0
+      - name: The try
+        shell: pwsh
+        run: |
+          $n = (Get-ChildItem ../normal -Recurse -Filter flectar-mail.exe | Select-Object -First 1).FullName
+          $t = (Get-ChildItem ../test -Recurse -Filter flectar-mail-test.exe | Select-Object -First 1).FullName
+          python -I try.py ${{ matrix.case }} out $t $n
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: win-mail-try-${{ matrix.case }}
+          path: out
+          retention-days: 5
