@@ -3461,6 +3461,12 @@ msgid "This can no longer be undone."
 msgstr "Bu artık geri alınamaz."
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "The app was closed before the server answered."
+msgid "The mail wasn't moved, because the folder was deleted."
+msgstr "Sunucu yanıt vermeden önce uygulama kapatıldı."
+
+#: ui/app.slint
 msgid "Could not undo. The mail was moved or deleted in the meantime."
 msgstr "Geri alınamadı. Posta bu arada taşındı veya silindi."
 
@@ -5794,9 +5800,9 @@ msgstr ""
 #: ui/dialogs/import-dialog.slint ui/dialogs/rendering-info-dialog.slint
 #: ui/dialogs/settings-dialog.slint ui/dialogs/shortcut-editor.slint
 #: ui/dialogs/store-damage-dialog.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/dialogs/when-dialog.slint ui/folder-roles.slint ui/shared-mailboxes.slint
-#: ui/views/files-view.slint ui/views/transfers-page.slint
-#: ui/window-chrome.slint
+#: ui/dialogs/whats-new-dialog.slint ui/dialogs/when-dialog.slint
+#: ui/folder-roles.slint ui/shared-mailboxes.slint ui/views/files-view.slint
+#: ui/views/transfers-page.slint ui/window-chrome.slint
 msgid "Close"
 msgstr "Kapat"
 
@@ -9790,6 +9796,7 @@ msgid "New version available"
 msgstr "Yeni sürüm var"
 
 #: ui/components/sidebar.slint ui/dialogs/settings-dialog.slint
+#: ui/dialogs/whats-new-dialog.slint
 msgid "Version {}"
 msgstr "Sürüm {}"
 
@@ -11649,6 +11656,13 @@ msgstr "Takvim oluştur"
 msgid "Create folder"
 msgstr "Klasör oluştur"
 
+#. After an import. The original is the mail that was imported from.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything could be looked through, so some mail may be missing. Keep "
+"the original, and import a missing folder on its own."
+msgstr ""
+
 #: ui/dialogs/import-dialog.slint
 msgid "No valid email address was found."
 msgstr "Geçerli bir e-posta adresi bulunamadı."
@@ -11884,6 +11898,12 @@ msgstr "Bu klasörde e-posta bulunamadı."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
+"No mail was found, but not everything here could be looked through. Choose "
+"the folder or file the mail is in."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
 "This folder contains several Thunderbird profiles. Choose the profile folder "
 "inside it that you want to import."
 msgstr ""
@@ -11989,6 +12009,13 @@ msgstr "{} hesabını içe aktar"
 #: ui/dialogs/import-dialog.slint
 msgid "Where to import {}"
 msgstr "{} nereye içe aktarılacak"
+
+#. Before an import, below the name of a store whose folders are listed.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything here could be looked through, so some mail may be missing. If "
+"a folder isn't listed, import it on its own afterwards."
+msgstr ""
 
 #. after the messages being stored.
 #: ui/dialogs/import-dialog.slint
@@ -15278,6 +15305,10 @@ msgid "A native mail client for a calm, private inbox."
 msgstr "Sakin ve özel bir gelen kutusu için yerel bir e-posta istemcisi."
 
 #: ui/dialogs/settings-dialog.slint
+msgid "What's new"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Updates"
 msgstr "Güncellemeler"
 
@@ -16432,6 +16463,18 @@ msgstr "Abonelikten çık"
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Keep them"
 msgstr "Sakla"
+
+#: ui/dialogs/whats-new-dialog.slint
+#, fuzzy
+#| msgid "Created in Flectar Mail"
+msgid "What's new in Flectar Mail"
+msgstr "Flectar Mail'de oluşturuldu"
+
+#: ui/dialogs/whats-new-dialog.slint
+#, fuzzy
+#| msgid "All messages"
+msgid "All changes"
+msgstr "Tüm iletiler"
 
 #: ui/dialogs/when-dialog.slint
 msgid "Later today"
@@ -19397,6 +19440,83 @@ msgid ""
 msgstr ""
 "İnceleme gerektiren bir değişiklik uygulanmış olabilir. Yeniden yapmadan "
 "önce depolamana bak."
+
+#: ui/whats-new.slint
+msgid "What you write is kept"
+msgstr ""
+
+#. Drafts is the folder, by the name it has in the sidebar.
+#: ui/whats-new.slint
+msgid ""
+"Messages are saved while you write. After a crash or a power outage they're "
+"waiting in Drafts."
+msgstr ""
+
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Removed from your calendar."
+msgid "More in your calendar"
+msgstr "Takviminden kaldırıldı."
+
+#: ui/whats-new.slint
+msgid ""
+"Subscribe to public holidays or a team's games, and give each calendar its "
+"own color."
+msgstr ""
+
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Listed folders"
+msgid "Favorite folders"
+msgstr "Listelenen klasörler"
+
+#: ui/whats-new.slint
+msgid "Keep the folders you use most at the top of the sidebar."
+msgstr ""
+
+#. A heading. The menu says "Ignore conversation".
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Ignore conversation"
+msgid "Ignore a conversation"
+msgstr "Görüşmeyi yoksay"
+
+#. "Its" is the conversation of the heading above.
+#: ui/whats-new.slint
+msgid "Its new messages arrive without a notification."
+msgstr ""
+
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Find and replace"
+msgid "Undo in more places"
+msgstr "Bul ve değiştir"
+
+#. Archive and Spam are the folders, as the sidebar names them.
+#: ui/whats-new.slint
+msgid "Take back a change of labels, or a move out of Archive or Spam."
+msgstr ""
+
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "The mail database is damaged"
+msgid "The mail list as a table"
+msgstr "Posta veritabanı hasarlı"
+
+#: ui/whats-new.slint
+msgid "Choose the columns you want to see, and move or widen them."
+msgstr ""
+
+#. A heading. Android lists the app when something is shared.
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Show Flectar Mail"
+msgid "Share to Flectar Mail"
+msgstr "Flectar Mail'i göster"
+
+#: ui/whats-new.slint
+msgid "Send photos, files and links from other apps as a new message."
+msgstr ""
 
 #: ui/window-chrome.slint
 msgid "Restore"

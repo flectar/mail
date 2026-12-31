@@ -3359,6 +3359,12 @@ msgid "This can no longer be undone."
 msgstr "此操作无法再撤消。"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "The app was closed before the server answered."
+msgid "The mail wasn't moved, because the folder was deleted."
+msgstr "应用在服务器响应前已关闭。"
+
+#: ui/app.slint
 msgid "Could not undo. The mail was moved or deleted in the meantime."
 msgstr "无法撤消。期间邮件已被移动或删除。"
 
@@ -5584,9 +5590,9 @@ msgstr "在此创建的活动的邀请将通过 {} 发送。"
 #: ui/dialogs/import-dialog.slint ui/dialogs/rendering-info-dialog.slint
 #: ui/dialogs/settings-dialog.slint ui/dialogs/shortcut-editor.slint
 #: ui/dialogs/store-damage-dialog.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/dialogs/when-dialog.slint ui/folder-roles.slint ui/shared-mailboxes.slint
-#: ui/views/files-view.slint ui/views/transfers-page.slint
-#: ui/window-chrome.slint
+#: ui/dialogs/whats-new-dialog.slint ui/dialogs/when-dialog.slint
+#: ui/folder-roles.slint ui/shared-mailboxes.slint ui/views/files-view.slint
+#: ui/views/transfers-page.slint ui/window-chrome.slint
 msgid "Close"
 msgstr "关闭"
 
@@ -9457,6 +9463,7 @@ msgid "New version available"
 msgstr "有新版本可用"
 
 #: ui/components/sidebar.slint ui/dialogs/settings-dialog.slint
+#: ui/dialogs/whats-new-dialog.slint
 msgid "Version {}"
 msgstr "版本 {}"
 
@@ -11249,6 +11256,13 @@ msgstr "创建日历"
 msgid "Create folder"
 msgstr "创建文件夹"
 
+#. After an import. The original is the mail that was imported from.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything could be looked through, so some mail may be missing. Keep "
+"the original, and import a missing folder on its own."
+msgstr ""
+
 #: ui/dialogs/import-dialog.slint
 msgid "No valid email address was found."
 msgstr "未找到有效的电子邮件地址。"
@@ -11447,6 +11461,12 @@ msgstr "在此文件夹中未找到邮件。"
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
+"No mail was found, but not everything here could be looked through. Choose "
+"the folder or file the mail is in."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
 "This folder contains several Thunderbird profiles. Choose the profile folder "
 "inside it that you want to import."
 msgstr "此文件夹包含多个 Thunderbird 配置文件。请选择其中要导入的配置文件夹。"
@@ -11544,6 +11564,13 @@ msgstr "导入 {}"
 #: ui/dialogs/import-dialog.slint
 msgid "Where to import {}"
 msgstr "将 {} 导入到何处"
+
+#. Before an import, below the name of a store whose folders are listed.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything here could be looked through, so some mail may be missing. If "
+"a folder isn't listed, import it on its own afterwards."
+msgstr ""
 
 #. after the messages being stored.
 #: ui/dialogs/import-dialog.slint
@@ -14624,6 +14651,10 @@ msgid "A native mail client for a calm, private inbox."
 msgstr "一款原生邮件客户端，带来安静、私密的收件箱。"
 
 #: ui/dialogs/settings-dialog.slint
+msgid "What's new"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Updates"
 msgstr "更新"
 
@@ -15676,6 +15707,18 @@ msgstr "取消订阅"
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Keep them"
 msgstr "保留它们"
+
+#: ui/dialogs/whats-new-dialog.slint
+#, fuzzy
+#| msgid "Created in Flectar Mail"
+msgid "What's new in Flectar Mail"
+msgstr "在 Flectar Mail 中创建"
+
+#: ui/dialogs/whats-new-dialog.slint
+#, fuzzy
+#| msgid "All messages"
+msgid "All changes"
+msgstr "所有邮件"
 
 #: ui/dialogs/when-dialog.slint
 msgid "Later today"
@@ -18565,6 +18608,83 @@ msgid ""
 "A change that needs review may have gone through. Look in your storage "
 "before you make it again."
 msgstr "需要审核的更改可能已经生效。请先查看您的存储，再重新进行更改。"
+
+#: ui/whats-new.slint
+msgid "What you write is kept"
+msgstr ""
+
+#. Drafts is the folder, by the name it has in the sidebar.
+#: ui/whats-new.slint
+msgid ""
+"Messages are saved while you write. After a crash or a power outage they're "
+"waiting in Drafts."
+msgstr ""
+
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Removed from your calendar."
+msgid "More in your calendar"
+msgstr "已从您的日历中移除。"
+
+#: ui/whats-new.slint
+msgid ""
+"Subscribe to public holidays or a team's games, and give each calendar its "
+"own color."
+msgstr ""
+
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Listed folders"
+msgid "Favorite folders"
+msgstr "列出的文件夹"
+
+#: ui/whats-new.slint
+msgid "Keep the folders you use most at the top of the sidebar."
+msgstr ""
+
+#. A heading. The menu says "Ignore conversation".
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Ignore conversation"
+msgid "Ignore a conversation"
+msgstr "忽略会话"
+
+#. "Its" is the conversation of the heading above.
+#: ui/whats-new.slint
+msgid "Its new messages arrive without a notification."
+msgstr ""
+
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Find and replace"
+msgid "Undo in more places"
+msgstr "查找和替换"
+
+#. Archive and Spam are the folders, as the sidebar names them.
+#: ui/whats-new.slint
+msgid "Take back a change of labels, or a move out of Archive or Spam."
+msgstr ""
+
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "The mail database is damaged"
+msgid "The mail list as a table"
+msgstr "邮件数据库已损坏"
+
+#: ui/whats-new.slint
+msgid "Choose the columns you want to see, and move or widen them."
+msgstr ""
+
+#. A heading. Android lists the app when something is shared.
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Show Flectar Mail"
+msgid "Share to Flectar Mail"
+msgstr "显示 Flectar Mail"
+
+#: ui/whats-new.slint
+msgid "Send photos, files and links from other apps as a new message."
+msgstr ""
 
 #: ui/window-chrome.slint
 msgid "Restore"

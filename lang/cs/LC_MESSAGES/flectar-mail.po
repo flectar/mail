@@ -3528,6 +3528,12 @@ msgid "This can no longer be undone."
 msgstr "Toto už nelze vrátit zpět."
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "The app was closed before the server answered."
+msgid "The mail wasn't moved, because the folder was deleted."
+msgstr "Aplikace byla zavřena předtím, než server odpověděl."
+
+#: ui/app.slint
 msgid "Could not undo. The mail was moved or deleted in the meantime."
 msgstr ""
 "Akci nebylo možné vrátit zpět. Zpráva byla mezitím přesunuta nebo smazána."
@@ -5913,9 +5919,9 @@ msgstr "Pozvánky na události vytvořené zde se odesílají z {}."
 #: ui/dialogs/import-dialog.slint ui/dialogs/rendering-info-dialog.slint
 #: ui/dialogs/settings-dialog.slint ui/dialogs/shortcut-editor.slint
 #: ui/dialogs/store-damage-dialog.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/dialogs/when-dialog.slint ui/folder-roles.slint ui/shared-mailboxes.slint
-#: ui/views/files-view.slint ui/views/transfers-page.slint
-#: ui/window-chrome.slint
+#: ui/dialogs/whats-new-dialog.slint ui/dialogs/when-dialog.slint
+#: ui/folder-roles.slint ui/shared-mailboxes.slint ui/views/files-view.slint
+#: ui/views/transfers-page.slint ui/window-chrome.slint
 msgid "Close"
 msgstr "Zavřít"
 
@@ -9941,6 +9947,7 @@ msgid "New version available"
 msgstr "K dispozici nová verze"
 
 #: ui/components/sidebar.slint ui/dialogs/settings-dialog.slint
+#: ui/dialogs/whats-new-dialog.slint
 msgid "Version {}"
 msgstr "Verze {}"
 
@@ -11813,6 +11820,13 @@ msgstr "Vytvořit kalendář"
 msgid "Create folder"
 msgstr "Vytvořit složku"
 
+#. After an import. The original is the mail that was imported from.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything could be looked through, so some mail may be missing. Keep "
+"the original, and import a missing folder on its own."
+msgstr ""
+
 #: ui/dialogs/import-dialog.slint
 msgid "No valid email address was found."
 msgstr "Nebyla nalezena žádná platná e-mailová adresa."
@@ -12050,6 +12064,12 @@ msgstr "V této složce nebyla nalezena žádná pošta."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
+"No mail was found, but not everything here could be looked through. Choose "
+"the folder or file the mail is in."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
 "This folder contains several Thunderbird profiles. Choose the profile folder "
 "inside it that you want to import."
 msgstr ""
@@ -12154,6 +12174,13 @@ msgstr "Importovat {}"
 #: ui/dialogs/import-dialog.slint
 msgid "Where to import {}"
 msgstr "Kam importovat {}"
+
+#. Before an import, below the name of a store whose folders are listed.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything here could be looked through, so some mail may be missing. If "
+"a folder isn't listed, import it on its own afterwards."
+msgstr ""
 
 #. after the messages being stored.
 #: ui/dialogs/import-dialog.slint
@@ -15485,6 +15512,10 @@ msgid "A native mail client for a calm, private inbox."
 msgstr "Nativní poštovní klient pro klidnou a soukromou doručenou poštu."
 
 #: ui/dialogs/settings-dialog.slint
+msgid "What's new"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Updates"
 msgstr "Aktualizace"
 
@@ -16669,6 +16700,18 @@ msgstr "Odhlásit se"
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Keep them"
 msgstr "Ponechat je"
+
+#: ui/dialogs/whats-new-dialog.slint
+#, fuzzy
+#| msgid "Created in Flectar Mail"
+msgid "What's new in Flectar Mail"
+msgstr "Vytvořeno ve Flectar Mail"
+
+#: ui/dialogs/whats-new-dialog.slint
+#, fuzzy
+#| msgid "All messages"
+msgid "All changes"
+msgstr "Všechny zprávy"
 
 #: ui/dialogs/when-dialog.slint
 msgid "Later today"
@@ -19648,6 +19691,83 @@ msgid ""
 msgstr ""
 "Je možné, že změna, která vyžaduje posouzení, již proběhla. Než ji provedete "
 "znovu, podívejte se do svého úložiště."
+
+#: ui/whats-new.slint
+msgid "What you write is kept"
+msgstr ""
+
+#. Drafts is the folder, by the name it has in the sidebar.
+#: ui/whats-new.slint
+msgid ""
+"Messages are saved while you write. After a crash or a power outage they're "
+"waiting in Drafts."
+msgstr ""
+
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Removed from your calendar."
+msgid "More in your calendar"
+msgstr "Odstraněno z vašeho kalendáře."
+
+#: ui/whats-new.slint
+msgid ""
+"Subscribe to public holidays or a team's games, and give each calendar its "
+"own color."
+msgstr ""
+
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Listed folders"
+msgid "Favorite folders"
+msgstr "Vypsané složky"
+
+#: ui/whats-new.slint
+msgid "Keep the folders you use most at the top of the sidebar."
+msgstr ""
+
+#. A heading. The menu says "Ignore conversation".
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Ignore conversation"
+msgid "Ignore a conversation"
+msgstr "Ignorovat konverzaci"
+
+#. "Its" is the conversation of the heading above.
+#: ui/whats-new.slint
+msgid "Its new messages arrive without a notification."
+msgstr ""
+
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Find and replace"
+msgid "Undo in more places"
+msgstr "Najít a nahradit"
+
+#. Archive and Spam are the folders, as the sidebar names them.
+#: ui/whats-new.slint
+msgid "Take back a change of labels, or a move out of Archive or Spam."
+msgstr ""
+
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "The mail database is damaged"
+msgid "The mail list as a table"
+msgstr "Databáze pošty je poškozená"
+
+#: ui/whats-new.slint
+msgid "Choose the columns you want to see, and move or widen them."
+msgstr ""
+
+#. A heading. Android lists the app when something is shared.
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Show Flectar Mail"
+msgid "Share to Flectar Mail"
+msgstr "Zobrazit aplikaci Flectar Mail"
+
+#: ui/whats-new.slint
+msgid "Send photos, files and links from other apps as a new message."
+msgstr ""
 
 #: ui/window-chrome.slint
 msgid "Restore"

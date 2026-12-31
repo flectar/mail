@@ -3417,6 +3417,12 @@ msgid "This can no longer be undone."
 msgstr "이제 이 작업을 되돌릴 수 없습니다."
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "The app was closed before the server answered."
+msgid "The mail wasn't moved, because the folder was deleted."
+msgstr "서버가 응답하기 전에 앱이 종료되었습니다."
+
+#: ui/app.slint
 msgid "Could not undo. The mail was moved or deleted in the meantime."
 msgstr "실행 취소하지 못했습니다. 그사이 메일이 이동되었거나 삭제되었습니다."
 
@@ -5711,9 +5717,9 @@ msgstr "여기서 만든 일정의 초대는 {} 주소로 보냅니다."
 #: ui/dialogs/import-dialog.slint ui/dialogs/rendering-info-dialog.slint
 #: ui/dialogs/settings-dialog.slint ui/dialogs/shortcut-editor.slint
 #: ui/dialogs/store-damage-dialog.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/dialogs/when-dialog.slint ui/folder-roles.slint ui/shared-mailboxes.slint
-#: ui/views/files-view.slint ui/views/transfers-page.slint
-#: ui/window-chrome.slint
+#: ui/dialogs/whats-new-dialog.slint ui/dialogs/when-dialog.slint
+#: ui/folder-roles.slint ui/shared-mailboxes.slint ui/views/files-view.slint
+#: ui/views/transfers-page.slint ui/window-chrome.slint
 msgid "Close"
 msgstr "닫기"
 
@@ -9669,6 +9675,7 @@ msgid "New version available"
 msgstr "새 버전 사용 가능"
 
 #: ui/components/sidebar.slint ui/dialogs/settings-dialog.slint
+#: ui/dialogs/whats-new-dialog.slint
 msgid "Version {}"
 msgstr "버전 {}"
 
@@ -11518,6 +11525,13 @@ msgstr "캘린더 만들기"
 msgid "Create folder"
 msgstr "폴더 만들기"
 
+#. After an import. The original is the mail that was imported from.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything could be looked through, so some mail may be missing. Keep "
+"the original, and import a missing folder on its own."
+msgstr ""
+
 #: ui/dialogs/import-dialog.slint
 msgid "No valid email address was found."
 msgstr "유효한 이메일 주소를 찾지 못했습니다."
@@ -11731,6 +11745,12 @@ msgstr "이 폴더에서 메일을 찾지 못했습니다."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
+"No mail was found, but not everything here could be looked through. Choose "
+"the folder or file the mail is in."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
 "This folder contains several Thunderbird profiles. Choose the profile folder "
 "inside it that you want to import."
 msgstr ""
@@ -11835,6 +11855,13 @@ msgstr "{} 가져오기"
 #: ui/dialogs/import-dialog.slint
 msgid "Where to import {}"
 msgstr "가져올 위치: {}"
+
+#. Before an import, below the name of a store whose folders are listed.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything here could be looked through, so some mail may be missing. If "
+"a folder isn't listed, import it on its own afterwards."
+msgstr ""
 
 #. after the messages being stored.
 #: ui/dialogs/import-dialog.slint
@@ -15041,6 +15068,10 @@ msgstr ""
 "개인정보를 보호하고 메일에 집중할 수 있도록 만든 네이티브 메일 앱입니다."
 
 #: ui/dialogs/settings-dialog.slint
+msgid "What's new"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Updates"
 msgstr "업데이트"
 
@@ -16163,6 +16194,18 @@ msgstr "구독 해지"
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Keep them"
 msgstr "받은편지함에 유지"
+
+#: ui/dialogs/whats-new-dialog.slint
+#, fuzzy
+#| msgid "Created in Flectar Mail"
+msgid "What's new in Flectar Mail"
+msgstr "Flectar Mail에서 만든 일정"
+
+#: ui/dialogs/whats-new-dialog.slint
+#, fuzzy
+#| msgid "All messages"
+msgid "All changes"
+msgstr "모든 메일"
 
 #: ui/dialogs/when-dialog.slint
 msgid "Later today"
@@ -19104,6 +19147,83 @@ msgid ""
 msgstr ""
 "검토가 필요한 변경 사항이 이미 처리되었을 수 있습니다. 다시 적용하기 전에 저"
 "장공간을 확인하십시오."
+
+#: ui/whats-new.slint
+msgid "What you write is kept"
+msgstr ""
+
+#. Drafts is the folder, by the name it has in the sidebar.
+#: ui/whats-new.slint
+msgid ""
+"Messages are saved while you write. After a crash or a power outage they're "
+"waiting in Drafts."
+msgstr ""
+
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Removed from your calendar."
+msgid "More in your calendar"
+msgstr "내 캘린더에서 일정을 제거했습니다."
+
+#: ui/whats-new.slint
+msgid ""
+"Subscribe to public holidays or a team's games, and give each calendar its "
+"own color."
+msgstr ""
+
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Listed folders"
+msgid "Favorite folders"
+msgstr "폴더 목록을 조회했습니다."
+
+#: ui/whats-new.slint
+msgid "Keep the folders you use most at the top of the sidebar."
+msgstr ""
+
+#. A heading. The menu says "Ignore conversation".
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Ignore conversation"
+msgid "Ignore a conversation"
+msgstr "대화 무시"
+
+#. "Its" is the conversation of the heading above.
+#: ui/whats-new.slint
+msgid "Its new messages arrive without a notification."
+msgstr ""
+
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Find and replace"
+msgid "Undo in more places"
+msgstr "찾기 및 바꾸기"
+
+#. Archive and Spam are the folders, as the sidebar names them.
+#: ui/whats-new.slint
+msgid "Take back a change of labels, or a move out of Archive or Spam."
+msgstr ""
+
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "The mail database is damaged"
+msgid "The mail list as a table"
+msgstr "메일 데이터베이스가 손상되었습니다"
+
+#: ui/whats-new.slint
+msgid "Choose the columns you want to see, and move or widen them."
+msgstr ""
+
+#. A heading. Android lists the app when something is shared.
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Show Flectar Mail"
+msgid "Share to Flectar Mail"
+msgstr "Flectar Mail 표시"
+
+#: ui/whats-new.slint
+msgid "Send photos, files and links from other apps as a new message."
+msgstr ""
 
 #: ui/window-chrome.slint
 msgid "Restore"
