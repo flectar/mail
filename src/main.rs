@@ -328,8 +328,8 @@ use settings_controller::register_settings_preference_callbacks;
 use sidebar_model::{SidebarAnimation, SidebarModel, refresh_sidebar, refresh_sidebar_with_motion};
 use slint::{DataTransfer, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, VecModel};
 use startup::{
-    PendingCoreUpdates, SavedList, SettingsChange, StartupCalendarSnapshot, StartupSnapshot,
-    StartupUpdate, WarmStartCacheWriter, WarmStartSnapshot, apply_settings,
+    FirstMessage, PendingCoreUpdates, SavedList, SettingsChange, StartupCalendarSnapshot,
+    StartupSnapshot, StartupUpdate, WarmStartCacheWriter, WarmStartSnapshot, apply_settings,
     apply_warm_start_snapshot, load_startup_calendar_snapshot, load_startup_mail_metadata,
     load_startup_snapshot, spawn_core_event_listener,
 };
@@ -2322,6 +2322,7 @@ fn startup_diagnostics(
     text
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_startup_load(
     runtime: &tokio::runtime::Handle,
     paths: Paths,
@@ -2330,6 +2331,7 @@ fn spawn_startup_load(
     startup_tx: UiSender<StartupUpdate>,
     metrics: StartupMetrics,
     first_list: FirstList,
+    first_message: tokio::sync::oneshot::Receiver<Option<FirstMessage>>,
 ) {
     runtime.spawn_task(async move {
         for obsolete in paths.obsolete_warm_start_files() {
@@ -2370,16 +2372,28 @@ fn spawn_startup_load(
         // The store opens while the window paints the saved rows. What it
         // holds waits until they are on the screen. The timeout preserves
         // startup progress if a platform suspends or tears down the window.
-        let (_, result) = tokio::join!(
-            tokio::time::timeout(Duration::from_millis(250), painted),
-            load_startup_snapshot(
+        let load = async {
+            let result = load_startup_snapshot(
                 paths,
                 credentials,
                 oauth_redirects,
                 scope.unwrap_or(Scope::UNIFIED_INBOX),
                 &metrics,
-            ),
+            )
+            .await;
+            let first = first_message.await.ok().flatten();
+            let message = result.as_ref().ok().zip(first).and_then(|(snapshot, first)| {
+                first.read(&snapshot.core, snapshot.page.as_ref()?)
+            });
+            (result, message)
+        };
+        let (_, (mut result, message)) = tokio::join!(
+            tokio::time::timeout(Duration::from_millis(250), painted),
+            load,
         );
+        if let Ok(snapshot) = &mut result {
+            snapshot.opens = FirstMessage::if_read(message).await;
+        }
         metrics.emit(
             "local_startup_loaded",
             serde_json::json!({
@@ -6371,6 +6385,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         local_mail,
                         settings,
                         started_over,
+                        opens,
                     } = snapshot;
 
                     // What a start over kept is said once this launch is
@@ -6502,6 +6517,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     block_sender::refresh();
                     mail_rules::refresh();
                     app.invoke_product_changed(app.get_active_view());
+                    if let Some((row, conversation)) = opens {
+                        body_prefetch::put(&row, conversation);
+                    }
                     app.global::<TabsUi>().invoke_restore_active();
                     app.set_startup_failed(false);
                     schedule_profile_avatar_fetches(
@@ -6821,6 +6839,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             retry_tx.clone(),
             retry_metrics.clone(),
             FirstList::NotYet(SavedStart::read(&retry_paths).list(Duration::ZERO)),
+            tokio::sync::oneshot::channel().1,
         );
     });
     // The launch failure screen repairs the damaged mail database (#948).
@@ -6972,6 +6991,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
     // The saved list, for the window's first picture.
     let mut list_to_show = None;
+    let (tell_first_message, first_message) = tokio::sync::oneshot::channel();
     if flectar_mail_core::start_over::asked(&platform.paths) {
         // The launch waits for it: nothing reads the database meanwhile.
         app.invoke_start_over_startup();
@@ -7000,6 +7020,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             startup_tx,
             startup_metrics.clone(),
             first_list,
+            first_message,
         );
     }
 
@@ -7251,7 +7272,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         #[cfg(desktop)]
         &platform.paths.cache_dir,
     );
-    tabs::register(
+    let opens = tabs::register(
         &app,
         tabs::TabContext {
             app: app.as_weak(),
@@ -7263,6 +7284,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             path: tabs_path,
         },
     );
+    // The load waits for this, so it is told of no message too.
+    let _ = tell_first_message.send(opens.map(|(row, message)| FirstMessage {
+        row,
+        message,
+        colors: message_appearance::EmailAppearance::from_app(&app),
+    }));
 
     app.on_make_account_transfer(DataTransfer::from);
     app.on_read_account_transfer(|data| data.plain_text().unwrap_or_default());

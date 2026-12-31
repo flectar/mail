@@ -844,6 +844,51 @@ pub(crate) struct StartupSnapshot {
     /// What a start over of the mail database kept, where the user has not
     /// been told yet (#948).
     pub(crate) started_over: Option<flectar_mail_core::start_over::MailKept>,
+    /// The message the active tab had open, with its row, where it was read
+    /// before the list shows.
+    pub(crate) opens: Option<OpenMessage>,
+}
+
+/// A row, with the conversation it opens.
+pub(crate) type OpenMessage = (MailMessage, mail::MailConversation);
+
+/// The message that opens beside the first list, and the colors it shows in.
+pub(crate) struct FirstMessage {
+    pub(crate) row: i32,
+    pub(crate) message: Option<i32>,
+    pub(crate) colors: crate::message_appearance::EmailAppearance,
+}
+
+impl FirstMessage {
+    /// Reads it from this device beside whatever else the start does, so that
+    /// it shows together with its list. One that isn't stored yet loads the
+    /// usual way.
+    pub(crate) fn read(
+        self,
+        core: &CoreMailSource,
+        page: &mail::MailPage,
+    ) -> Option<tokio::task::JoinHandle<Option<OpenMessage>>> {
+        let row = page.messages.iter().find(|row| row.id == self.row)?.clone();
+        let core = core.clone();
+        core.repeated_ends.set_appearance(self.colors);
+        Some(flectar_mail_core::tasks::spawn(async move {
+            let message = self.message.map(i64::from);
+            let conversation = core
+                .load_stored_message(&row, message, mail::REPEATED_END_WAIT)
+                .await
+                .ok()??;
+            Some((row, conversation))
+        }))
+    }
+
+    /// The message if it is there by now. Its list doesn't wait for one that
+    /// takes longer, which then loads the usual way.
+    pub(crate) async fn if_read(
+        reading: Option<tokio::task::JoinHandle<Option<OpenMessage>>>,
+    ) -> Option<OpenMessage> {
+        let read = reading.filter(tokio::task::JoinHandle::is_finished)?;
+        read.await.ok().flatten()
+    }
 }
 
 pub(crate) struct StartupCalendarSnapshot {
@@ -1048,6 +1093,7 @@ pub(crate) async fn load_startup_snapshot(
         local_mail: local_mail.ok().flatten(),
         settings,
         started_over,
+        opens: None,
     })
 }
 
