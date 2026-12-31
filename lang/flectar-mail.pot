@@ -2963,6 +2963,10 @@ msgid "Message load failed: {}"
 msgstr ""
 
 #: ui/app.slint
+msgid "Could not expand conversation: {}"
+msgstr ""
+
+#: ui/app.slint
 msgid ""
 "Your local mailbox could not be opened. No account operation was started. "
 "Retry, or copy the diagnostics for support."
@@ -9048,6 +9052,16 @@ msgstr ""
 
 #: ui/components/mail-table.slint
 msgid "Hide column"
+msgstr ""
+
+#: ui/components/mail-table.slint
+#: ui/views/mail-list-pane.slint
+msgid "Collapse conversation ({} messages)"
+msgstr ""
+
+#: ui/components/mail-table.slint
+#: ui/views/mail-list-pane.slint
+msgid "Expand conversation ({} messages)"
 msgstr ""
 
 #: ui/components/news-card.slint
@@ -18411,7 +18425,11 @@ msgid "Ignored"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint
-msgid "{} messages in this conversation"
+msgid "Collapse conversation"
+msgstr ""
+
+#: ui/views/mail-list-pane.slint
+msgid "Expand conversation"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint
