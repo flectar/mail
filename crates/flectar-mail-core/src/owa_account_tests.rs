@@ -310,6 +310,8 @@ async fn fixture_with(user: &str, signed_in: &[bool]) -> Fixture {
         .unwrap();
     let token = browser::token(user, 60, user);
     core.web_sign_ins = Arc::new(SignIns::new(browser::opening(&token, signed_in), &paths));
+    let calendars = core.cal_tasks.clone();
+    core.cal_tasks = calendars.with_web_sign_ins(core.web_sign_ins.clone());
     let mailbox = Shared::default();
     serve(&token, mailbox.clone()).await;
     core.start_accounts_now().await;
@@ -725,6 +727,70 @@ async fn a_signed_out_account_waits_for_its_user() {
     f.core.add_owa_account("ana@example.com").await.unwrap();
     f.until_subjects(&["Hallo", "New"]).await;
     f.until("the account to be signed in", state("idle")).await;
+}
+
+#[tokio::test]
+async fn the_mailboxs_calendar_comes_along() {
+    let f = fixture("calendar").await;
+    let event = |id: &str, title: &str, day: i64| {
+        json!({
+            "__type": "CalendarItem:#Exchange", "ItemId": { "Id": id, "ChangeKey": "1" }, "ParentFolderId": { "Id": "cal" }, "UID": id,
+            "Subject": title, "Start": days_ago(-day), "End": days_ago(-day), "CalendarItemType": "Single", "FreeBusyType": "Busy",
+            "IsAllDayEvent": false, "IsMeeting": false, "IsCancelled": false, "StartTimeZoneId": "W. Europe Standard Time",
+            "Location": { "DisplayName": "Raum 1" },
+        })
+    };
+    let create = |item: &Value| json!({ "ChangeType": "Create", "Item": item });
+    {
+        let mut mailbox = f.mailbox.lock().unwrap();
+        for (id, title, day) in [
+            ("e1", "Besprechung", 1),
+            ("e2", "Zahnarzt", 2),
+            ("e3", "Urlaub", 3),
+        ] {
+            let item = event(id, title, day);
+            mailbox.changes.push(("cal", create(&item)));
+            mailbox.items.insert(id.to_owned(), (item, String::new()));
+        }
+    }
+    let account = f.core.add_owa_account("ana@example.com").await.unwrap();
+    let titles = || async {
+        let titles = f.core.calendar_db.read(|conn| {
+            let mut stmt = conn.prepare("SELECT summary FROM calendar_events ORDER BY summary")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        });
+        titles.await.unwrap()
+    };
+    let until = |wanted: Vec<&'static str>| async move {
+        for _ in 0..500 {
+            if titles().await == wanted {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!(
+            "waited in vain for {wanted:?}, there is {:?}",
+            titles().await
+        );
+    };
+    until(vec!["Besprechung", "Urlaub", "Zahnarzt"]).await;
+    {
+        let mut mailbox = f.mailbox.lock().unwrap();
+        mailbox.items.remove("e2");
+        mailbox.changes.push((
+            "cal",
+            json!({ "ChangeType": "Delete", "ItemId": { "Id": "e2" } }),
+        ));
+        let moved = event("e1", "Besprechung neu", 4);
+        mailbox
+            .changes
+            .push(("cal", json!({ "ChangeType": "Update", "Item": moved })));
+        mailbox.items.insert("e1".into(), (moved, String::new()));
+    }
+    f.core.cal_tasks.nudge(Some(account.id)).await;
+    until(vec!["Besprechung neu", "Urlaub"]).await;
+    assert!(!f.asked("UpdateItem") && !f.asked("CreateItem"));
 }
 
 #[tokio::test]

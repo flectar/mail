@@ -20,6 +20,22 @@ pub(super) struct Element {
 }
 
 impl Element {
+    /// An empty element, for answers that come in another form than XML.
+    pub(super) fn named(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn set_attribute(&mut self, name: &str, value: &str) {
+        self.attributes.push((name.to_owned(), value.to_owned()));
+    }
+
+    pub(super) fn set_text(&mut self, text: String) {
+        self.text = text;
+    }
+
     /// The value of the attribute `name`, without its prefix.
     pub(super) fn attribute(&self, name: &str) -> Option<&str> {
         self.attributes

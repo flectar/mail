@@ -601,7 +601,11 @@ async fn actor(
                 finish_waiters(&mut waiters, Ok(()));
                 // The mailbox's calendars sync in the account's calendar
                 // task, which signs in as mail just did.
-                if config.mail_protocol == MailProtocol::Exchange && !config.is_shared_mailbox() {
+                if matches!(
+                    config.mail_protocol,
+                    MailProtocol::Exchange | MailProtocol::Owa
+                ) && !config.is_shared_mailbox()
+                {
                     crate::exchangecal::keep(&ctx, &config).await;
                 }
                 // Folders checked that have more to read go on in the next

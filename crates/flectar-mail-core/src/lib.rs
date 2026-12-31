@@ -2064,6 +2064,10 @@ impl Core {
         let tokens = TokenProvider::new(credentials.clone(), oauth_redirects.clone())
             .with_accounts(db.clone());
         let metered: Arc<net::metered::Metered> = Arc::default();
+        let web_sign_ins = Arc::new(exchange::owa::browser::SignIns::new(
+            Arc::new(exchange::owa::browser::Installed),
+            &paths,
+        ));
         let cal_tasks = caldav::task::CalTasks::new(
             calendar_db.clone(),
             db.clone(),
@@ -2071,12 +2075,9 @@ impl Core {
             tokens.clone(),
             credentials.clone(),
         )
-        .with_metered(metered.clone());
+        .with_metered(metered.clone())
+        .with_web_sign_ins(web_sign_ins.clone());
         let sync_baseline = Arc::new(agents::sync::SyncBaseline::new());
-        let web_sign_ins = Arc::new(exchange::owa::browser::SignIns::new(
-            Arc::new(exchange::owa::browser::Installed),
-            &paths,
-        ));
         let core = Core {
             db,
             calendar_db,

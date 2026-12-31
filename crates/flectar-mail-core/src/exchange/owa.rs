@@ -27,6 +27,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub(crate) mod browser;
+mod calendar;
 mod changes;
 #[cfg(test)]
 mod tests;
@@ -124,6 +125,8 @@ pub(crate) struct Tree {
     pub(crate) known: HashMap<String, String>,
     /// How many unread messages each folder holds, by its id.
     pub(crate) unread: HashMap<String, i64>,
+    /// The folders that are calendars, by their ids.
+    pub(crate) calendars: HashSet<String>,
 }
 
 pub(crate) struct Client {
@@ -581,6 +584,13 @@ fn tree(values: &[Value]) -> Result<Tree> {
             });
         if let Some(name) = text(&value["DistinguishedFolderId"]) {
             tree.known.insert(name.to_ascii_lowercase(), id.clone());
+        }
+        let calendar = class.is_some_and(|class| {
+            let class = class.to_ascii_lowercase();
+            class == "ipf.appointment" || class.starts_with("ipf.appointment.")
+        });
+        if calendar {
+            tree.calendars.insert(id.clone());
         }
         if let Some(unread) = value["UnreadCount"].as_i64() {
             tree.unread.insert(id.clone(), unread);

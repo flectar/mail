@@ -789,17 +789,18 @@ impl SyncCtx {
             credentials.clone(),
             Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
         );
+        let web_sign_ins = Arc::new(crate::exchange::owa::browser::SignIns::new(
+            Arc::new(crate::exchange::owa::browser::Installed),
+            &paths,
+        ));
         let calendars = crate::caldav::task::CalTasks::new(
             calendar_db.clone(),
             db.clone(),
             bus.clone(),
             tokens.clone(),
             credentials.clone(),
-        );
-        let web_sign_ins = Arc::new(crate::exchange::owa::browser::SignIns::new(
-            Arc::new(crate::exchange::owa::browser::Installed),
-            &paths,
-        ));
+        )
+        .with_web_sign_ins(web_sign_ins.clone());
         Self {
             db,
             calendar_db,
