@@ -378,6 +378,12 @@ fn scopes_join() {
     );
     assert_eq!(inbox.clone().and(Scope::Everything), Scope::Everything);
     assert_eq!(Scope::Everything.and(inbox.clone()), Scope::Everything);
+    let check = Scope::Check(Changes::default());
+    let both = check.clone().and(inbox.clone());
+    assert_eq!(both, inbox.clone().and(check.clone()));
+    assert!(both.names("f-inbox") && !both.names("f-junk") && both.covers("f-junk"));
+    assert!(both.tree() && !check.is_empty());
+    assert_eq!(check.and(Scope::Everything), Scope::Everything);
     assert!(inbox.covers("f-inbox") && !inbox.covers("f-junk"));
     assert!(!inbox.tree() && Scope::Everything.tree());
     assert!(pushed(&[], false).is_empty() && !Scope::Everything.is_empty());

@@ -80,6 +80,7 @@ async fn graph_fixture_in(
         rounds: HashMap::new(),
         alone: false,
         waited: None,
+        values: Values::default(),
     };
     let events = ctx.bus.subscribe();
     Fixture {
