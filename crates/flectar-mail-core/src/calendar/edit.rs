@@ -1053,7 +1053,7 @@ fn moved_value(value: &str, tzid: Option<&str>, shift: &Shift, zones: &Zones) ->
     match tzid.and_then(|tzid| zones.get(tzid)) {
         Some(observances) => zone_time(observances, moved),
         None if tzid.is_some() => tzid
-            .and_then(|id| jiff::tz::db().get(id).ok())
+            .and_then(|id| super::windows_zones::clock(id).ok())
             .and_then(|zone| super::iana_wall(&zone, moved))
             .map(|wall| wall.format(WALL_TIME).to_string()),
         None => Local
@@ -2211,8 +2211,7 @@ fn time_line(line: &str, ms: i64, all_day: bool, zones: &Zones, onto: Option<&st
     let wall = match line_tzid(line) {
         Some(tzid) => match zones.get(&tzid) {
             Some(zone) => zone_time(zone, ms),
-            None => jiff::tz::db()
-                .get(&tzid)
+            None => super::windows_zones::clock(&tzid)
                 .ok()
                 .and_then(|zone| super::iana_wall(&zone, ms))
                 .map(|wall| wall.format(WALL_TIME).to_string()),

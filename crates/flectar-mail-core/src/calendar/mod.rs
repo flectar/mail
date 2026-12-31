@@ -582,7 +582,8 @@ fn offset_for(obs: &[TzObservance], local: NaiveDateTime) -> Option<i32> {
 
 /// Resolve a DTSTART/DTEND value honoring its TZID against the invite's
 /// VTIMEZONE table. UTC (`…Z`) and date-only values ignore the TZID; a floating
-/// value with a known TZID is converted from that zone's offset; anything else
+/// value with a known TZID is converted from that zone's offset, also when only
+/// the zone's name is known, an IANA one or Windows'; anything else
 /// falls back to [`parse_dt`]'s machine-local interpretation.
 fn resolve_dt(
     value: &str,
@@ -601,7 +602,7 @@ fn resolve_dt(
         let as_utc = Utc.from_utc_datetime(&naive).timestamp_millis();
         return Some((as_utc - off as i64 * 1000, false));
     }
-    if let Some(zone) = tzid.and_then(|id| jiff::tz::db().get(id).ok())
+    if let Some(zone) = tzid.and_then(|id| windows_zones::clock(id).ok())
         && let Ok(wall) = NaiveDateTime::parse_from_str(v, "%Y%m%dT%H%M%S")
     {
         return iana_instant(&zone, wall).map(|ms| (ms, false));
@@ -1550,13 +1551,13 @@ impl SeriesClock {
     /// The clock of the time zone `id`, in a calendar that defines the time
     /// zones `zones`.
     fn named(id: &str, zones: &HashMap<String, Vec<TzObservance>>) -> Self {
-        // A time zone the calendar doesn't define is read as this device's
-        // (see `resolve_dt`).
+        // A time zone the calendar doesn't define goes by its name, an IANA
+        // one or Windows', and otherwise as this device's (see `resolve_dt`).
         match zones.get(id) {
             Some(observances) => Self(Clock::Zone(observances.clone())),
-            None => jiff::tz::db()
-                .get(id)
-                .map_or(Self(Clock::Device), |zone| Self(Clock::Iana(zone))),
+            None => {
+                windows_zones::clock(id).map_or(Self(Clock::Device), |zone| Self(Clock::Iana(zone)))
+            }
         }
     }
 
@@ -3326,6 +3327,34 @@ mod tests {
             ev.recurrence_id_ms,
             parse_dt("20260714T010000Z").map(|(ms, _)| ms)
         );
+    }
+
+    /// Some calendars name a time zone as Windows does and leave
+    /// out its definition.
+    #[test]
+    fn a_windows_time_zone_is_known_by_its_name() {
+        for (zone, january, july) in [
+            ("Pacific Standard Time", 18, 17),
+            ("British Columbia Standard Time", 17, 17),
+            ("Central Standard Time", 16, 15),
+            ("W. Europe Standard Time", 9, 8),
+            ("Tokyo Standard Time", 1, 1),
+        ] {
+            for (day, hour) in [("20270105", january), ("20270706", july)] {
+                let ics = format!(
+                    "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:one\r\nDTSTART;TZID={zone}:{day}T100000\r\nEND:VEVENT\r\nEND:VCALENDAR"
+                );
+                let at = parse_dt(&format!("{day}T{hour:02}0000Z")).unwrap().0;
+                assert_eq!(parse_ics(&ics)[0].starts_at_ms, at, "{zone} on {day}");
+                let clock = SeriesClock::named(zone, &HashMap::new());
+                let wall = clock.wall(at).unwrap();
+                assert_eq!(
+                    wall.format("%Y%m%dT%H%M%S").to_string(),
+                    format!("{day}T100000")
+                );
+                assert_eq!(clock.instant(wall), Some(at), "{zone} on {day}");
+            }
+        }
     }
 
     #[test]
