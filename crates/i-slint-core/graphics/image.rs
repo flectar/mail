@@ -1359,6 +1359,16 @@ pub fn image_to_rgba8_with_target_size(
     image.render_to_rgba8(Some(target_size.cast_unit()))
 }
 
+/// The source of an SVG that is part of the program. Another thread can load the same image from
+/// it with [`load_image_from_embedded_data()`], and draw it there.
+pub fn embedded_svg_data(image: &Image) -> Option<&'static [u8]> {
+    match &image.0 {
+        #[cfg(feature = "drawn-images")]
+        ImageInner::Svg(svg) => svg.embedded_data(),
+        _ => None,
+    }
+}
+
 #[cfg(any(
     feature = "image-decoders",
     all(target_arch = "wasm32", not(target_os = "emscripten"), feature = "std")
