@@ -1,6 +1,7 @@
 use super::*;
 use crate::translate::Slot;
-use crate::translate::test_server::{ok, server};
+use crate::translate::test_server::{Request, ok, server};
+use std::sync::Arc;
 
 fn pieces(texts: &[&str]) -> Vec<Piece> {
     texts
@@ -332,6 +333,215 @@ async fn a_model_server_without_json_mode_is_asked_without_it() {
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
     assert!(!requests[1].headers.contains_key("authorization"));
+}
+
+/// OpenAI's newer models refuse `max_tokens` and any temperature but their
+/// own, one after the other. What they refused isn't sent again, not even
+/// for the next message. Their limit has room for their hidden thoughts.
+#[tokio::test]
+async fn a_model_that_refuses_max_tokens_and_temperature_is_asked_without_them() {
+    let (origin, requests) = server(|_, request| {
+        let body = request.json();
+        let refused = |message: &str| {
+            let error = json!({ "error": { "message": message } });
+            (400, Vec::new(), error.to_string())
+        };
+        if body.get("max_tokens").is_some() {
+            return refused(
+                "Unsupported parameter: 'max_tokens' is not supported with this model. \
+                 Use 'max_completion_tokens' instead.",
+            );
+        }
+        if body.get("temperature").is_some() {
+            return refused(
+                "Unsupported value: 'temperature' does not support 0 with this model. \
+                 Only the default (1) value is supported.",
+            );
+        }
+        ok(json!({ "choices": [{ "message": { "content": "{\"texts\":[{\"id\":1,\"text\":\"Hi\"}]}" } }] }))
+    })
+    .await;
+    let service = Service::Model {
+        url: origin,
+        model: "new".into(),
+        key: "token".into(),
+    };
+    for text in ["Hallo", "Servus"] {
+        let out = service
+            .translate(&pieces(&[text]), "en", "English", "")
+            .await
+            .unwrap();
+        assert_eq!(out.texts, ["Hi"]);
+    }
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    let first = requests[0].json();
+    assert_eq!(first["temperature"], 0);
+    assert_eq!(first["max_tokens"], 1024);
+    assert!(first.get("max_completion_tokens").is_none());
+    for request in &requests[2..] {
+        let body = request.json();
+        // The same room for the answer, and more for the hidden reasoning.
+        assert_eq!(body["max_completion_tokens"], 1024 + 25_000);
+        assert!(body.get("max_tokens").is_none());
+        assert!(body.get("temperature").is_none());
+        // JSON mode stays on.
+        assert_eq!(body["response_format"]["type"], "json_object");
+    }
+}
+
+/// A stand-in for a model server that takes no request with a field that
+/// `refused` names, and says so as OpenAI does.
+async fn picky(
+    refused: impl Fn(usize) -> &'static [(&'static str, &'static str)] + Send + Sync + 'static,
+) -> (String, Arc<Mutex<Vec<Request>>>) {
+    server(move |n, request| {
+        let body = request.json();
+        let name = refused(n).iter().find(|(name, _)| body.get(name).is_some());
+        if let Some((name, message)) = name {
+            let error = json!({ "message": message, "type": "invalid_request_error", "param": name });
+            return (400, Vec::new(), json!({ "error": error }).to_string());
+        }
+        ok(json!({ "choices": [{ "message": { "content": "{\"texts\":[{\"id\":1,\"text\":\"Hi\"}]}" } }] }))
+    })
+    .await
+}
+
+const NO_MAX_TOKENS: (&str, &str) = ("max_tokens", "Use 'max_completion_tokens' instead.");
+const NO_COMPLETION_TOKENS: (&str, &str) = ("max_completion_tokens", "Unknown field.");
+const NO_TEMPERATURE: (&str, &str) = ("temperature", "Only the default (1) is supported.");
+const NO_JSON_MODE: (&str, &str) = ("response_format", "Not supported.");
+
+fn model(url: &str, model: &str) -> Service {
+    Service::Model {
+        url: url.to_owned(),
+        model: model.to_owned(),
+        key: String::new(),
+    }
+}
+
+async fn hello(service: &Service) -> Result<Vec<String>, TranslationError> {
+    let pieces = pieces(&["Hallo"]);
+    let translated = service.translate(&pieces, "en", "English", "").await?;
+    Ok(translated.texts)
+}
+
+/// Mistral's server, for one, refuses fields it doesn't know.
+#[tokio::test]
+async fn a_server_that_only_knows_max_tokens_is_asked_once() {
+    let (origin, requests) = picky(|_| &[NO_COMPLETION_TOKENS]).await;
+    assert_eq!(hello(&model(&origin, "old")).await.unwrap(), ["Hi"]);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].json()["max_tokens"], 1024);
+    assert_eq!(requests[0].json()["temperature"], 0);
+}
+
+#[tokio::test]
+async fn a_model_that_also_refuses_json_mode_is_asked_without_all_three() {
+    let (origin, requests) = picky(|_| &[NO_TEMPERATURE, NO_JSON_MODE, NO_MAX_TOKENS]).await;
+    assert_eq!(hello(&model(&origin, "three")).await.unwrap(), ["Hi"]);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    let last = requests[3].json();
+    assert!(last.get("temperature").is_none());
+    assert!(last.get("response_format").is_none());
+    assert!(last.get("max_tokens").is_none());
+}
+
+/// An error that names everything there is, whatever it is asked.
+#[tokio::test]
+async fn a_model_that_refuses_every_request_is_asked_five_times() {
+    let message = "No response_format, max_completion_tokens or temperature will do.";
+    let (origin, requests) = server(move |_, _| {
+        let error = json!({ "error": { "message": message } });
+        (400, Vec::new(), error.to_string())
+    })
+    .await;
+    let got = hello(&model(&origin, "never")).await;
+    assert_eq!(got.unwrap_err(), TranslationError::Service(message.into()));
+    assert_eq!(requests.lock().unwrap().len(), 5);
+}
+
+/// A server whose largest limit has no room for hidden thoughts gets the limit
+/// of the answer alone, the next time at once.
+#[tokio::test]
+async fn a_server_with_a_lower_limit_is_asked_without_the_room() {
+    let (origin, requests) = server(|_, request| {
+        let body = request.json();
+        let limit = body["max_completion_tokens"].as_u64();
+        let message = match limit {
+            None => "Use 'max_completion_tokens' instead.",
+            Some(16_385..) => "max_completion_tokens is too large. At most 16384 are supported.",
+            Some(_) => {
+                return ok(json!({ "choices": [{ "message": { "content": "{\"texts\":[{\"id\":1,\"text\":\"Hi\"}]}" } }] }));
+            }
+        };
+        let error = json!({ "error": { "message": message } });
+        (400, Vec::new(), error.to_string())
+    })
+    .await;
+    let service = model(&origin, "low");
+    for _ in 0..2 {
+        assert_eq!(hello(&service).await.unwrap(), ["Hi"]);
+    }
+    let requests = requests.lock().unwrap();
+    let limits: Vec<Value> = requests
+        .iter()
+        .map(|request| request.json()["max_completion_tokens"].clone())
+        .collect();
+    assert_eq!(json!(limits), json!([null, 26_024, 1024, 1024]));
+    assert_eq!(requests[3].json()["temperature"], 0);
+}
+
+/// What one model refuses says nothing about the others of its server.
+#[tokio::test]
+async fn another_model_of_the_server_is_asked_the_usual_way() {
+    let (origin, requests) = picky(|n| if n < 2 { &[NO_MAX_TOKENS] } else { &[] }).await;
+    for name in ["thinks", "answers"] {
+        assert_eq!(hello(&model(&origin, name)).await.unwrap(), ["Hi"]);
+    }
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[2].json()["max_tokens"], 1024);
+}
+
+/// A server may put another model behind a name. The one try that fails
+/// then doesn't make the next ones fail too.
+#[tokio::test]
+async fn what_a_model_refused_is_forgotten_once_it_refuses_the_rest() {
+    let (origin, requests) = picky(|n| match n {
+        0 | 1 => &[NO_MAX_TOKENS],
+        _ => &[NO_COMPLETION_TOKENS],
+    })
+    .await;
+    let service = model(&origin, "alias");
+    assert_eq!(hello(&service).await.unwrap(), ["Hi"]);
+    let refused = TranslationError::Service("Unknown field.".into());
+    assert_eq!(hello(&service).await.unwrap_err(), refused);
+    assert_eq!(hello(&service).await.unwrap(), ["Hi"]);
+    assert_eq!(requests.lock().unwrap().len(), 5);
+}
+
+/// A server that refuses the limit under either name isn't asked for ever.
+#[tokio::test]
+async fn a_model_that_refuses_both_token_limits_is_asked_three_times() {
+    let message = "'max_tokens' or 'max_completion_tokens' is too large";
+    let (origin, requests) = server(move |_, _| {
+        let error = json!({ "error": { "message": message } });
+        (400, Vec::new(), error.to_string())
+    })
+    .await;
+    let service = Service::Model {
+        url: origin,
+        model: "m".into(),
+        key: String::new(),
+    };
+    let got = service
+        .translate(&pieces(&["Hallo"]), "en", "English", "")
+        .await;
+    assert_eq!(got.unwrap_err(), TranslationError::Service(message.into()));
+    assert_eq!(requests.lock().unwrap().len(), 3);
 }
 
 /// Missing pieces are retried in halves instead of the same batch again,

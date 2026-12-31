@@ -66,6 +66,9 @@ const MODEL_BYTES_LEAST: usize = MODEL_BYTES / 8;
 /// this small can add a quarter of a usual request to a slow model's work.
 const MODEL_BYTES_SMALL: usize = MODEL_BYTES / 4;
 const MODEL_TEXTS: usize = 40;
+/// Room for a model's hidden reasoning, which `max_completion_tokens` counts
+/// along with the answer. OpenAI recommends to reserve this much.
+const MODEL_REASONING_TOKENS: usize = 25_000;
 /// How long one request to a model may take. A server on the user's device
 /// may load the model first, which Ollama gives up on only when it stalls for
 /// 5 minutes, and then writes the whole answer before it sends any of it.
@@ -213,6 +216,28 @@ impl Progress {
         if before.is_none() {
             so_far.since = Instant::now();
         }
+    }
+}
+
+/// What a model refuses to be sent. OpenAI's reasoning models take their token
+/// limit as `max_completion_tokens` only, and some no temperature but their own.
+/// Other servers may only know `max_tokens`, and Mistral's refuses names it
+/// doesn't know, so a model is asked the old way until it refuses that.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Refused {
+    max_tokens: bool,
+    /// A limit with [`MODEL_REASONING_TOKENS`] on top, as more than its server
+    /// allows.
+    room: bool,
+    temperature: bool,
+}
+
+impl Refused {
+    /// What each model refused since the app started, by its server's address
+    /// and its name.
+    fn known() -> MutexGuard<'static, BTreeMap<(String, String), Refused>> {
+        static KNOWN: Mutex<BTreeMap<(String, String), Refused>> = Mutex::new(BTreeMap::new());
+        KNOWN.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -1352,6 +1377,8 @@ async fn model_translate(
     // small models (IndexTranslate-2B, for one) do fill in more ids without
     // it, and so is the rest of the message.
     let mut queue = vec![(0..texts.len()).collect::<Vec<_>>()];
+    let asked_as = (url.to_owned(), model.to_owned());
+    let mut refused = Refused::known().get(&asked_as).copied().unwrap_or_default();
     while let Some(group) = queue.pop() {
         let json_mode = {
             let so_far = progress.so_far();
@@ -1379,9 +1406,21 @@ async fn model_translate(
                 { "role": "system", "content": instruction(target_name) },
                 { "role": "user", "content": user.to_string() },
             ],
-            "temperature": 0,
-            "max_tokens": (chars * 2 + 256).clamp(1024, 16_384),
         });
+        let answer_tokens = (chars * 2 + 256).clamp(1024, 16_384);
+        if refused.max_tokens {
+            let room = if refused.room {
+                0
+            } else {
+                MODEL_REASONING_TOKENS
+            };
+            body["max_completion_tokens"] = json!(answer_tokens + room);
+        } else {
+            body["max_tokens"] = json!(answer_tokens);
+        }
+        if !refused.temperature {
+            body["temperature"] = json!(0);
+        }
         if json_mode {
             body["response_format"] = json!({ "type": "json_object" });
         }
@@ -1400,11 +1439,32 @@ async fn model_translate(
         let gave_up = GAVE_UP.contains(&status);
         let bytes: usize = group.iter().map(|&index| texts[index].len()).sum();
         let stuck = gave_up && bytes <= MODEL_BYTES_SMALL;
-        let refused = status == 400 && text.contains("response_format");
-        if json_mode && (stuck || refused) {
+        // The error names what it is about in its `param` or, where a server
+        // leaves that out, in its message. Each is left out only once, so a
+        // word that stands there for another reason costs one more request,
+        // and that of the limit two.
+        let refuses = |name: &str| status == 400 && text.contains(name);
+        if json_mode && (stuck || refuses("response_format")) {
             // A server without JSON mode, or a model that gets stuck in it:
             // ask again without it.
             progress.so_far().plain = true;
+            queue.push(group);
+            continue;
+        }
+        if !refused.max_tokens && refuses("max_completion_tokens") {
+            // The model names the parameter it takes instead of max_tokens.
+            refused.max_tokens = true;
+            queue.push(group);
+            continue;
+        }
+        if !refused.room && refuses("max_completion_tokens") {
+            // It may take the name, but not a limit this large.
+            refused.room = true;
+            queue.push(group);
+            continue;
+        }
+        if !refused.temperature && refuses("temperature") {
+            refused.temperature = true;
             queue.push(group);
             continue;
         }
@@ -1413,7 +1473,15 @@ async fn model_translate(
             return Err(TranslationError::TooMany);
         }
         if status != 200 {
+            if matches!(status, 400 | 422) {
+                // Another model may answer to the name by now, so the next
+                // try finds out anew.
+                Refused::known().remove(&asked_as);
+            }
             return Err(status_error(status, &text));
+        }
+        if refused != Refused::default() {
+            Refused::known().insert(asked_as.clone(), refused);
         }
         let value = parse_json(&text)?;
         let content = value["choices"][0]["message"]["content"]
