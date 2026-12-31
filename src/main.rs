@@ -2746,6 +2746,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // Read before the backend is selected: native frame attributes are fixed
     // when the window is created. This is the same zero-wait lookup used for
     // the rest of the first frame's presentation state.
+    // Meanwhile the thread that reads it goes on.
+    #[cfg(linux_desktop)]
+    slint::winit_030::winit::platform::x11::connect_early();
     let mut startup_presentation = saved_start.settings();
     let window_frame = startup_presentation.window_frame.as_deref().map_or_else(
         window_chrome::WindowFrame::default,

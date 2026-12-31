@@ -151,6 +151,12 @@ impl WindowExtX11 for Window {
     }
 }
 
+/// Connects to the X server that the event loop will use, if it will use one. A program with
+/// something to wait for can do this meanwhile.
+pub fn connect_early() {
+    crate::platform_impl::connect_to_x11();
+}
+
 /// Additional methods on [`WindowAttributes`] that are specific to X11.
 pub trait WindowAttributesExtX11 {
     /// Create this window with a specific X11 visual.

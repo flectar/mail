@@ -300,6 +300,9 @@ application wants them. Upstream has no change for this yet.
 fills a window with before anything is drawn into it. Without that, a window that
 is shown before its first picture has what was on the screen before.
 
+`0024-x11-connect-early.patch` lets the application open the connection to the X
+server that the event loop takes later, while it waits for something else.
+
 `0022-x11-keep-whether-a-window-is-minimized.patch` keeps the answer to whether a
 window is minimized until the window manager changes the window's state. winit
 asked the X server each time and waited for its answer, and Slint asks for every
@@ -366,7 +369,7 @@ it sends a key whose command follows a commit, and patch 0016 until it ends a
 composition without marked text as well.
 
 Patch 0022 stays until winit keeps this answer itself. Patch 0023 goes with patch
-0060 of `patches/slint-winit`.
+0060 of `patches/slint-winit`, and patch 0024 only saves time.
 
 When none is left, remove the vendored crate, this directory, the three
 manifest patches, the root workspace exclusion, the `.gitignore` and
