@@ -3250,12 +3250,11 @@ impl ComposeSession {
         }
         self.watch_window(handle);
         window_controller::window_opened();
-        match handle.show() {
-            Ok(()) => crate::window_places::shown(crate::window_places::Kind::Composer, handle),
-            Err(error) => host.ui().set_notice(
+        if let Err(error) = handle.show() {
+            host.ui().set_notice(
                 UiMessage::detail("Could not open composer: {}", error),
                 true,
-            ),
+            );
         }
     }
 
