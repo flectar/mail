@@ -1390,7 +1390,6 @@ async fn unchanged_outlook_month_end_rule_does_not_block_metadata_saves() {
 
 #[test]
 fn mode_changes_keep_moved_exception_identities_and_exdates_on_both_clocks() {
-    use chrono::{Local, TimeZone};
     const CHILD: &str = "FLECTAR_TEST_EXCEPTION_MODE_CLOCK";
     if std::env::var_os(CHILD).is_none() {
         for zone in ["UTC", "Europe/Copenhagen"] {
@@ -1572,10 +1571,11 @@ fn mode_changes_keep_moved_exception_identities_and_exdates_on_both_clocks() {
                                 // On this device's time zone, which a series
                                 // given a time of day goes on.
                                 let zone = std::env::var("TZ").unwrap();
-                                let wall = Local
-                                    .timestamp_millis_opt(original)
+                                // chrono::Local on Windows ignores the child process's TZ.
+                                let local = jiff::tz::TimeZone::get(&zone)
                                     .unwrap()
-                                    .format("%Y%m%dT%H%M%S");
+                                    .to_datetime(jiff::Timestamp::from_millisecond(original).unwrap());
+                                let wall = local.strftime("%Y%m%dT%H%M%S");
                                 assert!(
                                     raw.contains(&format!("RECURRENCE-ID;TZID={zone}:{wall}\r\n")),
                                     "{raw}"
