@@ -9142,76 +9142,60 @@ msgstr "Ocultar columna"
 
 #: ui/components/news-card.slint
 msgid "Confirm your address"
-msgstr ""
+msgstr "Confirma tu dirección"
 
 #: ui/components/news-card.slint
-#, fuzzy
-#| msgid "What's new"
 msgid "See what's new"
-msgstr "Novedades"
+msgstr "Descubre las novedades"
 
 #: ui/components/news-card.slint
-#, fuzzy
-#| msgid "Choose another address…"
 msgid "Choose one of your addresses"
-msgstr "Elegir otra dirección…"
+msgstr "Elegir una de tus direcciones"
 
 #: ui/components/news-card.slint
-#, fuzzy
-#| msgid "Enter a date such as {}"
 msgid "Enter an email address such as {}"
-msgstr "Introduce una fecha como {}"
+msgstr "Introduce una dirección de correo como {}"
 
 #: ui/components/news-card.slint
-#, fuzzy
-#| msgid "One file couldn't be downloaded. Try again later."
-#| msgid_plural "{n} files couldn't be downloaded. Try again later."
 msgid "flectar.com couldn't be reached. Try again in a moment."
-msgstr "No se pudo descargar un archivo. Inténtalo de nuevo más tarde."
+msgstr "No se pudo conectar con flectar.com. Inténtalo de nuevo en un momento."
 
 #: ui/components/news-card.slint
-#, fuzzy
-#| msgid "Check now"
 msgid "Check your inbox"
-msgstr "Comprobar ahora"
+msgstr "Revisa tu bandeja de entrada"
 
 #: ui/components/news-card.slint
-#, fuzzy
-#| msgid "Opening your mailbox…"
 msgid "News in your inbox"
-msgstr "Abriendo tu buzón…"
+msgstr "Novedades en tu bandeja de entrada"
 
 #: ui/components/news-card.slint
 msgid "A link is on its way to {}. Open it to start getting the news."
 msgstr ""
+"Hay un enlace en camino a {}. Ábrelo para empezar a recibir las novedades."
 
 #: ui/components/news-card.slint
 msgid "New features and releases. No account needed."
-msgstr ""
+msgstr "Nuevas funciones y versiones. No hace falta cuenta."
 
 #: ui/components/news-card.slint ui/device-sync.slint
 msgid "Subscribe"
 msgstr "Suscribirse"
 
 #: ui/components/news-card.slint
-#, fuzzy
-#| msgid "Go to {}"
 msgid "Go to inbox"
-msgstr "Ir a {}"
+msgstr "Ir a la bandeja de entrada"
 
 #: ui/components/news-card.slint
-#, fuzzy
-#| msgid "Choose another address…"
 msgid "Use another address"
-msgstr "Elegir otra dirección…"
+msgstr "Usar otra dirección"
 
 #: ui/components/news-card.slint
 msgid "Nothing there yet? Look in the spam folder too."
-msgstr ""
+msgstr "¿Aún no ha llegado nada? Revisa también la carpeta de spam."
 
 #: ui/components/news-card.slint
 msgid "Only this address is sent. Unsubscribe any time."
-msgstr ""
+msgstr "Solo se envía esta dirección. Date de baja cuando quieras."
 
 #: ui/components/news-card.slint ui/dialogs/settings-dialog.slint
 #: ui/views/onboarding-view.slint
@@ -9220,7 +9204,7 @@ msgstr "Política de privacidad"
 
 #: ui/components/news-card.slint
 msgid "It goes to {} once you've opened the link sent there."
-msgstr ""
+msgstr "Llegan a {} una vez abierto el enlace enviado a esa dirección."
 
 #: ui/components/notice-toast.slint
 msgid "Open draft"
@@ -13950,6 +13934,8 @@ msgstr "actualizaciones versión nueva lanzamiento descarga comprobación"
 #: ui/dialogs/settings-dialog.slint
 msgid "news newsletter email subscribe unsubscribe"
 msgstr ""
+"novedades noticias boletín newsletter correo suscribirse suscripción dar de "
+"baja darse de baja"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Search settings"

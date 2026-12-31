@@ -9021,76 +9021,62 @@ msgstr "Sütunu gizle"
 
 #: ui/components/news-card.slint
 msgid "Confirm your address"
-msgstr ""
+msgstr "Adresini onayla"
 
 #: ui/components/news-card.slint
-#, fuzzy
-#| msgid "What's new"
 msgid "See what's new"
-msgstr "Yenilikler"
+msgstr "Yeniliklere göz at"
 
 #: ui/components/news-card.slint
-#, fuzzy
-#| msgid "Choose another address…"
 msgid "Choose one of your addresses"
-msgstr "Başka bir adres seç…"
+msgstr "Adreslerinden birini seç"
 
 #: ui/components/news-card.slint
-#, fuzzy
-#| msgid "Enter a date such as {}"
 msgid "Enter an email address such as {}"
-msgstr "{} gibi bir tarih girin"
+msgstr "{} gibi bir e-posta adresi gir"
 
 #: ui/components/news-card.slint
-#, fuzzy
-#| msgid "One file couldn't be downloaded. Try again later."
-#| msgid_plural "{n} files couldn't be downloaded. Try again later."
 msgid "flectar.com couldn't be reached. Try again in a moment."
-msgstr "Bir dosya indirilemedi. Daha sonra yeniden dene."
+msgstr "flectar.com'a ulaşılamadı. Kısa süre sonra yeniden dene."
 
 #: ui/components/news-card.slint
-#, fuzzy
-#| msgid "Check now"
 msgid "Check your inbox"
-msgstr "Şimdi denetle"
+msgstr "Gelen kutuna bak"
 
 #: ui/components/news-card.slint
-#, fuzzy
-#| msgid "Opening your mailbox…"
 msgid "News in your inbox"
-msgstr "Posta kutunuz açılıyor…"
+msgstr "Haberler gelen kutunda"
 
 #: ui/components/news-card.slint
 msgid "A link is on its way to {}. Open it to start getting the news."
 msgstr ""
+"{} adresine bir bağlantı gönderildi. Haberleri almaya başlamak için "
+"bağlantıyı aç."
 
 #: ui/components/news-card.slint
 msgid "New features and releases. No account needed."
-msgstr ""
+msgstr "Yeni özellikler ve sürümler. Hesap gerekmez."
 
 #: ui/components/news-card.slint ui/device-sync.slint
 msgid "Subscribe"
 msgstr "Abone ol"
 
 #: ui/components/news-card.slint
-#, fuzzy
-#| msgid "Go to {}"
 msgid "Go to inbox"
-msgstr "{} adresine git"
+msgstr "Gelen Kutusu'na git"
 
 #: ui/components/news-card.slint
-#, fuzzy
-#| msgid "Choose another address…"
 msgid "Use another address"
-msgstr "Başka bir adres seç…"
+msgstr "Başka bir adres kullan"
 
 #: ui/components/news-card.slint
 msgid "Nothing there yet? Look in the spam folder too."
-msgstr ""
+msgstr "Henüz bir şey yok mu? Spam klasörüne de bak."
 
 #: ui/components/news-card.slint
 msgid "Only this address is sent. Unsubscribe any time."
 msgstr ""
+"Yalnızca bu adres gönderilir. İstediğin zaman abonelikten çıkabilirsin."
 
 #: ui/components/news-card.slint ui/dialogs/settings-dialog.slint
 #: ui/views/onboarding-view.slint
@@ -9100,6 +9086,7 @@ msgstr "Gizlilik politikası"
 #: ui/components/news-card.slint
 msgid "It goes to {} once you've opened the link sent there."
 msgstr ""
+"{} adresine gönderilen bağlantıyı açtıktan sonra haberler o adrese gelir."
 
 #: ui/components/notice-toast.slint
 msgid "Open draft"
@@ -13782,7 +13769,7 @@ msgstr "güncellemeler yeni sürüm yayın indirme denetleme"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "news newsletter email subscribe unsubscribe"
-msgstr ""
+msgstr "haberler yenilikler bülten e-posta abone ol abonelikten çık"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Search settings"

@@ -9136,76 +9136,60 @@ msgstr "Kolom verbergen"
 
 #: ui/components/news-card.slint
 msgid "Confirm your address"
-msgstr ""
+msgstr "Bevestig je adres"
 
 #: ui/components/news-card.slint
-#, fuzzy
-#| msgid "What's new"
 msgid "See what's new"
-msgstr "Wat is er nieuw"
+msgstr "Bekijk wat er nieuw is"
 
 #: ui/components/news-card.slint
-#, fuzzy
-#| msgid "Choose another address…"
 msgid "Choose one of your addresses"
-msgstr "Een ander adres kiezen…"
+msgstr "Een van je adressen kiezen"
 
 #: ui/components/news-card.slint
-#, fuzzy
-#| msgid "Enter a date such as {}"
 msgid "Enter an email address such as {}"
-msgstr "Voer een datum in zoals {}"
+msgstr "Voer een e-mailadres in, zoals {}"
 
 #: ui/components/news-card.slint
-#, fuzzy
-#| msgid "One file couldn't be downloaded. Try again later."
-#| msgid_plural "{n} files couldn't be downloaded. Try again later."
 msgid "flectar.com couldn't be reached. Try again in a moment."
-msgstr "Eén bestand kon niet worden gedownload. Probeer het later opnieuw."
+msgstr "flectar.com was niet bereikbaar. Probeer het zo even opnieuw."
 
 #: ui/components/news-card.slint
-#, fuzzy
-#| msgid "Check now"
 msgid "Check your inbox"
-msgstr "Nu controleren"
+msgstr "Kijk in je postvak IN"
 
 #: ui/components/news-card.slint
-#, fuzzy
-#| msgid "Opening your mailbox…"
 msgid "News in your inbox"
-msgstr "Je postvak wordt geopend…"
+msgstr "Nieuws in je postvak IN"
 
 #: ui/components/news-card.slint
 msgid "A link is on its way to {}. Open it to start getting the news."
 msgstr ""
+"Er is een link onderweg naar {}. Open die link om het nieuws te ontvangen."
 
 #: ui/components/news-card.slint
 msgid "New features and releases. No account needed."
-msgstr ""
+msgstr "Nieuwe functies en versies. Geen account nodig."
 
 #: ui/components/news-card.slint ui/device-sync.slint
 msgid "Subscribe"
 msgstr "Abonneren"
 
 #: ui/components/news-card.slint
-#, fuzzy
-#| msgid "Go to {}"
 msgid "Go to inbox"
-msgstr "Ga naar {}"
+msgstr "Naar Postvak IN"
 
 #: ui/components/news-card.slint
-#, fuzzy
-#| msgid "Choose another address…"
 msgid "Use another address"
-msgstr "Een ander adres kiezen…"
+msgstr "Een ander adres gebruiken"
 
 #: ui/components/news-card.slint
 msgid "Nothing there yet? Look in the spam folder too."
-msgstr ""
+msgstr "Nog niets binnen? Kijk ook in de spammap."
 
 #: ui/components/news-card.slint
 msgid "Only this address is sent. Unsubscribe any time."
-msgstr ""
+msgstr "Alleen dit adres wordt verzonden. Afmelden kan op elk moment."
 
 #: ui/components/news-card.slint ui/dialogs/settings-dialog.slint
 #: ui/views/onboarding-view.slint
@@ -9215,6 +9199,7 @@ msgstr "Privacybeleid"
 #: ui/components/news-card.slint
 msgid "It goes to {} once you've opened the link sent there."
 msgstr ""
+"Het komt binnen op {} zodra je de link hebt geopend die daarheen is gestuurd."
 
 #: ui/components/notice-toast.slint
 msgid "Open draft"
@@ -13949,7 +13934,7 @@ msgstr "updates nieuwe versie uitgave download controleren"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "news newsletter email subscribe unsubscribe"
-msgstr ""
+msgstr "nieuws nieuwsbrief e-mail abonneren abonnement afmelden"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Search settings"
