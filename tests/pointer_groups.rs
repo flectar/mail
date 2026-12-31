@@ -221,18 +221,17 @@ impl Random {
     }
 }
 
-/// Something that happens to both windows, and what it is.
-fn step(
-    random: &mut Random,
-    at: &mut LogicalPosition,
-    down: &mut bool,
-) -> (String, Rc<dyn Fn(&Shown)>) {
+/// Something that happens to a window, and what it is.
+type Step = (String, Rc<dyn Fn(&Shown)>);
+
+/// Something that happens to both windows, at random.
+fn step(random: &mut Random, at: &mut LogicalPosition, down: &mut bool) -> Step {
     let position = LogicalPosition::new(
         random.below(SIDE * 4) as f32 / 4.,
         random.below(SIDE * 4) as f32 / 4.,
     );
     let button = PointerEventButton::Left;
-    let event = |event: WindowEvent| -> (String, Rc<dyn Fn(&Shown)>) {
+    let event = |event: WindowEvent| -> Step {
         (
             format!("{event:?}"),
             Rc::new(move |s| s.ui.window().dispatch_event(event.clone())),
