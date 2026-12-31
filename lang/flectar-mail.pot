@@ -7271,11 +7271,11 @@ msgid "Delete this event"
 msgstr ""
 
 #: ui/components/calendar.slint
-msgid "Delete event"
+msgid "Delete all events"
 msgstr ""
 
 #: ui/components/calendar.slint
-msgid "Delete all events"
+msgid "Delete event"
 msgstr ""
 
 #: ui/components/calendar.slint
@@ -16022,6 +16022,21 @@ msgstr ""
 
 #: ui/dialogs/when-dialog.slint
 msgid "Pick date and time"
+msgstr ""
+
+#. Asked before a meeting is deleted. "Its" and "it" are the meeting.
+#: ui/event-deletion.slint
+msgid "Its guests will be told that it's cancelled."
+msgstr ""
+
+#. Asked before a meeting is deleted. Nobody tells its guests.
+#: ui/event-deletion.slint
+msgid "Its guests won't be told that it's cancelled."
+msgstr ""
+
+#. Asked before a meeting is deleted. Only its server knows.
+#: ui/event-deletion.slint
+msgid "Its guests may be told that it's cancelled."
 msgstr ""
 
 #: ui/event-reminders.slint
