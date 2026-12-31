@@ -575,6 +575,18 @@ impl Mail {
         Ok(answers.collect())
     }
 
+    /// The state after what [`Self::changes_together`] brought for a folder, if
+    /// that is all of its changes and there are none.
+    pub(crate) fn without_news(&self, answer: &Answer, folder_id: &str) -> Option<String> {
+        let none = answer.body["value"].as_array().is_some_and(Vec::is_empty);
+        if !answer.status.is_success() || !none || !answer.is_whole() {
+            return None;
+        }
+        let state = answer.body["@odata.deltaLink"].as_str()?;
+        self.delta_url(state, Some(folder_id)).ok()?;
+        Some(state.to_owned())
+    }
+
     /// The page in what [`Self::changes_together`] brought for a folder.
     pub(crate) async fn messages_in(
         &self,

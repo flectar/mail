@@ -1088,6 +1088,8 @@ async fn sync_mail(
     // What came for folders whose turn is still to come, and the place of the
     // first one that wasn't asked about with others.
     let mut answers = HashMap::new();
+    // Those that nothing changed in.
+    let mut quiet = HashSet::new();
     let mut asked = 0;
     // The first problem with a folder, and whether it is a limit. Then only
     // what came already is read.
@@ -1133,9 +1135,20 @@ async fn sync_mail(
                     progress::at("reading the changes of folders", None);
                     match graph.changes_together(&states).await {
                         Ok(came) => {
-                            for ((_, id, _), answer) in batch.iter().zip(came) {
+                            let mut states = Vec::new();
+                            for ((at, id, (ews_id, _)), answer) in batch.iter().zip(came) {
                                 match answer {
                                     Ok(Some(answer)) => {
+                                        // Those with more to do have a turn.
+                                        let folder = &folders[*at];
+                                        let done = !is_inbox(folder)
+                                            && counted.contains(id)
+                                            && rounds.get(id).is_some_and(|round| round.settled);
+                                        if done
+                                            && let Some(state) = graph.without_news(&answer, ews_id)
+                                        {
+                                            states.push((folder.clone(), state));
+                                        }
                                         answers.insert(*id, answer);
                                     }
                                     Ok(None) => {}
@@ -1145,6 +1158,7 @@ async fn sync_mail(
                                     }
                                 }
                             }
+                            quiet.extend(keep_states(ctx, states).await?);
                         }
                         // It may have been too much at once, or something on the
                         // way takes no batches.
@@ -1160,6 +1174,9 @@ async fn sync_mail(
                 }
             }
             let answer = answers.remove(&folder.id);
+            if quiet.remove(&folder.id) {
+                continue;
+            }
             if limited && !answer.as_ref().is_some_and(Answer::is_whole) {
                 if lists(folder) {
                     waits = waits.or(Some(folder.id));
@@ -1269,6 +1286,42 @@ fn first_to_list(unbegun: &[usize], listed: &[usize], random: u32) -> Option<usi
         unbegun
     };
     (!from.is_empty()).then(|| from[(random / 2) as usize % from.len()])
+}
+
+/// Keeps the states of folders that nothing changed in, all in one step, and
+/// returns which are up to date now. A listing that started over meanwhile
+/// goes first.
+async fn keep_states(ctx: &SyncCtx, folders: Vec<(SyncedFolder, String)>) -> Result<Vec<i64>> {
+    let mut kept = Vec::new();
+    if folders.is_empty() {
+        return Ok(kept);
+    }
+    let moved =
+        |(folder, state): &(SyncedFolder, String)| folder.item_state.as_ref() != Some(state);
+    if folders.iter().any(moved) {
+        let work = ctx.db.write(move |conn| {
+            let tx = conn.transaction()?;
+            for (folder, state) in &folders {
+                if repo::ews::goes_on(&tx, folder)? {
+                    repo::ews::set_item_state(&tx, folder.id, state)?;
+                    kept.push(folder.id);
+                }
+            }
+            tx.commit()?;
+            Ok(kept)
+        });
+        work.await
+    } else {
+        let work = ctx.db.read(move |conn| {
+            for (folder, _) in &folders {
+                if repo::ews::goes_on(conn, folder)? {
+                    kept.push(folder.id);
+                }
+            }
+            Ok(kept)
+        });
+        work.await
+    }
 }
 
 /// The account's folders on the server as they are stored. A `partial` pass
