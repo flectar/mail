@@ -368,6 +368,8 @@ async fn request(stream: &mut tokio::net::TcpStream) -> Option<(String, String, 
 struct Server {
     state: Arc<Mutex<State>>,
     task: tokio::task::JoinHandle<()>,
+    /// Its test runs beside none that also has this.
+    _turn: Option<tokio::sync::MutexGuard<'static, ()>>,
 }
 
 impl Drop for Server {
@@ -445,7 +447,11 @@ impl Server {
                 let _ = stream.shutdown().await;
             }
         });
-        let server = Self { state, task };
+        let server = Self {
+            state,
+            task,
+            _turn: None,
+        };
         let now = now_ms();
         for n in 0..count {
             server.arrive_at(&format!("old-{n}"), now - (n as i64 + 1) * HOUR);
