@@ -83,6 +83,14 @@ impl ParsedSVG {
         }
     }
 
+    /// The source of an SVG that is part of the program and not parsed yet.
+    pub fn embedded_data(&self) -> Option<&'static [u8]> {
+        match &self.0 {
+            Source::Embedded { data, .. } => Some(data),
+            Source::Tree(_) | Source::Drawn { .. } => None,
+        }
+    }
+
     /// Approximate number of bytes the image keeps alive, for cache accounting.
     pub fn weight_in_bytes(&self) -> usize {
         match &self.0 {

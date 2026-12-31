@@ -107,7 +107,7 @@ On iOS every scroll view gives as it is pulled past its edge. A list of Slint
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus fifty patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus fifty-one patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -525,6 +525,10 @@ the frame in one go, so a handler came too late to see what had the focus. A
 window that is resized from a change handler, or while its properties are
 evaluated, leaves the handlers for the next round, and none runs inside itself.
 
+`0074-the-source-of-an-svg-in-the-program.patch` hands out the source of an SVG
+that is part of the program, so that patch 0061 of `patches/slint-winit` can draw
+the window's icon on another thread. The test is in `tests/embedded_icons.rs`.
+
 `0076-count-clicks-by-when-they-were-made.patch` counts a double click by when the
 two presses were made. Slint went by when it got to them. An application that was
 busy after the first press got to the second one too late and took it for a single
@@ -554,10 +558,11 @@ eighteenth and the twenty-second patch, and those of
 0040, 0041, 0043, 0046, 0047, 0048, 0050, 0051 and 0052 only save memory and
 time, and don't have to outlive the others. 0049 only saves time too, but the
 application calls its function at its start. 0042 only saves memory, but
-`src/packed_tiles.rs` calls it. When a Slint release counts clicks by when they
-were made, keeps flings with reduced motion, scrolls a `Flickable` for a drag
-near its edge, reports a reliable layer texture limit, places the Android text
-menu of
+`src/packed_tiles.rs` calls it. 0074 goes with patch 0061 of
+`patches/slint-winit`. When a Slint release counts clicks by when they were
+made, keeps flings with reduced motion, scrolls a `Flickable` for a drag near
+its edge, reports a reliable layer texture limit, places the Android text menu
+of
 read-only text, shows an image the application draws at the size it takes, lets
 the application choose its own motion preference, stops blinking the text cursor
 after a while, doesn't repaint an input of which nothing shows, gives a list's

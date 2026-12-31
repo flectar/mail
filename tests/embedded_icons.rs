@@ -3,7 +3,9 @@
 //! picture that parsing it at once gives.
 
 use i_slint_core::graphics::euclid::Size2D;
-use i_slint_core::graphics::{ImageInner, SharedImageBuffer, load_image_from_embedded_data};
+use i_slint_core::graphics::{
+    ImageInner, SharedImageBuffer, embedded_svg_data, load_image_from_embedded_data,
+};
 use slint::Image;
 use std::path::{Path, PathBuf};
 
@@ -57,6 +59,10 @@ fn every_svg_of_the_app() {
         assert!(drawn(&embedded, None) == drawn(&parsed, None), "{name}");
         let size = Some((40, 40));
         assert!(drawn(&embedded, size) == drawn(&parsed, size), "{name}");
+        // Another thread draws the window's icon from this (patches/slint-winit).
+        let source = embedded_svg_data(&embedded);
+        assert_eq!(source.is_some(), waits(&embedded), "{name}");
+        assert!(source.is_none_or(|source| source == data), "{name}");
         if !waits(&embedded) {
             parsed_at_once.push(name.to_string());
         }
