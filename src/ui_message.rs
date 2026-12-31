@@ -16,6 +16,16 @@ pub(crate) struct UiMessage {
     argument: String,
     second_argument: String,
     third_argument: String,
+    app_password: Option<AppPasswordRequest>,
+}
+
+/// What Google's server said when it asked for an app password, which the
+/// account form shows apart from the text.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct AppPasswordRequest {
+    answer: String,
+    /// In place of the SMTP password, not of the account's own.
+    for_smtp: bool,
 }
 
 impl UiMessage {
@@ -24,6 +34,7 @@ impl UiMessage {
         argument: String::new(),
         second_argument: String::new(),
         third_argument: String::new(),
+        app_password: None,
     };
 
     /// Says nothing: the status line keeps what it shows.
@@ -39,8 +50,7 @@ impl UiMessage {
         Self {
             key,
             argument: argument.to_string(),
-            second_argument: String::new(),
-            third_argument: String::new(),
+            ..Self::EMPTY
         }
     }
 
@@ -60,13 +70,26 @@ impl UiMessage {
             key,
             argument: argument.to_string(),
             second_argument: second_argument.to_string(),
-            third_argument: String::new(),
+            ..Self::EMPTY
         }
     }
 
     /// The source text, before any arguments go in.
     pub(crate) fn key(&self) -> &'static str {
         self.key
+    }
+
+    /// Google's mail server asks for an app password, in the words of
+    /// `answer`.
+    pub(crate) fn app_password_needed(answer: &str, for_smtp: bool) -> Self {
+        Self {
+            key: "Use an app password created in your Google Account. Keep your regular Google password private.",
+            app_password: Some(AppPasswordRequest {
+                answer: answer.to_owned(),
+                for_smtp,
+            }),
+            ..Self::EMPTY
+        }
     }
 
     /// The source text with its arguments, as shown without a translation.
@@ -177,12 +200,18 @@ impl AppWindowMessages for AppWindow {
 
     fn set_sync_status(&self, message: UiMessage) {
         self.set_sync_message(message.as_slint());
-        self.global::<AccountFormStatus>().set_good(false);
+        let form = self.global::<AccountFormStatus>();
+        form.set_good(false);
+        let request = message.app_password.as_ref();
+        form.set_app_password_for_smtp(request.is_some_and(|request| request.for_smtp));
+        form.set_app_password_answer(request.map_or("", |request| &request.answer).into());
     }
 
     fn set_sync_success(&self, message: UiMessage) {
         self.set_sync_message(message.as_slint());
-        self.global::<AccountFormStatus>().set_good(true);
+        let form = self.global::<AccountFormStatus>();
+        form.set_good(true);
+        form.set_app_password_answer("".into());
     }
 
     fn set_mail_export_status(&self, message: UiMessage) {

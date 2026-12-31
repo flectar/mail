@@ -4318,6 +4318,23 @@ mod tests {
         assert!(matches!(error, CoreError::Imap(_)));
     }
 
+    /// Google's words get through with either way it can mark them.
+    #[tokio::test]
+    async fn googles_request_for_an_app_password_is_kept() {
+        for reply in [
+            "NO [ALERT] Application-specific password required: https://support.google.com/accounts/answer/185833 (Failure)",
+            "NO Application-specific password required: https://support.google.com/accounts/answer/185833 (Failure)",
+        ] {
+            let error = super::SignInFailure::from_imap(refused_login(reply).await)
+                .into_error(TARGET, "jane@gmail.com");
+            assert!(
+                matches!(&error, CoreError::Auth(answer)
+                    if answer.contains("Application-specific password required: https://support.google.com/accounts/answer/185833")),
+                "{error:?}"
+            );
+        }
+    }
+
     #[test]
     fn uid_set_compresses() {
         assert_eq!(super::uid_set(&[1, 2, 3, 5, 7, 8]), "1:3,5,7:8");

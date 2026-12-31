@@ -8878,7 +8878,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 },
                 smtp_port,
                 // Empty keeps the saved one, or the account's password.
-                smtp_password: Some(app.get_smtp_password().to_string())
+                smtp_password: Some(smtp_password_to_send(&smtp_host, &app.get_smtp_password()))
                     .filter(|password| !password.is_empty()),
                 connection: MailConnectionSettings {
                     trusted_certificate_pem: app.get_trusted_certificate_pem().to_string(),
@@ -8928,7 +8928,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                                     older_encryption::show(&app, server);
                                 });
                             }
-                            break Err(exchange_setup::setup_failed(error));
+                            break Err(exchange_setup::mail_setup_failed(error));
                         };
                         let mismatch = (**mismatch).clone();
                         if let Some(exceptions) = certificate_trust::trusted_elsewhere(

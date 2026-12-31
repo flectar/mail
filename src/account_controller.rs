@@ -1,6 +1,7 @@
 //! Connected-account model projection and desktop host utilities.
 
 use super::*;
+use flectar_mail_core::accounts::providers::{GMAIL_INCOMING_HOSTS, GMAIL_SMTP_HOSTS};
 
 pub(super) fn mail_domain(address: &str) -> Option<&str> {
     let address = address.trim();
@@ -106,10 +107,19 @@ pub(super) fn misses_google_sign_in(
 /// so for Gmail's servers it loses its spaces, also the no-break ones a web
 /// page may have. Other servers may take spaces as part of a password.
 pub(super) fn password_to_send(protocol: MailProtocol, server: &str, password: &str) -> String {
+    let google = matches!(protocol, MailProtocol::Imap | MailProtocol::Pop3)
+        .then_some(&GMAIL_INCOMING_HOSTS[..]);
+    without_app_password_spaces(google.unwrap_or_default(), server, password)
+}
+
+/// As [`password_to_send`], for the SMTP password of an account that has one.
+pub(super) fn smtp_password_to_send(server: &str, password: &str) -> String {
+    without_app_password_spaces(&GMAIL_SMTP_HOSTS, server, password)
+}
+
+fn without_app_password_spaces(google: &[&str], server: &str, password: &str) -> String {
     let server = server.trim().to_ascii_lowercase();
-    if matches!(protocol, MailProtocol::Imap | MailProtocol::Pop3)
-        && flectar_mail_core::accounts::providers::GMAIL_INCOMING_HOSTS.contains(&server.as_str())
-    {
+    if google.contains(&server.as_str()) {
         password.split_whitespace().collect()
     } else {
         password.to_owned()
@@ -1359,6 +1369,11 @@ mod mail_transport_suggestion_tests {
         // The form keeps the servers of a type that was chosen before.
         assert_eq!(sent(MailProtocol::Jmap, "imap.gmail.com"), PASTED);
         assert_eq!(sent(MailProtocol::Exchange, "imap.gmail.com"), PASTED);
+        // An SMTP password of its own goes to the sending server alone.
+        for server in [" SMTP.gmail.com", "smtp.googlemail.com"] {
+            assert_eq!(smtp_password_to_send(server, PASTED), "abcdefghijklmnop");
+        }
+        assert_eq!(smtp_password_to_send("smtp.example.com", PASTED), PASTED);
     }
 
     #[test]

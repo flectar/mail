@@ -87,6 +87,15 @@ pub enum CoreError {
     KeyExchange(Box<crate::net::tls::KeyExchangeMismatch>),
     #[error("auth failed: {0}")]
     Auth(String),
+    /// Google's mail server took the account's password for the right one and
+    /// asks for an app password instead. Only setting up an account tells the
+    /// two apart, with what the server said.
+    #[error("auth failed: {answer}")]
+    AppPasswordNeeded {
+        answer: String,
+        /// The SMTP password has to change, not the account's own.
+        for_smtp: bool,
+    },
     #[error("account needs re-authentication")]
     NeedsReauth,
     #[error("secure credential storage is unavailable: {0}")]
@@ -215,7 +224,7 @@ impl CoreError {
             CoreError::Tls(_)
             | CoreError::CertificateNameMismatch(_)
             | CoreError::KeyExchange(_) => "tls",
-            CoreError::Auth(_) => "auth",
+            CoreError::Auth(_) | CoreError::AppPasswordNeeded { .. } => "auth",
             CoreError::NeedsReauth => "needs_reauth",
             CoreError::CredentialStoreUnavailable(_) => "credential_store_unavailable",
             CoreError::Keyring(_) => "keyring",
