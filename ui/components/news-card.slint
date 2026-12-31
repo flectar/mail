@@ -170,8 +170,11 @@ component NewsNote inherits Rectangle {
     private property <length> line-top: (root.line-height - one-line.preferred-height) / 2;
     private property <bool> link-below: root.link != ""
         && root.text-x + one-line.preferred-width + 4px + policy.width > root.width;
+    // A line, or more for a link that is wider than the card.
+    private property <length> link-height: policy.width < policy.most-width ? root.line-height
+        : max(root.line-height, policy.label-height);
 
-    height: words.height + 2 * root.line-top + (root.link-below ? root.line-height - 2px : 0px);
+    height: words.height + 2 * root.line-top + (root.link-below ? root.link-height - 2px : 0px);
 
     one-line := Text { visible: false; text: root.text; font-size: TypeScale.caption; accessible-role: none; }
     Image {
@@ -198,8 +201,9 @@ component NewsNote inherits Rectangle {
     policy := TextLink {
         visible: root.link != "";
         x: root.link-below ? root.text-x - self.words-x : root.text-x + one-line.preferred-width + 4px;
-        y: (root.link-below ? parent.height - root.line-height : 0px) - root.link-reach;
-        height: root.line-height + 2 * root.link-reach;
+        y: (root.link-below ? parent.height - root.link-height : 0px) - root.link-reach;
+        most-width: root.width - root.text-x + self.words-x;
+        height: root.link-height + 2 * root.link-reach;
         text: root.link;
         clicked => { root.link-clicked(); }
     }
@@ -324,7 +328,7 @@ export component NewsCard inherits CardSurface {
                 width: parent.in-line ? parent.button-width : parent.width;
                 height: parent.row-height;
                 wrap-label: root.phone;
-                text: ProductNews.sending ? @tr("Sending…") : @tr("Subscribe");
+                text: ProductNews.sending ? @tr("Sending…") : @tr("news by email" => "Subscribe");
                 primary: true;
                 enabled: !ProductNews.sending;
                 clicked => { root.subscribe(self.focus-visible); }

@@ -349,6 +349,9 @@ fn everything_has_its_room_and_a_finger_hits_it_on_a_phone() {
         (520, 24.),
         (PHONE, 12.),
         (PHONE, 24.),
+        // Here the link to the policy needs a second line, as its longer names
+        // do on a phone with large text.
+        (260, 24.),
     ] {
         let page = Page::new(width, &["ada@example.com", "ada@example.org"]);
         page.ui.set_text_size(text_size);
