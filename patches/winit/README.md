@@ -314,6 +314,10 @@ window manager reads as it shows it, and winit asks once more right after for on
 that doesn't. The window tells the size it probably gets, the part of its monitor
 that no panel covers, and keeps its own as the one it is restored to.
 
+`0026-windows-show-maximized.patch` lets the application show a hidden window
+maximized in one step on Windows. winit showed it at the size it is restored to
+first.
+
 `0027-when-a-press-was-made.patch` passes on when the system says that a button or
 a finger went down or up, in milliseconds. X11 and Wayland send that time with the
 event, Windows has it with the message (`GetMessageTime`), and AppKit and UIKit

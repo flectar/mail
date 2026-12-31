@@ -324,7 +324,12 @@ impl WindowFlags {
             return;
         }
 
-        if new.contains(WindowFlags::VISIBLE) {
+        // Maximizing the window shows it too. Shown before, it would be seen at the size it is
+        // restored to first.
+        let shows_maximized = WindowFlags::VISIBLE | WindowFlags::MAXIMIZED;
+        if new.contains(WindowFlags::VISIBLE)
+            && !(diff.contains(shows_maximized) && new.contains(shows_maximized))
+        {
             let flag = if !self.contains(WindowFlags::MARKER_ACTIVATE) {
                 self.set(WindowFlags::MARKER_ACTIVATE, true);
                 SW_SHOWNOACTIVATE
