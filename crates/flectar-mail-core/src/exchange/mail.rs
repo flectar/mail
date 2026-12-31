@@ -97,8 +97,10 @@ pub(crate) struct FolderValues {
     /// changed" ([MS-OXCFOLD] 2.2.2.2.1.14), as the server writes it.
     changed: String,
     /// "The total number of messages that have been deleted from a folder"
-    /// ([MS-OXCFOLD] 2.2.2.2.1.15).
-    deleted: i64,
+    /// ([MS-OXCFOLD] 2.2.2.2.1.15). A server can leave it out, as Stalwart
+    /// does: a deletion lowers `total` too, unless something came in, which
+    /// moves `changed`.
+    deleted: Option<i64>,
 }
 
 /// A folder's place and kind.
@@ -489,7 +491,7 @@ impl Client {
     }
 
     /// What tells whether something changed in each of the folders `ids`, in
-    /// that order. None for one that the server leaves a value out of.
+    /// that order. None for one without its counts or its time.
     pub(crate) async fn folder_values(
         &self,
         ids: &[String],
@@ -725,7 +727,7 @@ fn folder_values(folder: &Element) -> Option<FolderValues> {
             .map(str::trim)
             .filter(|time| !time.is_empty())?
             .to_owned(),
-        deleted: count(extended(folder, DELETED_TAG))?,
+        deleted: count(extended(folder, DELETED_TAG)),
     })
 }
 
