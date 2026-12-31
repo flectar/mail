@@ -311,9 +311,9 @@ export struct EmailRow {
     checked: bool,
 }
 
-// Section controls and messages share a virtualized ListView. A closed
-// section's messages are not in the model, so the list builds only the rows
-// it shows.
+// Section controls, conversation rows, and expanded thread child messages share
+// a virtualized ListView. A closed section's messages and collapsed threads'
+// children are not in the model, so the list builds only the rows it shows.
 export struct MailListEntry {
     is_header: bool,
     group_key: string,
@@ -322,18 +322,30 @@ export struct MailListEntry {
     expanded: bool,
     email_index: int,
     email: EmailRow,
+    // True when this row is an individual message unrolled beneath an expanded
+    // conversation row.
+    is_thread_child: bool,
+    // Parent conversation row id (`EmailRow.id`) for a child row, or -1.
+    parent_thread_id: int,
+    // Individual message id inside the conversation for a child row, or -1.
+    thread_message_id: int,
+    // True on a multi-message conversation row while its messages are unrolled.
+    thread_expanded: bool,
+    // True on the final child row of an expanded conversation.
+    is_last_thread_child: bool,
 }
 
 // Resolve keyboard movement against the entire model, including messages
 // outside the virtualized viewport. Geometry stays in the Slint component.
 export struct MailNavigationTarget {
     id: int,
+    child_message_id: int,
     entry_index: int,
     checked: bool,
 }
 
 export global MailListNavigation {
-    pure callback target([MailListEntry], int, string, int) -> MailNavigationTarget;
+    pure callback target([MailListEntry], int, int, string, int) -> MailNavigationTarget;
 }
 
 export struct MailProfileRow {

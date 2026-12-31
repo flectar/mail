@@ -4,7 +4,8 @@ use crate::{MailListEntry, MailNavigationTarget};
 use slint::{Model, ModelRc, SharedString};
 
 /// The messages from `anchor` to `target` in the order the list shows them,
-/// both included, for Shift to check them all (#710). Headers are left out.
+/// both included, for Shift to check them all (#710). Headers and expanded
+/// thread child rows are left out.
 /// When the anchor isn't in the list, the range is the target alone, and
 /// when the target isn't, it's empty.
 pub(super) fn range(
@@ -14,7 +15,7 @@ pub(super) fn range(
 ) -> Vec<i32> {
     let ids = (0..entries.row_count())
         .filter_map(|index| entries.row_data(index))
-        .filter(|entry| !entry.is_header)
+        .filter(|entry| !entry.is_header && !entry.is_thread_child)
         .map(|entry| entry.email.id)
         .collect::<Vec<_>>();
     let Some(end) = ids.iter().position(|id| *id == target) else {
@@ -24,42 +25,61 @@ pub(super) fn range(
     ids[start.min(end)..=start.max(end)].to_vec()
 }
 
-/// The message `movement` leads to. It starts at `current_id`, or at the open
-/// message when that one isn't in the list. Without either, "kept" is none,
-/// and all the others but "last" lead to the first message.
+fn entry_child_id(entry: &MailListEntry) -> i32 {
+    if entry.is_thread_child {
+        entry.thread_message_id
+    } else {
+        -1
+    }
+}
+
+/// The message `movement` leads to. It starts at `(current_id, current_child_id)`,
+/// or at the open message when that one isn't in the list. Without either,
+/// "kept" is none, and all the others but "last" lead to the first message.
 ///
 /// "next" and "previous" go `step` rows on. Headers count as rows, so that a
-/// page is as long as it looks, but it always leads to another message.
+/// page is as long as it looks, but it always leads to another message (either
+/// a top-level conversation row or an expanded thread child row).
 pub(super) fn target(
     entries: ModelRc<MailListEntry>,
     current_id: i32,
+    current_child_id: i32,
     movement: SharedString,
     step: i32,
 ) -> MailNavigationTarget {
     let none = MailNavigationTarget {
         id: -1,
+        child_message_id: -1,
         entry_index: -1,
         ..Default::default()
     };
     // Where the messages are among the rows.
     let mut rows = Vec::new();
     let mut current = None;
+    let mut fallback_parent = None;
     let mut selected = None;
     for row in 0..entries.row_count() {
         let Some(entry) = entries.row_data(row) else {
             continue;
         };
         if !entry.is_header {
+            let child_id = entry_child_id(&entry);
             if entry.email.selected {
                 selected = Some(rows.len());
             }
-            if entry.email.id == current_id && current.is_none() {
+            if entry.email.id == current_id && child_id == current_child_id && current.is_none() {
                 current = Some(rows.len());
+            } else if current_child_id >= 0
+                && !entry.is_thread_child
+                && entry.email.id == current_id
+                && fallback_parent.is_none()
+            {
+                fallback_parent = Some(rows.len());
             }
             rows.push(row);
         }
     }
-    let current = current.or(selected);
+    let current = current.or(fallback_parent).or(selected);
     let step = step.max(1) as usize;
     let index = match movement.as_str() {
         "next" => current.map_or(0, |index| {
@@ -82,6 +102,7 @@ pub(super) fn target(
     match rows.get(index).and_then(|row| entries.row_data(*row)) {
         Some(entry) if !entry.is_header => MailNavigationTarget {
             id: entry.email.id,
+            child_message_id: entry_child_id(&entry),
             entry_index: rows[index] as i32,
             checked: entry.email.checked,
         },
@@ -122,14 +143,93 @@ mod tests {
             },
         ];
         let model = ModelRc::new(slint::VecModel::from(rows));
-        let next = target(model.clone(), -1, "next".into(), 1);
+        let next = target(model.clone(), -1, -1, "next".into(), 1);
         assert_eq!(next.id, 3);
+        assert_eq!(next.child_message_id, -1);
         assert_eq!(next.entry_index, 3);
         assert!(next.checked);
-        assert_eq!(target(model.clone(), 3, "previous".into(), i32::MAX).id, 2);
-        assert_eq!(target(model.clone(), 3, "first".into(), 0).id, 2);
-        assert_eq!(target(model, 2, "last".into(), 1).id, 3);
-        assert_eq!(target(ModelRc::default(), -1, "next".into(), 1).id, -1);
+        assert_eq!(
+            target(model.clone(), 3, -1, "previous".into(), i32::MAX).id,
+            2
+        );
+        assert_eq!(target(model.clone(), 3, -1, "first".into(), 0).id, 2);
+        assert_eq!(target(model, 2, -1, "last".into(), 1).id, 3);
+        assert_eq!(target(ModelRc::default(), -1, -1, "next".into(), 1).id, -1);
+    }
+
+    #[test]
+    fn navigation_steps_through_expanded_thread_children() {
+        let parent = MailListEntry {
+            email: crate::EmailRow {
+                id: 10,
+                message_count: 2,
+                ..Default::default()
+            },
+            thread_expanded: true,
+            ..Default::default()
+        };
+        let child = |msg_id, last| MailListEntry {
+            email: crate::EmailRow {
+                id: 10,
+                ..Default::default()
+            },
+            is_thread_child: true,
+            parent_thread_id: 10,
+            thread_message_id: msg_id,
+            is_last_thread_child: last,
+            ..Default::default()
+        };
+        let after = MailListEntry {
+            email: crate::EmailRow {
+                id: 20,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let model = ModelRc::new(slint::VecModel::from(vec![
+            parent,
+            child(101, false),
+            child(102, true),
+            after,
+        ]));
+        let step1 = target(model.clone(), 10, -1, "next".into(), 1);
+        assert_eq!(
+            (step1.id, step1.child_message_id, step1.entry_index),
+            (10, 101, 1)
+        );
+        let step2 = target(model.clone(), 10, 101, "next".into(), 1);
+        assert_eq!(
+            (step2.id, step2.child_message_id, step2.entry_index),
+            (10, 102, 2)
+        );
+        let step3 = target(model.clone(), 10, 102, "next".into(), 1);
+        assert_eq!(
+            (step3.id, step3.child_message_id, step3.entry_index),
+            (20, -1, 3)
+        );
+        // When a thread collapses while the cursor was on a child, `kept` falls back to its parent.
+        let collapsed = ModelRc::new(slint::VecModel::from(vec![
+            MailListEntry {
+                email: crate::EmailRow {
+                    id: 10,
+                    message_count: 2,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            MailListEntry {
+                email: crate::EmailRow {
+                    id: 20,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ]));
+        let back = target(collapsed, 10, 101, "kept".into(), 1);
+        assert_eq!(
+            (back.id, back.child_message_id, back.entry_index),
+            (10, -1, 0)
+        );
     }
 
     #[test]
@@ -144,7 +244,8 @@ mod tests {
         };
         let rows = [0, 1, 2, 0, 3, 4, 0, 5].map(entry).to_vec();
         let model = ModelRc::new(slint::VecModel::from(rows));
-        let to = |from, movement: &str, step| target(model.clone(), from, movement.into(), step).id;
+        let to =
+            |from, movement: &str, step| target(model.clone(), from, -1, movement.into(), step).id;
         assert_eq!([1, 2, 3, 4].map(|step| to(1, "next", step)), [2, 2, 3, 4]);
         assert_eq!([1, 2, 6, 7].map(|step| to(2, "next", step)), [3, 3, 5, 5]);
         assert_eq!(
@@ -167,7 +268,7 @@ mod tests {
         let kept = |cursor, open| {
             let rows = vec![row(1, false), row(2, open), row(3, false)];
             let model = ModelRc::new(slint::VecModel::from(rows));
-            target(model, cursor, "kept".into(), 1).id
+            target(model, cursor, -1, "kept".into(), 1).id
         };
         assert_eq!(kept(3, true), 3);
         assert_eq!(kept(9, true), 2);
@@ -175,7 +276,7 @@ mod tests {
         // The keys start at the first message then.
         let model = ModelRc::new(slint::VecModel::from(vec![row(1, false), row(2, false)]));
         for movement in ["next", "previous", "first", "current"] {
-            assert_eq!(target(model.clone(), 9, movement.into(), 1).id, 1);
+            assert_eq!(target(model.clone(), 9, -1, movement.into(), 1).id, 1);
         }
     }
 
