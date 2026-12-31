@@ -761,8 +761,12 @@ pub struct WinitWindowAdapter {
     #[cfg(target_os = "windows")]
     size_before_show: Cell<Option<winit::dpi::Size>>,
     /// Whether the window opens maximized. winit would show one that is made so at once, without
-    /// a picture and before it has the place it is restored to.
-    #[cfg(target_os = "windows")]
+    /// a picture and before it has the place it is restored to. On Wayland it would be restored
+    /// to a corner or partly off the screen, as its size isn't known when it gets its place.
+    #[cfg(any(
+        target_os = "windows",
+        all(unix, not(target_vendor = "apple"), feature = "wayland")
+    ))]
     opens_maximized: Cell<bool>,
 
     /// Indicate whether we've ever received a resize event from winit after showing the window.
@@ -869,7 +873,10 @@ impl WinitWindowAdapter {
             has_explicit_size: Default::default(),
             #[cfg(target_os = "windows")]
             size_before_show: Default::default(),
-            #[cfg(target_os = "windows")]
+            #[cfg(any(
+                target_os = "windows",
+                all(unix, not(target_vendor = "apple"), feature = "wayland")
+            ))]
             opens_maximized: Default::default(),
             pending_resize_event_after_show: Default::default(),
             place_before_hiding: Default::default(),
@@ -1073,11 +1080,16 @@ impl WinitWindowAdapter {
         //  a) need to compute the correct size based on the scale factor before it's shown on the screen (handled by set_visible)
         //  b) need to create the accesskit adapter before it's shown on the screen, as required by accesskit.
         let show_after_creation = std::mem::replace(&mut window_attributes.visible, false);
-        #[cfg(target_os = "windows")]
-        self.opens_maximized.set(
-            window_attributes.fullscreen.is_none()
-                && std::mem::take(&mut window_attributes.maximized),
-        );
+        #[cfg(any(
+            target_os = "windows",
+            all(unix, not(target_vendor = "apple"), feature = "wayland")
+        ))]
+        if cfg!(target_os = "windows") || self.shared_backend_data.is_wayland {
+            self.opens_maximized.set(
+                window_attributes.fullscreen.is_none()
+                    && std::mem::take(&mut window_attributes.maximized),
+            );
+        }
         let resizable = window_attributes.resizable;
 
         let overriding_scale_factor = overriding_scale_factor();
@@ -1414,6 +1426,13 @@ impl WinitWindowAdapter {
             {
                 use winit::platform::x11::WindowExtX11;
                 window.set_background(None);
+            }
+            // With its first picture the compositor has given the window its place.
+            #[cfg(all(unix, not(target_vendor = "apple"), feature = "wayland"))]
+            if self.opens_maximized.take()
+                && let Some(window) = self.winit_window()
+            {
+                window.set_maximized(true);
             }
         } else {
             // Frame was skipped (e.g. surface occluded). pending_redraw was already

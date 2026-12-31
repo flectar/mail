@@ -631,6 +631,13 @@ work area less a caption if it has one. Then it shows maximized in one step. Nee
 to a window that the event loop made while the application kept it hidden, as at a
 start into the tray, too. It came up taller by a title bar.
 
+`0065-wayland-maximize-after-the-first-picture.patch` maximizes a window that opens
+maximized on Wayland right after its first picture. A compositor puts a window
+where it belongs with that picture. Mutter 48 and KWin 6.3 give one that asks
+earlier a place without knowing its size, so it is restored to a corner or partly
+off the screen ([mutter#2608](https://gitlab.gnome.org/GNOME/mutter/-/issues/2608)).
+Needs patch 0063.
+
 `0054-ios-free-textures-when-leaving.patch` empties Skia's cache of textures as
 the app leaves the screen on iOS, 5 to 14 MB with a message open. Slint empties
 it when the app comes back, as work that iOS rejected in the background leaves
@@ -725,7 +732,8 @@ patch 0004, and patch 0044 with patch 0042. Patch 0045 only saves
 time, and its test is in `tests/window_buffers.rs`. Patch 0048 goes with the
 core's 0048. Patches 0060 to 0063 only save time, and patch
 0064 goes with patch 0007. The test of the first is in
-`tests/window_buffers.rs` too.
+`tests/window_buffers.rs` too. Patch 0065 stays until the Mutter and KWin of all
+supported systems know the size.
 Patch 0054 stays until a Slint release empties the cache when the
 app leaves.
 Patch 0055 stays until a Slint release turns these reports off.
