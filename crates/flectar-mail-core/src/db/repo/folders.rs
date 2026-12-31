@@ -16,7 +16,7 @@ pub const CHOOSABLE_ROLES: [&str; 5] = [
 /// of POP3 accounts and of mail kept on this device.
 pub const DEVICE_DELIMITER: &str = "/";
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Folder {
     pub id: i64,
     pub account_id: i64,
