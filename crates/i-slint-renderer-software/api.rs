@@ -49,6 +49,15 @@ pub fn clear_shape_cache() {
     crate::kept_shapes::clear();
 }
 
+/// Frees glyphs that the last frame didn't show, the least recently used first, until 100 kB are
+/// left. A frame that shows them again renders them again.
+///
+/// Call it on the thread that draws, once its windows rest.
+pub fn drop_old_glyphs() {
+    #[cfg(feature = "systemfonts")]
+    crate::fonts::vectorfont::drop_old_glyphs();
+}
+
 /// This enum describes the rotation that should be applied to the contents rendered by the software renderer.
 ///
 /// Argument to be passed in [`SoftwareRenderer::set_rendering_rotation`].

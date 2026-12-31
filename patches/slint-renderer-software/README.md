@@ -193,6 +193,11 @@ room for an eighth more. When their pixels exceed the megabyte they may take, th
 least recently used go until three quarters are left, instead of one for each new
 letter. The crate is no longer a dependency of the renderer.
 
+`0050-old-letters-go-at-rest.patch` is ours. `drop_old_glyphs()` frees kept
+letters that the last picture doesn't show, the least recently used first, until
+100 kB are left. The app calls it once its window rests. A letter of the last
+picture stays in any case.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
