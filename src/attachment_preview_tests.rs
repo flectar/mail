@@ -382,6 +382,13 @@ fn files_draws_a_page_once_and_again_for_another_width() {
         inbox._dir.path().join("scratch"),
         ExternalUrlOpener::new(|_| Ok(())),
     );
+    // Without an account the window shows its welcome page.
+    app.set_connected_accounts(slint::ModelRc::new(slint::VecModel::from(vec![
+        crate::AccountRow {
+            id: 1,
+            ..Default::default()
+        },
+    ])));
     app.set_active_view("files".into());
     let ui = app.global::<FilesUi>();
     ui.invoke_command("load".into(), "".into(), "".into());
