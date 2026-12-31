@@ -200,8 +200,9 @@ fn a_move_that_changes_nothing_looks_for_nothing() {
     }
     assert!(WALKS_ANYWAY || model.asked.get() == 0);
 
-    // The next row lights up, which is a change.
-    screen.move_to(&ui, 22.0, 100.0);
+    // One more row is a change.
+    model.rows.push(100);
+    screen.move_to(&ui, 22.0, 71.0);
     assert!(model.asked.get() > 0);
 }
 
