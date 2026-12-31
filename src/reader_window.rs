@@ -44,6 +44,8 @@ struct WindowReader {
     resources_pending: Cell<bool>,
     /// The wait before the conversation counts as read.
     read_wait: Timer,
+    /// A link opened it, so only the messages opened here count as read.
+    linked: Cell<bool>,
 }
 
 impl WindowReader {
@@ -265,7 +267,7 @@ fn open(row_id: i32) {
         };
         (row, state.listed_in())
     };
-    open_row(&windows, row, listed_in, None, None);
+    open_row(&windows, row, listed_in, None, false, None);
 }
 
 /// A notification can name mail outside the list. Use its account's Inbox
@@ -287,8 +289,22 @@ pub(crate) fn open_notified(
         row,
         Some(scope),
         Some(message_id),
+        false,
         activation_token,
     )
+}
+
+/// Opens the message that a link names. The others of its conversation stay
+/// unread, unlike those before a message that a notification tells of.
+pub(crate) fn open_linked(row: MailMessage, message_id: i64) -> bool {
+    let Some(windows) = registry() else {
+        return false;
+    };
+    let scope = Scope::Account {
+        account_id: row.account_id,
+        mailbox: StandardMailbox::Inbox,
+    };
+    open_row(&windows, row, Some(scope), Some(message_id), true, None)
 }
 
 /// A second click in the list preserves the reader's selection. A notification
@@ -298,6 +314,7 @@ fn open_row(
     row: MailMessage,
     listed_in: Option<Scope>,
     message_id: Option<i64>,
+    linked: bool,
     activation_token: Option<String>,
 ) -> bool {
     let Some(app) = windows.app.upgrade() else {
@@ -325,6 +342,7 @@ fn open_row(
         if let Some(message_id) = message_id {
             *open.row.borrow_mut() = row;
             open.read_wait.stop();
+            open.linked.set(linked);
             let index = open
                 .messages
                 .borrow()
@@ -336,7 +354,7 @@ fn open_row(
                 reset_message_view(&open.reader(&app));
                 load(windows, &open, Some(message_id));
             }
-            mark_read(windows, &open);
+            mark_read(windows, &open, linked.then_some(message_id));
         }
         return true;
     }
@@ -384,6 +402,7 @@ fn open_row(
         loading: Cell::new(None),
         resources_pending: Cell::new(false),
         read_wait: Timer::default(),
+        linked: Cell::new(linked),
     });
     windows.open.borrow_mut().push(Rc::clone(&reader));
     connect(windows, &app, &reader);
@@ -411,7 +430,7 @@ fn open_row(
         core.repeated_ends.show_in_window(thread, colors);
     }
     load(windows, &reader, message_id);
-    mark_read(windows, &reader);
+    mark_read(windows, &reader, message_id.filter(|_| linked));
     true
 }
 
@@ -791,9 +810,9 @@ pub(super) fn mail_changed(changed: &ChangedMail<'_>) {
     }
 }
 
-/// Mark the window's conversation read as Settings says: as it opens, or
-/// once it has stayed open a while.
-fn mark_read(windows: &Windows, reader: &WindowReader) {
+/// Mark the window's conversation read, or only `message` of it, as Settings
+/// says: as it opens, or once it has stayed open a while.
+fn mark_read(windows: &Windows, reader: &WindowReader, message: Option<i64>) {
     let (delay, core) = {
         let state = windows.state.borrow();
         if !state.using_core {
@@ -802,7 +821,11 @@ fn mark_read(windows: &Windows, reader: &WindowReader) {
         (state.mark_read.delay(), state.core.clone())
     };
     let row = reader.row.borrow().clone();
-    let (Some(delay), Some(core), Some(target)) = (delay, core, MailTarget::of(&row)) else {
+    let target = match (message, row.thread_id) {
+        (Some(id), Some(thread_id)) => Some(MailTarget::Message { id, thread_id }),
+        _ => MailTarget::of(&row),
+    };
+    let (Some(delay), Some(core), Some(target)) = (delay, core, target) else {
         return;
     };
     if !row.unread || !row.rights.mark_read {
@@ -1151,6 +1174,12 @@ fn select_thread_message(id: u64, index: i32) {
         return;
     };
     select_message(&windows, &reader, index);
+    let unread = reader.messages.borrow().get(index).cloned();
+    if reader.linked.get()
+        && let Some(message) = unread.filter(|message| message.unread)
+    {
+        mark_read(&windows, &reader, Some(message.id.into()));
+    }
 }
 
 fn select_message(windows: &Rc<Windows>, reader: &Rc<WindowReader>, index: usize) {

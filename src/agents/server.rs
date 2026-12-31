@@ -59,6 +59,9 @@ const MAX_DESCRIPTION_CHARS: usize = 2_000;
 /// Messages all agents together may change in a minute, as the strictest
 /// mail apps that let agents organize mail allow.
 const CHANGES_PER_MINUTE: usize = 100;
+/// Links longer than this are left out of what an agent reads. The message's id
+/// names it as well.
+const MAX_LISTED_LINK: usize = 1_000;
 /// The most messages one call changes.
 const MAX_CHANGED_MESSAGES: usize = 100;
 
@@ -1063,14 +1066,14 @@ fn message_list(
             } else {
                 format!("\nPreview: {preview}")
             },
-            match &message.link {
+            match listed_link(&message.link) {
                 Some(link) => format!("\nLink: {link}"),
                 None => String::new(),
             },
         ));
         listed.push(json!({
             "id": message.id,
-            "link": message.link,
+            "link": listed_link(&message.link),
             "conversation_id": message.thread_id,
             "account_id": message.account_id,
             "date": date(message.date),
@@ -1259,7 +1262,7 @@ fn render_message(
     }
     lines.push(format!("Date: {}", date(message.date)));
     lines.push(format!("Subject: {}", one_line(&message.subject)));
-    if let Some(link) = &message.link {
+    if let Some(link) = listed_link(&message.link) {
         lines.push(format!("Link: {link}"));
     }
     if !folders.is_empty() {
@@ -1329,7 +1332,7 @@ fn render_message(
     }
     let structured = json!({
         "id": message.id,
-        "link": message.link,
+        "link": listed_link(&message.link),
         "conversation_id": message.thread_id,
         "account_id": message.account_id,
         "from": address_json(&message.from),
@@ -2304,6 +2307,11 @@ fn between_markers(source: &str, text: &str) -> String {
     )
 }
 
+/// The link to a message that an agent reads: none that is very long.
+fn listed_link(link: &Option<String>) -> Option<&str> {
+    link.as_deref().filter(|link| link.len() <= MAX_LISTED_LINK)
+}
+
 /// Untrusted text for one line of what an agent reads, such as a subject, a
 /// name or a file name. It's cleaned like the rest, and line breaks and other
 /// control characters fold to spaces, so it can't start a line of its own that
@@ -2954,6 +2962,28 @@ mod tests {
             none,
             Err(Failure::Failed(text)) if text.ends_with("the folder does not allow starring its mail")
         ));
+    }
+
+    #[test]
+    fn a_very_long_link_is_left_out() {
+        let linked = |characters: usize| {
+            let link = format!("mid:{}", "a".repeat(characters - 4));
+            let rendered = render_message(
+                &MessageDetail {
+                    link: Some(link.clone()),
+                    ..message("Hello.")
+                },
+                &[],
+                100,
+            );
+            assert_eq!(
+                rendered.text.contains("Link: "),
+                rendered.text.contains(&link)
+            );
+            rendered.structured["link"] == json!(link)
+        };
+        assert!(linked(MAX_LISTED_LINK));
+        assert!(!linked(MAX_LISTED_LINK + 1));
     }
 
     #[test]

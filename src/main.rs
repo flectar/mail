@@ -792,8 +792,11 @@ struct InboxState {
     /// Selecting the pending conversation opens it, which marks it read: a
     /// background tab shown for the first time.
     pending_selection_opens: bool,
-    /// The row the next chosen mailbox opens (see [`mail_view_model::go_to`]).
-    opens_next: Option<i32>,
+    /// What the next chosen mailbox opens (see [`mail_view_model::go_to`]).
+    opens_next: mail_view_model::OpensNext,
+    /// The conversation a link leads into and the message it names. Only the
+    /// messages opened in it count as read there (see [`read_marking`]).
+    linked_message: Option<(i32, i32)>,
     /// The reader's message doesn't belong to the rows, as those took the
     /// place of another list's or mail was left since. They show in one step
     /// with the message they open.
@@ -1855,7 +1858,8 @@ impl InboxState {
             reopen_id: None,
             pending_selection: None,
             pending_selection_opens: false,
-            opens_next: None,
+            opens_next: Default::default(),
+            linked_message: None,
             new_list: false,
             restore_thread_message: None,
             checked_ids: HashSet::new(),
@@ -9794,6 +9798,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         if let Err(error) = mail_view_model::search(&app, &state_for_search, &runtime_for_search) {
             app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));
         }
+        message_link::searched(&query);
     });
 
     let app_weak = app.as_weak();
@@ -10110,44 +10115,24 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         }
     });
 
-    let app_weak = app.as_weak();
-    let state_for_selection = Rc::clone(&state);
-    let runtime_for_selection = runtime.clone();
-    app.on_select_email(move |id| {
-        let Some(app) = app_weak.upgrade() else {
+    // Marks a target read as Settings says: at once, or after the wait if what
+    // it is for is still open then.
+    type StillOpen = Box<dyn Fn(&InboxState) -> bool>;
+    let state_for_reads = Rc::downgrade(&state);
+    let app_for_reads = app.as_weak();
+    let mark_target: Rc<dyn Fn(MailTarget, StillOpen)> = Rc::new(move |target, still_open| {
+        let Some(state) = state_for_reads.upgrade() else {
             return;
         };
-        state_for_selection.borrow_mut().reopen_id = None;
-        // Opening another message ends the wait for the one before, which
-        // stays unread.
-        read_marking::cancel();
-        let read_target = {
-            let state = state_for_selection.borrow();
-            state
-                .mark_read
-                .delay()
-                .filter(|_| state.using_core)
-                .zip(state.core.clone())
-                .zip(
-                    state
-                        .messages
-                        .iter()
-                        .find(|row| row.id == id && row.unread && row.rights.mark_read)
-                        .and_then(MailTarget::of),
-                )
-        };
-        match select_message(&app, &state_for_selection, &runtime_for_selection, id) {
-            Ok(_) => {}
-            Err(error) => {
-                app.set_render_status(UiMessage::detail("Message load failed: {}", error));
-                return;
-            }
-        };
-        let Some(((delay, core), target)) = read_target else {
+        let Some((delay, core)) = ({
+            let state = state.borrow();
+            let delay = state.mark_read.delay().filter(|_| state.using_core);
+            delay.zip(state.core.clone())
+        }) else {
             return;
         };
         let mark = {
-            let app = app.as_weak();
+            let app = app_for_reads.clone();
             let mark_read_tx = mark_read_tx.clone();
             let pending_reads = Rc::clone(&pending_reads);
             move || {
@@ -10166,16 +10151,42 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             mark();
             return;
         }
-        // Only a message still open when the wait ends counts as read.
-        let state = Rc::downgrade(&state_for_selection);
+        let state = Rc::downgrade(&state);
         read_marking::after(delay, move || {
             if state
                 .upgrade()
-                .is_some_and(|state| state.borrow().selected_id == Some(id))
+                .is_some_and(|state| still_open(&state.borrow()))
             {
                 mark();
             }
         });
+    });
+    let mark_thread_message = Rc::clone(&mark_target);
+
+    let app_weak = app.as_weak();
+    let state_for_selection = Rc::clone(&state);
+    let runtime_for_selection = runtime.clone();
+    app.on_select_email(move |id| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        state_for_selection.borrow_mut().reopen_id = None;
+        // Opening another message ends the wait for the one before, which
+        // stays unread.
+        read_marking::cancel();
+        let read_target = read_marking::opened(&mut state_for_selection.borrow_mut(), id);
+        match select_message(&app, &state_for_selection, &runtime_for_selection, id) {
+            Ok(_) => {}
+            Err(error) => {
+                app.set_render_status(UiMessage::detail("Message load failed: {}", error));
+                return;
+            }
+        };
+        let Some(target) = read_target else {
+            return;
+        };
+        // Only a message still open when the wait ends counts as read.
+        mark_target(target, Box::new(move |state| state.selected_id == Some(id)));
     });
 
     let app_weak = app.as_weak();
@@ -10192,6 +10203,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             index,
         ) {
             app.set_render_status(UiMessage::detail("Message load failed: {}", error));
+            return;
+        }
+        let went_on = read_marking::went_on(&state_for_thread_selection.borrow());
+        if let Some((message, target)) = went_on {
+            let still_open =
+                move |state: &InboxState| read_marking::shown_message(state) == Some(message);
+            mark_thread_message(target, Box::new(still_open));
         }
     });
 

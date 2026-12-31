@@ -2259,11 +2259,12 @@ message that came without a Message-ID.
 On Linux, Windows and macOS, opening such a link in another app shows the
 message in Flectar Mail, whatever folder it's in, once Flectar Mail is the app
 for `mid:` links. So does `flectar-mail` followed by the link in a terminal. On
-any device, a phone too, paste the link into the search field. When several
-messages have the same Message-ID, the list shows them all and one that isn't in
-Trash or Spam opens. When the message isn't on this device, Flectar Mail says so,
-and **Search on server** at the end of the list looks for it there. `mid:` links
-inside a message don't open.
+any device, a phone too, paste the link into the search field, and the message
+opens. In a conversation, only the message the link names and those you go on to
+are marked read. When several messages have the same Message-ID, the list shows
+them all and one that isn't in Trash or Spam opens. When the message isn't on
+this device, Flectar Mail says so, and **Search on server** at the end of the
+list looks for it there. `mid:` links inside a message don't open.
 
 ## Calendar invitations
 

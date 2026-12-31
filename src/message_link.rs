@@ -1,12 +1,13 @@
 //! Links to a message (#1537): the `mid:` address (RFC 2392) of its
 //! Message-ID, which "Copy link" gives out and which opens the message again,
-//! from an event, the command line or another app.
+//! from an event, the command line, another app or the search field.
 //!
 //! A link comes from outside, so it only ever shows a message that is here, as
 //! a click on its notification does. For one that isn't, the search for it
 //! shows, whose end offers to search the servers: nothing asks them before.
 
 use super::*;
+use crate::mail_view_model::OpensNext;
 use flectar_mail_core::mid_url;
 use flectar_mail_core::models::LinkedMessage;
 use std::collections::VecDeque;
@@ -33,6 +34,8 @@ pub(super) enum Source {
     Event(i64),
     /// On the command line or in another app.
     Outside,
+    /// In the search field.
+    Search,
 }
 
 pub(super) fn install(
@@ -119,6 +122,16 @@ pub(super) fn open_waiting(app: &AppWindow) {
     }
 }
 
+/// Opens the message that a search names when all of it is one link, as a phone
+/// has no other way to follow one. Until the link is whole it names no message
+/// here, so nothing opens while the user still types.
+pub(super) fn searched(query: &str) {
+    let link = query.trim();
+    if mid_url::is_mid(link) && !link.contains(char::is_whitespace) {
+        open(link.to_owned(), Source::Search);
+    }
+}
+
 /// Opens the message that `link` names.
 pub(super) fn open(link: String, from: Source) {
     let Some(links) = LINKS.with_borrow(Clone::clone) else {
@@ -136,8 +149,11 @@ pub(super) fn open(link: String, from: Source) {
     };
     let account_id = match from {
         Source::Event(account_id) => account_id,
-        Source::Outside => links.state.borrow().scope_account().unwrap_or_default(),
+        Source::Outside | Source::Search => {
+            links.state.borrow().scope_account().unwrap_or_default()
+        }
     };
+    let typed = links.state.borrow().query.clone();
     #[cfg(desktop)]
     let own_window = from == Source::Outside && app.get_notification_open_in_window();
     let query = format!("{link} in:anywhere");
@@ -161,11 +177,18 @@ pub(super) fn open(link: String, from: Source) {
         let Some(app) = app.upgrade() else {
             return;
         };
+        // The search itself says what it doesn't find, and the user may have
+        // typed on.
+        if from == Source::Search
+            && (!matches!(result, Ok((Some(_), _))) || links.state.borrow().query != typed)
+        {
+            return;
+        }
         match result {
             Ok((Some(message), row)) => {
                 #[cfg(desktop)]
                 if let Some(row) = row
-                    && crate::reader_window::open_notified(row, message.message_id, None)
+                    && crate::reader_window::open_linked(row, message.message_id)
                 {
                     return;
                 }
@@ -192,7 +215,8 @@ pub(super) fn open(link: String, from: Source) {
 
 /// Shows what the search for a link finds in every folder of every account the
 /// list shows, and opens `message` once its page arrives, as a notification's
-/// message opens. Others with its Message-ID are listed beside it.
+/// message opens. Others with its Message-ID are listed beside it. Without a
+/// message nothing opens, as what the search finds then is a draft.
 fn show(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
@@ -209,18 +233,24 @@ fn show(
     if !shown {
         app.invoke_select_mail_profile("".into());
     }
-    let (scope, row) = {
+    let (scope, next) = {
         let state = state.borrow();
         // A search keeps to the account of the list shown.
         let scope = match state.scope {
             scope @ Scope::Unified(_) => scope,
             _ => Scope::UNIFIED_INBOX,
         };
-        let row = message.map(|message| match state.grouping {
-            MailGrouping::Conversations => message.thread_id,
-            MailGrouping::Messages => message.message_id,
+        let next = message.and_then(|message| {
+            let id = i32::try_from(message.message_id).ok()?;
+            Some(match state.grouping {
+                MailGrouping::Conversations => OpensNext::InConversation {
+                    row: i32::try_from(message.thread_id).ok()?,
+                    message: id,
+                },
+                MailGrouping::Messages => OpensNext::Row(id),
+            })
         });
-        (scope, row.and_then(|row| i32::try_from(row).ok()))
+        (scope, next.unwrap_or(OpensNext::Nothing))
     };
-    mail_view_model::go_to(app, state, scope, query, row);
+    mail_view_model::go_to(app, state, scope, query, next);
 }
