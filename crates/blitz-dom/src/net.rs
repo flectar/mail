@@ -37,6 +37,22 @@ pub(crate) fn stamped_request(url: Url, signal: Option<&AbortSignal>) -> Request
     req
 }
 
+/// The header by which a request says how wide its image is decoded.
+const DECODED_WIDTH: &str = "decoded-width";
+
+/// Note on a request for an image how many pixels wide it's decoded, 0 if only
+/// its size is asked for as long as it's a large one. It's for the embedder's
+/// provider, which takes it off.
+pub(crate) fn note_decoded_width(request: &mut Request, width: u32) {
+    request.headers.insert(DECODED_WIDTH, width.into());
+}
+
+/// Take that off a request, which must not go to a server with it.
+pub fn take_decoded_width(request: &mut Request) -> Option<u32> {
+    let width = request.headers.remove(DECODED_WIDTH)?;
+    width.to_str().ok()?.parse().ok()
+}
+
 /// Carries `@font-face` descriptors from CSS parsing through to font
 /// registration so `parley::Collection::register_fonts` can alias the bytes
 /// under the `font-family` declared in CSS rather than whatever family name
