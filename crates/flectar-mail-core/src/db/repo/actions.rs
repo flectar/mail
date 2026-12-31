@@ -1121,31 +1121,40 @@ pub fn end_empty_trash_for_arrival(
     Ok(ids)
 }
 
-/// The messages that waiting moves are to put into the folder `folder_id`.
+/// The messages that waiting moves are to put into the folder `folder_id` on
+/// the server. Mail that is only on this device is there already.
 pub fn messages_moving_into(conn: &Connection, folder_id: i64) -> Result<Vec<i64>> {
     Ok(conn
-        .prepare(
+        .prepare(&format!(
             "SELECT DISTINCT pa.message_id FROM pending_actions pa
              JOIN folders f ON f.id = ?1 AND f.account_id = pa.account_id
              WHERE pa.message_id IS NOT NULL AND pa.state IN ('pending', 'inflight')
                AND pa.kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')
-               AND json_extract(pa.payload, '$.targetFolderId') = ?1",
-        )?
+               AND json_extract(pa.payload, '$.targetFolderId') = ?1
+               AND pa.account_id NOT IN {DEVICE_ACCOUNTS}"
+        ))?
         .query_map(params![folder_id], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?)
 }
 
 /// Cancel what waits to file `message_id`, up to the move `last`, as the
-/// folder that one names is no longer on the server.
-pub fn cancel_for_lost_folder(conn: &Connection, message_id: i64, last: i64) -> Result<()> {
+/// folder `gone` that one names is no longer on the server. A copy to another
+/// folder still goes out.
+pub fn cancel_for_lost_folder(
+    conn: &Connection,
+    message_id: i64,
+    last: i64,
+    gone: i64,
+) -> Result<()> {
     conn.execute(
         &format!(
             "UPDATE pending_actions SET state = 'cancelled', finished_at = ?3,
                last_error = 'the folder is no longer on the server'
              WHERE message_id = ?1 AND id <= ?2 AND state IN ('pending', 'inflight')
-               AND {FILES_MAIL}"
+               AND {FILES_MAIL}
+               AND (kind != 'copy' OR json_extract(payload, '$.targetFolderId') = ?4)"
         ),
-        params![message_id, last, now_ms()],
+        params![message_id, last, now_ms(), gone],
     )?;
     Ok(())
 }
@@ -1179,13 +1188,26 @@ pub fn is_moved_on(conn: &Connection, moved: &PendingAction) -> Result<bool> {
 }
 
 /// Have the waiting move `id` take its message from `folder_id`, where it is
-/// `uid` if that is known.
-pub fn take_from(conn: &Connection, id: i64, folder_id: i64, uid: Option<i64>) -> Result<()> {
+/// `uid` if that is known, and on JMAP from all the folders `filed`.
+pub fn take_from(
+    conn: &Connection,
+    id: i64,
+    folder_id: i64,
+    uid: Option<i64>,
+    filed: Option<&[i64]>,
+) -> Result<()> {
     conn.execute(
         "UPDATE pending_actions
          SET payload = json_set(payload, '$.srcFolderId', ?2, '$.srcUid', ?3) WHERE id = ?1",
         params![id, folder_id, uid],
     )?;
+    if let Some(filed) = filed {
+        conn.execute(
+            "UPDATE pending_actions
+             SET payload = json_set(payload, '$.srcFolderIds', json(?2)) WHERE id = ?1",
+            params![id, serde_json::to_string(filed)?],
+        )?;
+    }
     Ok(())
 }
 
@@ -2388,17 +2410,31 @@ pub fn forget_refused(conn: &Connection, account_id: i64, email_id: &str) -> Res
     Ok(())
 }
 
+/// Have an action wait for its next try. One that ended while the server was
+/// asked, as when the folder of a move was deleted, stays as it is.
 pub fn bump_attempt(conn: &Connection, id: i64, retry_at: i64, error: &str) -> Result<()> {
     conn.execute(
         "UPDATE pending_actions SET attempts = attempts + 1, state = 'pending',
                 not_before = ?2, last_error = ?3
-         WHERE id = ?1",
+         WHERE id = ?1 AND state IN ('pending', 'inflight')",
         params![id, retry_at, error],
     )?;
     Ok(())
 }
 
-/// Return an action to the pending queue without consuming its retry budget.
+/// Have a claimed action wait as it did, unless it ended meanwhile (see
+/// [`bump_attempt`]).
+pub fn wait_again(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions SET state = 'pending', last_error = NULL
+         WHERE id = ?1 AND state IN ('pending', 'inflight')",
+        params![id],
+    )?;
+    Ok(())
+}
+
+/// Return an action to the pending queue without consuming its retry budget,
+/// unless it ended meanwhile (see [`bump_attempt`]).
 ///
 /// A connection failure says nothing about whether the action itself is
 /// valid. Keeping transport availability separate from delivery attempts lets
@@ -2406,7 +2442,7 @@ pub fn bump_attempt(conn: &Connection, id: i64, retry_at: i64, error: &str) -> R
 pub fn defer_offline(conn: &Connection, id: i64, retry_at: i64, error: &str) -> Result<()> {
     conn.execute(
         "UPDATE pending_actions SET state = 'pending', not_before = ?2, last_error = ?3
-         WHERE id = ?1",
+         WHERE id = ?1 AND state IN ('pending', 'inflight')",
         params![id, retry_at, error],
     )?;
     Ok(())
@@ -2578,7 +2614,8 @@ pub fn note_moved(
            ORDER BY id LIMIT 1)",
         params![message_id, done.id, folder_id, uid],
     )?;
-    if waits == 0 {
+    // The folder can be gone here since.
+    if waits == 0 && super::folders::get(conn, folder_id)?.is_some() {
         // A search on the server can have listed it by that UID already. The
         // next sync tells whether the two are the same.
         let listed = super::messages::uid_is_anothers(conn, message_id, folder_id, uid)?;
@@ -3879,6 +3916,60 @@ mod tests {
         // The calendar's changes never counted.
         queue("cal_put", None);
         assert!(!busy());
+    }
+
+    /// Mail that is only on this device is in its new folder as soon as it is
+    /// moved, and goes with it.
+    #[test]
+    fn mail_moves_into_a_folder_only_on_a_server() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute(
+            "INSERT INTO folders (id, account_id, path) VALUES (2, 1, 'Trips')",
+            [],
+        )
+        .unwrap();
+        let (_, plans) = testutil::seed_message(&conn, "alice@test.dev", "Plans", false);
+        let sides = serde_json::json!({ "srcFolderId": 1, "targetFolderId": 2 });
+        enqueue(&conn, 1, "move", Some(plans), None, &sides, None).unwrap();
+        for (protocol, moving) in [
+            ("imap", vec![plans]),
+            ("jmap", vec![plans]),
+            ("pop3", vec![]),
+        ] {
+            conn.execute("UPDATE accounts SET mail_protocol = ?1", [protocol])
+                .unwrap();
+            assert_eq!(
+                messages_moving_into(&conn, 2).unwrap(),
+                moving,
+                "{protocol}"
+            );
+        }
+    }
+
+    /// The folder of a move is deleted while the server is asked to make it.
+    /// Whatever became of that, the move doesn't wait again.
+    #[test]
+    fn a_move_that_ended_while_it_ran_does_not_wait_again() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let (_, plans) = testutil::seed_message(&conn, "alice@test.dev", "Plans", false);
+        let sides = serde_json::json!({ "srcFolderId": 1, "targetFolderId": 2 });
+        let moved = enqueue(&conn, 1, "move", Some(plans), None, &sides, None).unwrap();
+        let state = || get(&conn, moved).unwrap().unwrap().state;
+        assert!(try_claim(&conn, moved).unwrap());
+        for again in [bump_attempt, defer_offline] {
+            again(&conn, moved, 0, "no answer").unwrap();
+            assert_eq!(state(), "pending");
+            assert!(try_claim(&conn, moved).unwrap());
+        }
+        cancel_for_lost_folder(&conn, plans, moved, 2).unwrap();
+        for again in [bump_attempt, defer_offline] {
+            again(&conn, moved, 0, "no answer").unwrap();
+            assert_eq!(state(), "cancelled");
+        }
+        wait_again(&conn, moved).unwrap();
+        assert_eq!(state(), "cancelled");
     }
 
     /// Mail is leaving a folder tree from the time it is moved, copied or sent

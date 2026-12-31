@@ -583,7 +583,8 @@ pub(crate) fn tell_uncertain(ctx: &SyncCtx, send: i64) {
 /// visible location and must not be overwritten by an older failure. Should
 /// that one fail too, the message goes back to where the first of them took
 /// it from (see [`not_moved_from`]). A later mark on Exchange stays as well
-/// (see [`put_mark_back`]).
+/// (see [`put_mark_back`]). A move whose folder was deleted while it ran is
+/// taken back already (see [`take_back_moves_into`]), and nothing is said.
 pub(crate) async fn fail_action(
     ctx: &SyncCtx,
     action: &repo::actions::PendingAction,
@@ -592,16 +593,25 @@ pub(crate) async fn fail_action(
     let message = error.to_string();
     let failed = action.clone();
     let saved_message = message.clone();
-    let (changed_thread, newly_kept) = ctx
+    let ended = ctx
         .db
         .write(move |conn| {
+            if is_move_kind(&failed.kind)
+                && repo::actions::get(conn, failed.id)?
+                    .is_some_and(|action| action.state == "cancelled")
+            {
+                return Ok(None);
+            }
             let newly_kept = failed.kind == "delete_permanently"
                 && saved_message.contains(imap::NO_SAFE_DELETION)
                 && !crate::cleanup::refused_before(conn, failed.account_id)?;
             let changed = mark_failed_and_rollback(conn, &failed, &saved_message)?;
-            Ok((changed, newly_kept))
+            Ok(Some((changed, newly_kept)))
         })
         .await?;
+    let Some((changed_thread, newly_kept)) = ended else {
+        return Ok(());
+    };
 
     if let Some(thread_id) = changed_thread {
         ctx.bus.emit(CoreEvent::MailUpdated {
@@ -791,7 +801,9 @@ pub(crate) fn not_moved_from(
 ///
 /// The server can have made a move that was tried, and then the mail went
 /// with the folder. So the next sync looks where that mail is, and drops it if
-/// it is nowhere.
+/// it is nowhere. A JMAP server tells that by itself, as it names each Email
+/// that changed or went since the last sync. Only what a sync read while the
+/// move still waited isn't told again, until that Email changes once more.
 pub(crate) fn take_back_moves_into(conn: &rusqlite::Connection, gone: i64) -> Result<Vec<i64>> {
     let mut threads = Vec::new();
     for message_id in repo::actions::messages_moving_into(conn, gone)? {
@@ -831,8 +843,12 @@ pub(crate) fn take_back_moves_into(conn: &rusqlite::Connection, gone: i64) -> Re
             .flat_map(|action| repo::actions::move_sides(&action.payload))
             .flatten()
             .collect::<std::collections::BTreeSet<_>>();
+        let mut failed = Vec::new();
         match not_moved_from(conn, message_id, first.id, place)? {
-            Some(first) => place = (first.folder, first.uid),
+            Some(first) => {
+                place = (first.folder, first.uid);
+                failed = first.moves;
+            }
             // The folder that a failed move left it in is gone too.
             None => {
                 tried |= place.1.is_none()
@@ -840,15 +856,33 @@ pub(crate) fn take_back_moves_into(conn: &rusqlite::Connection, gone: i64) -> Re
                         .is_some();
             }
         }
+        let jmap = repo::accounts::protocol(conn, row.account_id)? == Some(MailProtocol::Jmap);
+        let filed = if jmap {
+            // The last one first.
+            let waiting = moves.iter().chain(&later).rev();
+            let payloads = waiting.map(|action| &action.payload).chain(&failed);
+            let mut filed = filed_without(conn, message_id, payloads)?;
+            filed.retain(|id| *id != gone);
+            filed.sort_unstable_by_key(|id| (*id != place.0, *id));
+            if let Some(&home) = filed.first() {
+                place.0 = home;
+            }
+            Some(filed)
+        } else {
+            None
+        };
         if place.0 == gone
             || !repo::folders::is_listed(conn, place.0)?
             || repo::messages::uid_is_anothers(conn, message_id, place.0, place.1)?
         {
             continue;
         }
-        repo::actions::cancel_for_lost_folder(conn, message_id, moves[last].id)?;
+        repo::actions::cancel_for_lost_folder(conn, message_id, moves[last].id, gone)?;
         if row.folder_id == Some(gone) {
             repo::messages::set_uid_and_folder(conn, message_id, place.0, place.1)?;
+            if let Some(filed) = &filed {
+                repo::gmail::set_message_folders(conn, message_id, filed)?;
+            }
             if let Some(thread_id) = row.thread_id {
                 repo::threads::recompute(conn, thread_id)?;
                 threads.push(thread_id);
@@ -858,7 +892,11 @@ pub(crate) fn take_back_moves_into(conn: &rusqlite::Connection, gone: i64) -> Re
             }
         } else if let Some(next) = later.first() {
             let uid = place.1.filter(|_| !tried);
-            repo::actions::take_from(conn, next.id, place.0, uid)?;
+            repo::actions::take_from(conn, next.id, place.0, uid, filed.as_deref())?;
+            if tried {
+                // Should it find nothing there, so does the next sync.
+                repo::messages::await_relink_of(conn, message_id)?;
+            }
         }
         if tried {
             sides.insert(place.0);
@@ -868,6 +906,32 @@ pub(crate) fn take_back_moves_into(conn: &rusqlite::Connection, gone: i64) -> Re
         }
     }
     Ok(threads)
+}
+
+/// The folders on the server that a message is in once the moves with these
+/// `payloads`, the last one first, are undone.
+fn filed_without<'a>(
+    conn: &rusqlite::Connection,
+    message_id: i64,
+    payloads: impl Iterator<Item = &'a serde_json::Value>,
+) -> Result<Vec<i64>> {
+    let filed = repo::messages::filed_in(conn, message_id)?;
+    let mut filed = filed
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect::<std::collections::HashSet<_>>();
+    for payload in payloads {
+        let [left, joined] = repo::actions::move_sides(payload);
+        filed.retain(|id| left.contains(id) || !joined.contains(id));
+        filed.extend(&left - &joined);
+    }
+    let mut listed = Vec::new();
+    for id in filed {
+        if repo::folders::is_listed(conn, id)? {
+            listed.push(id);
+        }
+    }
+    Ok(listed)
 }
 
 /// Puts the mark that `failed` gave a message on Exchange back to what the

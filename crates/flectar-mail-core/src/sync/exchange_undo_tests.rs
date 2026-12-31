@@ -61,6 +61,22 @@ impl Fixture {
         assert_eq!(later.await.unwrap(), 1);
     }
 
+    /// Deletes a folder on the server and then here, as the app does.
+    async fn delete_folder(&self, path: &str) {
+        let (account_id, folder) = (self.config.id, self.folder_id(path).await);
+        let tree = self.ctx.db.read(move |conn| {
+            let protocol = crate::models::MailProtocol::Exchange;
+            repo::folders::ServerTree::load(conn, account_id, protocol, folder)
+        });
+        let tree = tree.await.unwrap();
+        crate::sync::exchange_actions::delete_folder(&self.ctx, &self.config, &tree)
+            .await
+            .unwrap();
+        crate::sync::delete_folder_tree(&self.ctx, crate::sync::FolderTree::Server(tree))
+            .await
+            .unwrap();
+    }
+
     async fn empty_trash(&self) {
         let trash = self.folder_id("Deleted Items").await;
         let account_id = self.config.id;
@@ -534,19 +550,7 @@ async fn mail_on_its_way_to_a_folder_that_goes_is_back_where_it_was() {
     assert_eq!(fixture.message_id("m-1").await, Some(id));
 
     // Who deletes the folder now sees what is in it.
-    let trips = fixture.folder_id("Trips").await;
-    let account_id = fixture.config.id;
-    let tree = fixture.ctx.db.read(move |conn| {
-        let protocol = crate::models::MailProtocol::Exchange;
-        repo::folders::ServerTree::load(conn, account_id, protocol, trips)
-    });
-    let tree = tree.await.unwrap();
-    crate::sync::exchange_actions::delete_folder(&fixture.ctx, &fixture.config, &tree)
-        .await
-        .unwrap();
-    crate::sync::delete_folder_tree(&fixture.ctx, crate::sync::FolderTree::Server(tree))
-        .await
-        .unwrap();
+    fixture.delete_folder("Trips").await;
     assert!(mailbox.items_in("f-trips").is_empty());
     assert!(fixture.messages().await.is_empty());
 }
@@ -581,4 +585,110 @@ async fn mail_that_may_have_gone_with_a_folder_is_looked_for() {
         };
         assert_eq!(fixture.messages().await, there, "went: {went}");
     }
+}
+
+/// The user deletes the folder that a message is on its way to. The server
+/// still has the message where it was, unless it made the move, whose answer
+/// never came.
+#[tokio::test]
+async fn mail_on_its_way_to_a_folder_deleted_here_is_back_where_it_was() {
+    for went in [false, true] {
+        let mailbox = one();
+        mailbox.add_folder("f-trips", ROOT, "Trips");
+        let mut fixture = fixture(&mailbox).await;
+        let id = fixture.first().await;
+        let trips = fixture.folder_id("Trips").await;
+        fixture.act(id, ActionKind::Move, Some(trips)).await;
+        fixture.act(id, ActionKind::Star, None).await;
+        if went {
+            mailbox.lose_answer_to("MoveItem");
+            fixture.broken_off().await;
+        }
+        fixture.later("move").await;
+        fixture.delete_folder("Trips").await;
+        // Shown at once, without a sync.
+        assert_eq!(
+            fixture.messages().await,
+            [kept("Inbox", "Plan", false, true)],
+            "went: {went}"
+        );
+        fixture.settle().await;
+        fixture.settle().await;
+        let there: &[_] = match went {
+            true => &[],
+            false => &[kept("Inbox", "Plan", false, true)],
+        };
+        assert_eq!(fixture.messages().await, there, "went: {went}");
+        assert_eq!(mailbox.items_in("f-inbox").len(), there.len());
+    }
+}
+
+/// The user deletes the folder that a message is on its way to, while the server
+/// is asked to make the move, or where the message is after an answer was lost.
+/// The move stays taken back whatever the server says, without a word.
+#[tokio::test]
+async fn a_move_into_a_folder_deleted_as_it_runs_stays_taken_back() {
+    for asks_again in [false, true] {
+        let mailbox = one();
+        mailbox.add_folder("f-trips", ROOT, "Trips");
+        let mut fixture = fixture(&mailbox).await;
+        let id = fixture.first().await;
+        let trips = fixture.folder_id("Trips").await;
+        fixture.act(id, ActionKind::Move, Some(trips)).await;
+        if asks_again {
+            mailbox.hang_up_on("MoveItem");
+            fixture.broken_off().await;
+            fixture.due_now().await;
+        } else {
+            mailbox.refuse_item("m-1", "ErrorAccessDenied");
+        }
+        fixture.events();
+        {
+            let mut misplaced = false;
+            let client = &fixture.session.client;
+            let work = run_actions(&fixture.ctx, &fixture.config, client, &mut misplaced);
+            let mut work = std::pin::pin!(work);
+            fixture.has_one_in_hand(work.as_mut()).await;
+            fixture.delete_folder("Trips").await;
+            work.await.unwrap();
+        }
+        assert_eq!(mailbox.requests("MoveItem").len(), 1, "{asks_again}");
+        let left = fixture.unfinished().await;
+        let left = left.iter().map(|(kind, state, _)| (&**kind, &**state));
+        let left = left.collect::<Vec<_>>();
+        assert_eq!(left, [("move", "cancelled")], "{asks_again}");
+        let told = fixture.events().into_iter().any(|event| match event {
+            CoreEvent::ChangeFailed { .. } => true,
+            CoreEvent::ActionState { state, .. } => state == "failed",
+            _ => false,
+        });
+        assert!(!told, "{asks_again}");
+        assert_eq!(
+            fixture.messages().await,
+            [kept("Inbox", "Plan", false, false)],
+            "{asks_again}"
+        );
+    }
+}
+
+/// Another device deletes the folder that a move is to take a message out of,
+/// and the message with it. Undo has nowhere to put it back, and the next sync
+/// finds that it is gone.
+#[tokio::test]
+async fn undo_of_a_move_out_of_a_folder_that_is_gone_leaves_it_to_the_sync() {
+    let mailbox = Mailbox::new();
+    mailbox.add_folder("f-archive", ROOT, "Archive");
+    mailbox.add_folder("f-trips", ROOT, "Trips");
+    mailbox.add_item(Mail::message("m-1", "f-trips", "Plan", &ago(1)));
+    let mut fixture = fixture(&mailbox).await;
+    let id = fixture.first().await;
+    let archive = fixture.folder_id("Archive").await;
+    fixture.act(id, ActionKind::Move, Some(archive)).await;
+    fixture.later("move").await;
+    mailbox.delete_folder("f-trips");
+    fixture.pass().await;
+    assert!(fixture.undo().await);
+    assert!(fixture.waiting().await.is_empty());
+    fixture.pass().await;
+    assert!(fixture.messages().await.is_empty());
 }
