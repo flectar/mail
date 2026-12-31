@@ -731,7 +731,17 @@ impl GpuEmailRenderer {
                     .iter()
                     .any(|id| email.document.get_node(*id).is_some_and(excluded))
             {
-                each(node, image_state(&ledger, &email.document, node));
+                let mut state = image_state(&ledger, &email.document, node);
+                // One that has just arrived shows with the document's next
+                // update, which marks it if it can't be decoded.
+                let unavailable = matches!(
+                    node.element_data().and_then(|element| element.image_data()),
+                    Some(blitz_dom::node::ImageData::Unavailable)
+                );
+                if state == Some(ResourceState::Ready) && !unavailable {
+                    state = Some(ResourceState::Loading);
+                }
+                each(node, state);
             }
         });
     }
