@@ -93,6 +93,12 @@ impl Sends {
         self.lock().again = true;
     }
 
+    /// As [`Self::leaves_some`], which tells of it once.
+    pub(super) fn left_some(&self) -> bool {
+        let ended = self.lock();
+        ended.again || !ended.left.is_empty()
+    }
+
     /// Whether the last pass left something to the next: Emails that none has
     /// read again yet, or, told once, its checkpoint.
     fn leaves_some(&self) -> bool {

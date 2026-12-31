@@ -818,10 +818,7 @@ pub(super) async fn reconcile(
         .db
         .read(move |conn| {
             let held = repo::actions::held_submissions(conn, account_id)?;
-            let scheduled = repo::folders::by_jmap_role(conn, account_id, roles::SCHEDULED)?
-                .map(|folder| folder.id)
-                .filter(|folder| holds_mail(conn, *folder).unwrap_or(false));
-            Ok((held, scheduled))
+            Ok((held, scheduled(conn, account_id)?))
         })
         .await?;
     if held.is_empty() && scheduled.is_none() {
@@ -961,6 +958,23 @@ async fn nobody_took(
         .await?
         .ok_or_else(|| CoreError::NotFound(format!("action {action_id}")))?;
     crate::queue::fail_action(ctx, &action, &error).await
+}
+
+/// The account's folder of scheduled mail, when any is in it.
+fn scheduled(conn: &rusqlite::Connection, account_id: i64) -> Result<Option<i64>> {
+    Ok(
+        repo::folders::by_jmap_role(conn, account_id, roles::SCHEDULED)?
+            .map(|folder| folder.id)
+            .filter(|folder| holds_mail(conn, *folder).unwrap_or(false)),
+    )
+}
+
+/// Whether [`reconcile`] has anything to follow.
+pub(super) fn follows_any(conn: &rusqlite::Connection, account_id: i64) -> Result<bool> {
+    Ok(
+        !repo::actions::held_submissions(conn, account_id)?.is_empty()
+            || scheduled(conn, account_id)?.is_some(),
+    )
 }
 
 fn holds_mail(conn: &rusqlite::Connection, folder: i64) -> Result<bool> {

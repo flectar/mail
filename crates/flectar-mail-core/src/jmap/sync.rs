@@ -21,7 +21,7 @@ use crate::sync::body_failures::{self, BodyFailure};
 use crate::sync::engine::{
     BodyFetch, FolderChecks, PauseEnd, PriorityFetchCmd, SERVER_SEARCH_PAGES, ServerHits, SyncCmd,
     SyncCtx, caught_up, check_interval, current_settings, note_limit, set_state, set_state_error,
-    showing_checks, wait_for_turn, wait_out_pause,
+    showing_checks, tell_caught_up, wait_for_turn, wait_out_pause,
 };
 use crate::sync::pacing;
 use crate::waiting::large_step;
@@ -40,7 +40,7 @@ use jmap_client::email::{BodyProperty, Email, Header, HeaderValue, Property as E
 use jmap_client::mailbox::{Mailbox, Property as MailboxProperty, Role};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::Ordering;
@@ -148,6 +148,10 @@ const IDENTITY_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from
 /// whenever anything in the Session does, but Apache James keeps it as it
 /// delegates accounts, which would otherwise wait for the next connection.
 const SESSION_REREAD_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// How long passes without news leave the account's calendar connection
+/// alone.
+const CALENDARS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 /// Reads the account's automatic replies back, so that replies set in
 /// webmail show in the app too.
@@ -378,8 +382,8 @@ async fn actor(
         if let Some(connected) = &connected {
             interest = Interest::of(&ctx, config.id, connected).await;
         }
-        let mut downloading = connected.is_some();
-        let mut listing = connected.is_some();
+        let mut downloading = connected.is_some() && !kept.all_downloaded;
+        let mut listing = downloading;
         // The network came back, so the connection may be dead.
         let mut fresh = false;
         loop {
@@ -508,6 +512,15 @@ struct Kept {
     calendars_offered: Option<super::calendars::Offer>,
     /// When it was asked for those that others share, in that Session.
     others_asked: Option<super::calendars::Asked>,
+    /// When the account's calendar connection was last found to be as it
+    /// says, and signed in.
+    calendars_as_offered_at: Option<std::time::Instant>,
+    /// The account's folders as the last pass that stored the mailboxes of
+    /// this connection left them.
+    folders: Option<Vec<repo::folders::Folder>>,
+    /// The last pass found that no text and no list of attachments is left
+    /// to download.
+    all_downloaded: bool,
     /// When the senders, the automatic reply and the rules were last read.
     identities_synced_at: Option<std::time::Instant>,
     /// The last pass ended without an answer to its mail, and didn't ask for
@@ -521,6 +534,9 @@ impl Default for Kept {
             session_read_at: std::time::Instant::now(),
             calendars_offered: None,
             others_asked: None,
+            calendars_as_offered_at: None,
+            folders: None,
+            all_downloaded: false,
             identities_synced_at: None,
             settings_first: false,
         }
@@ -549,12 +565,14 @@ async fn sync_pass(
             persist_session(ctx, config.id, &connected).await?;
             kept.calendars_offered = None;
             kept.others_asked = None;
+            kept.folders = None;
             connected
         }
     };
     // With mail here already and nothing that waits to go out, new mail is
     // asked for before anything that it doesn't need.
     let settings_first = std::mem::take(&mut kept.settings_first);
+    kept.all_downloaded = false;
     let since = state_to_go_on_from(ctx, config.id).await?;
     let mail_first = since.is_some() && !settings_first;
     if !mail_first {
@@ -565,13 +583,33 @@ async fn sync_pass(
         // Before any send, which would make the mailboxes for drafts and
         // sent mail if they weren't known yet.
         let news = match since {
-            Some(since) => ask_for_news(ctx, config.id, &connected, since).await?,
+            Some((since, headers)) => {
+                ask_for_news(ctx, config.id, &connected, since, headers).await?
+            }
             None => None,
         };
         let news = match news {
+            Some(((state, _), news))
+                if nothing_new(
+                    ctx,
+                    config,
+                    &connected,
+                    kept,
+                    folder_checks,
+                    (&state, &news),
+                    started,
+                )
+                .await? =>
+            {
+                // They also follow what changes on this device.
+                let asked = &mut kept.others_asked;
+                super::calendars::offer_others(ctx, config.id, &connected, asked).await;
+                return Ok(false);
+            }
             Some((mailboxes, news)) => {
                 let mailboxes = every_mailbox(&connected, mailboxes).await?;
-                store_mailboxes(ctx, config.id, &connected, mailboxes).await?;
+                let folders = store_mailboxes(ctx, config.id, &connected, mailboxes).await?;
+                kept.folders = Some(folders);
                 Some(news)
             }
             None => {
@@ -607,7 +645,11 @@ async fn sync_pass(
         }
         // Calendars the server offers sync in the account's calendar
         // task, and those of a CalDAV server on its site in their place.
-        super::calendars::offer(ctx, config.id, &connected, &mut kept.calendars_offered).await;
+        let known = &mut kept.calendars_offered;
+        kept.calendars_as_offered_at =
+            super::calendars::offer(ctx, config.id, &connected, known)
+                .await
+                .then(std::time::Instant::now);
         let asked = &mut kept.others_asked;
         super::calendars::offer_others(ctx, config.id, &connected, asked).await;
         Ok::<_, CoreError>(actions_remaining)
@@ -686,9 +728,101 @@ async fn read_settings(
     sync_server_rules(ctx, config.id, connected).await;
 }
 
+/// Whether the server's answer, its Mailbox state and `news`, brings nothing
+/// new and nothing waits here either. One step in the database tells, and
+/// notes that the account is caught up. Otherwise the pass goes on as if this
+/// hadn't looked. The calendar connection is looked after by a whole pass from
+/// time to time, as nothing here tells whether it has to be.
+async fn nothing_new(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    c: &ConnectedClient,
+    kept: &mut Kept,
+    folder_checks: &FolderChecks,
+    (mailbox_state, news): (&str, &News),
+    started: i64,
+) -> Result<bool> {
+    use repo::messages::{jmap_attachment_listing_queue, jmap_body_download_queue};
+
+    let account_id = config.id;
+    let empty = news.emails.is_empty()
+        && news.destroyed.is_empty()
+        && !news.more
+        && news.state == news.since;
+    let calendars_kept = kept.calendars_offered.is_some()
+        && !c.session_changed()
+        && kept
+            .calendars_as_offered_at
+            .is_some_and(|at| at.elapsed() < CALENDARS_INTERVAL);
+    let checks_none = folder_checks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_empty();
+    if !empty || !calendars_kept || !checks_none || ctx.jmap_sends.left_some() {
+        return Ok(false);
+    }
+    // They are kept again by the next pass that stores mailboxes.
+    let Some(folders) = kept.folders.take() else {
+        return Ok(false);
+    };
+    let (mailbox_state, email_state) = (mailbox_state.to_owned(), news.state.clone());
+    let unsynced = config.settings.unsynced_folders.clone();
+    let since = config.settings.mail_history.cutoff_ms_at(now_ms());
+    let downloads =
+        config.settings.download != DownloadPolicy::Headers && !ctx.metered.downloads_wait();
+    let quiet = ctx
+        .db
+        .write_telling(move |conn| {
+            let tx = conn.transaction()?;
+            let now = now_ms();
+            let same_states = tx
+                .query_row(
+                    "SELECT email_state IS ?2 AND mailbox_state IS ?3 AND count_state IS ?3
+                            AND full_sync_state IS NULL
+                     FROM jmap_sync_state WHERE account_id = ?1",
+                    params![account_id, email_state, mailbox_state],
+                    |row| row.get::<_, bool>(0),
+                )
+                .optional()?
+                .unwrap_or(false);
+            let quiet = same_states
+                && repo::folders::list(&tx, Some(account_id))? == folders
+                && !folders.iter().any(|folder| catches_up(folder, &unsynced))
+                && !repo::actions::has_due(&tx, account_id, now)?
+                && !super::held::follows_any(&tx, account_id)?
+                && crate::rules::overdue(&tx, account_id, now - crate::rules::WAIT_LIMIT_MS)?
+                    .is_empty();
+            if !quiet {
+                return Ok((None, false));
+            }
+            repo::accounts::set_caught_up(&tx, account_id, started)?;
+            let skip = repo::folders::left_out(&tx, account_id, &unsynced)?
+                .iter()
+                .map(|folder| folder.id)
+                .collect::<Vec<_>>();
+            let all_downloaded = (!downloads
+                || jmap_body_download_queue(&tx, account_id, since, 1, &skip)?.is_empty())
+                && jmap_attachment_listing_queue(&tx, account_id, 1, &skip)?.is_empty();
+            tx.commit()?;
+            Ok((Some((folders, all_downloaded)), false))
+        })
+        .await?;
+    let Some((folders, all_downloaded)) = quiet else {
+        return Ok(false);
+    };
+    kept.folders = Some(folders);
+    kept.all_downloaded = all_downloaded;
+    tell_caught_up(ctx, account_id, started);
+    Ok(true)
+}
+
 /// The Email state that new mail is asked for from, once the account's mail
-/// is here, unless a change of the user waits to go out.
-async fn state_to_go_on_from(ctx: &SyncCtx, account_id: i64) -> Result<Option<String>> {
+/// is here, unless a change of the user waits to go out, and the headers its
+/// rules test.
+async fn state_to_go_on_from(
+    ctx: &SyncCtx,
+    account_id: i64,
+) -> Result<Option<(String, Vec<String>)>> {
     ctx.db
         .read(move |conn| {
             let state = conn
@@ -701,10 +835,13 @@ async fn state_to_go_on_from(ctx: &SyncCtx, account_id: i64) -> Result<Option<St
                 )
                 .optional()?
                 .flatten();
-            if state.is_none() || repo::actions::has_due(conn, account_id, now_ms())? {
+            let Some(state) = state else {
+                return Ok(None);
+            };
+            if repo::actions::has_due(conn, account_id, now_ms())? {
                 return Ok(None);
             }
-            Ok(state)
+            Ok(Some((state, crate::rules::header_names(conn, account_id)?)))
         })
         .await
 }
@@ -739,14 +876,11 @@ async fn ask_for_news(
     account_id: i64,
     c: &ConnectedClient,
     since: String,
+    rule_headers: Vec<String>,
 ) -> Result<Option<(Mailboxes, News)>> {
     if c.asks_apart.load(Ordering::Relaxed) || c.calls_per_request() < 4 {
         return Ok(None);
     }
-    let rule_headers = ctx
-        .db
-        .read(move |conn| crate::rules::header_names(conn, account_id))
-        .await?;
     let asked = ctx.jmap_sends.so_far();
     let mut request = c.request();
     ask_for_mailboxes(&mut request, c, None);
@@ -1174,16 +1308,19 @@ pub(crate) async fn sync_mailboxes(
     c: &ConnectedClient,
 ) -> Result<()> {
     let mailboxes = every_mailbox(c, get_mailboxes(c, None).await?).await?;
-    store_mailboxes(ctx, local_account, c, mailboxes).await
+    store_mailboxes(ctx, local_account, c, mailboxes)
+        .await
+        .map(drop)
 }
 
-/// Keeps the mailboxes that the server gave as the account's folders.
+/// Keeps the mailboxes that the server gave as the account's folders, and
+/// returns those.
 async fn store_mailboxes(
     ctx: &SyncCtx,
     local_account: i64,
     c: &ConnectedClient,
     (state, mailboxes): Mailboxes,
-) -> Result<()> {
+) -> Result<Vec<repo::folders::Folder>> {
     let mut hierarchy = mailboxes
         .iter()
         .map(|mailbox| {
@@ -1235,17 +1372,17 @@ async fn store_mailboxes(
         }
     }
     let archive = archive_by_name(c, &mailboxes);
-    let changed = ctx
+    let (changed, folders) = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
-            let allowed = || -> Result<Vec<_>> {
-                Ok(repo::folders::list(&tx, Some(local_account))?
-                    .into_iter()
+            let allowed = |folders: &[repo::folders::Folder]| {
+                folders
+                    .iter()
                     .map(|folder| (folder.id, folder.selectable, folder.mail_rights))
-                    .collect())
+                    .collect::<Vec<_>>()
             };
-            let before = allowed()?;
+            let before = allowed(&repo::folders::list(&tx, Some(local_account))?);
             let mut local_ids = HashMap::with_capacity(mailboxes.len());
             for mailbox in mailboxes {
                 let id = mailbox.id().ok_or_else(|| {
@@ -1300,9 +1437,10 @@ async fn store_mailboxes(
                  ON CONFLICT(account_id) DO UPDATE SET mailbox_state=excluded.mailbox_state",
                 params![local_account, state],
             )?;
-            let changed = allowed()? != before;
+            let folders = repo::folders::list(&tx, Some(local_account))?;
+            let changed = allowed(&folders) != before;
             tx.commit()?;
-            Ok(changed)
+            Ok((changed, folders))
         })
         .await?;
     // The mail the app shows may allow something else now.
@@ -1315,7 +1453,7 @@ async fn store_mailboxes(
             }
         });
     }
-    Ok(())
+    Ok(folders)
 }
 
 /// Mailboxes whose changes a count update takes at once; more start over
@@ -2282,6 +2420,11 @@ async fn without_left_out_mail(
         .collect())
 }
 
+/// Whether the folder is synced again and hasn't caught up yet (#253).
+fn catches_up(folder: &repo::folders::Folder, unsynced: &BTreeSet<String>) -> bool {
+    folder.jmap_id.is_some() && !folder.backfill_done && repo::folders::syncs(folder, unsynced)
+}
+
 /// Checks the folders left out that were opened since the last pass, which
 /// `opened` holds, and catches up those synced again (#253). The store keeps
 /// which ones must catch up, so a restart doesn't lose them. A pass that fails
@@ -2299,11 +2442,7 @@ async fn check_folders(
         .read(move |conn| {
             Ok(repo::folders::list(conn, Some(account_id))?
                 .into_iter()
-                .filter(|folder| {
-                    folder.jmap_id.is_some()
-                        && !folder.backfill_done
-                        && repo::folders::syncs(folder, &unsynced)
-                })
+                .filter(|folder| catches_up(folder, &unsynced))
                 .map(|folder| folder.id)
                 .collect::<Vec<_>>())
         })
