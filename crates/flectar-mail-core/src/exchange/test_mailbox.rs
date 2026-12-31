@@ -252,6 +252,15 @@ struct State {
     distinguished: HashMap<String, String>,
     folder_log: Vec<Change>,
     item_logs: HashMap<String, Vec<Change>>,
+    /// How often mail in a folder changed, as the seconds of the time of its
+    /// last change, and how many messages were deleted from it. A message
+    /// marked read or unread is in neither: the protocol gives that a change
+    /// number of its own and doesn't say that the time moves.
+    values: HashMap<String, (u32, u32)>,
+    /// The time of a folder's last change stands still.
+    clock_stands: bool,
+    /// The server doesn't know that time.
+    clockless: bool,
     /// Sync states from before the last [`Mailbox::forget_states`] are
     /// turned down.
     epoch: u32,
@@ -499,6 +508,16 @@ impl Mailbox {
     /// after a mailbox moves.
     pub(crate) fn forget_states(&self) {
         self.state().epoch += 1;
+    }
+
+    /// The time of a folder's last change stands still from now on.
+    pub(crate) fn stop_clock(&self) {
+        self.state().clock_stands = true;
+    }
+
+    /// The server doesn't know when mail in a folder last changed.
+    pub(crate) fn lose_clock(&self) {
+        self.state().clockless = true;
     }
 
     /// Pages of item changes hold at most `page` changes.
@@ -1055,6 +1074,13 @@ impl State {
     }
 
     fn log(&mut self, folder: &str, change: Change) {
+        let stands = self.clock_stands;
+        let (changed, deleted) = self.values.entry(folder.to_owned()).or_default();
+        match change {
+            Change::Created(_) | Change::Updated(_) if !stands => *changed += 1,
+            Change::Deleted(_) => *deleted += 1,
+            _ => {}
+        }
         self.item_logs
             .entry(folder.to_owned())
             .or_default()
@@ -1560,16 +1586,44 @@ impl State {
         success("DeleteFolder", "")
     }
 
+    /// How many messages the folder `id` holds, when mail in it last changed
+    /// and how many were deleted from it.
+    fn values_of(&self, id: &str) -> String {
+        let (changed, deleted) = self.values.get(id).copied().unwrap_or_default();
+        let total = self.items.iter().filter(|item| item.folder == id).count();
+        let extended = |tag: &str, kind: &str, value: String| {
+            format!(
+                concat!(
+                    "<t:ExtendedProperty>",
+                    r#"<t:ExtendedFieldURI PropertyTag="{tag}" PropertyType="{kind}"/>"#,
+                    "<t:Value>{value}</t:Value></t:ExtendedProperty>",
+                ),
+                tag = tag,
+                kind = kind,
+                value = value,
+            )
+        };
+        let mut values = format!("<t:TotalCount>{total}</t:TotalCount>");
+        if !self.clockless {
+            let time = format!("2026-12-19T09:{:02}:{:02}Z", changed / 60, changed % 60);
+            values += &extended("0x670a", "SystemTime", time);
+        }
+        values + &extended("0x670b", "Integer", deleted.to_string())
+    }
+
     fn get_folder(&self, operation: &Element) -> Vec<String> {
         let ids = operation.child("FolderIds").expect("folder ids");
-        let counts = operation
-            .child("FolderShape")
-            .and_then(|shape| shape.child("AdditionalProperties"))
-            .is_some_and(|properties| {
-                properties
-                    .children_named("FieldURI")
-                    .any(|uri| uri.attribute("FieldURI") == Some("folder:UnreadCount"))
-            });
+        let asks = |name| {
+            operation
+                .child("FolderShape")
+                .and_then(|shape| shape.child("AdditionalProperties"))
+                .is_some_and(|properties| {
+                    properties
+                        .children_named("FieldURI")
+                        .any(|uri| uri.attribute("FieldURI") == Some(name))
+                })
+        };
+        let (counts, total) = (asks("folder:UnreadCount"), asks("folder:TotalCount"));
         ids.children
             .iter()
             .map(|id| {
@@ -1607,7 +1661,11 @@ impl State {
                         .iter()
                         .filter(|item| item.folder == folder.id && !item.is_read)
                         .count();
-                    format!("<t:UnreadCount>{unread}</t:UnreadCount>")
+                    let mut properties = String::new();
+                    if total {
+                        properties = self.values_of(&folder.id);
+                    }
+                    format!("<t:UnreadCount>{unread}</t:UnreadCount>{properties}")
                 } else {
                     format!(
                         concat!(
