@@ -1,0 +1,52 @@
+name: Starts into the tray on Windows
+on:
+  push:
+    branches: [tmp/win-tray]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  states:
+    name: ${{ matrix.what }}
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [max]
+    runs-on: windows-2025
+    timeout-minutes: 120
+    env:
+      PYTHONUTF8: "1"
+      ROUNDS: "12"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: win-input-exe
+          path: main
+          run-id: "52846709391"
+          github-token: ${{ github.token }}
+      - name: Make the photos
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check -q pillow==11.3.0
+          python photos.py photos
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Measure
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          curl.exe -fsSL -o app.zip "https://github.com/flectar/mail/releases/download/v0.1.0-beta.2/flectar-mail-0.1.0-beta.2-windows-x64.zip"
+          Expand-Archive app.zip beta2
+          $old = (Get-ChildItem beta2 -Recurse -Filter flectar-mail.exe | Select-Object -First 1).FullName
+          $dir = Split-Path $old
+          foreach ($n in @("main")) { Copy-Item $dir ($n + "app") -Recurse; Copy-Item (Get-ChildItem $n -Recurse -Filter flectar-mail.exe | Select-Object -First 1).FullName ($n + "app/flectar-mail.exe") -Force }
+          python -I max.py out beta2=$old main=mainapp/flectar-mail.exe
+          if ($LASTEXITCODE) { exit 1 }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: why-${{ matrix.what }}
+          path: out
+          retention-days: 14
