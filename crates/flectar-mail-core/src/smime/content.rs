@@ -12,32 +12,39 @@ const MAX_PARTS: usize = 512;
 // Walk the declared boundaries with the reader's own scanner before it
 // allocates a tree. A patch or a log may have thousands of lines beginning
 // with "--" or "Content-Type" that are just body text.
-fn check_parts(mut raw: &[u8]) -> Result<()> {
+fn check_parts(mut raw: &[u8]) -> Result<usize> {
     let parser = MessageParser::new()
         .with_mime_headers()
         .default_header_ignore();
     let mut boundaries = Vec::new();
     let mut digest = false;
-    'part: for _ in 0..MAX_PARTS {
+    'part: for count in 1..=MAX_PARTS {
         let mut headers = MessageStream::new(&raw[..raw.len().min(MAX_HEADERS)]);
         let mut part = MessagePart::default();
         if !headers.parse_headers(&parser, &mut part.headers) {
             return if raw.len() > MAX_HEADERS {
                 Err(Failure::Limit)
             } else {
-                Ok(())
+                Ok(count - 1)
             };
         }
         raw = &raw[headers.offset()..];
+        let mut body = MessageStream::new(raw);
         let kind = part.content_type();
+        // As in mail-parser, enter a multipart only on finding its first
+        // delimiter. Otherwise this is a leaf of the enclosing multipart.
         if let Some(kind) = kind.filter(|k| k.ctype() == "multipart")
             && let Some(boundary) = kind.attribute("boundary")
+            && body.seek_next_part(boundary.as_bytes())
         {
-            boundaries.push((
-                boundary.as_bytes().to_vec(),
-                kind.subtype() == Some("digest"),
-            ));
-        } else if kind.map_or(digest, |k| {
+            digest = kind.subtype() == Some("digest");
+            boundaries.push((boundary.as_bytes().to_vec(), digest));
+            // Only delimiters after a part are tested for a closing "--".
+            body.skip_crlf();
+            raw = &raw[body.offset()..];
+            continue;
+        }
+        if kind.map_or(digest, |k| {
             k.ctype() == "message" && matches!(k.subtype(), Some("rfc822" | "global"))
         }) && !part.content_transfer_encoding().is_some_and(|e| {
             e.eq_ignore_ascii_case("base64") || e.eq_ignore_ascii_case("quoted-printable")
@@ -46,7 +53,6 @@ fn check_parts(mut raw: &[u8]) -> Result<()> {
             digest = false;
             continue;
         }
-        let mut body = MessageStream::new(raw);
         while let Some((boundary, is_digest)) = boundaries.last() {
             if !body.seek_next_part(boundary) {
                 break;
@@ -58,7 +64,7 @@ fn check_parts(mut raw: &[u8]) -> Result<()> {
             }
             boundaries.pop();
         }
-        return Ok(());
+        return Ok(count);
     }
     Err(Failure::Limit)
 }
@@ -69,7 +75,12 @@ pub(super) fn parse(raw: &[u8]) -> Result<Option<Message<'_>>> {
         return Ok(None);
     };
     // Encoded message/rfc822 bodies only become visible after decoding.
-    let mut pending = vec![&parsed];
+    tree_parts(&parsed)?;
+    Ok(Some(parsed))
+}
+
+fn tree_parts(parsed: &Message<'_>) -> Result<usize> {
+    let mut pending = vec![parsed];
     let mut left = MAX_PARTS;
     while let Some(message) = pending.pop() {
         left = left
@@ -77,7 +88,14 @@ pub(super) fn parse(raw: &[u8]) -> Result<Option<Message<'_>>> {
             .ok_or(Failure::Limit)?;
         pending.extend(message.attachments().filter_map(|part| part.message()));
     }
-    Ok(Some(parsed))
+    Ok(MAX_PARTS - left)
+}
+
+#[cfg(test)]
+#[track_caller]
+pub(super) fn assert_part_count(raw: &[u8]) {
+    let parsed = MessageParser::default().parse(raw).unwrap();
+    assert_eq!(check_parts(raw).unwrap(), tree_parts(&parsed).unwrap());
 }
 
 pub(super) fn preview(signed: &[u8]) -> Result<Option<Preview>> {
@@ -133,7 +151,21 @@ impl Preview {
 
         for part in message.attachments() {
             let inner = part.message();
-            let name = mime::attachment_name(message, part)
+            let name = mime::attachment_name(message, part);
+            // On a decoding error mail-parser can move an inline text to
+            // attachments. Don't present the other text as the whole body.
+            if part.is_encoding_problem
+                && name.as_deref().is_none_or(str::is_empty)
+                && !part
+                    .content_disposition()
+                    .is_some_and(|d| d.is_attachment())
+                && (part.content_type().is_none()
+                    || part.is_content_type("text", "plain")
+                    || part.is_content_type("text", "html"))
+            {
+                return None;
+            }
+            let name = name
                 .or_else(|| mime::message_file_name(inner?.subject()?))
                 .map(|name| crate::safe_filename(&mime::shown_attachment_name(&name)))
                 .filter(|name| !name.is_empty())
@@ -199,6 +231,71 @@ pub(super) fn nested(raw: &[u8]) -> Result<bool> {
 mod tests {
     use super::*;
     use base64::{Engine, engine::general_purpose::STANDARD};
+
+    #[test]
+    fn the_walk_and_parser_count_the_same_parts_in_each_example() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/smime/examples");
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|ext| ext == "eml") {
+                let raw = std::fs::read(path).unwrap();
+                assert_part_count(&raw);
+            }
+        }
+    }
+
+    #[test]
+    fn a_missing_inner_boundary_keeps_the_outer_part_limit() {
+        let parts = "--f\nContent-Type: text/plain\n\nbody\n".repeat(MAX_PARTS);
+        let raw = format!(
+            "Content-Type: multipart/mixed; boundary=f\n\n\
+            --f\nContent-Type: multipart/mixed; boundary=absent\n\nbody\n{parts}--f--\n"
+        );
+        assert_eq!(check_parts(raw.as_bytes()).unwrap_err(), Failure::Limit);
+    }
+
+    #[test]
+    fn a_closing_first_delimiter_does_not_end_the_count() {
+        let parts = "--f\nContent-Type: text/plain\n\nbody\n".repeat(MAX_PARTS);
+        let raw = format!(
+            "Content-Type: multipart/mixed; boundary=f\n\n\
+            --f--\nContent-Type: text/plain\n\nbody\n{parts}--f--\n"
+        );
+        assert_eq!(check_parts(raw.as_bytes()).unwrap_err(), Failure::Limit);
+    }
+
+    #[test]
+    fn undecodable_text_among_mixed_parts_prevents_a_partial_reading() {
+        for kind in ["Content-Type: text/plain\n", ""] {
+            let raw = format!(
+                "Content-Type: multipart/mixed; boundary=p\n\n\
+                --p\nContent-Type: text/plain\n\nFirst\n\
+                --p\n{kind}Content-Transfer-Encoding: base64\n\n!!\n--p--\n"
+            );
+            assert!(preview(raw.as_bytes()).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn undecodable_html_is_not_an_empty_message() {
+        let raw = b"Content-Type: text/html\nContent-Transfer-Encoding: base64\n\n!!";
+        assert!(preview(raw).unwrap().is_none());
+    }
+
+    #[test]
+    fn unreadable_files_still_have_names() {
+        let raw = b"Content-Type: multipart/mixed; boundary=p\n\n\
+            --p\nContent-Type: text/plain\n\nBody\n\
+            --p\nContent-Type: application/pdf; name=file.pdf\nContent-Transfer-Encoding: base64\n\n!!\n\
+            --p\nContent-Type: text/plain; name=notes.txt\nContent-Transfer-Encoding: base64\n\n!!\n\
+            --p\nContent-Disposition: attachment\nContent-Transfer-Encoding: base64\n\n!!\n--p--\n";
+        let result = preview(raw).unwrap().unwrap();
+        assert_eq!(result.text, "Body");
+        assert_eq!(
+            result.attachments,
+            ["file.pdf", "notes.txt", "attachment-3"]
+        );
+    }
 
     #[test]
     fn carried_parts_share_the_budget_even_when_encoded() {

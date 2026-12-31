@@ -414,6 +414,8 @@ fn rfc9788_examples_match_openssl() {
                 let name = format!("smime-{kind}{body}{headers}");
                 let raw = std::fs::read(dir.join(format!("{name}.eml"))).unwrap();
                 let expected = std::fs::read(dir.join(format!("{name}.mime"))).unwrap();
+                content::assert_part_count(&raw);
+                content::assert_part_count(&expected);
                 let result = check(&raw).unwrap_or_else(|e| panic!("{name} {e:?}"));
                 assert!(result.signed == expected, "{name}");
                 assert!(
@@ -442,8 +444,12 @@ fn the_reader_and_check_agree_on_nested_parts_with_either_line_ending() {
         --alt\nContent-Type: text/html\nContent-Transfer-Encoding: base64\n\nPHA+QSBub3RlPC9wPg==\n\
         --alt--\n--files\nContent-Type: message/rfc822\n\nFrom: a@example.test\n\
         Subject: Forward\nContent-Type: text/plain\n\nEnclosed\n--files--\n";
+    let forwarded = format!("Content-Type: message/rfc822\n\nSubject: Forward\n{mixed}");
     for entity in [
         mixed,
+        mixed.trim_end(),
+        &forwarded,
+        forwarded.trim_end(),
         "Content-Type: message/rfc822\n\nSubject: Note\n\nInside",
         "Content-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\nA=20note",
         "Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\nQSBub3Rl",
@@ -451,6 +457,7 @@ fn the_reader_and_check_agree_on_nested_parts_with_either_line_ending() {
         let expected = entity.replace('\n', "\r\n");
         let raw = detached_entity(entity);
         for mail in [&raw, &raw.replace('\n', "\r\n")] {
+            content::assert_part_count(mail.as_bytes());
             let envelope = envelope::read(mail.as_bytes()).unwrap();
             assert_eq!(envelope.detached.unwrap(), expected.as_bytes());
             assert_eq!(envelope.cms, [1, 2, 3]);
