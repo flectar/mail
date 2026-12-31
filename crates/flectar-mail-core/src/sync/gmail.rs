@@ -12,7 +12,7 @@ use super::body_failures::BodyFailure;
 use super::engine::{
     PauseEnd, PriorityFetchCmd, SERVER_SEARCH_PAGES, ServerHits, SyncCmd, SyncCtx, caught_up,
     check_interval, current_settings, note_limit, set_state, set_state_error, showing_checks,
-    wait_for_turn, wait_out_pause,
+    tell_caught_up, wait_for_turn, wait_out_pause,
 };
 use super::fetched_attachment::FetchedAttachment;
 use super::{drop_agent_save, pacing};
@@ -206,9 +206,15 @@ struct GmailApi {
     /// Headers the account's rules test (#238), fetched with new mail's
     /// metadata besides [`METADATA_HEADERS`].
     rule_headers: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    /// The labels Gmail listed for the last pass that stored them, and how
+    /// they are here since.
+    labels_here: std::sync::Arc<std::sync::Mutex<LabelsHere>>,
 }
 
-#[derive(Debug, Clone)]
+/// The labels as Gmail listed them, and how they are here.
+type LabelsHere = Option<(Vec<GmailLabel>, String)>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct GmailLabel {
     id: String,
     name: String,
@@ -228,7 +234,14 @@ impl GmailApi {
             ctx,
             account,
             rule_headers: Default::default(),
+            labels_here: Default::default(),
         })
+    }
+
+    fn labels_here(&self) -> std::sync::MutexGuard<'_, LabelsHere> {
+        self.labels_here
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The client of a request, made anew once the network came back or its
@@ -1726,12 +1739,17 @@ fn system_role(label_id: &str) -> Option<&'static str> {
 
 async fn sync_labels(ctx: &SyncCtx, config: &AccountConfig, api: &GmailApi) -> Result<()> {
     let labels = api.labels().await?;
-    store_labels(ctx, config.id, labels).await
+    store_labels(ctx, config.id, labels).await.map(drop)
 }
 
-/// Keeps the account's labels as labels.list gave them.
-async fn store_labels(ctx: &SyncCtx, account_id: i64, labels: Vec<GmailLabel>) -> Result<()> {
-    let thread_ids = ctx
+/// Keeps the account's labels as labels.list gave them. Returns how they are
+/// here now, unless an edit made here still has to reach Gmail.
+async fn store_labels(
+    ctx: &SyncCtx,
+    account_id: i64,
+    labels: Vec<GmailLabel>,
+) -> Result<Option<String>> {
+    let (here, thread_ids) = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
@@ -1961,14 +1979,16 @@ async fn store_labels(ctx: &SyncCtx, account_id: i64, labels: Vec<GmailLabel>) -
                 }
             }
             repo::favorite_folders::follow(&tx, account_id, &favorites)?;
+            let here = repo::gmail::stored_labels(&tx, account_id)?;
             tx.commit()?;
-            Ok(threads)
+            let settled = pending == repo::gmail::PendingLabelEdits::default();
+            Ok((settled.then_some(here), threads))
         })
         .await?;
     if !thread_ids.is_empty() {
         ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
     }
-    Ok(())
+    Ok(here)
 }
 
 /// Removes the folder of a label that Gmail no longer has. Only a move that
@@ -6598,8 +6618,15 @@ async fn sync_pass(
             }
             None => (api.labels_at(base).await, None),
         };
+        let labels = labels?;
+        if let Some(asked) = &asked
+            && nothing_new(ctx, api, &labels, asked, started).await?
+        {
+            return Ok((false, Reached::End));
+        }
         // The labels come first, as new mail can have a new one.
-        store_labels(ctx, account_id, labels?).await?;
+        let here = store_labels(ctx, account_id, labels.clone()).await?;
+        *api.labels_here() = here.map(|here| (labels, here));
         // With the history here, nothing goes out before it is filed: it
         // tells of the mail as it was before that change.
         let mut actions_remaining = match asked {
@@ -6654,6 +6681,54 @@ async fn sync_pass(
         }
     }
     mail
+}
+
+/// Whether Gmail's `labels` and history bring nothing new and nothing waits
+/// here either. One step in the database tells, and notes that the account is
+/// caught up. Otherwise the pass goes on as if this hadn't looked.
+async fn nothing_new(
+    ctx: &SyncCtx,
+    api: &GmailApi,
+    labels: &[GmailLabel],
+    asked: &AskedHistory,
+    started: i64,
+) -> Result<bool> {
+    let account_id = api.account.id;
+    let here = match &*api.labels_here() {
+        Some((listed, here)) if listed == labels => here.clone(),
+        _ => return Ok(false),
+    };
+    let history_id = asked.history_id.clone();
+    let empty = matches!(&asked.read, Ok(history) if history.is_empty(&history_id));
+    if !empty || asked.page_token.is_some() {
+        return Ok(false);
+    }
+    let quiet = ctx
+        .db
+        .write_telling(move |conn| {
+            let tx = conn.transaction()?;
+            let now = now_ms();
+            let state = repo::gmail::state(&tx, account_id)?;
+            let quiet = state.backfill_done
+                && state.history_id == Some(history_id)
+                && state.history_page_token.is_none()
+                && repo::gmail::stored_labels(&tx, account_id)? == here
+                && !repo::actions::has_due(&tx, account_id, now)?
+                && repo::gmail::history_threads(&tx, account_id)?.is_empty()
+                && repo::gmail::inbox_count_due(&tx, account_id)?.is_none()
+                && crate::rules::overdue(&tx, account_id, now - crate::rules::WAIT_LIMIT_MS)?
+                    .is_empty();
+            if quiet {
+                repo::accounts::set_caught_up(&tx, account_id, started)?;
+                tx.commit()?;
+            }
+            Ok((quiet, false))
+        })
+        .await?;
+    if quiet {
+        tell_caught_up(ctx, account_id, started);
+    }
+    Ok(quiet)
 }
 
 async fn run_actor(

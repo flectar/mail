@@ -126,6 +126,13 @@ impl History {
         Ok(history)
     }
 
+    /// Whether nothing changed since `history_id`, from which it was asked.
+    pub(super) fn is_empty(&self, history_id: &str) -> bool {
+        self.conversations.is_empty()
+            && self.next_page_token.is_none()
+            && self.completed_history_id.as_deref() == Some(history_id)
+    }
+
     /// Adds the next page. `history_id` is where the history was asked from.
     fn add(&mut self, page: Value, history_id: &str) -> Result<()> {
         self.next_page_token = gmail_page_token(&page)?;
