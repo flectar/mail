@@ -991,6 +991,7 @@ msgstr[0] ""
 msgstr[1] ""
 
 #: ui/app.slint
+#: ui/components/attachment-cards.slint
 msgid "Open"
 msgstr ""
 
@@ -3880,6 +3881,22 @@ msgid "Could not save the file: {}"
 msgstr ""
 
 #: ui/app.slint
+msgid "Could not open the file: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"The file wasn't opened, because your system takes it for another kind of "
+"file."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"The file wasn't opened, because your system can't tell what kind of file it "
+"is."
+msgstr ""
+
+#: ui/app.slint
 #: ui/dialogs/import-dialog.slint
 msgid "The file could not be read: {}"
 msgstr ""
@@ -6592,6 +6609,66 @@ msgstr ""
 msgid "Some desktops update the launcher icon after you sign in again."
 msgstr ""
 
+#: ui/components/attachment-cards.slint
+#: ui/components/composer-actions.slint
+msgctxt "an attached file without an extension, in capitals like PDF"
+msgid "FILE"
+msgstr ""
+
+#: ui/components/attachment-cards.slint
+#: ui/components/composer-actions.slint
+msgctxt "an attached file's format, such as PDF, then its size"
+msgid "{0} · {1}"
+msgstr ""
+
+#. Under an Outlook message file, which opens as the message it holds.
+#: ui/components/attachment-cards.slint
+msgid "Open to see the message inside."
+msgstr ""
+
+#. Under a winmail.dat attachment, which opens as the files inside it.
+#: ui/components/attachment-cards.slint
+msgid "Open to see the files inside."
+msgstr ""
+
+#: ui/components/attachment-cards.slint
+#: ui/dialogs/attachment-preview-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/views/files-view.slint
+msgid "Download"
+msgstr ""
+
+#: ui/components/attachment-cards.slint
+#: ui/views/mail-list-pane.slint
+msgid "{n} more file"
+msgid_plural "{n} more files"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/components/attachment-cards.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Attachments"
+msgstr ""
+
+#: ui/components/attachment-cards.slint
+#: ui/components/sidebar.slint
+msgid "Less"
+msgstr ""
+
+#: ui/components/attachment-cards.slint
+#: ui/views/files-view.slint
+msgid "Preview"
+msgstr ""
+
+#: ui/components/attachment-cards.slint
+msgid "Save as…"
+msgstr ""
+
+#: ui/components/attachment-cards.slint
+msgid "Save all"
+msgstr ""
+
 #: ui/components/calendar-agenda.slint
 msgid "Filter calendars · {} hidden"
 msgstr ""
@@ -7638,16 +7715,6 @@ msgstr ""
 #: ui/components/composer-actions.slint
 #: ui/menu-bar.slint
 msgid "Redo"
-msgstr ""
-
-#: ui/components/composer-actions.slint
-msgctxt "an attached file's format, such as PDF, then its size"
-msgid "{0} · {1}"
-msgstr ""
-
-#: ui/components/composer-actions.slint
-msgctxt "an attached file without an extension, in capitals like PDF"
-msgid "FILE"
 msgstr ""
 
 #: ui/components/composer-actions.slint
@@ -9920,10 +9987,6 @@ msgid "{} label, {} account"
 msgstr ""
 
 #: ui/components/sidebar.slint
-msgid "Less"
-msgstr ""
-
-#: ui/components/sidebar.slint
 msgid "More"
 msgstr ""
 
@@ -10936,13 +10999,6 @@ msgstr ""
 #: ui/link-services.slint
 #: ui/views/files-view.slint
 msgid "Connect"
-msgstr ""
-
-#: ui/dialogs/attachment-preview-dialog.slint
-#: ui/dialogs/settings-dialog.slint
-#: ui/views/files-view.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Download"
 msgstr ""
 
 #: ui/dialogs/attachment-preview-dialog.slint
@@ -12686,11 +12742,6 @@ msgid "Open Storage to calculate local usage."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Attachments"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Databases"
 msgstr ""
 
@@ -12899,6 +12950,14 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Reader mode"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Below the message"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Above the message"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -13761,6 +13820,10 @@ msgstr ""
 msgid ""
 "How messages show when you open them. Each one can switch to plain text or "
 "back in its menu."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Where files show when you read a message."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -17859,10 +17922,6 @@ msgid "Open folder"
 msgstr ""
 
 #: ui/views/files-view.slint
-msgid "Preview"
-msgstr ""
-
-#: ui/views/files-view.slint
 msgid "Details"
 msgstr ""
 
@@ -18167,12 +18226,6 @@ msgstr ""
 #: ui/views/mail-list-pane.slint
 msgid "Download {}"
 msgstr ""
-
-#: ui/views/mail-list-pane.slint
-msgid "{n} more file"
-msgid_plural "{n} more files"
-msgstr[0] ""
-msgstr[1] ""
 
 #: ui/views/mail-list-pane.slint
 msgid "{n} older unread message is only on the server."
@@ -18707,16 +18760,6 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Link: {}"
-msgstr ""
-
-#. Under an Outlook message file, which opens as the message it holds.
-#: ui/views/mail-reading-pane.slint
-msgid "Open to see the message inside."
-msgstr ""
-
-#. Under a winmail.dat attachment, which opens as the files inside it.
-#: ui/views/mail-reading-pane.slint
-msgid "Open to see the files inside."
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
