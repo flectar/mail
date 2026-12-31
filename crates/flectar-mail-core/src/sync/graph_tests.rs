@@ -588,14 +588,14 @@ async fn graph_prefetch_respects_attachment_policy_and_records_mime_size() {
     f.pass().await;
     f.config.settings.download = DownloadPolicy::Messages;
     assert!(
-        !download_ahead(&f.ctx, &f.config, &f.session.client)
+        !one_ahead(&f.ctx, &f.config, &f.session.client)
             .await
             .unwrap()
     );
     assert_eq!(f.body("stable").await.0, "none");
     f.config.settings.download = DownloadPolicy::Everything;
     assert!(
-        download_ahead(&f.ctx, &f.config, &f.session.client)
+        one_ahead(&f.ctx, &f.config, &f.session.client)
             .await
             .unwrap()
     );
@@ -680,7 +680,7 @@ async fn issue_1701_a_rule_gets_a_large_graph_message_on_a_slow_line() {
     );
 
     f.config.settings.download = DownloadPolicy::Messages;
-    let ahead = download_ahead(&f.ctx, &f.config, &f.session.client).await;
+    let ahead = one_ahead(&f.ctx, &f.config, &f.session.client).await;
     assert!(matches!(ahead, Err(CoreError::Offline)), "{ahead:?}");
     assert_eq!(f.body("second").await.0, "none");
 }
