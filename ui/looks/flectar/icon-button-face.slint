@@ -1,4 +1,4 @@
-import { AppTheme, MotionSettings, ThemeUtilities } from "../../design-system.slint";
+import { AppTheme, MotionSettings, ThemeUtilities, ToolbarMetrics } from "../../design-system.slint";
 
 // What an IconButton looks like in the default look (docs/design-system.md,
 // Looks): a fill that follows the pointer, with the icon centered on it.
@@ -9,6 +9,8 @@ export component IconButtonFace inherits Rectangle {
     in property <length> icon-size;
     // The button's name, which this look doesn't show.
     in property <string> label;
+    // The name a toolbar shows beside the icon.
+    in property <string> beside;
     // The fill the button asks for in the state it's in. Each use can give
     // its own fills.
     in property <color> fill;
@@ -36,7 +38,7 @@ export component IconButtonFace inherits Rectangle {
     in property <length> group-spacing;
     // How wide the button is with its name: as wide as it's tall here, where
     // the name isn't shown.
-    out property <length> natural-width: root.height;
+    out property <length> natural-width: root.beside != "" ? 2 * ToolbarMetrics.name-inset + root.icon-size + ToolbarMetrics.name-gap + beside-text.preferred-width : root.height;
 
     background: root.fill;
     border-width: root.focus-visible ? 1px : 0px;
@@ -48,13 +50,27 @@ export component IconButtonFace inherits Rectangle {
     animate background { duration: 120ms; easing: ease-out; enabled: MotionSettings.enabled; }
 
     Image {
-        x: (parent.width - root.icon-size) / 2;
+        x: root.beside != "" ? ToolbarMetrics.name-inset : (parent.width - root.icon-size) / 2;
         y: (parent.height - root.icon-size) / 2 + (root.pressed ? 1px : 0px);
         width: root.icon-size;
         height: root.icon-size;
         source: root.icon;
         colorize: root.primary ? ThemeUtilities.contrasting-foreground(root.fill) : root.icon-color;
         image-fit: contain;
+        accessible-role: none;
+        animate y { duration: 140ms; easing: spring(0); enabled: MotionSettings.movement; }
+    }
+
+    beside-text := Text {
+        x: ToolbarMetrics.name-inset + root.icon-size + ToolbarMetrics.name-gap;
+        y: 0px + (root.pressed ? 1px : 0px);
+        height: parent.height;
+        visible: root.beside != "";
+        text: root.beside;
+        color: root.primary ? ThemeUtilities.contrasting-foreground(root.fill) : AppTheme.secondary;
+        font-size: ToolbarMetrics.name-size;
+        font-weight: ToolbarMetrics.name-weight;
+        vertical-alignment: center;
         accessible-role: none;
         animate y { duration: 140ms; easing: spring(0); enabled: MotionSettings.movement; }
     }

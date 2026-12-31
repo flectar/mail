@@ -1037,6 +1037,7 @@ msgstr ""
 #: ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/delete-question.slint
 #: ui/views/files-view.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Delete"
 msgstr ""
 
@@ -13175,6 +13176,10 @@ msgid "Interface text size"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Toolbar buttons"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Corners"
 msgstr ""
 
@@ -13688,6 +13693,22 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Largest"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Show names beside the icons where there is room."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Icons only"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Names on the main buttons"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Names on all buttons"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -16550,6 +16571,7 @@ msgid "Archive"
 msgstr ""
 
 #: ui/mailbox-words.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Spam"
 msgstr ""
 
@@ -18561,6 +18583,30 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Create rule…"
+msgstr ""
+
+#. Stands beside the button's icon, so as short as possible.
+#: ui/views/mail-reading-pane.slint
+msgctxt "a button in the toolbar"
+msgid "Reply"
+msgstr ""
+
+#. Stands beside the button's icon, so as short as possible.
+#: ui/views/mail-reading-pane.slint
+msgctxt "a button in the toolbar"
+msgid "Reply all"
+msgstr ""
+
+#. Stands beside the button's icon, so as short as possible.
+#: ui/views/mail-reading-pane.slint
+msgctxt "a button in the toolbar"
+msgid "Forward"
+msgstr ""
+
+#. Stands beside the button's icon, so as short as possible.
+#: ui/views/mail-reading-pane.slint
+msgctxt "a button in the toolbar"
+msgid "Archive"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint

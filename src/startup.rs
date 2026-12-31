@@ -1419,6 +1419,7 @@ pub(crate) fn apply_presentation(app: &AppWindow, settings: &Settings, change: S
         app.global::<crate::MotionSettings>()
             .set_preference(settings.reduce_motion.as_str().into());
         crate::text_size::apply(app, settings.interface_text_size);
+        crate::toolbar_names::apply(app, settings.toolbar_names);
     }
     let formats_changed = app.get_time_format().as_str() != settings.time_format.as_str()
         || app.get_first_weekday().as_str() != settings.first_weekday.as_str();
@@ -2914,7 +2915,7 @@ mod warm_start_tests {
     fn the_first_frame_shows_the_saved_presentation() {
         use flectar_mail_core::models::{
             Corners, FirstWeekday, InterfaceTextSize, ListDensity, MessageAppearance, ReduceMotion,
-            TimeFormat,
+            TimeFormat, ToolbarNames,
         };
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         let clock = Rc::new(Cell::new(Duration::ZERO));
@@ -2930,6 +2931,7 @@ mod warm_start_tests {
             message_appearance: MessageAppearance::Light,
             reduce_motion: ReduceMotion::On,
             interface_text_size: InterfaceTextSize::Large,
+            toolbar_names: ToolbarNames::Main,
             corners: Corners::Square,
             time_format: TimeFormat::TwelveHour,
             first_weekday: FirstWeekday::Sunday,
@@ -2960,6 +2962,7 @@ mod warm_start_tests {
             app.get_interface_text_size(),
             system_text_size * InterfaceTextSize::Large.factor()
         );
+        assert_eq!(app.global::<crate::ToolbarNames>().get_shown(), "main");
         assert_eq!(app.global::<crate::LayoutMetrics>().get_corners(), "square");
         assert_eq!(app.get_time_format(), "12h");
         assert_eq!(app.get_first_weekday(), "sunday");

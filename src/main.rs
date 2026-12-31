@@ -240,6 +240,7 @@ mod text_search;
 mod text_size;
 mod theme;
 mod tile_rows;
+mod toolbar_names;
 mod translation;
 mod tray;
 mod ui_dispatch;

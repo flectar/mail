@@ -127,6 +127,8 @@ export { CalendarAgendaNavigation } from "components/calendar-agenda.slint";
 export { KeyboardKeys, KeyChord } from "components/kbd.slint";
 import { FunctionalCalendarView } from "components/calendar.slint";
 import { CompactProductNav, ProductRail, WindowTopBar } from "components/workspace-navigation.slint";
+import { ToolbarNames } from "components/toolbar-names.slint";
+export { ToolbarNames }
 export { TabsUi, TabRow } from "components/workspace-navigation.slint";
 export { SidebarPane } from "components/sidebar-pane.slint";
 export { ProfileMenu } from "components/profile-switcher.slint";
@@ -1382,6 +1384,7 @@ struct Appearance {
     icon: AppIconVariant,
     text-size: length,
     corners: string,
+    toolbar-names: string,
     motion: bool,
     motion-preference: string,
     motion-reduced: bool,
@@ -2906,7 +2909,7 @@ export component AppWindow inherits Window {
     callback appearance-changed();
     private property <Appearance> appearance: {
         mode: root.theme-mode, preset: AppTheme.preset, icon: AppIcon.variant,
-        text-size: root.interface-text-size, corners: LayoutMetrics.corners, motion: MotionSettings.enabled,
+        text-size: root.interface-text-size, corners: LayoutMetrics.corners, toolbar-names: ToolbarNames.shown, motion: MotionSettings.enabled,
         motion-preference: MotionSettings.preference, motion-reduced: MotionSettings.system-reduced,
         message-colors: MessageColors.preference,
         light_primary: AppTheme.custom-light-primary, light_page: AppTheme.custom-light-page-bg,

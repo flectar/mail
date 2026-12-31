@@ -1112,6 +1112,13 @@ fades in and out, so it doesn't look stuck.
 settings smaller or larger, from 90% to 150% of your device's text size. Message
 zoom and the text size of new messages stay separate.
 
+**Toolbar buttons**, there too, shows names beside the icons over a message.
+**Names on the main buttons** are those of Reply, Archive and Delete, and
+**Names on all buttons** adds Reply all, Forward, Spam and Labels. Where there's
+no room for all of them the main ones show, and below that the icons alone, as
+in narrow windows and on phones. **Icons only** is how it starts, and each
+device keeps its own choice.
+
 **Corners**, there too, makes the whole app squarer or rounder: **Square**,
 **Small**, **Default**, **Large** or **Larger**. Buttons, fields, cards, menus and
 rows follow it together, while avatars, switches and dots stay round. It follows

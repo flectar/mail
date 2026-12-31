@@ -8,6 +8,7 @@ import { Avatar } from "../components/avatar.slint";
 import { Badge } from "../components/badge.slint";
 import { Button } from "../components/button.slint";
 import { CheckBox, LineEdit, TextEdit, ToolbarIconButton } from "../components/controls.slint";
+import { ToolbarNameProbe, ToolbarNames } from "../components/toolbar-names.slint";
 import { DetailEmptyState } from "../components/detail-empty-state.slint";
 import { EmailLinkContextArea } from "../components/email-link-context-area.slint";
 import { SelectableText } from "../components/selectable-text.slint";
@@ -1328,6 +1329,37 @@ export component MailReadingPane inherits FocusScope {
         { id: "rule", title: @tr("Create rule…"), icon: Icons.list-filter-plus, group: 5, hidden: root.menu-draft || root.menu-local },
         { id: MailLimitsUi.delete-action(root.delete-limits), title: root.delete-limits.deletes_for_good ? @tr("Delete permanently…") : @tr("Move to trash"), icon: Icons.trash, shortcut: Shortcuts.menu-text(Shortcuts.trash), group: 6, destructive: true, hidden: !root.can-delete },
     ];
+    // The names beside the toolbar's icons, where Settings asks for them. They
+    // show only where every button a wide toolbar has fits as well, so a name
+    // never takes a button's place. All of them show, or else the main ones,
+    // Reply, Archive and Delete, or else none, so no name is ever cut off.
+    private property <string> reply-text:
+        // Stands beside the button's icon, so as short as possible.
+        @tr("a button in the toolbar" => "Reply");
+    private property <string> reply-all-text:
+        // Stands beside the button's icon, so as short as possible.
+        @tr("a button in the toolbar" => "Reply all");
+    private property <string> forward-text:
+        // Stands beside the button's icon, so as short as possible.
+        @tr("a button in the toolbar" => "Forward");
+    private property <string> archive-text:
+        // Stands beside the button's icon, so as short as possible.
+        @tr("a button in the toolbar" => "Archive");
+    private property <length> main-names-room: (root.selected_is_draft ? 0px
+        : reply-name.room + (root.can-archive ? archive-name.room : 0px)) + (root.can-delete ? delete-name.room : 0px);
+    private property <length> all-names-room: root.main-names-room + (root.selected_is_draft ? 0px
+        : reply-all-name.room + forward-name.room + (root.can-spam ? spam-name.room : 0px) + labels-name.room);
+    private property <length> names-room: root.toolbar-room - ((root.list-navigation ? 10 : 8) + root.compose-button-count) * root.toolbar-slot;
+    private property <bool> show-all-names: ToolbarNames.shown == "all" && !root.compact && root.names-room >= root.all-names-room;
+    private property <bool> show-main-names: root.show-all-names
+        || (ToolbarNames.shown != "icons" && !root.compact && root.names-room >= root.main-names-room);
+    reply-name := ToolbarNameProbe { text: root.reply-text; }
+    reply-all-name := ToolbarNameProbe { text: root.reply-all-text; }
+    forward-name := ToolbarNameProbe { text: root.forward-text; }
+    archive-name := ToolbarNameProbe { text: root.archive-text; }
+    spam-name := ToolbarNameProbe { text: @tr("Spam"); }
+    delete-name := ToolbarNameProbe { text: @tr("Delete"); }
+    labels-name := ToolbarNameProbe { text: @tr("Labels"); }
     // The reader toolbar drops actions that the More menu also offers when
     // integrated window controls or a narrow pane leave too little room.
     private property <length> toolbar-room: 1000px;
@@ -2381,6 +2413,7 @@ export component MailReadingPane inherits FocusScope {
                             if !root.selected_is_draft : ToolbarIconButton {
                                 interactive: root.has_selected && LocalMailUi.can-send;
                                 compact: root.compact;
+                                name: root.show-main-names ? root.reply-text : "";
                                 icon: Icons.reply;
                                 grouped: !root.compact;
                                 joined-before: root.continue-button;
@@ -2394,6 +2427,7 @@ export component MailReadingPane inherits FocusScope {
                             }
                             if !root.selected_is_draft && root.show-all-compose-actions : ToolbarIconButton {
                                 interactive: root.has_selected && LocalMailUi.can-send;
+                                name: root.show-all-names ? root.reply-all-text : "";
                                 icon: Icons.reply-all;
                                 grouped: true;
                                 joined-before: true;
@@ -2407,6 +2441,7 @@ export component MailReadingPane inherits FocusScope {
                             }
                             if !root.selected_is_draft && root.show-all-compose-actions : ToolbarIconButton {
                                 interactive: root.has_selected && LocalMailUi.can-send;
+                                name: root.show-all-names ? root.forward-text : "";
                                 icon: Icons.forward;
                                 grouped: true;
                                 joined-before: true;
@@ -2421,6 +2456,7 @@ export component MailReadingPane inherits FocusScope {
                                 visible: !root.selected_is_draft;
                                 interactive: root.has_selected;
                                 compact: root.compact;
+                                name: root.show-main-names && !root.selected_is_draft ? root.archive-text : "";
                                 icon: Icons.archive;
                                 grouped: !root.compact;
                                 joined-after: root.star-button || root.read-button;
@@ -2461,6 +2497,7 @@ export component MailReadingPane inherits FocusScope {
                             }
                             if root.spam-button : ToolbarIconButton {
                                 interactive: root.has_selected;
+                                name: root.show-all-names ? spam-name.text : "";
                                 icon: Icons.alert;
                                 grouped: true;
                                 joined-after: root.delete-button || root.show-label-action;
@@ -2474,6 +2511,7 @@ export component MailReadingPane inherits FocusScope {
                             if root.delete-button : ToolbarIconButton {
                                 interactive: root.has_selected;
                                 compact: root.compact;
+                                name: root.show-main-names ? delete-name.text : "";
                                 icon: Icons.trash;
                                 grouped: !root.compact;
                                 joined-before: root.spam-button;
@@ -2483,19 +2521,26 @@ export component MailReadingPane inherits FocusScope {
                                 idle-background: root.control-bg;
                                 hover-background: root.muted-control-bg;
                                 tooltip-text: root.delete-limits.deletes_for_good ? @tr("Delete permanently") : @tr("Move to trash");
+                                // Voice control presses what is read aloud, so the name
+                                // that shows is the one that is spoken (WCAG 2.5.3).
+                                accessible-label: self.name != "" ? self.name : self.tooltip-text;
+                                accessible-description: self.name != "" ? self.tooltip-text : "";
                                 clicked => { root.message_action(MailLimitsUi.delete-action(root.delete-limits)); }
                             }
                             label-action := Rectangle {
                                 visible: !root.selected_is_draft;
+                                // A draft has no labels, and its room stays the icon's.
+                                property <bool> named: root.show-all-names && !root.selected_is_draft;
                                 // Keep the popup anchor alive when the trigger
                                 // moves into More, without reserving a button.
-                                width: root.show-label-action ? root.toolbar-button : 0px;
+                                width: !root.show-label-action ? 0px : root.toolbar-button + (self.named ? labels-name.room : 0px);
                                 height: root.toolbar-button;
                                 if root.show-label-action : ToolbarIconButton {
                                     compact: root.compact;
                                     width: parent.width;
                                     height: parent.height;
                                     interactive: root.has_selected;
+                                    name: label-action.named ? labels-name.text : "";
                                     icon: root.selected-account-uses-labels
                                         ? Icons.tag-filled
                                         : Icons.file-directory-filled;

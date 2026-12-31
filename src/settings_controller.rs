@@ -729,6 +729,29 @@ pub(super) fn register_settings_preference_callbacks(
         });
 
     let app_weak = app.as_weak();
+    let state_for_names = Rc::clone(state);
+    let runtime_for_names = runtime.clone();
+    app.global::<crate::ToolbarNames>()
+        .on_choose(move |choice| {
+            use flectar_mail_core::models::ToolbarNames;
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            let Some(names) = ToolbarNames::parse(&choice) else {
+                return;
+            };
+            let previous = app.global::<crate::ToolbarNames>().get_shown();
+            crate::toolbar_names::apply(&app, names);
+            let Some(core) = state_for_names.borrow().core.clone() else {
+                return;
+            };
+            if let Err(error) = runtime_for_names.block_on(core.set_toolbar_names(names)) {
+                app.global::<crate::ToolbarNames>().set_shown(previous);
+                app.set_sync_status(UiMessage::detail("Could not save the choice: {}", error));
+            }
+        });
+
+    let app_weak = app.as_weak();
     let state_for_corners = Rc::clone(state);
     let runtime_for_corners = runtime.clone();
     app.global::<crate::LayoutMetrics>()

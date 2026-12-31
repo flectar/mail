@@ -376,6 +376,8 @@ export component IconButton inherits Rectangle {
     // The button's name where a look shows one with the icon, as under a
     // destination's. The default look shows the icon alone.
     in property <string> label: "";
+    // The name a toolbar shows beside the icon, or nothing for the icon alone.
+    in property <string> name: "";
     in property <string> tooltip-text: "";
     in property <bool> tooltip-above: false;
     in property <bool> tooltip-align-left: false;
@@ -441,6 +443,7 @@ export component IconButton inherits Rectangle {
         icon-color: root.icon-color;
         icon-size: root.icon-size;
         label: root.label;
+        beside: root.name;
         fill: root.primary
             ? (hit-area.pressed ? root.primary-pressed-background : hit-area.has-hover ? root.primary-hover-background : root.primary-background)
             : root.ghost
@@ -964,7 +967,8 @@ export component TextLink inherits Rectangle {
 export component ToolbarIconButton inherits IconButton {
     in property <bool> compact: false;
 
-    width: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
+    width: root.compact ? LayoutMetrics.touch-target
+        : root.name != "" ? root.natural-width : LayoutMetrics.desktop-icon-button-size;
     height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
     icon-size: root.compact ? LayoutMetrics.compact-toolbar-icon-size : LayoutMetrics.desktop-toolbar-icon-size;
     // App-bar actions are visually quiet until hovered, pressed, or active.

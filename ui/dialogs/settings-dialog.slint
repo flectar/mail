@@ -72,6 +72,7 @@ import { SharedMailboxes, SharedMailboxDialog } from "../shared-mailboxes.slint"
 import { SenderPicker } from "../components/search-picker.slint";
 import { RuntimeColorPicker, ThemeEditor } from "../components/theme-editor.slint";
 import { InterfaceText, TypeScale } from "../typography.slint";
+import { ToolbarNames } from "../components/toolbar-names.slint";
 import { FontPicker, InstalledFonts } from "../components/font-picker.slint";
 import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics, LookSettings, MotionSettings, SettingsIconPalette, SettingsMetrics, ServiceIconPalette, SidebarMetrics, TabStripMetrics } from "../design-system.slint";
 import { CompactPageHeader, DrawerMetrics, WorkspaceSidebarSurface } from "../components/workspace-layout.slint";
@@ -1283,6 +1284,7 @@ export component SettingsDialog inherits Rectangle {
                 + " " + @tr("Message list density") + " " + @tr("Message preview") + " " + @tr("Tabs")
                 + (WindowChrome.available ? " " + @tr("Frameless window") : "")
                 + " " + @tr("Reduce motion") + " " + @tr("Interface text size")
+                + (root.compact ? "" : " " + @tr("Toolbar buttons"))
                 + (!SettingsMetrics.offers-palette || LookSettings.follows-system-theme ? "" : " " + @tr("Corners"))
                 + " " + @tr("Workspace layout")
                 + " " + @tr("message list density compact comfortable rows preview lines")
@@ -2427,6 +2429,24 @@ export component SettingsDialog inherits Rectangle {
                                             }
                                         }
                                         Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        // A phone's toolbar has no room for a name.
+                                        if !root.compact : SettingsSelectRow {
+                                            compact: root.compact;
+                                            title: @tr("Toolbar buttons");
+                                            description: @tr("Show names beside the icons where there is room.");
+                                            choices: [@tr("Icons only"), @tr("Names on the main buttons"), @tr("Names on all buttons")];
+                                            selected-index: ToolbarNames.shown == "main" ? 1
+                                                : ToolbarNames.shown == "all" ? 2 : 0;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            selected(index, value) => {
+                                                ToolbarNames.choose(index == 1 ? "main" : index == 2 ? "all" : "icons");
+                                                // A choice that could not be saved doesn't show.
+                                                self.selected-index = ToolbarNames.shown == "main" ? 1
+                                                    : ToolbarNames.shown == "all" ? 2 : 0;
+                                            }
+                                        }
+                                        if !root.compact : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
                                         if SettingsMetrics.offers-palette && !LookSettings.follows-system-theme : SettingsSelectRow {
                                             compact: root.compact;
                                             title: @tr("Corners");

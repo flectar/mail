@@ -4546,6 +4546,37 @@ impl InterfaceTextSize {
     }
 }
 
+/// Which buttons of the message toolbar show their names beside the icons,
+/// where there is room (#1931).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolbarNames {
+    #[default]
+    Icons,
+    /// Reply, Archive and Delete.
+    Main,
+    All,
+}
+
+impl ToolbarNames {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Icons => "icons",
+            Self::Main => "main",
+            Self::All => "all",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "icons" => Some(Self::Icons),
+            "main" => Some(Self::Main),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+}
+
 /// Which invitations found in mail join the calendar before the user answers
 /// them (#228). Answering one, or adding it from its card, always does.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -4938,6 +4969,9 @@ pub struct Settings {
     /// The interface's text size.
     #[serde(default)]
     pub interface_text_size: InterfaceTextSize,
+    /// Which of the message toolbar's buttons show their names (#1931).
+    #[serde(default)]
+    pub toolbar_names: ToolbarNames,
     /// How round the interface's corners are.
     #[serde(default)]
     pub corners: Corners,
@@ -5572,6 +5606,7 @@ impl Default for Settings {
             message_appearance: MessageAppearance::default(),
             reduce_motion: ReduceMotion::default(),
             interface_text_size: InterfaceTextSize::default(),
+            toolbar_names: ToolbarNames::default(),
             corners: Corners::default(),
             look: Look::default(),
             pause_downloads_when_metered: false,
@@ -6309,6 +6344,10 @@ mod tests {
             ReduceMotion::NoAnimations,
         ] {
             assert_eq!(ReduceMotion::parse(motion.as_str()), Some(motion));
+        }
+        assert_eq!(s.toolbar_names, ToolbarNames::Icons);
+        for names in [ToolbarNames::Icons, ToolbarNames::Main, ToolbarNames::All] {
+            assert_eq!(ToolbarNames::parse(names.as_str()), Some(names));
         }
         assert_eq!(s.interface_text_size, InterfaceTextSize::Default);
         assert_eq!(InterfaceTextSize::Default.factor(), 1.0);

@@ -1,4 +1,4 @@
-import { MotionSettings } from "../../design-system.slint";
+import { MotionSettings, ToolbarMetrics } from "../../design-system.slint";
 import { Win } from "win.slint";
 
 // What an IconButton looks like in the Windows look (docs/design-system.md,
@@ -11,6 +11,8 @@ export component IconButtonFace inherits Rectangle {
     in property <length> icon-size;
     // The button's name, which this look doesn't show.
     in property <string> label;
+    // The name a toolbar shows beside the icon.
+    in property <string> beside;
     // The fill the button asks for in the state it's in. Each use can give
     // its own fills.
     in property <color> fill;
@@ -38,7 +40,7 @@ export component IconButtonFace inherits Rectangle {
     in property <length> group-spacing;
     // How wide the button is with its name: as wide as it's tall here, where
     // the name isn't shown.
-    out property <length> natural-width: root.height;
+    out property <length> natural-width: root.beside != "" ? 2 * ToolbarMetrics.name-inset + root.icon-size + ToolbarMetrics.name-gap + beside-text.preferred-width : root.height;
 
     // The pointer is on it or presses it, or what it opens or switches is on.
     private property <bool> lit: root.enabled && !root.primary && (root.hovered || root.pressed || root.active);
@@ -51,7 +53,7 @@ export component IconButtonFace inherits Rectangle {
     animate background { duration: 83ms; enabled: MotionSettings.enabled; }
 
     Image {
-        x: (parent.width - root.icon-size) / 2;
+        x: root.beside != "" ? ToolbarMetrics.name-inset : (parent.width - root.icon-size) / 2;
         y: (parent.height - root.icon-size) / 2;
         width: root.icon-size;
         height: root.icon-size;
@@ -60,6 +62,21 @@ export component IconButtonFace inherits Rectangle {
             : root.primary ? (root.pressed ? Win.on-accent-pressed : root.hovered ? Win.on-accent-hover : Win.on-accent)
             : Win.ink(root.lit, root.icon-color);
         image-fit: contain;
+        accessible-role: none;
+    }
+
+    beside-text := Text {
+        x: ToolbarMetrics.name-inset + root.icon-size + ToolbarMetrics.name-gap;
+        y: 0px;
+        height: parent.height;
+        visible: root.beside != "";
+        text: root.beside;
+        color: Win.contrast && !root.enabled ? Win.text-disabled
+            : root.primary ? (root.pressed ? Win.on-accent-pressed : root.hovered ? Win.on-accent-hover : Win.on-accent)
+            : Win.ink(root.lit, root.icon-color);
+        font-size: ToolbarMetrics.name-size;
+        font-weight: ToolbarMetrics.name-weight;
+        vertical-alignment: center;
         accessible-role: none;
     }
 }
