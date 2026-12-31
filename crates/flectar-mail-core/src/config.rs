@@ -10,28 +10,12 @@ pub struct Paths {
     pub cache_dir: PathBuf,
 }
 
-/// The folder of a trial's own profile, by `FLECTAR_TRIAL_PROFILE`, which has
-/// to be a whole path. The names in the keyring and the lock of the running
-/// app go by the profile, so an installed app keeps its own.
-#[cfg(desktop)]
-fn trial_profile() -> Option<PathBuf> {
-    let folder = PathBuf::from(std::env::var_os("FLECTAR_TRIAL_PROFILE")?);
-    if !folder.is_absolute() {
-        eprintln!("FLECTAR_TRIAL_PROFILE has to be a whole path");
-        std::process::exit(2);
-    }
-    Some(folder)
-}
-
 impl Paths {
     /// Resolve desktop directories. Mobile hosts inject their sandbox paths
     /// through `Paths::new`; silently using the process working directory is
     /// never safe there.
     #[cfg(desktop)]
     pub fn default_dirs() -> crate::error::Result<Self> {
-        if let Some(trial) = trial_profile() {
-            return Ok(Self::new(trial.join("data"), trial.join("cache")));
-        }
         let data_root = dirs::data_dir().ok_or_else(|| {
             crate::error::CoreError::Other(
                 "the operating system has no application data directory".into(),
@@ -53,9 +37,6 @@ impl Paths {
     /// Mac's Console reads, or in Windows' local data, which doesn't roam.
     #[cfg(desktop)]
     pub fn log_dir() -> Option<PathBuf> {
-        if let Some(trial) = trial_profile() {
-            return Some(trial.join("logs"));
-        }
         if cfg!(target_os = "macos") {
             dirs::home_dir().map(|home| home.join("Library/Logs/Flectar Mail"))
         } else if cfg!(target_os = "windows") {
