@@ -54,9 +54,10 @@ pub(super) fn is_bracket(word: &str) -> bool {
     matches!(word, "<" | ">" | "[" | "]" | "(" | ")")
 }
 
-/// Emoji, arrows and other signs that are pictures.
+/// Emoji, arrows and other signs that are pictures, without those that lines
+/// and boxes are drawn with.
 fn is_pictograph(c: char) -> bool {
-    matches!(c, '\u{2190}'..='\u{2bff}' | '\u{1f000}'..='\u{1faff}')
+    matches!(c, '\u{2190}'..='\u{24ff}' | '\u{25a0}'..='\u{2bff}' | '\u{1f000}'..='\u{1faff}')
 }
 
 /// Where such pictures stand, each with its color, joined parts or second
@@ -215,9 +216,10 @@ fn ends_sentence_without_space(piece: &[char], at: usize) -> bool {
     match piece[at] {
         '.' => next.is_uppercase() && at > 0 && piece[at - 1].is_lowercase(),
         '\u{ff0e}' => false,
-        // A face or "+1" can follow, too.
+        // A face, an arrow or "+1" can follow, too.
         c => {
-            is_sentence_end(c) && (next.is_alphanumeric() || matches!(next, '+' | ':' | ';' | '('))
+            is_sentence_end(c)
+                && (next.is_alphanumeric() || matches!(next, '+' | '-' | ':' | ';' | '('))
         }
     }
 }
@@ -312,7 +314,8 @@ pub(super) fn words_in(text: &ComparedText, steps: &mut usize) -> Vec<Word> {
     all
 }
 
-/// The words beside an address in the same piece.
+/// The words beside an address in the same piece. Programs put brackets,
+/// quotation marks and stars around one, but no dashes.
 fn add_beside(
     all: &mut Vec<Word>,
     text: &str,
@@ -320,7 +323,7 @@ fn add_beside(
     place: Range<usize>,
     steps: &mut usize,
 ) {
-    if !text[place.clone()].chars().all(is_loose) {
+    if !text[place.clone()].chars().all(|c| is_loose(c) && c != '-') {
         add(all, text, put, place, steps);
     }
 }

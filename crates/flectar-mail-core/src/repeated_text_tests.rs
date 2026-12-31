@@ -359,6 +359,27 @@ fn addresses_count_only_where_the_message_did_not_have_them() {
     ] {
         assert!(is_quote_of(&message(written), &message(page)), "{written}");
     }
+    // An arrow beside one is none of the signs that programs put there.
+    for address in [page, "ben@example.com"] {
+        let earlier = message(address);
+        let text = |value: &str| {
+            let text = format!("Yes\n\n> Dear Ana,\n>\n> See {value} today.\n");
+            end_of(&plain(&text), &html(&earlier)).text.is_some()
+        };
+        for same in [address.to_owned(), format!("<{address}>")] {
+            assert!(is_quote_of(&message(&same.replace('<', "&lt;")), &earlier));
+            assert!(text(&same), "{same}");
+        }
+        for arrow in ["<--", "<-"] {
+            let answered = format!("{address}{arrow}");
+            let shown = message(&answered.replace('<', "&lt;"));
+            assert!(!is_quote_of(&shown, &earlier), "{answered}");
+            assert!(!text(&answered), "{answered}");
+        }
+        let answered = format!("-->{address}");
+        assert!(!is_quote_of(&message(&answered), &earlier), "{answered}");
+        assert!(!text(&answered), "{answered}");
+    }
     let ends = |sign: &str| message(&format!("*{page}{sign}*"));
     assert!(is_quote_of(&ends("_"), &message(&format!("{page}_"))));
     let (one, other) = (message("ben@example.com"), message("ana@example.com"));
@@ -537,6 +558,8 @@ fn a_short_answer_in_a_paragraph_keeps_the_quote_open() {
                 "Can you come at five?:-) We meet at the station.",
                 "Can you come at five?;-) We meet at the station.",
                 "Can you come at five?(yes) We meet at the station.",
+                "Can you come at five?-> We meet at the station.",
+                "Can you come at five?-Yes We meet at the station.",
             ],
             &[
                 "Can you come at six? We meet at the station.",
@@ -730,6 +753,9 @@ fn a_picture_is_one_word() {
         ("five👋,", 2),
         ("five?+", 2),
         ("five→", 2),
+        ("five■", 2),
+        ("━━━━━━━━━━", 1),
+        ("┌──┐", 1),
         ("3️⃣", 1),
     ] {
         assert_eq!(count(text), words, "{text}");
