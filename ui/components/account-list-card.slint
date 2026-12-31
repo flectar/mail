@@ -1,9 +1,11 @@
 import { ScrollView } from "../scroll-view.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
+import { Badge } from "badge.slint";
 import { Button } from "button.slint";
 import { IconButton, LineEdit } from "controls.slint";
 import { FormCard } from "form-card.slint";
+import { PopupMenuSpace } from "popup-menu.slint";
 import { FormTitle, Icons, SwitchFace } from "../look.slint";
 import { ArchiveByDateField } from "../archive-by-date.slint";
 
@@ -17,6 +19,69 @@ component ColumnHeading inherits Text {
     font-weight: 600;
     overflow: elide;
     accessible-role: none;
+}
+
+// The name in a row, and what marks it, each "" where it doesn't.
+export component AccountListName inherits HorizontalLayout {
+    // The marks stand under the name (`AccountListCard.stacked`).
+    in property <bool> stacked;
+    in property <string> name;
+    in property <color> color;
+    // That it is the one for new entries, that others see it, and that only they
+    // can change it.
+    in property <string> default-mark;
+    in property <string> shared-mark;
+    in property <string> read-only-mark;
+
+    private property <string> marks: !root.stacked ? ""
+        : root.joined(root.joined(root.default-mark, root.shared-mark), root.read-only-mark);
+
+    pure function joined(first: string, second: string) -> string {
+        first == "" || second == "" ? first + second : first + " · " + second
+    }
+
+    spacing: 8px;
+    alignment: start;
+
+    VerticalLayout {
+        min-width: 0px;
+        horizontal-stretch: 1;
+        alignment: root.stacked ? center : stretch;
+        Text {
+            text: root.name;
+            color: root.color;
+            font-size: TypeScale.body;
+            vertical-alignment: center;
+            // Without marks there is room for a second line.
+            wrap: root.stacked && root.marks == "" ? word-wrap : no-wrap;
+            max-lines: 2;
+            overflow: elide;
+            accessible-role: none;
+        }
+        if root.marks != "" : Text {
+            text: root.marks;
+            color: AppTheme.muted;
+            font-size: TypeScale.caption;
+            wrap: word-wrap;
+            max-lines: 2;
+            overflow: elide;
+        }
+    }
+    if !root.stacked && root.default-mark != "" : VerticalLayout {
+        alignment: center;
+        Badge {
+            text: root.default-mark;
+            tone: "accent";
+        }
+    }
+    if !root.stacked && root.shared-mark != "" : VerticalLayout {
+        alignment: center;
+        Badge { text: root.shared-mark; }
+    }
+    if !root.stacked && root.read-only-mark != "" : VerticalLayout {
+        alignment: center;
+        Badge { text: root.read-only-mark; }
+    }
 }
 
 // The card of a list one account has, such as its folders or its calendars, with
@@ -45,7 +110,13 @@ export component AccountListCard inherits FormCard {
     in property <int> row-count;
     // The rows the card makes room for, which can be more than a search leaves.
     in property <int> room-for: root.row-count;
-    in property <length> row-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.control-height;
+    // The rows have an `AccountListName`.
+    in property <bool> marked;
+    // Its marks stand under the name on phones and tablets, as in their own
+    // lists, and take no room from it. The row has room for two lines of them.
+    out property <bool> stacked: root.marked && (root.compact || PopupMenuSpace.touch);
+    in property <length> row-height: root.stacked ? max(56px, 3.8rem)
+        : root.compact ? LayoutMetrics.touch-target : LayoutMetrics.control-height;
     // What shows when the list is empty, what stands under it, and what went
     // wrong.
     in property <string> empty-text;

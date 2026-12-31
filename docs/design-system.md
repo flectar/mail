@@ -299,7 +299,7 @@ shared by several has a card of its own in `ui/components/`:
 | --- | --- |
 | A form | `FormCard`, a `FormSurface` (below) that scrolls with its title and its buttons on a page too low for its fields |
 | Finding one of many, such as a folder, a label or a font | `PickerCard`, a search field over a list that arrows move through |
-| What one account has, such as its folders or its calendars | `AccountListCard`, rows with a column for each switch |
+| What one account has, such as its folders or its calendars | `AccountListCard`, rows with a column for each switch, and an `AccountListName` where a name can be marked as shared or read-only |
 
 A list that scrolls by itself never stands in a card that scrolls, where a finger
 on it would move only the list. Where the card scrolls, the list shows all of its
