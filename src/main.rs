@@ -2337,6 +2337,25 @@ fn startup_diagnostics(
     text
 }
 
+/// Checks what `scope` shows of folders this device doesn't sync, or whose
+/// sync the server turned down (#253, #979). `asked` tells whether the user
+/// asked for the mail of its accounts, see [`CoreMailSource::check_opened`].
+fn check_opened(
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+    scope: Scope,
+    asked: bool,
+) {
+    let Some(core) = state.borrow().core.clone() else {
+        return;
+    };
+    runtime.spawn(async move {
+        if let Err(error) = core.check_opened(scope, asked).await {
+            tracing::debug!(%scope, %error, "an open mailbox couldn't be checked");
+        }
+    });
+}
+
 fn spawn_startup_load(
     runtime: &tokio::runtime::Handle,
     paths: Paths,
@@ -9888,17 +9907,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         // An unknown key cannot come from the sidebar; keep the inbox
         // reachable rather than presenting a list for no mailbox.
         let scope = scope.parse().unwrap_or(Scope::UNIFIED_INBOX);
-        // A folder this device doesn't sync, or one whose sync the server
-        // turned down, is checked as it's opened (#253, #979).
-        if let Scope::Folder(folder_id) = scope
-            && let Some(core) = state_for_scope.borrow().core.clone()
-        {
-            runtime_for_scope.spawn(async move {
-                if let Err(error) = core.check_folder(folder_id).await {
-                    tracing::debug!(folder_id, %error, "an opened folder couldn't be checked");
-                }
-            });
-        }
+        // A mailbox or folder this device doesn't sync, or whose sync the
+        // server turned down, is checked as it's opened (#253, #979).
+        // The row of all accounts asks for none of them by name, unless there
+        // is only one.
+        let asked = !matches!(scope, Scope::Unified(_))
+            || state_for_scope.borrow().mail_accounts().len() == 1;
+        check_opened(&state_for_scope, &runtime_for_scope, scope, asked);
         if let Err(error) =
             mail_view_model::choose_mailbox(&app, &state_for_scope, &runtime_for_scope, scope)
         {

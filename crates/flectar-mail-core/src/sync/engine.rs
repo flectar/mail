@@ -444,16 +444,16 @@ impl AccountHandle {
         }
     }
 
-    /// Check a folder this device leaves out of its sync, once, as it's
+    /// Check folders this device leaves out of its sync, once, as they're
     /// opened (#253). Whether the account's worker was told.
-    pub fn check_folder(&self, folder_id: i64) -> bool {
+    pub fn check_folders(&self, folder_ids: &[i64]) -> bool {
         let Some(checks) = &self.folder_checks else {
             return false;
         };
         checks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(folder_id);
+            .extend(folder_ids);
         self.send(SyncCmd::SyncNow { complete: None })
     }
 
@@ -583,6 +583,14 @@ impl AccountHandle {
             contacts_tx: None,
             tasks: Default::default(),
         }
+    }
+
+    /// The folders asked for since the last call, as the worker takes them.
+    pub(crate) fn take_folder_checks(&self) -> Vec<i64> {
+        let checks = self.folder_checks.as_ref().unwrap();
+        let mut folders = Vec::from_iter(std::mem::take(&mut *checks.lock().unwrap()));
+        folders.sort_unstable();
+        folders
     }
 
     /// A handle with no worker behind it, and what the worker would hear of

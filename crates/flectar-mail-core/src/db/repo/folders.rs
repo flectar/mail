@@ -2,7 +2,7 @@ mod server_tree;
 pub(crate) use server_tree::ServerTree;
 
 use crate::error::Result;
-use crate::models::{FolderInfo, MailProtocol, MailRights, now_ms, roles};
+use crate::models::{FolderInfo, MailProtocol, MailRights, View, now_ms, roles};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -793,6 +793,25 @@ pub fn archived(conn: &Connection, account_id: i64) -> Result<HashSet<i64>> {
     ))?;
     Ok(stmt
         .query_map(params![account_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// The account's folders whose mail the list of a mailbox shows, or none for
+/// Starred, Snoozed and Scheduled, which aren't the mail of a folder.
+pub fn listed_in(conn: &Connection, account_id: i64, view: View) -> Result<HashSet<i64>> {
+    let role = match view {
+        View::Done => return archived(conn, account_id),
+        View::Inbox => roles::INBOX,
+        View::Sent => roles::SENT,
+        View::Drafts => roles::DRAFTS,
+        View::Trash => roles::TRASH,
+        View::Spam => roles::SPAM,
+        View::Starred | View::Snoozed | View::Scheduled | View::All => return Ok(HashSet::new()),
+    };
+    let mut stmt =
+        conn.prepare_cached("SELECT id FROM folders WHERE account_id = ?1 AND role = ?2")?;
+    Ok(stmt
+        .query_map(params![account_id, role], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?)
 }
 

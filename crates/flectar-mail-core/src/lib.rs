@@ -865,6 +865,14 @@ fn hides_folders(protocol: MailProtocol) -> bool {
     )
 }
 
+/// What the user looks at, for [`Core::check_opened`].
+#[derive(Clone, Copy, Debug)]
+pub enum Opened {
+    Folder(i64),
+    /// The list of a mailbox, of one account or of several.
+    Mailbox(View),
+}
+
 /// Whether an account's protocol syncs each folder on its own, so this
 /// device can leave some out (#253).
 fn syncs_per_folder(protocol: MailProtocol) -> bool {
@@ -3809,30 +3817,77 @@ impl Core {
 
     /// Check a folder this device leaves out of its sync, as it's opened
     /// (#253), or one whose sync the server turned down, at once (#979).
-    /// Other folders sync anyway, so this does nothing for them.
-    pub async fn check_folder(&self, folder_id: i64) -> Result<()> {
-        let folder = self
+    /// Other folders sync anyway, so this does nothing for them. Returns the
+    /// folder if it is one to check.
+    pub async fn check_folder(&self, folder_id: i64) -> Result<Vec<i64>> {
+        self.check_opened(Opened::Folder(folder_id), None, true)
+            .await
+    }
+
+    /// Check what is open as [`Self::check_folder`] does: a folder, or those
+    /// whose mail a mailbox lists, Archive with its folders by date. Only
+    /// `accounts` count, or every account. One that needs a new sign-in is
+    /// left alone unless the user `asked` for its mail, as each check tries
+    /// the sign-in again. Returns the folders to check.
+    pub async fn check_opened(
+        &self,
+        opened: Opened,
+        accounts: Option<Vec<i64>>,
+        asked: bool,
+    ) -> Result<Vec<i64>> {
+        let waiting = self
             .db
             .read(move |conn| {
-                let Some(folder) = repo::folders::get(conn, folder_id)? else {
-                    return Ok(None);
-                };
-                let unsynced = repo::accounts::get_config(conn, folder.account_id)?
-                    .filter(|config| syncs_per_folder(config.mail_protocol))
-                    .is_some_and(|config| {
-                        !repo::folders::syncs(&folder, &config.settings.unsynced_folders)
-                    });
-                let refused = repo::folders::sync_refusals(conn, Some(folder.account_id))?
-                    .contains_key(&folder.id);
-                Ok((unsynced || refused).then_some(folder))
+                let mut waiting = Vec::new();
+                for account in repo::accounts::list(conn)? {
+                    let account_id = account.id;
+                    let covered = accounts
+                        .as_ref()
+                        .is_none_or(|accounts| accounts.contains(&account_id));
+                    if !covered || (!asked && account.sync_state == "needs_reauth") {
+                        continue;
+                    }
+                    let listed = match opened {
+                        Opened::Folder(folder_id) => HashSet::from([folder_id]),
+                        Opened::Mailbox(view) => repo::folders::listed_in(conn, account_id, view)?,
+                    };
+                    if listed.is_empty() {
+                        continue;
+                    }
+                    let unsynced = repo::accounts::get_config(conn, account_id)?
+                        .filter(|config| syncs_per_folder(config.mail_protocol))
+                        .map(|config| config.settings.unsynced_folders)
+                        .unwrap_or_default();
+                    let refused = repo::folders::sync_refusals(conn, Some(account_id))?;
+                    let mut folders = Vec::new();
+                    for id in listed {
+                        if let Some(folder) = repo::folders::get(conn, id)?
+                            && folder.account_id == account_id
+                            && folder.selectable
+                            && (refused.contains_key(&id)
+                                || !repo::folders::syncs(&folder, &unsynced))
+                        {
+                            folders.push(id);
+                        }
+                    }
+                    folders.sort_unstable();
+                    if !folders.is_empty() {
+                        waiting.push((account_id, folders));
+                    }
+                }
+                Ok(waiting)
             })
             .await?;
-        if let Some(folder) = folder
-            && let Some(handle) = self.handles.read().await.get(&folder.account_id).cloned()
-        {
-            handle.check_folder(folder.id);
+        let handles = self.handles.read().await;
+        for (account_id, folders) in &waiting {
+            if let Some(handle) = handles.get(account_id) {
+                handle.check_folders(folders);
+            }
         }
-        Ok(())
+        Ok(waiting
+            .into_iter()
+            .flat_map(|(_, folders)| folders)
+            .collect())
     }
 
     /// Stores a change to how an account syncs and wakes its worker, which
@@ -30411,6 +30466,134 @@ mod hidden_folder_tests {
             std::iter::from_fn(|| events.try_recv().ok())
                 .any(|event| matches!(event, CoreEvent::FolderRefusalsChanged { account_id: 1 }))
         );
+    }
+
+    /// Archive, Trash and Spam open as mailboxes of an account or of all
+    /// accounts, and are checked then when this device leaves their folders
+    /// out of its sync: only those, and each account's worker is woken once.
+    #[tokio::test]
+    async fn a_mailbox_left_out_of_the_sync_is_checked_as_it_is_opened() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        core.db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                conn.execute_batch(
+                    "UPDATE accounts SET settings_json = json_set(settings_json,
+                       '$.archivedByDate', json('true'), '$.unsyncedFolders',
+                       json('[\"INBOX\", \"Archive\", \"Archive/2025\", \"Archive/2026\",
+                         \"Junk\", \"Lists\"]'));
+                     INSERT INTO accounts (id, email, provider, auth_kind, username, incoming_host,
+                       incoming_port, smtp_host, smtp_port, created_at, mail_protocol, settings_json)
+                     SELECT 2, 'two@test.dev', provider, auth_kind, 'two', incoming_host,
+                       incoming_port, smtp_host, smtp_port, created_at, mail_protocol,
+                       json_set(settings_json, '$.unsyncedFolders', json('[\"Old mail\", \"Bin\"]'))
+                     FROM accounts;
+                     INSERT INTO folders (id, account_id, path, delimiter, role, parent_id) VALUES
+                       (10, 1, 'Archive', '/', 'archive', NULL),
+                       (11, 1, 'Archive/2025', '/', NULL, 10),
+                       (12, 1, 'Archive/2026', '/', NULL, 10),
+                       (16, 1, 'Archive/2024', '/', NULL, 10),
+                       (13, 1, 'Junk', '/', 'spam', NULL),
+                       (14, 1, 'Trash', '/', 'trash', NULL),
+                       (15, 1, 'Lists', '/', NULL, NULL),
+                       (20, 2, 'INBOX', '/', 'inbox', NULL),
+                       (21, 2, 'Old mail', '/', 'archive', NULL),
+                       (22, 2, 'Bin', '/', 'trash', NULL);
+                     UPDATE folders SET selectable = id <> 12;",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let mut told = Vec::new();
+        for account_id in [1, 2] {
+            let (tx, rx) = tokio::sync::mpsc::channel(4);
+            let handle = AccountHandle::for_test(account_id, tx);
+            core.handles
+                .write()
+                .await
+                .insert(account_id, handle.clone());
+            told.push((handle, rx));
+        }
+        // What each worker is asked to check, and how often it is woken.
+        let mut asked = || {
+            told.iter_mut()
+                .map(|(handle, rx)| {
+                    let woken = std::iter::from_fn(|| rx.try_recv().ok()).count();
+                    (handle.take_folder_checks(), woken)
+                })
+                .collect::<Vec<_>>()
+        };
+        let none = || (Vec::new(), 0);
+        for (view, accounts, expected) in [
+            // Of the folders by date only the one left out that can be opened.
+            (View::Done, Some(vec![1]), [(vec![10, 11], 1), none()]),
+            (View::Done, Some(vec![2]), [none(), (vec![21], 1)]),
+            (View::Done, None, [(vec![10, 11], 1), (vec![21], 1)]),
+            (View::Spam, None, [(vec![13], 1), none()]),
+            (View::Trash, Some(vec![1]), [none(), none()]),
+            (View::Trash, None, [none(), (vec![22], 1)]),
+            // The Inbox always syncs, whatever the setting says, and Starred
+            // is no folder.
+            (View::Inbox, None, [none(), none()]),
+            (View::Starred, None, [none(), none()]),
+        ] {
+            let checked = core
+                .check_opened(Opened::Mailbox(view), accounts.clone(), true)
+                .await
+                .unwrap();
+            let told = asked();
+            assert_eq!(told, expected, "{view:?} of {accounts:?}");
+            let ids = told.into_iter().flat_map(|(ids, _)| ids);
+            assert_eq!(checked, ids.collect::<Vec<_>>());
+        }
+
+        // Trash syncs, but the server turned it down.
+        core.db
+            .write(|conn| repo::folders::set_sync_refused(conn, 14, Some("NO [NOPERM] Denied")))
+            .await
+            .unwrap();
+        let open = async |opened, accounts, by_name| {
+            core.check_opened(opened, accounts, by_name).await.unwrap();
+        };
+        open(Opened::Mailbox(View::Trash), Some(vec![1]), true).await;
+        assert_eq!(asked(), [(vec![14], 1), none()]);
+
+        // A check nobody asked for by name doesn't try a refused sign-in
+        // again. A folder of an account that isn't covered isn't checked.
+        core.db
+            .write(|conn| {
+                conn.execute(
+                    "UPDATE accounts SET sync_state = 'needs_reauth' WHERE id = 1",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        for (opened, accounts, by_name, expected) in [
+            (
+                Opened::Mailbox(View::Done),
+                None,
+                false,
+                [none(), (vec![21], 1)],
+            ),
+            (
+                Opened::Mailbox(View::Done),
+                None,
+                true,
+                [(vec![10, 11], 1), (vec![21], 1)],
+            ),
+            (Opened::Folder(15), None, false, [none(), none()]),
+            (Opened::Folder(15), None, true, [(vec![15], 1), none()]),
+            (Opened::Folder(15), Some(vec![2]), true, [none(), none()]),
+        ] {
+            open(opened, accounts.clone(), by_name).await;
+            assert_eq!(asked(), expected, "{opened:?} of {accounts:?}, {by_name}");
+        }
     }
 }
 
