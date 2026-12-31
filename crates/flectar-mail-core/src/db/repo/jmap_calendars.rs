@@ -1118,7 +1118,7 @@ pub fn subscribed(calendar: &Value) -> bool {
 /// the user owns and those no one owns (draft section 4). Who may change
 /// which event, the edit gate says (see [`crate::event_edit::allowed`]),
 /// and the server.
-fn writable(calendar: &Value) -> bool {
+pub fn writable(calendar: &Value) -> bool {
     let rights = &calendar["myRights"];
     rights["mayWriteAll"].as_bool() == Some(true) || rights["mayWriteOwn"].as_bool() == Some(true)
 }

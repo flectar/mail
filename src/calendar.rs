@@ -476,6 +476,43 @@ pub(crate) fn editor_targets(
     targets
 }
 
+/// The addresses of the accounts whose calendars here are all read-only, in
+/// the order of the accounts and each once: a new event can go to none of
+/// them. Calendars whose sync is off in the calendar view count as none.
+pub(crate) fn read_only_accounts(state: &LocalCalendarState) -> Vec<String> {
+    let mut addresses: Vec<String> = Vec::new();
+    for account in &state.accounts {
+        let mut enabled = state
+            .sources
+            .iter()
+            .filter(|source| source.account_id == account.id && source.enabled)
+            .peekable();
+        if enabled.peek().is_some()
+            && enabled.all(|source| source.read_only)
+            && !addresses
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(&account.email))
+        {
+            addresses.push(account.email.clone());
+        }
+    }
+    addresses
+}
+
+/// The accounts the editor says a new event can't go to, as their calendars
+/// are all read-only: only when this device's calendar is all it offers, so
+/// that it doesn't speak up when the user chooses this device over a
+/// calendar they could use.
+pub(crate) fn read_only_hint(
+    state: &LocalCalendarState,
+    targets: &[CalendarEditorTarget],
+) -> Vec<String> {
+    if targets.iter().any(|target| !target.local) {
+        return Vec::new();
+    }
+    read_only_accounts(state)
+}
+
 /// Whether an event may go to the calendar without the user choosing it: the
 /// account's default calendar, or another of the user's own. The core gives an
 /// account whose calendars are all someone else's no default.
@@ -543,9 +580,16 @@ pub(crate) fn apply_editor_targets(
         .iter()
         .map(|target| target.label.clone())
         .collect::<Vec<_>>();
+    let hint = if editing.is_none() {
+        read_only_hint(state, &targets)
+    } else {
+        Vec::new()
+    };
+    let hint = hint.into_iter().map(SharedString::from).collect::<Vec<_>>();
     let editor = app.global::<CalendarEditorCalendars>();
     editor.set_targets(ModelRc::new(VecModel::from(targets)));
     editor.set_labels(ModelRc::new(VecModel::from(labels)));
+    editor.set_read_only_accounts(ModelRc::new(VecModel::from(hint)));
     editor.set_current_index(0);
     app.global::<CalendarEditorForm>().set_microsoft(microsoft);
     app.global::<CalendarEditorForm>()
@@ -1654,10 +1698,79 @@ mod tests {
             targets[0].local,
             "an account without calendars keeps it here"
         );
+        assert!(
+            read_only_accounts(&state).is_empty(),
+            "its calendars take events"
+        );
+        // When every calendar of an account that syncs is read-only, a new
+        // event stays here, and the editor names the account. One whose
+        // sync is off doesn't count, and an account without calendars isn't
+        // named.
+        state.sources = vec![
+            source(9, true, true, false),
+            source(10, false, false, false),
+        ];
+        let targets = editor_targets(&state, None, &paused, "Calendar", "Local");
+        assert_eq!(targets.len(), 1);
+        assert!(targets[0].local);
+        assert_eq!(read_only_hint(&state, &targets), ["owner@calendar.example"]);
         state.sources.clear();
         let targets = editor_targets(&state, None, &paused, "Calendar", "Local");
         assert_eq!(targets.len(), 1);
         assert!(targets[0].local);
+        assert!(read_only_accounts(&state).is_empty(), "none at all");
+    }
+
+    #[test]
+    fn the_editor_names_read_only_accounts_only_when_events_can_only_stay_here() {
+        let mut state = LocalCalendarState::new(date(8));
+        let account = |id, email: &str| LocalCalendarAccount {
+            id,
+            name: format!("Account {id}"),
+            email: email.into(),
+            provider: "generic".into(),
+            shared: false,
+        };
+        state.accounts = vec![
+            account(1, "work@first.example"),
+            account(2, "shared@second.example"),
+            account(3, "Shared@Second.example"),
+        ];
+        let source = |id, account_id, read_only| LocalCalendarSource {
+            id,
+            account_id,
+            provider: "generic",
+            name: format!("Calendar {id}"),
+            color: String::new(),
+            read_only,
+            enabled: true,
+            is_default: true,
+            last_synced_at: None,
+            connection_id: id,
+            plain_events_only: false,
+            shared_in: false,
+            color_here: false,
+        };
+        let paused = HashSet::new();
+        // A writable calendar of one account: the user may still choose
+        // this device for an event, and the editor says nothing of the
+        // other account's read-only calendars.
+        state.sources = vec![source(1, 1, false), source(2, 2, true)];
+        let targets = editor_targets(&state, None, &paused, "Calendar", "Local");
+        assert_eq!(targets.len(), 2);
+        assert!(!targets[0].local);
+        assert_eq!(read_only_accounts(&state), ["shared@second.example"]);
+        assert!(read_only_hint(&state, &targets).is_empty());
+
+        // All read-only: each account is named once, in their order, an
+        // address that differs only in case as one.
+        state.sources = vec![source(1, 1, true), source(2, 2, true), source(3, 3, true)];
+        let targets = editor_targets(&state, None, &paused, "Calendar", "Local");
+        assert_eq!(targets.len(), 1);
+        assert_eq!(
+            read_only_hint(&state, &targets),
+            ["work@first.example", "shared@second.example"]
+        );
     }
 
     #[test]

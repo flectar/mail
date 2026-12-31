@@ -1862,7 +1862,9 @@ impl Cycle<'_> {
         }
         let calendar = calendar.ok_or(CoreError::Offline)?;
         let outcome = async {
-            if calendar.read_only {
+            // A JMAP calendar tells more of what the user may change in it (see
+            // [`crate::jmap::calendars::change_occurrence`]).
+            if calendar.read_only && calendar.kind != CalendarConnectionKind::Jmap {
                 return Err(CoreError::Other(
                     "the occurrence's calendar is read-only".into(),
                 ));
