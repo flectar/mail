@@ -8669,7 +8669,8 @@ msgstr ""
 msgid "New features and releases. No account needed."
 msgstr ""
 
-#: ui/components/news-card.slint ui/device-sync.slint
+#: ui/components/news-card.slint
+msgctxt "news by email"
 msgid "Subscribe"
 msgstr ""
 
@@ -9868,6 +9869,10 @@ msgstr ""
 
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "End-to-end encrypted: not even Flectar Mail can read it"
+msgstr ""
+
+#: ui/device-sync.slint
+msgid "Subscribe"
 msgstr ""
 
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
