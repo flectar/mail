@@ -1,0 +1,52 @@
+name: States on the Mac
+on:
+  push:
+    branches: [tmp/mac-states]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  states:
+    name: ${{ matrix.what }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        what: [mail, views, times, rest-list, rest-closed]
+    runs-on: macos-15
+    timeout-minutes: 180
+    env:
+      PYTHONUTF8: "1"
+      ROUNDS: "3"
+      REST: "300"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: flectar-mail-macos-arm64
+          path: sunday
+          run-id: "52088039631"
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: joint-mac-app
+          path: joint
+          run-id: "52904079674"
+          github-token: ${{ github.token }}
+      - name: Make the photos
+        run: |
+          python3 -m venv /tmp/v && /tmp/v/bin/pip install --disable-pip-version-check -q pillow==11.3.0
+          /tmp/v/bin/python photos.py photos
+      - name: Measure
+        run: |
+          curl -fsSL -o app.zip "https://github.com/flectar/mail/releases/download/v0.1.0-beta.2/flectar-mail-0.1.0-beta.2-macos-arm64.zip"
+          mkdir -p a/beta2 a/sunday a/joint; ditto -x -k "$(find joint -name '*.zip' | head -1)" a/joint; ditto -x -k app.zip a/beta2; ditto -x -k "$(find sunday -name '*.zip' | head -1)" a/sunday
+          python3 -I mac-states.py ${{ matrix.what }} out "beta2=$(ls -d a/beta2/*.app)" "sunday=$(ls -d a/sunday/*.app)" "joint=$(ls -d a/joint/*.app)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: states-${{ matrix.what }}
+          path: out
+          retention-days: 14
