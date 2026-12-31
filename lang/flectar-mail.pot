@@ -1500,6 +1500,10 @@ msgid "Could not save the reply preference: {}"
 msgstr ""
 
 #: ui/app.slint
+msgid "Could not save the external editor preference: {}"
+msgstr ""
+
+#: ui/app.slint
 msgid "Could not save the shortcut preference: {}"
 msgstr ""
 
@@ -3927,6 +3931,34 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Formatting and pictures removed. Undo restores them."
+msgstr ""
+
+#: ui/app.slint
+msgid "The original message is still loading."
+msgstr ""
+
+#: ui/app.slint
+msgid "Set an external editor command in Settings → General → Composing."
+msgstr ""
+
+#: ui/app.slint
+msgid "The external editor command has an unclosed quote."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not create a temporary file for the external editor: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not start the external editor: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "The external editor stopped unexpectedly: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "The external editor exited with an error."
 msgstr ""
 
 #: ui/app.slint
@@ -6408,6 +6440,7 @@ msgid "Agents can't read this account."
 msgstr ""
 
 #: ui/components/agent-access-page.slint
+#: ui/components/email-composer.slint
 #: ui/components/profile-controls.slint
 #: ui/device-sync.slint
 #: ui/dialogs/shortcut-editor.slint
@@ -7810,6 +7843,11 @@ msgid "Find and replace…"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+#: ui/shortcuts.slint
+msgid "Edit in external editor"
+msgstr ""
+
+#: ui/components/composer-actions.slint
 msgid "Request a read receipt"
 msgstr ""
 
@@ -8208,6 +8246,16 @@ msgstr ""
 
 #: ui/components/document-preview.slint
 msgid "Next page"
+msgstr ""
+
+#: ui/components/email-composer.slint
+msgid ""
+"External editor opened in the background. Save there to sync changes, then "
+"click Done."
+msgstr ""
+
+#: ui/components/email-composer.slint
+msgid "Editing in external editor. Changes sync when you save or close it."
 msgstr ""
 
 #: ui/components/email-composer.slint
@@ -13399,6 +13447,14 @@ msgid "spelling spell check dictionary misspelled words"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "External editor"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "external editor vim emacs code terminal command"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "writing default text style font typeface text size"
 msgstr ""
 
@@ -13974,6 +14030,12 @@ msgstr ""
 msgid ""
 "Underline misspelled words in messages you write. Right-click a word for "
 "corrections and languages."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Command to edit a message in another editor. Use %f for the file path, or "
+"leave it out to append it."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
