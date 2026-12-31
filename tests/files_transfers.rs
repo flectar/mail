@@ -197,7 +197,7 @@ fn transfers_keep_the_keyboard_and_say_what_waits() {
     let log = sent.clone();
     let files = app.global::<FilesUi>();
     files.on_command(move |action, a, _| {
-        if !matches!(action.as_str(), "worker" | "progress") {
+        if action != "progress" {
             log.borrow_mut().push(format!("{action} {a}"));
         }
     });
