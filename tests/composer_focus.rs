@@ -365,7 +365,8 @@ fn closing_the_templates_brings_up_no_keyboard() {
 }
 
 /// The picker of an account with many addresses gives the focus back to the
-/// menu it opened from, after a choice and without one.
+/// menu it opened from, after a choice and without one. A rest while it is open
+/// changes nothing about that, and one after it forgets the picker.
 #[test]
 fn the_focus_is_back_as_the_addresses_close() {
     let writing = Writing::new("new");
@@ -410,6 +411,7 @@ fn the_focus_is_back_as_the_addresses_close() {
             writing.choose("Choose another address…");
             assert!(preferences.get_composer_sender_picker_open(), "{at}");
             assert_ne!(writing.focused(), "From", "{at}");
+            form_focus::let_go_of_closed();
             if chooses {
                 writing.choose("alias3@example.com");
             } else {
@@ -417,6 +419,8 @@ fn the_focus_is_back_as_the_addresses_close() {
             }
             assert!(!preferences.get_composer_sender_picker_open(), "{at}");
             assert_eq!(writing.focused(), "From", "{at}");
+            assert!(form_focus::let_go_of_closed() > 0, "{at}");
+            assert_eq!(form_focus::let_go_of_closed(), 0, "{at}");
         }
     }
     assert_eq!(*chosen.borrow(), [3, 3]);
