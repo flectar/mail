@@ -14,7 +14,7 @@ use crate::events::EventBus;
 use crate::models::{AccountConfig, AccountSettings, now_ms};
 use crate::waiting::large_step;
 use rusqlite::{Connection, OptionalExtension, types::Value as Sql};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
@@ -531,12 +531,12 @@ fn look(conn: &mut Connection, account_id: i64, since: Option<i64>) -> Result<Op
         "SELECT COUNT(*), COUNT(*) FILTER (WHERE body_state <> 'none')
          FROM messages WHERE account_id = ?1 AND gm_msgid IS NOT NULL",
         [account_id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
     )?;
     let left = prefetch::queue(conn, account_id, since, 1)?;
     Ok(Some(Look {
-        messages,
-        texts,
+        messages: messages.unsigned_abs(),
+        texts: texts.unsigned_abs(),
         headers_done: stored.backfill_done,
         all: stored.backfill_done && left.is_empty(),
     }))
