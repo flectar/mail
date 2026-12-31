@@ -79,7 +79,7 @@ slint::slint! {
             if inside.mouse-y > 50px: Rectangle { init => { root.in-popup += 1; } }
         }
         public function open() { popup.show(); }
-        public function close() { popup.close(); }
+        public function hide-popup() { popup.close(); }
     }
 }
 
@@ -324,7 +324,7 @@ fn a_popup_and_a_second_window_build_their_own() {
     assert_eq!(first.get_in_popup(), 0);
     screen.move_to(&first, 10.0, 60.0);
     assert_eq!(first.get_in_popup(), 1);
-    first.invoke_close();
+    first.invoke_hide_popup();
     first.invoke_open();
     screen.move_to(&first, 10.0, 70.0);
     assert_eq!(first.get_in_popup(), 2);
