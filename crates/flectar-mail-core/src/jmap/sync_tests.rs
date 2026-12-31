@@ -12365,6 +12365,131 @@ async fn jmap_dates_that_failed_before_give_way_in_a_read_only_calendar() {
     mock.task.abort();
 }
 
+/// Dates changed in a meeting someone else organizes give way like those in
+/// a read-only calendar, also ones that failed for good before. What is the
+/// user's own there stays theirs to change.
+#[tokio::test]
+async fn jmap_dates_changed_in_a_meeting_someone_else_organizes_give_way() {
+    use crate::caldav::task::{OCCURRENCE_KIND, OccurrenceChange, QueuedOccurrence};
+    const SECOND: i64 = 1_798_444_800_000;
+    const THIRD: i64 = 1_799_049_600_000;
+    let (_dir, ctx, _config) = fixture().await;
+    let meeting = |id: &str, title: &str| {
+        let mut event = calendar_event(id, &["work"], title);
+        event["recurrenceRule"] = json!({"@type": "RecurrenceRule", "frequency": "weekly"});
+        event["isOrigin"] = json!(false);
+        event["organizerCalendarAddress"] = json!("mailto:boss@calendar.example");
+        event["participants"] = json!({
+            "p1": {
+                "@type": "Participant", "calendarAddress": "mailto:boss@calendar.example",
+                "roles": {"owner": true, "attendee": true}
+            },
+            "p2": {
+                "@type": "Participant", "calendarAddress": "mailto:me@test.dev",
+                "roles": {"attendee": true}, "participationStatus": "accepted"
+            }
+        });
+        event
+    };
+    let (server, _calendars) = calendars_server(
+        vec![writable_calendar("work", "Work", 1)],
+        vec![
+            meeting("e1", "Standup"),
+            meeting("e2", "Lunch"),
+            meeting("e3", "Choir"),
+        ],
+    );
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    let (standup, lunch, choir) = (
+        event_id(&ctx, "Standup").await,
+        event_id(&ctx, "Lunch").await,
+        event_id(&ctx, "Choir").await,
+    );
+    let mut told = ctx.bus.subscribe();
+    let dates = [(SECOND, Some("Standup outside")), (THIRD, None)];
+    let dates = change_dates(&ctx, standup, &dates).await;
+    assert_eq!(
+        send_dates(&ctx, &mock, connection, &dates).await,
+        [true, false]
+    );
+    assert_eq!(
+        conflicts_told(&mut told),
+        [(standup, Some("Standup".to_owned()))]
+    );
+
+    // A changed date that failed before, and one with only a category of
+    // the user's own, which a later change can still make up for.
+    change_dates(&ctx, lunch, &[(SECOND, Some("Lunch outside"))]).await;
+    let labelled = QueuedOccurrence {
+        event_id: choir,
+        occurrence: SECOND,
+        change: Some(OccurrenceChange {
+            editor: Some(crate::calendar::editor::EventEditorPatch {
+                categories: Some(vec!["Music".to_owned()]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        at: 1_797_000_000_000,
+        schedule: false,
+    };
+    ctx.calendar_db
+        .write(move |conn| {
+            let payload = serde_json::to_value(&labelled)?;
+            repo::actions::enqueue(conn, 1, OCCURRENCE_KIND, None, None, &payload, None)?;
+            crate::caldav::task::keep_waiting_occurrences(conn, 1).map(|_| ())
+        })
+        .await
+        .unwrap();
+    for id in [lunch, choir] {
+        dates_failed(&ctx, id).await;
+    }
+    assert!(calendar_sync(&ctx, &mock, connection).await.changed);
+    assert_eq!(
+        conflicts_told(&mut told),
+        [(lunch, Some("Lunch".to_owned()))]
+    );
+    assert_eq!(told_in_settings(&ctx).await.as_deref(), Some("refused"));
+    assert_eq!(
+        events_here(&ctx).await,
+        [
+            ("Choir".to_owned(), true, false),
+            ("Lunch".to_owned(), true, false),
+            ("Lunch (conflict copy)".to_owned(), false, false),
+            ("Standup".to_owned(), true, false),
+            ("Standup (conflict copy)".to_owned(), false, false),
+        ]
+    );
+    let copy = async |title| {
+        let id = event_id(&ctx, title).await;
+        event_row(&ctx, id).await.ical_raw.unwrap()
+    };
+    for (title, date) in [
+        ("Standup (conflict copy)", "SUMMARY:Standup outside"),
+        ("Lunch (conflict copy)", "SUMMARY:Lunch outside"),
+    ] {
+        let kept = copy(title).await;
+        assert!(kept.contains(date), "{kept}");
+    }
+    for title in ["Standup", "Lunch"] {
+        let shown = copy(title).await;
+        assert!(
+            !shown.contains("RECURRENCE-ID") && !shown.contains("EXDATE"),
+            "{shown}"
+        );
+    }
+    let left = ctx
+        .calendar_db
+        .read(move |conn| repo::actions::failed_occurrences(conn, choir))
+        .await
+        .unwrap();
+    assert_eq!(left.len(), 1);
+    assert!(mock.calls("CalendarEvent/set").is_empty());
+    mock.task.abort();
+}
+
 #[tokio::test]
 async fn jmap_events_made_in_a_calendar_turned_read_only_wait_for_it() {
     let (_dir, ctx, _config) = fixture().await;
