@@ -1,6 +1,6 @@
 import { FormSurface } from "../components/form-surface.slint";
 import { ScrollView } from "../scroll-view.slint";
-import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "../components/button.slint";
 import { IconButton } from "../components/controls.slint";
@@ -36,7 +36,7 @@ component KeyRow inherits HorizontalLayout {
         ghost: true;
         hover-background: AppTheme.fill-hover;
         tooltip-text: @tr("Remove");
-        accessible-label: @tr("Remove {0}", KeyboardKeys.text(root.shortcut.keys));
+        accessible-label: @tr("Remove {0}", KeyboardKeys.text-in-line(root.shortcut.keys));
         clicked => { root.remove(!self.focus-visible); }
     }
 }
@@ -78,7 +78,7 @@ export component ShortcutEditor inherits Rectangle {
         || (root.shortcuts.length > 1 && root.shortcuts[1].character)
         || (root.shortcuts.length > 2 && root.shortcuts[2].character)
         || (root.shortcuts.length > 3 && root.shortcuts[3].character);
-    private property <string> key-text: KeyboardKeys.text(root.result.shortcut.keys);
+    private property <string> key-text: KeyboardKeys.text-in-line(root.result.shortcut.keys);
 
     function start() {
         root.mode = "recording";
@@ -316,7 +316,13 @@ export component ShortcutEditor inherits Rectangle {
                             root.stop();
                             return accept;
                         }
-                        root.record(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift,
+                        // Slint gives the two arrows the other way around here, as
+                        // for moving through the interface, and a shortcut is the
+                        // key itself.
+                        let key = !UiDirection.right-to-left ? event.text
+                            : event.text == Key.LeftArrow ? Key.RightArrow
+                            : event.text == Key.RightArrow ? Key.LeftArrow : event.text;
+                        root.record(key, event.modifiers.control, event.modifiers.alt, event.modifiers.shift,
                             event.modifiers.meta);
                         accept
                     }
@@ -394,7 +400,7 @@ export component ShortcutEditor inherits Rectangle {
                             accessible-role: none;
                         }
                         if root.mode == "recording" && root.held : KbdGroup {
-                            alignment: center;
+                            centered: true;
                             if root.held-meta : Kbd { text: KeyboardKeys.label("Meta"); }
                             if !KeyboardKeys.apple && root.held-control : Kbd { text: KeyboardKeys.label("Control"); }
                             if root.held-alt : Kbd { text: KeyboardKeys.label("Alt"); }

@@ -4,7 +4,7 @@ import { ButtonPair } from "components/button-pair.slint";
 import { LineEdit } from "components/controls.slint";
 import { SettingsSelectRow, SettingsSwitchRow } from "components/settings-components.slint";
 import { TypeScale } from "typography.slint";
-import { LayoutMetrics, SettingsMetrics } from "design-system.slint";
+import { LayoutMetrics, SettingsMetrics, UiDirection } from "design-system.slint";
 import { CardSurface } from "look.slint";
 
 // An account on the Network page, with its proxy choice.
@@ -372,10 +372,10 @@ export component NetworkPage inherits VerticalLayout {
                 if index > 0 : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
                 SettingsSelectRow {
                     compact: root.compact;
-                    title: account.email;
+                    title: UiDirection.address-label(account.email);
                     description: account.mode-index == 0 ? @tr("The proxy above.")
                         : account.mode-index == 1 ? @tr("No proxy.")
-                        : account.own-label != "" ? @tr("Its own proxy, {}.", account.own-label)
+                        : account.own-label != "" ? @tr("Its own proxy, {}.", UiDirection.address-label(account.own-label))
                         : @tr("Its own proxy.");
                     choices: [@tr("Same as above"), @tr("No proxy"), @tr("Its own proxy")];
                     // An account's own proxy being entered shows as chosen.

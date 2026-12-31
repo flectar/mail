@@ -1,8 +1,18 @@
 //! Shared zoom parsing; invalid/non-finite drafts are rejected so callers
 //! can preserve fit mode and scroll position.
+use crate::date_format::decimal_digit;
 use std::borrow::Cow;
 
 fn parse_zoom_percent(value: &str) -> Option<f32> {
+    // An Arabic keyboard has digits and signs of its own.
+    let latin = |ch| match ch {
+        '٪' => '%',
+        '٫' => '.',
+        _ => decimal_digit(ch)
+            .and_then(|digit| char::from_digit(digit, 10))
+            .unwrap_or(ch),
+    };
+    let value = value.chars().map(latin).collect::<String>();
     let trimmed = value.trim().trim_end_matches('%').trim();
     if trimmed.is_empty() || (trimmed.contains(',') && trimmed.contains('.')) {
         return None;
@@ -53,6 +63,8 @@ mod tests {
             Some(1.255)
         );
         assert_eq!(resolve_zoom("zoom-set:100%", 1.0, 0.1, 3.0), Some(1.0));
+        assert_eq!(resolve_zoom("zoom-set:١٢٥٪", 1.0, 0.1, 3.0), Some(1.25));
+        assert_eq!(resolve_zoom("zoom-set:١٢٥٫٥", 1.0, 0.1, 3.0), Some(1.255));
         assert_eq!(resolve_zoom("zoom-set:900", 1.0, 0.1, 3.0), Some(3.0));
         assert_eq!(resolve_zoom("zoom-set:1", 1.0, 0.1, 3.0), Some(0.1));
     }

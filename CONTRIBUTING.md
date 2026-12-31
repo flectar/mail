@@ -37,6 +37,18 @@ language after the change reaches `main`. Releases require complete Spanish and
 Russian translations, which `scripts/check-translation-completeness.sh es ru`
 checks.
 
+Keep the braces in a text and what is in them. `{}` is a value such as a name,
+`{0}` and `{1}` can change places, and `{n}` is a number. In
+`{0} and {n} more`, `{0}` lists some senders and `{n}` counts the others. In
+Arabic the last two digits choose the form of a number above two. It is "few" for
+03 to 10, "many" for 11 to 99 and "other" for 00 to 02, so 103 takes "few" and
+102 takes "other".
+
+For a language that reads from right to left the app keeps names, addresses and
+files apart from the words around them, so a text needs no marks for that. Write
+the values in the order in which they are read. "Align left" and "Align right"
+name the sides of the page in every language.
+
 README translations are maintained directly in this repository:
 
 - Use [README.md](README.md) as the source and add

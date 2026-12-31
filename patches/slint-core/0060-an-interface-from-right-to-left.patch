@@ -1,0 +1,1111 @@
+diff --git a/crates/i-slint-core/builtin_functions.rs b/crates/i-slint-core/builtin_functions.rs
+index 872cab7b..fcfd30ba 100644
+--- a/crates/i-slint-core/builtin_functions.rs
++++ b/crates/i-slint-core/builtin_functions.rs
+@@ -42,6 +42,12 @@ macro_rules! builtin_functions {
+ 
+ macro_rules! builtin_function {
+     ($(#[$attr:meta])* ($($params:tt)*) -> $Ret:tt) => {};
++    (item_absolute_position ($($params:tt)*) -> $Ret:tt $body:block) => {
++        #[inline]
++        pub fn item_absolute_position(element: ItemRc) -> LogicalPosition {
++            logical_position_to_api(element.absolute_position())
++        }
++    };
+     ($(#[$attr:meta])* $name:ident ($(& $context:ident $(,)?)? $($param:ident: $ty:tt $(<$gen:ident>)? $(=> $as:tt)?),*) -> $Ret:tt $body:block) => {
+         $(#[$attr])*
+         #[inline]
+diff --git a/crates/i-slint-core/graphics/boxshadowcache.rs b/crates/i-slint-core/graphics/boxshadowcache.rs
+index a4ec72db..b7405997 100644
+--- a/crates/i-slint-core/graphics/boxshadowcache.rs
++++ b/crates/i-slint-core/graphics/boxshadowcache.rs
+@@ -51,9 +51,10 @@ impl<ImageType> BoxShadowCache<ImageType> {
+     /// cached textures are rendered in physical pixels.
+     pub fn clear_cache_if_scale_factor_changed(&self, window: &crate::api::Window) {
+         if self.window_scale_factor_tracker.is_dirty() {
+-            self.window_scale_factor_tracker
+-                .as_ref()
+-                .evaluate_as_dependency_root(|| window.scale_factor());
++            self.window_scale_factor_tracker.as_ref().evaluate_as_dependency_root(|| {
++                crate::mirroring::track_direction();
++                window.scale_factor()
++            });
+             self.clear();
+         }
+     }
+diff --git a/crates/i-slint-core/input.rs b/crates/i-slint-core/input.rs
+index 9563e835..155d1270 100644
+--- a/crates/i-slint-core/input.rs
++++ b/crates/i-slint-core/input.rs
+@@ -206,6 +206,54 @@ impl MouseEvent {
+         }
+     }
+ 
++    /// Count the position from the other edge of an item of this width. A position on an edge is
++    /// in what is to the right of it on the screen, which ends there now, so the position goes
++    /// just before that end.
++    fn mirror(&mut self, width: Coord) {
++        #[cfg(not(slint_int_coord))]
++        let before = Coord::next_down;
++        #[cfg(slint_int_coord)]
++        let before = |x: Coord| x - 1;
++        let flip = |position: &mut LogicalPoint| position.x = before(width - position.x);
++        match self {
++            MouseEvent::Pressed { position, .. }
++            | MouseEvent::Released { position, .. }
++            | MouseEvent::PinchGesture { position, .. }
++            | MouseEvent::RotationGesture { position, .. } => flip(position),
++            MouseEvent::Moved { position, history, .. } => {
++                history.history.iter_mut().for_each(|(position, _)| flip(position));
++                flip(position);
++            }
++            MouseEvent::Wheel { position, delta_x, .. } => {
++                flip(position);
++                *delta_x = -*delta_x;
++            }
++            MouseEvent::DragMove { event: e, .. } | MouseEvent::Drop { event: e, .. } => {
++                let mut position = crate::lengths::logical_point_from_api(e.position);
++                flip(&mut position);
++                e.position = crate::api::LogicalPosition::from_euclid(position);
++            }
++            MouseEvent::Exit => (),
++        }
++    }
++
++    /// The event as `item` gets it. Its position is relative to the item's place on the screen,
++    /// and `.slint` code counts from the leading edge. A text input and a styled text ask their
++    /// laid out text what is at a position, so they need the one on the screen.
++    fn for_item(&self, item: &ItemRc) -> alloc::borrow::Cow<'_, Self> {
++        if !crate::mirroring::is_right_to_left()
++            || self.position().is_none()
++            || item.downcast::<crate::items::TextInput>().is_some()
++            || item.downcast::<crate::items::StyledTextItem>().is_some()
++            || !item.is_mirrored()
++        {
++            return alloc::borrow::Cow::Borrowed(self);
++        }
++        let mut event = self.clone();
++        event.mirror(item.own_size().width);
++        alloc::borrow::Cow::Owned(event)
++    }
++
+     /// Set the click count of the pressed or released event
+     fn set_click_count(&mut self, count: u8) {
+         match self {
+@@ -1679,7 +1727,7 @@ pub(crate) fn handle_mouse_grab(
+             continue;
+         }
+         match item.borrow().as_ref().input_event_filter_before_children(
+-            &event,
++            &event.for_item(&item),
+             window_adapter,
+             &item,
+             &mut mouse_input_state.cursor,
+@@ -1715,7 +1763,7 @@ pub(crate) fn handle_mouse_grab(
+         return MouseGrabResult { event: Some(mouse_event.clone()), accepted: false };
+     };
+     let input_result = grabber.borrow().as_ref().input_event(
+-        &event,
++        &event.for_item(&grabber),
+         window_adapter,
+         &grabber,
+         &mut mouse_input_state.cursor,
+@@ -2051,7 +2099,7 @@ pub(crate) fn resolve_delayed_event_on_move(
+ 
+     let mut taker = DragTaker::default();
+     match holder.borrow().as_ref().input_event_filter_before_children(
+-        &event,
++        &event.for_item(&holder),
+         window_adapter,
+         &holder,
+         &mut mouse_input_state.cursor,
+@@ -2141,9 +2189,10 @@ fn find_drag_taker(
+     let claim = if !contains {
+         InputEventFilterResult::ForwardAndIgnore
+     } else if let Some(flickable) = item_rc.downcast::<crate::items::Flickable>() {
+-        flickable.as_pin_ref().filter_drag(press, to - from, &item_rc)
++        let way = item_rc.mirror_point(to) - item_rc.mirror_point(from);
++        flickable.as_pin_ref().filter_drag(press, way, &item_rc)
+     } else if let Some(handler) = item_rc.downcast::<crate::items::SwipeGestureHandler>() {
+-        handler.as_pin_ref().filter_drag(to - from)
++        handler.as_pin_ref().filter_drag(item_rc.mirror_point(to) - item_rc.mirror_point(from))
+     } else {
+         InputEventFilterResult::ForwardAndIgnore
+     };
+@@ -2306,7 +2355,7 @@ fn send_mouse_event_to_item(
+         || item.as_ref().clips_children()
+     {
+         item.as_ref().input_event_filter_before_children(
+-            &event_for_children,
++            &event_for_children.for_item(&item_rc),
+             window_adapter,
+             &item_rc,
+             &mut result.cursor,
+@@ -2409,6 +2458,7 @@ fn send_mouse_event_to_item(
+         if last_top_item.is_none_or(|x| *x != item_rc) {
+             event.set_click_count(0);
+         }
++        let event = event.for_item(&item_rc);
+         item.as_ref().input_event(&event, window_adapter, &item_rc, &mut result.cursor)
+     };
+     match r {
+diff --git a/crates/i-slint-core/item_rendering.rs b/crates/i-slint-core/item_rendering.rs
+index aa39c7a0..18924c27 100644
+--- a/crates/i-slint-core/item_rendering.rs
++++ b/crates/i-slint-core/item_rendering.rs
+@@ -129,9 +129,11 @@ impl<T> ItemCache<T> {
+     /// Clears the cache if the window's scale factor has changed since the last call.
+     pub fn clear_cache_if_scale_factor_changed(&self, window: &crate::api::Window) {
+         if self.window_scale_factor_tracker.is_dirty() {
+-            self.window_scale_factor_tracker
+-                .as_ref()
+-                .evaluate_as_dependency_root(|| window.scale_factor());
++            self.window_scale_factor_tracker.as_ref().evaluate_as_dependency_root(|| {
++                // The corners and sides of what is drawn change with it
++                crate::mirroring::track_direction();
++                window.scale_factor()
++            });
+             self.clear_all();
+         }
+     }
+@@ -287,7 +289,9 @@ pub fn render_item_children(
+                 let size = item_size.unwrap_or_else(|| {
+                     crate::properties::evaluate_no_tracking(|| item_rc.geometry()).size
+                 });
+-                item.as_ref().render(&mut (renderer as &mut dyn ItemRenderer), &item_rc, size)
++                crate::mirroring::draw_item(&item_rc, size.width, || {
++                    item.as_ref().render(&mut (renderer as &mut dyn ItemRenderer), &item_rc, size)
++                })
+             } else {
+                 RenderingResult::ContinueRenderingChildren
+             };
+@@ -633,7 +637,7 @@ pub fn text_alignment_anchor(
+     horizontal: TextHorizontalAlignment,
+     vertical: TextVerticalAlignment,
+ ) -> euclid::Point2D<f32, PhysicalPx> {
+-    let x = match horizontal {
++    let x = match crate::mirroring::drawn_text_side(horizontal) {
+         TextHorizontalAlignment::Start | TextHorizontalAlignment::Left => 0.0,
+         TextHorizontalAlignment::Center => size.width / 2.0,
+         TextHorizontalAlignment::End | TextHorizontalAlignment::Right => size.width,
+@@ -978,6 +982,7 @@ where
+     };
+ 
+     cache.get_or_update_cache_entry(item_rc, || {
++        crate::mirroring::track_direction();
+         // Don't track dependencies of the bounding rect here: the actual
+         // rendering below will track them as it walks the children.
+         let bounding_rect = crate::properties::evaluate_no_tracking(|| compute_bounds(renderer));
+diff --git a/crates/i-slint-core/item_tree.rs b/crates/i-slint-core/item_tree.rs
+index 1746222a..0ebb263c 100644
+--- a/crates/i-slint-core/item_tree.rs
++++ b/crates/i-slint-core/item_tree.rs
+@@ -257,6 +257,7 @@ pub fn unregister_item_tree<Base>(
+         if let Some(w) = window_adapter.internal(crate::InternalToken) {
+             w.unregister_item_tree(item_tree, &mut items());
+         }
++        crate::mirroring::forget_tree(item_tree);
+ 
+         // Close popups that were part of a component that just got deleted
+         let window_inner = crate::window::WindowInner::from_pub(window_adapter.window());
+@@ -727,9 +728,21 @@ impl ItemRc {
+         })
+     }
+ 
++    /// The item's place in its parent on the screen.
++    #[inline]
+     pub fn geometry(&self) -> LogicalRect {
+         let comp_ref_pin = vtable::VRc::borrow_pin(&self.item_tree);
+-        comp_ref_pin.as_ref().item_geometry(self.index)
++        let geometry = comp_ref_pin.as_ref().item_geometry(self.index);
++        if crate::mirroring::is_right_to_left() {
++            return self.mirror_in_parent(geometry);
++        }
++        geometry
++    }
++
++    /// The item's size, which doesn't depend on its parent.
++    pub(crate) fn own_size(&self) -> crate::lengths::LogicalSize {
++        let comp_ref_pin = vtable::VRc::borrow_pin(&self.item_tree);
++        comp_ref_pin.as_ref().item_geometry(self.index).size
+     }
+ 
+     /// Returns the rendering bounding rect for that particular item in the parent's item coordinate
+@@ -1222,13 +1235,15 @@ impl ItemRc {
+                 };
+                 let offset =
+                     LogicalVector::from_lengths(flickable.content_x(), flickable.content_y());
+-                let content_points = points.map(|p| p - offset);
++                let content_points = points.map(|p| parent.mirror_point(p) - offset);
+                 let (geo, least) = content_points.split_at(2);
+                 let target =
+                     flickable.reveal_points(&parent, room.size, geo, least, scroll_behavior);
+                 // The Flickables around this one can only bring into view what this one shows.
+                 let shown = parent.geometry().size.to_vector().to_point();
+-                points = content_points.map(|p| (p + target).clamp(LogicalPoint::default(), shown));
++                points = content_points.map(|p| {
++                    parent.mirror_point((p + target).clamp(LogicalPoint::default(), shown))
++                });
+             }
+             let step = parent.step_transform(supports_transformations);
+             points = points.map(|p| step.transform_point(p.cast()).cast());
+@@ -3216,6 +3231,32 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn test_geometry_from_right_to_left() {
++        let (_window_adapter, item_tree) = create_transform_test_items();
++        let root = ItemRc::new_root(item_tree);
++        let transform = root.first_child().unwrap();
++        let clip = transform.first_child().unwrap();
++        let leaf = clip.first_child().unwrap();
++        let sides = || [&root, &transform, &clip, &leaf].map(|item| item.geometry().origin.x);
++        assert_eq!(sides(), [0., 10., 5., 8.]);
++
++        crate::mirroring::set_right_to_left(true);
++        // As far from the right edge of the item each is in as before from the left one
++        assert_eq!(sides(), [0., 50., 15., 2.]);
++        assert_eq!(leaf.geometry().size, LogicalSize::new(10., 10.));
++        // 50 + 2 * (15 + 2)
++        let place = leaf.map_to_window(leaf.geometry().origin);
++        assert_point_approx_eq(place, Point2D::new(84., 50.));
++        // `.slint` code goes on seeing the place it gave the item
++        assert_eq!(transform.absolute_position(), Point2D::new(10., 20.));
++        // Transforms stay as they are, so the leaf ends at 84 + 2 * 10 of 100
++        assert_point_approx_eq(leaf.absolute_position(), Point2D::new(-4., 50.));
++
++        crate::mirroring::set_right_to_left(false);
++        assert_eq!(sides(), [0., 10., 5., 8.]);
++    }
++
+     #[test]
+     fn test_map_to_native_window_popup() {
+         const POPUP_LOCATION: LogicalPosition = LogicalPosition::new(20., 33.);
+diff --git a/crates/i-slint-core/items.rs b/crates/i-slint-core/items.rs
+index aaa5738c..68818814 100644
+--- a/crates/i-slint-core/items.rs
++++ b/crates/i-slint-core/items.rs
+@@ -427,7 +427,7 @@ impl Item for Rectangle {
+ 
+ impl RenderRectangle for Rectangle {
+     fn background(self: Pin<&Self>) -> Brush {
+-        self.background()
++        crate::mirroring::drawn_brush(self.background())
+     }
+ }
+ 
+@@ -542,7 +542,7 @@ impl Item for BasicBorderRectangle {
+ 
+ impl RenderBorderRectangle for BasicBorderRectangle {
+     fn background(self: Pin<&Self>) -> Brush {
+-        self.background()
++        crate::mirroring::drawn_brush(self.background())
+     }
+     fn border_width(self: Pin<&Self>) -> LogicalLength {
+         self.border_width()
+@@ -551,7 +551,7 @@ impl RenderBorderRectangle for BasicBorderRectangle {
+         LogicalBorderRadius::from_length(self.border_radius()).max(Default::default())
+     }
+     fn border_color(self: Pin<&Self>) -> Brush {
+-        self.border_color()
++        crate::mirroring::drawn_brush(self.border_color())
+     }
+ }
+ 
+@@ -670,22 +670,24 @@ impl Item for BorderRectangle {
+ 
+ impl RenderBorderRectangle for BorderRectangle {
+     fn background(self: Pin<&Self>) -> Brush {
+-        self.background()
++        crate::mirroring::drawn_brush(self.background())
+     }
+     fn border_width(self: Pin<&Self>) -> LogicalLength {
+         self.border_width()
+     }
+     fn border_radius(self: Pin<&Self>) -> LogicalBorderRadius {
+-        LogicalBorderRadius::from_lengths(
+-            self.border_top_left_radius(),
+-            self.border_top_right_radius(),
+-            self.border_bottom_right_radius(),
+-            self.border_bottom_left_radius(),
++        crate::mirroring::drawn_corners(
++            LogicalBorderRadius::from_lengths(
++                self.border_top_left_radius(),
++                self.border_top_right_radius(),
++                self.border_bottom_right_radius(),
++                self.border_bottom_left_radius(),
++            )
++            .max(Default::default()),
+         )
+-        .max(Default::default())
+     }
+     fn border_color(self: Pin<&Self>) -> Brush {
+-        self.border_color()
++        crate::mirroring::drawn_brush(self.border_color())
+     }
+ }
+ 
+@@ -833,13 +835,15 @@ impl Item for Clip {
+ 
+ impl Clip {
+     pub fn logical_border_radius(self: Pin<&Self>) -> LogicalBorderRadius {
+-        LogicalBorderRadius::from_lengths(
+-            self.border_top_left_radius(),
+-            self.border_top_right_radius(),
+-            self.border_bottom_right_radius(),
+-            self.border_bottom_left_radius(),
++        crate::mirroring::drawn_corners(
++            LogicalBorderRadius::from_lengths(
++                self.border_top_left_radius(),
++                self.border_top_right_radius(),
++                self.border_bottom_right_radius(),
++                self.border_bottom_left_radius(),
++            )
++            .max(Default::default()),
+         )
+-        .max(Default::default())
+     }
+ }
+ 
+@@ -1077,7 +1081,12 @@ impl Item for Layer {
+         _self_rc: &ItemRc,
+         geometry: LogicalRect,
+     ) -> LogicalRect {
+-        geometry
++        // One that caches nothing shows nothing of its own, so moving it repaints only what's inside
++        if self.cache_rendering_hint() {
++            geometry
++        } else {
++            LogicalRect::new(geometry.origin, Default::default())
++        }
+     }
+ 
+     fn clips_children(self: core::pin::Pin<&Self>) -> bool {
+@@ -1387,7 +1396,7 @@ impl Item for WindowItem {
+ 
+ impl RenderRectangle for WindowItem {
+     fn background(self: Pin<&Self>) -> Brush {
+-        self.background()
++        crate::mirroring::drawn_brush(self.background())
+     }
+ }
+ 
+@@ -1592,7 +1601,11 @@ impl Item for ContextMenu {
+         match event {
+             MouseEvent::Pressed { position, button: PointerEventButton::Right, .. }
+                 if self.enabled()
+-                    && !enabled_context_menu_at(self_rc, *position, window_adapter) =>
++                    && !enabled_context_menu_at(
++                        self_rc,
++                        self_rc.mirror_point(*position),
++                        window_adapter,
++                    ) =>
+             {
+                 InputEventFilterResult::Intercept
+             }
+@@ -1793,19 +1806,21 @@ pub struct BoxShadow {
+ 
+ impl BoxShadow {
+     pub fn logical_border_radius(self: Pin<&Self>) -> LogicalBorderRadius {
+-        LogicalBorderRadius::from_lengths(
+-            self.border_top_left_radius(),
+-            self.border_top_right_radius(),
+-            self.border_bottom_right_radius(),
+-            self.border_bottom_left_radius(),
++        crate::mirroring::drawn_corners(
++            LogicalBorderRadius::from_lengths(
++                self.border_top_left_radius(),
++                self.border_top_right_radius(),
++                self.border_bottom_right_radius(),
++                self.border_bottom_left_radius(),
++            )
++            .max(Default::default()),
+         )
+-        .max(Default::default())
+     }
+ }
+ 
+ impl RenderBorderRectangle for BoxShadow {
+     fn background(self: Pin<&Self>) -> Brush {
+-        self.background()
++        crate::mirroring::drawn_brush(self.background())
+     }
+     fn border_width(self: Pin<&Self>) -> LogicalLength {
+         self.border_width()
+@@ -1814,7 +1829,7 @@ impl RenderBorderRectangle for BoxShadow {
+         self.logical_border_radius()
+     }
+     fn border_color(self: Pin<&Self>) -> Brush {
+-        self.border_color()
++        crate::mirroring::drawn_brush(self.border_color())
+     }
+ }
+ 
+@@ -1938,13 +1953,15 @@ pub struct BackdropBlur {
+ 
+ impl BackdropBlur {
+     pub fn logical_border_radius(self: Pin<&Self>) -> LogicalBorderRadius {
+-        LogicalBorderRadius::from_lengths(
+-            self.border_top_left_radius(),
+-            self.border_top_right_radius(),
+-            self.border_bottom_right_radius(),
+-            self.border_bottom_left_radius(),
++        crate::mirroring::drawn_corners(
++            LogicalBorderRadius::from_lengths(
++                self.border_top_left_radius(),
++                self.border_top_right_radius(),
++                self.border_bottom_right_radius(),
++                self.border_bottom_left_radius(),
++            )
++            .max(Default::default()),
+         )
+-        .max(Default::default())
+     }
+ }
+ 
+diff --git a/crates/i-slint-core/items/image.rs b/crates/i-slint-core/items/image.rs
+index be705e2e..f8c737bf 100644
+--- a/crates/i-slint-core/items/image.rs
++++ b/crates/i-slint-core/items/image.rs
+@@ -355,7 +355,7 @@ impl RenderImage for ClippedImage {
+     }
+ 
+     fn alignment(self: Pin<&Self>) -> (ImageHorizontalAlignment, ImageVerticalAlignment) {
+-        (self.horizontal_alignment(), self.vertical_alignment())
++        (crate::mirroring::drawn_image_side(self.horizontal_alignment()), self.vertical_alignment())
+     }
+ 
+     fn tiling(self: Pin<&Self>) -> (ImageTiling, ImageTiling) {
+diff --git a/crates/i-slint-core/items/input_items.rs b/crates/i-slint-core/items/input_items.rs
+index b9737637..cd797dea 100644
+--- a/crates/i-slint-core/items/input_items.rs
++++ b/crates/i-slint-core/items/input_items.rs
+@@ -670,17 +670,16 @@ impl Item for FocusScope {
+         self: Pin<&Self>,
+         event: &InternalKeyEvent,
+         _window_adapter: &Rc<dyn WindowAdapter>,
+-        _self_rc: &ItemRc,
++        self_rc: &ItemRc,
+     ) -> KeyEventResult {
++        let key_event = self_rc.mirror_arrow_key(&event.key_event);
+         let r = match event.event_type {
+-            KeyEventType::KeyPressed => Self::FIELD_OFFSETS
+-                .capture_key_pressed()
+-                .apply_pin(self)
+-                .call(&(event.key_event.clone(),)),
+-            KeyEventType::KeyReleased => Self::FIELD_OFFSETS
+-                .capture_key_released()
+-                .apply_pin(self)
+-                .call(&(event.key_event.clone(),)),
++            KeyEventType::KeyPressed => {
++                Self::FIELD_OFFSETS.capture_key_pressed().apply_pin(self).call(&(key_event,))
++            }
++            KeyEventType::KeyReleased => {
++                Self::FIELD_OFFSETS.capture_key_released().apply_pin(self).call(&(key_event,))
++            }
+             KeyEventType::UpdateComposition | KeyEventType::CommitComposition => {
+                 EventResult::Reject
+             }
+@@ -719,7 +718,7 @@ impl Item for FocusScope {
+                     Self::FIELD_OFFSETS
+                         .key_pressed()
+                         .apply_pin(self)
+-                        .call(&(event.key_event.clone(),))
++                        .call(&(self_rc.mirror_arrow_key(&event.key_event),))
+                 }
+             }
+             KeyEventType::KeyReleased => {
+@@ -734,7 +733,7 @@ impl Item for FocusScope {
+                     Self::FIELD_OFFSETS
+                         .key_released()
+                         .apply_pin(self)
+-                        .call(&(event.key_event.clone(),))
++                        .call(&(self_rc.mirror_arrow_key(&event.key_event),))
+                 }
+             }
+             KeyEventType::UpdateComposition | KeyEventType::CommitComposition => {
+diff --git a/crates/i-slint-core/items/text.rs b/crates/i-slint-core/items/text.rs
+index 4e6c7121..f2dee6d2 100644
+--- a/crates/i-slint-core/items/text.rs
++++ b/crates/i-slint-core/items/text.rs
+@@ -2152,6 +2152,9 @@ impl TextInput {
+                 self.preferred_x_pos.set(pos.x);
+             }
+             if trigger_callbacks == TextChangeNotify::TriggerCallbacks {
++                // It's drawn inside the input, at whose right edge a text can start
++                let mut pos = self_rc.mirror_rect(cursor_rect).origin;
++                pos.x = pos.x.max(0 as Coord);
+                 Self::FIELD_OFFSETS
+                     .cursor_position_changed()
+                     .apply_pin(self)
+diff --git a/crates/i-slint-core/lib.rs b/crates/i-slint-core/lib.rs
+index 45d5bc82..4dd95b94 100644
+--- a/crates/i-slint-core/lib.rs
++++ b/crates/i-slint-core/lib.rs
+@@ -55,6 +55,7 @@ pub mod items;
+ pub mod layout;
+ pub mod lengths;
+ pub mod menus;
++pub mod mirroring;
+ pub mod model;
+ pub mod once_box;
+ pub mod partial_renderer;
+diff --git a/crates/i-slint-core/mirroring.rs b/crates/i-slint-core/mirroring.rs
+new file mode 100644
+index 00000000..9ba09432
+--- /dev/null
++++ b/crates/i-slint-core/mirroring.rs
+@@ -0,0 +1,370 @@
++// Copyright © SixtyFPS GmbH <info@slint.dev>
++// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
++
++//! Shows an interface that is written from left to right the other way around, for languages that
++//! read from right to left.
++//!
++//! `.slint` files and layouts go on counting from the leading edge, as if everything went from
++//! left to right. [`ItemRc::geometry`] changes the sides over, and painting, hit testing,
++//! clipping, repainting and accessibility all take places from there. What `.slint` code sees
++//! stays in its own terms, such as the pointer's place in an item, how far content is scrolled,
++//! the arrow keys, `absolute-position`, the safe area and where a popup opens. `FlowDirection` in
++//! WPF and mirrored windows in Windows work the same way.
++//!
++//! Some parts count from the left in every language, such as a page that the application lays out
++//! itself. An element with `cache-rendering-hint: false` keeps the sides of all that is inside it.
++//! That is the property's default, so other versions of Slint take such an element as well and
++//! nothing else has a reason to set it.
++
++use crate::Coord;
++use crate::graphics::{Brush, LinearGradientBrush};
++use crate::input::key_codes::Key;
++use crate::item_tree::{
++    ItemRc, ItemTreeNode, ItemTreeRc, ItemTreeRef, ItemTreeWeak, ParentItemTraversalMode,
++};
++use crate::items::{ImageHorizontalAlignment, ItemRef, KeyEvent, Layer, TextHorizontalAlignment};
++use crate::lengths::{LogicalBorderRadius, LogicalEdges, LogicalPoint, LogicalRect, LogicalSize};
++use crate::properties::{Property, evaluate_no_tracking};
++use alloc::boxed::Box;
++use alloc::vec::Vec;
++use core::cell::{Cell, RefCell};
++use core::pin::Pin;
++use core::sync::atomic::{AtomicBool, Ordering};
++
++/// Set for good once any thread goes from right to left. The direction is read for every item that
++/// is drawn, and a thread's own value takes a function call on Android.
++static ANY_RIGHT_TO_LEFT: AtomicBool = AtomicBool::new(false);
++
++crate::thread_local! {
++    static RIGHT_TO_LEFT: Cell<bool> = const { Cell::new(false) };
++    /// The same for what has to start afresh when the direction changes. Reading a place doesn't
++    /// register here, as that would cost memory for every item.
++    static TRACKED_DIRECTION: Pin<Box<Property<bool>>> = Box::pin(Property::new(false));
++    /// See [`mirrored_width`].
++    static MIRRORED_WIDTH: Cell<Option<Coord>> = const { Cell::new(None) };
++    /// By the address of the tree. Filled only from right to left.
++    static KNOWN_TREES: RefCell<KnownTrees> = RefCell::new(KnownTrees::default());
++}
++
++/// Sets the direction of all windows of this thread. Those that show draw themselves again.
++pub fn set_right_to_left(right_to_left: bool) {
++    if is_right_to_left() == right_to_left {
++        return;
++    }
++    replace_direction(right_to_left);
++    TRACKED_DIRECTION.with(|direction| direction.as_ref().get_ref().set(right_to_left));
++    // Translated texts hold marks that depend on it
++    if let Some(context) = crate::SlintContext::current() {
++        context.mark_translations_dirty();
++    }
++}
++
++/// Whether the interface goes from right to left.
++#[inline]
++pub fn is_right_to_left() -> bool {
++    ANY_RIGHT_TO_LEFT.load(Ordering::Relaxed) && RIGHT_TO_LEFT.with(Cell::get)
++}
++
++/// Returns the one before.
++fn replace_direction(right_to_left: bool) -> bool {
++    if right_to_left {
++        ANY_RIGHT_TO_LEFT.store(true, Ordering::Relaxed);
++    }
++    RIGHT_TO_LEFT.with(|direction| direction.replace(right_to_left))
++}
++
++/// Puts texts together in that direction, such as on a thread that has no windows.
++pub fn with_direction<T>(right_to_left: bool, texts: impl FnOnce() -> T) -> T {
++    struct Before(bool);
++    impl Drop for Before {
++        fn drop(&mut self) {
++            replace_direction(self.0);
++        }
++    }
++    let _before = Before(replace_direction(right_to_left));
++    texts()
++}
++
++/// Makes the current property tracker dirty once the direction changes.
++pub fn track_direction() {
++    TRACKED_DIRECTION.with(|direction| direction.as_ref().register_as_dependency());
++}
++
++#[cfg(not(feature = "std"))]
++type KnownTrees = alloc::collections::BTreeMap<*const u8, KnownTree>;
++#[cfg(feature = "std")]
++type KnownTrees =
++    std::collections::HashMap<*const u8, KnownTree, core::hash::BuildHasherDefault<AddressHasher>>;
++
++/// Every item that is drawn from right to left asks for its tree, so this is much shorter than the
++/// usual hash. That one protects from keys that somebody chose, and these are addresses.
++#[cfg(feature = "std")]
++#[derive(Default)]
++struct AddressHasher(u64);
++
++#[cfg(feature = "std")]
++impl core::hash::Hasher for AddressHasher {
++    fn write_usize(&mut self, address: usize) {
++        let spread = (address as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
++        // The map looks at both ends, and the lowest bits of an address are always the same
++        self.0 = spread ^ (spread >> 32);
++    }
++
++    fn write(&mut self, _: &[u8]) {
++        unreachable!("a pointer is written as a whole");
++    }
++
++    fn finish(&self) -> u64 {
++        self.0
++    }
++}
++
++struct KnownTree {
++    sides: Sides,
++    /// Keeps another tree from coming to the same address, until [`forget_tree`] removes this.
++    _tree: ItemTreeWeak,
++}
++
++/// Which items of a tree lie in a part that keeps its sides.
++enum Sides {
++    Mirrored,
++    Kept,
++    /// By the index of the item.
++    KeptIn(Box<[bool]>),
++}
++
++impl Sides {
++    fn of(tree: &ItemTreeRc) -> Self {
++        let parent =
++            ItemRc::new_root(tree.clone()).parent_item(ParentItemTraversalMode::StopAtPopups);
++        if parent.is_some_and(|parent| parent.keeps_sides()) {
++            return Self::Kept;
++        }
++        let tree = vtable::VRc::borrow_pin(tree);
++        let nodes = tree.as_ref().get_item_tree();
++        let mut kept = Vec::new();
++        for (index, node) in nodes.iter().enumerate() {
++            let keeps_sides = matches!(node, ItemTreeNode::Item { .. })
++                && ItemRef::downcast_pin::<Layer>(tree.as_ref().get_item_ref(index as u32))
++                    .is_some_and(|layer| !layer.cache_rendering_hint());
++            if keeps_sides && kept.is_empty() {
++                kept.resize(nodes.len(), false);
++            }
++            if !kept.is_empty() {
++                // An item comes after the one it's in
++                kept[index] = keeps_sides || index > 0 && kept[node.parent_index() as usize];
++            }
++        }
++        if kept.is_empty() { Self::Mirrored } else { Self::KeptIn(kept.into_boxed_slice()) }
++    }
++
++    fn are_kept_in(&self, index: u32) -> bool {
++        match self {
++            Self::Mirrored => false,
++            Self::Kept => true,
++            Self::KeptIn(kept) => kept[index as usize],
++        }
++    }
++}
++
++/// Call this when a tree goes away.
++pub(crate) fn forget_tree(tree: ItemTreeRef) {
++    let address = ItemTreeRef::as_ptr(tree).as_ptr() as *const u8;
++    let _ = KNOWN_TREES.try_with(|known| known.borrow_mut().remove(&address));
++}
++
++/// Where a popup goes in its window. One that opens in a mirrored item starts at this place with
++/// its right edge, however wide it gets.
++#[derive(Clone, Copy, Default)]
++pub(crate) struct PopupPlace {
++    start: LogicalPoint,
++    mirrored: bool,
++}
++
++impl PopupPlace {
++    /// The left edge of a popup of that width.
++    pub(crate) fn origin(self, width: Coord) -> LogicalPoint {
++        let left = if self.mirrored { self.start.x - width } else { self.start.x };
++        LogicalPoint::new(left, self.start.y)
++    }
++}
++
++impl ItemRc {
++    /// Whether places inside this item count from its right edge.
++    pub(crate) fn is_mirrored(&self) -> bool {
++        is_right_to_left() && !self.keeps_sides()
++    }
++
++    /// Whether this item is an element that keeps the sides of what is inside it, or lies in one.
++    fn keeps_sides(&self) -> bool {
++        let tree = self.item_tree();
++        let address = &**tree as *const _ as *const u8;
++        let known = KNOWN_TREES.with(|known| {
++            known.borrow().get(&address).map(|known| known.sides.are_kept_in(self.index()))
++        });
++        known.unwrap_or_else(|| {
++            let sides = evaluate_no_tracking(|| Sides::of(tree));
++            let kept = sides.are_kept_in(self.index());
++            let known = KnownTree { sides, _tree: ItemTreeRc::downgrade(tree) };
++            KNOWN_TREES.with(|trees| trees.borrow_mut().insert(address, known));
++            kept
++        })
++    }
++
++    /// Changes between a place that counts from the leading edge of this item and the one on the
++    /// screen.
++    pub(crate) fn mirror_rect(&self, mut rect: LogicalRect) -> LogicalRect {
++        if self.is_mirrored() {
++            rect.origin.x = self.own_size().width - rect.origin.x - rect.size.width;
++        }
++        rect
++    }
++
++    /// The same for the place of this item in its parent. It isn't inlined, so that
++    /// [`Self::geometry`] stays short where everything goes from left to right.
++    #[inline(never)]
++    pub(crate) fn mirror_in_parent(&self, geometry: LogicalRect) -> LogicalRect {
++        match self.parent_item(ParentItemTraversalMode::StopAtPopups) {
++            Some(parent) => parent.mirror_rect(geometry),
++            None => geometry,
++        }
++    }
++
++    /// Like [`Self::mirror_rect`] for a point.
++    pub(crate) fn mirror_point(&self, point: LogicalPoint) -> LogicalPoint {
++        self.mirror_rect(LogicalRect::new(point, LogicalSize::default())).origin
++    }
++
++    /// The place of a popup that opens at `place` of this item.
++    pub(crate) fn popup_place(&self, place: LogicalPoint) -> PopupPlace {
++        let start = self.geometry().origin + self.mirror_point(place).to_vector();
++        PopupPlace { start: self.map_to_native_window(start), mirrored: self.is_mirrored() }
++    }
++
++    /// The key for `.slint` code of this item, where the left arrow leads back.
++    pub(crate) fn mirror_arrow_key(&self, event: &KeyEvent) -> KeyEvent {
++        let mut event = event.clone();
++        if self.is_mirrored() {
++            let mut text = event.text.chars();
++            if let (Some(key), None) = (text.next(), text.next()) {
++                if key == char::from(Key::LeftArrow) {
++                    event.text = Key::RightArrow.into();
++                } else if key == char::from(Key::RightArrow) {
++                    event.text = Key::LeftArrow.into();
++                }
++            }
++        }
++        event
++    }
++
++    /// This item's place in its window for `.slint` code, which counts from the leading edge
++    /// unless this item keeps its sides.
++    pub(crate) fn absolute_position(&self) -> LogicalPoint {
++        // The place of an item that keeps its sides is another one in the other direction
++        track_direction();
++        let geometry = self.geometry();
++        if !self.is_mirrored() {
++            return self.map_to_window(geometry.origin);
++        }
++        let corner = LogicalPoint::new(geometry.max_x(), geometry.min_y());
++        let mut place = self.map_to_window(corner);
++        let mut root = self.clone();
++        while let Some(parent) = root.parent_item(ParentItemTraversalMode::StopAtPopups) {
++            root = parent;
++        }
++        place.x = root.own_size().width - place.x;
++        place
++    }
++}
++
++/// The edges of the screen for `.slint` code, where the left one is the leading one.
++pub(crate) fn mirror_edges(edges: LogicalEdges) -> LogicalEdges {
++    if is_right_to_left() {
++        LogicalEdges::new(edges.top, edges.bottom, edges.right, edges.left)
++    } else {
++        edges
++    }
++}
++
++/// Runs `draw`, which draws `item` at that width. The item then gives its corners, its gradient
++/// and the side of its text or image as they are on the screen. The renderers ask it for those
++/// without saying where it is.
++pub(crate) fn draw_item<T>(item: &ItemRc, width: Coord, draw: impl FnOnce() -> T) -> T {
++    if !is_right_to_left() {
++        return draw();
++    }
++    // An item can draw the ones inside it as part of its own drawing
++    let outer =
++        MIRRORED_WIDTH.with(|mirrored| mirrored.replace(item.is_mirrored().then_some(width)));
++    let result = draw();
++    MIRRORED_WIDTH.with(|mirrored| mirrored.set(outer));
++    result
++}
++
++/// The width of the item that is being drawn, if it is mirrored.
++fn mirrored_width() -> Option<Coord> {
++    if is_right_to_left() { MIRRORED_WIDTH.with(Cell::get) } else { None }
++}
++
++fn draws_mirrored() -> bool {
++    mirrored_width().is_some()
++}
++
++/// The other side for a text.
++pub(crate) fn opposite_side(side: TextHorizontalAlignment) -> TextHorizontalAlignment {
++    match side {
++        TextHorizontalAlignment::Start | TextHorizontalAlignment::Left => {
++            TextHorizontalAlignment::Right
++        }
++        TextHorizontalAlignment::End | TextHorizontalAlignment::Right => {
++            TextHorizontalAlignment::Left
++        }
++        TextHorizontalAlignment::Center => TextHorizontalAlignment::Center,
++    }
++}
++
++/// The side of the text that is being drawn.
++pub(crate) fn drawn_text_side(side: TextHorizontalAlignment) -> TextHorizontalAlignment {
++    if draws_mirrored() { opposite_side(side) } else { side }
++}
++
++/// The side of the image that is being drawn.
++pub(crate) fn drawn_image_side(side: ImageHorizontalAlignment) -> ImageHorizontalAlignment {
++    match side {
++        ImageHorizontalAlignment::Left if draws_mirrored() => ImageHorizontalAlignment::Right,
++        ImageHorizontalAlignment::Right if draws_mirrored() => ImageHorizontalAlignment::Left,
++        side => side,
++    }
++}
++
++/// The corners of the item that is being drawn.
++pub(crate) fn drawn_corners(radius: LogicalBorderRadius) -> LogicalBorderRadius {
++    if !draws_mirrored() {
++        return radius;
++    }
++    LogicalBorderRadius::new(
++        radius.top_right,
++        radius.top_left,
++        radius.bottom_left,
++        radius.bottom_right,
++    )
++}
++
++/// The brush of the item that is being drawn. A gradient that fades toward the trailing edge does
++/// so in both directions.
++pub(crate) fn drawn_brush(brush: Brush) -> Brush {
++    let Some(width) = mirrored_width() else { return brush };
++    match brush {
++        Brush::LinearGradient(gradient) => Brush::LinearGradient(LinearGradientBrush::new(
++            (360. - gradient.angle()) % 360.,
++            gradient.stops().copied(),
++        )),
++        Brush::RadialGradient(gradient) => {
++            Brush::RadialGradient(match gradient.explicit_center() {
++                Some((x, y)) => gradient.with_center(width as f32 - x, y),
++                None => gradient,
++            })
++        }
++        brush => brush,
++    }
++}
+diff --git a/crates/i-slint-core/textlayout/sharedparley.rs b/crates/i-slint-core/textlayout/sharedparley.rs
+index 5cb8ba48..fbe61332 100644
+--- a/crates/i-slint-core/textlayout/sharedparley.rs
++++ b/crates/i-slint-core/textlayout/sharedparley.rs
+@@ -175,10 +175,16 @@ fn with_text_layout<R>(
+     item_rc: Option<&crate::item_tree::ItemRc>,
+     text: Pin<&dyn crate::item_rendering::RenderString>,
+     layout_builder: &LayoutWithoutLineBreaksBuilder,
+-    options: LayoutOptions,
++    mut options: LayoutOptions,
+     window: &crate::api::Window,
+     f: impl FnOnce(&Layout) -> R,
+ ) -> Option<R> {
++    if let Some(item) = item_rc
++        && crate::mirroring::is_right_to_left()
++        && item.is_mirrored()
++    {
++        options.horizontal_align = crate::mirroring::opposite_side(options.horizontal_align);
++    }
+     let ctx = crate::window::WindowInner::from_pub(window).try_context()?;
+     let font_context = ctx.font_context();
+ 
+@@ -538,11 +544,14 @@ pub fn draw_text_input(
+                 );
+ 
+                 if let Some((cursor_pos, cursor_width)) = cursor {
+-                    let cursor_rect = layout.cursor_rect_for_byte_offset(
++                    let mut cursor_rect = layout.cursor_rect_for_byte_offset(
+                         cursor_pos,
+                         visual_representation.cursor_affinity,
+                         cursor_width,
+                     );
++                    // A text from right to left starts at the edge it is clipped at
++                    let last = (width * scale_factor - cursor_width).get();
++                    cursor_rect.origin.x = cursor_rect.origin.x.min(last).max(0.);
+                     item_renderer
+                         .fill_rectangle_with_color(cursor_rect, visual_representation.cursor_color);
+                 }
+diff --git a/crates/i-slint-core/window.rs b/crates/i-slint-core/window.rs
+index 9835fd41..a2e6d49e 100644
+--- a/crates/i-slint-core/window.rs
++++ b/crates/i-slint-core/window.rs
+@@ -728,6 +728,10 @@ pub struct WindowInner {
+     cursor_image_overlay: RefCell<Option<ImageOverlay>>,
+     drag_image_overlay: RefCell<Option<ImageOverlay>>,
+     has_active_animations: Cell<bool>,
++    /// The direction of the last frame.
++    drawn_right_to_left: Cell<bool>,
++    /// As the system gives it, so that it can change sides with the direction.
++    safe_area: Cell<crate::lengths::LogicalEdges>,
+ 
+     /// ItemRC that currently have the focus (possibly an instance of TextInput)
+     pub focus_item: RefCell<crate::item_tree::ItemWeak>,
+@@ -812,6 +816,8 @@ impl WindowInner {
+             cursor_image_overlay: Default::default(),
+             drag_image_overlay: Default::default(),
+             has_active_animations: Default::default(),
++            drawn_right_to_left: Default::default(),
++            safe_area: Default::default(),
+             pinned_fields: Box::pin(WindowPinnedFields {
+                 redraw_tracker,
+                 window_properties_tracker,
+@@ -1972,6 +1978,7 @@ impl WindowInner {
+             (item.downgrade(), self.window_adapter_weak.clone(), on_moved),
+             |(item, _, _)| {
+                 let Some(item) = item.upgrade() else { return Default::default() };
++                crate::mirroring::track_direction();
+                 Some((
+                     item.map_to_native_window(item.geometry().origin),
+                     item.clip_rect_in_native_window(),
+@@ -2121,16 +2128,12 @@ impl WindowInner {
+     /// Re-evaluates the position tracker for the popup with the given ID, re-subscribing to its
+     /// property dependencies so subsequent changes continue to trigger notifications.
+     fn update_popup_properties(&self, popup_id: NonZeroU32) {
+-        let offset = {
++        let place = {
+             let active_popups = self.active_popups.borrow();
+             let Some(popup) = active_popups.iter().find(|p| p.popup_id == popup_id) else { return };
+-            if let Some(parent) = popup.parent_item.clone().upgrade() {
+-                parent.map_to_native_window(
+-                    parent.geometry().origin + (popup.position_access)().to_euclid().to_vector(),
+-                )
+-            } else {
+-                LogicalPoint::zero()
+-            }
++            popup.parent_item.clone().upgrade().map_or_else(Default::default, |parent| {
++                parent.popup_place((popup.position_access)().to_euclid())
++            })
+         };
+         let mut active_popups = self.active_popups.borrow_mut();
+         let Some(popup) = active_popups.iter_mut().find(|p| p.popup_id == popup_id) else { return };
+@@ -2184,9 +2187,18 @@ impl WindowInner {
+                                 .to_euclid(),
+                         ));
+ 
++                        // From right to left what the popup belongs to goes along with the
++                        // window's right edge
++                        crate::mirroring::track_direction();
++                        if crate::mirroring::is_right_to_left()
++                            && let Some(window_item) = self.window_item()
++                        {
++                            window_item.as_pin_ref().width();
++                        }
++
+                         let new_region_clipped = popup::place_popup(
+                             popup::Placement::Fixed(LogicalRect::new(
+-                                offset,
++                                place.origin(width),
+                                 crate::lengths::LogicalSize::new(width, height),
+                             )),
+                             &clip_region,
+@@ -2216,7 +2228,8 @@ impl WindowInner {
+                 let mut new_position: Option<LogicalPosition> = None;
+                 popup.properties_tracker.as_ref().evaluate_as_dependency_root(|| {
+                     (popup.position_access)(); // Dummy access to track position changes
+-                    new_position = Some(LogicalPosition::from_euclid(offset));
++                    let width = ItemRc::new_root(popup.component.clone()).own_size().width;
++                    new_position = Some(LogicalPosition::from_euclid(place.origin(width)));
+                 });
+                 if let Some(pos) = new_position {
+                     adapter.window().set_position(pos);
+@@ -2251,11 +2264,21 @@ impl WindowInner {
+             ctx.font_context().borrow_mut().begin_frame();
+         }
+         let component_weak = ItemTreeRc::downgrade(&self.try_component()?);
++        let right_to_left = crate::mirroring::is_right_to_left();
++        if self.drawn_right_to_left.replace(right_to_left) != right_to_left {
++            self.set_window_item_safe_area(self.safe_area.get());
++            // An item may stay in its place and still draw its corners or its text the other way
++            // around
++            let window_adapter = self.window_adapter();
++            let size = window_adapter.size().to_logical(self.scale_factor()).to_euclid();
++            window_adapter.renderer().mark_dirty_region(LogicalRect::from_size(size).into());
++        }
+         let post_render = |renderer: &mut dyn crate::item_rendering::ItemRenderer| {
+             Self::render_image_overlay(&self.drag_image_overlay, renderer);
+             Self::render_image_overlay(&self.cursor_image_overlay, renderer);
+         };
+         let render = || {
++            crate::mirroring::track_direction();
+             let has_child_popup = self
+                 .active_popups
+                 .borrow()
+@@ -2504,9 +2527,6 @@ impl WindowInner {
+         // Popups live in their own ItemTree, which was invisible to any
+         // earlier instantiation pass; materialize it before the layout queries below.
+         crate::item_tree::ensure_item_tree_instantiated(popup_componentrc);
+-        let position = parent_item.map_to_native_window(
+-            parent_item.geometry().origin + popup_access_position().to_euclid().to_vector(),
+-        );
+         let popup_component = ItemTreeRc::borrow_pin(popup_componentrc);
+         let popup_root = popup_component.as_ref().get_item_ref(0);
+ 
+@@ -2533,6 +2553,8 @@ impl WindowInner {
+         h = h.max(LogicalLength::new(layout_info_v.min)).min(LogicalLength::new(layout_info_v.max));
+ 
+         let size = crate::lengths::LogicalSize::from_lengths(w, h);
++        let place = parent_item.popup_place(popup_access_position().to_euclid());
++        let position = place.origin(size.width);
+ 
+         if let Some(window_item) = ItemRef::downcast_pin(popup_root) {
+             let width_property =
+@@ -2683,9 +2705,7 @@ impl WindowInner {
+         parent_item: &ItemRc,
+     ) -> bool {
+         if let Some(x) = self.window_adapter().internal(crate::InternalToken) {
+-            let position = parent_item.map_to_native_window(
+-                parent_item.geometry().origin + position.to_euclid().to_vector(),
+-            );
++            let position = parent_item.popup_place(position.to_euclid()).origin(0 as crate::Coord);
+             let position = crate::lengths::logical_position_to_api(position);
+             x.show_native_popup_menu(context_menu_item, position)
+         } else {
+@@ -2920,6 +2940,8 @@ impl WindowInner {
+ 
+     /// The safe area of the window has changed.
+     pub fn set_window_item_safe_area(&self, inset: crate::lengths::LogicalEdges) {
++        self.safe_area.set(inset);
++        let inset = crate::mirroring::mirror_edges(inset);
+         if let Some(component_rc) = self.try_component() {
+             let component = ItemTreeRc::borrow_pin(&component_rc);
+             let root_item = component.as_ref().get_item_ref(0);

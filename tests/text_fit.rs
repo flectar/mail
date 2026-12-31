@@ -11,6 +11,8 @@
 // Compared with the English layout at the fallback size, a text must not
 // spill out of a surface that held it or overlap its neighbors more, and an
 // input that keeps its width must still show its whole value.
+// From right to left each state has to be the mirror image of its English
+// layout.
 //
 // Build with SLINT_EMIT_DEBUG_INFO=1 to name the offending elements. Set
 // FLECTAR_TEXT_FIT_SNAPSHOTS to a directory to save a render of each state.
@@ -27,8 +29,8 @@ use flectar_mail::{
     MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MessageDetails, MessagePerson,
     MotionSettings, OperationRow, ProfileEditor, ProfileMemberRow, ProfileMenu, QuickReply,
     ReaderUi, SidebarRow, SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility,
-    StorageUsageRow, SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow, UnsavedChanges, UnsavedForm,
-    WhatsNew,
+    StorageUsageRow, SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow, UiDirection, UnsavedChanges,
+    UnsavedForm, WhatsNew,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -36,9 +38,9 @@ use i_slint_core::accessibility::{
 use i_slint_core::item_rendering::{PlainOrStyledText, RenderString, RenderText};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::items::{
-    AccessibleRole, BasicBorderRectangle, BorderRectangle, Clip, ComplexText, Flickable, Opacity,
-    Rectangle, SimpleText, StyledTextItem, TextHorizontalAlignment, TextInput, TextOverflow,
-    TextVerticalAlignment, TextWrap,
+    AccessibleRole, BasicBorderRectangle, BorderRectangle, Clip, ComplexText, Flickable, Layer,
+    Opacity, Rectangle, SimpleText, StyledTextItem, TextHorizontalAlignment, TextInput,
+    TextOverflow, TextVerticalAlignment, TextWrap,
 };
 use i_slint_core::layout::Orientation;
 use i_slint_core::lengths::{LogicalLength, LogicalPoint, LogicalRect, LogicalSize};
@@ -1236,11 +1238,15 @@ fn press_labelled(app: &AppWindow, label: &str) {
             {
                 return ControlFlow::Continue(());
             }
-            let text = item.accessible_string_property(AccessibleStringProperty::Label);
+            // From right to left marks keep a value apart from the words
+            // around it.
+            let text = item
+                .accessible_string_property(AccessibleStringProperty::Label)
+                .map(|text| text.replace(['\u{200f}', '\u{2068}', '\u{2069}'], ""));
             if text.as_deref() == Some(label) {
                 return ControlFlow::Break(item.clone());
             }
-            shown.extend(text.map(|text| text.to_string()));
+            shown.extend(text);
             ControlFlow::Continue(())
         })
     });
@@ -1342,14 +1348,16 @@ fn states() -> Vec<State> {
         state("mail attachments", |app| {
             app.global::<MailAttachments>().set_rows(model(
                 [
-                    ("Quarterly plan.pdf", "PDF · 2.4 MB"),
-                    ("Launch notes.docx", "Document · 88 KB"),
+                    ("Quarterly plan", ".pdf", "PDF · 2.4 MB"),
+                    ("Launch notes", ".docx", "Document · 88 KB"),
                 ]
                 .into_iter()
                 .enumerate()
-                .map(|(index, (name, detail))| MailAttachment {
+                .map(|(index, (stem, extension, detail))| MailAttachment {
                     id: index.to_string().into(),
-                    name: name.into(),
+                    name: format!("{stem}{extension}").into(),
+                    stem: stem.into(),
+                    extension: extension.into(),
                     detail: detail.into(),
                     previewable: index == 0,
                     ..Default::default()
@@ -1638,6 +1646,8 @@ fn states() -> Vec<State> {
                         id: "7".into(),
                         action: "rename".into(),
                         name: "Quarterly plan.pdf".into(),
+                        stem: "Quarterly plan".into(),
+                        extension: ".pdf".into(),
                         state: state.into(),
                         ..Default::default()
                     })
@@ -2529,6 +2539,148 @@ fn check(app: &AppWindow) -> (Vec<Finding>, Placements, Overlaps) {
         });
     }
     (findings, placements, overlaps(&inks))
+}
+
+/// An element of the window or of an open popup.
+struct Place {
+    item: ItemRc,
+    rect: LogicalRect,
+    /// The part around it that counts from the left in every language, if it's
+    /// in one.
+    kept: Option<LogicalRect>,
+    text: Option<String>,
+}
+
+fn places(app: &AppWindow) -> Vec<Place> {
+    let rect = |item: &ItemRc| {
+        let geometry = item.geometry();
+        LogicalRect::new(item.map_to_native_window(geometry.origin), geometry.size)
+    };
+    let mut places = Vec::new();
+    for root in roots(app) {
+        root.visit_descendants(|item| {
+            let mut kept = None;
+            let mut around = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+            while let Some(part) = around {
+                let keeps_sides = part
+                    .downcast::<Layer>()
+                    .is_some_and(|layer| !layer.as_pin_ref().cache_rendering_hint());
+                if keeps_sides {
+                    kept = Some(rect(&part));
+                }
+                around = part.parent_item(ParentItemTraversalMode::StopAtPopups);
+            }
+            places.push(Place {
+                item: item.clone(),
+                rect: rect(item),
+                kept,
+                text: text_item(item).map(|text| text.text),
+            });
+            ControlFlow::<()>::Continue(())
+        });
+    }
+    places
+}
+
+/// `text` with "right" for each "left" in it, and the other way around.
+fn other_side(text: &str) -> String {
+    let parts = text.split("left").map(|part| part.replace("right", "left"));
+    parts.collect::<Vec<_>>().join("right")
+}
+
+#[test]
+fn every_screen_mirrors_from_right_to_left() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let app = AppWindow::new().unwrap();
+    apply_fixture(&app);
+    app.show().unwrap();
+    let mut wrong: BTreeMap<(String, u32), (String, usize)> = BTreeMap::new();
+    for (window_name, width, height) in WINDOWS {
+        app.window()
+            .set_size(slint::PhysicalSize::new(width, height));
+        for state in states() {
+            if state.desktop_only && window_name == "phone"
+                || state.phone_only && window_name != "phone"
+            {
+                continue;
+            }
+            // The first time a dialog opens, the focus can end up elsewhere
+            // than the next times.
+            let [_, before, after] = [false, false, true].map(|right_to_left| {
+                i_slint_core::mirroring::set_right_to_left(right_to_left);
+                app.global::<UiDirection>().set_right_to_left(right_to_left);
+                reset(&app);
+                slint::platform::update_timers_and_animations();
+                (state.setup)(&app);
+                settle(&app, &window, false);
+                let places = places(&app);
+                if let Some(label) = state.dismiss {
+                    press(&app, label);
+                }
+                places
+            });
+            let scenario = format!("{window_name}, {}", state.name);
+            if before.len() != after.len() {
+                let same = before.iter().zip(&after);
+                let same =
+                    same.take_while(|(before, after)| before.item.index() == after.item.index());
+                let first = same.count();
+                let [before, after] = [before, after].map(|places| {
+                    let Some(place) = places.get(first).or(places.last()) else {
+                        return "nothing".to_owned();
+                    };
+                    let (element, text) = (element_key(&place.item), &place.text);
+                    format!("{element:?} {text:?} at {:?}", place.rect)
+                });
+                panic!("{scenario} has other elements, first {after} in place of {before}");
+            }
+            for (before, after) in before.iter().zip(&after) {
+                // A label that names a side names the other one, which can take
+                // more lines or fewer.
+                let named = before.text.as_deref().map(other_side);
+                if named != before.text && named == after.text {
+                    continue;
+                }
+                let x = match (before.kept, after.kept) {
+                    (Some(part_before), Some(part)) => {
+                        part.min_x() + before.rect.min_x() - part_before.min_x()
+                    }
+                    _ => width as f32 - before.rect.max_x(),
+                };
+                let (item, before, text) = (&before.item, before.rect, &after.text);
+                let after = after.rect;
+                let expected = LogicalRect::new(LogicalPoint::new(x, before.min_y()), before.size);
+                let off = (after.min_x() - expected.min_x())
+                    .abs()
+                    .max((after.max_x() - expected.max_x()).abs())
+                    .max((after.min_y() - expected.min_y()).abs())
+                    .max((after.max_y() - expected.max_y()).abs());
+                if off > TOLERANCE {
+                    wrong
+                        .entry(element_key(item))
+                        .or_insert_with(|| {
+                            let text = text.as_deref().unwrap_or_default();
+                            (
+                                format!("{text:?} at {after:?}, not {expected:?} ({scenario})"),
+                                0,
+                            )
+                        })
+                        .1 += 1;
+                }
+            }
+        }
+    }
+    let lines: Vec<String> = wrong
+        .into_iter()
+        .map(|((element, _), (what, count))| format!("{element} {what}, {count} cases"))
+        .collect();
+    assert!(
+        lines.is_empty(),
+        "{} elements are not at their mirrored place:\n{}",
+        lines.len(),
+        lines.join("\n")
+    );
 }
 
 struct Occurrence {

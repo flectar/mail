@@ -548,7 +548,8 @@ fn the_text_has_the_cursor_once_a_file_is_removed() {
     let files = |count| {
         ModelRc::new(VecModel::from(vec![
             ComposeAttachment {
-                name: "plan.pdf".into(),
+                stem: "plan".into(),
+                extension: ".pdf".into(),
                 ..Default::default()
             };
             count
@@ -557,7 +558,8 @@ fn the_text_has_the_cursor_once_a_file_is_removed() {
     let links = |count| {
         ModelRc::new(VecModel::from(vec![
             ComposeLink {
-                name: "film.mp4".into(),
+                stem: "film".into(),
+                extension: ".mp4".into(),
                 ..Default::default()
             };
             count

@@ -3,8 +3,12 @@
 
 // cSpell: ignore cntr demangle fichier fichiers indice
 use crate::SharedString;
+use core::cell::Cell;
 use core::fmt::Display;
 use core::ops::Range;
+#[cfg(feature = "shared-parley")]
+pub(crate) use direction::text_direction;
+pub use direction::{follow_interface, isolate, set_text_direction};
 pub use formatter::FormatArgs;
 #[cfg(feature = "tr")]
 pub use tr::Translator;
@@ -107,7 +111,7 @@ mod formatter {
                 // format the part before the '{'
                 self.format_str[pos..p].fmt(f)?;
                 if let Some(a) = pa {
-                    a.fmt(f)?;
+                    super::direction::write_value(&a, f)?;
                 } else {
                     // FIXME! this is an error, it should be reported
                     self.format_str[p..=end].fmt(f)?;
@@ -149,6 +153,250 @@ mod formatter {
     }
 }
 
+/// A name or an address in a translated sentence can be written the other way around than the
+/// sentence. Without marks each of them moves parts of the other, such as a number or a bracket
+/// next to it (<https://www.unicode.org/reports/tr9/>). MessageFormat 2 and Fluent put the same
+/// marks around the values in their messages.
+mod direction {
+    use crate::SharedString;
+    use alloc::borrow::Cow;
+    use alloc::string::String;
+    use core::fmt::{Display, Formatter, Result, Write};
+
+    #[cfg(not(feature = "std"))]
+    use crate::unsafe_single_threaded::OnceCell;
+    #[cfg(feature = "std")]
+    use once_cell::sync::OnceCell;
+
+    const RIGHT_TO_LEFT_MARK: char = '\u{200F}';
+    const LEFT_TO_RIGHT_ISOLATE: char = '\u{2066}';
+    const RIGHT_TO_LEFT_ISOLATE: char = '\u{2067}';
+    const FIRST_STRONG_ISOLATE: char = '\u{2068}';
+    const POP_ISOLATE: char = '\u{2069}';
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Kind {
+        LeftToRight,
+        RightToLeft,
+        StartsIsolate,
+        EndsIsolate,
+        /// A mark that acts on what follows it, or a letter's stand-in
+        OtherMark,
+        /// Digits, spaces and punctuation, which go the way of what is around them
+        Neutral,
+    }
+
+    impl Kind {
+        fn of(c: char) -> Self {
+            match c {
+                '\0'..='\x7F' if !c.is_ascii_alphabetic() => Self::Neutral,
+                '\u{61C}' | '\u{200E}'..=RIGHT_TO_LEFT_MARK | '\u{202A}'..='\u{202E}' => {
+                    Self::OtherMark
+                }
+                LEFT_TO_RIGHT_ISOLATE..=FIRST_STRONG_ISOLATE => Self::StartsIsolate,
+                POP_ISOLATE => Self::EndsIsolate,
+                // The blocks that Unicode sets aside for scripts written from right to left
+                '\u{590}'..='\u{8FF}'
+                | '\u{FB1D}'..='\u{FDFF}'
+                | '\u{FE70}'..='\u{FEFC}'
+                | '\u{10800}'..='\u{10FFF}'
+                | '\u{1E800}'..='\u{1EFFF}'
+                    if c.is_alphabetic() =>
+                {
+                    Self::RightToLeft
+                }
+                _ if c.is_alphabetic() => Self::LeftToRight,
+                _ => Self::Neutral,
+            }
+        }
+    }
+
+    /// Looks for what can change the order of the text around it. Neither a value that has marks
+    /// around it already nor a number does, and a range of times has to follow the sentence.
+    #[derive(Default)]
+    struct Scan {
+        right_to_left: bool,
+        open: usize,
+        needs_marks: bool,
+    }
+
+    impl Scan {
+        fn new() -> Self {
+            Self { right_to_left: crate::mirroring::is_right_to_left(), ..Self::default() }
+        }
+
+        fn needs_marks(&self) -> bool {
+            self.needs_marks || self.open > 0
+        }
+    }
+
+    impl Write for Scan {
+        fn write_str(&mut self, text: &str) -> Result {
+            for c in text.chars() {
+                match Kind::of(c) {
+                    Kind::StartsIsolate => self.open += 1,
+                    Kind::EndsIsolate if self.open > 0 => self.open -= 1,
+                    _ if self.open > 0 => (),
+                    Kind::Neutral => (),
+                    Kind::LeftToRight => self.needs_marks |= self.right_to_left,
+                    _ => self.needs_marks = true,
+                }
+            }
+            Ok(())
+        }
+    }
+
+    /// See [`set_text_direction`].
+    static TEXT_DIRECTION: OnceCell<fn(&str) -> Option<bool>> = OnceCell::new();
+
+    /// A text reads the way of its first letter, unless the application knows better, as for a
+    /// reply to an email. Its subject starts with a Latin "Re:" in every language. The function
+    /// gets each paragraph and each value of a translated text, on any thread, and returns true
+    /// for right to left, false for left to right and None for the way of the first letter. Set
+    /// it once, before the first text shows (<https://www.unicode.org/reports/tr9/#HL1>).
+    pub fn set_text_direction(right_to_left: fn(&str) -> Option<bool>) {
+        let _ = TEXT_DIRECTION.set(right_to_left);
+    }
+
+    /// What the application says about the direction of a paragraph.
+    pub(crate) fn text_direction(text: &str) -> Option<bool> {
+        TEXT_DIRECTION.get()?(text)
+    }
+
+    /// The value with marks around it if it needs them where the interface puts it into a text.
+    pub fn isolate(value: &str) -> Cow<'_, str> {
+        let mut scan = Scan::new();
+        let _ = scan.write_str(value);
+        if !scan.needs_marks() {
+            return Cow::Borrowed(value);
+        }
+        let mut isolated = String::with_capacity(value.len() + 6);
+        isolated.push(match text_direction(value) {
+            Some(true) => RIGHT_TO_LEFT_ISOLATE,
+            Some(false) => LEFT_TO_RIGHT_ISOLATE,
+            None => FIRST_STRONG_ISOLATE,
+        });
+        // A mark in the value must not end the part that begins here
+        let mut open = 0;
+        for c in value.chars() {
+            match Kind::of(c) {
+                Kind::StartsIsolate => open += 1,
+                Kind::EndsIsolate if open == 0 => continue,
+                Kind::EndsIsolate => open -= 1,
+                _ => (),
+            }
+            isolated.push(c);
+        }
+        isolated.extend(core::iter::repeat_n(POP_ISOLATE, open + 1));
+        Cow::Owned(isolated)
+    }
+
+    /// Writes the value as [`isolate`] gives it, and most without a copy.
+    pub(super) fn write_value(value: &impl Display, f: &mut Formatter<'_>) -> Result {
+        let mut scan = Scan::new();
+        write!(scan, "{value}")?;
+        if !scan.needs_marks() {
+            return value.fmt(f);
+        }
+        let mut text = String::new();
+        write!(text, "{value}")?;
+        f.write_str(&isolate(&text))
+    }
+
+    /// Lets a text that the interface puts together read from right to left with it. A text takes
+    /// its direction from its first letter, which can be that of a name, or it has none outside
+    /// of its values. One without a translation keeps the direction it's written in.
+    pub fn follow_interface(text: SharedString) -> SharedString {
+        if !crate::mirroring::is_right_to_left()
+            || text.is_empty()
+            || text.starts_with(RIGHT_TO_LEFT_MARK)
+        {
+            return text;
+        }
+        let mut open = 0_usize;
+        let mut starts_from_left = false;
+        for c in text.chars() {
+            match Kind::of(c) {
+                Kind::StartsIsolate => open += 1,
+                Kind::EndsIsolate => open = open.saturating_sub(1),
+                _ if open > 0 => (),
+                Kind::LeftToRight => starts_from_left = true,
+                Kind::RightToLeft if starts_from_left => return marked(&text),
+                Kind::RightToLeft => return text,
+                _ => (),
+            }
+        }
+        if starts_from_left { text } else { marked(&text) }
+    }
+
+    fn marked(text: &str) -> SharedString {
+        let mut marked = SharedString::from(RIGHT_TO_LEFT_MARK);
+        marked.push_str(text);
+        marked
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::super::{format_translation, set_count_digits};
+        use super::isolate;
+        use crate::mirroring::with_direction;
+        use std::borrow::Cow;
+
+        #[test]
+        fn values_leave_the_sentence_around_them_in_order() {
+            let sentence = |text, values: &[&str]| format_translation(text, values, 3);
+            assert_eq!(sentence("{} and {n} more", &["Ada (Bo)"]), "Ada (Bo) and 3 more");
+            assert_eq!(
+                sentence("{} and {n} more", &["ליאור (Ada)"]),
+                "\u{2068}ליאור (Ada)\u{2069} and 3 more"
+            );
+            // Neither a mark that has no partner nor one that turns the letters around gets out
+            assert_eq!(isolate("a\u{2069}\u{202e}b"), "\u{2068}a\u{202e}b\u{2069}");
+            assert_eq!(isolate("a\u{2067}b"), "\u{2068}a\u{2067}b\u{2069}\u{2069}");
+            // What has its marks already
+            for names in ["\u{2068}ליאור\u{2069}", "\u{2068}ליאור\u{2069}, \u{2068}Ada\u{2069}"]
+            {
+                assert!(matches!(isolate(names), Cow::Borrowed(_)));
+            }
+
+            with_direction(true, || {
+                assert_eq!(sentence("{n} من {}", &["Ada"]), "3 من \u{2068}Ada\u{2069}");
+                // Times stay as they are, for a range that starts on the right
+                assert_eq!(sentence("{} – {}", &["9:00", "10:00"]), "\u{200f}9:00 – 10:00");
+            });
+            assert_eq!(sentence("{} – {}", &["9:00", "10:00"]), "9:00 – 10:00");
+        }
+
+        #[test]
+        fn counts_are_written_with_the_digits_that_were_set() {
+            let sentence = || format_translation("{n} of {}", &["12"], -1203);
+            assert_eq!(sentence(), "-1203 of 12");
+            set_count_digits('\u{660}');
+            assert_eq!(sentence(), "-\u{661}\u{662}\u{660}\u{663} of 12");
+            with_direction(true, || {
+                assert_eq!(format_translation("{n}", &[] as &[&str], 7), "\u{200f}\u{667}");
+            });
+            set_count_digits('0');
+            assert_eq!(sentence(), "-1203 of 12");
+        }
+
+        #[test]
+        fn a_sentence_goes_from_right_to_left_when_it_starts_with_a_name() {
+            let sentence = |text| format_translation(text, &[] as &[&str], 0);
+            let starts_with_name = "Flectar Mail يعمل";
+            assert_eq!(sentence(starts_with_name), starts_with_name);
+
+            with_direction(true, || {
+                assert_eq!(sentence(starts_with_name), "\u{200f}Flectar Mail يعمل");
+                for unchanged in ["مرحبا Ada", "Not translated.", "", "\u{200f}Ada مرحبا"]
+                {
+                    assert_eq!(sentence(unchanged), unchanged);
+                }
+            });
+        }
+    }
+}
+
 struct WithPlural<'a, T: ?Sized>(&'a T, i32);
 
 enum DisplayOrInt<T> {
@@ -159,9 +407,32 @@ impl<T: Display> Display for DisplayOrInt<T> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             DisplayOrInt::Display(d) => d.fmt(f),
-            DisplayOrInt::Int(i) => i.fmt(f),
+            DisplayOrInt::Int(i) => write_count(*i, f),
         }
     }
+}
+
+crate::thread_local! {
+    /// The zero of the digits that counts are written with.
+    static COUNT_ZERO: Cell<char> = const { Cell::new('0') };
+}
+
+/// Writes the counts of translated texts with the digits from this zero on, such as '\u{660}' for
+/// those of most Arabic countries. Mark the translations dirty for the texts that show already.
+pub fn set_count_digits(zero: char) {
+    COUNT_ZERO.with(|digits| digits.set(zero));
+}
+
+fn write_count(count: i32, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    let zero = COUNT_ZERO.with(Cell::get);
+    if zero == '0' {
+        return count.fmt(f);
+    }
+    use core::fmt::Write;
+    alloc::format!("{count}").chars().try_for_each(|c| {
+        let digit = c.to_digit(10).and_then(|digit| char::from_u32(zero as u32 + digit));
+        f.write_char(digit.unwrap_or(c))
+    })
 }
 
 impl<T: FormatArgs + ?Sized> FormatArgs for WithPlural<'_, T> {
@@ -207,7 +478,8 @@ fn untranslated<'a>(original: &'a str, n: i32, plural: &'a str) -> &'a str {
     if plural.is_empty() || n == 1 { original } else { plural }
 }
 
-fn format_translation(
+/// Fills in the arguments and the count of a translated text.
+pub fn format_translation(
     translated: &str,
     arguments: &(impl FormatArgs + ?Sized),
     n: i32,
@@ -215,7 +487,7 @@ fn format_translation(
     let mut output = SharedString::default();
     use core::fmt::Write;
     write!(output, "{}", formatter::format(translated, &WithPlural(arguments, n))).unwrap();
-    output
+    follow_interface(output)
 }
 
 #[cfg(all(target_family = "unix", feature = "gettext-rs"))]
@@ -263,6 +535,14 @@ pub fn mark_all_translations_dirty() {
     match crate::SlintContext::current() {
         Some(ctx) => ctx.mark_translations_dirty(),
         None => invalidate_gettext_cache(),
+    }
+}
+
+/// Makes the current property tracker dirty once the translations do, for what the application
+/// writes itself in the language that is selected.
+pub fn track_translations() {
+    if let Some(context) = crate::SlintContext::current() {
+        context.language_index();
     }
 }
 
@@ -519,7 +799,7 @@ impl crate::SlintContext {
         };
         use core::fmt::Write;
         write!(output, "{}", formatter::format(translated, arguments)).unwrap();
-        output
+        follow_interface(output)
     }
 
     /// Translate the string with plural forms at `index` of `plurals`, in this context's language.
@@ -569,7 +849,7 @@ impl crate::SlintContext {
         };
         use core::fmt::Write;
         write!(output, "{}", formatter::format(translated, &WithPlural(arguments, n))).unwrap();
-        output
+        follow_interface(output)
     }
 
     /// Assign the list of bundled languages and their decimal separator to this context,
@@ -717,6 +997,7 @@ mod ffi {
         };
         use core::fmt::Write;
         write!(output, "{}", formatter::format(translated, arguments.as_slice())).unwrap();
+        *output = follow_interface(core::mem::take(output));
     }
     /// strs is all the strings variant of all languages.
     /// indices is the array of indices such that for each language, the corresponding indice is one past the last index of the string for that language.
@@ -757,6 +1038,7 @@ mod ffi {
         use core::fmt::Write;
         write!(output, "{}", formatter::format(translated, &WithPlural(arguments.as_slice(), n)))
             .unwrap();
+        *output = follow_interface(core::mem::take(output));
     }
 
     #[unsafe(no_mangle)]
@@ -797,8 +1079,12 @@ fn test_bundled_translations_per_context() {
     assert_eq!(thread_ctx.translate_from_bundled_strings(&strings, 0, no_args), "Hello");
     assert_eq!(thread_ctx.locale_decimal_separator(), '.');
 
+    let written_by_the_application =
+        alloc::boxed::Box::pin(crate::properties::PropertyTracker::<false>::default());
+    written_by_the_application.as_ref().evaluate(track_translations);
     select_bundled_translation("fr").unwrap();
     assert_eq!(thread_ctx.translate_from_bundled_strings(&strings, 0, no_args), "Bonjour");
+    assert!(written_by_the_application.is_dirty());
     other.select_bundled_translation("en").unwrap();
     assert_eq!(other.translate_from_bundled_strings(&strings, 0, no_args), "Hello");
 

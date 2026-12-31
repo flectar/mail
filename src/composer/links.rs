@@ -345,25 +345,29 @@ impl ComposeSession {
                     }
                     LinkState::Failed(error) => (error.as_str().into(), true),
                 };
+                let name = flectar_mail_core::display::label(&file.name);
+                let (stem, extension) = crate::file_kinds::split_extension(&name);
                 ComposeLink {
-                    name: file.name.as_str().into(),
+                    stem: stem.into(),
+                    extension: extension.into(),
                     detail,
                     failed,
                     attached: false,
                     why: SharedString::default(),
                 }
             })
-            .chain(
-                self.failed_originals()
-                    .into_iter()
-                    .map(|(name, why)| ComposeLink {
-                        name: name.into(),
-                        detail: SharedString::default(),
-                        failed: true,
-                        attached: true,
-                        why: originals::why_word(why).into(),
-                    }),
-            )
+            .chain(self.failed_originals().into_iter().map(|(name, why)| {
+                let name = flectar_mail_core::display::label(&name);
+                let (stem, extension) = crate::file_kinds::split_extension(&name);
+                ComposeLink {
+                    stem: stem.into(),
+                    extension: extension.into(),
+                    detail: SharedString::default(),
+                    failed: true,
+                    attached: true,
+                    why: originals::why_word(why).into(),
+                }
+            }))
             .collect::<Vec<_>>();
         let ui = host.ui();
         ui.set_links(ModelRc::new(VecModel::from(rows)));
@@ -431,19 +435,18 @@ impl ComposeSession {
             return None;
         }
         let words = BlockWords {
-            header: translated(
+            header: translated_unmarked(
                 &app,
                 &UiMessage::detail("{} files shared by link", shared.len()),
-            )
-            .to_string(),
-            password: translated(&app, &UiMessage::plain("password protected")).to_string(),
+            ),
+            password: translated_unmarked(&app, &UiMessage::plain("password protected")),
         };
         let formats = crate::date_format::current();
         let until = |date: &str| {
             let date = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
                 .map(|date| formats.date(crate::date_format::DateStyle::Medium, date))
                 .unwrap_or_else(|_| date.to_owned());
-            translated(&app, &UiMessage::detail("available until {}", date)).to_string()
+            translated_unmarked(&app, &UiMessage::detail("available until {}", date))
         };
         Some((
             block_html(&shared, &words, until, draft),

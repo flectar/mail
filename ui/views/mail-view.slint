@@ -780,7 +780,7 @@ export component MailView inherits FocusScope {
                 z: 101;
                 opacity: root.folders-open ? 1 : 0.92;
                 drop-shadow-blur: root.folders-open ? 24px : 0px;
-                drop-shadow-offset-x: 6px;
+                drop-shadow-offset-x: DrawerMetrics.shadow-x;
                 drop-shadow-color: #00000035;
                 animate x { duration: 260ms; easing: spring(0.08); enabled: MotionSettings.movement; }
                 animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }

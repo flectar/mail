@@ -1,7 +1,7 @@
 import { ComposeContact } from "../models.slint";
 import { Avatar } from "avatar.slint";
 import { TypeScale } from "../typography.slint";
-import { ControlMetrics, MenuMetrics } from "../design-system.slint";
+import { ControlMetrics, MenuMetrics, UiDirection } from "../design-system.slint";
 import { PopoverSurface, PressSurface } from "../look.slint";
 
 export component ComposerContactMenu inherits PopoverSurface {
@@ -75,7 +75,7 @@ export component ComposerContactMenu inherits PopoverSurface {
                 y: 4px;
                 width: parent.width - 54px - (contact.directory ? directory-label.width + 8px : 0px);
                 height: max(18px, self.preferred-height);
-                text: contact.name == "" ? contact.email : contact.name;
+                text: UiDirection.person-label(contact.name == "" ? contact.email : contact.name);
                 color: ControlMetrics.contrast && row.lit ? ControlMetrics.contrast-ink : root.title-color;
                 font-size: TypeScale.secondary;
                 font-weight: 600;
@@ -88,7 +88,7 @@ export component ComposerContactMenu inherits PopoverSurface {
                 width: parent.width - 54px;
                 height: max(15px, self.preferred-height);
                 visible: contact.name != "";
-                text: contact.email;
+                text: UiDirection.address-label(contact.email);
                 color: ControlMetrics.contrast && row.lit ? ControlMetrics.contrast-ink : root.muted-color;
                 font-size: TypeScale.caption;
                 overflow: elide;
@@ -110,8 +110,8 @@ export component ComposerContactMenu inherits PopoverSurface {
             contact-hit := TouchArea {
                 accessible-role: button;
                 accessible-label: contact.directory
-                    ? @tr("Select {} from the company directory", contact.name == "" ? contact.email : contact.name + ", " + contact.email)
-                    : @tr("Select {}", contact.name == "" ? contact.email : contact.name);
+                    ? @tr("Select {} from the company directory", contact.name == "" ? suggestion-name.text : UiDirection.join(suggestion-name.text, ", ", UiDirection.address-label(contact.email)))
+                    : @tr("Select {}", suggestion-name.text);
                 accessible-action-default => { root.selected(index); }
                 clicked => { root.selected(index); }
                 mouse-cursor: ControlMetrics.press-cursor;

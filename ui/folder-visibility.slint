@@ -1,8 +1,9 @@
 import { AccountRow } from "models.slint";
-import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { AccountListCard } from "components/account-list-card.slint";
 import { Switch } from "components/controls.slint";
+import { Numbers } from "numbers.slint";
 
 // One of an account's folders the Folders dialog lists (#253).
 export struct FolderShownRow {
@@ -68,9 +69,9 @@ export component FoldersDialog inherits AccountListCard {
     init => { root.keep-height(); }
     changed loaded => { root.keep-height(); }
 
-    name: @tr("Folders of {}", root.account.email);
+    name: @tr("Folders of {}", UiDirection.address-label(root.account.email));
     title: @tr("Folders");
-    email: root.account.email;
+    email: UiDirection.address-label(root.account.email);
     about: root.has-sync
         ? @tr("Choose which folders show in the sidebar and the Move to list, and which ones this device syncs. A hidden folder's mail still downloads, and the folders in it are hidden too. A folder that doesn't sync is checked when you open it.")
         : @tr("Choose which folders show in the sidebar and the Move to list. A hidden folder's mail still downloads, and the folders in it are hidden too.");
@@ -88,7 +89,7 @@ export component FoldersDialog inherits AccountListCard {
     row-height: root.compact ? LayoutMetrics.touch-target : 36px;
     empty-text: @tr("No matching folders");
     note: FolderVisibility.matches > FolderVisibility.rows.length
-        ? @tr("Showing {} of {} folders. Type more to narrow them down.", FolderVisibility.rows.length, FolderVisibility.matches)
+        ? @tr("Showing {} of {} folders. Type more to narrow them down.", Numbers.count(FolderVisibility.rows.length), Numbers.count(FolderVisibility.matches))
         : "";
     error: FolderVisibility.account-id == root.account.id ? FolderVisibility.error : "";
     search(value) => { FolderVisibility.search(value); }
