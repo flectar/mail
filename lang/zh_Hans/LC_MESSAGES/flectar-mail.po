@@ -4591,9 +4591,9 @@ msgctxt "a stored file's details, before the properties its server keeps"
 msgid "WebDAV properties:"
 msgstr "WebDAV 属性："
 
-#: ui/app.slint ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/tray.slint
-#: ui/views/onboarding-view.slint
+#: ui/app.slint ui/components/news-card.slint
+#: ui/components/workspace-navigation.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint ui/tray.slint ui/views/onboarding-view.slint
 msgid "Flectar Mail"
 msgstr "Flectar Mail"
 
@@ -5771,9 +5771,10 @@ msgstr ""
 "Flectar Mail 会显示服务器是否接受了最近的邮件。"
 
 #: ui/components/account-mail-preferences.slint
-#: ui/components/gmail-app-password.slint ui/dialogs/settings-dialog.slint
-#: ui/remote-images.slint ui/shared-mailboxes.slint
-#: ui/views/contacts-view.slint ui/views/onboarding-view.slint
+#: ui/components/gmail-app-password.slint ui/components/news-card.slint
+#: ui/dialogs/settings-dialog.slint ui/remote-images.slint
+#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
+#: ui/views/onboarding-view.slint
 msgid "Email address"
 msgstr "电子邮件地址"
 
@@ -7459,7 +7460,8 @@ msgstr[0] "{n} 张照片，{0}"
 msgid "Save signature"
 msgstr "保存签名"
 
-#: ui/components/composer-actions.slint ui/quick-reply.slint
+#: ui/components/composer-actions.slint ui/components/news-card.slint
+#: ui/quick-reply.slint
 msgid "Sending…"
 msgstr "正在发送…"
 
@@ -8702,6 +8704,72 @@ msgstr "收窄"
 #: ui/components/mail-table.slint
 msgid "Hide column"
 msgstr "隐藏列"
+
+#: ui/components/news-card.slint
+msgid "Confirm your address"
+msgstr "确认您的地址"
+
+#: ui/components/news-card.slint
+msgid "See what's new"
+msgstr "查看新功能"
+
+#: ui/components/news-card.slint
+msgid "Choose one of your addresses"
+msgstr "从您的地址中选择"
+
+#: ui/components/news-card.slint
+msgid "Enter an email address such as {}"
+msgstr "请输入电子邮件地址，例如 {}"
+
+#: ui/components/news-card.slint
+msgid "flectar.com couldn't be reached. Try again in a moment."
+msgstr "无法访问 flectar.com。请稍后重试。"
+
+#: ui/components/news-card.slint
+msgid "Check your inbox"
+msgstr "请查看您的收件箱"
+
+#: ui/components/news-card.slint
+msgid "News in your inbox"
+msgstr "在收件箱中接收最新消息"
+
+#: ui/components/news-card.slint
+msgid "A link is on its way to {}. Open it to start getting the news."
+msgstr "已向 {} 发送一个链接。打开该链接即可开始接收最新消息。"
+
+#: ui/components/news-card.slint
+msgid "New features and releases. No account needed."
+msgstr "新功能和新版本。无需账户。"
+
+#: ui/components/news-card.slint
+msgctxt "news by email"
+msgid "Subscribe"
+msgstr "订阅"
+
+#: ui/components/news-card.slint
+msgid "Go to inbox"
+msgstr "转到收件箱"
+
+#: ui/components/news-card.slint
+msgid "Use another address"
+msgstr "使用其他地址"
+
+#: ui/components/news-card.slint
+msgid "Nothing there yet? Look in the spam folder too."
+msgstr "还没有收到？也请查看垃圾邮件文件夹。"
+
+#: ui/components/news-card.slint
+msgid "Only this address is sent. Unsubscribe any time."
+msgstr "只会发送此地址。您可以随时取消订阅。"
+
+#: ui/components/news-card.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "Privacy policy"
+msgstr "隐私政策"
+
+#: ui/components/news-card.slint
+msgid "It goes to {} once you've opened the link sent there."
+msgstr "打开已发送至 {} 的链接后，最新消息就会发到该地址。"
 
 #: ui/components/notice-toast.slint
 msgid "Open draft"
@@ -13157,10 +13225,6 @@ msgstr "服务 Flectar 基础账户 登录 付费订阅 设备同步 企业邮�
 msgid "about version credits contributors license flectar"
 msgstr "关于 版本 致谢 贡献者 许可 flectar"
 
-#: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
-msgid "Privacy policy"
-msgstr "隐私政策"
-
 #: ui/dialogs/settings-dialog.slint
 msgid "Withdraw consent…"
 msgstr "撤回同意…"
@@ -13168,6 +13232,10 @@ msgstr "撤回同意…"
 #: ui/dialogs/settings-dialog.slint
 msgid "updates new version release download check"
 msgstr "更新 新版本 发布 下载 检查"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "news newsletter email subscribe unsubscribe"
+msgstr "新闻 最新消息 新闻邮件 新闻通讯 电子邮件 订阅 取消订阅"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Search settings"

@@ -161,6 +161,7 @@ pub mod platform;
 mod popup_back;
 mod preview_controls;
 mod print_page;
+mod product_news;
 pub mod qr_scanner;
 pub use qr_scanner::{
     QrScannerHost, ScanError, ScanFuture, ScanResult, ScanTexts, is_pairing_code,
@@ -8536,6 +8537,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     register_settings_preference_callbacks(&app, &state, &runtime);
     settings_controller::register_update_callbacks(&app, &state, &runtime, &platform.paths.cache_dir);
+    product_news::install(&app, &state, &runtime);
     #[cfg(any(desktop, http_agents))]
     agents::register_settings(&app, &state, &runtime);
 

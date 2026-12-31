@@ -115,8 +115,9 @@ fn account_entry(config: &crate::models::AccountConfig, body: Value) -> Entry {
 /// reads, and how mail and contacts behave. Window, notification, sound,
 /// battery and storage choices stay per device, as do AI and OAuth app
 /// settings, which go with secrets kept on each device, accessibility and
-/// update choices, spelling, whose dictionaries differ between devices, and
-/// the look, as a system offers only its own.
+/// update choices, the address given for news about the app, spelling, whose
+/// dictionaries differ between devices, and the look, as a system offers only
+/// its own.
 pub(crate) const SYNCED_PREFERENCES: &[&str] = &[
     "theme",
     "messageAppearance",

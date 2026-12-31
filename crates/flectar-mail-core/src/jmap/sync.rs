@@ -234,6 +234,8 @@ async fn actor(
     let mut session_read_at = std::time::Instant::now();
     // What the server said of its calendars in that session.
     let mut calendars_offered: Option<super::calendars::Offer> = None;
+    // When it was asked for those that others share, in that session.
+    let mut others_asked: Option<super::calendars::Asked> = None;
     // Pushes come over the one connection of the account's sign-in, which
     // its worker and those of its shared mailboxes share, while the account
     // uses push. The worker takes those of the accounts it follows.
@@ -305,6 +307,7 @@ async fn actor(
                     session_read_at = std::time::Instant::now();
                     persist_session(&ctx, config.id, &connected).await?;
                     calendars_offered = None;
+                    others_asked = None;
                     // What the server shares with the account comes with
                     // each Session, and its shared mailboxes follow it. A
                     // shared mailbox's own Session is its owner's.
@@ -379,6 +382,7 @@ async fn actor(
             // Calendars the server offers sync in the account's calendar
             // task, and those of a CalDAV server on its site in their place.
             super::calendars::offer(&ctx, config.id, &connected, &mut calendars_offered).await;
+            super::calendars::offer_others(&ctx, config.id, &connected, &mut others_asked).await;
             Ok::<_, CoreError>((connected, actions_remaining))
         })
         .await;
@@ -677,7 +681,7 @@ async fn next_wake(
                 // calendars too, as when pushes came faster than the worker
                 // took them.
                 Some(super::push::Heard::Opened { .. }) | None => {
-                    if interest.calendars.is_some() {
+                    if !interest.calendars.is_empty() {
                         wake_calendars(calendars, account_id);
                     }
                     Wake::Sync { contacts: true }
@@ -715,30 +719,29 @@ async fn session_to_reuse(
 }
 
 /// The server accounts whose pushes a worker follows: the one its mail is
-/// in, and those it keeps contacts and calendars from. Without the first, as
-/// before the worker first connected, it follows the mail of all.
+/// in, and those it keeps contacts and calendars from, which others may
+/// share. Without the first, as before the worker first connected, it
+/// follows the mail of all.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct Interest {
     mail: Option<String>,
     contacts: Option<String>,
-    calendars: Option<String>,
+    calendars: Vec<String>,
 }
 
 impl Interest {
     /// What the worker of `account_id` follows, connected so: of calendars,
     /// those its calendar task syncs over JMAP.
     async fn of(ctx: &SyncCtx, account_id: i64, connected: &ConnectedClient) -> Self {
-        let syncs_calendars = ctx
+        let calendars = ctx
             .calendar_db
-            .read(move |conn| repo::jmap_calendars::syncs(conn, account_id))
+            .read(move |conn| repo::jmap_calendars::synced_accounts(conn, account_id))
             .await
-            .unwrap_or(false);
+            .unwrap_or_default();
         Self {
             mail: Some(connected.account_id.clone()),
             contacts: super::contacts::remote_account(connected),
-            calendars: syncs_calendars
-                .then(|| super::calendars::remote_account(connected))
-                .flatten(),
+            calendars,
         }
     }
 }
@@ -776,7 +779,7 @@ impl Pushed {
                         pushed.contacts |= follows(&interest.contacts);
                     }
                     jmap_client::DataType::Calendar | jmap_client::DataType::CalendarEvent => {
-                        pushed.calendars |= follows(&interest.calendars);
+                        pushed.calendars |= interest.calendars.contains(account);
                     }
                     _ => pushed.mail |= interest.mail.is_none() || follows(&interest.mail),
                 }

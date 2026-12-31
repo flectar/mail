@@ -174,12 +174,17 @@ class ShippedManifests(unittest.TestCase):
             content = plistlib.loads(path.read_bytes())
             self.assertIs(content["NSPrivacyTracking"], False, path)
             self.assertEqual(content["NSPrivacyTrackingDomains"], [], path)
-        # What Flectar Mail Sync's server keeps readable: the random IDs of the
-        # sync group and its devices (flectar.com/mail/privacy/, section 7.1).
+        # What Flectar Mail Sync's server keeps readable, the random IDs of the
+        # sync group and its devices, and the address somebody gives for news
+        # (flectar.com/mail/privacy/, sections 7.1 and 6).
         app = plistlib.loads((ROOT / "platform/ios/PrivacyInfo.xcprivacy").read_bytes())
         self.assertEqual(
             sorted(entry["NSPrivacyCollectedDataType"] for entry in app["NSPrivacyCollectedDataTypes"]),
-            ["NSPrivacyCollectedDataTypeDeviceID", "NSPrivacyCollectedDataTypeUserID"])
+            [
+                "NSPrivacyCollectedDataTypeDeviceID",
+                "NSPrivacyCollectedDataTypeEmailAddress",
+                "NSPrivacyCollectedDataTypeUserID",
+            ])
 
     def test_the_build_installs_both_manifests(self):
         project = (ROOT / "platform/ios/project.yml").read_text()

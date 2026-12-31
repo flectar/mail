@@ -661,13 +661,15 @@ pub struct MailPage {
 }
 
 /// The reader's conversation as a refresh found it, when the rows it read
-/// leave it out and more rows follow them.
+/// leave it out and more rows follow them, or the list is a search.
 #[derive(Clone, Debug)]
 pub struct OpenRow {
     pub id: i32,
     /// Its row as the list has it now, or None once the list no longer has
     /// it.
     pub row: Option<MailMessage>,
+    /// The list is a search that found it only until it was read.
+    pub read_since: bool,
 }
 
 /// What a search of the servers found, for the mail list.
@@ -1404,7 +1406,9 @@ impl CoreMailSource {
     /// The rows a refresh reads, as [`Self::load_page`] gives them. When they
     /// leave out `open`, the reader's conversation, and more rows follow, it
     /// also looks for that conversation: mail that arrived since may have
-    /// pushed its row further down, and then it has not left the list.
+    /// pushed its row further down, and then it has not left the list. A
+    /// search looks in any case, as one for unread mail stops finding the
+    /// conversation by the reader showing it.
     pub async fn refresh_page(
         &self,
         scope: Scope,
@@ -1815,9 +1819,12 @@ impl CoreMailSource {
         // Mail that arrives pushes the reader's conversation down the list,
         // past these rows when there is much of it. Then it is missing from
         // them without having left the list, which only the store can say.
-        let open_row = match (open, next_cursor) {
-            (Some(id), Some(next)) if !messages.iter().any(|row| row.id == id) => {
-                Some(self.open_row(list, order, next, id).await?)
+        let open_row = match open {
+            Some(id)
+                if (next_cursor.is_some() || !query.trim().is_empty())
+                    && !messages.iter().any(|row| row.id == id) =>
+            {
+                Some(self.open_row(list, order, next_cursor, id).await?)
             }
             _ => None,
         };
@@ -1964,29 +1971,47 @@ impl CoreMailSource {
         &'a self,
         list: ListRead<'a>,
         order: ListOrder,
-        next: MailCursor,
+        next: Option<MailCursor>,
         id: i32,
     ) -> Pin<Box<dyn Future<Output = Result<Box<OpenRow>, String>> + Send + 'a>> {
         Box::pin(async move {
-            let row = self.listed_row(list, order, next, id).await?;
-            Ok(Box::new(OpenRow { id, row }))
+            // A search read to its end has only what stopped matching.
+            let mut row = match next {
+                Some(_) => self.listed_row(list, order, next, id, false).await?,
+                None => None,
+            };
+            let mut read_since = false;
+            if row.is_none() && !list.query.trim().is_empty() {
+                row = self.listed_row(list, order, next, id, true).await?;
+                read_since = row.is_some();
+            }
+            Ok(Box::new(OpenRow {
+                id,
+                row,
+                read_since,
+            }))
         })
     }
 
     /// Row `id` as the list has it now, wherever in the list that is, or
     /// None when the list no longer has it. `next` is where the list's rows
-    /// go on.
+    /// go on. With `read_too` a search also has what it found until that was
+    /// read.
     async fn listed_row(
         &self,
         list: ListRead<'_>,
         order: ListOrder,
-        next: MailCursor,
+        next: Option<MailCursor>,
         id: i32,
+        read_too: bool,
     ) -> Result<Option<MailMessage>, String> {
         let relaxed = match next {
-            MailCursor::Search(cursor) => cursor.relaxed,
-            MailCursor::MessageSearch(cursor) => cursor.relaxed,
-            MailCursor::Thread(_) | MailCursor::Message(_) => {
+            Some(MailCursor::Search(cursor)) => cursor.relaxed,
+            Some(MailCursor::MessageSearch(cursor)) => cursor.relaxed,
+            // A search read to its end doesn't say, and any of its words
+            // match whatever all of them do.
+            None => true,
+            Some(MailCursor::Thread(_) | MailCursor::Message(_)) => {
                 // Mail that arrives in the conversation between the two
                 // reads moves it, so a look that misses it is made again from
                 // where it is by then. A few times at most, were it to keep
@@ -2023,13 +2048,27 @@ impl CoreMailSource {
         let row = match list.grouping {
             MailGrouping::Conversations => self
                 .core
-                .search_thread_row(query, account_id, account_ids, i64::from(id), relaxed)
+                .search_thread_row(
+                    query,
+                    account_id,
+                    account_ids,
+                    i64::from(id),
+                    relaxed,
+                    read_too,
+                )
                 .await
                 .map_err(|error| error.to_string())?
                 .and_then(|thread| summary_to_message(thread, list.accounts, title)),
             MailGrouping::Messages => self
                 .core
-                .search_message_row(query, account_id, account_ids, i64::from(id), relaxed)
+                .search_message_row(
+                    query,
+                    account_id,
+                    account_ids,
+                    i64::from(id),
+                    relaxed,
+                    read_too,
+                )
                 .await
                 .map_err(|error| error.to_string())?
                 .and_then(|message| message_summary_to_message(message, list.accounts, title)),
@@ -3454,6 +3493,13 @@ impl CoreMailSource {
             .await
     }
 
+    /// Keep the address flectar.com got for news about Flectar Mail, or
+    /// forget it with an empty one.
+    pub async fn set_news_address(&self, address: String) -> Result<(), String> {
+        self.update_settings(move |settings| settings.news_address = address)
+            .await
+    }
+
     pub async fn set_sync_interval_minutes(&self, minutes: i64) -> Result<(), String> {
         self.core
             .set_sync_interval_minutes(minutes)
@@ -4312,13 +4358,16 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// `sharer` is the server's id of whom the calendar belongs to, where
+    /// someone shares it with the account.
     pub async fn change_jmap_calendars(
         &self,
         account_id: i64,
+        sharer: Option<&str>,
         change: CalendarChange,
     ) -> Result<JmapCalendars, String> {
         self.core
-            .change_jmap_calendars(account_id, change)
+            .change_jmap_calendars(account_id, sharer, change)
             .await
             .map_err(|error| error.to_string())
     }
@@ -9104,6 +9153,34 @@ mod search_pagination_adapter_tests {
             .open_row
             .expect("looked");
         assert_eq!((found.id, found.row.is_none()), (4, true));
+
+        // A search for unread mail also finds what it listed until that was
+        // read, whether or not more rows follow.
+        source
+            .core
+            .db
+            .write(|conn| {
+                conn.execute("UPDATE messages SET is_read = id IN (6, 7)", [])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        for grouping in [MailGrouping::Conversations, MailGrouping::Messages] {
+            source.set_grouping(grouping);
+            for limit in [10, 50] {
+                let look = async |query, id| {
+                    let page = refresh(query, limit, Some(id)).await;
+                    let found = page.open_row.expect("looked");
+                    (found.row.map(|row| row.id), found.read_since)
+                };
+                assert_eq!(look("is:unread", 6).await, (Some(6), true));
+                assert_eq!(look("needle is:unread", 7).await, (Some(7), true));
+                assert_eq!(look("needle is:unread", 4).await, (None, false));
+                assert_eq!(look("is:unread", 404).await, (None, false));
+            }
+            let page = refresh("is:unread", 10, Some(5)).await;
+            assert!(!page.open_row.expect("looked").read_since);
+        }
     }
 
     #[tokio::test]

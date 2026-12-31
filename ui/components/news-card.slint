@@ -1,0 +1,426 @@
+import { AppTheme, LayoutMetrics, MotionSettings, SettingsMetrics, SidebarMetrics } from "../design-system.slint";
+import { AppIcon } from "../app-icon.slint";
+import { NewsProblem, ProductNews } from "../product-news.slint";
+import { TypeScale } from "../typography.slint";
+import { CardSurface, Icons } from "../look.slint";
+import { Button } from "button.slint";
+import { IconButton, LineEdit, TextLink } from "controls.slint";
+import { PopupMenu } from "popup-menu.slint";
+
+// One message of the little list. The clear one is an unread message from
+// Flectar Mail with the marks of the app's own list, the dot, the logo and the
+// bold subject. The others are only shapes, which fade out towards the list's
+// ends.
+component ListedMessage inherits Rectangle {
+    in property <string> subject;
+    // From 0, only shapes, to 1, the message.
+    in property <float> clarity;
+    // The list's height, for the fading.
+    in property <length> room;
+    // As tall as its words need. A long subject takes a second line.
+    out property <length> needed-height: max(62px, lines.preferred-height + 24px);
+    // How long the shapes of the sender and the subject are.
+    in property <float> sender-share: 0.34;
+    in property <float> subject-share: 0.66;
+    // The shapes are gone before the message comes, so the two never mix.
+    private property <float> shapes: max(0, 1 - root.clarity / 0.3);
+    private property <float> message: max(0, (root.clarity - 0.3) / 0.7);
+    private property <length> text-x: 70px;
+    private property <length> text-width: root.width - root.text-x - 14px;
+
+    pure function shade(strength: float, place: length) -> color {
+        return AppTheme.accent.with-alpha(strength * clamp(min(root.y + place, root.room - root.y - place) / 34px, 0, 1));
+    }
+
+    if root.shapes > 0 : Rectangle {
+        opacity: root.shapes;
+        Rectangle {
+            x: 25px; y: (parent.height - self.height) / 2; width: 34px; height: 34px;
+            border-radius: self.height / 2;
+            background: @linear-gradient(180deg, root.shade(0.20, self.y) 0%, root.shade(0.20, self.y + self.height) 100%);
+        }
+        Rectangle {
+            x: root.text-x; y: parent.height / 2 - 13px; width: root.text-width * root.sender-share; height: 8px;
+            border-radius: self.height / 2;
+            background: root.shade(0.26, self.y + self.height / 2);
+        }
+        Rectangle {
+            x: root.text-x; y: parent.height / 2 + 4px; width: root.text-width * root.subject-share; height: 7px;
+            border-radius: self.height / 2;
+            background: root.shade(0.15, self.y + self.height / 2);
+        }
+    }
+    Rectangle {
+        visible: root.message > 0;
+        opacity: root.message;
+        border-radius: LayoutMetrics.container-radius;
+        border-width: 1px;
+        border-color: AppTheme.control-edge;
+        background: AppTheme.popover-bg;
+        drop-shadow-blur: 14px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: AppTheme.popover-shadow;
+
+        Rectangle { x: 10px; y: lines.y + (sender.height - self.height) / 2; width: 8px; height: 8px; border-radius: self.height / 2; background: AppTheme.accent; }
+        Image { x: 25px; y: (parent.height - self.height) / 2; width: 34px; height: 34px; source: AppIcon.logo(AppIcon.variant); image-fit: contain; accessible-role: none; }
+        lines := VerticalLayout {
+            x: root.text-x;
+            y: (parent.height - self.height) / 2;
+            width: root.text-width;
+            height: self.preferred-height;
+            spacing: 2px;
+            sender := Text { text: @tr("Flectar Mail"); color: AppTheme.title; font-size: TypeScale.body; font-weight: 700; overflow: elide; accessible-role: none; }
+            Text { text: root.subject; color: AppTheme.body; font-size: TypeScale.caption; font-weight: 600; wrap: word-wrap; accessible-role: none; }
+        }
+    }
+}
+
+// The news as it will arrive, an unread message among others. Once an address
+// was given the list moves down by one, as it does for new mail, to the message
+// that asks to confirm the address.
+component NewsInTheInbox inherits Rectangle {
+    in property <bool> asked;
+    // The words follow under the list, so the message stands close to them and
+    // the others show above it.
+    in property <bool> over-words;
+    private property <float> moved: root.asked ? 1 : 0;
+    animate moved { duration: 420ms; easing: spring(0.12); enabled: MotionSettings.movement; }
+    private property <length> side: root.width < 280px ? 14px : 24px;
+    private property <length> row-height: max(news.needed-height, confirmation.needed-height);
+    private property <length> pitch: root.row-height + 4px;
+    private property <length> middle: root.over-words ? root.height - root.row-height - 18px : (root.height - root.row-height) / 2;
+
+    pure function clearness(place: float) -> float {
+        return max(0, 1 - abs(place));
+    }
+
+    Rectangle {
+        clip: true;
+        ListedMessage { x: root.side; y: root.middle + (root.moved - 2) * root.pitch; width: parent.width - 2 * root.side; height: root.row-height; room: parent.height; sender-share: 0.30; subject-share: 0.56; }
+        confirmation := ListedMessage { x: root.side; y: root.middle + (root.moved - 1) * root.pitch; width: parent.width - 2 * root.side; height: root.row-height; room: parent.height; clarity: root.clearness(root.moved - 1); subject: @tr("Confirm your address"); sender-share: 0.38; subject-share: 0.70; }
+        news := ListedMessage { x: root.side; y: root.middle + root.moved * root.pitch; width: parent.width - 2 * root.side; height: root.row-height; room: parent.height; clarity: root.clearness(root.moved); subject: @tr("See what's new"); }
+        ListedMessage { x: root.side; y: root.middle + (root.moved + 1) * root.pitch; width: parent.width - 2 * root.side; height: root.row-height; room: parent.height; sender-share: 0.28; subject-share: 0.60; }
+    }
+}
+
+// The address, typed or chosen among those of the accounts.
+component NewsAddressField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> problem;
+    callback accepted();
+    private property <bool> has-choice: ProductNews.own-addresses.length > 1;
+    private property <bool> refused: ProductNews.problem == NewsProblem.address;
+
+    forward-focus: field;
+    changed refused => { if root.refused { field.focus(); } }
+
+    field := LineEdit {
+        width: parent.width;
+        height: parent.height;
+        text <=> root.text;
+        input-label: @tr("Email address");
+        input-description: root.problem;
+        placeholder-text: @tr("Email address");
+        takes-words: false;
+        enabled: !ProductNews.sending;
+        invalid: root.refused;
+        trailing-content-width: root.has-choice ? parent.height : 0px;
+        edited => { ProductNews.edited(); }
+        accepted => { root.accepted(); }
+    }
+    if root.has-choice : IconButton {
+        x: parent.width - self.width;
+        width: parent.height;
+        height: parent.height;
+        icon: Icons.chevron-down;
+        icon-size: LayoutMetrics.small-icon-size;
+        icon-color: AppTheme.secondary;
+        interactive: !ProductNews.sending;
+        tooltip-text: @tr("Choose one of your addresses");
+        opens-menu: true;
+        clicked => {
+            choices.open-below(root.absolute-position.x, root.absolute-position.y, root.width, root.height, self.focus-visible);
+        }
+    }
+    choices := PopupMenu {
+        label: @tr("Email address");
+        model-titles: ProductNews.own-addresses;
+        min-menu-width: root.width;
+        activated(id, index) => {
+            root.text = ProductNews.own-addresses[index];
+            ProductNews.edited();
+        }
+    }
+}
+
+// A small line under the buttons, with a link after it, or under it where one
+// line doesn't hold both.
+component NewsNote inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <color> ink;
+    in property <string> link;
+    // How far above and under the link a finger still presses it.
+    in property <length> link-reach;
+    // Screen readers read it out when it changes.
+    in property <bool> alert;
+    callback link-clicked();
+    private property <length> text-x: 20px;
+    private property <length> line-height: max(24px, one-line.preferred-height);
+    private property <length> line-top: (root.line-height - one-line.preferred-height) / 2;
+    private property <bool> link-below: root.link != ""
+        && root.text-x + one-line.preferred-width + 4px + policy.width > root.width;
+    // A line, or more for a link that is wider than the card.
+    private property <length> link-height: policy.width < policy.most-width ? root.line-height
+        : max(root.line-height, policy.label-height);
+
+    height: words.height + 2 * root.line-top + (root.link-below ? root.link-height - 2px : 0px);
+
+    one-line := Text { visible: false; text: root.text; font-size: TypeScale.caption; accessible-role: none; }
+    Image {
+        x: 0px;
+        y: root.line-top + (one-line.preferred-height - self.height) / 2;
+        width: 14px;
+        height: 14px;
+        source: root.icon;
+        colorize: root.ink;
+        image-fit: contain;
+        accessible-role: none;
+    }
+    words := Text {
+        x: root.text-x;
+        y: root.line-top;
+        width: root.width - self.x;
+        height: self.preferred-height;
+        text: root.text;
+        color: root.ink;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+        accessible-live-region: root.alert ? polite : off;
+    }
+    policy := TextLink {
+        visible: root.link != "";
+        x: root.link-below ? root.text-x - self.words-x : root.text-x + one-line.preferred-width + 4px;
+        y: (root.link-below ? parent.height - root.link-height : 0px) - root.link-reach;
+        most-width: root.width - root.text-x + self.words-x;
+        height: root.link-height + 2 * root.link-reach;
+        text: root.link;
+        clicked => { root.link-clicked(); }
+    }
+}
+
+component NewsTitle inherits Text {
+    color: SettingsMetrics.accent-headings ? AppTheme.accent-text : AppTheme.heading;
+    font-size: TypeScale.subtitle;
+    font-weight: SettingsMetrics.card-title-weight;
+    letter-spacing: SettingsMetrics.card-title-tracking;
+    wrap: word-wrap;
+}
+
+// Offers news about Flectar Mail by email, then shows what to look for in the
+// inbox, and from the next start on says in a line where the news goes.
+export component NewsCard inherits CardSurface {
+    // The window has its narrow layout, where a finger presses what is here.
+    in property <bool> compact;
+    callback open-privacy-policy();
+
+    private property <bool> asked: ProductNews.address != "";
+    private property <bool> settled: root.asked && !ProductNews.just-asked;
+    // The list stands beside the words where there is room for both at this
+    // text size, else over them.
+    private property <bool> beside: root.width >= max(620px, 50rem);
+    // On a phone every button is as wide as the words.
+    private property <bool> phone: root.width < 480px;
+    // What an address of the usual length needs beside a button.
+    private property <length> address-room: 15rem;
+    private property <length> list-width: root.beside ? clamp(root.width * 0.36, 246px, 330px) : root.width - 2px;
+    private property <length> list-height: max(126px, 76px + 4.1rem);
+    private property <length> inner-radius: LayoutMetrics.container-radius - 1px;
+    // Where the ground of the list begins. The software renderer rounds a fade
+    // from a see-through color into faint stripes on a dark card, so it starts
+    // from the card's own color where that is a solid one.
+    private property <color> ground: SidebarMetrics.see-through ? AppTheme.accent-pale.with-alpha(0) : root.fill;
+    private property <length> control-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+    private property <string> typed: ProductNews.own-addresses.length > 0 ? ProductNews.own-addresses[0] : "";
+    private property <string> problem: ProductNews.problem == NewsProblem.address
+        ? @tr("Enter an email address such as {}", "name@example.com")
+        : ProductNews.problem == NewsProblem.unreachable
+        ? @tr("flectar.com couldn't be reached. Try again in a moment.") : "";
+
+    // The keyboard pressed a button that goes away with the form or comes with
+    // it, so the focus goes on to what takes its place.
+    private property <bool> hands-on: false;
+
+    // A phone's button wraps a label that is longer than the button.
+    pure function button-height(label-height: length) -> length {
+        return root.phone ? max(root.control-height, label-height + 8px) : root.control-height;
+    }
+    function subscribe(by-keyboard: bool) {
+        root.hands-on = by-keyboard;
+        ProductNews.subscribe(root.typed);
+    }
+    function use-another(by-keyboard: bool) {
+        root.hands-on = by-keyboard;
+        ProductNews.use-another();
+    }
+
+    border-radius: LayoutMetrics.container-radius;
+    vertical-stretch: 0;
+    height: root.settled ? settled-row.height + 40px : words.y + words.height + 16px;
+
+    if !root.settled : NewsInTheInbox {
+        x: root.beside ? root.width - self.width - 1px : 1px;
+        y: 1px;
+        width: root.list-width;
+        height: root.beside ? root.height - 2px : root.list-height;
+        asked: root.asked;
+        over-words: !root.beside;
+        border-top-left-radius: root.beside ? 0px : root.inner-radius;
+        border-top-right-radius: root.inner-radius;
+        border-bottom-right-radius: root.beside ? root.inner-radius : 0px;
+        background: root.beside
+            ? @linear-gradient(90deg, root.ground 0%, AppTheme.accent-pale 42%)
+            : @linear-gradient(180deg, AppTheme.accent-pale 50%, root.ground 100%);
+    }
+
+    words := VerticalLayout {
+        visible: !root.settled;
+        x: 20px;
+        y: root.beside ? 20px : root.list-height + 12px;
+        width: root.width - 40px - (root.beside ? root.list-width + 4px : 0px);
+        height: self.preferred-height;
+
+        NewsTitle { text: root.asked ? @tr("Check your inbox") : @tr("News in your inbox"); }
+        Rectangle { height: 4px; }
+        Text {
+            text: root.asked
+                ? @tr("A link is on its way to {}. Open it to start getting the news.", ProductNews.address)
+                : @tr("New features and releases. No account needed.");
+            color: AppTheme.secondary;
+            font-size: TypeScale.secondary;
+            wrap: word-wrap;
+            accessible-live-region: root.asked ? polite : off;
+        }
+        Rectangle { height: 16px; }
+        if !root.asked : Rectangle {
+            private property <length> button-width: max(100px, subscribe-button.content-width);
+            private property <length> row-height: root.button-height(subscribe-button.label-height);
+            private property <bool> in-line: !root.phone && self.width - self.button-width - 8px >= root.address-room;
+            height: self.in-line ? self.row-height : 2 * self.row-height + 10px;
+            init => {
+                if root.hands-on {
+                    root.hands-on = false;
+                    address-field.focus();
+                }
+            }
+            address-field := NewsAddressField {
+                x: 0px;
+                y: 0px;
+                width: parent.in-line ? parent.width - parent.button-width - 8px : parent.width;
+                height: parent.row-height;
+                text <=> root.typed;
+                problem: root.problem;
+                accepted => { root.subscribe(true); }
+            }
+            subscribe-button := Button {
+                x: parent.width - self.width;
+                y: parent.height - self.height;
+                width: parent.in-line ? parent.button-width : parent.width;
+                height: parent.row-height;
+                wrap-label: root.phone;
+                text: ProductNews.sending ? @tr("Sending…") : @tr("news by email" => "Subscribe");
+                primary: true;
+                enabled: !ProductNews.sending;
+                clicked => { root.subscribe(self.focus-visible); }
+            }
+        }
+        if root.asked : Rectangle {
+            private property <length> inbox-width: max(100px, inbox-button.content-width);
+            private property <length> another-width: max(100px, another-button.content-width);
+            private property <bool> in-line: !root.phone && self.inbox-width + 8px + self.another-width <= self.width;
+            height: another-button.y + another-button.height;
+            init => {
+                if root.hands-on {
+                    root.hands-on = false;
+                    if ProductNews.inbox-here { inbox-button.focus(); } else { another-button.focus(); }
+                }
+            }
+            inbox-button := Button {
+                visible: ProductNews.inbox-here;
+                x: 0px;
+                y: 0px;
+                width: root.phone ? parent.width : parent.inbox-width;
+                height: root.button-height(self.label-height);
+                wrap-label: root.phone;
+                text: @tr("Go to inbox");
+                primary: true;
+                clicked => { ProductNews.open-inbox(); }
+            }
+            another-button := Button {
+                x: parent.in-line && ProductNews.inbox-here ? parent.inbox-width + 8px : 0px;
+                y: !parent.in-line && ProductNews.inbox-here ? inbox-button.height + 10px : 0px;
+                width: root.phone ? parent.width : parent.another-width;
+                height: root.button-height(self.label-height);
+                wrap-label: root.phone;
+                text: @tr("Use another address");
+                clicked => { root.use-another(self.focus-visible); }
+            }
+        }
+        Rectangle { height: max(8px, note.link-reach); }
+        note := NewsNote {
+            icon: root.problem != "" ? Icons.alert-circle : root.asked ? Icons.info : Icons.lock;
+            ink: root.problem != "" ? AppTheme.destructive-text : AppTheme.muted;
+            alert: root.problem != "";
+            text: root.problem != "" ? root.problem
+                : root.asked ? @tr("Nothing there yet? Look in the spam folder too.")
+                : @tr("Only this address is sent. Unsubscribe any time.");
+            link: root.asked || root.problem != "" ? "" : @tr("Privacy policy");
+            link-reach: root.compact ? 10px : 0px;
+            link-clicked => { root.open-privacy-policy(); }
+        }
+    }
+
+    settled-row := Rectangle {
+        visible: root.settled;
+        private property <length> button-width: max(100px, settled-button.content-width);
+        private property <bool> in-line: !root.phone && self.width - settled-words.x - 20px - self.button-width >= root.address-room;
+        private property <length> top-height: max(40px, settled-words.height, self.in-line ? settled-button.height : 0px);
+        x: 20px;
+        y: 20px;
+        width: parent.width - 40px;
+        height: self.top-height + (self.in-line ? 0px : 14px + settled-button.height);
+
+        Rectangle {
+            x: 0px;
+            y: (parent.top-height - self.height) / 2;
+            width: 40px;
+            height: 40px;
+            border-radius: LayoutMetrics.corner-radius;
+            background: AppTheme.accent-pale;
+            Image { width: 20px; height: 20px; source: Icons.mail-check; colorize: AppTheme.accent; image-fit: contain; accessible-role: none; }
+        }
+        settled-words := VerticalLayout {
+            x: 54px;
+            y: (parent.top-height - self.height) / 2;
+            width: parent.width - self.x - (parent.in-line ? parent.button-width + 20px : 0px);
+            height: self.preferred-height;
+            spacing: 2px;
+            NewsTitle { text: @tr("News in your inbox"); }
+            Text {
+                text: @tr("It goes to {} once you've opened the link sent there.", ProductNews.address);
+                color: AppTheme.secondary;
+                font-size: TypeScale.secondary;
+                wrap: word-wrap;
+            }
+        }
+        settled-button := Button {
+            x: root.phone ? 0px : parent.in-line ? parent.width - self.width : settled-words.x;
+            y: parent.in-line ? (parent.height - self.height) / 2 : parent.height - self.height;
+            width: root.phone ? parent.width : parent.button-width;
+            height: root.button-height(self.label-height);
+            wrap-label: root.phone;
+            text: @tr("Use another address");
+            clicked => { root.use-another(self.focus-visible); }
+        }
+    }
+}
