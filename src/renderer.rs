@@ -3067,7 +3067,7 @@ fn prepare_email_html_at_with_font_ctx(
 ) -> Result<PreparedEmail, String> {
     let started = render_timings_enabled().then(Instant::now);
     let net_provider = net_provider
-        .map(|provider| crate::remote::with_embedded_pictures(provider, html.pictures()));
+        .map(|provider| crate::remote::with_embedded_pictures(provider, ledger, html.pictures()));
     let (html, notice) = html.bounded();
     let html = html_parser_input(&html);
     struct PreparationAbort(Option<blitz_traits::net::AbortController>);

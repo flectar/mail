@@ -2325,17 +2325,78 @@ fn a_message_with_blocked_images_is_laid_out_once() {
 
 #[test]
 fn a_picture_in_the_message_is_decoded_once_and_shows_wherever_it_is_named() {
-    picture_shows_wherever_it_is_named(false);
+    picture_shows_wherever_it_is_named(Kept::Page);
 }
 
 #[test]
 fn a_picture_in_a_file_is_read_once_and_shows_wherever_the_message_names_it() {
-    picture_shows_wherever_it_is_named(true);
+    picture_shows_wherever_it_is_named(Kept::File);
 }
 
-fn picture_shows_wherever_it_is_named(in_file: bool) {
+#[test]
+fn a_picture_that_is_still_coming_shows_once_it_is_here() {
+    picture_shows_wherever_it_is_named(Kept::Coming);
+}
+
+/// The download goes on only while something waits for it.
+#[test]
+fn a_message_that_goes_waits_for_no_picture() {
+    use crate::email_document::pictures::PictureFile;
+    use flectar_mail_core::pictures::{Arrival, Outcome};
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = rt.enter();
+    let mut r = GpuEmailRenderer::default();
+    let provider =
+        crate::remote::email_image_provider_tracked(Arc::new(|_| {}), false, r.resources.clone())
+            .unwrap();
+    let outcome = tokio::sync::watch::Sender::<Outcome>::new(None);
+    let address = "data:image/png;picture=1-2,";
+    let file = PictureFile {
+        path: Default::default(),
+        len: 1,
+        address_len: 2,
+        coming: Some(crate::remote::once_here(Arrival::of(&outcome))),
+    };
+    let html = format!("<img src='{address}'>");
+    let files = std::collections::HashMap::from([(address.to_owned(), file)]);
+    let files = Arc::new(files);
+    let email = prepare_email_html_at_with_font_ctx(
+        &ScannedHtml::with_files(html.as_str().into(), html.len(), files),
+        Some(provider),
+        Some(&r.resources),
+        initial_layout_size(),
+        build_email_font_ctx(),
+        EmailAppearance::default(),
+        &Repeated::default(),
+    );
+    r.set_email(email.unwrap());
+    let left = std::time::Duration::from_millis(300);
+    let left = || rt.block_on(async { tokio::time::timeout(left, outcome.closed()).await });
+    assert!(left().is_err(), "nothing waits for it");
+    r.clear();
+    assert!(left().is_ok(), "something still waits for it");
+}
+
+/// Where a message has its picture.
+#[derive(Clone, Copy, PartialEq)]
+enum Kept {
+    Page,
+    File,
+    /// In a file, which isn't here when the message is laid out.
+    Coming,
+}
+
+fn picture_shows_wherever_it_is_named(kept: Kept) {
     use crate::email_document::pictures::PictureFile;
     use base64::Engine as _;
+    use flectar_mail_core::pictures::{Arrival, Arrived};
+
+    let in_file = kept != Kept::Page;
 
     const SIDE: u32 = 40;
     let picture = image::RgbImage::from_fn(SIDE, SIDE, |x, y| {
@@ -2349,12 +2410,25 @@ fn picture_shows_wherever_it_is_named(in_file: bool) {
     let data = base64::engine::general_purpose::STANDARD.encode(&png);
     let whole = format!("data:image/png;base64,{data}");
     let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("picture");
+    std::fs::write(&path, &png).unwrap();
+    let outcome = tokio::sync::watch::Sender::new(None);
     let file = PictureFile {
-        path: folder.path().join("picture"),
+        path: path.clone(),
         len: png.len(),
         address_len: whole.len(),
+        coming: None,
     };
-    std::fs::write(&file.path, &png).unwrap();
+    let file = match kept {
+        // Its message says another length.
+        Kept::Coming => PictureFile {
+            path: Default::default(),
+            len: 1,
+            coming: Some(crate::remote::once_here(Arrival::of(&outcome))),
+            ..file
+        },
+        _ => file,
+    };
     let address = match in_file {
         true => "data:image/png;picture=1-2,".to_owned(),
         false => whole,
@@ -2388,9 +2462,25 @@ fn picture_shows_wherever_it_is_named(in_file: bool) {
         false => ScannedHtml::new(&html),
     };
     let look = EmailAppearance::default();
-    let email = prepare_email_html_at(&html, Some(provider), initial_layout_size(), look);
+    let email = prepare_email_html_at_with_font_ctx(
+        &html,
+        Some(provider),
+        Some(&r.resources),
+        initial_layout_size(),
+        build_email_font_ctx(),
+        look,
+        &Repeated::default(),
+    );
     r.set_email(email.unwrap());
     let states = || -> Vec<_> { r.resources.lock().unwrap().values().copied().collect() };
+    if kept == Kept::Coming {
+        assert_eq!(states(), [crate::remote::ResourceState::Loading]);
+        outcome.send_replace(Some(Some(Arrived {
+            path,
+            len: png.len(),
+            mime_type: "image/png".into(),
+        })));
+    }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while states() != [crate::remote::ResourceState::Ready] {
         assert!(std::time::Instant::now() < deadline, "{:?}", states());

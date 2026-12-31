@@ -11,6 +11,7 @@ use std::{
     hash::{BuildHasher, RandomState},
     ops::Range,
     path::PathBuf,
+    pin::Pin,
     sync::{Arc, LazyLock},
 };
 
@@ -32,14 +33,23 @@ fn random() -> u64 {
     RandomState::new().hash_one(0)
 }
 
+/// Where a picture is once it's here, and how many bytes it has. None for one
+/// that can't be had.
+pub(crate) type Arrival = Pin<Box<dyn Future<Output = Option<(PathBuf, usize)>> + Send>>;
+
+/// Waits for a picture that isn't here yet, any number of times.
+pub(crate) type Coming = Arc<dyn Fn() -> Arrival + Send + Sync>;
+
 /// A picture that a page has a short address for from the start.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub(crate) struct PictureFile {
     pub(crate) path: PathBuf,
     /// How many bytes the file has. One with another length isn't it any more.
     pub(crate) len: usize,
     /// How long the address is that holds the picture itself.
     pub(crate) address_len: usize,
+    /// For one that isn't here yet, which has no path.
+    pub(crate) coming: Option<Coming>,
 }
 
 /// Such pictures by their addresses in the page.
@@ -332,6 +342,7 @@ mod tests {
                 path: "picture".into(),
                 len: 9,
                 address_len,
+                coming: None,
             };
             Arc::new(HashMap::from([(file.to_owned(), picture)]))
         };

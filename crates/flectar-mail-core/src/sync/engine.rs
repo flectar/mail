@@ -355,6 +355,8 @@ pub struct AccountHandle {
     /// attachment is waited for. Unset where the account's worker ends a
     /// download by itself when the server is silent, see [`ends_by_itself`].
     attachment_timeout: Option<std::time::Duration>,
+    /// See [`Self::attachments_at_once`].
+    attachments_at_once: usize,
     /// IMAP, JMAP and Exchange accounts: folders opened that the account's
     /// sync leaves out, which its next pass checks (#253).
     folder_checks: Option<FolderChecks>,
@@ -594,6 +596,11 @@ impl AccountHandle {
             .map_err(CoreError::Other)
     }
 
+    /// How many attachments this is asked for before the first came.
+    pub(crate) fn attachments_at_once(&self) -> usize {
+        self.attachments_at_once
+    }
+
     /// The file of attachment `attachment_id`, from a message of
     /// `message_size` bytes, all of which may have to come for it. It's
     /// waited for as long as its data comes, or on IMAP and Gmail, whose
@@ -645,6 +652,7 @@ impl AccountHandle {
             restore_tx: None,
             settings_tx: None,
             attachment_timeout: Some(crate::net::timeouts::STANDARD),
+            attachments_at_once: ATTACHMENTS_AHEAD,
             folder_checks: Some(FolderChecks::default()),
             contacts_tx: None,
             tasks: Default::default(),
@@ -730,6 +738,7 @@ mod account_handle_tests {
             restore_tx: None,
             settings_tx: Some(settings_tx),
             attachment_timeout: Some(crate::net::timeouts::STANDARD),
+            attachments_at_once: ATTACHMENTS_AHEAD,
             folder_checks: None,
             contacts_tx: None,
             tasks: Default::default(),
@@ -905,6 +914,12 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
     // timeout says (#252).
     let server_timeout = config.settings.connection.server_timeout();
     let attachment_timeout = (!ends_by_itself(config.mail_protocol)).then_some(server_timeout);
+    // Only IMAP's reader asks for several at once, and has a mail that is
+    // opened go before those that wait.
+    let attachments_at_once = match config.mail_protocol {
+        MailProtocol::Imap => ATTACHMENTS_AHEAD,
+        _ => 1,
+    };
     let folder_checks = matches!(
         config.mail_protocol,
         MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph
@@ -1063,6 +1078,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
         restore_tx,
         settings_tx: Some(settings_tx),
         attachment_timeout,
+        attachments_at_once,
         folder_checks,
         contacts_tx,
         tasks: Arc::new(std::sync::Mutex::new(joins)),
@@ -1082,6 +1098,7 @@ pub fn spawn_local(ctx: SyncCtx, account_id: i64) -> AccountHandle {
         restore_tx: None,
         settings_tx: None,
         attachment_timeout: Some(crate::net::timeouts::STANDARD),
+        attachments_at_once: 1,
         folder_checks: None,
         contacts_tx: None,
         tasks: Arc::new(std::sync::Mutex::new(vec![join])),
@@ -1225,6 +1242,7 @@ async fn run_body_fetcher(
     let account_id = config.id;
     let mut session: Option<Session> = None;
     let mut deferred = std::collections::VecDeque::new();
+    let mut speed = None;
     // Not the account's turn, which can be half a minute later: people open
     // mail right after waking.
     let mut returned = ctx.pace.network_returned();
@@ -1238,49 +1256,59 @@ async fn run_body_fetcher(
         };
         // A connection from before the network came back may be dead, which
         // the reader would only see after a long wait.
-        if returned.take()
-            && let Some(open) = session.as_mut()
-            && imap::answers(open).await.is_err()
-        {
-            session = None;
+        if returned.take() {
+            speed = None;
+            if let Some(open) = session.as_mut()
+                && imap::answers(open).await.is_err()
+            {
+                session = None;
+            }
         }
         let first = match command {
             PriorityFetchCmd::Attachment {
                 attachment_id,
                 complete,
             } => {
-                let mut result = Err(CoreError::Other("attachment fetch did not run".into()));
-                for _ in 0..2 {
+                let first = WantedAttachment {
+                    id: attachment_id,
+                    complete,
+                    failed: false,
+                };
+                let mut wanted = std::collections::VecDeque::from([first]);
+                while !wanted.is_empty() {
                     if session.is_none() {
                         match connect(&ctx, &config).await {
                             Ok(value) => session = Some(value),
                             Err(error) => {
                                 note_limit(&ctx, account_id, &error);
-                                result = Err(error);
+                                for wanted in wanted.drain(..) {
+                                    let _ = wanted.complete.send(Err(error.to_string()));
+                                }
                                 break;
                             }
                         }
                     }
-                    let Some(active_session) = session.as_mut() else {
-                        result = Err(CoreError::Other(
-                            "attachment fetch lost its IMAP session".into(),
-                        ));
-                        break;
-                    };
-                    match fetch_attachment(&ctx, active_session, attachment_id).await {
-                        Ok(fetched) => {
-                            result = Ok(fetched);
-                            break;
-                        }
-                        Err(error) => {
-                            result = Err(error);
+                    let Some(open) = session.as_mut() else { break };
+                    match fetch_attachments(
+                        &ctx,
+                        open,
+                        &mut speed,
+                        &mut wanted,
+                        &mut rx,
+                        &mut deferred,
+                    )
+                    .await
+                    {
+                        AfterAttachments::Usable => {}
+                        AfterAttachments::Failed => {
                             if let Some(value) = session.take() {
                                 imap::logout(value).await;
                             }
                         }
+                        // A goodbye would come after all of those answers.
+                        AfterAttachments::Unread => drop(session.take()),
                     }
                 }
-                let _ = complete.send(result.map_err(|error| error.to_string()));
                 continue;
             }
             PriorityFetchCmd::Search {
@@ -1410,22 +1438,228 @@ async fn run_body_fetcher(
     }
 }
 
-async fn fetch_attachment(
+/// How many attachments the reader's connection is asked for before the first
+/// of them is here, at most, so that a far server is waited for once and not
+/// for each. Their answers are in memory one at a time.
+const ATTACHMENTS_AHEAD: usize = 4;
+
+/// Whether another attachment of `size` bytes is asked for while `open` bytes
+/// are still to come over a line that brought `speed` bytes a second. A mail
+/// that somebody opens waits for them all, so beyond one attachment that is
+/// only what comes within half a second. Until a first one told the speed,
+/// they are asked for one by one.
+fn fits_ahead(open: u64, size: u64, speed: Option<f64>) -> bool {
+    speed.is_some_and(|speed| (open + size) as f64 <= speed / 2.0)
+}
+
+/// An attachment somebody waits for.
+struct WantedAttachment {
+    id: i64,
+    complete: oneshot::Sender<std::result::Result<FetchedAttachment, String>>,
+    /// Whether it failed before. It's asked for twice.
+    failed: bool,
+}
+
+impl WantedAttachment {
+    /// Puts it back to be asked for again, or says that it failed.
+    fn fail(mut self, error: CoreError, wanted: &mut std::collections::VecDeque<Self>) {
+        if self.failed {
+            let _ = self.complete.send(Err(error.to_string()));
+        } else {
+            self.failed = true;
+            wanted.push_front(self);
+        }
+    }
+}
+
+/// The connection after [`fetch_attachments`].
+enum AfterAttachments {
+    Usable,
+    /// One failed on it.
+    Failed,
+    /// One failed on it, and answers for others are still to come.
+    Unread,
+}
+
+/// Downloads the attachments `wanted`, and those that come next in `deferred`
+/// and `rx`, several at once where [`fits_ahead`] says so. A mail opened in
+/// the meantime comes before those not asked for yet, which then go back to
+/// `deferred`. Unless the connection is usable afterwards, `wanted` holds
+/// those to ask another one for. `speed` is what the line last brought, in
+/// bytes a second.
+async fn fetch_attachments(
     ctx: &SyncCtx,
     session: &mut Session,
+    speed: &mut Option<f64>,
+    wanted: &mut std::collections::VecDeque<WantedAttachment>,
+    rx: &mut mpsc::Receiver<PriorityFetchCmd>,
+    deferred: &mut std::collections::VecDeque<PriorityFetchCmd>,
+) -> AfterAttachments {
+    let mut asked = std::collections::VecDeque::<(WantedAttachment, AskedAttachment)>::new();
+    let mut selected = None;
+    // Since when answers come without a pause, and how much came.
+    let mut since = tokio::time::Instant::now();
+    let mut came = 0;
+    loop {
+        while matches!(
+            deferred.front(),
+            None | Some(PriorityFetchCmd::Attachment { .. })
+        ) {
+            match deferred.pop_front().or_else(|| rx.try_recv().ok()) {
+                Some(PriorityFetchCmd::Attachment {
+                    attachment_id,
+                    complete,
+                }) => wanted.push_back(WantedAttachment {
+                    id: attachment_id,
+                    complete,
+                    failed: false,
+                }),
+                Some(other) => deferred.push_front(other),
+                None => break,
+            }
+        }
+        let opened = matches!(deferred.front(), Some(PriorityFetchCmd::Body(_)));
+        while !opened
+            && asked.len() < ATTACHMENTS_AHEAD
+            && let Some(next) = wanted.pop_front()
+        {
+            // Nobody waits for it any more.
+            if next.complete.is_closed() {
+                continue;
+            }
+            let idle = asked.is_empty();
+            let open: u64 = asked.iter().map(|(_, answer)| answer.size).sum();
+            let ahead = |size| fits_ahead(open, size, *speed);
+            let ahead = (!idle).then_some(&ahead as &(dyn Fn(u64) -> bool + Sync));
+            let asking = tokio::time::Instant::now();
+            match ask_attachment(ctx, session, &mut selected, ahead, next.id).await {
+                Ok(Some(answer)) => {
+                    if idle {
+                        (since, came) = (asking, 0);
+                    }
+                    asked.push_back((next, answer));
+                }
+                Err(error) if idle => {
+                    next.fail(error, wanted);
+                    return AfterAttachments::Failed;
+                }
+                // Once those underway are here.
+                Ok(None) | Err(_) => {
+                    wanted.push_front(next);
+                    break;
+                }
+            }
+        }
+        if asked.is_empty() {
+            if opened && let Some(body) = deferred.pop_front() {
+                for next in wanted.drain(..).rev() {
+                    deferred.push_front(PriorityFetchCmd::Attachment {
+                        attachment_id: next.id,
+                        complete: next.complete,
+                    });
+                }
+                deferred.push_front(body);
+            }
+            return AfterAttachments::Usable;
+        }
+        let answers = asked.iter_mut().map(|(_, answer)| answer).collect();
+        let (at, ended) = read_attachment(session, answers).await;
+        let Some((done, answer)) = asked.remove(at) else {
+            return AfterAttachments::Unread;
+        };
+        match ended.and_then(|()| answer.came()) {
+            Ok((fetched, bytes)) => {
+                came += bytes;
+                *speed = Some(came as f64 / since.elapsed().as_secs_f64().max(0.001));
+                let _ = done.complete.send(Ok(fetched));
+            }
+            Err(error) => {
+                let unread = !asked.is_empty();
+                for (next, _) in asked.into_iter().rev() {
+                    wanted.push_front(next);
+                }
+                done.fail(error, wanted);
+                return if unread {
+                    AfterAttachments::Unread
+                } else {
+                    AfterAttachments::Failed
+                };
+            }
+        }
+    }
+}
+
+/// An attachment the server was asked for.
+struct AskedAttachment {
+    /// With the attachment and how many bytes came for it, once they did.
+    section: imap::AskedSection<(Result<FetchedAttachment>, u64)>,
+    /// The section's number, for a message about it.
+    name: String,
+    /// How large the server says it is.
+    size: u64,
+    /// Where its file goes.
+    dir: std::path::PathBuf,
+}
+
+impl AskedAttachment {
+    /// The attachment, and how many bytes came for it.
+    fn came(self) -> Result<(FetchedAttachment, u64)> {
+        let (fetched, bytes) = self
+            .section
+            .found
+            .ok_or_else(|| CoreError::NotFound(format!("attachment section {}", self.name)))?;
+        Ok((fetched?, bytes))
+    }
+}
+
+/// Reads until one of `asked` is complete, and returns which one that is and
+/// how it ended.
+async fn read_attachment(
+    session: &mut Session,
+    asked: Vec<&mut AskedAttachment>,
+) -> (usize, Result<()>) {
+    let parts = asked.into_iter().map(|one| (&one.dir, &mut one.section));
+    let (dirs, mut sections): (Vec<_>, Vec<_>) = parts.unzip();
+    imap::read_asked_sections(session, &mut sections, |at, header, body| {
+        let decode = || FetchedAttachment::decode(dirs[at], header, body);
+        (crate::waiting::blocking(decode), body.len() as u64)
+    })
+    .await
+}
+
+/// Asks for attachment `attachment_id`, choosing its folder unless it's the
+/// `selected` one. While others are underway, `ahead` says whether one of that
+/// size is asked for as well. None is when it isn't, or when choosing the
+/// folder or finding the attachment takes a question of its own.
+async fn ask_attachment(
+    ctx: &SyncCtx,
+    session: &mut Session,
+    selected: &mut Option<i64>,
+    ahead: Option<&(dyn Fn(u64) -> bool + Sync)>,
     attachment_id: i64,
-) -> Result<FetchedAttachment> {
-    let (message_id, section) = ctx
+) -> Result<Option<AskedAttachment>> {
+    let idle = ahead.is_none();
+    let (message_id, section, size) = ctx
         .db
         .read(move |conn| {
             conn.query_row(
-                "SELECT message_id, imap_section FROM attachments WHERE id = ?1",
+                "SELECT message_id, imap_section, size FROM attachments WHERE id = ?1",
                 rusqlite::params![attachment_id],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                    ))
+                },
             )
             .map_err(Into::into)
         })
         .await?;
+    let size = size.map_or(u64::MAX / 4, |size| size.max(0) as u64);
+    if ahead.is_some_and(|ahead| !ahead(size)) {
+        return Ok(None);
+    }
     let section = section.ok_or_else(|| CoreError::NotFound("attachment IMAP section".into()))?;
     let message = ctx
         .db
@@ -1436,12 +1670,19 @@ async fn fetch_attachment(
         .folder_id
         .zip(message.uid)
         .ok_or_else(|| CoreError::NotFound("remote attachment location".into()))?;
-    let folder = ctx
-        .db
-        .read(move |conn| repo::folders::get(conn, folder_id))
-        .await?
-        .ok_or_else(|| CoreError::NotFound(format!("folder {folder_id}")))?;
-    select_folder_for_remote_read(ctx, session, &folder).await?;
+    if *selected != Some(folder_id) {
+        if !idle {
+            return Ok(None);
+        }
+        let folder = ctx
+            .db
+            .read(move |conn| repo::folders::get(conn, folder_id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound(format!("folder {folder_id}")))?;
+        *selected = None;
+        select_folder_for_remote_read(ctx, session, &folder).await?;
+        *selected = Some(folder_id);
+    }
     if !remote_location_is_current(ctx, message_id, folder_id, uid).await? {
         return Err(CoreError::NotFound(
             "remote attachment location changed while fetching".into(),
@@ -1449,7 +1690,8 @@ async fn fetch_attachment(
     }
     let uid =
         u32::try_from(uid).map_err(|_| CoreError::NotFound("remote attachment location".into()))?;
-    let part = attachment_location(ctx, session, message_id, folder_id, uid, section).await?;
+    let part = attachment_location(ctx, session, idle, message_id, folder_id, uid, section).await?;
+    let Some(part) = part else { return Ok(None) };
     let dir = crate::attachment_cache_dir(
         &ctx.db,
         &ctx.paths,
@@ -1458,25 +1700,29 @@ async fn fetch_attachment(
         attachment_id,
     )
     .await?;
-    imap::fetch_attachment_section(session, uid, &part, |header, body| {
-        crate::waiting::blocking(|| FetchedAttachment::decode(&dir, header, body))
-    })
-    .await?
-    .ok_or_else(|| CoreError::NotFound(format!("attachment section {}", part.section)))?
+    let section = imap::AskedSection::ask(session, uid, &part).await?;
+    Ok(Some(AskedAttachment {
+        section,
+        name: part.section,
+        size,
+        dir,
+    }))
 }
 
 /// Where IMAP finds the attachment at `section`. Only a current plan says
 /// whether the part is all of its message's body, so an older one is read
 /// again from BODYSTRUCTURE and kept. When that can't be parsed, the part is
 /// read as every part was before plans said so, as a part of a multipart.
+/// None is when the server has to say and the connection isn't `idle`.
 async fn attachment_location(
     ctx: &SyncCtx,
     session: &mut Session,
+    idle: bool,
     message_id: i64,
     folder_id: i64,
     uid: u32,
     section: String,
-) -> Result<crate::mime::PartLocation> {
+) -> Result<Option<crate::mime::PartLocation>> {
     let stored = ctx
         .db
         .read(move |conn| repo::messages::mime_plan(conn, message_id))
@@ -1484,6 +1730,7 @@ async fn attachment_location(
         .filter(|plan| plan.version == crate::mime::MIME_PLAN_VERSION);
     let plan = match stored {
         Some(plan) => Some(plan),
+        None if !idle => return Ok(None),
         None => match imap::fetch_mime_plans_batch(session, &[uid]).await {
             Ok(plans) => {
                 let plan = plans
@@ -1500,12 +1747,13 @@ async fn attachment_location(
             Err(error) => return Err(error),
         },
     };
-    Ok(plan
-        .and_then(|plan| plan.part_location(&section))
-        .unwrap_or(crate::mime::PartLocation {
-            section,
-            whole_body: false,
-        }))
+    Ok(Some(
+        plan.and_then(|plan| plan.part_location(&section))
+            .unwrap_or(crate::mime::PartLocation {
+                section,
+                whole_body: false,
+            }),
+    ))
 }
 
 /// Fetch bodies for a set of messages, one after the other, grouped by folder

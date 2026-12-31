@@ -413,6 +413,7 @@ fn open_row(
     if let (Some(core), Some(thread)) = (&windows.state.borrow().core, opened) {
         let colors = crate::message_appearance::EmailAppearance::from_app(&app);
         core.repeated_ends.show_in_window(thread, colors);
+        core.ask_for_pictures_again(thread);
     }
     load(windows, &reader, message_id);
     mark_read(windows, &reader);
@@ -967,7 +968,12 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     email.on_mailbox_text(|name, address| mailbox_text(&name, &address).into());
     email.on_email_within(|address, room| email_within(&address, room).into());
     email.on_ensure_body(move |message_id| ensure_body(id, message_id));
-    email.on_retry_images(move || show_again(id));
+    email.on_retry_images(move || {
+        if let (Some(windows), Some(reader)) = (registry(), find(id)) {
+            ask_for_pictures_again(&windows, &reader);
+        }
+        show_again(id);
+    });
     email.on_retry_body(move |message_id| {
         let (Some(windows), Some(reader)) = (registry(), find(id)) else {
             return;
@@ -1177,12 +1183,20 @@ fn select_message(windows: &Rc<Windows>, reader: &Rc<WindowReader>, index: usize
         reader.loads.set(reader.loads.get() + 1);
     }
     reader.selected.set(index);
+    ask_for_pictures_again(windows, reader);
     if let Some(app) = windows.app.upgrade() {
         reset_message_view(&reader.reader(&app));
     }
     render(windows, reader);
     if message.body_pending || !message.has_body() {
         load(windows, reader, Some(i64::from(message.id)));
+    }
+}
+
+fn ask_for_pictures_again(windows: &Windows, reader: &WindowReader) {
+    let thread = reader.row.borrow().thread_id;
+    if let (Some(core), Some(thread)) = (&windows.state.borrow().core, thread) {
+        core.ask_for_pictures_again(thread);
     }
 }
 
