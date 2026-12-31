@@ -1,0 +1,40 @@
+name: What a start on the Mac works at
+on:
+  push:
+    branches: [tmp/mac-why]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  starts:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: flectar-mail-macos-arm64
+          path: sunday
+          run-id: "52088039631"
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: main-mac-app
+          path: main
+          run-id: "52943808237"
+          github-token: ${{ github.token }}
+      - name: Starts in turns
+        run: |
+          curl -fsSL -o app.zip "https://github.com/flectar/mail/releases/download/v0.1.0-beta.2/flectar-mail-0.1.0-beta.2-macos-arm64.zip"
+          mkdir -p a/beta2 a/sunday a/main; ditto -x -k app.zip a/beta2; for b in sunday main; do ditto -x -k "$(find $b -name '*.zip' | head -1)" a/$b; done
+          python3 -I mac-turns.py out "beta2=$(ls -d a/beta2/*.app)" "main=$(ls -d a/main/*.app)" "sunday=$(ls -d a/sunday/*.app)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: mac-why
+          path: out
+          retention-days: 14
