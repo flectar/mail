@@ -282,6 +282,105 @@ async fn a_forgotten_state_starts_over() {
     mock.task.abort();
 }
 
+/// An account that caught up with a server that keeps a log of its mail, and
+/// that log. The Email `later` isn't in it yet.
+async fn caught_up_with_log() -> (tempfile::TempDir, SyncCtx, AccountConfig, Mock, MailLog) {
+    let (dir, ctx, config) = caught_up_before().await;
+    set_email_state(&ctx, "s0").await;
+    let log = MailLog::default();
+    log.lock().unwrap().push(("new".into(), Change::Created));
+    let mut mock = with_news();
+    mock.emails.push(email("later", "later"));
+    mock.mail_log = Some(log.clone());
+    (dir, ctx, config, mock.start().await, log)
+}
+
+/// Goes through the pass that brings the new mailbox and the one that finds it
+/// caught up, after which nothing is new.
+async fn settled(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    connected: ConnectedClient,
+    kept: &mut Kept,
+) -> ConnectedClient {
+    let connected = pass(ctx, config, connected, kept).await.unwrap();
+    pass(ctx, config, connected, kept).await.unwrap()
+}
+
+/// A pass without news asks once and writes only that the account is caught
+/// up. It tells whether anything is left to download.
+#[tokio::test]
+async fn a_pass_without_news_takes_one_step() {
+    let (_dir, ctx, config, mock, log) = caught_up_with_log().await;
+    let calls = mock.calls.clone();
+    let mut kept = Kept::default();
+    let connected = settled(&ctx, &config, mock.connected, &mut kept).await;
+    requests(&calls);
+
+    let writes = ctx.db.writes();
+    let before = now_ms();
+    let connected = pass(&ctx, &config, connected, &mut kept).await.unwrap();
+    assert_eq!(requests(&calls), [TOGETHER]);
+    assert!(!writes.has_changed().unwrap());
+    let caught_up = ctx
+        .db
+        .read(|conn| repo::accounts::caught_up(conn))
+        .await
+        .unwrap();
+    assert!(caught_up[&1] >= before);
+    // The text of the new message isn't here yet.
+    assert!(!kept.all_downloaded);
+    ctx.db
+        .write(|conn| {
+            conn.execute("UPDATE messages SET body_state = 'cached'", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let connected = pass(&ctx, &config, connected, &mut kept).await.unwrap();
+    assert!(kept.all_downloaded);
+
+    // What comes after it is still seen.
+    log.lock().unwrap().push(("later".into(), Change::Created));
+    pass(&ctx, &config, connected, &mut kept).await.unwrap();
+    assert_eq!(folder_of(&ctx, "later").await.as_deref(), Some("Inbox"));
+    assert!(!kept.all_downloaded);
+    mock.task.abort();
+}
+
+/// What waits here has its turn in a pass without news.
+#[tokio::test]
+async fn a_pass_without_news_still_does_what_waits() {
+    let (_dir, ctx, config, mock, _log) = caught_up_with_log().await;
+    let calls = mock.calls.clone();
+    let mut kept = Kept::default();
+    let connected = settled(&ctx, &config, mock.connected, &mut kept).await;
+    requests(&calls);
+
+    // A folder that is no longer as the server has it.
+    ctx.db
+        .write(|conn| {
+            conn.execute("UPDATE folders SET path = 'Job' WHERE path = 'Trips'", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let connected = pass(&ctx, &config, connected, &mut kept).await.unwrap();
+    assert_eq!(folder_of(&ctx, "new").await.as_deref(), Some("Trips"));
+
+    // An Email the last pass left to this one.
+    requests(&calls);
+    ctx.jmap_sends.leave(vec!["new".into()]);
+    let connected = pass(&ctx, &config, connected, &mut kept).await.unwrap();
+    assert!(first(&requests(&calls)[1..], "Email/get").is_some());
+
+    // The calendars, once they were left alone for long enough.
+    kept.calendars_as_offered_at = None;
+    pass(&ctx, &config, connected, &mut kept).await.unwrap();
+    assert!(kept.calendars_as_offered_at.is_some());
+    mock.task.abort();
+}
+
 async fn set_email_state(ctx: &SyncCtx, state: &'static str) {
     ctx.db
         .write(move |conn| {
