@@ -2303,6 +2303,8 @@ dependencies = [
  "md-5 0.11.0",
  "md4 0.11.0",
  "negotiate-auth",
+ "objc2-core-foundation",
+ "objc2-security",
  "once_cell",
  "percent-encoding",
  "psl",

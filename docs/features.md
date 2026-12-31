@@ -1527,8 +1527,16 @@ the signed part against the key supplied with the message.
 **A match doesn't confirm who sent the message.** Anyone can make a
 certificate with any address in it. The details compare the From and Sender
 addresses with the certificate and show its dates and fingerprint. The
-signer supplies the signing time. Flectar Mail doesn't check certificate
-trust or revocation or install any certificates.
+signer supplies the signing time.
+
+On Windows and macOS, the details also show whether your computer trusts
+the signing certificate for email today. Flectar Mail uses only information
+on this computer. It doesn't install certificates or contact the issuer.
+If current revocation information is missing, the details say **Revocation
+not checked**. To confirm trust, Flectar Mail also needs the signature to
+identify the specific certificate. A certificate can pass the check even
+if the From address doesn't match. On Linux, certificate trust and
+revocation aren't checked.
 
 When the signature matches, **Signed part** shows the text and attachment
 names. **Raw MIME** shows the same part in its original encoding. The

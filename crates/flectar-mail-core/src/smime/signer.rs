@@ -1,7 +1,7 @@
 //! RFC 8550 §3. Only compare actual mailboxes. A name from the subject,
 //! including the common name, cannot serve as a sender address.
 
-use super::{Address, Failure, Result, Signature, signature::Checked};
+use super::{Address, CertificateStatus, Failure, Result, Signature, signature::Checked, trust};
 use cms::{
     der::{
         Encode,
@@ -19,7 +19,11 @@ use cms::{
 use mail_parser::{HeaderName, Message};
 use sha2::{Digest, Sha256};
 
-pub(super) fn describe(headers: &Message<'_>, checked: Checked) -> Result<Signature> {
+pub(super) fn describe(
+    headers: &Message<'_>,
+    checked: Checked,
+    policy: impl FnOnce(&[u8], &[Vec<u8>]) -> CertificateStatus,
+) -> Result<Signature> {
     let tbs = checked.certificate.tbs_certificate();
     if tbs.extensions().is_some_and(|exts| {
         exts.iter().any(|e| {
@@ -47,8 +51,9 @@ pub(super) fn describe(headers: &Message<'_>, checked: Checked) -> Result<Signat
         }
     }
     // RFC 8550 §4.4. The key usages determine whether signing is allowed.
-    let email_signing = tbs
-        .get_extension::<KeyUsage>()?
+    let usage = tbs.get_extension::<KeyUsage>()?;
+    let email_signing = usage
+        .as_ref()
         .is_none_or(|(_, k)| k.digital_signature() || k.non_repudiation())
         && tbs
             .get_extension::<ExtendedKeyUsage>()?
@@ -59,16 +64,24 @@ pub(super) fn describe(headers: &Message<'_>, checked: Checked) -> Result<Signat
         return Err(Failure::WrongUsage);
     }
     let validity = tbs.validity();
+    let preview = super::content::preview(&checked.signed)?;
+    let leaf = checked.certificate.to_der()?;
+    let certificate_status = trust::evaluate(
+        checked.binding,
+        usage.as_ref().map(|(_, usage)| usage),
+        policy(&leaf, &checked.issuers),
+    );
     Ok(Signature {
         from: compare(headers, HeaderName::From, &addresses),
         sender: compare(headers, HeaderName::Sender, &addresses),
         addresses,
         international_address,
-        fingerprint: format!("{:X}", Sha256::digest(checked.certificate.to_der()?)),
+        fingerprint: format!("{:X}", Sha256::digest(leaf)),
+        certificate_status,
         not_before: validity.not_before.to_unix_duration().as_secs() as i64,
         not_after: validity.not_after.to_unix_duration().as_secs() as i64,
         signing_time: checked.signing_time,
-        preview: super::content::preview(&checked.signed)?,
+        preview,
         signed: checked.signed,
     })
 }

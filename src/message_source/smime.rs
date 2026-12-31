@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::date_format::{self, DateStyle};
-use flectar_mail_core::smime::{Address, Failure, Signature};
+use flectar_mail_core::smime::{Address, CertificateStatus, Failure, Signature};
 
 /// One check across the main window and all detached readers.
 pub(super) static CHECK_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
@@ -67,6 +67,17 @@ fn describe(signature: Signature, now: i64) -> SmimeReport {
     let validity = signature.not_before..=signature.not_after;
     SmimeReport {
         result: "match".into(),
+        certificate_status: match signature.certificate_status {
+            CertificateStatus::NotChecked => "",
+            CertificateStatus::Unavailable => "unavailable",
+            CertificateStatus::Incomplete => "incomplete",
+            CertificateStatus::Rejected => "rejected",
+            CertificateStatus::Revoked => "revoked",
+            CertificateStatus::RevocationUnknown => "unknown",
+            CertificateStatus::Unbound => "unbound",
+            CertificateStatus::Accepted => "accepted",
+        }
+        .into(),
         raw: flectar_mail_core::mime::without_bidi_controls(&raw)
             .as_ref()
             .into(),
@@ -214,10 +225,57 @@ mod tests {
     }
 
     #[test]
+    fn certificate_details_belong_to_only_the_current_result() {
+        let (inbox, _) = crate::reader_window_tests::inbox_with_events();
+        let view = inbox.app.global::<MessageSource>();
+        let raw = include_str!("../../crates/flectar-mail-core/src/smime/examples/cades.eml")
+            .replace("pat@example.test", "other@example.test");
+        for (status, words) in [
+            (CertificateStatus::Accepted, "This computer trusts"),
+            (CertificateStatus::Rejected, "doesn't trust"),
+            (CertificateStatus::Incomplete, "complete certificate chain"),
+            (
+                CertificateStatus::Unavailable,
+                "Couldn't confirm certificate trust",
+            ),
+            (CertificateStatus::Unbound, "which certificate"),
+            (
+                CertificateStatus::RevocationUnknown,
+                "Revocation not checked",
+            ),
+            (CertificateStatus::Revoked, "has been revoked"),
+            (
+                CertificateStatus::NotChecked,
+                "trust and revocation not checked",
+            ),
+        ] {
+            let mut signature = flectar_mail_core::smime::check(raw.as_bytes()).unwrap();
+            signature.certificate_status = status;
+            show(&view, Ok(Box::new(signature)));
+            let details = view.invoke_signature_details();
+            assert!(details.contains(words), "{details}");
+            assert!(view.get_signature_note().contains("doesn't confirm"));
+            let address = details.find("doesn't match the certificate").unwrap();
+            if status == CertificateStatus::Accepted {
+                assert!(address < details.find(words).unwrap());
+            } else {
+                assert!(!details.contains("This computer trusts"));
+            }
+            if status == CertificateStatus::Revoked {
+                assert!(details.find(words).unwrap() < address);
+            }
+        }
+        show(&view, Err(Failure::NoSignature));
+        assert!(view.get_report().certificate_status.is_empty());
+        assert!(view.invoke_signature_details().is_empty());
+    }
+
+    #[test]
     fn expiry_today_is_separate_from_the_date_claimed_by_the_signer() {
         let report = |signing_time| {
             describe(
                 Signature {
+                    certificate_status: CertificateStatus::NotChecked,
                     from: Address::Missing,
                     sender: Address::Missing,
                     addresses: vec![],

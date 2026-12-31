@@ -1187,6 +1187,9 @@ fn smime_checks_only_the_message_open_in_each_reader() {
             assert_eq!(report.result, "match");
             assert!(view.get_signature_note().contains("doesn't confirm"));
             let details = view.invoke_signature_details();
+            #[cfg(any(windows, target_os = "macos"))]
+            assert!(details.contains("This computer doesn't trust"));
+            #[cfg(not(any(windows, target_os = "macos")))]
             assert!(details.contains("revocation not checked"));
             assert!(
                 details.find("Anyone can make").unwrap()
@@ -1205,6 +1208,7 @@ fn smime_checks_only_the_message_open_in_each_reader() {
             assert!(view.invoke_part_text().contains("Content-Type:"));
         } else {
             assert!(!view.get_signed_part() && !view.get_raw_part());
+            assert!(report.certificate_status.is_empty());
             assert!(report.addresses.is_empty() && view.get_text().is_empty());
             assert_eq!(report.result, if id == 3 { "none" } else { "mismatch" });
             if id == 4 {

@@ -16890,6 +16890,41 @@ msgid "An international address in the certificate can't be compared yet."
 msgstr ""
 
 #: ui/message-source.slint
+msgid "A certificate in the signing chain has been revoked."
+msgstr ""
+
+#: ui/message-source.slint
+msgid "This computer doesn't trust the certificate for email."
+msgstr ""
+
+#: ui/message-source.slint
+msgid "This computer couldn't build a complete certificate chain."
+msgstr ""
+
+#: ui/message-source.slint
+msgid "Couldn't confirm certificate trust for this message."
+msgstr ""
+
+#: ui/message-source.slint
+msgid ""
+"Revocation not checked. This computer has no current revocation information."
+msgstr ""
+
+#: ui/message-source.slint
+msgid "The signature doesn't confirm which certificate the signer used."
+msgstr ""
+
+#: ui/message-source.slint
+msgid ""
+"This computer trusts the certificate for email. Local records show no "
+"revocation."
+msgstr ""
+
+#: ui/message-source.slint
+msgid "Certificate trust and revocation not checked."
+msgstr ""
+
+#: ui/message-source.slint
 msgid ""
 "A part inside this message may be signed. Flectar Mail can't check that part "
 "yet."
@@ -16935,10 +16970,6 @@ msgstr ""
 msgid ""
 "The signed part matches its signature. Anyone can make a certificate with "
 "any address in it."
-msgstr ""
-
-#: ui/message-source.slint
-msgid "Certificate trust and revocation not checked."
 msgstr ""
 
 #. The first {} is the start date and the second is the end date.

@@ -1,7 +1,7 @@
 //! RFC 5652 §§5, 11. The outer containers can be streamed BER. Certificates
 //! and SignerInfo use DER. Resolve one signer to one checking certificate.
 
-use super::{Failure, Result};
+use super::{Failure, Result, trust::Binding};
 use cms::{
     content_info::{CmsVersion, ContentInfo},
     der::{
@@ -17,6 +17,8 @@ use ring::{digest, signature};
 
 pub(super) struct Checked {
     pub certificate: Certificate,
+    pub issuers: Vec<Vec<u8>>,
+    pub binding: Binding,
     pub signed: Vec<u8>,
     pub signing_time: Option<i64>,
 }
@@ -52,8 +54,10 @@ pub(super) fn check(encoded: &[u8], detached: Option<Vec<u8>>) -> Result<Checked
         return Err(Failure::MissingCertificate);
     }
     let certs = field(&mut fields, TagNumber(0).context_specific(true), 512 * 1024)?;
-    if Tag::peek(&fields)? == TagNumber(1).context_specific(true) {
-        // A message's revocation list isn't a trusted source of status.
+    let has_revocations = Tag::peek(&fields)? == TagNumber(1).context_specific(true);
+    if has_revocations {
+        // We cannot give a positive result using only the local cache
+        // when there is additional revocation information to evaluate.
         field(&mut fields, TagNumber(1).context_specific(true), 512 * 1024)?;
     }
     let signers = field(&mut fields, Tag::Set, 64 * 1024)?;
@@ -90,12 +94,21 @@ pub(super) fn check(encoded: &[u8], detached: Option<Vec<u8>>) -> Result<Checked
     if !present {
         return Err(Failure::Malformed);
     }
-    let candidates = certificates(certs.value(), &signer.sid)?;
+    let Certificates {
+        candidates,
+        issuers,
+    } = certificates(certs.value(), &signer.sid)?;
     let input = prepare(&signer, &signed)?;
-    let certificate = select(candidates, &signer, &input)?;
+    let (certificate, binding) = select(candidates, &signer, &input)?;
     let signing_time = input.signing_time;
     Ok(Checked {
         certificate,
+        issuers,
+        binding: if has_revocations {
+            Binding::Restricted
+        } else {
+            binding
+        },
         signed,
         signing_time,
     })
@@ -131,11 +144,18 @@ fn bounded_der(input: &[u8], depth: usize) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug)]
+struct Certificates {
+    candidates: Vec<Certificate>,
+    issuers: Vec<Vec<u8>>,
+}
+
 // RFC 8550 §§2.2.1, 2.3. Extra certificates may use unrelated formats.
 // Charge every entry to the limits, including ones we cannot decode.
-fn certificates(bytes: &[u8], id: &SignerIdentifier) -> Result<Vec<Certificate>> {
+fn certificates(bytes: &[u8], id: &SignerIdentifier) -> Result<Certificates> {
     let mut certs = SliceReader::new(bytes)?;
     let mut found = Vec::new();
+    let mut issuers = Vec::new();
     let mut seen = Vec::new();
     let mut count = 0;
     while !certs.is_finished() {
@@ -172,12 +192,21 @@ fn certificates(bytes: &[u8], id: &SignerIdentifier) -> Result<Vec<Certificate>>
                 return Err(Failure::Malformed);
             }
             found.push(cert);
+        } else if cfg!(any(windows, target_os = "macos", test))
+            && cert.to_der().is_ok_and(|bytes| bytes == der)
+        {
+            // Keep the original DER only for the lifetime of the check.
+            // These are candidates for chain building, never trust anchors.
+            issuers.push(der.to_vec());
         }
     }
     if found.is_empty() {
         return Err(Failure::MissingCertificate);
     }
-    Ok(found)
+    Ok(Certificates {
+        candidates: found,
+        issuers,
+    })
 }
 
 pub(super) fn no_params(algorithm: &AlgorithmIdentifierOwned) -> bool {
@@ -284,13 +313,13 @@ fn select(
     candidates: Vec<Certificate>,
     signer: &SignerInfo,
     input: &Input<'_>,
-) -> Result<Certificate> {
+) -> Result<(Certificate, Binding)> {
     let mut found = None;
     let mut failure = Failure::Mismatch;
     for cert in candidates {
         match verify(signer, &cert, input) {
-            Ok(()) if found.is_some() => return Err(Failure::Malformed),
-            Ok(()) => found = Some(cert),
+            Ok(_) if found.is_some() => return Err(Failure::Malformed),
+            Ok(binding) => found = Some((cert, binding)),
             Err(Failure::Mismatch) => (),
             Err(error) => failure = error,
         }
@@ -298,10 +327,11 @@ fn select(
     found.ok_or(failure)
 }
 
-fn verify(signer: &SignerInfo, cert: &Certificate, input: &Input<'_>) -> Result<()> {
-    if let Some(value) = input.certificate_id {
-        super::ess::check(value, cert)?;
-    }
+fn verify(signer: &SignerInfo, cert: &Certificate, input: &Input<'_>) -> Result<Binding> {
+    let binding = match input.certificate_id {
+        Some(value) => super::ess::check(value, cert)?,
+        None => Binding::Missing,
+    };
     let spki = cert.tbs_certificate().subject_public_key_info();
     let algorithm = verification_algorithm(signer, &spki.algorithm)?;
     let key = spki
@@ -320,7 +350,8 @@ fn verify(signer: &SignerInfo, cert: &Certificate, input: &Input<'_>) -> Result<
                 // ring doesn't distinguish an unusable point from a bad signature.
                 Failure::Unconfirmed
             }
-        })
+        })?;
+    Ok(binding)
 }
 
 fn check_rsa_key(key: &[u8]) -> Result<()> {
@@ -526,9 +557,9 @@ mod tests {
         let other = cert(sample(include_bytes!("examples/other.eml")));
         let try_all = |entries: &[&[u8]]| {
             let candidates = certificates(&entries.concat(), &signer.sid)?;
-            select(candidates, signer, &input)
+            select(candidates.candidates, signer, &input)
         };
-        let chosen = try_all(&[&other, &original, &original]).unwrap();
+        let (chosen, _) = try_all(&[&other, &original, &original]).unwrap();
         assert_eq!(chosen.to_der().unwrap(), original);
         assert!(try_all(&[&original, &other]).is_ok());
         assert_eq!(
@@ -587,7 +618,7 @@ mod tests {
             );
             let mut variant = signer.clone();
             variant.signature_algorithm.parameters = Some(Any::new(Tag::Sequence, params).unwrap());
-            verify(&variant, &candidate[0], &prepared)
+            verify(&variant, &candidate.candidates[0], &prepared)
         };
         for a in [true, false] {
             for b in [true, false] {

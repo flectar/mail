@@ -1,9 +1,9 @@
 # Checking a signed message
 
-`check` answers one question. Does the signature cover these bytes under
-the public key supplied with the message? Anyone can put someone else's
-address in a certificate. A match must never grant trust, change a contact,
-authorize a sender logo or dismiss a sender warning.
+`check` verifies the signed bytes against the public key in the message.
+On Windows and macOS it also asks the system about the selected certificate. Anyone
+can put someone else's address in a certificate. Neither result may change
+a contact, authorize a sender logo or dismiss a sender warning.
 
 The desktop reader can fetch the original from the mail account. The check
 itself runs offline, one message at a time across all windows. It returns
@@ -80,10 +80,45 @@ and check supplied CRLs. [OCSP](https://docs.openssl.org/3.5/man1/openssl-ocsp/)
 needs a separate check. Using it in the app would add a native library to
 package and update on every desktop platform, including offline Flatpak builds.
 
-This implementation has **no path validation, name constraint checks, CRL
-or OCSP checks**. The app's TLS verifier and web roots don't establish trust
-for email. [Certificate validation](https://www.rfc-editor.org/rfc/rfc8550.html#section-4)
-requires a separate decision about mail trust on each system.
+## Certificate checks
+
+The reader checks the signature and the signer's key usages first. It
+gives the system the same certificate it fingerprints. Other certificates
+from the message can supply intermediate issuers. Only the system's trust
+settings can establish trust in a root.
+
+On Windows, the current user's chain engine builds a
+path for `emailProtection` at the time of the check, with the
+[Windows strong signature policy](https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/ns-wincrypt-cert_strong_sign_para).
+
+The [chain request](https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/nf-wincrypt-certgetcertificatechain)
+disables issuer downloads and automatic root updates. Separate cache-only
+flags cover ordinary retrieval and revocation checks for the chain through
+the last intermediate. Acceptance requires a clear chain status, a zero
+[base policy error](https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/nf-wincrypt-certverifycertificatechainpolicy)
+and a successful revocation result for the signer. Missing or stale status
+cannot establish trust. The check never uses the signer's claimed time to
+override a failure today.
+
+On macOS, the reader uses the public
+[S/MIME and revocation policies](https://github.com/apple-oss-distributions/Security/blob/main/trust/headers/SecPolicy.h).
+Apple's [general mail policy](https://github.com/apple-oss-distributions/Security/blob/main/OSX/sec/Security/SecPolicy.c)
+covers encryption too. The reader applies the signing requirement separately.
+If key usage is present, macOS requires `digitalSignature` for signing.
+The [trust evaluation](https://github.com/apple-oss-distributions/Security/blob/main/trust/headers/SecTrust.h)
+disables network access and requires positive revocation evidence. When
+missing status masks another error, a second offline check can explain the
+failure. Only the strict check can establish trust.
+
+On both systems the reader also requires the signed certificate hash
+in `SigningCertificateV2`. A signature can match a key without identifying
+one particular certificate. Additional [path restrictions](https://www.rfc-editor.org/rfc/rfc5035.html#section-5.4.1)
+or embedded revocation data need separate processing, so those messages
+cannot get a positive result either. A rejection or revocation still shows.
+
+On Linux, [mail certificate validation](https://www.rfc-editor.org/rfc/rfc8550.html#section-4)
+is still unavailable. The app's TLS verifier and web roots don't establish
+trust for email.
 
 ## Examples
 

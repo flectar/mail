@@ -1,7 +1,8 @@
-// These are claims from a message and its own certificate. Nothing here
-// acts as an authenticated sender, a contact or a trust decision.
+// The system's certificate check is separate from the message's claims.
+// Neither provides an authenticated sender or changes a contact.
 export struct SmimeReport {
     result: string,
+    certificate-status: string,
     addresses: string,
     from-address: string,
     from-listed: bool,
@@ -110,6 +111,17 @@ export global MessageSource {
             ? "\n" + @tr("An international address in the certificate can't be compared yet.") : "");
     }
 
+    pure function certificate-details() -> string {
+        return report.certificate-status == "revoked" ? @tr("A certificate in the signing chain has been revoked.")
+            : report.certificate-status == "rejected" ? @tr("This computer doesn't trust the certificate for email.")
+            : report.certificate-status == "incomplete" ? @tr("This computer couldn't build a complete certificate chain.")
+            : report.certificate-status == "unavailable" ? @tr("Couldn't confirm certificate trust for this message.")
+            : report.certificate-status == "unknown" ? @tr("Revocation not checked. This computer has no current revocation information.")
+            : report.certificate-status == "unbound" ? @tr("The signature doesn't confirm which certificate the signer used.")
+            : report.certificate-status == "accepted" ? @tr("This computer trusts the certificate for email. Local records show no revocation.")
+            : @tr("Certificate trust and revocation not checked.");
+    }
+
     public pure function signature-details() -> string {
         if loading { return ""; }
         if error != "" { return error; }
@@ -124,12 +136,15 @@ export global MessageSource {
         // {} is the local date and time claimed in the signed message.
         let time = report.signed-at == "" ? "" : "\n" + @tr("Signing time reported by the signer: {}", report.signed-at)
             + (report.outside-dates ? "\n" + @tr("This time is outside the certificate's validity period.") : "");
-        // The signed part is the content covered by the signature.
-        return @tr("The signed part matches its signature. Anyone can make a certificate with any address in it.")
+        // Put a rejection first, and always show address mismatches before any positive result.
+        let warning = report.certificate-status == "revoked" || report.certificate-status == "rejected";
+        return (warning ? certificate-details() + "\n\n" : "")
+            // The signed part is the content covered by the signature.
+            + @tr("The signed part matches its signature. Anyone can make a certificate with any address in it.")
             + "\n\n" + address-details()
-            + "\n\n" + @tr("Certificate trust and revocation not checked.")
+            + "\n\n" + (warning ? "" : certificate-details() + "\n")
             // The first {} is the start date and the second is the end date.
-            + "\n" + @tr("Certificate dates: {} to {}", report.valid-from, report.valid-until)
+            + @tr("Certificate dates: {} to {}", report.valid-from, report.valid-until)
             + time + dates
             + "\n\n" + @tr("Certificate fingerprint (SHA-256)") + "\n" + report.fingerprint;
     }

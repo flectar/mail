@@ -10,7 +10,7 @@ use cms::{
 };
 
 // Synthetic .eml samples made on a hosted runner. There are no private
-// keys in the fixtures and the tests never need a certificate store.
+// keys in the fixtures and no certificate needs to be installed.
 const DETACHED: &str = include_str!("examples/detached.eml");
 const OPAQUE: &[u8] = include_bytes!("examples/opaque.eml");
 const ENTITY: &[u8] = b"Content-Type: text/plain; charset=utf-8\r\n\r\nProject notes. \r\n";
@@ -329,6 +329,24 @@ fn an_intermediate_and_a_readable_signed_part() {
     assert_eq!(preview.text.trim(), "Grüße.");
     assert_eq!(preview.attachments, ["notes.pdf"]);
     assert!(String::from_utf8_lossy(&checked.signed).contains("Gr=C3=BC"));
+}
+
+#[test]
+fn local_status_alone_cannot_clear_a_message_with_revocation_data() {
+    let input = envelope::read(include_bytes!("examples/cades.eml")).unwrap();
+    let mut outer = ContentInfo::from_der(&input.cms).unwrap();
+    let mut data = outer.content.decode_as::<SignedData>().unwrap();
+    data.crls = Some(cms::revocation::RevocationInfoChoices(SetOfVec::new()));
+    outer.content = Any::encode_from(&data).unwrap();
+    let checked = signature::check(&outer.to_der().unwrap(), None).unwrap();
+    assert_eq!(
+        trust::evaluate(checked.binding, None, CertificateStatus::Accepted),
+        CertificateStatus::Unavailable
+    );
+    assert_eq!(
+        trust::evaluate(checked.binding, None, CertificateStatus::Revoked),
+        CertificateStatus::Revoked
+    );
 }
 
 #[test]

@@ -7,6 +7,9 @@ mod envelope;
 mod ess;
 mod signature;
 mod signer;
+mod trust;
+
+pub use trust::CertificateStatus;
 
 #[cfg(test)]
 mod tests;
@@ -56,7 +59,8 @@ pub struct Preview {
     pub attachments: Vec<String>,
 }
 
-/// These are claims in the supplied certificate, not an authenticated identity.
+/// The certificate check and the claims in the message are separate.
+/// Neither authenticates the outer mail headers.
 /// Times are in seconds since the Unix epoch. Signing time is self-reported.
 #[derive(Debug)]
 pub struct Signature {
@@ -65,6 +69,7 @@ pub struct Signature {
     pub addresses: Vec<String>,
     pub international_address: bool,
     pub fingerprint: String,
+    pub certificate_status: CertificateStatus,
     pub not_before: i64,
     pub not_after: i64,
     pub signing_time: Option<i64>,
@@ -76,8 +81,15 @@ pub struct Signature {
 
 /// Check the original .eml. Run on a blocking worker, off the UI thread.
 pub fn check(raw: &[u8]) -> Result<Signature> {
+    check_with(raw, trust::local)
+}
+
+fn check_with(
+    raw: &[u8],
+    policy: impl FnOnce(&[u8], &[Vec<u8>]) -> CertificateStatus,
+) -> Result<Signature> {
     let envelope = envelope::read(raw)?;
     let checked = signature::check(&envelope.cms, envelope.detached)?;
     drop(envelope.cms);
-    signer::describe(&envelope.headers, checked)
+    signer::describe(&envelope.headers, checked, policy)
 }
