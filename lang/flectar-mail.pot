@@ -8258,10 +8258,12 @@ msgid "No dictionaries installed"
 msgstr ""
 
 #: ui/components/email-composer.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Hide the quoted message"
 msgstr ""
 
 #: ui/components/email-composer.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Show the quoted message"
 msgstr ""
 

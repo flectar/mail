@@ -3388,8 +3388,11 @@ export component MailReadingPane inherits FocusScope {
                                                     focus-on-tab-navigation: true;
                                                     accessible-role: button;
                                                     accessible-label: @tr("Quoted text");
+                                                    // Not every system tells a screen reader the state, so the
+                                                    // description says it too.
                                                     accessible-expandable: true;
                                                     accessible-expanded: EmailReader.quote.open;
+                                                    accessible-description: EmailReader.quote.open ? @tr("Hide the quoted message") : @tr("Show the quoted message");
                                                     accessible-action-default => { self.toggle(); }
                                                     accessible-action-expand => { if !EmailReader.quote.open { self.toggle(); } }
 

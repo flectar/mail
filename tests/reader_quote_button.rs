@@ -177,6 +177,10 @@ fn the_button_has_a_name_a_state_the_keyboard_and_room_for_a_finger() {
             state(AccessibleStringProperty::Expanded).as_deref(),
             Some("false")
         );
+        assert_eq!(
+            state(AccessibleStringProperty::Description).as_deref(),
+            Some("Show the quoted message")
+        );
         let geometry = item.geometry();
         assert!(
             geometry.width() >= least && geometry.height() >= least,
@@ -224,6 +228,10 @@ fn the_button_has_a_name_a_state_the_keyboard_and_room_for_a_finger() {
         assert_eq!(
             state(AccessibleStringProperty::Expanded).as_deref(),
             Some("true")
+        );
+        assert_eq!(
+            state(AccessibleStringProperty::Description).as_deref(),
+            Some("Hide the quoted message")
         );
         item.accessible_action(&AccessibilityAction::Expand);
         assert!(toggled.take().is_empty(), "it is open already");
