@@ -4840,9 +4840,9 @@ msgctxt "a stored file's details, before the properties its server keeps"
 msgid "WebDAV properties:"
 msgstr "Propriedades WebDAV:"
 
-#: ui/app.slint ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/tray.slint
-#: ui/views/onboarding-view.slint
+#: ui/app.slint ui/components/news-card.slint
+#: ui/components/workspace-navigation.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint ui/tray.slint ui/views/onboarding-view.slint
 msgid "Flectar Mail"
 msgstr "Flectar Mail"
 
@@ -6092,9 +6092,10 @@ msgstr ""
 "mostra se aceitou a última mensagem."
 
 #: ui/components/account-mail-preferences.slint
-#: ui/components/gmail-app-password.slint ui/dialogs/settings-dialog.slint
-#: ui/remote-images.slint ui/shared-mailboxes.slint
-#: ui/views/contacts-view.slint ui/views/onboarding-view.slint
+#: ui/components/gmail-app-password.slint ui/components/news-card.slint
+#: ui/dialogs/settings-dialog.slint ui/remote-images.slint
+#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
+#: ui/views/onboarding-view.slint
 msgid "Email address"
 msgstr "Endereço de e-mail"
 
@@ -7883,7 +7884,8 @@ msgstr[1] "{n} fotografias, {0}"
 msgid "Save signature"
 msgstr "Guardar assinatura"
 
-#: ui/components/composer-actions.slint ui/quick-reply.slint
+#: ui/components/composer-actions.slint ui/components/news-card.slint
+#: ui/quick-reply.slint
 msgid "Sending…"
 msgstr "A enviar…"
 
@@ -9167,6 +9169,88 @@ msgstr "Mais estreita"
 msgid "Hide column"
 msgstr "Ocultar coluna"
 
+#: ui/components/news-card.slint
+msgid "Confirm your address"
+msgstr ""
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Add what's new to them"
+msgid "See what's new"
+msgstr "Adicionar o que há de novo"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Choose another address…"
+msgid "Choose one of your addresses"
+msgstr "Escolher outro endereço…"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Enter a date such as {}"
+msgid "Enter an email address such as {}"
+msgstr "Introduza uma data como {}"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "One file couldn't be downloaded. Try again later."
+#| msgid_plural "{n} files couldn't be downloaded. Try again later."
+msgid "flectar.com couldn't be reached. Try again in a moment."
+msgstr "Não foi possível transferir um ficheiro. Tente novamente mais tarde."
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Check now"
+msgid "Check your inbox"
+msgstr "Verificar agora"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Opening your mailbox…"
+msgid "News in your inbox"
+msgstr "A abrir a sua caixa de correio…"
+
+#: ui/components/news-card.slint
+msgid "A link is on its way to {}. Open it to start getting the news."
+msgstr ""
+
+#: ui/components/news-card.slint
+msgid "New features and releases. No account needed."
+msgstr ""
+
+#: ui/components/news-card.slint ui/device-sync.slint
+msgid "Subscribe"
+msgstr "Subscrever"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Go to {}"
+msgid "Go to inbox"
+msgstr "Ir para {}"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Choose another address…"
+msgid "Use another address"
+msgstr "Escolher outro endereço…"
+
+#: ui/components/news-card.slint
+msgid "Nothing there yet? Look in the spam folder too."
+msgstr ""
+
+#: ui/components/news-card.slint
+msgid "Only this address is sent. Unsubscribe any time."
+msgstr ""
+
+#: ui/components/news-card.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "Privacy policy"
+msgstr "Política de privacidade"
+
+#: ui/components/news-card.slint
+msgid "It goes to {} once you've opened the link sent there."
+msgstr ""
+
 #: ui/components/notice-toast.slint
 msgid "Open draft"
 msgstr "Abrir rascunho"
@@ -10388,10 +10472,6 @@ msgstr "Contas, inícios de sessão, assinaturas, perfis e preferências"
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "End-to-end encrypted: not even Flectar Mail can read it"
 msgstr "Encriptado ponto a ponto: nem o Flectar Mail o consegue ler"
-
-#: ui/device-sync.slint
-msgid "Subscribe"
-msgstr "Subscrever"
 
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "Subscription"
@@ -13933,10 +14013,6 @@ msgstr ""
 msgid "about version credits contributors license flectar"
 msgstr "acerca versão créditos contribuidores licença flectar"
 
-#: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
-msgid "Privacy policy"
-msgstr "Política de privacidade"
-
 #: ui/dialogs/settings-dialog.slint
 msgid "Withdraw consent…"
 msgstr "Retirar consentimento…"
@@ -13944,6 +14020,10 @@ msgstr "Retirar consentimento…"
 #: ui/dialogs/settings-dialog.slint
 msgid "updates new version release download check"
 msgstr "atualizações nova versão lançamento transferir verificar"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "news newsletter email subscribe unsubscribe"
+msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Search settings"
