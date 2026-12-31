@@ -344,7 +344,8 @@ async fn read_parts(
     let whole = resource["payload"]["parts"].is_null();
     let mut here = HashMap::new();
     for section in sections {
-        let bytes = crate::mime::decode_attachment_section(&section.mime_header, &section.body)?;
+        let bytes = crate::mime::as_gmail::content(&section.mime_header, &section.body)
+            .ok_or_else(|| CoreError::Mime("a part isn't Base64".into()))?;
         here.insert(part_id(&section, whole), bytes);
     }
     hydrate_parts(Parts::Here(&here), resource).await

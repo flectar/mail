@@ -62,7 +62,7 @@ fn described(
     let mut value = json!({
         "partId": id,
         "mimeType": mime_type,
-        "filename": filename.unwrap_or_default(),
+        "filename": filename.map(|name| unquoted(&name)).unwrap_or_default(),
         "headers": headers,
     });
     if let Some(single) = single {
@@ -85,5 +85,30 @@ fn decoded_size(part: &BodyContentSinglePart<'_>) -> u32 {
             u32::try_from(characters / 4 * 3).unwrap_or(u32::MAX)
         }
         _ => part.octets,
+    }
+}
+
+/// `imap-proto` leaves the backslashes in a quoted string.
+fn unquoted(name: &str) -> String {
+    let mut letters = name.chars();
+    let mut plain = String::with_capacity(name.len());
+    while let Some(letter) = letters.next() {
+        match letter {
+            '\\' => plain.extend(letters.next()),
+            letter => plain.push(letter),
+        }
+    }
+    plain
+}
+
+/// What a part holds, in the encoding its text was written in. None when it
+/// isn't Base64 though it says so: Gmail reads such a part its own way.
+pub(crate) fn content(mime_header: &[u8], body: &[u8]) -> Option<Vec<u8>> {
+    if super::header_declares_base64(mime_header) {
+        super::decode_base64_transfer(body)
+    } else if super::header_declares_qp(mime_header) {
+        Some(super::lenient_qp_decode(body))
+    } else {
+        Some(body.to_vec())
     }
 }
