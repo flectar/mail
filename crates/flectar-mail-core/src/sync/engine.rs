@@ -1602,7 +1602,16 @@ impl AskedAttachment {
         let (fetched, bytes) = self
             .section
             .read(session, |header, body| {
-                let decode = || FetchedAttachment::decode(&self.dir, header, body);
+                crate::mark(format_args!(
+                    "came {} bytes {}",
+                    self.dir.display(),
+                    body.len()
+                ));
+                let decode = || {
+                    let file = FetchedAttachment::decode(&self.dir, header, body);
+                    crate::mark(format_args!("written {}", self.dir.display()));
+                    file
+                };
                 (crate::waiting::blocking(decode), body.len() as u64)
             })
             .await?
@@ -1684,6 +1693,7 @@ async fn ask_attachment(
         attachment_id,
     )
     .await?;
+    crate::mark(format_args!("asking {attachment_id} size {size}"));
     let section = imap::AskedSection::ask(session, uid, &part).await?;
     Ok(Some(AskedAttachment {
         section,

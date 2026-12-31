@@ -283,13 +283,13 @@ impl NetProvider for LimitedImageProvider {
         // The first time may not be recorded as ready yet.
         let again = kept.is_some()
             || embedded
-            && matches!(
-                self.ledger
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(&resource_key(document_id, request.url.as_str())),
-                Some(ResourceState::Loading | ResourceState::Ready)
-            );
+                && matches!(
+                    self.ledger
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .get(&resource_key(document_id, request.url.as_str())),
+                    Some(ResourceState::Loading | ResourceState::Ready)
+                );
         // Rejected trackers must not spend the embedded-image allowance.
         if request.method != blitz_traits::net::http::Method::GET
             || !permitted
@@ -354,6 +354,12 @@ impl NetProvider for LimitedImageProvider {
                 })
                 .await
                 .unwrap_or(Err(ImageRejection::Failed));
+                if let Ok(bytes) = &bytes {
+                    flectar_mail_core::mark(format_args!(
+                        "picture read doc {document_id} bytes {} again {again}",
+                        bytes.len()
+                    ));
+                }
                 let bytes = match bytes {
                     Ok(bytes) => bytes,
                     Err(ImageRejection::Limited) => {
@@ -429,7 +435,14 @@ impl NetProvider for LimitedImageProvider {
                     {
                         let decoded =
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                let len = bytes.len();
+                                flectar_mail_core::mark(format_args!(
+                                    "decoding doc {document_id} bytes {len}"
+                                ));
                                 handler.bytes(url.clone(), bytes);
+                                flectar_mail_core::mark(format_args!(
+                                    "decoded doc {document_id} bytes {len}"
+                                ));
                             }));
                         if signal.as_ref().is_some_and(|s| s.aborted()) {
                             // Navigation may abort while Blitz is decoding.
@@ -578,11 +591,7 @@ async fn consume_http_image(
             .unwrap_or(0)
             .min(MAX_REMOTE_RESOURCE_BYTES as u64) as usize,
     );
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| ImageRejection::Failed)?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|_| ImageRejection::Failed)? {
         if signal.is_some_and(|signal| signal.aborted()) {
             return Err(ImageRejection::Failed);
         }
