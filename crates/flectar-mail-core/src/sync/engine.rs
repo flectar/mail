@@ -37,6 +37,7 @@ use crate::queue;
 use crate::waiting::large_step;
 use rusqlite::{Connection, OptionalExtension};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use tokio::sync::{RwLock, mpsc, oneshot, watch};
 
@@ -292,6 +293,9 @@ pub struct AccountHandle {
     /// IMAP, JMAP and Exchange accounts: folders opened that the account's
     /// sync leaves out, which its next pass checks (#253).
     folder_checks: Option<FolderChecks>,
+    /// IMAP accounts: whether the user asked for a check that the worker
+    /// hasn't read the folder list for yet.
+    folder_list_asked: Option<Arc<AtomicBool>>,
     /// JMAP accounts, whose worker syncs their contacts: requests to sync
     /// them now.
     contacts_tx: Option<mpsc::Sender<oneshot::Sender<()>>>,
@@ -457,6 +461,15 @@ impl AccountHandle {
         self.send(SyncCmd::SyncNow { complete: None })
     }
 
+    /// The next pass reads the server's folder list, however new the one here
+    /// is: the user asked for a check, perhaps for a folder just made on
+    /// another device (#2156).
+    pub(crate) fn ask_for_folder_list(&self) {
+        if let Some(asked) = &self.folder_list_asked {
+            asked.store(true, Ordering::Relaxed);
+        }
+    }
+
     pub fn sync_now(&self) -> oneshot::Receiver<std::result::Result<(), String>> {
         let (tx, rx) = oneshot::channel();
         self.send(SyncCmd::SyncNow { complete: Some(tx) });
@@ -580,9 +593,16 @@ impl AccountHandle {
             settings_tx: None,
             attachment_timeout: Some(crate::net::timeouts::STANDARD),
             folder_checks: Some(FolderChecks::default()),
+            folder_list_asked: Some(Arc::default()),
             contacts_tx: None,
             tasks: Default::default(),
         }
+    }
+
+    /// Whether the worker is to read the folder list, once.
+    pub(crate) fn takes_folder_list_ask(&self) -> bool {
+        let asked = self.folder_list_asked.as_ref();
+        asked.is_some_and(|asked| asked.swap(false, Ordering::Relaxed))
     }
 
     /// A handle with no worker behind it, and what the worker would hear of
@@ -665,6 +685,7 @@ mod account_handle_tests {
             settings_tx: Some(settings_tx),
             attachment_timeout: Some(crate::net::timeouts::STANDARD),
             folder_checks: None,
+            folder_list_asked: None,
             contacts_tx: None,
             tasks: Default::default(),
         };
@@ -844,6 +865,9 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
         MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph
     )
     .then(FolderChecks::default);
+    // The others read their folders in every pass, or have none.
+    let folder_list_asked =
+        (config.mail_protocol == MailProtocol::Imap).then(Arc::<AtomicBool>::default);
     // A JMAP account's worker syncs its contacts too.
     let (contacts_tx, contacts_rx) = mpsc::channel(CONTACT_REQUEST_QUEUE_CAPACITY);
     let contacts_tx = (config.mail_protocol == MailProtocol::Jmap).then_some(contacts_tx);
@@ -899,6 +923,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                         hist_tx,
                         settings_rx.clone(),
                         folder_checks.clone().unwrap_or_default(),
+                        folder_list_asked.clone().unwrap_or_default(),
                     )),
                     crate::net::timeouts::spawn(run_body_fetcher(
                         ctx.clone(),
@@ -1000,6 +1025,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
         settings_tx: Some(settings_tx),
         attachment_timeout,
         folder_checks,
+        folder_list_asked,
         contacts_tx,
         tasks: Arc::new(std::sync::Mutex::new(joins)),
     }
@@ -1019,6 +1045,7 @@ pub fn spawn_local(ctx: SyncCtx, account_id: i64) -> AccountHandle {
         settings_tx: None,
         attachment_timeout: Some(crate::net::timeouts::STANDARD),
         folder_checks: None,
+        folder_list_asked: None,
         contacts_tx: None,
         tasks: Arc::new(std::sync::Mutex::new(vec![join])),
     }
@@ -1672,6 +1699,7 @@ pub(crate) async fn invalidate_rejected(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_actor(
     ctx: SyncCtx,
     config: AccountConfig,
@@ -1680,6 +1708,7 @@ async fn run_actor(
     hist_tx: mpsc::Sender<()>,
     mut settings_rx: watch::Receiver<AccountSettings>,
     folder_checks: FolderChecks,
+    folder_list_asked: Arc<AtomicBool>,
 ) {
     let account_id = config.id;
     crate::events::sync_diagnostic("imap_worker", Some(account_id), "started");
@@ -1840,6 +1869,7 @@ async fn run_actor(
         let started = now_ms();
         let (settings, start) = begin_cycle(&ctx, account_id, &mut settings_rx).await;
         listing.subscribed_only(settings.subscribed_folders_only);
+        listing.asked |= folder_list_asked.swap(false, Ordering::Relaxed);
         let foreground_only = !sync_waiters.is_empty();
         // Folders opened since the last cycle; a foreground pass leaves them
         // to the full one right after it.
@@ -2846,14 +2876,21 @@ async fn run_cycle(
     } = mode;
     let account_id = config.id;
 
-    // The folder list: first thing, then once it is FOLDER_LIST_INTERVAL old.
-    let listed_now = !immediate_follow_up && listing.due(tokio::time::Instant::now());
+    // The folder list: first thing, then once it is FOLDER_LIST_INTERVAL old,
+    // and whenever the user asks for a check.
+    let due = !immediate_follow_up && listing.due(tokio::time::Instant::now());
+    let listed_now = listing.asked || due;
     if listed_now {
         discover_folders(ctx, config, session, listing.subscribed_only).await?;
-        listing.listed_at = Some(tokio::time::Instant::now());
+        listing.asked = false;
+        if due {
+            listing.listed_at = Some(tokio::time::Instant::now());
+        }
         // A Microsoft account's automatic replies live in its mailbox
-        // settings. Reading them never fails a sync.
-        if config.provider == Provider::Microsoft
+        // settings. Reading them never fails a sync, but a check the user
+        // asks for doesn't wait for them.
+        if due
+            && config.provider == Provider::Microsoft
             && let Err(error) = crate::auto_replies::read_back_from_graph(ctx, account_id).await
         {
             tracing::warn!(account_id, %error, "Microsoft automatic replies failed");
@@ -3654,8 +3691,12 @@ impl FolderCheck {
 /// When the receive actor reads the server's folder list (LIST) again.
 #[derive(Debug, Default)]
 struct FolderListing {
-    /// When the folders were last listed.
+    /// When the folders were last listed, other than for a check the user
+    /// asked for, which leaves the half hour as it is.
     listed_at: Option<tokio::time::Instant>,
+    /// The user asked for a check since. A cycle that fails leaves it to the
+    /// next one.
+    asked: bool,
     /// Folders the server refused to open that a folder list read since
     /// still had. Refusing them again doesn't call for another LIST.
     refused_but_listed: HashSet<i64>,

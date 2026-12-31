@@ -6857,6 +6857,17 @@ impl Core {
         self.credentials.ask_again();
     }
 
+    /// The user asks for a check of these accounts, or of every account with
+    /// `None`: [`Self::sync_accounts`], which reads the accounts' folders too.
+    pub async fn check_accounts(&self, account_ids: Option<&[i64]>) -> Result<()> {
+        for (id, handle) in self.handles.read().await.iter() {
+            if account_ids.is_none_or(|ids| ids.contains(id)) {
+                handle.ask_for_folder_list();
+            }
+        }
+        self.sync_accounts(account_ids).await
+    }
+
     /// Checks these accounts for new mail now, or every account with `None`,
     /// and waits until each has finished its Inbox pass. The accounts sync in
     /// parallel. Accounts without a running worker, such as one still waiting
@@ -22296,6 +22307,16 @@ mod sync_accounts_tests {
         // An account still waiting for its sign-in has no worker to ask.
         core.sync_accounts(Some(&[1, 9])).await.unwrap();
         assert_eq!(take(), [1]);
+        // Only a check the user asks for reads the folder lists too (#2156).
+        let folders = async || {
+            let handles = core.handles.read().await;
+            [1, 2].map(|id| handles[&id].takes_folder_list_ask())
+        };
+        assert_eq!(folders().await, [false, false]);
+        core.check_accounts(Some(&[2])).await.unwrap();
+        assert_eq!((take(), folders().await), (vec![2], [false, true]));
+        core.check_accounts(None).await.unwrap();
+        assert_eq!((take(), folders().await), (vec![1, 2], [true, true]));
         assert!(matches!(
             core.sync_accounts(Some(&[9])).await,
             Err(CoreError::NotFound(_))
