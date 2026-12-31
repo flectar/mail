@@ -1,0 +1,148 @@
+//! Writes a message that the reader has laid out as a PDF with real text.
+
+mod breaks;
+mod painter;
+
+use blitz_dom::{BaseDocument, Point};
+use breaks::Whole;
+use krilla::Document;
+use krilla::geom::Transform;
+use krilla::page::PageSettings;
+use painter::{PageScene, Resources};
+
+/// A sheet of paper and what stays empty around its edges, in points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Paper {
+    pub width: f32,
+    pub height: f32,
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl Paper {
+    /// How many CSS pixels go side by side on it.
+    pub fn width_in_pixels(&self) -> f32 {
+        (self.width - self.left - self.right).max(1.0) / 0.75
+    }
+
+    /// The part that is printed on, unless the edges leave none.
+    fn printed(&self) -> Option<(f32, f32)> {
+        let width = self.width - self.left - self.right;
+        let height = self.height - self.top - self.bottom;
+        (width >= 1.0 && height >= 1.0).then_some((width, height))
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Unwritten {
+    Cancelled,
+    /// The paper has no room, or the PDF writer gives this reason.
+    Failed(String),
+}
+
+/// A document laid out at a scale of 1, and the size of its content in CSS
+/// pixels. The width fills the paper from edge to edge.
+pub struct Part<'d> {
+    pub document: &'d mut BaseDocument,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// `parts` below each other as a PDF, and its number of pages. The first one's
+/// width decides how large a CSS pixel is on the paper to break the pages.
+/// `cancelled` is asked before each page.
+pub fn write(
+    parts: &mut [Part<'_>],
+    paper: Paper,
+    cancelled: impl Fn() -> bool,
+) -> Result<(Vec<u8>, usize), Unwritten> {
+    let failed = |reason: &str| Unwritten::Failed(reason.to_owned());
+    let (printed_width, printed_height) = paper
+        .printed()
+        .ok_or_else(|| failed("no room on the paper"))?;
+    let width = parts.first().map_or(1.0, |part| part.width.max(1.0));
+    let scale = printed_width / width;
+
+    let mut whole = Whole::default();
+    let mut bottom = 0.0;
+    let mut places = Vec::new();
+    for part in &*parts {
+        let zoom = width / part.width.max(1.0);
+        whole.add(part.document, bottom, zoom);
+        places.push((bottom, zoom));
+        bottom += part.height * zoom;
+    }
+    let mut pages = whole.pages(printed_height / scale, bottom);
+
+    // `page` at the end of `pdf`, and whether there is anything to see on it.
+    let mut draw = |pdf: &mut Document, resources: &mut Resources, page: &[u32]| {
+        if cancelled() {
+            return Err(Unwritten::Cancelled);
+        }
+        let settings = PageSettings::from_wh(paper.width, paper.height)
+            .ok_or_else(|| failed("no such paper"))?;
+        let (start, end) = (page[0] as f32, page[1] as f32);
+        let mut drawn = false;
+        let mut sheet = pdf.start_page_with(settings);
+        let mut surface = sheet.surface();
+        for (part, (top, zoom)) in parts.iter_mut().zip(&places) {
+            // What of the page this part covers, in pixels of the page.
+            let from = start.max(*top);
+            let to = end.min(top + part.height * zoom);
+            if to <= from {
+                continue;
+            }
+            let height = (to - from) / zoom;
+            surface.push_transform(&Transform::from_row(
+                scale * zoom,
+                0.0,
+                0.0,
+                scale * zoom,
+                paper.left,
+                paper.top + (from - start) * scale,
+            ));
+            let mut scene = PageScene::new(&mut surface, resources, (part.width, height));
+            part.document.set_viewport_scroll(Point {
+                x: 0.0,
+                y: f64::from((from - top) / zoom),
+            });
+            blitz_paint::paint_scene(
+                &mut scene,
+                part.document,
+                1.0,
+                part.width.ceil() as u32,
+                height.ceil() as u32,
+                0,
+                0,
+            );
+            part.document.set_viewport_scroll(Point::ZERO);
+            drawn |= scene.finish();
+            surface.pop();
+        }
+        surface.finish();
+        sheet.finish();
+        Ok(drawn)
+    };
+
+    // A message may end in empty room, such as that of a blocked picture. It gets no paper.
+    while let [_, .., from, to] = pages[..] {
+        if draw(&mut Document::new(), &mut Resources::default(), &[from, to])? {
+            break;
+        }
+        pages.pop();
+    }
+    let mut pdf = Document::new();
+    let mut resources = Resources::default();
+    for page in pages.windows(2) {
+        draw(&mut pdf, &mut resources, page)?;
+    }
+    if cancelled() {
+        return Err(Unwritten::Cancelled);
+    }
+    let bytes = pdf
+        .finish()
+        .map_err(|error| Unwritten::Failed(format!("{error:?}")))?;
+    Ok((bytes, pages.len() - 1))
+}
