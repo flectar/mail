@@ -8,13 +8,15 @@ use flectar_mail_core::signatures::insertion_point;
 impl ComposeSession {
     /// The draft is an agent's, which starts in the account's format and with its signature.
     pub(super) fn start_agent_draft(&self) {
+        self.by_agent.set(true);
         self.agent_draft.set(true);
         self.start_format(false);
         self.format_pending.set(Some(false));
     }
 
-    /// Puts the original below an agent's reply, in view as the user hasn't seen it there,
-    /// unless the agent quoted it or it is gone.
+    /// Puts the original below an agent's reply, in view so the user sees everything that would
+    /// go out. It is only offered where the agent quoted something itself, and where not all
+    /// whom the address fields name took part in the original.
     pub(super) fn quote_for_agent(self: &Rc<Self>, core: &CoreMailSource) {
         let answered = self.intent.borrow().in_reply_to_message_id;
         let (Some(message), Some(composers), Some(host)) =
@@ -22,16 +24,33 @@ impl ComposeSession {
         else {
             return;
         };
+        let stored = core.stored_compose_source(message);
+        let Ok(stored) = composers.runtime.block_on(stored) else {
+            return;
+        };
         let quoted = {
             let document = self.document.borrow();
-            insertion_point(document.text()) < document.text().len()
+            let text = document.text();
+            insertion_point(text) < text.len() || text.lines().any(draft_text::is_quoted)
         };
-        let stored = core.stored_compose_source(message);
-        if quoted || composers.runtime.block_on(stored).is_err() {
-            return;
+        // Each field as sending reads it.
+        let ui = host.ui();
+        let goes_in = !quoted
+            && [ui.get_to(), ui.get_cc(), ui.get_bcc()]
+                .iter()
+                .all(|field| {
+                    let (recipients, unfinished) = crate::mail::split_recipients(field);
+                    unfinished.is_empty() && all_took_part(&stored.source, &recipients)
+                });
+        if !stored.read || stored.lacks_images {
+            core.file_core().ask_for_credentials_again();
         }
         self.go_on_without_text(core, MissingFile::text_of(message, Vec::new()));
-        host.ui().set_quote_expanded(true);
-        self.render_quote(&host);
+        if goes_in {
+            host.ui().set_quote_expanded(true);
+            self.render_quote(&host);
+        } else {
+            self.remove_quote();
+        }
     }
 }

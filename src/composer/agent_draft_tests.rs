@@ -3,7 +3,7 @@
 use super::kept_drafts_tests::{a_sent_message, drafts, setup_that_loads_drafts};
 use super::tests::{Setup, config, identities, plain_draft, signature};
 use super::*;
-use flectar_mail_core::models::{MessageFormat, SignatureDefaults};
+use flectar_mail_core::models::{Address, MessageFormat, SignatureDefaults};
 
 const ORIGINAL: &str = "Bring the plan";
 
@@ -138,7 +138,7 @@ fn an_original_the_agent_quoted_itself_is_not_added_again() {
     let quoted = "Will do\n\nBen wrote:\n> Bring the plan";
     let id = save(&setup, &core, agent_draft(quoted, Some(50)));
     let session = open(&setup, &core, id);
-    assert!(session.quote.borrow().is_none());
+    assert!(is_offered(&session));
     assert_eq!(text(&session).matches(ORIGINAL).count(), 1);
 }
 
@@ -156,4 +156,126 @@ fn an_agents_reply_follows_the_accounts_choices() {
     let (original, own) = text.split_once("\n\n").unwrap();
     assert!(original.ends_with("> Bring the plan"), "{text}");
     assert_eq!(own, "Will do\n\n-- \nAl", "{text}");
+}
+
+fn address(email: &str) -> Vec<Address> {
+    vec![Address {
+        name: None,
+        email: email.into(),
+    }]
+}
+
+/// The original isn't in the draft, and the composer offers it.
+fn is_offered(session: &ComposeSession) -> bool {
+    let host = session.host().unwrap();
+    session.quote.borrow().is_none() && host.ui().get_quote_left_out() == "reply"
+}
+
+/// Added, it is in view, so the user sees everything that would go out.
+#[test]
+fn an_original_is_offered_when_the_draft_goes_to_someone_new() {
+    let (setup, core) = setup_that_loads_drafts();
+    a_sent_message(&setup, &core);
+    let someone = address("eve@example.test");
+    for field in ["to", "cc", "bcc"] {
+        let mut draft = agent_draft("Will do", Some(50));
+        match field {
+            "to" => draft.to.extend(someone.clone()),
+            "cc" => draft.cc.clone_from(&someone),
+            _ => draft.bcc.clone_from(&someone),
+        }
+        let id = save(&setup, &core, draft);
+        let session = open(&setup, &core, id);
+        assert!(is_offered(&session), "{field}");
+        assert_eq!(text(&session), "Will do\n\nAl");
+        session.restore_quote();
+        let quote = session.quote.borrow().clone().unwrap();
+        assert!(quote.plain.contains(ORIGINAL), "{}", quote.plain);
+        assert!(session.host().unwrap().ui().get_quote_expanded());
+        session.dispose();
+    }
+}
+
+/// Everyone the fields name counts, also where the draft lists several as one.
+#[test]
+fn an_original_is_offered_when_one_entry_names_several_people() {
+    let (setup, core) = setup_that_loads_drafts();
+    a_sent_message(&setup, &core);
+    let several = address("me+a@example.test, eve@other.test, me@example.test");
+    for field in ["to", "bcc"] {
+        let mut draft = agent_draft("Will do", Some(50));
+        match field {
+            "to" => draft.to.clone_from(&several),
+            _ => draft.bcc.clone_from(&several),
+        }
+        let id = save(&setup, &core, draft);
+        let session = open(&setup, &core, id);
+        assert!(is_offered(&session), "{field}");
+        session.dispose();
+    }
+}
+
+#[test]
+fn an_original_the_user_adds_goes_where_the_account_puts_it() {
+    let (setup, core) = setup_that_loads_drafts();
+    a_sent_message(&setup, &core);
+    let draft = SaveDraftArgs {
+        cc: address("eve@example.test"),
+        ..agent_draft("Will do", Some(50))
+    };
+    let id = save(&setup, &core, draft);
+    let session = open_with(&setup, &core, id, |account| {
+        account.settings.reply_below_quote = true;
+    });
+    assert!(is_offered(&session));
+    session.restore_quote();
+    assert!(session.quote.borrow().is_none());
+    let text = text(&session);
+    let (above, _) = text.split_once("Will do").unwrap();
+    assert!(above.contains(ORIGINAL), "{text}");
+}
+
+/// A copy to oneself changes nothing.
+#[test]
+fn an_original_goes_in_beside_a_copy_to_oneself() {
+    let (setup, core) = setup_that_loads_drafts();
+    a_sent_message(&setup, &core);
+    let draft = SaveDraftArgs {
+        bcc: address("ME+copies@example.test"),
+        ..agent_draft("Will do", Some(50))
+    };
+    let id = save(&setup, &core, draft);
+    assert!(open(&setup, &core, id).quote.borrow().is_some());
+}
+
+/// The agent may change its draft until the user saves it.
+#[test]
+fn whom_a_draft_goes_to_counts_each_time_it_opens() {
+    let (setup, core) = setup_that_loads_drafts();
+    a_sent_message(&setup, &core);
+    let id = save(&setup, &core, agent_draft("Will do", Some(50)));
+    let session = open(&setup, &core, id);
+    assert!(session.quote.borrow().is_some());
+    session.dispose();
+    let changed = SaveDraftArgs {
+        draft_id: Some(id),
+        cc: address("eve@example.test"),
+        ..agent_draft("Will do", Some(50))
+    };
+    let id = save(&setup, &core, changed);
+    assert!(is_offered(&open(&setup, &core, id)));
+}
+
+/// Lines with a quote mark may be the original, or something else.
+#[test]
+fn an_original_is_offered_below_quoted_lines() {
+    let (setup, core) = setup_that_loads_drafts();
+    a_sent_message(&setup, &core);
+    for written in ["> Bring the plan\nWill do", "Hi\nRun this\n> make plan"] {
+        let id = save(&setup, &core, agent_draft(written, Some(50)));
+        let session = open(&setup, &core, id);
+        assert!(is_offered(&session), "{written}");
+        assert_eq!(text(&session), format!("{written}\n\nAl"));
+        session.dispose();
+    }
 }

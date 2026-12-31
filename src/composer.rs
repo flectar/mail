@@ -254,7 +254,9 @@ pub(super) struct ComposeSession {
     signature_separator: Cell<bool>,
     /// Whether the signature a draft came with was looked for.
     signature_search: Cell<SignatureSearch>,
-    /// An AI agent wrote the draft, until it has the account's signature.
+    /// An AI agent wrote the draft, and nobody saved it since.
+    by_agent: Cell<bool>,
+    /// Such a draft hasn't got the account's signature yet.
     agent_draft: Cell<bool>,
     /// Where the cursor of a saved reply went as it opened, until its signature is looked for.
     reopened_at: Cell<Option<usize>>,
@@ -1493,6 +1495,7 @@ impl Composers {
             signatures: RefCell::default(),
             signature_separator: Cell::new(true),
             signature_search: Cell::default(),
+            by_agent: Cell::default(),
             agent_draft: Cell::default(),
             reopened_at: Cell::default(),
             signature_target: RefCell::default(),
@@ -2640,6 +2643,7 @@ impl Composers {
                 missing_files.into_iter().partition(|file| file.is_text());
             session.attach_originals(&core, files);
             if let Some(text) = texts.into_iter().next() {
+                core.file_core().ask_for_credentials_again();
                 session.go_on_without_text(&core, text);
             }
         }
@@ -4190,7 +4194,15 @@ impl ComposeSession {
             return;
         };
         self.set_quote(&host.ui(), Some(quote));
+        if self.by_agent.get() {
+            host.ui().set_quote_expanded(true);
+        }
         self.render_quote(&host);
+        if self.by_agent.get() {
+            // It was left out as the draft opened, and takes its place only now.
+            self.quote_unplaced.set(true);
+            self.place_late_quote();
+        }
         self.refresh_links();
     }
 

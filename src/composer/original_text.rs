@@ -479,7 +479,6 @@ impl ComposeSession {
         });
         self.quote_unplaced.set(true);
         self.follow_late_original();
-        core.file_core().ask_for_credentials_again();
         self.fetch_original(core, missing, false);
         self.take_original_until(Instant::now() + HERE_BY_NOW);
         self.refresh_links();

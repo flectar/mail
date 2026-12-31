@@ -261,6 +261,40 @@ pub(super) fn reply_addresses(
     Ok(ReplyAddresses { from, to, cc })
 }
 
+/// Whether everyone in `recipients` took part in `source`, as its author, a
+/// recipient or its mailing list, or is the user. Someone else at the domain of
+/// a wildcard identity isn't.
+pub(super) fn all_took_part(
+    source: &ComposeSource,
+    recipients: &[flectar_mail_core::models::Address],
+) -> bool {
+    let identities = source
+        .sender_identities
+        .iter()
+        .filter(|identity| !identity.is_wildcard())
+        .cloned()
+        .collect::<Vec<_>>();
+    let is_own = |email: &str| is_own_address(&identities, email);
+    let list = source
+        .reply_list
+        .iter()
+        .map(|email| flectar_mail_core::models::Address {
+            name: None,
+            email: email.clone(),
+        })
+        .collect::<Vec<_>>();
+    let people = || {
+        std::iter::once(&source.from)
+            .chain(&source.reply_to)
+            .chain(&source.to)
+            .chain(&source.cc)
+            .chain(&list)
+    };
+    let with_recipients = people().chain(recipients);
+    deduplicated_addresses(with_recipients, is_own).len()
+        == deduplicated_addresses(people(), is_own).len()
+}
+
 pub(super) fn compose_addresses(addresses: &[flectar_mail_core::models::Address]) -> String {
     join_addresses(addresses)
 }
@@ -786,6 +820,29 @@ mod tests {
             pictures: Vec::new(),
             shows_messages: false,
         }
+    }
+
+    /// Compared as a reply to all leaves the user out, but for those a wildcard covers.
+    #[test]
+    fn who_took_part_in_a_message() {
+        let mut source = source();
+        source.reply_to = vec![address("", "office@example.com")];
+        source.reply_list = Some("list@example.org".to_owned());
+        source
+            .sender_identities
+            .push(identity("*@team.example", false, false));
+        let took_part = |emails: &[&str]| {
+            let recipients: Vec<_> = emails.iter().map(|email| address("", email)).collect();
+            all_took_part(&source, &recipients)
+        };
+        assert!(took_part(&[]));
+        assert!(took_part(&["MAYA@example.com", "jon@example.com"]));
+        assert!(took_part(&["lena@example.com", "office@example.com"]));
+        assert!(took_part(&["maya@example.com", "List@example.org"]));
+        assert!(took_part(&["maya@example.com", "Work+notes@example.net"]));
+        assert!(!took_part(&["maya@example.com", "eve@example.com"]));
+        assert!(!took_part(&["maya+x@example.com"]));
+        assert!(!took_part(&["maya@example.com", "eve@team.example"]));
     }
 
     #[test]
