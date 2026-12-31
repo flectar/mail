@@ -133,6 +133,21 @@ const LINES: &[(&str, &str, &str, &str, &[&str])] = &[
         "שלום Anna, נפגש ב-10:30 (ok).",
         &[],
     ),
+    (
+        "soft-hyphen",
+        "DejaVu Sans",
+        "ltr",
+        "A steam\u{ad}ship of the har\u{ad}bour.",
+        BOTH,
+    ),
+    // From a private range, for which no font has a letter. What stands beside it reads right.
+    (
+        "no-glyph",
+        "DejaVu Sans",
+        "ltr",
+        "Before \u{f1234} and after.",
+        BOTH,
+    ),
 ];
 
 const A4: Paper = Paper {
@@ -163,10 +178,11 @@ fn write(body: &str, bottom: f32) -> (Vec<u8>, usize) {
 }
 
 fn plain(text: &str) -> String {
-    // Marks that only steer the direction, which a reader may add.
+    // Marks that only steer the direction, which a reader may add, soft hyphens,
+    // and the letter without a glyph, which prints as a box that has no text.
     let text: String = text
         .chars()
-        .filter(|c| !matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .filter(|c| !matches!(c, '\u{ad}' | '\u{f1234}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
         .collect();
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
