@@ -328,7 +328,7 @@ export component NewsCard inherits CardSurface {
                 width: parent.in-line ? parent.button-width : parent.width;
                 height: parent.row-height;
                 wrap-label: root.phone;
-                text: ProductNews.sending ? @tr("Sending…") : @tr("Subscribe");
+                text: ProductNews.sending ? @tr("Sending…") : @tr("news by email" => "Subscribe");
                 primary: true;
                 enabled: !ProductNews.sending;
                 clicked => { root.subscribe(self.focus-visible); }
