@@ -628,8 +628,10 @@ all when every account is collapsed. Its tooltip reads **Collapse all accounts**
 or **Expand all accounts**. Expanding brings back each account's previous labels
 and **More** rows. A new account starts expanded.
 
-The next start shows the accounts, folders and sections expanded or collapsed
-as you left them on this device.
+The arrow beside a folder or label with others in it opens and closes it. Where
+the sidebar stands beside the list, so does a double click on its row. The next
+start shows the accounts, folders and sections expanded or collapsed as you left
+them on this device.
 
 A collapsed account shows the sum of its folders' unread counts, except for
 Starred and Drafts. To leave out Spam and Trash too, turn off **Include Spam and
