@@ -396,8 +396,13 @@ pub(super) fn apply_email(
     if !same_message {
         host.colors().set_original(false);
         host.preferences().invoke_close_reader();
-        reader.set_auto_fit(true);
-        email_renderer.borrow_mut().set_auto_fit(true);
+        let (auto_fit, zoom) = {
+            let mut renderer = email_renderer.borrow_mut();
+            renderer.reset_to_default_zoom();
+            (renderer.auto_fit, renderer.zoom)
+        };
+        reader.set_auto_fit(auto_fit);
+        reader.set_zoom(zoom);
         reader.set_message_id(email.id);
         reader.set_default_view_applied(false);
         reader.set_query("".into());

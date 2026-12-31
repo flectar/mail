@@ -556,6 +556,8 @@ export global I18n {
         if (key == "{} of {} folders") { return @tr("{0} of {n} folder" | "{0} of {n} folders" % round(second-argument.to-float()), argument); }
         if (key == "Undo send preference saved.") { return @tr("Undo send preference saved."); }
         if (key == "Text style preference saved.") { return @tr("Text style preference saved."); }
+        if (key == "Default zoom saved.") { return @tr("Default zoom saved."); }
+        if (key == "Could not save the default zoom: {}") { return @tr("Could not save the default zoom: {}", argument); }
         if (key == "Writing window preference saved.") { return @tr("Writing window preference saved."); }
         if (key == "New message preference saved.") { return @tr("New message preference saved."); }
         if (key == "Could not save notifications: {}") { return @tr("Could not save notifications: {}", argument); }
