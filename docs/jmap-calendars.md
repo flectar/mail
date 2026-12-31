@@ -273,19 +273,22 @@ transaction.
 
 - An edit that never reached the CalDAV server becomes a conflict copy, and
   its row goes back to the server's copy, as the server's event is the JMAP
-  server's too.
-- The other events in the user's own calendars stay without a calendar, marked
-  with the connection they go to (`calendar_events.switched_to`), and the names,
-  shown state and default the user chose for the calendars go to the offer
-  (`carried`), with the colors that only this device had and what the calendar's
-  filter hid.
+  server's too. A new event that never reached it stays on this device alone.
+- The other events in the user's own calendars stay without a calendar, shown
+  under **Local calendar** until the first listing has them. Those not known
+  from mail are marked with the connection they go to
+  (`calendar_events.switched_to`).
+- The names, shown state and default the user chose for the calendars go to the
+  offer (`carried`), with the colors that only this device had and what the
+  calendar's filter hid, until the first listing or until a CalDAV server syncs
+  the calendars again.
 - The CalDAV connections go, with the events in other people's calendars, which
   aren't in the user's own account, and the JMAP connection comes.
 
 The first listing gives what was carried to the calendars of the same names,
-where a name matches one carried calendar only. The event listing then takes
-each marked event over by its UID, keeping its row, so its reminders, their
-dismissals and its links to mail stay, and no reminder or new event notice
+where a name is one calendar's alone on either side. The event listing then
+takes each of these events over by its UID, keeping its row, so its reminders,
+their dismissals and its links to mail stay, and no reminder or new event notice
 comes again. Marked events the server doesn't have go once the listing
 finishes.
 

@@ -10549,6 +10549,7 @@ async fn calendars_switched_from_caldav_keep_their_events() {
             calendar_event("e1", &["work"], "Standup"),
             calendar_event("e2", &["home"], "Dentist"),
             calendar_event("e3", &["work"], "Retro"),
+            calendar_event("e4", &["work"], "Concert"),
         ],
     );
     let mock = server.start().await;
@@ -10596,6 +10597,15 @@ async fn calendars_switched_from_caldav_keep_their_events() {
                 "UPDATE calendar_events SET dirty = 1, summary = 'Dentist moved' WHERE id = ?1",
                 [dentist],
             )?;
+            // So was one that a message brought to the server's calendar.
+            let concert = caldav_event(conn, work, "e4@calendar.example", "Concert");
+            let moved = caldav_copy("e4@calendar.example", "Concert moved");
+            repo::calendar::set_series_copy(conn, concert, &moved, None)?;
+            conn.execute(
+                "UPDATE calendar_events SET dirty = 1, edited_fields = 1, message_id = 78,
+                        summary = 'Concert moved' WHERE id = ?1",
+                [concert],
+            )?;
             // Gone from the server since the last CalDAV sync.
             caldav_event(conn, work, "gone@calendar.example", "Gone");
             // Made here, and never uploaded.
@@ -10618,11 +10628,11 @@ async fn calendars_switched_from_caldav_keep_their_events() {
                 [invitation],
             )?;
             caldav_event(conn, shared, "team@calendar.example", "Team lunch");
-            Ok((standup, dentist, draft, invitation))
+            Ok((standup, dentist, concert, draft, invitation))
         })
         .await
         .unwrap();
-    let (standup, dentist, draft, invitation) = seeded;
+    let (standup, dentist, concert, draft, invitation) = seeded;
     offer_calendars(&ctx, &mock, &mut None).await;
     assert!(jmap_connection(&ctx).await.is_none());
 
@@ -10660,6 +10670,7 @@ async fn calendars_switched_from_caldav_keep_their_events() {
     assert_eq!(
         shown_events(&ctx).await,
         showing(&[
+            ("Concert", "Work"),
             ("Retro", "Work"),
             ("Standup", "Work"),
             ("Team lunch", "Team")
@@ -10702,15 +10713,21 @@ async fn calendars_switched_from_caldav_keep_their_events() {
         (row("Party").0, row("Party").2.as_deref(), row("Party").4),
         (invitation, None, Some(77))
     );
-    // The edit that never went up stays beside the server's event, and the
+    // The edits that never went up stay beside the server's events, and the
     // deletion is undone, as the server has the event.
-    assert_eq!(
-        (row("Dentist").0, row("Dentist").2.as_deref()),
-        (dentist, Some("Home"))
-    );
-    assert!(!row("Dentist").6);
-    let copy = row("Dentist moved (conflict copy)");
-    assert_eq!((copy.2.as_deref(), copy.3), (None, true));
+    for (title, id, calendar, message) in [
+        ("Dentist", dentist, "Home", None),
+        ("Concert", concert, "Work", Some(78)),
+    ] {
+        let event = row(title);
+        assert_eq!(
+            (event.0, event.2.as_deref(), event.4),
+            (id, Some(calendar), message)
+        );
+        assert!(!event.6);
+        let copy = row(&format!("{title} moved (conflict copy)"));
+        assert_eq!((copy.2.as_deref(), copy.3, copy.4), (None, true, None));
+    }
     assert_eq!(row("Retro").2.as_deref(), Some("Work"));
     // The event made here stays the user's own, and the one the server no
     // longer has goes.

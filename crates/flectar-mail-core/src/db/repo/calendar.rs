@@ -2094,12 +2094,12 @@ pub fn dirty_rows(conn: &Connection, account_id: i64) -> Result<Vec<SyncRow>> {
     Ok(rows)
 }
 
-/// Edits of a collection's events from its server that never reached it,
-/// those of invitations from mail aside.
+/// Edits of a collection's events from its server that never reached it.
+/// An invitation from mail that is only answered isn't one.
 pub fn unsent_edits(conn: &Connection, calendar_id: i64) -> Result<Vec<SyncRow>> {
     let mut stmt = conn.prepare(sync_event_select!(
-        "WHERE calendar_id = ?1 AND dirty = 1 AND deleted = 0
-           AND caldav_href IS NOT NULL AND message_id IS NULL"
+        "WHERE calendar_id = ?1 AND dirty = 1 AND deleted = 0 AND caldav_href IS NOT NULL
+           AND (message_id IS NULL OR is_local = 1 OR edited_fields <> 0)"
     ))?;
     let rows = stmt
         .query_map(params![calendar_id], sync_row)?
