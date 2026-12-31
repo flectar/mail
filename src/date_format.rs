@@ -761,15 +761,15 @@ pub(crate) fn reload(app: &AppWindow) {
     }
 }
 
-/// Regions whose preferred clock is 12-hour, from CLDR 48 `timeData`.
-const TWELVE_HOUR_REGIONS: [&str; 105] = [
-    "419", "AE", "AG", "AL", "AR", "AS", "AU", "BB", "BD", "BH", "BM", "BN", "BO", "BS", "BT",
-    "CA", "CL", "CO", "CR", "CU", "CY", "DJ", "DM", "DO", "DZ", "EC", "EG", "EH", "ER", "ET", "FJ",
-    "FM", "GD", "GH", "GM", "GR", "GT", "GU", "GY", "HK", "HN", "IN", "IQ", "JM", "JO", "KH", "KI",
-    "KN", "KP", "KR", "KW", "KY", "LB", "LC", "LR", "LS", "LY", "MH", "MO", "MP", "MR", "MW", "MX",
-    "MY", "NA", "NI", "NZ", "OM", "PA", "PE", "PG", "PH", "PK", "PR", "PS", "PW", "PY", "QA", "SA",
-    "SB", "SD", "SG", "SL", "SO", "SS", "SV", "SY", "SZ", "TC", "TD", "TN", "TO", "TT", "TW", "UM",
-    "US", "UY", "VC", "VE", "VG", "VI", "VU", "WS", "YE", "ZM",
+/// Regions whose preferred clock is 12-hour, from CLDR 49 `timeData`.
+const TWELVE_HOUR_REGIONS: [&str; 100] = [
+    "419", "AE", "AG", "AL", "AS", "AU", "BB", "BD", "BH", "BM", "BN", "BO", "BS", "BT", "CA",
+    "CO", "CR", "CU", "CY", "DJ", "DM", "DO", "DZ", "EC", "EG", "EH", "ER", "ET", "FJ", "FM", "GD",
+    "GH", "GM", "GR", "GT", "GU", "GY", "HK", "HN", "IN", "IQ", "JM", "JO", "KH", "KI", "KN", "KP",
+    "KR", "KW", "KY", "LB", "LC", "LR", "LS", "LY", "MH", "MO", "MP", "MR", "MW", "MX", "MY", "NA",
+    "NI", "NZ", "OM", "PA", "PE", "PG", "PH", "PK", "PR", "PS", "PW", "QA", "SA", "SB", "SD", "SG",
+    "SL", "SO", "SS", "SV", "SY", "SZ", "TC", "TD", "TN", "TO", "TT", "TW", "UM", "US", "VC", "VE",
+    "VG", "VI", "VU", "WS", "YE",
 ];
 
 /// Language and region pairs that differ from their region's clock.
@@ -777,12 +777,12 @@ const TWELVE_HOUR_LOCALES: [(&str, &str); 2] = [("ar", "001"), ("en", "001")];
 const TWENTY_FOUR_HOUR_LOCALES: [(&str, &str); 2] = [("fr", "CA"), ("ku", "SY")];
 
 /// Languages whose likely region prefers a 12-hour clock, for locales that
-/// name no region (CLDR 48 `likelySubtags`).
-const TWELVE_HOUR_LANGUAGES: [&str; 51] = [
-    "aa", "ak", "am", "ar", "as", "ay", "bi", "bn", "ch", "cr", "dz", "ee", "el", "en", "fj", "gn",
-    "gu", "hi", "ho", "hz", "ik", "iu", "kj", "km", "kn", "ko", "ks", "mh", "mi", "ml", "mr", "ms",
-    "ng", "nv", "ny", "oj", "om", "or", "pa", "qu", "sa", "sd", "sm", "so", "sq", "ta", "te", "ti",
-    "tl", "to", "ur",
+/// name no region (CLDR 49 `likelySubtags`).
+const TWELVE_HOUR_LANGUAGES: [&str; 50] = [
+    "aa", "ak", "am", "ar", "as", "ay", "bi", "bn", "ch", "cr", "dz", "ee", "el", "en", "fj", "gu",
+    "hi", "ho", "hz", "ik", "iu", "kj", "km", "kn", "ko", "ks", "mh", "mi", "ml", "mr", "ms", "ng",
+    "nv", "ny", "oj", "om", "or", "pa", "qu", "sa", "sd", "sm", "so", "sq", "ta", "te", "ti", "tl",
+    "to", "ur",
 ];
 
 /// The language and region a locale such as `en_US.UTF-8` or `zh-Hans-TW`
@@ -1968,10 +1968,17 @@ mod tests {
         for (locale, expected) in [
             (Some("en_US.UTF-8"), HourCycle::Twelve),
             (Some("en-GB"), HourCycle::TwentyFour),
+            (Some("en-ZM"), HourCycle::TwentyFour),
             (Some("en"), HourCycle::Twelve),
             (Some("es_MX"), HourCycle::Twelve),
             (Some("es-419"), HourCycle::Twelve),
             (Some("es_ES.UTF-8@euro"), HourCycle::TwentyFour),
+            (Some("es-AR"), HourCycle::TwentyFour),
+            (Some("es-CL"), HourCycle::TwentyFour),
+            (Some("es-PY"), HourCycle::TwentyFour),
+            (Some("es-UY"), HourCycle::TwentyFour),
+            (Some("gn"), HourCycle::TwentyFour),
+            (Some("gn-BO"), HourCycle::Twelve),
             (Some("fr-CA"), HourCycle::TwentyFour),
             (Some("en-CA"), HourCycle::Twelve),
             (Some("zh-Hant-TW"), HourCycle::Twelve),
