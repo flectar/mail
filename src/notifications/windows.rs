@@ -1036,8 +1036,8 @@ fn register_unpackaged(aumid: &str, activator: GUID) -> Result<(), String> {
 /// app data. Each app id has its own, so uninstalling the installed copy
 /// (platform/windows/installer.iss) leaves a portable one's.
 fn picture_file(aumid: &str) -> Option<std::path::PathBuf> {
-    let directory =
-        std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("flectar-mail");
+    let directory = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+        .join(flectar_mail_core::config::FOLDER);
     Some(directory.join(format!("notification-icon-{aumid}.png")))
 }
 

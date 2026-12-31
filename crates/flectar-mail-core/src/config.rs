@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 /// The trial's own on Windows, so that it stays apart from an installed app.
 #[cfg(desktop)]
-const FOLDER: &str = if cfg!(target_os = "windows") {
+pub const FOLDER: &str = if cfg!(target_os = "windows") {
     "flectar-mail-test"
 } else {
     "flectar-mail"
