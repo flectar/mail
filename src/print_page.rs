@@ -36,6 +36,14 @@ pub(crate) fn job(
     }
 }
 
+/// The main reader shows another message than before, or none.
+pub(crate) fn message_left() {
+    #[cfg(any(test, feature = "print-pages"))]
+    if let Some(host) = crate::print_job::host() {
+        host.left();
+    }
+}
+
 fn html(message: &MailMessage) -> std::borrow::Cow<'_, str> {
     match &message.html {
         Some(html) => html.as_str().into(),

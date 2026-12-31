@@ -1619,6 +1619,43 @@ fn a_message_comes_back_whole() {
     view.app.hide().unwrap();
 }
 
+/// The print window of a message doesn't come up over what is shown after it.
+#[test]
+fn a_print_hears_when_its_message_is_left() {
+    use crate::print_job::{Failed, PrintHost, PrintJob};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static LEFT: AtomicUsize = AtomicUsize::new(0);
+    struct Counts;
+    impl PrintHost for Counts {
+        fn print(&self, _job: PrintJob, _failed: Failed) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn left(&self) {
+            LEFT.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    crate::print_job::install(Arc::new(Counts));
+    let left = || LEFT.swap(0, Ordering::Relaxed) > 0;
+
+    let mut other = blocks_message();
+    other.id += 1;
+    let id = other.id;
+    let view = SoftwareReader::new(vec![blocks_message(), other]);
+    view.render();
+    left();
+    view.render();
+    assert!(!left());
+    view.state.borrow_mut().selected_id = Some(id);
+    view.render();
+    view.render();
+    assert!(left());
+    // Another view shows.
+    crate::mail_view_model::leave_mail(&view.app, &mut view.state.borrow_mut());
+    assert!(left());
+    view.app.hide().unwrap();
+}
+
 /// A newly selected message waits for the frame that shows the list's new
 /// highlight (#1066). Until then the reader keeps the previous message whole,
 /// its label chips included, and then shows the new one whole.

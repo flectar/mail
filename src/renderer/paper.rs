@@ -7,10 +7,18 @@ use super::{
 use crate::email_document::{Pictures, ScannedHtml};
 use crate::message_appearance::EmailAppearance;
 use crate::remote::PrintedPictures;
-use blitz_dom::local_name;
+use blitz_dom::{UserAgentStylesheet, local_name};
 use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request};
 use blitz_traits::shell::Viewport;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+
+/// No style of a message outweighs an important one of the reader's own.
+static NO_BACKGROUNDS: LazyLock<UserAgentStylesheet> = LazyLock::new(|| {
+    UserAgentStylesheet::parse(
+        "*, ::before, ::after { background-color: transparent !important; \
+         background-image: none !important }",
+    )
+});
 
 /// Hands a message the pictures it holds and those its reader shows. All others stay away, and
 /// nothing is loaded from the web.
@@ -63,7 +71,12 @@ impl OnPaper {
 
 /// Lays `html` out for paper `width` CSS pixels wide, always in light colors and with nothing
 /// folded. Content that is wider gets that width, for the paper to show it smaller.
-pub(crate) fn lay_out(html: &str, width: f32, pictures: &Arc<Pictures>) -> Result<OnPaper, String> {
+pub(crate) fn lay_out(
+    html: &str,
+    width: f32,
+    backgrounds: bool,
+    pictures: &Arc<Pictures>,
+) -> Result<OnPaper, String> {
     let html = ScannedHtml::new(html);
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let colors = EmailAppearance::default();
@@ -85,6 +98,11 @@ pub(crate) fn lay_out(html: &str, width: f32, pictures: &Arc<Pictures>) -> Resul
             colors,
             &Repeated::default(),
         )?;
+        if !backgrounds {
+            email
+                .document
+                .add_user_agent_stylesheet(NO_BACKGROUNDS.clone());
+        }
         // The pictures came in as the message was read.
         email.document.drain_pending_updates();
         // The others never come, so their words stand in their place.
@@ -157,11 +175,11 @@ mod tests {
 
     #[test]
     fn a_wide_message_keeps_its_width() {
-        let page = lay_out("<p>Hello</p>", 700.0, &nothing()).unwrap();
+        let page = lay_out("<p>Hello</p>", 700.0, true, &nothing()).unwrap();
         assert_eq!(page.width, 700.0);
         assert!(page.height > 10.0 && page.height < 100.0, "{}", page.height);
         let wide = "<div style=\"width:1400px;height:50px\">Hello</div>";
-        let page = lay_out(wide, 700.0, &nothing()).unwrap();
+        let page = lay_out(wide, 700.0, true, &nothing()).unwrap();
         assert!(
             page.width >= 1400.0 && page.width < 1420.0,
             "{}",
@@ -178,13 +196,38 @@ mod tests {
         };
         let pictures = Arc::new(Pictures::from([(source.to_owned(), picture)]));
         let html = format!("<img src=\"{source}\"><br>End");
-        let shown = lay_out(&html, 700.0, &pictures).unwrap();
-        let blocked = lay_out(&html, 700.0, &nothing()).unwrap();
+        let shown = lay_out(&html, 700.0, true, &pictures).unwrap();
+        let blocked = lay_out(&html, 700.0, true, &nothing()).unwrap();
         assert!(shown.height >= 300.0, "{}", shown.height);
         assert!(blocked.height < 100.0, "{}", blocked.height);
         // One that the message holds itself needs no permission.
         let held = format!("<img width=\"200\" src=\"{}\">", png(4));
-        assert!(lay_out(&held, 700.0, &nothing()).unwrap().height >= 200.0);
+        assert!(lay_out(&held, 700.0, true, &nothing()).unwrap().height >= 200.0);
+    }
+
+    #[test]
+    fn backgrounds_are_left_out_where_the_system_does() {
+        let html = "<style>b { background: red !important }</style><b>A</b>\
+                    <table bgcolor=\"#00ff00\"><tr><td style=\"background:linear-gradient(red,blue)\">B</table>";
+        let drawn = |backgrounds| {
+            let page = lay_out(html, 700.0, backgrounds, &nothing()).unwrap();
+            let mut drawn = 0;
+            page.email.document.visit(|_, node| {
+                drawn += usize::from(node.primary_styles().is_some_and(|style| {
+                    let background = style.get_background();
+                    !background
+                        .background_color
+                        .resolve_to_absolute(&style.clone_color())
+                        .is_transparent()
+                        || background.background_image.0.iter().any(|image| {
+                            !matches!(image, style::values::generics::image::GenericImage::None)
+                        })
+                }));
+            });
+            drawn
+        };
+        assert_eq!(drawn(true), 3);
+        assert_eq!(drawn(false), 0);
     }
 
     #[test]
@@ -192,7 +235,7 @@ mod tests {
         let html: String = (1..=65)
             .map(|side| format!("<img src=\"{}\">", png(side)))
             .collect();
-        let page = lay_out(&html, 700.0, &nothing()).unwrap();
+        let page = lay_out(&html, 700.0, true, &nothing()).unwrap();
         let mut shown = 0;
         page.email.document.visit(|_, node| {
             let element = node.element_data();
@@ -205,14 +248,14 @@ mod tests {
     fn the_words_of_a_blocked_picture_are_printed() {
         let words = "Everything in the harbour shop costs half. ".repeat(20);
         let html = format!("<img src=\"https://pictures.example/a.png\" alt=\"{words}\">");
-        let page = lay_out(&html, 700.0, &nothing()).unwrap();
+        let page = lay_out(&html, 700.0, true, &nothing()).unwrap();
         assert!(page.height > 100.0, "{}", page.height);
     }
 
     #[test]
     fn all_of_a_message_is_printed() {
         let page = "<p>New</p><blockquote>On Monday you wrote</blockquote>";
-        let page = lay_out(page, 700.0, &nothing()).unwrap();
+        let page = lay_out(page, 700.0, true, &nothing()).unwrap();
         assert!(page.text().contains("On Monday you wrote"));
     }
 }

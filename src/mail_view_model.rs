@@ -668,6 +668,7 @@ pub(crate) fn mail_shows(app: &AppWindow) -> bool {
 /// Mail gives way to another view. Its reader lets go of the message, thus
 /// the next one shows together with the list.
 pub(super) fn leave_mail(app: &AppWindow, state: &mut InboxState) {
+    crate::print_page::message_left();
     state.new_list = true;
     state.email_renderer.borrow_mut().clear();
     release_unselected_bodies(&mut state.messages, None);
@@ -1122,6 +1123,7 @@ pub(super) fn render_current(
         crate::translation::clear(&ReaderRef::main(app));
         crate::ai_features::clear(&ReaderRef::main(app));
         crate::quick_reply::clear(&ReaderRef::main(app));
+        crate::print_page::message_left();
         app.global::<EmailReader>().set_message_id(-1);
         app.global::<EmailReader>().set_authored_text("".into());
         app.global::<EmailReader>().set_notice("".into());

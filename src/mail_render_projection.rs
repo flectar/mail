@@ -394,6 +394,9 @@ pub(super) fn apply_email(
         0.0
     };
     if !same_message {
+        if host.key() == crate::reader_host::ReaderKey::Main {
+            crate::print_page::message_left();
+        }
         host.colors().set_original(false);
         host.preferences().invoke_close_reader();
         reader.set_auto_fit(true);

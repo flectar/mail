@@ -57,7 +57,7 @@ for arch in $ARCHS; do
     --target "$cargo_target" \
     --bin "$binary_name" \
     --no-default-features \
-    --features remote-content,ios \
+    --features remote-content,print-pages,ios \
     --profile "$cargo_profile"
   executables+=("$CARGO_TARGET_DIR/$cargo_target/$profile/$binary_name")
   case "$cargo_target" in

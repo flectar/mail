@@ -78,19 +78,23 @@ fn on_page<T>(
 
 /// `parts` below each other as a PDF, and its number of pages. The first one's
 /// width decides how large a CSS pixel is on the paper to break the pages.
+/// Without `backgrounds`, which `parts` have to leave out themselves, light text
+/// is darkened to be read on white paper.
 /// `cancelled` is asked before each page.
 pub fn write(
     parts: &mut [Part<'_>],
     paper: Paper,
+    backgrounds: bool,
     cancelled: impl Fn() -> bool,
 ) -> Result<(Vec<u8>, usize), Unwritten> {
-    write_at_most(MOST_DRAWN, parts, paper, cancelled)
+    write_at_most(MOST_DRAWN, parts, paper, backgrounds, cancelled)
 }
 
 fn write_at_most(
     most_drawn: usize,
     parts: &mut [Part<'_>],
     paper: Paper,
+    backgrounds: bool,
     cancelled: impl Fn() -> bool,
 ) -> Result<(Vec<u8>, usize), Unwritten> {
     let failed = |reason: &str| Unwritten::Failed(reason.to_owned());
@@ -143,7 +147,8 @@ fn write_at_most(
                     paper.left,
                     paper.top + (from - start) * scale,
                 ));
-                let mut scene = PageScene::new(surface, resources, (part.width, height));
+                let mut scene =
+                    PageScene::new(surface, resources, (part.width, height), !backgrounds);
                 part.document.set_viewport_scroll(Point {
                     x: 0.0,
                     y: f64::from((from - top) / zoom),
@@ -225,7 +230,7 @@ mod tests {
                 right: 0.0,
                 bottom: 0.0,
             };
-            write_at_most(most_drawn, &mut [part], paper, || false).map(|(_, pages)| pages)
+            write_at_most(most_drawn, &mut [part], paper, true, || false).map(|(_, pages)| pages)
         };
         assert_eq!(written(200), Ok(10));
         let refused = Err(Unwritten::Failed("too much to draw".into()));

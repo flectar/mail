@@ -1098,7 +1098,10 @@ pub(super) fn print_shown_message(
     #[cfg(any(test, feature = "print-pages"))]
     if let Some(host) = crate::print_job::host() {
         return host
-            .print(crate::print_page::job(app, message, pictures))
+            .print(
+                crate::print_page::job(app, message, pictures),
+                Box::new(tell_later(app, failed)),
+            )
             .map_err(failed);
     }
     let page = crate::print_page::of(app, &message, pictures);

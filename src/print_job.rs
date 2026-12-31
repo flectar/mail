@@ -4,6 +4,7 @@
 use crate::email_document::Pictures;
 use crate::renderer::paper;
 pub use flectar_print::{Paper, Unwritten};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -23,10 +24,12 @@ impl PrintJob {
     }
 
     /// The message as a PDF for `paper`, and its number of pages. This takes a while, so it
-    /// doesn't belong on a thread that draws. `cancelled` is asked again and again.
+    /// doesn't belong on a thread that draws. `cancelled` is asked again and again. Whether the
+    /// message prints its `backgrounds` is for the system to say.
     pub fn write(
         &self,
         paper: Paper,
+        backgrounds: bool,
         cancelled: impl Fn() -> bool,
     ) -> Result<(Vec<u8>, usize), Unwritten> {
         let width = paper.width_in_pixels();
@@ -35,17 +38,54 @@ impl PrintJob {
             if cancelled() {
                 return Err(Unwritten::Cancelled);
             }
-            parts.push(paper::lay_out(html, width, &self.pictures).map_err(Unwritten::Failed)?);
+            parts.push(
+                paper::lay_out(html, width, backgrounds, &self.pictures)
+                    .map_err(Unwritten::Failed)?,
+            );
         }
         let mut parts: Vec<_> = parts.iter_mut().map(paper::OnPaper::part).collect();
-        flectar_print::write(&mut parts, paper, cancelled)
+        flectar_print::write(&mut parts, paper, backgrounds, cancelled)
     }
 }
 
+/// Tells what went wrong, on any thread.
+pub type Failed = Box<dyn FnOnce(String) + Send>;
+
 /// The system's print window.
 pub trait PrintHost: Send + Sync + 'static {
-    /// Open the window for `job`.
-    fn print(&self, job: PrintJob) -> Result<(), String>;
+    /// Open the window for `job`. `failed` takes what goes wrong after that, unless the window
+    /// says so itself.
+    fn print(&self, job: PrintJob, failed: Failed) -> Result<(), String>;
+
+    /// The message that was printed last isn't shown any more. A window that isn't open yet
+    /// shouldn't come up over what is shown now.
+    fn left(&self) {}
+}
+
+/// Numbers the prints where the window opens only after the PDF is written. The newest counts,
+/// and those before it stop.
+#[derive(Default)]
+pub struct Newest(AtomicU64);
+
+impl Newest {
+    pub const fn new() -> Self {
+        Self(AtomicU64::new(0))
+    }
+
+    /// The number of a print that starts now.
+    pub fn start(&self) -> u64 {
+        self.0.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    /// Stops the newest print too.
+    pub fn stop(&self) {
+        self.start();
+    }
+
+    /// Whether `print` still counts.
+    pub fn is(&self, print: u64) -> bool {
+        self.0.load(Ordering::Acquire) == print
+    }
 }
 
 /// Lets one print window open at a time, so that a second tap doesn't take the job from the first.
@@ -111,7 +151,7 @@ mod tests {
     #[test]
     fn a_long_message_gets_more_pages_on_smaller_paper() {
         let job = job(&"<p>The harbour opens at seven.</p>".repeat(100));
-        let (pdf, pages) = job.write(A4, || false).unwrap();
+        let (pdf, pages) = job.write(A4, true, || false).unwrap();
         assert!(pdf.starts_with(b"%PDF-"));
         assert!(pages >= 3, "{pages}");
         let turned = Paper {
@@ -119,18 +159,31 @@ mod tests {
             height: A4.width,
             ..A4
         };
-        assert!(job.write(turned, || false).unwrap().1 > pages);
+        assert!(job.write(turned, true, || false).unwrap().1 > pages);
     }
 
     #[test]
     fn a_cancelled_job_stops() {
         let asked = std::cell::Cell::new(0);
-        let written = job("<p>Hello</p>").write(A4, || {
+        let written = job("<p>Hello</p>").write(A4, true, || {
             asked.set(asked.get() + 1);
             asked.get() == 3
         });
         assert_eq!(written.unwrap_err(), Unwritten::Cancelled);
         assert_eq!(asked.get(), 3);
+    }
+
+    #[test]
+    fn only_the_newest_print_counts_until_its_message_is_left() {
+        let newest = Newest::new();
+        let first = newest.start();
+        assert!(newest.is(first));
+        let second = newest.start();
+        assert!(!newest.is(first) && newest.is(second));
+        let written = job("<p>Hello</p>").write(A4, true, || !newest.is(first));
+        assert_eq!(written.unwrap_err(), Unwritten::Cancelled);
+        newest.stop();
+        assert!(!newest.is(second));
     }
 
     #[test]
@@ -149,7 +202,7 @@ mod tests {
     fn paper_without_room_is_refused() {
         let paper = Paper { left: 600.0, ..A4 };
         assert!(matches!(
-            job("<p>Hello</p>").write(paper, || false),
+            job("<p>Hello</p>").write(paper, true, || false),
             Err(Unwritten::Failed(_))
         ));
     }

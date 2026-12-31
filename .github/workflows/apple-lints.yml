@@ -106,7 +106,7 @@ jobs:
           IPHONEOS_DEPLOYMENT_TARGET: "17.0"
         run: >-
           cargo clippy --locked --target aarch64-apple-ios --bin flectar-mail
-          --no-default-features --features remote-content,ios -- -D warnings
+          --no-default-features --features remote-content,print-pages,ios -- -D warnings
       # rustc links without compiler-rt, so an Objective-C `@available` check
       # above the deployment target would only fail when the release build
       # links the app.
@@ -149,4 +149,4 @@ jobs:
           IPHONEOS_DEPLOYMENT_TARGET: "17.0"
         run: >-
           cargo clippy --locked --target aarch64-apple-ios --bin flectar-mail
-          --no-default-features --features remote-content,ios,look-apple -- -D warnings
+          --no-default-features --features remote-content,print-pages,ios,look-apple -- -D warnings

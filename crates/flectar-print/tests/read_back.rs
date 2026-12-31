@@ -174,7 +174,7 @@ fn write(body: &str, bottom: f32) -> (Vec<u8>, usize) {
         width: width as f32,
         height: bottom,
     };
-    flectar_print::write(&mut [part], A4, || false).expect("the page is written")
+    flectar_print::write(&mut [part], A4, true, || false).expect("the page is written")
 }
 
 fn plain(text: &str) -> String {
@@ -320,7 +320,7 @@ fn a_wide_message_is_made_smaller_below_its_head() {
             height: 2000.0,
         },
     ];
-    let (bytes, pages) = flectar_print::write(&mut parts, A4, || false).unwrap();
+    let (bytes, pages) = flectar_print::write(&mut parts, A4, true, || false).unwrap();
     // 100 pixels, and 2000 at half the size, on pages 1049 pixels high.
     assert_eq!(pages, 2);
     let document = PDFIUM.load_pdf_from_byte_slice(&bytes, None).unwrap();
@@ -350,7 +350,7 @@ fn a_wide_message_is_made_smaller_below_its_head() {
     );
 
     assert_eq!(
-        flectar_print::write(&mut parts, A4, || true),
+        flectar_print::write(&mut parts, A4, true, || true),
         Err(flectar_print::Unwritten::Cancelled)
     );
 }
@@ -414,7 +414,7 @@ fn a_message_of_too_many_pages_is_refused() {
     }];
     // It isn't cut off, as nobody would see that some of it is missing.
     assert_eq!(
-        flectar_print::write(&mut part, A4, || false),
+        flectar_print::write(&mut part, A4, true, || false),
         Err(flectar_print::Unwritten::Failed("too many pages".into()))
     );
 }
@@ -463,7 +463,7 @@ fn the_words_of_a_missing_picture_stand_in_its_place() {
         width: 720.0,
         height: 1000.0,
     };
-    let (bytes, _) = flectar_print::write(&mut [part], A4, || false).unwrap();
+    let (bytes, _) = flectar_print::write(&mut [part], A4, true, || false).unwrap();
     let document = PDFIUM.load_pdf_from_byte_slice(&bytes, None).unwrap();
     let text = document.pages().get(0).unwrap().text().unwrap().all();
     assert_eq!(plain(&text), "Winter sale Brass lamp");

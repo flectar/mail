@@ -52,7 +52,7 @@ scripts/split-ios-symbols.sh check
 # the app, not by where this build leaves it.
 install_name="$(python3 scripts/ios-look-framework.py install-name)"
 cargo rustc --locked --release --target "$target" --lib --crate-type cdylib \
-  --no-default-features --features remote-content,ios,look-apple \
+  --no-default-features --features remote-content,print-pages,ios,look-apple \
   -- -C "link-arg=-Wl,-install_name,$install_name"
 
 library="${CARGO_TARGET_DIR:-target}/$target/release/libflectar_mail.dylib"

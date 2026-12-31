@@ -4,6 +4,7 @@ mod documents;
 mod edge_swipe;
 mod fonts;
 mod oauth;
+mod print;
 mod qr_scanner;
 mod security;
 mod spelling;
@@ -254,6 +255,7 @@ pub fn launch_context() -> Result<crate::PlatformContext, flectar_mail_core::err
     // SAFETY: on the main thread before the app finishes launching, where iOS
     // takes background task handlers.
     unsafe { flectar_register_background_checks() };
+    crate::print_job::install(Arc::new(print::PrintWindow));
     Ok(crate::PlatformContext {
         // Mail links open in Safari; sign-in pages in a web authentication
         // session that returns the provider's redirect to the app.

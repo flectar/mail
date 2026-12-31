@@ -1559,6 +1559,8 @@ export component AppWindow inherits Window {
     callback close_preview_for_back();
     callback reopen_closed_email() -> bool;
     callback print_message();
+    // A single-pane layout shows its list again.
+    callback message-page-left();
     callback open_message_in_browser();
     callback save_theme(string);
     callback save_theme_preset(string);
@@ -2047,6 +2049,9 @@ export component AppWindow inherits Window {
     }
     callback product-changed(string);
     out property <string> mail-compact-page: "list";
+    changed mail-compact-page => {
+        if root.mail-compact-page == "list" { root.message-page-left(); }
+    }
     private property <bool> mail-folders-open: false;
     private property <bool> contacts-detail-visible: false;
     public function show-contact-editor() { root.contacts-detail-visible = true; }

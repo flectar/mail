@@ -1,5 +1,5 @@
 //! The system's print window (PrintJob.java), which shows and prints the PDF the app writes.
-use flectar_mail::print_job::{Opening, Paper, PrintHost, PrintJob, Unwritten};
+use flectar_mail::print_job::{Failed, Opening, Paper, PrintHost, PrintJob, Unwritten};
 use jni::{
     JNIEnv, JavaVM,
     objects::{JClass, JObject, JString, JValue},
@@ -10,6 +10,9 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
     time::Instant,
 };
+
+/// Android's own browser prints them (chromium, android_webview/browser/aw_pdf_exporter.cc).
+const BACKGROUNDS: bool = true;
 
 /// What `nativeWrite` answers in place of a number of pages.
 const CANCELLED: jint = -1;
@@ -32,7 +35,7 @@ pub fn install(app: &slint::android::AndroidApp) {
 }
 
 impl PrintHost for PrintWindow {
-    fn print(&self, job: PrintJob) -> Result<(), String> {
+    fn print(&self, job: PrintJob, _failed: Failed) -> Result<(), String> {
         if !OPENING.begin(Instant::now()) {
             return Ok(());
         }
@@ -116,8 +119,9 @@ pub extern "system" fn Java_com_flectar_mail_PrintJob_nativeWrite(
             .and_then(|answer| answer.z())
             .unwrap_or(true)
     };
-    let written =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.write(paper, cancelled)));
+    let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        job.write(paper, BACKGROUNDS, cancelled)
+    }));
     let error = match written {
         Ok(Ok((pdf, pages))) => match std::fs::write(path, pdf) {
             Ok(()) => return jint::try_from(pages).unwrap_or(FAILED),

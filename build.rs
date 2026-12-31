@@ -85,6 +85,7 @@ fn main() {
             "platform/ios/BackgroundChecks.m",
             "platform/ios/ReduceMotion.m",
             "platform/ios/QrScanner.m",
+            "platform/ios/PrintMessage.m",
         ];
         let mut build = cc::Build::new();
         build.files(bridges).flag("-fobjc-arc");

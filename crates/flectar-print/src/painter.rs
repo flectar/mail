@@ -135,6 +135,8 @@ pub(crate) struct PageScene<'p, 's> {
     text: KeepsText,
     /// How far down the page goes.
     height: f64,
+    /// Whether light text is darkened.
+    on_white: bool,
     /// How much each open layer has pushed, or `None` for one that isn't drawn.
     layers: Vec<Option<usize>>,
     /// Whether there is anything to see on the page.
@@ -147,12 +149,14 @@ impl<'p, 's> PageScene<'p, 's> {
         surface: &'p mut Surface<'s>,
         resources: &'p mut Resources,
         (width, height): (f32, f32),
+        on_white: bool,
     ) -> Self {
         let mut scene = Self {
             surface,
             resources,
             text: KeepsText::default(),
             height: f64::from(height),
+            on_white,
             layers: Vec::new(),
             drawn: false,
         };
@@ -227,6 +231,30 @@ fn unit(value: f32) -> NormalizedF32 {
 fn matrix(transform: Affine) -> Transform {
     let [a, b, c, d, e, f] = transform.as_coeffs().map(|value| value as f32);
     Transform::from_row(a, b, c, d, e, f)
+}
+
+/// Text that is too light for white paper, darkened as WebKit does when it
+/// prints without backgrounds (`PaintTextStyle.cpp` and `Color::darkened`).
+fn legible_on_white(color: Color) -> Color {
+    let [red, green, blue, alpha] = color.components;
+    let linear = |part: f32| match part {
+        part if part <= 0.04045 => part / 12.92,
+        part => ((part + 0.055) / 1.055).powf(2.4),
+    };
+    let luminance = 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue);
+    // The contrast that WCAG 2.0 asks for.
+    if 1.05 / (luminance + 0.05) >= 4.5 {
+        return color;
+    }
+    let lightest = red.max(green).max(blue);
+    let darker = ((lightest - 0.33) / lightest).max(0.0);
+    // WebKit keeps a constant for white.
+    let darker = if [red, green, blue] == [1.0; 3] {
+        0.33
+    } else {
+        darker
+    };
+    Color::new([red * darker, green * darker, blue * darker, alpha])
 }
 
 fn color(color: Color) -> (rgb::Color, NormalizedF32) {
@@ -577,7 +605,11 @@ impl PaintScene for PageScene<'_, '_> {
         if placed(place, Rect::new(0.0, 0.0, width.into(), size.into())).is_none() {
             return;
         }
-        let Some((paint, opacity)) = self.paint(&brush.into(), Affine::IDENTITY) else {
+        let brush = match brush.into() {
+            Paint::Solid(solid) if self.on_white => Paint::Solid(legible_on_white(solid)),
+            brush => brush,
+        };
+        let Some((paint, opacity)) = self.paint(&brush, Affine::IDENTITY) else {
             return;
         };
         if !self.resources.has_room() {
@@ -663,5 +695,20 @@ fn blend_mode(mix: Mix) -> krilla::blend::BlendMode {
         Mix::Saturation => Pdf::Saturation,
         Mix::Color => Pdf::Color,
         Mix::Luminosity => Pdf::Luminosity,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn light_text_is_darkened_for_white_paper() {
+        let blue = Color::from_rgb8(11, 92, 173);
+        assert_eq!(legible_on_white(blue), blue);
+        let white = legible_on_white(Color::WHITE).to_rgba8().to_u8_array();
+        assert_eq!(white, [84, 84, 84, 255]);
+        let yellow = legible_on_white(Color::from_rgb8(255, 235, 120));
+        assert_eq!(yellow.to_rgba8().to_u8_array(), [171, 157, 80, 255]);
     }
 }

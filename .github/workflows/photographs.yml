@@ -240,7 +240,7 @@ jobs:
             file: target/aarch64-apple-ios-sim/release/flectar-mail
             command: >-
               cargo rustc --locked --release --target aarch64-apple-ios-sim --bin flectar-mail
-              --no-default-features --features remote-content,ios --
+              --no-default-features --features remote-content,print-pages,ios --
               -C link-arg=-Wl,-sectcreate,__TEXT,__entitlements,$RUNNER_TEMP/app.xcent
               -C link-arg=-Wl,-sectcreate,__TEXT,__ents_der,$RUNNER_TEMP/app.xcent.der
           - part: look

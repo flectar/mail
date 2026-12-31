@@ -8530,6 +8530,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         }
     });
 
+    app.on_message_page_left(print_page::message_left);
+
     let app_weak = app.as_weak();
     let state_for_browser = Rc::clone(&state);
     app.on_open_message_in_browser(move || {
