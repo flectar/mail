@@ -443,6 +443,14 @@ fn a_message_that_may_be_out_is_told_of_until_closed() {
     sends_uncertain(app);
     assert_eq!(said(), plans);
     assert_eq!(notice.get_action(), "open-draft");
+    // Events the calendar server overruled come after them.
+    let lunch = Overruled {
+        event_id: 1,
+        title: "Lunch".into(),
+        kept: true,
+    };
+    overruled(app, vec![lunch]);
+    assert_eq!(said(), plans);
     warn(app, UiMessage::plain("Add an event title."));
     notice.invoke_dismiss();
     assert_eq!(said(), plans);
@@ -463,6 +471,8 @@ fn a_message_that_may_be_out_is_told_of_until_closed() {
         }))
         .unwrap();
     sends_changed();
+    assert_eq!(said().unwrap().1, "Lunch");
+    notice.invoke_dismiss();
     assert_eq!(said(), None);
     sends_uncertain(app);
     assert_eq!(said(), None);
@@ -640,6 +650,63 @@ fn moved_drafts_are_told_of_until_closed() {
     assert_eq!(said(), team);
     notice.invoke_dismiss();
     assert_eq!(said(), Some(("sales@example.org".to_owned(), false)));
+    notice.invoke_dismiss();
+    assert_eq!(said(), None);
+}
+
+/// Each event whose server's version won is told of until the user closes it
+/// (#2046), and after a notice that took its place.
+#[test]
+fn events_the_server_overruled_are_told_of_until_closed() {
+    let inbox = open_app();
+    let app = &inbox.app;
+    let notice = app.global::<Notice>();
+    let said = || {
+        let message = notice.get_message();
+        let kept = message.key.ends_with("on this device.");
+        assert_ne!(kept, message.key.ends_with("so what you deleted is back."));
+        notice
+            .get_shown()
+            .then(|| (message.argument.to_string(), kept))
+    };
+    let lost = |event_id, title: &str, kept| Overruled {
+        event_id,
+        title: title.into(),
+        kept,
+    };
+    let lunch = Some(("Lunch".to_owned(), true));
+    overruled(
+        app,
+        vec![
+            lost(1, "Lunch", true),
+            lost(2, "", false),
+            lost(1, "Lunch", true),
+        ],
+    );
+    assert_eq!(said(), lunch);
+    warn(app, UiMessage::plain("Add an event title."));
+    notice.invoke_dismiss();
+    assert_eq!(said(), lunch);
+    // Another one of that title.
+    overruled(app, vec![lost(3, "Lunch", true)]);
+    assert_eq!(said(), lunch);
+    notice.invoke_dismiss();
+    assert_eq!(said(), Some(("(untitled event)".to_owned(), false)));
+    notice.invoke_dismiss();
+    assert_eq!(said(), lunch);
+    notice.invoke_dismiss();
+    assert_eq!(said(), None);
+
+    // Many are told of by their number, one notice for each kind, also when
+    // the last comes while the first shows.
+    overruled(app, vec![lost(1, "Lunch", true), lost(2, "Review", true)]);
+    assert_eq!(said(), lunch);
+    overruled(app, vec![lost(4, "Choir", false), lost(3, "Lunch", true)]);
+    assert_eq!(said(), Some(("3".to_owned(), true)));
+    overruled(app, (5..9).map(|id| lost(id, "Yoga", false)).collect());
+    assert_eq!(said(), Some(("3".to_owned(), true)));
+    notice.invoke_dismiss();
+    assert_eq!(said(), Some(("5".to_owned(), false)));
     notice.invoke_dismiss();
     assert_eq!(said(), None);
 }

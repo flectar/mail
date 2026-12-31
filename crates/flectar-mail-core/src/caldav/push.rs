@@ -102,7 +102,7 @@ async fn push_row(
 ) -> Result<()> {
     let calendar = &push.calendar;
     if push.row.deleted {
-        return push_delete(db, t, &push.row, calendar).await;
+        return push_delete(db, bus, t, &push.row, calendar).await;
     }
     let mut newer = None;
     let mut apart = false;
@@ -780,7 +780,13 @@ pub async fn reread_copy(
     .await
 }
 
-async fn push_delete(db: &Db, t: &dyn Transport, row: &SyncRow, calendar: &Calendar) -> Result<()> {
+async fn push_delete(
+    db: &Db,
+    bus: &EventBus,
+    t: &dyn Transport,
+    row: &SyncRow,
+    calendar: &Calendar,
+) -> Result<()> {
     let event_id = row.event.id;
     let Some(href) = row.caldav_href.clone() else {
         // Never synced: nothing to delete remotely.
@@ -826,10 +832,44 @@ async fn push_delete(db: &Db, t: &dyn Transport, row: &SyncRow, calendar: &Calen
                 Ok(())
             })
             .await?;
+            bus.emit(CoreEvent::CalendarConflict {
+                event_id,
+                summary: row.event.summary.clone(),
+                kept: false,
+            });
             Ok(())
         }
         s => Err(super::err(format!("HTTP {s}"))),
     }
+}
+
+/// What a conflict copy is called, with `{}` for its event's title, in the
+/// app's language once that is known.
+static CONFLICT_COPY: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// Conflict copies made from now on are called as `words` say, which have `{}`
+/// for their event's title.
+pub fn name_conflict_copies(words: String) {
+    *CONFLICT_COPY
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(words);
+}
+
+fn conflict_copy_title(summary: Option<&str>) -> String {
+    let words = CONFLICT_COPY
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    titled_copy(words.as_deref(), summary.unwrap_or_default())
+}
+
+fn titled_copy(words: Option<&str>, title: &str) -> String {
+    words
+        // A translation without the title would name every copy the same.
+        .filter(|words| words.contains("{}"))
+        .unwrap_or("{} (conflict copy)")
+        .replacen("{}", title, 1)
+        .trim()
+        .to_owned()
 }
 
 /// Keeps the user's version of `row`, an edit that a server's copy won over,
@@ -842,10 +882,7 @@ pub(crate) fn keep_conflict_copy(tx: &rusqlite::Connection, row: &SyncRow) -> Re
         0,
         None,
         &conflict_uid,
-        &format!(
-            "{} (conflict copy)",
-            row.event.summary.clone().unwrap_or_default()
-        ),
+        &conflict_copy_title(row.event.summary.as_deref()),
         row.event.location.as_deref(),
         row.event.description.as_deref(),
         row.event.join_url.as_deref(),
@@ -954,7 +991,11 @@ async fn resolve_conflict(
     };
 
     if kept {
-        bus.emit(CoreEvent::CalendarConflict { event_id, summary });
+        bus.emit(CoreEvent::CalendarConflict {
+            event_id,
+            summary,
+            kept: true,
+        });
     }
     Ok(Put::Done)
 }
@@ -1277,6 +1318,18 @@ mod tests {
     use crate::caldav::http::{DavResponse, MockTransport};
     use crate::caldav::sync::tests::seed_db;
     use crate::models::UpdateEventArgs;
+
+    #[test]
+    fn conflict_copies_are_named_in_the_apps_language() {
+        assert_eq!(titled_copy(None, "Lunch"), "Lunch (conflict copy)");
+        assert_eq!(titled_copy(None, ""), "(conflict copy)");
+        let german = Some("{} (Konfliktkopie)");
+        assert_eq!(titled_copy(german, "Lunch {}"), "Lunch {} (Konfliktkopie)");
+        assert_eq!(
+            titled_copy(Some("Konfliktkopie"), "Lunch"),
+            "Lunch (conflict copy)"
+        );
+    }
 
     #[tokio::test]
     async fn a_calendars_color_goes_to_the_server_if_it_takes_it() {
@@ -2542,7 +2595,7 @@ mod tests {
         }));
         assert!(matches!(
             told.try_recv(),
-            Ok(CoreEvent::CalendarConflict { event_id, .. }) if event_id == id
+            Ok(CoreEvent::CalendarConflict { event_id, kept: true, .. }) if event_id == id
         ));
     }
 
@@ -2717,6 +2770,27 @@ mod tests {
         let pending = db.read(|c| repo::calendar::dirty_rows(c, 1)).await.unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].event.id, deleted);
+    }
+
+    #[tokio::test]
+    async fn a_deletion_the_server_refuses_for_a_newer_version_is_told_of() {
+        let (db, _dir) = seed_db().await;
+        let bus = EventBus::new();
+        let mut told = bus.subscribe();
+        let id = seed_synced_event(&db).await;
+        db.write(move |c| repo::calendar::mark_deleted(c, id))
+            .await
+            .unwrap();
+        let title = row_of(&db, id).await.event.summary;
+        let t = MockTransport::new(vec![put_answer(412)]);
+        push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap();
+        assert!(!row_of(&db, id).await.deleted);
+        assert!(matches!(
+            told.try_recv(),
+            Ok(CoreEvent::CalendarConflict { event_id, summary, kept: false })
+                if event_id == id && summary == title
+        ));
+        assert!(told.try_recv().is_err());
     }
 
     #[tokio::test]

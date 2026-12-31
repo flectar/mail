@@ -768,6 +768,8 @@ pub(crate) struct PendingCoreUpdates {
     /// The device's network came back, or changed for the better.
     pub(crate) network_back: bool,
     pub(crate) calendar_changed: bool,
+    /// The events whose server's version won over a change here (#2046).
+    pub(crate) overruled: Vec<crate::undo::Overruled>,
     pub(crate) contacts_changed: bool,
     pub(crate) device_sync: DeviceSyncUpdates,
     /// The stores SQLite called damaged, with its words for each.
@@ -1197,6 +1199,22 @@ pub(crate) fn spawn_core_event_listener(
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .calendar_changed = true;
+                    true
+                }
+                Ok(CoreEvent::CalendarConflict {
+                    event_id,
+                    summary,
+                    kept,
+                }) => {
+                    let mut pending = pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    pending.overruled.push(crate::undo::Overruled {
+                        event_id,
+                        title: summary.unwrap_or_default(),
+                        kept,
+                    });
+                    pending.calendar_changed = true;
                     true
                 }
                 Ok(CoreEvent::ContactsUpdated { .. }) => {

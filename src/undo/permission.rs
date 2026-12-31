@@ -102,6 +102,9 @@ impl Undo {
             if self.uncertain.get() {
                 self.show_uncertain(app);
             }
+            if self.shown.borrow().is_none() {
+                self.show_overruled(app);
+            }
             if self.refused.get() && self.shown.borrow().is_none() {
                 self.show_refused(app);
             }
