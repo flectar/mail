@@ -456,6 +456,22 @@ pub fn label_is_to_come(conn: &Connection, account_id: i64, local_label_id: i64)
         .query_row(params![account_id, local_label_id], |row| row.get(0))?)
 }
 
+/// The account's labels as they are here, to tell whether any is different
+/// later.
+pub fn stored_labels(conn: &Connection, account_id: i64) -> Result<String> {
+    Ok(conn.query_row(
+        "SELECT json_group_array(json_array(
+             g.provider_id, g.name, g.kind, g.folder_id, g.local_label_id,
+             g.background_color, g.text_color, g.list_visibility,
+             f.path, f.role, l.name, l.color))
+         FROM (SELECT * FROM gmail_labels WHERE account_id = ?1 ORDER BY provider_id) g
+         LEFT JOIN folders f ON f.id = g.folder_id
+         LEFT JOIN labels l ON l.id = g.local_label_id",
+        [account_id],
+        |row| row.get(0),
+    )?)
+}
+
 /// The labels of a Gmail account with an edit made on this device that
 /// hasn't reached Gmail yet, by their Gmail ids (#253).
 #[derive(Debug, Default, PartialEq, Eq)]
