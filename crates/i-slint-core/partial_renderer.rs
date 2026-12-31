@@ -165,10 +165,9 @@ impl CachedItemBoundingBoxAndTransform {
     fn new<T: ItemRendererFeatures>(
         item_rc: &ItemRc,
         window_adapter: &Rc<dyn WindowAdapter>,
+        geometry: LogicalRect,
         sibling_index: u16,
     ) -> Self {
-        let geometry = item_rc.geometry();
-
         if item_rc.borrow().as_ref().clips_children() {
             return Self::ClipItem { geometry, sibling_index };
         }
@@ -230,6 +229,9 @@ struct ChildrenGroup {
     own: Cell<LogicalRect>,
     /// See [`FoundInVisit::all`]. Or more than that, for a new group.
     all: Cell<LogicalRect>,
+    /// See [`FoundInVisit::reach`]. What clips the group itself is left out, as that can change
+    /// without the group.
+    reach: Cell<LogicalRect>,
     /// The next pass has to visit the group even if the tracker isn't dirty.
     revisit: Cell<bool>,
     /// [`PartialRenderer::unregistered`] when the drawing of the group began.
@@ -250,6 +252,7 @@ impl ChildrenGroup {
             own: Default::default(),
             // None of the items shows beyond that.
             all: Cell::new(state.clipped),
+            reach: Cell::new(everywhere()),
             revisit: Cell::new(true),
             unregistered_before: Default::default(),
         })
@@ -286,6 +289,9 @@ struct ComputeDirtyRegionState {
     transform_to_screen: ItemTransform,
     old_transform_to_screen: ItemTransform,
     clipped: LogicalRect,
+    /// What the items of the innermost [`ChildrenGroup`] that clip their children leave of the
+    /// window for the pointer.
+    reachable: LogicalRect,
     must_refresh_children: bool,
     /// Depth of the item in the tree, used to index [`DirtyRegionVisit::sibling_counters`].
     depth: usize,
@@ -326,6 +332,9 @@ struct FoundInVisit {
     own: LogicalRect,
     /// The same with everything in nested trees.
     all: LogicalRect,
+    /// The union of the screen-space rectangles in which the pointer can be over an item, with
+    /// everything in nested trees.
+    reach: LogicalRect,
     /// How many items were visited. A [`ChildrenGroup`] counts as one.
     count: usize,
     /// Something is repainted, or has to be looked at for each frame.
@@ -543,6 +552,14 @@ fn clipped_screen_rect(
     screen_rect(rect, transform)?.intersection(clip_rect)
 }
 
+/// Larger than any window.
+fn everywhere() -> LogicalRect {
+    LogicalRect::new(
+        LogicalPoint::new(-1e9 as Coord, -1e9 as Coord),
+        LogicalSize::new(2e9 as Coord, 2e9 as Coord),
+    )
+}
+
 /// Map `rect` (relative to its parent) to screen space through `transform`.
 fn screen_rect(rect: &LogicalRect, transform: &ItemTransform) -> Option<LogicalRect> {
     #[cfg(not(slint_int_coord))]
@@ -620,6 +637,7 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
             transform_to_screen: initial_transform,
             old_transform_to_screen: initial_transform,
             clipped: LogicalRect::from_size(size),
+            reachable: everywhere(),
             must_refresh_children: false,
             depth: 0,
         };
@@ -698,11 +716,12 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
         let unchanged = group.is_unchanged(state);
         let mut changed_meanwhile = false;
         if !unchanged || crate::CHECK_SKIPPED_VISITS {
-            let before = (group.own.get(), group.all.get());
+            let before = (group.own.get(), group.all.get(), group.reach.get());
             changed_meanwhile = self.visit_group(visit, tree, index, state, group.as_ref());
             assert!(
                 !unchanged
-                    || (!group.revisit.get() && before == (group.own.get(), group.all.get())),
+                    || (!group.revisit.get()
+                        && before == (group.own.get(), group.all.get(), group.reach.get())),
                 "A change below an item was missed"
             );
         }
@@ -711,6 +730,9 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
         }
         visit.found.own = visit.found.own.union(&group.own.get());
         visit.found.all = visit.found.all.union(&group.all.get());
+        if let Some(reach) = group.reach.get().intersection(&state.reachable) {
+            visit.found.reach = visit.found.reach.union(&reach);
+        }
         visit.found.revisit |= group.revisit.get();
         visit.found.count += 1;
         let tracker = group.as_ref().project_ref().tracker;
@@ -731,15 +753,18 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
         group: Pin<&ChildrenGroup>,
     ) -> bool {
         let outer = core::mem::take(&mut visit.found);
+        let inner = ComputeDirtyRegionState { reachable: everywhere(), ..*state };
         let ((), changed_meanwhile) =
             group.project_ref().tracker.evaluate_and_notice_changes(|| {
-                self.visit_children(visit, tree, index as isize, state)
+                self.visit_children(visit, tree, index as isize, &inner)
             });
         let found = core::mem::replace(&mut visit.found, outer);
         group.transform_to_screen.set(state.transform_to_screen);
         group.clipped.set(state.clipped);
         group.own.set(found.own);
         group.all.set(found.all);
+        // The tracker doesn't tell of what changed meanwhile.
+        group.reach.set(if changed_meanwhile { everywhere() } else { found.reach });
         group.revisit.set(found.revisit || changed_meanwhile);
         changed_meanwhile
     }
@@ -771,11 +796,23 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
         };
         new_state.depth = state.depth + 1;
 
+        let geometry = item_rc.geometry();
+        // Where the pointer can be over the item, which isn't where the item draws: a `TouchArea`
+        // has no bounding rectangle at all.
+        let reach = screen_rect(&geometry, &state.transform_to_screen)
+            .and_then(|rect| rect.intersection(&state.reachable))
+            .unwrap_or_default();
+        visit.found.reach = visit.found.reach.union(&reach);
+
         let new_geom = CachedItemBoundingBoxAndTransform::new::<T>(
             &item_rc,
             &self.window_adapter,
+            geometry,
             my_sibling_index,
         );
+        if matches!(new_geom, CachedItemBoundingBoxAndTransform::ClipItem { .. }) {
+            new_state.reachable = reach;
+        }
 
         // The region the item covers on screen. It is merged into the owning
         // tree's entry in `tree_screen_rects` so that destroying the tree can
@@ -848,6 +885,8 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
                     tracker.as_ref().register_as_dependency_to_current_binding();
                     *registered = tracker.has_dependencies();
                     *children = None;
+                    // The pointer still reaches what is down there, wherever that is.
+                    visit.found.reach = visit.found.reach.union(&state.reachable);
                     return None;
                 }
 
@@ -1227,6 +1266,35 @@ impl PartialRenderingState {
         renderer: T,
     ) -> PartialRenderer<'_, T> {
         PartialRenderer::new(&self.partial_cache, DirtyRegion::default(), renderer)
+    }
+
+    /// Whether the pointer is over nothing below `item`, see
+    /// [`RendererSealed::pointer_is_outside_of_children`](crate::renderer::RendererSealed::pointer_is_outside_of_children).
+    ///
+    /// Whether the group has to be visited again before the next picture doesn't matter for this.
+    /// That is so when something in it is repainted, but then its geometries were read as well,
+    /// so the tracker tells when one of them changes.
+    pub fn pointer_is_outside_of_children(
+        &self,
+        item: Pin<ItemRef>,
+        in_window: LogicalPoint,
+        in_item: LogicalPoint,
+    ) -> bool {
+        let Ok(mut cache) = self.partial_cache.try_borrow_mut() else { return false };
+        let entry = item.cached_rendering_data_offset().get_entry(&mut cache);
+        let Some(group) = entry.and_then(|entry| entry.children.as_ref()) else { return false };
+        if group.tracker.is_dirty() {
+            return false;
+        }
+        // An item around the group may have moved it since. That doesn't mark the group.
+        let there = group.transform_to_screen.get().transform_point(in_item.cast());
+        let moved = there - in_window.cast();
+        const TOLERANCE: f32 = 0.25;
+        if !(moved.x.abs() < TOLERANCE && moved.y.abs() < TOLERANCE) {
+            return false;
+        }
+        // The position is rounded differently on both ways, and some items take their edge as well.
+        !group.reach.get().inflate(1 as Coord, 1 as Coord).contains(in_window)
     }
 
     /// Compute the correct partial rendering region based on the components to be drawn, the bounding rectangles of

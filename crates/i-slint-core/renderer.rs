@@ -411,4 +411,17 @@ pub trait RendererSealed {
 
     /// Whether the renderer supports transformations such as rotations and scaling or not.
     fn supports_transformations(&self) -> bool;
+
+    /// Whether the pointer is certainly over nothing below `item`, so that an event of it needn't
+    /// be sent there. `false` if the renderer doesn't know.
+    ///
+    /// The position of the pointer is given in the window and relative to `item`.
+    fn pointer_is_outside_of_children(
+        &self,
+        _item: Pin<crate::items::ItemRef>,
+        _in_window: LogicalPoint,
+        _in_item: LogicalPoint,
+    ) -> bool {
+        false
+    }
 }

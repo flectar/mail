@@ -1312,6 +1312,15 @@ impl RendererSealed for SoftwareRenderer {
     fn supports_transformations(&self) -> bool {
         false
     }
+
+    fn pointer_is_outside_of_children(
+        &self,
+        item: Pin<i_slint_core::items::ItemRef>,
+        in_window: LogicalPoint,
+        in_item: LogicalPoint,
+    ) -> bool {
+        self.partial_rendering_state.pointer_is_outside_of_children(item, in_window, in_item)
+    }
 }
 
 /// Only the vector font path can hand off to parley, so this is only ever asked under
