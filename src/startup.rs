@@ -1939,6 +1939,54 @@ mod warm_start_tests {
         assert_eq!(total(), "");
     }
 
+    #[test]
+    fn the_categories_section_follows_its_switch_and_synced_settings() {
+        let harness = Harness::new();
+        let app = &harness.app;
+        crate::sidebar_views::install(app, &harness.state, harness.runtime.handle());
+        apply_warm_start_snapshot(
+            app,
+            &harness.state,
+            harness.runtime.handle(),
+            single_account_snapshot(),
+        );
+        let ui = app.global::<crate::SidebarViewsUi>();
+        let shows = |kind| {
+            harness
+                .state
+                .borrow()
+                .sidebar_rows
+                .iter()
+                .any(|row| row.kind == kind)
+        };
+        let section = crate::SidebarRowKind::CategoriesSection;
+        assert!(ui.get_show_categories());
+        assert!(shows(section));
+
+        ui.set_show_categories(false);
+        ui.invoke_choose_categories(false);
+        assert!(!ui.get_show_categories());
+        assert!(!shows(section));
+        assert!(shows(crate::SidebarRowKind::Folder));
+
+        // A mailbox's own choice leaves the section away.
+        ui.invoke_choose(
+            crate::MailboxRole::Spam,
+            crate::SidebarVisibility::UnderMore,
+        );
+        assert!(!ui.get_show_categories());
+        assert!(!shows(section));
+
+        harness.apply(&Settings::default(), SettingsChange::Synced);
+        assert!(ui.get_show_categories());
+        assert!(shows(section));
+        let mut hidden = Settings::default();
+        hidden.sidebar_views.show_categories(false);
+        harness.apply(&hidden, SettingsChange::Restored);
+        assert!(!ui.get_show_categories());
+        assert!(!shows(section));
+    }
+
     /// One account whose cache was written while the unified inbox was
     /// selected, with every standard mailbox discovered.
     fn single_account_snapshot() -> WarmStartSnapshot {

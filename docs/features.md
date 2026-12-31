@@ -644,6 +644,13 @@ its row while it's empty. Archive also counts older mail that is only on the
 server. With JMAP and Exchange it can't tell when all of that mail is read, and
 counts as empty if there is no other.
 
+The **Categories** section holds Important, Other and the app's own categories.
+To hide it, turn off **Show the Categories section** in Settings → General →
+Appearance → Sidebar. Only the sidebar changes. Mail stays in its categories,
+and rules go on filing it there. **Find folder or label** still finds the app's
+own categories, but not Important and Other. To open those two, show the section
+again. The choice goes to your other devices with Flectar Mail Sync.
+
 Starred, Sent and labels leave out mail in Trash and Spam, and in the folders
 inside them, such as one that was deleted as a whole. Such a folder still shows
 its mail when you open it. An archive or another mailbox inside Trash isn't left

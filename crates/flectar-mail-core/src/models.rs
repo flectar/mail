@@ -4545,7 +4545,26 @@ impl SidebarViews {
         self.0
             .insert(view.id().to_owned(), visibility.as_str().into());
     }
+
+    /// Whether the sidebar has its Categories section (#2067). It shows until
+    /// someone hides it.
+    pub fn shows_categories(&self) -> bool {
+        self.0.get(CATEGORIES).and_then(serde_json::Value::as_str)
+            != Some(SidebarVisibility::Never.as_str())
+    }
+
+    pub fn show_categories(&mut self, shows: bool) {
+        let choice = if shows {
+            SidebarVisibility::Always
+        } else {
+            SidebarVisibility::Never
+        };
+        self.0.insert(CATEGORIES.to_owned(), choice.as_str().into());
+    }
 }
+
+/// The Categories section among [`SidebarViews`].
+const CATEGORIES: &str = "categories";
 
 /// The interface's text size (#231), as a step on the system's own text size.
 /// Message zoom and the composer's text size stay separate.
@@ -6604,6 +6623,31 @@ mod tests {
                 "trash": "pinned",
             })
         );
+    }
+
+    #[test]
+    fn the_categories_section_shows_until_it_is_hidden() {
+        let read = |json: &str| serde_json::from_str::<SidebarViews>(json).unwrap();
+        for shown in [
+            "{}",
+            r#"{"categories":"always"}"#,
+            // From a later version.
+            r#"{"categories":"pinned"}"#,
+            r#"{"categories":{"shown":false}}"#,
+        ] {
+            assert!(read(shown).shows_categories(), "{shown}");
+        }
+
+        let mut views = read(r#"{"spam":"underMore"}"#);
+        views.show_categories(false);
+        assert!(!views.shows_categories());
+        assert_eq!(
+            serde_json::to_value(&views).unwrap(),
+            serde_json::json!({ "categories": "never", "spam": "underMore" })
+        );
+        views.show_categories(true);
+        assert!(views.shows_categories());
+        assert_eq!(views.get(SidebarView::Spam), SidebarVisibility::UnderMore);
     }
 
     #[test]
