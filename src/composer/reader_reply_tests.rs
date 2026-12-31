@@ -1493,8 +1493,8 @@ fn click_in_message(window: &slint::Window, label: &str) {
 }
 
 /// Opens a message with a key for each case, closes it with clicks on these buttons, and looks
-/// where the keyboard is. `written` says whether the message has something in it.
-fn a_click_gives_the_page_its_place_back(own_window: bool, cases: &[(bool, &[&str])]) {
+/// where the keyboard is. A message with a subject, which can be empty, has an address too.
+fn a_click_gives_the_page_its_place_back(own_window: bool, cases: &[(Option<&str>, &[&str])]) {
     let reading = reading();
     let app = &reading.inbox.app;
     crate::form_focus::connect(app);
@@ -1513,8 +1513,8 @@ fn a_click_gives_the_page_its_place_back(own_window: bool, cases: &[(bool, &[&st
         reader.is_some() && reader != list,
         "the open message has it"
     );
-    for (written, clicks) in cases {
-        let at = format!("{clicks:?}, written {written}");
+    for (subject, clicks) in cases {
+        let at = format!("{clicks:?}, subject {subject:?}");
         // The key comes to the page, so it has the keyboard.
         let control: slint::SharedString = Key::Control.into();
         window.dispatch_event(WindowEvent::KeyPressed {
@@ -1528,9 +1528,9 @@ fn a_click_gives_the_page_its_place_back(own_window: bool, cases: &[(bool, &[&st
         if own_window {
             host.window().set_size(slint::PhysicalSize::new(900, 700));
         }
-        if *written {
+        if let Some(subject) = *subject {
             host.ui().set_to("ben@example.test".into());
-            host.ui().set_subject("Plan".into());
+            host.ui().set_subject(subject.into());
         }
         settle(host.window());
         assert_eq!(focused() == reader, own_window, "{at}");
@@ -1555,32 +1555,38 @@ fn a_click_gives_the_page_its_place_back(own_window: bool, cases: &[(bool, &[&st
     app.hide().unwrap();
 }
 
-/// The button that was clicked lives on until the click is over, and doesn't count as
-/// something on the page that has the focus.
 #[test]
 fn the_page_has_its_place_back_after_a_click_on_send() {
-    a_click_gives_the_page_its_place_back(false, &[(true, &["Send"])]);
+    a_click_gives_the_page_its_place_back(false, &[(Some("Plan"), &["Send"])]);
 }
 
 #[test]
 fn the_page_has_its_place_back_after_a_click_on_discard() {
-    a_click_gives_the_page_its_place_back(false, &[(false, &["Discard"])]);
+    a_click_gives_the_page_its_place_back(false, &[(None, &["Discard"])]);
 }
 
 #[test]
 fn the_page_has_its_place_back_after_a_click_on_the_x() {
-    a_click_gives_the_page_its_place_back(false, &[(false, &["Close"])]);
+    a_click_gives_the_page_its_place_back(false, &[(None, &["Close"])]);
 }
 
+/// The button that was clicked lives on until the click is over, and doesn't count as
+/// something on the page that has the focus.
 #[test]
 fn the_page_has_its_place_back_after_the_question_about_a_draft() {
     a_click_gives_the_page_its_place_back(
         false,
         &[
-            (true, &["Discard", "Discard"]),
-            (true, &["Close", "Discard"]),
+            (Some("Plan"), &["Discard", "Discard"]),
+            (Some("Plan"), &["Close", "Discard"]),
         ],
     );
+}
+
+/// With a time for undo the message closes in the same click.
+#[test]
+fn the_page_has_its_place_back_after_the_question_about_the_subject() {
+    a_click_gives_the_page_its_place_back(false, &[(Some(""), &["Send", "Send without subject"])]);
 }
 
 #[test]
@@ -1588,11 +1594,11 @@ fn the_page_keeps_its_place_beside_a_message_in_a_window_of_its_own() {
     a_click_gives_the_page_its_place_back(
         true,
         &[
-            (true, &["Send"]),
-            (false, &["Discard"]),
-            (true, &["Discard", "Discard"]),
-            (false, &["Close"]),
-            (true, &["Close", "Discard"]),
+            (Some("Plan"), &["Send"]),
+            (None, &["Discard"]),
+            (Some("Plan"), &["Discard", "Discard"]),
+            (None, &["Close"]),
+            (Some("Plan"), &["Close", "Discard"]),
         ],
     );
 }
