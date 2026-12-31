@@ -13749,8 +13749,8 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
-"What opens when the open message leaves the list, also when you move it, "
-"snooze it or mark it as spam."
+"What shows when the message you're reading leaves the list, also when you "
+"move it, snooze it or mark it as spam."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
