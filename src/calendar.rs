@@ -553,6 +553,19 @@ pub(crate) fn choose_editor_account(app: &AppWindow, account_id: i64) {
     form.set_most_reminders(if microsoft { 1 } else { 5 });
 }
 
+/// Whether the guests hear of a deletion, as the question before it shows it.
+pub(crate) fn notice_row(
+    notice: flectar_mail_core::models::CancellationNotice,
+) -> crate::CancellationNotice {
+    use flectar_mail_core::models::CancellationNotice as Core;
+    match notice {
+        Core::NoGuests => crate::CancellationNotice::NoGuests,
+        Core::Told => crate::CancellationNotice::Told,
+        Core::NotTold => crate::CancellationNotice::NotTold,
+        Core::MayBeTold => crate::CancellationNotice::MayBeTold,
+    }
+}
+
 pub(crate) fn core_calendar_event(event: CalendarEvent) -> LocalCalendarEvent {
     let start = if event.all_day {
         Utc.timestamp_millis_opt(event.starts_at)

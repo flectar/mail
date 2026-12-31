@@ -6,8 +6,8 @@ use crate::db::repo;
 use crate::db::repo::sender_identities::OwnAddresses;
 use crate::error::Result;
 use crate::models::{
-    Address, Calendar, CalendarConnectionKind, CalendarEvent, CreateEventArgs, EventAttendee,
-    UpdateEventArgs,
+    Address, Calendar, CalendarConnectionKind, CalendarEvent, CancellationNotice, CreateEventArgs,
+    EventAttendee, UpdateEventArgs,
 };
 use crate::{Core, caldav, calendar};
 
@@ -4016,10 +4016,130 @@ async fn only_an_upcoming_synced_meeting_we_organize_needs_a_jmap_cancellation()
         let event = listed(&core, id).await;
         assert!(!event.is_local);
         assert_eq!(event.deletable, deletable, "{raw}");
+        // The question before it says what the deletion then does.
+        let notice = core.cancellation_notice(id, None).await.unwrap();
+        let told = notice == CancellationNotice::Told;
         core.delete_event(id, false).await.unwrap();
         assert_eq!(server_schedules_of(&core, id).await, schedules, "{raw}");
+        assert_eq!(told, schedules, "{raw}");
         assert!(mailed(&core).await.is_empty());
     }
+}
+
+/// [`EVENT`] with its start `days` from now, and `line` before its title.
+fn meeting_in(days: i64, line: &str) -> String {
+    let start = chrono::Utc::now().timestamp_millis() + days * 86_400_000;
+    EVENT
+        .replace("20261210T090000Z", &calendar::fmt_utc(start))
+        .replace("20261210T100000Z", &calendar::fmt_utc(start + 3_600_000))
+        .replace("SUMMARY:", &format!("{line}SUMMARY:"))
+}
+
+#[tokio::test]
+async fn the_question_before_a_deletion_says_if_the_guests_hear_of_it() {
+    use CancellationNotice::{MayBeTold, NoGuests, NotTold, Told};
+    let guest = "PARTSTAT=ACCEPTED:mailto:guest@";
+    let marked =
+        |agent: &str| meeting_in(1, "").replace(guest, &format!("SCHEDULE-AGENT={agent};{guest}"));
+    let alone = meeting_in(1, "").replace("mailto:guest@", "mailto:owner@");
+    let half = marked("CLIENT").replace(
+        "CATEGORIES:",
+        "ATTENDEE:mailto:other@calendar.example\r\nCATEGORIES:",
+    );
+    let connection = |set: &str| format!("UPDATE calendar_connections SET {set}");
+    for (raw, sql, expected) in [
+        (meeting_in(1, ""), String::new(), Told),
+        // Servers leave out what is over as they like.
+        (meeting_in(-1, ""), String::new(), MayBeTold),
+        (alone, String::new(), NoGuests),
+        (marked("CLIENT"), String::new(), NotTold),
+        (marked("NONE"), String::new(), NotTold),
+        (half, String::new(), MayBeTold),
+        (meeting_in(1, ""), connection("auto_schedule = 0"), NotTold),
+        (
+            meeting_in(1, ""),
+            connection("schedule_addresses = '[\"other@calendar.example\"]'"),
+            NotTold,
+        ),
+        // Not known: a server that hasn't said, or not for whom it schedules.
+        (
+            meeting_in(1, ""),
+            connection("schedule_checked_at = NULL"),
+            MayBeTold,
+        ),
+        (
+            meeting_in(1, ""),
+            connection("schedule_addresses = '[]'"),
+            MayBeTold,
+        ),
+        (
+            meeting_in(1, ""),
+            "UPDATE calendars SET shared_in = 1".into(),
+            MayBeTold,
+        ),
+        // One the server never had, and one on this device alone.
+        (
+            meeting_in(1, ""),
+            "UPDATE calendar_events SET caldav_href = NULL".into(),
+            NotTold,
+        ),
+        (
+            meeting_in(1, ""),
+            "UPDATE calendar_events SET calendar_id = NULL".into(),
+            NotTold,
+        ),
+        (meeting_in(1, ""), connection("kind = 'microsoft'"), Told),
+        (
+            meeting_in(-1, ""),
+            connection("kind = 'microsoft'"),
+            MayBeTold,
+        ),
+    ] {
+        let (_temp, core, id) = core(&raw).await;
+        let case = format!("{sql}: {raw}");
+        core.calendar_db
+            .write(move |conn| Ok(conn.execute_batch(&sql)?))
+            .await
+            .unwrap();
+        let notice = core.cancellation_notice(id, None).await.unwrap();
+        assert_eq!(notice, expected, "{case}");
+    }
+}
+
+#[tokio::test]
+async fn the_question_for_a_series_is_right_for_one_date_and_for_all() {
+    use CancellationNotice::{MayBeTold, NotTold, Told};
+    const DAY: i64 = 86_400_000;
+    // Its first date is over and the others aren't.
+    let running = meeting_in(-1, "RRULE:FREQ=DAILY;COUNT=5\r\n");
+    let over = meeting_in(-9, "RRULE:FREQ=DAILY;COUNT=5\r\n");
+    // The app can't read this rule, so the series shows once.
+    let unread = meeting_in(1, "RRULE:FREQ=SOMETIMES\r\n");
+    for jmap in [false, true] {
+        for (raw, day, whole, one) in [
+            (&running, 0, Told, MayBeTold),
+            (&running, 2, Told, Told),
+            (&over, 0, if jmap { NotTold } else { MayBeTold }, MayBeTold),
+            (&unread, 0, Told, Told),
+        ] {
+            let (_temp, core, id) = if jmap {
+                core_on_jmap_with(raw).await
+            } else {
+                core(raw).await
+            };
+            let start = calendar::parse_ics(raw)[0].starts_at_ms;
+            let case = format!("JMAP {jmap}, day {day}: {raw}");
+            let notice = core.cancellation_notice(id, None).await.unwrap();
+            assert_eq!(notice, whole, "{case}");
+            let date = Some(start + day * DAY);
+            let notice = core.cancellation_notice(id, date).await.unwrap();
+            assert_eq!(notice, one, "{case}");
+        }
+    }
+    // A series the app can't read shows without a date to delete apart.
+    let (_temp, core, id) = core(&unread).await;
+    let event = listed(&core, id).await;
+    assert!(event.deletable && event.rrule.is_some() && event.recurrence_id.is_none());
 }
 
 #[tokio::test]

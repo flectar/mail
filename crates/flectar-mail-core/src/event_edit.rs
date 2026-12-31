@@ -3,11 +3,11 @@
 
 use crate::caldav::discovery::Scheduling;
 use crate::caldav::rrule::expand;
-use crate::calendar::{ScheduleAgent, invitees, parse_ics};
+use crate::calendar::{Invitee, ScheduleAgent, invitees, parse_ics};
 use crate::db::repo::calendar::SyncRow;
 use crate::db::repo::sender_identities::OwnAddresses;
 use crate::error::{CoreError, Result};
-use crate::models::{Address, Calendar, CalendarConnectionKind, CalendarEvent};
+use crate::models::{Address, Calendar, CalendarConnectionKind, CalendarEvent, CancellationNotice};
 use chrono::{Local, TimeZone};
 
 /// Whether the user may edit `event` here: one made here, or one in a
@@ -154,6 +154,8 @@ pub(crate) fn may_delete(event: &CalendarEvent, calendar: Option<&Calendar>) -> 
     }
 }
 
+/// Refuses to delete `event`, which `calendar` holds, if any, unless the user
+/// may (see [`may_delete`]).
 pub(crate) fn check_deletion(event: &CalendarEvent, calendar: Option<&Calendar>) -> Result<()> {
     if !may_delete(event, calendar) {
         return Err(CoreError::Other(
@@ -298,6 +300,120 @@ pub(crate) fn server_schedules(
                 .any(|attendee| scheduling.answers_for(&attendee.email)))
 }
 
+/// Whether the JMAP server of `calendar` is to tell the guests of the meeting
+/// `event`, whose calendar is `raw`, that it is deleted at `now`, when nobody
+/// asked for a mail to them: as [`server_schedules`] says, but not of a
+/// meeting that is over (see [`is_over`]) or that its organizer cancelled.
+pub(crate) fn server_cancels(
+    event: &CalendarEvent,
+    calendar: Option<&Calendar>,
+    scheduling: Option<&Scheduling>,
+    raw: Option<&str>,
+    now: i64,
+) -> bool {
+    server_schedules(event, calendar, scheduling, false)
+        && !removable(event, calendar)
+        && !is_over(event, raw, now)
+}
+
+/// Whether the guests of the meeting `row` hear that it is deleted at `now`
+/// without a mail from here, for the question before it. `copy` is the
+/// meeting as its server has it, and `own` are the account's addresses.
+///
+/// With `date`, one date of a series, the question offers that date and the
+/// whole series. Where the two differ, the guests may hear of it. They may,
+/// too, where only the server knows: a CalDAV server that hasn't said yet how
+/// it schedules, another's calendar, and what is over, which servers leave
+/// out as they like.
+pub(crate) fn cancellation_notice(
+    row: &SyncRow,
+    date: Option<&CalendarEvent>,
+    copy: &str,
+    calendar: Option<&Calendar>,
+    scheduling: Option<&Scheduling>,
+    own: &OwnAddresses,
+    now: i64,
+) -> CancellationNotice {
+    let event = &row.event;
+    let guests = guests_but(copy, scheduling, own);
+    if guests.is_empty() {
+        return CancellationNotice::NoGuests;
+    }
+    let Some(calendar) = calendar else {
+        return CancellationNotice::NotTold;
+    };
+    let over = is_over(event, row.ical_raw.as_deref(), now);
+    let date_over = date.is_some_and(|date| is_over(date, None, now));
+    let told = |tells: bool, unsure: bool| match (tells, unsure) {
+        (false, _) => CancellationNotice::NotTold,
+        (true, false) => CancellationNotice::Told,
+        (true, true) => CancellationNotice::MayBeTold,
+    };
+    let (whole, one) = match calendar.kind {
+        CalendarConnectionKind::Jmap => {
+            let raw = row.ical_raw.as_deref();
+            let whole = server_cancels(event, Some(calendar), scheduling, raw, now);
+            let one = server_schedules(event, Some(calendar), scheduling, false);
+            // One not known to be there, as an event from a file, may be.
+            let unsure = row.caldav_href.is_none();
+            (told(whole, unsure), told(one, unsure || date_over))
+        }
+        // The server never had it, so no one was invited by it.
+        _ if row.caldav_href.is_none() => return CancellationNotice::NotTold,
+        // Deleting a meeting in its organizer's calendar cancels it for its
+        // guests (Microsoft Graph, "Delete event").
+        CalendarConnectionKind::Microsoft => (told(true, over), told(true, date_over)),
+        _ => {
+            let organizer = event.organizer.as_deref().unwrap_or_default();
+            let unsaid = scheduling.is_none_or(|scheduling| {
+                scheduling.auto_schedule && scheduling.addresses.is_empty()
+            });
+            if unsaid || calendar.shared_in {
+                return CancellationNotice::MayBeTold;
+            }
+            let tells = server_tells_guests(Some(calendar), organizer, scheduling, false);
+            (told(tells, over), told(tells, date_over))
+        }
+    };
+    let notice = if date.is_none() || whole == one {
+        whole
+    } else {
+        CancellationNotice::MayBeTold
+    };
+    // A guest marked for the organizer's app or for no one hears nothing from
+    // the server (SCHEDULE-AGENT, RFC 6638 section 7.1).
+    let from_server = guests
+        .iter()
+        .filter(|guest| guest.agent == ScheduleAgent::Server)
+        .count();
+    match notice {
+        CancellationNotice::NotTold => notice,
+        _ if from_server == 0 => CancellationNotice::NotTold,
+        _ if from_server < guests.len() => CancellationNotice::MayBeTold,
+        _ => notice,
+    }
+}
+
+/// The guests of the meeting `copy` that aren't the user: not one of `own`
+/// nor of the addresses the server knows as theirs, as `scheduling` says.
+fn guests_but(copy: &str, scheduling: Option<&Scheduling>, own: &OwnAddresses) -> Vec<Invitee> {
+    let server_has = |address: &str| {
+        scheduling.is_some_and(|scheduling| {
+            scheduling
+                .addresses
+                .iter()
+                .any(|own| own.eq_ignore_ascii_case(address.trim()))
+        })
+    };
+    invitees(copy)
+        .into_iter()
+        .filter(|guest| {
+            let email = &guest.address.email;
+            !own.contains_exactly(email) && !server_has(email)
+        })
+        .collect()
+}
+
 /// Whether the server of `calendar` tells the guests of the meeting that
 /// `organizer` organizes of a change to it: a CalDAV server that schedules
 /// for the organizer (RFC 6638 §3.1), as `scheduling` says, and a JMAP
@@ -328,15 +444,7 @@ pub(crate) fn guests_to_tell(
     scheduling: Option<&Scheduling>,
     own: &OwnAddresses,
 ) -> Vec<Address> {
-    let server_has = |address: &str| {
-        scheduling.is_some_and(|scheduling| {
-            scheduling
-                .addresses
-                .iter()
-                .any(|own| own.eq_ignore_ascii_case(address.trim()))
-        })
-    };
-    invitees(copy)
+    guests_but(copy, scheduling, own)
         .into_iter()
         .filter(|invitee| match invitee.agent {
             ScheduleAgent::Client => true,
@@ -344,7 +452,6 @@ pub(crate) fn guests_to_tell(
             ScheduleAgent::None => false,
         })
         .map(|invitee| invitee.address)
-        .filter(|guest| !own.contains_exactly(&guest.email) && !server_has(&guest.email))
         .collect()
 }
 

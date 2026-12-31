@@ -5160,6 +5160,19 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Whether the guests of an event hear that it is deleted (see
+    /// [`Core::cancellation_notice`]).
+    pub async fn cancellation_notice(
+        &self,
+        event_id: i64,
+        occurrence: Option<i64>,
+    ) -> Result<flectar_mail_core::models::CancellationNotice, String> {
+        self.core
+            .cancellation_notice(event_id, occurrence)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn delete_event(&self, event_id: i64) -> Result<(), String> {
         self.core
             .delete_event(event_id, false)

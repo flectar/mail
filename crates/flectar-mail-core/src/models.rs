@@ -5760,6 +5760,21 @@ pub struct CalendarEvent {
     pub recurrence_id: Option<i64>,
 }
 
+/// Whether the guests of a meeting hear that it is deleted (see
+/// [`crate::Core::cancellation_notice`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CancellationNotice {
+    /// It has no guests but the user.
+    #[default]
+    NoGuests,
+    /// Its calendar server tells them.
+    Told,
+    /// Nobody tells them.
+    NotTold,
+    /// Only the server knows, or some of them hear of it.
+    MayBeTold,
+}
+
 /// How a calendar connection reaches its server. An account holds at most
 /// one Google, Microsoft or JMAP connection, which signs in as the account
 /// does, and any number of CalDAV connections with their own username and

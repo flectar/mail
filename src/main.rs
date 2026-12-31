@@ -4662,6 +4662,24 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         apply_calendar(&app, &calendar, today);
     });
 
+    let runtime_for_notice = runtime.clone();
+    let inbox_for_notice = Rc::clone(&state);
+    app.global::<EventDeletion>()
+        .on_notice(move |event_id, occurrence| {
+            let core = inbox_for_notice.borrow().core.clone();
+            let Some(core) = core else {
+                return CancellationNotice::NoGuests;
+            };
+            // Empty for a whole event.
+            let occurrence = occurrence.parse().ok();
+            let notice = runtime_for_notice
+                .block_on(core.cancellation_notice(i64::from(event_id), occurrence))
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, "whether an event's guests are told isn't known");
+                    flectar_mail_core::models::CancellationNotice::MayBeTold
+                });
+            calendar::notice_row(notice)
+        });
     let app_weak = app.as_weak();
     let calendar_for_delete = Rc::clone(&calendar_state);
     let runtime_for_calendar_delete = runtime.clone();
