@@ -1687,6 +1687,13 @@ pub struct RunText {
 #[derive(Clone, Default)]
 pub struct KeepsText(pub std::rc::Rc<std::cell::RefCell<Option<RunText>>>);
 
+/// Whether `scene` keeps text as text.
+pub(crate) fn keeps_text(scene: &impl PaintScene) -> bool {
+    scene
+        .renderer_specific_context()
+        .is_some_and(|context| context.is::<KeepsText>())
+}
+
 fn run_text(
     line: &Line<'_, TextBrush>,
     glyph_run: &GlyphRun<'_, TextBrush>,

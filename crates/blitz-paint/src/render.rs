@@ -583,6 +583,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                     y: -node.scroll_offset().y * self.scale,
                                 });
                                 cx.draw_image(scene);
+                                cx.draw_unavailable_image_text(scene);
                                 #[cfg(feature = "svg")]
                                 cx.draw_svg(scene);
                                 #[cfg(feature = "custom-widget")]
@@ -1536,6 +1537,57 @@ impl ElementCx<'_, '_> {
             None,
             None,
             paint,
+        );
+    }
+
+    /// The alt text of an image that won't load, on paper. On a screen the
+    /// embedder shows it with controls of its own.
+    fn draw_unavailable_image_text(&self, scene: &mut impl PaintScene) {
+        let content_box = self.frame.content_box;
+        // Smaller ones are trackers and spacers.
+        let smallest = 4.0 * self.scale;
+        let image = self.element.image_data();
+        if !matches!(image, Some(blitz_dom::node::ImageData::Unavailable))
+            || content_box.width() < smallest
+            || content_box.height() < smallest
+            || !crate::text::keeps_text(scene)
+        {
+            return;
+        }
+        // A little more than it was measured with, or rounding breaks its last word off.
+        let width = (content_box.width() / self.scale) as f32 + 1.0;
+        let dom = self.context.dom;
+        let Some((layout, text)) = dom.unavailable_image_text(self.node.id, width) else {
+            return;
+        };
+        let overflows = f64::from(layout.height()) > content_box.height() + 1.0
+            || f64::from(layout.full_width()) > content_box.width() + 1.0;
+        self.context.layer_manager.maybe_with_layer(
+            scene,
+            overflows,
+            1.0,
+            self.transform,
+            &self.frame.content_box_path(),
+            None,
+            None,
+            |scene| {
+                crate::text::stroke_text(
+                    scene,
+                    layout.lines(),
+                    dom,
+                    self.transform * Affine::translate(content_box.origin().to_vec2()),
+                    self.scale,
+                    self.node.id,
+                    &mut self.context.draw_text_context.borrow_mut(),
+                    crate::text::TextPaint {
+                        viewport: None,
+                        run_filter: None,
+                        text: &text,
+                        rtl: layout.is_rtl(),
+                        text_color: None,
+                    },
+                );
+            },
         );
     }
 

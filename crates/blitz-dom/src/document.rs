@@ -1594,6 +1594,39 @@ impl BaseDocument {
         }
     }
 
+    /// The alt text of an image that won't load, laid out in the image's own font
+    /// inside of `width` CSS pixels, and the text itself. `None` for any other
+    /// node or an empty alt.
+    pub fn unavailable_image_text(
+        &self,
+        id: NodeId,
+        width: f32,
+    ) -> Option<(parley::Layout<TextBrush>, String)> {
+        let node = self.get_node(id)?;
+        let element = node.element_data()?;
+        let SpecialElementData::Image(image) = &element.special_data else {
+            return None;
+        };
+        let alt = element.attr(local_name!("alt"))?.trim();
+        if !matches!(**image, ImageData::Unavailable) || alt.is_empty() {
+            return None;
+        }
+        let style = node.primary_styles()?;
+        let text_style = crate::stylo_to_parley::style(id, &style);
+        let scale = self.viewport.scale();
+        let mut layout_ctx = parley::LayoutContext::new();
+        let mut font_ctx = self.font_ctx.lock().unwrap();
+        let mut builder = layout_ctx.tree_builder(&mut font_ctx, scale, true, &text_style);
+        builder.push_text(alt);
+        let (mut layout, text) = builder.build();
+        layout.break_all_lines(Some(width * scale));
+        layout.align(
+            crate::stylo_to_parley::text_align(style.clone_text_align()),
+            parley::AlignmentOptions::default(),
+        );
+        Some((layout, text))
+    }
+
     /// Whether a node needs a new layout once its image has loaded or failed.
     fn image_changes_layout(&self, id: NodeId, kind: ImageType) -> bool {
         match kind {

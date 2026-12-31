@@ -420,6 +420,39 @@ fn what_is_larger_than_any_paper_is_left_out() {
     }
 }
 
+#[test]
+#[ignore = "needs PDFium"]
+fn the_words_of_a_missing_picture_stand_in_its_place() {
+    let picture = |words: &str, style: &str| {
+        format!("<img src='https://pictures.example/{words}' alt='{words}' style='{style}'>")
+    };
+    let html = [
+        picture("Winter sale", "display:block;width:600px;height:200px"),
+        picture("Brass lamp", ""),
+        picture("Counted", "width:1px;height:1px"),
+        format!(
+            "<div style='max-height:0;overflow:hidden'>{}</div>",
+            picture("Preview", "display:block;width:90px;height:90px")
+        ),
+    ];
+    let mut document = laid_out(&format!("<body>{}</body>", html.concat()), 720);
+    let missing: Vec<String> = document.pending_image_urls().map(str::to_owned).collect();
+    assert_eq!(missing.len(), 4);
+    for url in missing {
+        document.fail_image(&url);
+    }
+    document.resolve(0.0);
+    let part = Part {
+        document: &mut document,
+        width: 720.0,
+        height: 1000.0,
+    };
+    let (bytes, _) = flectar_print::write(&mut [part], A4, || false).unwrap();
+    let document = PDFIUM.load_pdf_from_byte_slice(&bytes, None).unwrap();
+    let text = document.pages().get(0).unwrap().text().unwrap().all();
+    assert_eq!(plain(&text), "Winter sale Brass lamp");
+}
+
 /// The text of the first page.
 fn read(body: &str) -> String {
     let (bytes, _) = write(body, 1000.0);

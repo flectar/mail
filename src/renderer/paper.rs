@@ -87,6 +87,16 @@ pub(crate) fn lay_out(html: &str, width: f32, pictures: &Arc<Pictures>) -> Resul
         )?;
         // The pictures came in as the message was read.
         email.document.drain_pending_updates();
+        // The others never come, so their words stand in their place.
+        let missing: Vec<String> = email
+            .document
+            .pending_image_urls()
+            .map(str::to_owned)
+            .collect();
+        for url in missing {
+            email.document.fail_image(&url);
+        }
+        email.document.drain_pending_updates();
         keep_picture_sizes(&mut email, pictures);
         email.appearance.resolve(&mut email.document);
         let mut wide = content_surface_width(&email.document, width);
@@ -189,6 +199,14 @@ mod tests {
             shown += usize::from(element.is_some_and(|e| e.raster_image_data().is_some()));
         });
         assert_eq!(shown, 64);
+    }
+
+    #[test]
+    fn the_words_of_a_blocked_picture_are_printed() {
+        let words = "Everything in the harbour shop costs half. ".repeat(20);
+        let html = format!("<img src=\"https://pictures.example/a.png\" alt=\"{words}\">");
+        let page = lay_out(&html, 700.0, &nothing()).unwrap();
+        assert!(page.height > 100.0, "{}", page.height);
     }
 
     #[test]
