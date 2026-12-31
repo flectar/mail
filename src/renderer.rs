@@ -12,6 +12,7 @@ pub(crate) mod lines;
 #[cfg(test)]
 mod lines_tests;
 mod quotes;
+mod reading_place;
 #[cfg(test)]
 mod regression;
 mod semantics;
@@ -42,11 +43,12 @@ pub(crate) use quotes::{
     Repeated, forget_messages as forget_opened_quotes, is_opened as quote_is_opened,
     set_name as set_quote_name, set_opened as set_quote_opened, shows_alike,
 };
+use reading_place::ReadingPlace;
 use semantics::*;
 #[cfg(feature = "gpu-renderer")]
 use slint::wgpu_30::wgpu;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
@@ -432,6 +434,12 @@ pub struct GpuEmailRenderer {
     /// The part of the message in view, in document pixels.
     visible_scroll_y: f32,
     visible_height: f32,
+    /// What the view keeps in its place through the next layout, which pictures
+    /// asked for.
+    reading_place: Option<ReadingPlace>,
+    /// How far the view moved for that since the reader was last told, in
+    /// logical pixels.
+    pub(crate) view_moved: Cell<f32>,
     tiles: BTreeMap<u32, RenderedEmailTile>,
     /// The tiles of the last frame, which show until the next one.
     shown_tiles: Vec<u32>,
@@ -508,6 +516,8 @@ impl GpuEmailRenderer {
             content_height: MIN_EMAIL_SURFACE_HEIGHT,
             visible_scroll_y: 0.0,
             visible_height: INITIAL_HEIGHT as f32,
+            reading_place: None,
+            view_moved: Cell::new(0.0),
             tiles: BTreeMap::new(),
             shown_tiles: Vec::new(),
             tile_height: CPU_TILE_ROWS as f32,
@@ -680,18 +690,9 @@ impl GpuEmailRenderer {
             .resource_runtime
             .as_ref()
             .map(tokio::runtime::Handle::enter);
-        if let Some(email) = self.email.as_mut() {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                drain_email_updates(
-                    email,
-                    &self.resources,
-                    &mut self.dirty,
-                    &mut self.region_dirty,
-                    &mut self.tiles,
-                    &mut self.metadata_revision,
-                    self.tile_height,
-                )
-            }));
+        if self.email.is_some() {
+            let drain = std::panic::AssertUnwindSafe(|| self.drain_updates());
+            let result = std::panic::catch_unwind(drain);
             match result {
                 Ok(_) => {
                     self.metadata_revision += 1;
@@ -703,6 +704,36 @@ impl GpuEmailRenderer {
             }
         }
         true
+    }
+
+    /// Take in what arrived for the message, and note what shows before a
+    /// layout that needs.
+    fn drain_updates(&mut self) {
+        let Some(email) = self.email.as_mut() else {
+            return;
+        };
+        let laid_out = !self.dirty;
+        drain_email_updates(
+            email,
+            &self.resources,
+            &mut self.dirty,
+            &mut self.region_dirty,
+            &mut self.tiles,
+            &mut self.metadata_revision,
+            self.tile_height,
+        );
+        if laid_out && self.dirty {
+            self.note_reading_place();
+        }
+    }
+
+    /// Before the layout that pictures asked for.
+    fn note_reading_place(&mut self) {
+        let view = (self.visible_scroll_y, self.visible_height);
+        self.reading_place = self
+            .email
+            .as_ref()
+            .and_then(|email| ReadingPlace::of(&email.document, &self.unit_order, view, self.zoom));
     }
 
     pub fn set_email(&mut self, mut email: PreparedEmail) {
@@ -757,6 +788,8 @@ impl GpuEmailRenderer {
         self.paint_dirty = false;
         self.region_dirty = true;
         self.visible_scroll_y = 0.0;
+        self.reading_place = None;
+        self.view_moved.set(0.0);
         self.tiles.clear();
         self.shown_tiles.clear();
         self.pointer_down = false;
@@ -1038,6 +1071,9 @@ impl GpuEmailRenderer {
         let bottom = (top + height) / self.zoom;
         self.visible_scroll_y = (top / self.zoom).max(0.0);
         self.visible_height = (bottom - self.visible_scroll_y).max(1.0);
+        if self.reading_place.is_some() {
+            self.note_reading_place();
+        }
         self.update_image_priorities();
         self.region_dirty = self.shows_blank();
         !self.is_settled()
@@ -1367,16 +1403,8 @@ impl GpuEmailRenderer {
         if !self.auto_fit {
             return None;
         }
+        self.drain_updates();
         let email = self.email.as_mut()?;
-        drain_email_updates(
-            email,
-            &self.resources,
-            &mut self.dirty,
-            &mut self.region_dirty,
-            &mut self.tiles,
-            &mut self.metadata_revision,
-            self.tile_height,
-        );
         if !self.dirty && self.fit_viewport == Some(fit) {
             return None;
         }
@@ -1435,16 +1463,8 @@ impl GpuEmailRenderer {
         if self.auto_fit && self.fit_viewport.map(|(width, _)| width) != Some(fit.0) {
             return None;
         }
+        self.drain_updates();
         let email = self.email.as_mut()?;
-        drain_email_updates(
-            email,
-            &self.resources,
-            &mut self.dirty,
-            &mut self.region_dirty,
-            &mut self.tiles,
-            &mut self.metadata_revision,
-            self.tile_height,
-        );
         if self.dirty || email.document.has_pending_critical_resources() {
             return None;
         }
@@ -1621,18 +1641,10 @@ impl GpuEmailRenderer {
             .resource_runtime
             .as_ref()
             .map(tokio::runtime::Handle::enter);
+        self.drain_updates();
         let Some(email) = self.email.as_mut() else {
             return Ok(None);
         };
-        drain_email_updates(
-            email,
-            &self.resources,
-            &mut self.dirty,
-            &mut self.region_dirty,
-            &mut self.tiles,
-            &mut self.metadata_revision,
-            self.tile_height,
-        );
 
         let size = layout_size(logical_width, logical_height, scale_factor, self.zoom);
         let scale_factor = f32::from_bits(size.2);
@@ -1681,6 +1693,14 @@ impl GpuEmailRenderer {
             self.layout_width = layout.width;
             if layout.limited {
                 self.notice = Some(LIMITED_SURFACE.into());
+            }
+            if let Some(place) = self.reading_place.take() {
+                place.keep(
+                    &email.document,
+                    self.zoom,
+                    &mut self.visible_scroll_y,
+                    &self.view_moved,
+                );
             }
             self.tiles.clear();
             if let Some(start) = start {
@@ -1839,6 +1859,7 @@ impl GpuEmailRenderer {
     ) -> Result<Option<RenderedEmail>, String> {
         let overscan = self.overscan();
         let settled = self.is_settled();
+        self.drain_updates();
         let Some(email) = self.email.as_mut() else {
             return Ok(None);
         };
@@ -1851,16 +1872,6 @@ impl GpuEmailRenderer {
             &mut self.tiles,
             &mut self.region_dirty,
             GPU_TILE_ROWS as f32 / scale_factor,
-        );
-
-        drain_email_updates(
-            email,
-            &self.resources,
-            &mut self.dirty,
-            &mut self.region_dirty,
-            &mut self.tiles,
-            &mut self.metadata_revision,
-            self.tile_height,
         );
         let needs_layout = self.dirty || self.last_size != Some(size);
         if !needs_layout && !self.paint_dirty && !self.region_dirty && settled {
@@ -1891,6 +1902,14 @@ impl GpuEmailRenderer {
             self.layout_width = layout.width;
             if layout.limited {
                 self.notice = Some(LIMITED_SURFACE.into());
+            }
+            if let Some(place) = self.reading_place.take() {
+                place.keep(
+                    &email.document,
+                    self.zoom,
+                    &mut self.visible_scroll_y,
+                    &self.view_moved,
+                );
             }
             self.tiles.clear();
         }
