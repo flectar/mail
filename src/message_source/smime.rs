@@ -129,7 +129,7 @@ mod tests {
         view.invoke_check_smime();
         until(&inbox, &events, || true);
         assert!(view.get_loading());
-        assert!(source(ReaderKey::Main).message_id.is_none());
+        assert!(source(ReaderKey::Main).fetch.is_none());
 
         // Showing the source supersedes the queued check and doesn't need
         // the slot. A new check should read the original only once admitted.
@@ -147,6 +147,70 @@ mod tests {
         until(&inbox, &events, || !view.get_loading());
         assert_eq!(view.get_report().result, "match");
         assert!(view.get_text().contains("Project notes."));
+    }
+
+    #[test]
+    fn leaving_during_a_fetch_frees_the_slot_for_another_reader() {
+        use crate::reader_window_tests::{inbox_with_events, list, show_in_main, until};
+        use std::{sync::mpsc, time::Duration};
+
+        let (inbox, events) = inbox_with_events();
+        let row = list(&inbox, Scope::UNIFIED_INBOX);
+        install(
+            &inbox.app,
+            &inbox.state,
+            inbox.runtime.handle(),
+            documents::default_provider(),
+        );
+        show_in_main(&inbox, &row, 1);
+        let view = inbox.app.global::<MessageSource>();
+
+        // Hold the original's first database read until after each check
+        // has given up its turn. No network or server timeout is needed.
+        let (started, waiting) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        let core = inbox.core.file_core();
+        let hold = inbox.runtime.spawn(async move {
+            core.db
+                .read(move |_| {
+                    started.send(()).unwrap();
+                    blocked.recv_timeout(Duration::from_secs(30)).unwrap();
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        });
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        let start = || {
+            view.invoke_check_smime();
+            until(&inbox, &events, || source(ReaderKey::Main).fetch.is_some());
+            assert_eq!(CHECK_SLOT.available_permits(), 0);
+            assert!(view.get_loading());
+            source(ReaderKey::Main).fetch.unwrap()
+        };
+        let cancelled = |fetch: tokio::task::AbortHandle| {
+            until(&inbox, &events, || {
+                fetch.is_finished() && CHECK_SLOT.available_permits() == 1
+            });
+        };
+        let fetch = start();
+        view.invoke_close();
+        cancelled(fetch);
+        assert!(!view.get_shown());
+
+        let fetch = start();
+        view.invoke_show();
+        cancelled(fetch);
+        assert!(!view.get_smime());
+        view.invoke_close();
+
+        let fetch = start();
+        assert!(!opened(&ReaderRef::main(&inbox.app), 2));
+        cancelled(fetch);
+        release.send(()).unwrap();
+        inbox.runtime.block_on(hold).unwrap();
+        assert!(!view.get_shown());
+        assert_eq!(view.get_error(), "");
     }
 
     #[test]

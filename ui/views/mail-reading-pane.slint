@@ -1661,7 +1661,7 @@ export component MailReadingPane inherits FocusScope {
         EmailReader.reader-mode = false;
         root.text_mode = false;
         root.source_mode = false;
-        MessageSource.shown = false;
+        MessageSource.close();
         root.reveal-message-controls();
         find-input.focus();
     }
@@ -1676,7 +1676,7 @@ export component MailReadingPane inherits FocusScope {
         if EmailReader.reader-mode {
             root.text_mode = false;
             root.source_mode = false;
-            MessageSource.shown = false;
+            MessageSource.close();
             EmailReader.find-open = false;
         }
     }
@@ -1749,7 +1749,7 @@ export component MailReadingPane inherits FocusScope {
         enabled: root.message-keys && root.message-key(shortcut);
         activated => {
             if MessageSource.shown && !MessageSource.smime {
-                MessageSource.shown = false;
+                MessageSource.close();
             } else {
                 MessageSource.show();
             }
@@ -2271,7 +2271,7 @@ export component MailReadingPane inherits FocusScope {
                                     root.rendering_info_open = true;
                                 } else if action == "source" {
                                     root.source_mode = !root.source_mode;
-                                    if root.source_mode { root.leave-text(); EmailReader.reader-mode = false; MessageSource.shown = false; }
+                                    if root.source_mode { root.leave-text(); EmailReader.reader-mode = false; MessageSource.close(); }
                                 } else if action == "smime" {
                                     MessageSource.check-smime();
                                 } else if action == "message_source" {
@@ -2279,7 +2279,7 @@ export component MailReadingPane inherits FocusScope {
                                 } else if action == "text_encoding" {
                                     TextEncoding.change();
                                 } else if action == "plain_text" {
-                                    root.leave-text(); root.source_mode = false; EmailReader.reader-mode = false; MessageSource.shown = false;
+                                    root.leave-text(); root.source_mode = false; EmailReader.reader-mode = false; MessageSource.close();
                                     EmailReader.command("plain-text");
                                 } else if action == "find" {
                                     root.open-find();
@@ -3535,7 +3535,7 @@ export component MailReadingPane inherits FocusScope {
                                                             } else if id == "save" {
                                                                 MessageSource.save();
                                                             } else if id == "show-email" {
-                                                                MessageSource.shown = false;
+                                                                MessageSource.close();
                                                             }
                                                         }
                                                     }

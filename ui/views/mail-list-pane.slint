@@ -975,7 +975,7 @@ export component MailListPane inherits FocusScope {
         enabled: root.mail-key(shortcut);
         activated => {
             if MessageSource.shown {
-                MessageSource.shown = false;
+                MessageSource.close();
             } else {
                 MessageSource.show();
             }
