@@ -3835,6 +3835,11 @@ impl CoreMailSource {
             .await
     }
 
+    pub async fn set_show_quote_in_replies(&self, enabled: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.show_quote_in_replies = enabled)
+            .await
+    }
+
     pub async fn set_send_and_archive(&self, enabled: bool) -> Result<(), String> {
         self.update_settings(move |settings| settings.send_and_archive = enabled)
             .await

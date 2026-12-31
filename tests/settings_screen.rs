@@ -6,8 +6,8 @@ use flectar_mail::{
     AccountRow, AgentAccess, Ai, AppWindow, CalendarDescription, CalendarEditorCalendars,
     CalendarEditorForm, CalendarEditorTarget, CalendarSubscriptionRow, CalendarSubscriptions,
     ComposerUi, EmailRow, InstalledFonts, LocalizedMessage, MailListEntry, MailListNavigation,
-    MailNavigationTarget, MotionSettings, SearchChoice, SwipeSettings, SystemNotifications, TabRow,
-    TabsUi,
+    MailNavigationTarget, MotionSettings, OpenQuote, SearchChoice, SwipeSettings,
+    SystemNotifications, TabRow, TabsUi,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
@@ -855,6 +855,47 @@ fn phones_choose_what_each_swipe_does() {
     let draw = show(&window, &app);
     draw();
     assert!(!shown(&app, "Swipe left"));
+    app.hide().unwrap();
+}
+
+/// Replies show their original on phones too, which lack the two switches around this one.
+#[test]
+fn a_search_finds_the_quoted_message_in_replies() {
+    let (app, window) = window(1320, 800);
+    app.on_settings_search_matches(|haystack, query| {
+        haystack
+            .to_lowercase()
+            .contains(&query.trim().to_lowercase())
+    });
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let log = asked.clone();
+    app.global::<OpenQuote>()
+        .on_set_in_replies(move |on| log.borrow_mut().push(on));
+    app.set_settings_tab("General".into());
+    app.invoke_open_settings();
+    for (width, height) in [(1320, 800), (390, 844)] {
+        app.window()
+            .set_size(slint::PhysicalSize::new(width, height));
+        let draw = show(&window, &app);
+        draw();
+        search_settings(&app, "quoted message");
+        draw();
+        // Only what it found: a search without a hit lists every card.
+        assert!(
+            !shown(&app, "Group messages by date"),
+            "every card is listed"
+        );
+        let quoted = || switch(&app, "Show the quoted message in replies");
+        assert!(!checked(&quoted()));
+        quoted().accessible_action(&AccessibilityAction::Default);
+        draw();
+        assert_eq!(asked.take(), [true]);
+        assert!(checked(&quoted()));
+        // Another device turned it off again.
+        app.global::<OpenQuote>().set_in_replies(false);
+        draw();
+        assert!(!checked(&quoted()));
+    }
     app.hide().unwrap();
 }
 

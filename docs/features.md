@@ -1762,7 +1762,10 @@ Windows that show the same message show the same reply.
 A reply quotes the original without its signature, the lines after `-- `, and
 each quote level takes one more `>`. **Start replies below the quote**, in the
 same tab, puts the original into the reply as text to answer between its
-lines, with the reply written below it and the signature after that.
+lines, with the reply written below it and the signature after that. In other
+replies, the original is folded away below the text. With **Show the quoted
+message in replies** on in Settings → General → Composing, a new reply starts
+with it open. A draft opens with it folded.
 
 In formatted replies and forwards, the original keeps its reading direction.
 Each header line and each paragraph you write follows its own text. The bar

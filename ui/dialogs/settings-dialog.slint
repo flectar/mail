@@ -56,6 +56,7 @@ import { SidebarStyle } from "../components/sidebar-row.slint";
 import { Shortcuts } from "../shortcuts.slint";
 import { ShortcutEditor } from "shortcut-editor.slint";
 import { LinkTracking } from "../link-tracking.slint";
+import { OpenQuote } from "../open-quote.slint";
 import { QuickReply } from "../quick-reply.slint";
 import { SendAndArchive } from "../send-and-archive.slint";
 import { ReaderWindows } from "../reader-ui.slint";
@@ -1303,6 +1304,7 @@ export component SettingsDialog inherits Rectangle {
             : card == 9 ? @tr("Send new messages from") + " " + @tr("Font") + " " + @tr("Text size")
                 + (InstalledFonts.offered ? " " + @tr("Installed font") : "")
                 + (WindowChrome.available ? " " + @tr("Write in a new window") + " " + @tr("Reply under the open message") : "")
+                + " " + @tr("Show the quoted message in replies")
                 + " " + @tr("Send and archive")
                 + " " + @tr("Format Markdown as you type")
                 + (root.spelling_available ? " " + @tr("Check spelling") + " " + @tr("spelling spell check dictionary misspelled words") : "")
@@ -2836,6 +2838,16 @@ export component SettingsDialog inherits Rectangle {
                                                 root.compose_in_window = checked;
                                                 root.save_compose_in_window(checked);
                                             }
+                                        }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        SettingsSwitchRow {
+                                            compact: root.compact;
+                                            title: @tr("Show the quoted message in replies");
+                                            description: @tr("Replies start with the quoted message open, as forwards do.");
+                                            checked <=> OpenQuote.in-replies;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            toggled(checked) => { OpenQuote.set-in-replies(checked); }
                                         }
                                         if WindowChrome.available : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
                                         if WindowChrome.available : SettingsSwitchRow {

@@ -1517,6 +1517,7 @@ pub(crate) fn apply_settings(
     app.set_compose_markdown(settings.compose_markdown);
     crate::quick_reply::offer(app, settings.reply_under_message);
     crate::composer::offer_archive(app, settings.send_and_archive);
+    crate::composer::show_quote_in_replies(app, settings.show_quote_in_replies);
     app.set_compose_text_size(settings.compose_text_size.as_str().into());
     app.set_mark_read(settings.mark_read.as_str().into());
     app.global::<crate::ReadReceipts>()
