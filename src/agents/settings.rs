@@ -386,8 +386,10 @@ impl Page {
         };
         // An app-made link to the agent's app, not one from a message, so
         // its scheme is opened as the system knows it.
-        if let Err(error) = webbrowser::open(&url) {
-            app.set_sync_status(UiMessage::detail("Could not open the app: {}", error));
+        let failed = |error| UiMessage::detail("Could not open the app: {}", error);
+        let later = crate::account_controller::tell_later(&app, failed);
+        if let Err(error) = crate::browser::open_agents_app(&url, later) {
+            crate::undo::tell(&app, failed(error));
         }
     }
 }

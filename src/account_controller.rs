@@ -1096,11 +1096,22 @@ pub(super) fn print_shown_message(
         .map(|renderer| renderer.borrow().pictures_from_the_web())
         .unwrap_or_default();
     let page = crate::print_page::of(app, &message, pictures);
-    open_temporary_html(PRINTED_FILE, &page).map_err(failed)
+    open_temporary_html(PRINTED_FILE, &page, tell_later(app, failed)).map_err(failed)
 }
 
-/// Open the message `reader` shows in the browser.
-pub(super) fn open_shown_message_in_browser(
+/// Open the message `reader` shows in the browser, or tell why that failed.
+pub(super) fn open_in_browser(app: &AppWindow, state: &Rc<RefCell<InboxState>>, reader: ReaderKey) {
+    match open_shown_message_in_browser(app, state, reader) {
+        Ok(()) => app.set_render_status(UiMessage::plain("Opened the message in your browser.")),
+        Err(error) => crate::undo::tell(
+            app,
+            UiMessage::detail("Could not open message in browser: {}", error),
+        ),
+    }
+}
+
+fn open_shown_message_in_browser(
+    app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     reader: ReaderKey,
 ) -> Result<(), String> {
@@ -1109,7 +1120,9 @@ pub(super) fn open_shown_message_in_browser(
     let html = message
         .html
         .unwrap_or_else(|| preview_document(&message.preview));
-    open_temporary_html(MESSAGE_FILE, &crate::email_document::export_html(&html))
+    let page = crate::email_document::export_html(&html);
+    let failed = |error| UiMessage::detail("Could not open message in browser: {}", error);
+    open_temporary_html(MESSAGE_FILE, &page, tell_later(app, failed))
 }
 
 /// How the names of the files start that a browser prints and opens messages from.
@@ -1118,12 +1131,41 @@ const MESSAGE_FILE: &str = "flectar-mail-message-";
 /// How long a browser has to load such a file.
 const FILE_KEPT_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
-/// Delete the files in `folder` that an earlier run opened in a browser and couldn't delete
-/// itself. Newer ones may belong to another run of the app.
-pub(super) fn delete_left_temporary_html(folder: &std::path::Path) {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return;
-    };
+/// The folders for these files, the best one first. Programs outside the Flatpak can't see its
+/// temporary folder. They can see the one every Flatpak has in memory for the time of a login,
+/// where no mail reaches the disk, and its cache folder.
+fn pages_folders() -> Vec<std::path::PathBuf> {
+    #[cfg(all(linux_desktop, feature = "flatpak"))]
+    {
+        let login = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(std::path::PathBuf::from)
+            .filter(|login| login.is_absolute())
+            .map(|login| login.join("app/com.flectar.mail"));
+        let paths = flectar_mail_core::config::Paths::default_dirs().ok();
+        login
+            .into_iter()
+            .chain(paths.map(|paths| paths.temp_dir()))
+            .collect()
+    }
+    #[cfg(not(all(linux_desktop, feature = "flatpak")))]
+    vec![std::env::temp_dir()]
+}
+
+/// Delete the files that an earlier run opened in a browser and couldn't delete itself. Those
+/// it leaves for being too new go as soon as no browser needs them any more.
+pub(super) async fn clear_left_temporary_html() {
+    let clear = || tokio::task::spawn_blocking(|| delete_left_temporary_html(&pages_folders()));
+    if clear().await.unwrap_or(false) {
+        tokio::time::sleep(FILE_KEPT_FOR).await;
+        let _ = clear().await;
+    }
+}
+
+/// Delete the files in `folders` that an earlier run opened in a browser and couldn't delete
+/// itself. Newer ones may belong to another run of the app. Tells whether there are any.
+fn delete_left_temporary_html(folders: &[std::path::PathBuf]) -> bool {
+    let mut newer = false;
+    let entries = folders.iter().flat_map(std::fs::read_dir).flatten();
     for entry in entries.flatten() {
         let name = entry.file_name();
         let ours = name.to_str().is_some_and(|name| {
@@ -1134,39 +1176,136 @@ pub(super) fn delete_left_temporary_html(folder: &std::path::Path) {
             let file = entry.metadata().ok().filter(|file| file.is_file())?;
             file.modified().ok()?.elapsed().ok()
         };
-        if ours && left().is_some_and(|age| age > FILE_KEPT_FOR) {
-            let _ = std::fs::remove_file(entry.path());
+        if ours && let Some(age) = left() {
+            if age > FILE_KEPT_FOR {
+                let _ = std::fs::remove_file(entry.path());
+            } else {
+                newer = true;
+            }
         }
     }
+    newer
 }
 
 /// Materialize browser/print HTML without a predictable path or permissive
 /// mode, then remove it after the browser has had ample time to load it.
-fn open_temporary_html(prefix: &str, html: &str) -> Result<(), String> {
+/// `failed` hears of what goes wrong after this returned.
+fn open_temporary_html(
+    prefix: &str,
+    html: &str,
+    failed: impl FnOnce(String) + Send + 'static,
+) -> Result<(), String> {
     use std::io::Write;
-
-    let mut file = tempfile::Builder::new()
-        .prefix(prefix)
-        .suffix(".html")
-        .tempfile()
-        .map_err(|error| error.to_string())?;
-    file.write_all(html.as_bytes())
-        .and_then(|_| file.flush())
-        .map_err(|error| error.to_string())?;
-    let (_file, path) = file.keep().map_err(|error| error.error.to_string())?;
-    let url = reqwest::Url::from_file_path(&path)
-        .map_err(|()| "could not convert the temporary HTML path to a URL".to_owned())?;
-    if let Err(error) = webbrowser::open(url.as_str()) {
-        let _ = std::fs::remove_file(path);
-        return Err(error.to_string());
+    let write = |file: &mut std::fs::File| file.write_all(html.as_bytes());
+    let file =
+        temporary_html(&pages_folders(), prefix, write).map_err(|error| error.to_string())?;
+    #[cfg(all(linux_desktop, feature = "flatpak"))]
+    {
+        hand_over(file, crate::browser::open_page, FILE_KEPT_FOR, failed)
     }
-    let _ = std::thread::Builder::new()
-        .name("flectar-mail-temp-cleanup".into())
-        .spawn(move || {
-            std::thread::sleep(FILE_KEPT_FOR);
+    #[cfg(not(all(linux_desktop, feature = "flatpak")))]
+    {
+        // The browser is started before this returns.
+        drop(failed);
+        let (_file, path) = file.keep().map_err(|error| error.error.to_string())?;
+        let url = reqwest::Url::from_file_path(&path)
+            .map_err(|()| "could not convert the temporary HTML path to a URL".to_owned())?;
+        if let Err(error) = start_browser(url.as_str()) {
             let _ = std::fs::remove_file(path);
+            return Err(error);
+        }
+        let _ = std::thread::Builder::new()
+            .name("flectar-mail-temp-cleanup".into())
+            .spawn(move || {
+                std::thread::sleep(FILE_KEPT_FOR);
+                let _ = std::fs::remove_file(path);
+            });
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+type Browser = fn(&str) -> Result<(), String>;
+
+#[cfg(test)]
+thread_local! {
+    /// What a test has in place of the browser.
+    static BROWSER: std::cell::Cell<Option<Browser>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(not(all(linux_desktop, feature = "flatpak")))]
+fn start_browser(url: &str) -> Result<(), String> {
+    #[cfg(test)]
+    if let Some(browser) = BROWSER.get() {
+        return browser(url);
+    }
+    webbrowser::open(url).map_err(|error| error.to_string())
+}
+
+/// What `write` writes in a new file that only its owner can read, in the first of `folders`
+/// that is there and has room for all of it.
+fn temporary_html(
+    folders: &[std::path::PathBuf],
+    prefix: &str,
+    write: impl Fn(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<tempfile::NamedTempFile> {
+    let mut failed = std::io::Error::from(std::io::ErrorKind::NotFound);
+    for folder in folders {
+        let file = tempfile::Builder::new()
+            .prefix(prefix)
+            .suffix(".html")
+            .tempfile_in(folder);
+        // A file that isn't whole is deleted as it is dropped here.
+        match file.and_then(|mut file| write(file.as_file_mut()).map(|()| file)) {
+            Ok(file) => return Ok(file),
+            Err(error) => failed = error,
+        }
+    }
+    Err(failed)
+}
+
+/// Have the desktop open `page` with `open`, which returns once the person has answered what the
+/// desktop asks. That can take a while, so it runs on a thread of its own. The file stays for
+/// `kept_for` after a browser got it, and goes at once when none did.
+#[cfg(all(linux_desktop, any(test, feature = "flatpak")))]
+fn hand_over(
+    page: tempfile::NamedTempFile,
+    open: impl FnOnce(&std::fs::File) -> Result<crate::browser::Handed, String> + Send + 'static,
+    kept_for: std::time::Duration,
+    failed: impl FnOnce(String) + Send + 'static,
+) -> Result<(), String> {
+    // The desktop refuses a file that is open for writing. The path deletes the file when it is
+    // dropped, also when the thread can't start.
+    let path = page.into_temp_path();
+    let file = std::fs::File::open(&path).map_err(|error| error.to_string())?;
+    std::thread::Builder::new()
+        .name("flectar-mail-page".into())
+        .spawn(move || {
+            let opened = open(&file);
+            drop(file);
+            if opened == Ok(crate::browser::Handed::Opened) {
+                std::thread::sleep(kept_for);
+            }
+            drop(path);
+            if let Err(error) = opened {
+                failed(error);
+            }
+        })
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+/// Tells of an error that came after the action, in the words of `message`.
+pub(super) fn tell_later(
+    app: &AppWindow,
+    message: fn(String) -> UiMessage,
+) -> impl FnOnce(String) + Send + use<> {
+    let app = app.as_weak();
+    move |error| {
+        let _ = app.upgrade_in_event_loop(move |app| {
+            crate::undo::tell(&app, message(error));
         });
-    Ok(())
+    }
 }
 
 pub(super) fn normalize_appimage_environment() {
@@ -1206,7 +1345,9 @@ mod temporary_html_tests {
         file("notes.html", Some(old));
         std::fs::create_dir(folder.path().join("flectar-mail-print-folder.html")).unwrap();
 
-        delete_left_temporary_html(folder.path());
+        // One of the folders is missing, as the one for a login can be.
+        let folders = [folder.path().join("missing"), folder.path().into()];
+        assert!(delete_left_temporary_html(&folders));
 
         let left = std::fs::read_dir(folder.path()).unwrap();
         let mut left: Vec<_> = left.map(|entry| entry.unwrap().file_name()).collect();
@@ -1220,7 +1361,228 @@ mod temporary_html_tests {
                 "notes.html",
             ]
         );
-        delete_left_temporary_html(&folder.path().join("missing"));
+        // Nothing is left to come back for once no browser needs the new one.
+        file("flectar-mail-print-new123.html", Some(old));
+        assert!(!delete_left_temporary_html(&folders));
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn a_page_goes_where_it_fits_and_leaves_no_half_of_it() {
+        use std::io::{Error, ErrorKind, Write};
+        let (small, large) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let missing = small.path().join("missing");
+        let folders = [missing, small.path().into(), large.path().into()];
+        let tries = std::cell::Cell::new(0);
+        let write = |room: usize| {
+            let tries = &tries;
+            move |file: &mut std::fs::File| {
+                tries.set(tries.get() + 1);
+                file.write_all(b"one ")?;
+                if tries.get() < room {
+                    return Err(Error::from(ErrorKind::StorageFull));
+                }
+                file.write_all(b"letter")
+            }
+        };
+        let page = temporary_html(&folders, PRINTED_FILE, write(2)).unwrap();
+        assert_eq!(page.path().parent(), Some(large.path()));
+        assert_eq!(std::fs::read(page.path()).unwrap(), b"one letter");
+        let files = |folder: &std::path::Path| std::fs::read_dir(folder).unwrap().count();
+        assert_eq!((files(small.path()), files(large.path())), (0, 1));
+        drop(page);
+
+        // Neither has room.
+        let error = temporary_html(&folders, PRINTED_FILE, write(9)).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::StorageFull);
+        assert_eq!((files(small.path()), files(large.path())), (0, 0));
+    }
+
+    #[cfg(linux_desktop)]
+    mod handed_to_the_desktop {
+        use super::*;
+        use crate::browser::Handed;
+        use std::io::{Read, Write};
+        use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
+        use std::sync::mpsc::{Receiver, Sender, channel};
+        use std::time::{Duration, Instant};
+
+        /// The desktop's question about one page, which waits until the test answers it.
+        struct Question {
+            read: String,
+            mode: u32,
+            open_for: i32,
+            answer: Sender<Result<Handed, String>>,
+        }
+
+        /// Hands a page that says `words` over to a stand-in for the desktop's portal.
+        fn print(
+            folder: &std::path::Path,
+            words: &str,
+            kept_for: Duration,
+        ) -> (Receiver<Question>, Receiver<String>) {
+            let write = |file: &mut std::fs::File| file.write_all(words.as_bytes());
+            let page = temporary_html(&[folder.into()], PRINTED_FILE, write).unwrap();
+            let (asked, questions) = channel();
+            let portal = move |mut file: &std::fs::File| {
+                let mut read = String::new();
+                file.read_to_string(&mut read).unwrap();
+                let mode = file.metadata().unwrap().permissions().mode() & 0o777;
+                // SAFETY: the descriptor is open for as long as `file` is borrowed.
+                let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+                let (answer, answered) = channel();
+                let question = Question {
+                    read,
+                    mode,
+                    open_for: flags & libc::O_ACCMODE,
+                    answer,
+                };
+                asked.send(question).unwrap();
+                answered.recv().unwrap()
+            };
+            let (failed, errors) = channel();
+            let failed = move |error| failed.send(error).unwrap();
+            hand_over(page, portal, kept_for, failed).unwrap();
+            (questions, errors)
+        }
+
+        fn question(questions: &Receiver<Question>) -> Question {
+            questions.recv_timeout(Duration::from_secs(20)).unwrap()
+        }
+
+        fn pages(folder: &std::path::Path) -> usize {
+            std::fs::read_dir(folder).unwrap().count()
+        }
+
+        fn until_gone(folder: &std::path::Path) {
+            let end = Instant::now() + Duration::from_secs(20);
+            while pages(folder) > 0 {
+                assert!(Instant::now() < end, "the page is still there");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        const LONG: Duration = Duration::from_secs(600);
+
+        #[test]
+        fn a_page_is_its_owners_alone_and_open_for_reading_only() {
+            let folder = tempfile::tempdir().unwrap();
+            let (questions, _errors) = print(folder.path(), "one letter", LONG);
+            let asked = question(&questions);
+            assert_eq!(asked.read, "one letter");
+            assert_eq!(asked.mode, 0o600);
+            assert_eq!(asked.open_for, libc::O_RDONLY);
+            asked.answer.send(Ok(Handed::Cancelled)).unwrap();
+            until_gone(folder.path());
+        }
+
+        /// Two prints wait side by side, and each goes its own way.
+        #[test]
+        fn a_page_waits_for_the_answer_and_stays_for_the_browser() {
+            let folder = tempfile::tempdir().unwrap();
+            let kept_for = Duration::from_millis(400);
+            let (first, first_errors) = print(folder.path(), "first", kept_for);
+            let (second, second_errors) = print(folder.path(), "second", kept_for);
+            let (first, second) = (question(&first), question(&second));
+            assert_eq!((&*first.read, &*second.read), ("first", "second"));
+            // The questions may stay open longer than a browser needs for the page.
+            std::thread::sleep(kept_for * 2);
+            assert_eq!(pages(folder.path()), 2);
+
+            second.answer.send(Ok(Handed::Cancelled)).unwrap();
+            assert!(second_errors.recv_timeout(LONG).is_err());
+            assert_eq!(pages(folder.path()), 1);
+
+            let opened = Instant::now();
+            first.answer.send(Ok(Handed::Opened)).unwrap();
+            until_gone(folder.path());
+            assert!(opened.elapsed() >= kept_for);
+            assert!(first_errors.recv_timeout(LONG).is_err());
+        }
+
+        #[test]
+        fn a_page_no_browser_got_goes_at_once_and_the_error_is_told() {
+            let folder = tempfile::tempdir().unwrap();
+            let (questions, errors) = print(folder.path(), "one letter", LONG);
+            let asked = question(&questions);
+            asked.answer.send(Err("no portal".into())).unwrap();
+            let error = errors.recv_timeout(Duration::from_secs(20));
+            assert_eq!(error.unwrap(), "no portal");
+            assert_eq!(pages(folder.path()), 0);
+        }
+    }
+}
+
+#[cfg(all(test, desktop))]
+mod told_errors_tests {
+    use super::*;
+    use crate::mail_scope::Scope;
+    use crate::reader_host::ReaderRef;
+    use crate::reader_window_tests::{inbox_with_events, list, show_in_main, until};
+    use crate::{ExternalUrlOpener, Notice, ReaderWindows};
+
+    #[test]
+    fn what_goes_wrong_after_the_action_is_told_in_the_window() {
+        let (inbox, events) = inbox_with_events();
+        let opener = ExternalUrlOpener::new(|_| Ok(()));
+        crate::undo::install(&inbox.app, &inbox.state, inbox.runtime.handle(), opener);
+        let failed = |error| UiMessage::detail("Could not print message: {}", error);
+        let later = tell_later(&inbox.app, failed);
+        std::thread::spawn(move || later("no portal".into()));
+        let notice = inbox.app.global::<Notice>();
+        until(&inbox, &events, || notice.get_shown());
+        assert_eq!(notice.get_message().key, "Could not print message: {}");
+        assert_eq!(notice.get_message().argument, "no portal");
+    }
+
+    #[test]
+    fn a_number_no_program_can_call_is_told() {
+        let (inbox, _events) = inbox_with_events();
+        let opener = ExternalUrlOpener::new(|_| Err("no program".into()));
+        let runtime = inbox.runtime.handle();
+        crate::undo::install(&inbox.app, &inbox.state, runtime, opener.clone());
+        crate::renderer_input_controller::register_renderer_input_callbacks(
+            &ReaderRef::main(&inbox.app),
+            &Rc::new(RefCell::new(GpuEmailRenderer::default())),
+            false,
+            opener,
+        );
+        inbox.app.invoke_open_email_link("tel:+123456789".into());
+        let notice = inbox.app.global::<Notice>();
+        assert!(notice.get_shown());
+        assert_eq!(notice.get_message().key, "Could not open link: {}");
+        assert_eq!(notice.get_message().argument, "no program");
+    }
+
+    #[test]
+    fn both_windows_tell_when_no_browser_opens_a_message() {
+        let (inbox, _events) = inbox_with_events();
+        let opener = ExternalUrlOpener::new(|_| Ok(()));
+        crate::undo::install(&inbox.app, &inbox.state, inbox.runtime.handle(), opener);
+        BROWSER.set(Some(|_| Err("no browser".into())));
+        let row = list(&inbox, Scope::UNIFIED_INBOX);
+        show_in_main(&inbox, &row, 1);
+        inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+        crate::reader_window::load_now(1, &inbox.runtime);
+        let host = crate::reader_window::host(1).unwrap().upgrade();
+        let Some(ReaderRef::Window { window, .. }) = host else {
+            panic!("the message has no window");
+        };
+
+        let notice = inbox.app.global::<Notice>();
+        let told = || {
+            assert!(notice.get_shown());
+            let message = notice.get_message();
+            assert_eq!(message.key, "Could not open message in browser: {}");
+            assert_eq!(message.argument, "no browser");
+            notice.invoke_dismiss();
+            assert!(!notice.get_shown());
+        };
+        open_in_browser(&inbox.app, &inbox.state, ReaderKey::Main);
+        told();
+        window.invoke_open_message_in_browser();
+        told();
+        crate::reader_window::close_all();
     }
 }
 

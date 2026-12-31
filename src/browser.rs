@@ -64,6 +64,20 @@ impl ExternalUrlOpener {
         self.open_external(address.as_str())
     }
 
+    /// Call the number a message links to. Nothing but a `tel:` address opens a program this
+    /// way. `failed` hears of what goes wrong after this returned.
+    pub(super) fn open_number(
+        &self,
+        url: &str,
+        failed: impl FnOnce(String) + Send + 'static,
+    ) -> Result<(), String> {
+        let address = address_for(NUMBERS, url)?;
+        match &self.handler {
+            Some(opener) => opener(address.as_str()),
+            None => open_program(address, failed),
+        }
+    }
+
     pub(super) fn open_authorization(&self, url: &str) -> Result<(), String> {
         let address = url::Url::parse(url).map_err(|_| "Sign-in address is invalid".to_owned())?;
         if address.scheme() != "https" || address.host_str().is_none() {
@@ -73,6 +87,60 @@ impl ExternalUrlOpener {
             Some(opener) => opener(address.as_str()),
             None => open_system_authorization(&address),
         }
+    }
+}
+
+/// The schemes of the addresses that open a program for a message, and for the agents' page.
+const NUMBERS: &[&str] = &["tel"];
+#[cfg(desktop)]
+const AGENTS_APPS: &[&str] = &["vscode", "lmstudio"];
+
+/// Whether `url` is a number to call.
+pub(super) fn is_number(url: &str) -> bool {
+    address_for(NUMBERS, url).is_ok()
+}
+
+/// Open a link the app made to an agent's app, for its own review of the server. `failed` hears
+/// of what goes wrong after this returned.
+#[cfg(desktop)]
+pub(super) fn open_agents_app(
+    url: &str,
+    failed: impl FnOnce(String) + Send + 'static,
+) -> Result<(), String> {
+    open_program(address_for(AGENTS_APPS, url)?, failed)
+}
+
+/// `url`, if it has one of `schemes`. Another could start any program the system has for it.
+fn address_for(schemes: &[&str], url: &str) -> Result<url::Url, String> {
+    url::Url::parse(url.trim())
+        .ok()
+        .filter(|address| schemes.contains(&address.scheme()))
+        .ok_or_else(|| "unsupported link type".to_owned())
+}
+
+/// Open `address` in the program the system has for it.
+fn open_program(
+    address: url::Url,
+    failed: impl FnOnce(String) + Send + 'static,
+) -> Result<(), String> {
+    #[cfg(all(linux_desktop, feature = "flatpak"))]
+    {
+        // The desktop may ask which program to use first.
+        std::thread::Builder::new()
+            .name("flectar-mail-program".into())
+            .spawn(move || {
+                if let Err(error) = open_address(&address) {
+                    failed(error);
+                }
+            })
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(not(all(linux_desktop, feature = "flatpak")))]
+    {
+        // The program is started before this returns.
+        drop(failed);
+        webbrowser::open(address.as_str()).map_err(|error| error.to_string())
     }
 }
 
@@ -129,6 +197,73 @@ fn open_with_desktop_portal(address: &url::Url) -> Result<(), String> {
         .await
         .map_err(|_| "desktop portal did not respond".to_owned())?
     })
+}
+
+/// What became of a page the desktop was asked to open.
+#[cfg(all(linux_desktop, any(test, feature = "flatpak")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Handed {
+    Opened,
+    /// The person chose no program for it.
+    Cancelled,
+}
+
+/// Have the desktop open `page`, a file open for reading alone, outside the Flatpak. Until the
+/// person has picked the same program a few times, it asks which one to use, so this returns
+/// only after the answer.
+#[cfg(all(linux_desktop, feature = "flatpak"))]
+pub(super) fn open_page(page: &std::fs::File) -> Result<Handed, String> {
+    answer(ashpd::desktop::open_uri::OpenFileRequest::default().send_file(page))
+}
+
+/// Have the desktop open `address` in a program outside the Flatpak, as [`open_page`] does.
+#[cfg(all(linux_desktop, feature = "flatpak"))]
+fn open_address(address: &url::Url) -> Result<Handed, String> {
+    answer(ashpd::desktop::open_uri::OpenFileRequest::default().send_uri(address))
+}
+
+/// Wait for what the person answers to `request`.
+#[cfg(all(linux_desktop, feature = "flatpak"))]
+fn answer(
+    request: impl Future<Output = ashpd::Result<ashpd::desktop::Request<()>>>,
+) -> Result<Handed, String> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?
+        .block_on(answered(
+            request,
+            crate::flatpak_secrets::portal_restarted(),
+        ))
+}
+
+/// What became of `request`, which is lost when the portal has `restarted`.
+#[cfg(all(linux_desktop, any(test, feature = "flatpak")))]
+async fn answered(
+    request: impl Future<Output = ashpd::Result<ashpd::desktop::Request<()>>>,
+    restarted: impl Future<Output = ()>,
+) -> Result<Handed, String> {
+    use ashpd::desktop::ResponseError;
+    use futures_util::future::{Either, select};
+    use std::pin::pin;
+
+    /// A question nobody answers for so long is no longer of use, and the page holds mail. A
+    /// desktop that never shows its question looks the same from here, so nothing is told.
+    const LONGEST_QUESTION: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+    let request = pin!(request);
+    let restarted = pin!(restarted);
+    let answered = tokio::time::timeout(LONGEST_QUESTION, select(request, restarted));
+    let answer = match answered.await {
+        Ok(Either::Left((request, _))) => request.and_then(|request| request.response()),
+        Ok(Either::Right(_)) => Err(ashpd::Error::NoResponse),
+        Err(_) => return Ok(Handed::Cancelled),
+    };
+    match answer {
+        Ok(()) => Ok(Handed::Opened),
+        Err(ashpd::Error::Response(ResponseError::Cancelled)) => Ok(Handed::Cancelled),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 fn open_system_authorization(address: &url::Url) -> Result<(), String> {
@@ -196,6 +331,78 @@ mod dispatch_tests {
             assert!(open_email_link(&opener, url).is_err(), "{url}");
         }
         assert_eq!(*addresses.lock().unwrap(), allowed);
+    }
+
+    #[cfg(linux_desktop)]
+    #[tokio::test(start_paused = true)]
+    async fn a_cancel_is_no_error_and_no_question_lasts_longer_than_an_hour() {
+        use ashpd::desktop::ResponseError;
+        use std::future::{pending, ready};
+
+        let error = |error| ready(Err(ashpd::Error::Response(error)));
+        let cancelled = answered(error(ResponseError::Cancelled), pending()).await;
+        assert_eq!(cancelled, Ok(Handed::Cancelled));
+        assert!(
+            answered(error(ResponseError::Other), pending())
+                .await
+                .is_err()
+        );
+        assert!(answered(pending(), ready(())).await.is_err());
+
+        let asked = tokio::time::Instant::now();
+        assert_eq!(answered(pending(), pending()).await, Ok(Handed::Cancelled));
+        assert_eq!(asked.elapsed().as_secs(), 60 * 60);
+    }
+
+    #[test]
+    fn a_message_opens_no_program_but_the_one_for_numbers() {
+        let called = Arc::new(Mutex::new(Vec::new()));
+        let recorded = called.clone();
+        let opener = ExternalUrlOpener::new(move |url| {
+            recorded.lock().unwrap().push(url.to_owned());
+            Ok(())
+        });
+        let call = |url: &str| opener.open_number(url, |_| {});
+        for url in ["tel:+123456789", " TEL:+1-555-0100;ext=7\n"] {
+            assert!(is_number(url), "{url}");
+            call(url).unwrap();
+        }
+        let vscode = "vscode:mcp/install?%7B%22name%22%3A%22flectar%22%7D";
+        let lm_studio = "lmstudio://add_mcp?name=flectar&config=e30=";
+        for url in [
+            vscode,
+            lm_studio,
+            "",
+            "tel",
+            "telx:1",
+            "+123456789",
+            "https://example.com/",
+            "mailto:person@example.com",
+            "file:///tmp/message.html",
+            "ssh://example.com/",
+            "sms:+123456789",
+            "javascript:alert(1)",
+        ] {
+            assert!(!is_number(url) && call(url).is_err(), "{url}");
+        }
+        assert_eq!(
+            *called.lock().unwrap(),
+            ["tel:+123456789", "tel:+1-555-0100;ext=7"]
+        );
+
+        // Nor does a link in a message reach the agents' apps the way other links go.
+        for url in [vscode, lm_studio] {
+            assert!(open_email_link(&opener, url).is_err(), "{url}");
+        }
+        #[cfg(desktop)]
+        {
+            for url in [vscode, lm_studio] {
+                assert!(address_for(AGENTS_APPS, url).is_ok(), "{url}");
+            }
+            for url in ["tel:+123456789", "https://example.com/", "vscodium:mcp"] {
+                assert!(open_agents_app(url, |_| {}).is_err(), "{url}");
+            }
+        }
     }
 
     #[test]
