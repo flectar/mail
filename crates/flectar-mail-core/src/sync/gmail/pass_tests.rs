@@ -212,3 +212,77 @@ async fn an_expired_history_starts_over() {
     let state = account.read(|conn| repo::gmail::state(conn, 1)).await;
     assert!(!state.backfill_done);
 }
+
+/// A pass without news writes only that the account is caught up, once the
+/// labels were stored by one before.
+#[tokio::test]
+async fn a_pass_without_news_stores_no_labels() {
+    let account = account().await;
+    account.pass(false).await.0.unwrap();
+    let writes = account.ctx.db.writes();
+    let before = now_ms();
+    let (done, asked) = account.pass(false).await;
+    assert_eq!(done.unwrap(), (false, Reached::End));
+    assert_eq!(in_order(&asked), ["history", "labels"]);
+    assert!(!writes.has_changed().unwrap());
+    let caught_up = account.read(|conn| repo::accounts::caught_up(conn)).await;
+    assert!(caught_up[&1] >= before);
+    // What comes after it is still seen.
+    account.gmail.lock().unwrap().receive("new", "new", INBOX);
+    account.pass(false).await.0.unwrap();
+    assert_eq!(stored(&account).await, ["new", "old"]);
+}
+
+/// A label that is different here or on Gmail is stored as Gmail has it, also
+/// when no mail changed.
+#[tokio::test]
+async fn labels_are_as_on_gmail_after_a_pass_without_news() {
+    let account = account().await;
+    account.pass(false).await.0.unwrap();
+    let paths = async || {
+        account
+            .read(|conn| {
+                let sql = "SELECT path FROM folders WHERE role IS NULL ORDER BY path";
+                let mut paths = conn.prepare(sql)?;
+                let paths = paths.query_map([], |row| row.get(0))?;
+                Ok(paths.collect::<rusqlite::Result<Vec<String>>>()?)
+            })
+            .await
+    };
+    let here = paths().await;
+    assert!(here.contains(&"Work".into()), "{here:?}");
+    account
+        .write(|conn| {
+            conn.execute("UPDATE folders SET path = 'Job' WHERE path = 'Work'", [])?;
+            Ok(())
+        })
+        .await;
+    account.pass(false).await.0.unwrap();
+    assert_eq!(paths().await, here);
+    let trips = ("Label_1".to_owned(), "Trips".to_owned());
+    account.gmail.lock().unwrap().user_labels.extend([trips]);
+    account.pass(false).await.0.unwrap();
+    assert!(paths().await.contains(&"Trips".into()));
+}
+
+/// What waits here has its turn in a pass without news.
+#[tokio::test]
+async fn a_pass_without_news_still_does_what_waits() {
+    let account = account().await;
+    account.pass(false).await.0.unwrap();
+    account.act(ActionKind::Archive, &["old"], None).await;
+    account.pass(false).await.0.unwrap();
+    assert!(account.labels("old").is_empty());
+    account.pass(false).await.0.unwrap();
+    // A conversation that an earlier pass left to read.
+    account
+        .write(|conn| {
+            let sql = "INSERT INTO gmail_history_threads (account_id, thread_id, added)
+                       VALUES (1, 'old', '[]')";
+            conn.execute(sql, [])?;
+            Ok(())
+        })
+        .await;
+    let (_, asked) = account.pass(false).await;
+    assert!(asked.contains(&"threads/old".to_owned()), "{asked:?}");
+}
