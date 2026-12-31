@@ -1432,6 +1432,8 @@ impl Tabs {
             };
             let rows = rows.filter(|rows| !lacks_details(rows));
             state.mail_groups.clear();
+            state.expanded_threads.clear();
+            state.selected_thread_child = None;
             state.page = 1;
             state.clear_checks();
             state.preview_closed = conversation.is_none();

@@ -297,8 +297,8 @@ use mail::{
     MailTarget, MailboxEntry, SidebarBadges, display_preview, preview_document,
 };
 use mail_groups::{
-    MailGroupState, earlier_entry, mail_group_key, mail_list_entry_key, project_mail_list,
-    same_mail_list_entry, server_only_entry,
+    ExpandedThreads, MailGroupState, earlier_entry, expand_thread_entries, mail_group_key,
+    mail_list_entry_key, project_mail_list, same_mail_list_entry, server_only_entry,
 };
 use mail_render_projection::*;
 use mail_scope::{Scope, StandardMailbox, accounts_to_check, spans_accounts};
@@ -737,6 +737,8 @@ struct InboxState {
     email_rows: Rc<VecModel<EmailRow>>,
     mail_list_entries: Rc<VecModel<MailListEntry>>,
     mail_groups: MailGroupState,
+    expanded_threads: ExpandedThreads,
+    selected_thread_child: Option<(i32, i32)>,
     mailboxes: Vec<MailboxEntry>,
     unified_mailboxes: Vec<MailboxEntry>,
     sidebar_badges: SidebarBadges,
@@ -1635,6 +1637,8 @@ fn apply_mail_grouping(
         state.pending_selection_opens = false;
         state.restore_thread_message = None;
         state.mail_groups.clear();
+        state.expanded_threads.clear();
+        state.selected_thread_child = None;
         state.page = 1;
         state.next_cursor = None;
         state.selected_id = None;
@@ -1840,6 +1844,8 @@ impl InboxState {
             email_rows: Rc::new(VecModel::default()),
             mail_list_entries: Rc::new(VecModel::default()),
             mail_groups: MailGroupState::default(),
+            expanded_threads: ExpandedThreads::default(),
+            selected_thread_child: None,
             scope: Scope::UNIFIED_INBOX,
             query: String::new(),
             search_filter: "All mail".to_owned(),
@@ -8187,6 +8193,26 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     let app_weak = app.as_weak();
+    let state_for_thread_expand = Rc::clone(&state);
+    let runtime_for_thread_expand = runtime.clone();
+    app.on_toggle_thread_expanded(move |row_id| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        if let Err(error) = toggle_thread_expanded(
+            &app,
+            &state_for_thread_expand,
+            &runtime_for_thread_expand,
+            row_id,
+        ) {
+            app.set_render_status(UiMessage::detail(
+                "Could not expand conversation: {}",
+                error,
+            ));
+        }
+    });
+
+    let app_weak = app.as_weak();
     let state_for_action = Rc::clone(&state);
     let runtime_for_action = runtime.clone();
     app.on_message_action(move |action| {
@@ -9780,6 +9806,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             state.pending_selection_opens = false;
             state.restore_thread_message = None;
             state.mail_groups.clear();
+            state.expanded_threads.clear();
+            state.selected_thread_child = None;
             state.page = 1;
             state.next_cursor = None;
             state.selected_id = None;
@@ -9802,6 +9830,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let mut state = state_for_filter.borrow_mut();
             state.search_filter = filter.to_string();
             state.mail_groups.clear();
+            state.expanded_threads.clear();
+            state.selected_thread_child = None;
             state.page = 1;
             state.selected_id = None;
             state.clear_checks();
@@ -9848,6 +9878,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             state.pending_selection_opens = false;
             state.restore_thread_message = None;
             state.mail_groups.clear();
+            state.expanded_threads.clear();
+            state.selected_thread_child = None;
             state.page = 1;
             state.next_cursor = None;
             state.selected_id = None;
@@ -9938,6 +9970,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             state.pending_selection_opens = false;
             state.restore_thread_message = None;
             state.mail_groups.clear();
+            state.expanded_threads.clear();
+            state.selected_thread_child = None;
             state.page = 1;
             state.next_cursor = None;
             state.selected_id = None;
@@ -10108,11 +10142,17 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let app_weak = app.as_weak();
     let state_for_selection = Rc::clone(&state);
     let runtime_for_selection = runtime.clone();
+    let mark_read_tx_for_child = mark_read_tx.clone();
+    let pending_reads_for_child = Rc::clone(&pending_reads);
     app.on_select_email(move |id| {
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        state_for_selection.borrow_mut().reopen_id = None;
+        {
+            let mut state = state_for_selection.borrow_mut();
+            state.reopen_id = None;
+            state.selected_thread_child = None;
+        }
         // Opening another message ends the wait for the one before, which
         // stays unread.
         read_marking::cancel();
@@ -10168,6 +10208,80 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .upgrade()
                 .is_some_and(|state| state.borrow().selected_id == Some(id))
             {
+                mark();
+            }
+        });
+    });
+
+    let app_weak = app.as_weak();
+    let state_for_child_selection = Rc::clone(&state);
+    let runtime_for_child_selection = runtime.clone();
+    app.on_select_thread_child(move |parent_id, message_id| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        state_for_child_selection.borrow_mut().reopen_id = None;
+        read_marking::cancel();
+        let read_target = {
+            let state = state_for_child_selection.borrow();
+            let thread_id = state
+                .messages
+                .iter()
+                .find(|row| row.id == parent_id && row.rights.mark_read)
+                .and_then(|row| row.thread_id);
+            let child_unread = state
+                .expanded_threads
+                .messages(parent_id)
+                .and_then(|msgs| msgs.iter().find(|msg| msg.id == message_id))
+                .is_some_and(|msg| msg.unread);
+            state
+                .mark_read
+                .delay()
+                .filter(|_| state.using_core && child_unread)
+                .zip(state.core.clone())
+                .zip(thread_id.map(|thread_id| MailTarget::Message {
+                    id: i64::from(message_id),
+                    thread_id,
+                }))
+        };
+        if let Err(error) = select_thread_child(
+            &app,
+            &state_for_child_selection,
+            &runtime_for_child_selection,
+            parent_id,
+            message_id,
+        ) {
+            app.set_render_status(UiMessage::detail("Message load failed: {}", error));
+            return;
+        }
+        let Some(((delay, core), target)) = read_target else {
+            return;
+        };
+        let mark = {
+            let app = app.as_weak();
+            let mark_read_tx = mark_read_tx_for_child.clone();
+            let pending_reads = Rc::clone(&pending_reads_for_child);
+            move || {
+                if ui_dispatch::enqueue_once(&mark_read_tx, &pending_reads, target, (core, target))
+                    .is_err()
+                    && let Some(app) = app.upgrade()
+                {
+                    app.set_render_status(UiMessage::detail(
+                        "Could not mark message as read: {}",
+                        "read queue is busy; reopen the message to retry",
+                    ));
+                }
+            }
+        };
+        if delay.is_zero() {
+            mark();
+            return;
+        }
+        let state = Rc::downgrade(&state_for_child_selection);
+        read_marking::after(delay, move || {
+            if state.upgrade().is_some_and(|state| {
+                state.borrow().selected_thread_child == Some((parent_id, message_id))
+            }) {
                 mark();
             }
         });
