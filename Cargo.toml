@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/flectar-mail-core", "crates/flectar-spell", "crates/macos-sandbox", "crates/renderer-probe"]
-exclude = ["crates/blitz-dom", "crates/blitz-paint", "crates/cosmic-text", "crates/fontique", "crates/i-slint-backend-android-activity", "crates/i-slint-backend-winit", "crates/i-slint-compiler", "crates/i-slint-core", "crates/i-slint-renderer-software", "crates/jmap-client", "crates/slint", "crates/smithay-clipboard", "crates/spellbook", "crates/vello", "crates/vtable", "crates/web_atoms", "crates/winit"]
+exclude = ["crates/blitz-dom", "crates/blitz-paint", "crates/cosmic-text", "crates/flectar-mail-ui", "crates/fontique", "crates/i-slint-backend-android-activity", "crates/i-slint-backend-winit", "crates/i-slint-compiler", "crates/i-slint-core", "crates/i-slint-renderer-software", "crates/jmap-client", "crates/slint", "crates/smithay-clipboard", "crates/spellbook", "crates/vello", "crates/vtable", "crates/web_atoms", "crates/winit"]
 resolver = "3"
 
 [workspace.dependencies]
@@ -93,7 +93,7 @@ ios = ["slint/renderer-skia"]
 # Windows-style one, ui/looks/windows, the Material-style one,
 # ui/looks/material, or the Apple-style one, ui/looks/apple
 # (docs/design-system.md, Looks). A build has one look.
-look-material = []
+look-material = ["flectar-mail-ui/look-material"]
 # On Windows 11 the Windows-style look's ground is the material Windows draws
 # behind the window, Mica (src/look/windows.rs). That needs the DWM call that
 # asks for it, with the system's version and its contrast theme
@@ -101,6 +101,7 @@ look-material = []
 # which a patch adds to the software renderer of Slint's winit backend
 # (patches/slint-winit). No other build has any of it.
 look-windows = [
+    "flectar-mail-ui/look-windows",
     "dep:i-slint-backend-winit",
     "i-slint-backend-winit/renderer-software-transparency",
     "windows-sys/Wdk_System_SystemServices",
@@ -116,6 +117,7 @@ look-windows = [
 # alpha, as the Windows-style look's are, and its scroll bars are as chosen in
 # System Settings (src/look/apple/settings.rs). No other build has any of it.
 look-apple = [
+    "flectar-mail-ui/look-apple",
     "i-slint-core/drawn-images",
     "dep:i-slint-backend-winit",
     "i-slint-backend-winit/renderer-software-transparency",
@@ -217,6 +219,10 @@ vello = { version = "0.11", optional = true }
 # This native shell currently exposes keyword/FTS search, not local semantic
 # search. Do not link Candle, tokenizers, or Hugging Face into every AppImage.
 flectar-mail-core = { path = "crates/flectar-mail-core", default-features = false }
+# The interface, which Slint generates from ui/ in a crate of its own. The workspace leaves
+# that crate out: `--workspace --all-targets` would compile the generated code a second time,
+# as the crate's tests, of which it has none.
+flectar-mail-ui = { path = "crates/flectar-mail-ui" }
 # Which words spelling checks, everywhere, and the checking itself on Linux, with the system's
 # Hunspell dictionaries read in place from disk, and on OpenHarmony, with the one it bundles.
 flectar-spell = { path = "crates/flectar-spell" }
@@ -462,7 +468,7 @@ auto_link_exclude_list = [
 # transitive font stacks. `wayland-backend` is reached through
 # `wayland_client::backend`; the direct dependency guarantees its
 # `client_system` feature, which attaching to winit's display requires.
-# `slint-build`, iOS-only `cc`, and Windows-only `winresource` are consumed by build.rs.
+# iOS-only `cc` and Windows-only `winresource` are consumed by build.rs.
 # Windows-only `windows-core` is named only by what `windows::core::implement`
 # expands to.
 # `i-slint-backend-winit`, for Windows and macOS, is named for a feature, and
@@ -470,7 +476,7 @@ auto_link_exclude_list = [
 # These do not appear as normal Rust paths on every host, so dependency
 # scanners need the explicit exceptions.
 [package.metadata.cargo-machete]
-ignored = ["fontique_0_12", "wayland-backend", "slint-build", "winresource", "cc", "cfg_aliases", "rspolib", "windows-core", "i-slint-backend-winit"]
+ignored = ["fontique_0_12", "wayland-backend", "winresource", "cc", "cfg_aliases", "rspolib", "windows-core", "i-slint-backend-winit"]
 
 # tests/text_fit.rs measures laid-out text through Slint's item tree, which
 # only the internal crate exposes. It must stay on the version `slint` uses.
@@ -505,7 +511,6 @@ cfg_aliases = "0.2"
 # Reads the translation catalogs as Slint does, for notification words
 # without the window (build.rs).
 rspolib = "0.1.2"
-slint-build = "1.19.1"
 winresource = "0.1"
 
 [profile.release]
@@ -517,8 +522,9 @@ strip = "symbols"
 
 # Debug info as Cargo's build performance guide recommends. Full DWARF for
 # this renderer and protocol dependency graph takes many GiB and makes every
-# test binary expensive to link. Workspace crates keep line tables, enough for
-# file and line numbers in panic backtraces. Dependencies get no debug info.
+# test binary expensive to link. Workspace crates except the interface's keep
+# line tables, enough for file and line numbers in panic backtraces.
+# Dependencies get no debug info.
 # The test profile inherits all of this, package overrides included.
 #
 # For a debugger session with variables and types, build with
