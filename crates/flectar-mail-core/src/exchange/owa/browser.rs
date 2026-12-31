@@ -445,7 +445,15 @@ fn leave_out_of_backups(folder: &Path) {
     #[cfg(target_os = "macos")]
     let told = {
         let mut command = std::process::Command::new("/usr/bin/tmutil");
-        command.arg("addexclusion").arg(folder).output().map(|_| ())
+        command.arg("addexclusion").arg(folder);
+        command
+            .output()
+            .and_then(|output| match output.status.success() {
+                true => Ok(()),
+                false => Err(std::io::Error::other(
+                    String::from_utf8_lossy(&output.stderr).into_owned(),
+                )),
+            })
     };
     // Elsewhere backup programs look for this file when they are told to:
     // <https://bford.info/cachedir/>.

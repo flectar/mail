@@ -85,9 +85,9 @@ impl Kind {
     /// name of its settings on a Mac.
     fn policies(self) -> (&'static str, &'static str) {
         match self {
-            Self::Edge => ("etc/opt/edge/policies/managed", "com.microsoft.Edge"),
-            Self::Chrome => ("etc/opt/chrome/policies/managed", "com.google.Chrome"),
-            Self::Chromium => ("etc/chromium/policies/managed", "org.chromium.Chromium"),
+            Self::Edge => ("etc/opt/edge/policies", "com.microsoft.Edge"),
+            Self::Chrome => ("etc/opt/chrome/policies", "com.google.Chrome"),
+            Self::Chromium => ("etc/chromium/policies", "org.chromium.Chromium"),
         }
     }
 }
@@ -172,21 +172,26 @@ impl Computer {
         places.into_iter().filter(|path| path.is_file()).collect()
     }
 
-    /// Whether the organization's policy for `kind` keeps this app from it.
-    /// Policies from the cloud aren't in files. With those the browser doesn't
-    /// answer (see `FIRST_ANSWER` in the module above).
+    /// Whether the organization's policy for `kind` keeps this app from it, or
+    /// may do so.
     fn ruled_out(&self, kind: Kind) -> bool {
+        if self.enrolled(kind) {
+            return true;
+        }
         let (folder, settings) = kind.policies();
         if !self.mac {
-            let files = std::fs::read_dir(self.root.join(folder));
-            return files.into_iter().flatten().flatten().any(|file| {
-                // The browser reads every file there, and leaves out one that
-                // it doesn't understand.
-                let policy = std::fs::read(file.path()).ok();
-                policy
-                    .and_then(|policy| serde_json::from_slice(&policy).ok())
-                    .is_some_and(|policy| rules_out(&policy))
-            });
+            return match std::fs::read_dir(self.root.join(folder).join("managed")) {
+                // The browser reads every file there.
+                Ok(files) => files.into_iter().any(|file| {
+                    let path = file.map(|file| file.path());
+                    // It also understands comments and the like, which this
+                    // doesn't. Such a file may say anything.
+                    path.is_ok_and(|path| {
+                        !path.is_dir() && policy(&path).is_none_or(|p| rules_out(&p))
+                    })
+                }),
+                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+            };
         }
         let managed = self.root.join("Library/Managed Preferences");
         let user = self.home.as_ref().and_then(|home| home.file_name());
@@ -198,30 +203,100 @@ impl Computer {
             // One that can't be read may say anything.
             .any(|file| property_list(&file).is_none_or(|policy| rules_out(&policy)))
     }
+
+    /// Whether the organization manages `kind` on this computer from the
+    /// cloud. The browser gets those policies only once it runs, and keeps
+    /// them in the profile, so with a new one nobody can tell what they say.
+    /// Edge has this on Windows only, see `EdgeManagementEnrollmentToken`.
+    fn enrolled(&self, kind: Kind) -> bool {
+        let token = match (kind, self.mac) {
+            (Kind::Edge, _) | (Kind::Chromium, true) => return false,
+            (Kind::Chrome, true) => "Library/Google/Chrome/CloudManagementEnrollmentToken".into(),
+            (Kind::Chrome | Kind::Chromium, false) => {
+                format!(
+                    "{}/enrollment/CloudManagementEnrollmentToken",
+                    kind.policies().0
+                )
+            }
+        };
+        // One that can't be looked at may be there.
+        self.root.join(token).try_exists().unwrap_or(true)
+    }
 }
+
+/// The policies that decide whether this app can use a browser.
+const POLICIES: [&str; 7] = [
+    "RemoteDebuggingAllowed",
+    "DeveloperToolsAvailability",
+    "HeadlessModeEnabled",
+    "HeadlessMode",
+    "UserDataDir",
+    "CloudManagementEnrollmentToken",
+    "EdgeManagementEnrollmentToken",
+];
 
 /// Whether `policy` closes the way this app uses a browser: remote debugging,
 /// a browser without a window, or a folder of the app's own for its profile.
+/// One that enrolls the browser for policies from the cloud may do so.
 fn rules_out(policy: &serde_json::Value) -> bool {
     let off = |name: &str| {
         let value = &policy[name];
         value.as_bool() == Some(false) || value.as_i64() == Some(0)
     };
+    // 2 is "Disallow usage of the Developer Tools" and "Do not allow use of
+    // the Headless Mode".
+    let is_2 = |name: &str| policy[name].as_i64() == Some(2);
+    let named = |name: &str| policy[name].as_str().is_some_and(|text| !text.is_empty());
     off("RemoteDebuggingAllowed")
+        || is_2("DeveloperToolsAvailability")
         || off("HeadlessModeEnabled")
-        // 2 is "Do not allow use of the Headless Mode".
-        || policy["HeadlessMode"].as_i64() == Some(2)
-        || policy["UserDataDir"].as_str().is_some_and(|dir| !dir.is_empty())
+        || is_2("HeadlessMode")
+        || named("UserDataDir")
+        || named("CloudManagementEnrollmentToken")
+        || named("EdgeManagementEnrollmentToken")
 }
 
-/// A property list as JSON, by the Mac's own tool for them.
+/// The policies in `file`, if this app understands it.
+fn policy(file: &Path) -> Option<serde_json::Value> {
+    let policy: serde_json::Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    policy.is_object().then_some(policy)
+}
+
+/// The policies in a property list, by the Mac's own tool for them.
 fn property_list(file: &Path) -> Option<serde_json::Value> {
+    // As XML, since JSON has no dates and no raw data.
     let output = std::process::Command::new("/usr/bin/plutil")
-        .args(["-convert", "json", "-o", "-"])
+        .args(["-convert", "xml1", "-o", "-"])
         .arg(file)
         .output()
         .ok()?;
-    serde_json::from_slice(&output.stdout).ok()
+    let xml = output.status.success().then_some(output.stdout)?;
+    Some(policies_in(&String::from_utf8(xml).ok()?))
+}
+
+/// The values of [`POLICIES`] in a property list's XML.
+pub(super) fn policies_in(xml: &str) -> serde_json::Value {
+    let value = |name: &str| {
+        let (_, rest) = xml.split_once(&format!("<key>{name}</key>"))?;
+        let rest = rest.trim_start();
+        let text = |tag: &str| {
+            let inner = rest.strip_prefix(&format!("<{tag}>"))?;
+            Some(inner.split_once(&format!("</{tag}>"))?.0)
+        };
+        Some(if rest.starts_with("<true/>") {
+            true.into()
+        } else if rest.starts_with("<false/>") {
+            false.into()
+        } else if let Some(number) = text("integer") {
+            number.trim().parse::<i64>().ok()?.into()
+        } else {
+            text("string")?.into()
+        })
+    };
+    let found = POLICIES
+        .into_iter()
+        .filter_map(|name| Some((name.to_owned(), value(name)?)));
+    serde_json::Value::Object(found.collect())
 }
 
 /// Whether this app runs where it can start no browser of the computer.

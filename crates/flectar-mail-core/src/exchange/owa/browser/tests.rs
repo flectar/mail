@@ -799,7 +799,16 @@ fn an_organizations_policy_is_followed() {
             r#"{ "RemoteDebuggingAllowed": true, "HeadlessMode": 1, "ShowHomeButton": false }"#,
             true,
         ),
-        (chrome, "no policy", true),
+        (chrome, r#"{ "DeveloperToolsAvailability": 2 }"#, false),
+        (chrome, r#"{ "DeveloperToolsAvailability": 0 }"#, true),
+        // The browser reads these, and this app doesn't.
+        (chrome, r#"{ "RemoteDebuggingAllowed": false, }"#, false),
+        (chrome, "// By IT\n{}", false),
+        (
+            "etc/opt/chrome/policies/enrollment/CloudManagementEnrollmentToken",
+            "37185d02-e055-11e7-80c1-9a214cf093ae",
+            false,
+        ),
         // Recommended ones bind nobody.
         (
             "etc/opt/chrome/policies/recommended/it.json",
@@ -815,6 +824,41 @@ fn an_organizations_policy_is_followed() {
         };
         assert_eq!(made.kinds(), expected, "{file}: {policy}");
     }
+}
+
+#[test]
+fn a_browser_managed_from_the_cloud_is_left_alone_on_a_mac() {
+    let made = Made::new();
+    made.file(
+        "Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "",
+    );
+    let computer = || Computer {
+        mac: true,
+        ..made.computer()
+    };
+    assert!(computer().browsers().is_ok());
+    made.file(
+        "Library/Google/Chrome/CloudManagementEnrollmentToken",
+        "token",
+    );
+    assert_eq!(computer().browsers(), Err(BrowserMissing::Policy));
+}
+
+#[test]
+fn reads_the_policies_of_a_property_list() {
+    let list = "<?xml version=\"1.0\"?>\n<plist version=\"1.0\">\n<dict>
+        <key>Since</key>\n<date>2026-01-01T00:00:00Z</date>
+        <key>HeadlessMode</key>\n<integer>2</integer>
+        <key>RemoteDebuggingAllowed</key>\n<true/>
+        <key>HeadlessModeEnabled</key>\n<false/>
+        <key>UserDataDir</key>\n<string>/srv</string>
+        </dict>\n</plist>";
+    let expected = json!({
+        "HeadlessMode": 2, "RemoteDebuggingAllowed": true, "HeadlessModeEnabled": false,
+        "UserDataDir": "/srv",
+    });
+    assert_eq!(super::installed::policies_in(list), expected);
 }
 
 /// The browser in `FLECTAR_TEST_BROWSER` with a page of this test's own.
