@@ -2,7 +2,7 @@
 
 use crate::{
     AccountPresentationSettings, AccountRow, AppTheme, AppWindow, InboxState, InvitationSettings,
-    MessageColors, PAGE_SIZE, SwipeSettings, SyncUi, ThemeDraft, Updates,
+    MessageColors, PAGE_SIZE, SwipeSettings, SyncUi, ThemeDraft,
     account_controller::apply_connected_account_rows,
     avatar_initials,
     calendar::{
@@ -1583,8 +1583,7 @@ fn apply_device_settings(app: &AppWindow, settings: &Settings) {
     app.set_notification_sound_enabled(settings.sound_enabled);
     app.set_unread_badge_enabled(settings.unread_badge_enabled);
     crate::settings_controller::apply_single_keys(app, settings.single_key_shortcuts);
-    app.global::<Updates>()
-        .set_enabled(settings.check_for_updates);
+    // Only the update worker can show the effective choice under policy.
     crate::updates::set_enabled(settings.check_for_updates);
     crate::product_news::show_address(app, &settings.news_address);
     app.set_notification_scope(settings.notification_scope.clone().into());

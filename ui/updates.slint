@@ -4,9 +4,10 @@
 export global Updates {
     // This build tells of newer releases.
     in property <bool> offered;
-    // The user wants the app to check once a day. The switch in Settings
-    // sets it at once, and Rust from the saved settings.
-    in-out property <bool> enabled: true;
+    // The effective setting. Only the user's own choice can be edited.
+    in-out property <bool> enabled;
+    in property <bool> managed;
+    in property <bool> policy-error;
     in property <bool> checking;
     // The last check failed.
     in property <bool> failed;

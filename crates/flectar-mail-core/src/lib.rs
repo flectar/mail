@@ -58,6 +58,7 @@ mod mail_files;
 pub mod mail_import;
 pub mod mail_security;
 pub mod mailto;
+pub mod managed_settings;
 mod mark_all_read;
 mod mbox;
 pub mod message_links;
@@ -18206,6 +18207,11 @@ impl Core {
                 let previous = repo::settings::get(&tx)?;
                 let mut settings = previous.clone();
                 let value = change(&mut settings);
+                managed_settings::validate_update_preference(
+                    previous.check_for_updates,
+                    settings.check_for_updates,
+                    managed_settings::check_for_updates,
+                )?;
                 // Allow unrelated settings to be saved even if an older build
                 // persisted invalid OAuth keys; validate any newly supplied ID.
                 if settings.google_client_id != previous.google_client_id {

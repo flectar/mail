@@ -5661,7 +5661,7 @@ export component SettingsDialog inherits Rectangle {
                             if Updates.offered : Rectangle {
                                 height: updates-rows.y + updates-rows.height + 10px;
                                 vertical-stretch: 0;
-                                updates-card := SettingsCard { title: @tr("Updates"); description: @tr("Flectar Mail looks for new versions once a day."); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading; secondary-text: root.faint-text; }
+                                updates-card := SettingsCard { title: @tr("Updates"); description: Updates.managed && !Updates.enabled ? @tr("Flectar Mail won't check for new versions.") : @tr("Flectar Mail looks for new versions once a day."); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading; secondary-text: root.faint-text; }
                                 updates-rows := VerticalBox {
                                     x: 20px;
                                     y: updates-card.content-y + 8px;
@@ -5673,13 +5673,13 @@ export component SettingsDialog inherits Rectangle {
                                         compact: root.compact;
                                         title: @tr("Check for new versions");
                                         description: @tr("It asks GitHub, without any account or mail details.");
-                                        checked: Updates.enabled;
+                                        managed: Updates.managed;
+                                        policy-error: Updates.policy-error;
+                                        desktop-height: Updates.managed ? 56px : 48px;
+                                        checked <=> Updates.enabled;
                                         title-color: root.heading;
                                         description-color: root.faint-text;
-                                        toggled(checked) => {
-                                            Updates.enabled = checked;
-                                            Updates.set-enabled(checked);
-                                        }
+                                        toggled(checked) => { Updates.set-enabled(checked); }
                                     }
                                     if Updates.enabled : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
                                     // Laid out like the row above, so the texts and the right

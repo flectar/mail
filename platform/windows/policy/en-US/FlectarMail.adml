@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policyDefinitionResources revision="1.0" schemaVersion="1.0"
+    xmlns="http://www.microsoft.com/GroupPolicy/PolicyDefinitions">
+  <displayName>Flectar Mail</displayName>
+  <description>Settings for Flectar Mail on Windows</description>
+  <resources>
+    <stringTable>
+      <string id="FlectarMail">Flectar Mail</string>
+      <string id="DirectDownload">Flectar Mail 0.1.0-beta.4 or later, installed with the setup program or from the ZIP</string>
+      <string id="CheckForUpdates">Check for new versions</string>
+      <string id="CheckForUpdatesHelp">Enable this policy to check GitHub for new versions once a day and allow manual checks. Flectar Mail does not install updates.
+
+Disable this policy to prevent automatic and manual checks.
+
+Leave it unconfigured to let each user decide. Computer settings take precedence over user settings. This policy has no effect on MSIX or Microsoft Store installations.</string>
+    </stringTable>
+  </resources>
+</policyDefinitionResources>
