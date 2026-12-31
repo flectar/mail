@@ -795,6 +795,30 @@ pub(super) fn register_window_preference_callbacks(
         }
     });
 
+    let app_weak = app.as_weak();
+    let state_for_sharing = Rc::clone(state);
+    let runtime_for_sharing = runtime.clone();
+    app.global::<ScreenSharing>().on_choose(move |hidden| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        if !crate::screen_sharing::choose(&app, hidden) {
+            return;
+        }
+        let Some(core) = state_for_sharing.borrow().core.clone() else {
+            return;
+        };
+        if let Err(error) = runtime_for_sharing.block_on(core.set_hide_from_screen_sharing(hidden))
+        {
+            // The switch shows what is kept.
+            crate::screen_sharing::apply(&app, !hidden);
+            crate::undo::warn(
+                &app,
+                UiMessage::failed("Could not save the choice: {}", error),
+            );
+        }
+    });
+
     let toggle = |choice: BackgroundChoice| {
         let app = app.as_weak();
         let state = Rc::clone(state);

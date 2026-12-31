@@ -1458,6 +1458,8 @@ pub(super) fn register_data_management_callbacks(
                     "startInBackground": settings.background.start_in_background,
                     "hideDockIcon": settings.background.hide_dock_icon,
                     "windowFrame": settings.window_frame,
+                    // Hide from screen sharing stays out. It belongs to one
+                    // device, and another's system may lack or refuse it.
                     "showAccountMarkers": settings.show_account_badges,
                     "excludeSpamTrashFromAccountUnread": settings
                         .exclude_spam_trash_from_account_unread,
