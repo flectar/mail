@@ -37,6 +37,7 @@ A closer look at what the [README](../README.md) summarizes.
 - [Importance](#importance)
 - [Read receipts](#read-receipts)
 - [Remote images](#remote-images)
+- [Hiding from screen sharing](#hiding-from-screen-sharing)
 - [Calendar invitations](#calendar-invitations)
 - [Translation](#translation)
 - [AI](#ai)
@@ -2243,6 +2244,22 @@ A site whose name has letters that could pass for others, such as Cyrillic
 letters that look Latin in `аррӏе.com`, shows in ASCII instead, as
 `xn--80ak6aa92e.com`, and Flectar Mail asks before opening it. Other names,
 such as `bücher.de` or `пример.рф`, show as written.
+
+## Hiding from screen sharing
+
+On Windows and Android, turn on **Hide from screen sharing** in Settings →
+General → System to keep Flectar Mail's windows out of screen sharing,
+recordings and screenshots. You still see them yourself. Neither system
+guarantees that every app respects it.
+
+Notifications, the tray icon with its menu, and the system's own file dialogs
+stay visible. So do the names of windows in the Windows taskbar, which are the
+subjects of messages and drafts open in windows of their own. On Android the
+picture in the app switcher is empty too, and the app doesn't show on a screen
+you cast to.
+
+Remote control and remote desktop don't show the window either, so if you turn
+this on from afar, you can turn it off only at the device itself.
 
 ## Calendar invitations
 
