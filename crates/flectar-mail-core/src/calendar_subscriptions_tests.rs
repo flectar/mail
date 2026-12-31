@@ -943,6 +943,11 @@ async fn a_number_that_comes_again_finds_no_address_of_another() {
         let id = subscription.connection_id;
         seen.push((id, slot_of(&core, &subscription).await));
         core.remove_calendar_connection(id).await.unwrap();
+        // The backup counts on from where it was.
+        core.calendar_db
+            .write(|conn| Ok(conn.execute("DELETE FROM sqlite_sequence", [])?))
+            .await
+            .unwrap();
     }
     assert_eq!(seen[0].0, seen[1].0);
     assert_ne!(seen[0].1, seen[1].1);

@@ -180,6 +180,7 @@ CREATE INDEX idx_calendar_actions_due
     Migration::Plain(include_str!("migrations/calendar_021_view_filter.sql")),
     Migration::Plain(include_str!("migrations/calendar_022_calendar_colors.sql")),
     Migration::TableRebuild(include_str!("migrations/calendar_023_subscriptions.sql")),
+    Migration::TableRebuild(include_str!("migrations/calendar_024_owners.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -1681,6 +1682,172 @@ mod tests {
             .unwrap();
         assert_eq!(left, [(4, 0)]);
         assert!(!foreign_key_violations(&conn));
+    }
+
+    #[test]
+    fn an_account_takes_the_calendars_that_others_share_with_it() {
+        let before_it = MIGRATIONS
+            .iter()
+            .position(|migration| {
+                matches!(migration, Migration::TableRebuild(sql) if sql.contains("owner_name TEXT"))
+            })
+            .unwrap() as i64;
+        let mut conn = staged(before_it);
+        conn.execute_batch(
+            "INSERT INTO calendar_connections
+               (id, account_id, kind, base_url, username, remote_account_id, calendar_state)
+             VALUES (1, 7, 'generic', 'https://dav.test/', 'me', NULL, NULL),
+                    (2, 7, 'google', 'https://google.test/', '', NULL, NULL),
+                    (3, 7, 'jmap', 'https://jmap.test/', '', 'mine', 'calendars-1'),
+                    (4, 0, 'subscription', '', '', NULL, NULL);
+             INSERT INTO calendar_subscriptions
+               (connection_id, address_key, refresh_ms, next_check_at)
+             VALUES (4, 40, 1000, 7);
+             INSERT INTO calendars
+               (id, account_id, connection_id, url, display_name, color, ctag, sync_token,
+                read_only, enabled, is_default, last_synced_at, shared_in, own_color)
+             VALUES (10, 7, 1, 'https://dav.test/a/', 'A', '#112233', 'c1', 't1', 1, 0, 0, 5, 1,
+                     '#445566'),
+                    (20, 7, 3, 'Default', 'Mine', NULL, NULL, NULL, 0, 1, 1, NULL, 0, NULL),
+                    (30, 0, 4, 'subscription:4', 'Games', NULL, 'c2', 't2', 1, 1, 0, 6, 0, NULL);
+             INSERT INTO calendar_events (id, account_id, calendar_id, caldav_href, ical_uid, starts_at)
+             VALUES (100, 7, 10, '/a/e.ics', 'e@test', 1000),
+                    (101, 7, 20, 'e1', 'e@test', 1000),
+                    (102, 0, 30, 'e@test', 'e@test', 1000);
+             INSERT INTO calendars_out_of_view (calendar_id) VALUES (10), (NULL);
+             INSERT INTO jmap_calendars (connection_id, remote_id, object)
+             VALUES (3, 'Default', '{}');
+             INSERT INTO jmap_calendar_offers (account_id, base_url, remote_account_id)
+             VALUES (7, 'https://jmap.test/', 'mine');
+             UPDATE calendar_connections
+             SET principal_url = 'p', home_set_url = 'h', enabled = 0, last_error = 'e',
+                 auto_schedule = 1, schedule_addresses = '[]', schedule_checked_at = 6
+             WHERE id = 1;
+             UPDATE calendar_connections SET event_state = 'events-1' WHERE id = 3;",
+        )
+        .unwrap();
+        let contents = |conn: &Connection| -> Vec<String> {
+            [
+                "SELECT name || ' ' || sql FROM sqlite_master
+                 WHERE type = 'trigger' ORDER BY name",
+                "SELECT json_array(name, type, \"notnull\", dflt_value, pk)
+                 FROM pragma_table_info('calendars') ORDER BY cid",
+                "SELECT json_array(id, account_id, connection_id, url, display_name, color, ctag,
+                                   sync_token, read_only, enabled, is_default, last_synced_at,
+                                   shared_in, own_color)
+                 FROM calendars ORDER BY id",
+                "SELECT json_array(id, account_id, kind, base_url, username, principal_url,
+                                   home_set_url, enabled, last_error, auto_schedule,
+                                   schedule_addresses, schedule_checked_at, remote_account_id,
+                                   calendar_state, event_state)
+                 FROM calendar_connections ORDER BY id",
+                "SELECT json_array(id, calendar_id, caldav_href) FROM calendar_events ORDER BY id",
+                "SELECT json_array(calendar_id) FROM calendars_out_of_view ORDER BY calendar_id",
+                "SELECT json_array(connection_id, address_key, next_check_at)
+                 FROM calendar_subscriptions",
+                "SELECT json_array(connection_id, remote_id, object) FROM jmap_calendars",
+                "SELECT json_array(account_id, base_url, remote_account_id, carried)
+                 FROM jmap_calendar_offers",
+            ]
+            .into_iter()
+            .flat_map(|sql| {
+                conn.prepare(sql)
+                    .unwrap()
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .unwrap()
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .unwrap()
+            })
+            .collect()
+        };
+        let before = contents(&conn);
+
+        upgrade_to(&mut conn, before_it + 1).unwrap();
+
+        assert_eq!(contents(&conn), before);
+        // What was there is the account's own.
+        let own: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM calendar_connections
+                 WHERE owner_name IS NULL AND owner_address IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(own, 4);
+
+        // Others' calendars sync beside them, each owner's by a connection of
+        // its own, also those with the ids and the events of the user's.
+        conn.execute_batch(
+            "INSERT INTO calendar_connections
+               (id, account_id, kind, base_url, remote_account_id, owner_name, owner_address)
+             VALUES (5, 7, 'jmap', 'https://jmap.test/', 'anns', 'Ann', 'ann@test'),
+                    (6, 7, 'jmap', 'https://jmap.test/', 'team', 'Team', NULL);
+             INSERT INTO calendars (id, account_id, connection_id, url)
+             VALUES (40, 7, 5, 'Default'), (50, 7, 6, 'Default');
+             INSERT INTO calendar_events (id, account_id, calendar_id, caldav_href, ical_uid, starts_at)
+             VALUES (103, 7, 40, 'e1', 'e@test', 1000);",
+        )
+        .unwrap();
+        for refused in [
+            // An account has one of its own on a server, and one for each
+            // other.
+            "INSERT INTO calendar_connections (account_id, kind, base_url, remote_account_id)
+             VALUES (7, 'jmap', 'https://jmap.test/', 'other')",
+            "INSERT INTO calendar_connections
+               (account_id, kind, base_url, remote_account_id, owner_name)
+             VALUES (7, 'jmap', 'https://jmap.test/', 'anns', 'Ann')",
+            "INSERT INTO calendar_connections (account_id, kind, base_url)
+             VALUES (7, 'google', 'https://google.test/')",
+            "INSERT INTO calendar_connections (account_id, kind, base_url)
+             VALUES (7, 'subscription', '')",
+            // A calendar comes once in a connection, and one with a web
+            // address once in the account.
+            "INSERT INTO calendars (account_id, connection_id, url) VALUES (7, 5, 'Default')",
+            "INSERT INTO calendars (account_id, connection_id, url)
+             VALUES (7, 2, 'https://dav.test/a/')",
+            "UPDATE calendars SET is_default = 1 WHERE id = 40",
+            // The recreated triggers keep each with its account.
+            "INSERT INTO calendars (account_id, connection_id, url) VALUES (8, 5, 'b')",
+            "UPDATE calendars SET account_id = 8 WHERE id = 40",
+            "UPDATE calendar_connections SET account_id = 8 WHERE id = 5",
+            "INSERT INTO calendar_events (account_id, calendar_id, ical_uid, starts_at)
+             VALUES (8, 40, 'f@test', 1000)",
+            "UPDATE calendar_events SET account_id = 8 WHERE id = 103",
+        ] {
+            assert!(conn.execute(refused, []).is_err(), "{refused}");
+        }
+
+        // What still writes for someone who is gone can't reach whoever
+        // comes after them.
+        conn.execute_batch(
+            "DELETE FROM calendars WHERE id = 50;
+             DELETE FROM calendar_connections WHERE id = 6;
+             INSERT INTO calendar_connections
+               (account_id, kind, base_url, remote_account_id, owner_name)
+             VALUES (7, 'jmap', 'https://jmap.test/', 'bobs', 'Bob');
+             INSERT INTO calendars (account_id, connection_id, url)
+             SELECT 7, id, 'Default' FROM calendar_connections WHERE owner_name = 'Bob';",
+        )
+        .unwrap();
+        let bobs: (i64, i64) = conn
+            .query_row(
+                "SELECT c.connection_id, c.id FROM calendars c
+                 JOIN calendar_connections n ON n.id = c.connection_id
+                 WHERE n.owner_name = 'Bob'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!(bobs.0 > 6 && bobs.1 > 50, "{bobs:?}");
+        let late = "INSERT INTO jmap_calendars (connection_id, remote_id, object)
+                    VALUES (6, 'Default', '{}')";
+        assert!(conn.execute(late, []).is_err());
+        assert!(!foreign_key_violations(&conn));
+        assert!(
+            conn.pragma_query_value(None, "foreign_keys", |row| row.get::<_, bool>(0))
+                .unwrap()
+        );
     }
 
     #[test]

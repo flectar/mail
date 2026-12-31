@@ -643,7 +643,8 @@ impl Core {
     /// no time of theirs, and all-day only when the event is. An invitation in
     /// `account_id`, a JMAP shared mailbox, is to its owner, whose events are
     /// those there, and one they keep private has no title. Any other
-    /// invitation is to the user, whose events are in all accounts but those.
+    /// invitation is to the user, whose events are in all accounts but those,
+    /// and not in the calendars that others share with them.
     async fn conflicts(
         &self,
         account_id: i64,
@@ -661,11 +662,12 @@ impl Core {
             .map(|config| config.id)
             .collect();
         let invited = |other: &CalendarEvent| {
-            if others.contains(&account_id) {
-                other.account_id == account_id
-            } else {
-                !others.contains(&other.account_id)
-            }
+            other.owner.is_none()
+                && if others.contains(&account_id) {
+                    other.account_id == account_id
+                } else {
+                    !others.contains(&other.account_id)
+                }
         };
         let mut titles: Vec<String> = Vec::new();
         for other in self.list_events(start, end).await? {

@@ -2642,6 +2642,7 @@ mod interaction_tests {
                 is_default: id == 1,
                 last_synced_at: None,
                 connection_id: 1,
+                owner: None,
                 plain_events_only: false,
                 shared_in: false,
             })

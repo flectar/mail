@@ -1937,6 +1937,7 @@ mod tests {
             answerable: false,
             removable: false,
             private: false,
+            owner: None,
             recurrence_id: None,
         };
         let ev = graph_event(&event, EditedFields::LOCATION);
