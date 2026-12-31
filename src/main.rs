@@ -5167,7 +5167,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let kept_state = resource_state.clone();
         let app = resource_app.clone();
         let pending = Rc::clone(&resource_callback_pending);
-        Timer::single_shot(Duration::from_millis(50), move || {
+        let wait = resource_renderer.borrow().arrivals_wait();
+        Timer::single_shot(wait, move || {
             pending.set(false);
             // Messages kept open load their images as well (#435).
             if let (Some(app), Some(state)) = (app.upgrade(), kept_state.upgrade())
