@@ -570,10 +570,25 @@ pub(crate) fn load_data_image(url: &str) -> Option<Vec<u8>> {
         .filter(|bytes| composer_shows(bytes))
 }
 
-/// The embedded picture at `url`, for a printed message.
+/// The pictures of a printed message, within the same limits as in the reader.
 #[cfg(any(test, feature = "print-pages"))]
-pub(crate) fn load_printed_image(url: &str) -> Option<Vec<u8>> {
-    load_data_image_checked(url).ok()
+#[derive(Default)]
+pub(crate) struct PrintedPictures(Mutex<HashMap<usize, DocumentBudget>>);
+
+#[cfg(any(test, feature = "print-pages"))]
+impl PrintedPictures {
+    /// The picture in the `data:` address `url`. One `from_the_web` has been through the reader,
+    /// which wrote it anew in a format of its own. So its bytes say nothing about what was sent,
+    /// and only its pixels count.
+    pub(crate) fn load(&self, url: &str, from_the_web: bool) -> Option<Vec<u8>> {
+        if !reserve_request(&self.0, 0, !from_the_web) {
+            return None;
+        }
+        let bytes = load_data_image_checked(url).ok()?;
+        let work = validated_image_work(&bytes).ok()?;
+        let sent = if from_the_web { 0 } else { bytes.len() as u64 };
+        reserve_image(&self.0, 0, sent, work.pixels).then_some(bytes)
+    }
 }
 
 /// The composer reads its pictures one after another as it draws, without the
@@ -739,6 +754,35 @@ fn safe_remote_url_shape(url: &reqwest::Url) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A flat square as a PNG.
+    fn printed_png(side: u32) -> String {
+        use base64::Engine;
+        let mut png = Vec::new();
+        image::DynamicImage::new_luma8(side, side)
+            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .unwrap();
+        let png = base64::engine::general_purpose::STANDARD.encode(png);
+        format!("data:image/png;base64,{png}")
+    }
+
+    #[test]
+    fn a_printed_message_has_as_many_pixels_as_the_reader_shows() {
+        let quarter = printed_png(2048);
+        let pictures = PrintedPictures::default();
+        for from_the_web in [false, true, false, true] {
+            assert!(pictures.load(&quarter, from_the_web).is_some());
+        }
+        assert!(pictures.load(&printed_png(1), false).is_none());
+        assert!(pictures.load(&printed_png(1), true).is_none());
+    }
+
+    #[test]
+    fn a_printed_message_takes_nothing_but_pictures() {
+        // The start of a TrueType font, which a style sheet may ask for.
+        let font = "data:image/png;base64,AAEAAAAKAIAAAwAgT1MvMg==";
+        assert!(PrintedPictures::default().load(font, false).is_none());
+    }
 
     #[test]
     fn document_budget_is_bounded() {

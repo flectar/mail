@@ -6,6 +6,7 @@ use super::{
 };
 use crate::email_document::{Pictures, ScannedHtml};
 use crate::message_appearance::EmailAppearance;
+use crate::remote::PrintedPictures;
 use blitz_dom::local_name;
 use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request};
 use blitz_traits::shell::Viewport;
@@ -13,22 +14,26 @@ use std::sync::Arc;
 
 /// Hands a message the pictures it holds and those its reader shows. All others stay away, and
 /// nothing is loaded from the web.
-struct PicturesHere(Arc<Pictures>);
+struct PicturesHere {
+    from_the_web: Arc<Pictures>,
+    limits: PrintedPictures,
+}
 
 impl NetProvider for PicturesHere {
     fn fetch(&self, _document: usize, request: Request, handler: Box<dyn NetHandler>) {
         let url = request.url.as_str();
-        let data = match request.url.scheme() {
-            "data" => Some(url),
-            _ => self
-                .0
+        let embedded = request.url.scheme() == "data";
+        let data = if embedded {
+            Some(url)
+        } else {
+            self.from_the_web
                 .iter()
                 .find(|(source, _)| {
                     url::Url::parse(source).is_ok_and(|source| source == request.url)
                 })
-                .map(|(_, picture)| picture.data.as_str()),
+                .map(|(_, picture)| picture.data.as_str())
         };
-        if let Some(bytes) = data.and_then(crate::remote::load_printed_image) {
+        if let Some(bytes) = data.and_then(|data| self.limits.load(data, !embedded)) {
             handler.bytes(url.to_owned(), Bytes::from(bytes));
         }
     }
@@ -65,7 +70,10 @@ pub(crate) fn lay_out(html: &str, width: f32, pictures: &Arc<Pictures>) -> Resul
         let pixels = |width: f32| width.ceil().max(1.0) as u32;
         let mut email = prepare_email_html_at_with_font_ctx(
             &html,
-            Some(Arc::new(PicturesHere(Arc::clone(pictures)))),
+            Some(Arc::new(PicturesHere {
+                from_the_web: Arc::clone(pictures),
+                limits: PrintedPictures::default(),
+            })),
             (
                 pixels(width),
                 pixels(width),
@@ -167,6 +175,20 @@ mod tests {
         // One that the message holds itself needs no permission.
         let held = format!("<img width=\"200\" src=\"{}\">", png(4));
         assert!(lay_out(&held, 700.0, &nothing()).unwrap().height >= 200.0);
+    }
+
+    #[test]
+    fn a_printed_message_has_as_many_pictures_as_the_reader_shows() {
+        let html: String = (1..=65)
+            .map(|side| format!("<img src=\"{}\">", png(side)))
+            .collect();
+        let page = lay_out(&html, 700.0, &nothing()).unwrap();
+        let mut shown = 0;
+        page.email.document.visit(|_, node| {
+            let element = node.element_data();
+            shown += usize::from(element.is_some_and(|e| e.raster_image_data().is_some()));
+        });
+        assert_eq!(shown, 64);
     }
 
     #[test]
