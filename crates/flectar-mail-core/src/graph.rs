@@ -16,13 +16,21 @@ const MAX_GRAPH_PAGINATION_URL_BYTES: usize = 16 * 1024;
 const MAX_GRAPH_CALENDAR_PAGES: usize = 100;
 const MAX_GRAPH_CALENDARS: usize = 10_000;
 
+/// Graph compresses its answers only for a client that asks for it. Every
+/// body read here is bounded after decompression, and no request asks for
+/// a part of a file.
+fn configured(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    builder
+        .user_agent("flectar-mail-graph/0.1")
+        .gzip(true)
+        .redirect(reqwest::redirect::Policy::none())
+}
+
 fn graph_http_client(owner: Owner) -> Result<reqwest::Client> {
     static HTTP: SharedClient = SharedClient::new(|builder| {
-        builder
-            .user_agent("flectar-mail-graph/0.1")
+        configured(builder)
             .connect_timeout(std::time::Duration::from_secs(10))
             .timeout(std::time::Duration::from_secs(30))
-            .redirect(reqwest::redirect::Policy::none())
     });
     HTTP.get(owner)
         .map_err(|error| CoreError::Network(format!("graph HTTP client: {error}")))
@@ -43,9 +51,8 @@ fn transport(owner: Owner, url: url::Url, _token: &str) -> Result<(url::Url, req
             local.set_query(url.query());
             (
                 local,
-                crate::net::tls::client_builder()
+                configured(crate::net::tls::client_builder())
                     .no_proxy()
-                    .redirect(reqwest::redirect::Policy::none())
                     .build()
                     .unwrap(),
             )
@@ -1422,6 +1429,24 @@ fn graph_datetime(ms: i64, all_day: bool) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn graph_is_asked_for_compressed_answers() {
+        let (origin, head) = crate::sync::gmail::compression_tests::compressing_server().await;
+        test_server::route("compressed", origin);
+        let answer = request_json(
+            Owner::App,
+            reqwest::Method::GET,
+            "compressed",
+            "/me/messages",
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(answer["historyId"], "7");
+        let head = head.lock().unwrap().clone();
+        assert!(head.contains("accept-encoding: gzip"), "{head}");
+    }
 
     #[test]
     fn reads_what_outlook_keeps_of_a_reminder() {
