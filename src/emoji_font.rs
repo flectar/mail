@@ -61,12 +61,33 @@ enum Colors {
 /// <https://learn.microsoft.com/typography/opentype/spec/colr>
 #[cfg(linux_desktop)]
 fn colors(fonts: &mut Collection, family: FamilyId) -> Option<Colors> {
-    use cosmic_text::skrifa::{FontRef, raw::TableProvider};
+    use slint::fontique_012::fontique::SourceKind;
 
     let family = fonts.family(family)?;
     let font = family.default_font()?;
     let data = font.load(None)?;
-    let font = FontRef::from_index(data.as_ref(), font.index()).ok()?;
+    let file: &[u8] = data.as_ref();
+    let is_mapped = matches!(font.source().kind(), SourceKind::Path(_));
+    let read = |how| {
+        if is_mapped {
+            // SAFETY: this only tells Linux how the file is read.
+            unsafe { libc::madvise(file.as_ptr().cast_mut().cast(), file.len(), how) };
+        }
+    };
+    // One page has the list of its tables, and another the start of `COLR`. Linux would read up to
+    // 4 MiB around each, of a font of 10 MB that few lists of mail show anything of.
+    read(libc::MADV_RANDOM);
+    let colors = colors_in(file, font.index());
+    // The mapping stays for the emoji that are drawn, whose neighbors are worth reading along.
+    read(libc::MADV_NORMAL);
+    colors
+}
+
+#[cfg(linux_desktop)]
+fn colors_in(file: &[u8], index: u32) -> Option<Colors> {
+    use cosmic_text::skrifa::{FontRef, raw::TableProvider};
+
+    let font = FontRef::from_index(file, index).ok()?;
     if font.cbdt().is_ok() || font.sbix().is_ok() {
         return Some(Colors::Drawn);
     }
