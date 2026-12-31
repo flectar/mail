@@ -5794,6 +5794,7 @@ msgstr ""
 #: ui/dialogs/shortcut-editor.slint
 #: ui/dialogs/store-damage-dialog.slint
 #: ui/dialogs/unsubscribe-dialog.slint
+#: ui/dialogs/whats-new-dialog.slint
 #: ui/dialogs/when-dialog.slint
 #: ui/folder-roles.slint
 #: ui/shared-mailboxes.slint
@@ -9816,6 +9817,7 @@ msgstr ""
 
 #: ui/components/sidebar.slint
 #: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/whats-new-dialog.slint
 msgid "Version {}"
 msgstr ""
 
@@ -14939,6 +14941,10 @@ msgid "A native mail client for a calm, private inbox."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "What's new"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Updates"
 msgstr ""
 
@@ -15977,6 +15983,14 @@ msgstr ""
 
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Keep them"
+msgstr ""
+
+#: ui/dialogs/whats-new-dialog.slint
+msgid "What's new in Flectar Mail"
+msgstr ""
+
+#: ui/dialogs/whats-new-dialog.slint
+msgid "All changes"
 msgstr ""
 
 #: ui/dialogs/when-dialog.slint
@@ -18851,6 +18865,71 @@ msgstr ""
 msgid ""
 "A change that needs review may have gone through. Look in your storage "
 "before you make it again."
+msgstr ""
+
+#: ui/whats-new.slint
+msgid "What you write is kept"
+msgstr ""
+
+#. Drafts is the folder, by the name it has in the sidebar.
+#: ui/whats-new.slint
+msgid ""
+"Messages are saved while you write. After a crash or a power outage they're "
+"waiting in Drafts."
+msgstr ""
+
+#: ui/whats-new.slint
+msgid "More in your calendar"
+msgstr ""
+
+#: ui/whats-new.slint
+msgid ""
+"Subscribe to public holidays or a team's games, and give each calendar its "
+"own color."
+msgstr ""
+
+#: ui/whats-new.slint
+msgid "Favorite folders"
+msgstr ""
+
+#: ui/whats-new.slint
+msgid "Keep the folders you use most at the top of the sidebar."
+msgstr ""
+
+#. A heading. The menu says "Ignore conversation".
+#: ui/whats-new.slint
+msgid "Ignore a conversation"
+msgstr ""
+
+#. "Its" is the conversation of the heading above.
+#: ui/whats-new.slint
+msgid "Its new messages arrive without a notification."
+msgstr ""
+
+#: ui/whats-new.slint
+msgid "Undo in more places"
+msgstr ""
+
+#. Archive and Spam are the folders, as the sidebar names them.
+#: ui/whats-new.slint
+msgid "Take back a change of labels, or a move out of Archive or Spam."
+msgstr ""
+
+#: ui/whats-new.slint
+msgid "The mail list as a table"
+msgstr ""
+
+#: ui/whats-new.slint
+msgid "Choose the columns you want to see, and move or widen them."
+msgstr ""
+
+#. A heading. Android lists the app when something is shared.
+#: ui/whats-new.slint
+msgid "Share to Flectar Mail"
+msgstr ""
+
+#: ui/whats-new.slint
+msgid "Send photos, files and links from other apps as a new message."
 msgstr ""
 
 #: ui/window-chrome.slint

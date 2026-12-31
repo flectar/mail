@@ -138,6 +138,7 @@ extern "C" fn flectar_app_became_active() {
     crate::notifications::app_became_active();
     let _ = slint::invoke_from_event_loop(crate::notifications::ui::came_to_front);
     let _ = slint::invoke_from_event_loop(crate::composer::app_came_back);
+    let _ = slint::invoke_from_event_loop(crate::whats_new::app_came_back);
 }
 
 /// Called by BackgroundChecks.m on the main thread when the app is about to
@@ -146,6 +147,7 @@ extern "C" fn flectar_app_became_active() {
 #[unsafe(no_mangle)]
 extern "C" fn flectar_app_leaves_the_front() {
     let _ = slint::invoke_from_event_loop(crate::composer::app_left_the_front);
+    let _ = slint::invoke_from_event_loop(crate::whats_new::app_left_the_front);
 }
 
 /// Called by BackgroundChecks.m on the main thread when Background App
@@ -368,6 +370,13 @@ pub(crate) fn sells_sync() -> bool {
     executable
         .parent()
         .is_some_and(|app| app.join("embedded.mobileprovision").is_file())
+}
+
+/// Whether this copy may lead people to a page that names Flectar Mail on other
+/// systems, as each release's page does. The App Store's rules refuse that, so
+/// it is the copies that may also lead to the checkout.
+pub(crate) fn may_name_other_systems() -> bool {
+    sells_sync()
 }
 
 /// How this device appears in Flectar Mail Sync's device list: "iPhone" or

@@ -14,7 +14,7 @@ use flectar_mail::{
     EmailTemplateRow, FilesUi, FormFocus, InstalledFonts, MailAttachments, MailRules, MailboxRow,
     MenuCommands, MotionSettings, MovePickerUi, MoveTargetRow, Notice, ProfileEditor,
     SavedSearchUi, SidebarNavigation, SidebarRow, SidebarRowKind, SidebarTarget, StoreDamage,
-    SyncUi, TemplateForm, UnsavedChanges, UnsavedForm, Unsubscribe, WhenUi,
+    SyncUi, TemplateForm, UnsavedChanges, UnsavedForm, Unsubscribe, WhatsNew, WhenUi,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -449,7 +449,7 @@ type Opened = Result<(), String>;
 /// that a phone's keyboard comes up with it.
 type Form = (&'static str, fn(&App) -> Opened, bool);
 
-const FORMS: [Form; 55] = [
+const FORMS: [Form; 56] = [
     // Over mail.
     ("New folder", |app| app.press("New folder"), true),
     (
@@ -933,6 +933,15 @@ const FORMS: [Form; 55] = [
         |app| {
             app.settings("Shortcuts");
             app.press_row("Compose a new message,")
+        },
+        false,
+    ),
+    (
+        "What's new in Flectar Mail",
+        |app| {
+            app.app.global::<WhatsNew>().set_offered(true);
+            app.settings("About");
+            app.press("What's new")
         },
         false,
     ),
@@ -1923,6 +1932,149 @@ fn a_message_opens_beneath_what_has_the_keyboard() {
     composer.set_to("ann@example.com".into());
     app.compose();
     assert_eq!(app.focused_label(), text);
+    app.app.hide().unwrap();
+}
+
+/// What is new opens by itself after an update. It takes no key and no click
+/// before half a second has gone by without one, and gives the focus back.
+#[test]
+fn what_is_new_waits_for_what_was_meant_for_the_page() {
+    let app = App::new();
+    let page = app.app.global::<WhatsNew>();
+    page.set_offered(true);
+    page.set_system("linux".into());
+    let title = "What's new in Flectar Mail";
+    // Counted in turns of a timer.
+    let quiet = || {
+        for _ in 0..12 {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            app.settle();
+        }
+    };
+    app.app.set_active_view("contacts".into());
+    app.settle();
+    let field = app
+        .find(|item| item.downcast::<TextInput>().is_some())
+        .unwrap();
+    app.click(&field);
+    let searched = app.focused();
+    for last in [Key::Escape, Key::Return] {
+        page.set_by_itself(true);
+        page.set_open(true);
+        app.settle();
+        assert_eq!(app.focused_form().as_deref(), Some(title));
+        for key in [Key::Return, Key::Escape, Key::Space] {
+            app.key(key);
+        }
+        app.click(&app.button("Close").unwrap());
+        app.app.invoke_navigate_back();
+        app.settle();
+        assert!(page.get_open(), "it was typed for the page");
+        assert!(!page.get_was_there());
+        quiet();
+        assert!(page.get_was_there(), "it was seen");
+        page.set_was_there(false);
+        app.key(last);
+        assert!(!page.get_open());
+        assert!(app.focused() == searched, "the page has the focus again");
+    }
+
+    // It's there at once for who asks for it, and a mouse's or a phone's back
+    // closes it. The button that opened it has the focus again.
+    for back in [false, true] {
+        app.settings("About");
+        app.tab_to("What's new");
+        app.key(Key::Return);
+        assert_eq!(app.focused_form().as_deref(), Some(title));
+        if back {
+            assert!(app.app.invoke_navigate_back());
+            app.settle();
+        } else {
+            app.click(&app.button("Close").unwrap());
+        }
+        assert!(!page.get_open());
+        assert_eq!(app.focused_label(), "What's new");
+    }
+
+    // All changes leaves it open. A store's copy doesn't have it.
+    let asked = Rc::new(Cell::new(0));
+    page.on_all_changes({
+        let asked = asked.clone();
+        move || asked.set(asked.get() + 1)
+    });
+    app.key(Key::Return);
+    app.tab_to("All changes");
+    app.key(Key::Return);
+    assert_eq!((asked.get(), page.get_open()), (1, true));
+    app.key(Key::Escape);
+    page.set_links_to_all_changes(false);
+    app.key(Key::Return);
+    assert_eq!(app.focused_form().as_deref(), Some(title));
+    assert!(app.button("All changes").is_err());
+    app.key(Key::Escape);
+    assert!(!page.get_open());
+
+    // A point about some systems shows on those alone.
+    let points = [
+        ("More in your calendar", ["linux", "android"].as_slice()),
+        ("The mail list as a table", &["linux"]),
+        ("Share to Flectar Mail", &["android"]),
+    ];
+    page.set_open(true);
+    for system in ["linux", "android", "ohos"] {
+        page.set_system(system.into());
+        app.settle();
+        for (title, systems) in points {
+            let shows = app
+                .find(|item| label(item).is_some_and(|label| label.starts_with(title)))
+                .is_some();
+            assert_eq!(shows, systems.contains(&system), "{title} on {system}");
+        }
+    }
+    app.key(Key::Escape);
+
+    // Older than the page.
+    page.set_offered(false);
+    app.settle();
+    assert!(app.button("What's new").is_err());
+    app.app.hide().unwrap();
+}
+
+/// A link closes the page about what is new, and the message that opens in its
+/// place has the focus as it has without the page.
+#[test]
+fn a_message_takes_the_focus_from_what_is_new() {
+    let app = App::new();
+    let page = app.app.global::<WhatsNew>();
+    app.app.set_active_view("contacts".into());
+    app.settle();
+    let field = app
+        .find(|item| item.downcast::<TextInput>().is_some())
+        .unwrap();
+    app.click(&field);
+    let searched = app.focused();
+    let composer = app.app.global::<ComposerUi>();
+    app.compose();
+    let in_message = app.focused_label();
+    composer.set_open(false);
+    app.settle();
+    assert!(app.focused() == searched);
+    for at_once in [false, true] {
+        page.set_by_itself(true);
+        page.set_open(true);
+        app.settle();
+        page.set_open(false);
+        if !at_once {
+            app.settle();
+            assert!(app.focused() == searched);
+        }
+        app.compose();
+        assert_eq!(app.focused_label(), in_message, "at once: {at_once}");
+        assert!(app.focused() != searched);
+        composer.set_open(false);
+        app.settle();
+        assert!(app.focused() == searched, "at once: {at_once}");
+    }
     app.app.hide().unwrap();
 }
 
