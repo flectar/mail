@@ -2055,6 +2055,26 @@ fn mixed_find_and_handle_positions_survive_zoom_and_a_fresh_layout() {
 }
 
 #[test]
+fn clicks_in_a_message_count_by_when_they_were_made() {
+    let selected = |made: [u32; 3]| {
+        let mut r = renderer("<p>one two three</p>");
+        r.render_cpu_if_needed(540, 400, 1.).unwrap();
+        r.find("one", 0);
+        let (start, _) = r.selection_carets();
+        let (x, y) = (start.x + 2., start.y + start.height / 2.);
+        for made in made {
+            r.set_press_time(Some(PressTime::made_at(made)));
+            r.handle_pointer_event(x, y, "down", InputModifiers::default());
+            r.handle_pointer_event(x, y, "up", InputModifiers::default());
+        }
+        r.selected_text().unwrap_or_default()
+    };
+    assert_eq!(selected([5_000, 5_100, 5_200]), "one two three");
+    assert_eq!(selected([5_000, 6_000, 6_100]), "one");
+    assert_eq!(selected([5_000, 5_100, 6_000]), "");
+}
+
+#[test]
 fn shift_arrows_extend_from_rtl_into_ltr_in_logical_copy_order() {
     let mut r = renderer("<p dir=rtl>אב</p><p>CD</p>");
     let shift = InputModifiers::new(false, true, false, false);

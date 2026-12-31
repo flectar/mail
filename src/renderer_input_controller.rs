@@ -280,6 +280,10 @@ pub(super) fn register_renderer_input_callbacks(
     let pending = Rc::new(Cell::new(false));
     host.ui()
         .on_email_pointer_event(move |x, y, kind, control, shift, alt, meta| {
+            if let Some(host) = reader.upgrade() {
+                let press = i_slint_core::window::WindowInner::from_pub(host.window()).last_press();
+                r.borrow_mut().set_press_time(press);
+            }
             let changed = r.borrow_mut().handle_pointer_event(
                 x,
                 y,

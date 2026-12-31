@@ -1385,10 +1385,39 @@ pub enum FocusEvent {
 /// The default delay according to <https://en.wikipedia.org/wiki/Double-click#Speed_and_timing>
 pub const DEFAULT_CLICK_INTERVAL: core::time::Duration = core::time::Duration::from_millis(500);
 
+/// When a button or a finger went down. An application that is busy gets to a press only later, and
+/// then to several at once, so the system's own time tells how far apart two of them were made.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PressTime {
+    handled: crate::animations::Instant,
+    /// Milliseconds on the system's clock, which starts anywhere and wraps around. Only good for
+    /// the difference to another press.
+    made: Option<u32>,
+}
+
+impl PressTime {
+    /// A press the system says was made at `time`.
+    pub fn made_at(time: u32) -> Self {
+        Self { handled: Default::default(), made: Some(time) }
+    }
+
+    /// How long after `earlier` this press was made. Goes by when the application got to them if
+    /// the system doesn't tell.
+    pub fn since(self, earlier: Self) -> Duration {
+        match (self.made, earlier.made) {
+            // Should `earlier` be the later one, this gives weeks.
+            (Some(made), Some(earlier)) => Duration::from_millis(made.wrapping_sub(earlier).into()),
+            _ => self.handled.duration_since(earlier.handled),
+        }
+    }
+}
+
 /// This state is used to count the clicks separated by [`crate::platform::Platform::click_interval`]
 #[derive(Default)]
 pub struct ClickState {
-    click_count_time_stamp: Cell<Option<crate::animations::Instant>>,
+    click_count_time_stamp: Cell<Option<PressTime>>,
+    /// Unlike `click_count_time_stamp`, stays when the press is cancelled.
+    last_press: Cell<Option<PressTime>>,
     click_count: Cell<u8>,
     click_position: Cell<LogicalPoint>,
     click_button: Cell<PointerEventButton>,
@@ -1397,12 +1426,7 @@ pub struct ClickState {
 
 impl ClickState {
     /// Resets the timer and count.
-    fn restart(
-        &self,
-        position: LogicalPoint,
-        button: PointerEventButton,
-        now: crate::animations::Instant,
-    ) {
+    fn restart(&self, position: LogicalPoint, button: PointerEventButton, now: PressTime) {
         self.click_count.set(0);
         self.click_count_time_stamp.set(Some(now));
         self.click_position.set(position);
@@ -1415,28 +1439,40 @@ impl ClickState {
         self.click_count_time_stamp.replace(None);
     }
 
-    /// Check if the click is repeated.
+    /// When the last press was made.
+    pub(crate) fn last_press(&self) -> Option<PressTime> {
+        self.last_press.get()
+    }
+
+    /// Check if the click is repeated. `made` is when the system says a press was made, see
+    /// [`PressTime`].
     /// Takes the context rather than just the interval: the timestamps it compares have to
     /// come from the same clock, which only the context can name.
-    pub fn check_repeat(&self, mouse_event: MouseEvent, ctx: &crate::SlintContext) -> MouseEvent {
+    pub fn check_repeat(
+        &self,
+        mouse_event: MouseEvent,
+        made: Option<u32>,
+        ctx: &crate::SlintContext,
+    ) -> MouseEvent {
         match mouse_event {
             MouseEvent::Pressed { position, button, touch_finger_id, event_time, .. } => {
                 self.pressed.set(true);
-                let instant_now = crate::animations::Instant::now(ctx);
+                let now = PressTime { handled: crate::animations::Instant::now(ctx), made };
+                self.last_press.set(Some(now));
                 let click_interval = ctx.platform().click_interval();
 
                 if let Some(click_count_time_stamp) = self.click_count_time_stamp.get() {
-                    if instant_now - click_count_time_stamp < click_interval
+                    if now.since(click_count_time_stamp) < click_interval
                         && button == self.click_button.get()
                         && (position - self.click_position.get()).square_length() < 100 as _
                     {
                         self.click_count.set(self.click_count.get().wrapping_add(1));
-                        self.click_count_time_stamp.set(Some(instant_now));
+                        self.click_count_time_stamp.set(Some(now));
                     } else {
-                        self.restart(position, button, instant_now);
+                        self.restart(position, button, now);
                     }
                 } else {
-                    self.restart(position, button, instant_now);
+                    self.restart(position, button, now);
                 }
 
                 return MouseEvent::Pressed {

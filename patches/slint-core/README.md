@@ -574,6 +574,14 @@ its letters and line breaks if nothing differs. The test is in
 that is part of the program, so that patch 0061 of `patches/slint-winit` can draw
 the window's icon on another thread. The test is in `tests/embedded_icons.rs`.
 
+`0076-count-clicks-by-when-they-were-made.patch` counts a double click by when the
+two presses were made. Slint went by when it got to them. An application that was
+busy after the first press got to the second one too late and took it for a single
+click, and two presses made a second apart became a double click when it got to
+both at once. The backend passes the system's own time with a press, and only the
+difference between two of them counts. Where a system gives none, it stays as it
+was. The test is in `tests/click_time.rs`.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -596,8 +604,9 @@ eighteenth and the twenty-second patch, and those of
 and 0072 only save memory and time, and don't have to outlive the others. 0049 only saves
 time too, but the application calls its function at its start, and 0042 only
 saves memory, but `src/packed_tiles.rs` calls it. 0074 goes with patch 0061 of
-`patches/slint-winit`. When a Slint release keeps
-flings with reduced motion, scrolls a `Flickable` for a drag near its edge,
+`patches/slint-winit`. When a Slint release counts clicks by
+when they were made, keeps flings with reduced motion,
+scrolls a `Flickable` for a drag near its edge,
 reports a reliable layer texture limit, places the Android text menu of
 read-only text, shows an image the application draws at the size it takes, lets
 the application choose its own motion preference, stops blinking the text cursor

@@ -56,9 +56,9 @@ impl GpuEmailRenderer {
                     .then(|| details::clicked_section(&email.document, x, y))
                     .flatten()
                     .map(|section| (x, y, section));
-                let now = Instant::now();
-                self.click_count = if self.last_pointer_down.is_some_and(|(time, px, py)| {
-                    now.duration_since(time) < Duration::from_millis(500)
+                let press = self.press_time;
+                self.click_count = if self.last_pointer_down.is_some_and(|(last, px, py)| {
+                    press.since(last) < Duration::from_millis(500)
                         && (px - x).abs() < 4.0
                         && (py - y).abs() < 4.0
                 }) {
@@ -66,7 +66,7 @@ impl GpuEmailRenderer {
                 } else {
                     1
                 };
-                self.last_pointer_down = Some((now, x, y));
+                self.last_pointer_down = Some((press, x, y));
                 if kind == "long-press" {
                     self.click_count = 2;
                 }

@@ -638,6 +638,10 @@ earlier a place without knowing its size, so it is restored to a corner or partl
 off the screen ([mutter#2608](https://gitlab.gnome.org/GNOME/mutter/-/issues/2608)).
 Needs patch 0063.
 
+`0066-when-a-press-was-made.patch` passes the time of a press to the core, which
+counts a double click by it. Needs the core's patch 0076 and patch 0027 of
+`patches/winit`.
+
 `0054-ios-free-textures-when-leaving.patch` empties Skia's cache of textures as
 the app leaves the screen on iOS, 5 to 14 MB with a message open. Slint empties
 it when the app comes back, as work that iOS rejected in the background leaves
@@ -743,4 +747,5 @@ Patch 0056 only saves time, and its tests are in `tests/pointer_moves.rs`.
 Patch 0058 goes with 0031, except the removed nodes, which stay until AccessKit
 #877 is fixed, and the question whether a window is minimized, which stays until a
 Slint release asks it last. Patch 0059 goes with 0004.
+Patch 0066 goes with the core's 0076.
 Remove the vendored crate when none is left.

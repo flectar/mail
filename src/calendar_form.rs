@@ -1015,7 +1015,11 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                 let CalendarForm {
                     document, surface, ..
                 } = &mut *state;
-                let selected = surface.borrow_mut().handle_pointer(
+                let mut surface = surface.borrow_mut();
+                surface.set_press_time(
+                    i_slint_core::window::WindowInner::from_pub(app.window()).last_press(),
+                );
+                let selected = surface.handle_pointer(
                     document,
                     selection,
                     ui.get_editor_width(),
@@ -1028,6 +1032,7 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                     shift,
                     touch,
                 );
+                drop(surface);
                 if let Some(selected) = selected {
                     document.update_selection(selected.start, selected.end);
                 }

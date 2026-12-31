@@ -1137,16 +1137,17 @@ impl EventProcessor {
             return;
         }
 
+        let time = Some(event.time as u32);
         let event = match event.detail as u32 {
             xlib::Button1 => {
-                WindowEvent::MouseInput { device_id, state, button: MouseButton::Left }
+                WindowEvent::MouseInput { device_id, state, button: MouseButton::Left, time }
             },
             xlib::Button2 => {
-                WindowEvent::MouseInput { device_id, state, button: MouseButton::Middle }
+                WindowEvent::MouseInput { device_id, state, button: MouseButton::Middle, time }
             },
 
             xlib::Button3 => {
-                WindowEvent::MouseInput { device_id, state, button: MouseButton::Right }
+                WindowEvent::MouseInput { device_id, state, button: MouseButton::Right, time }
             },
 
             // Suppress emulated scroll wheel clicks, since we handle the real motion events for
@@ -1168,10 +1169,10 @@ impl EventProcessor {
                 },
                 ElementState::Released => return,
             },
-            8 => WindowEvent::MouseInput { device_id, state, button: MouseButton::Back },
+            8 => WindowEvent::MouseInput { device_id, state, button: MouseButton::Back, time },
 
-            9 => WindowEvent::MouseInput { device_id, state, button: MouseButton::Forward },
-            x => WindowEvent::MouseInput { device_id, state, button: MouseButton::Other(x as u16) },
+            9 => WindowEvent::MouseInput { device_id, state, button: MouseButton::Forward, time },
+            x => WindowEvent::MouseInput { device_id, state, button: MouseButton::Other(x as u16), time },
         };
 
         let event = Event::WindowEvent { window_id, event };
@@ -1475,6 +1476,7 @@ impl EventProcessor {
                     location,
                     force: None, // TODO
                     id,
+                    time: Some(xev.time as u32),
                 }),
             };
             callback(&self.target, event)

@@ -17,6 +17,7 @@ use cosmic_text::{
     Selection, Style, SwashContent, SwashImage, UnderlineStyle, Weight, Wrap, fontdb::Source,
 };
 use i_slint_core::{
+    input::PressTime,
     items::DrawnText,
     lengths::{LogicalPoint, LogicalRect, LogicalSize},
 };
@@ -139,7 +140,8 @@ pub struct CosmicComposeEditor {
     squiggle_color: u32,
     squiggles_stale: bool,
     pointer_down: bool,
-    last_pointer_down: Option<(Instant, f32, f32)>,
+    last_pointer_down: Option<(PressTime, f32, f32)>,
+    press_time: PressTime,
     click_count: u8,
     /// What the press selected at once, which a drag goes on from.
     pressed: Option<PressedSelection>,
@@ -359,6 +361,7 @@ impl CosmicComposeEditor {
             squiggles_stale: false,
             pointer_down: false,
             last_pointer_down: None,
+            press_time: PressTime::default(),
             click_count: 0,
             pressed: None,
             pointer_selection: None,
@@ -1316,14 +1319,20 @@ impl CosmicComposeEditor {
         })
     }
 
+    /// Tells when the press was made that [`handle_pointer`](Self::handle_pointer) gets next. A
+    /// busy app gets to it later.
+    pub fn set_press_time(&mut self, press: Option<PressTime>) {
+        self.press_time = press.unwrap_or_default();
+    }
+
     fn next_click_count(&mut self, x: f32, y: f32) -> u8 {
-        let now = Instant::now();
+        let press = self.press_time;
         let repeated = self.last_pointer_down.is_some_and(|(previous, px, py)| {
-            now.duration_since(previous) <= DOUBLE_CLICK_INTERVAL
+            press.since(previous) <= DOUBLE_CLICK_INTERVAL
                 && (x - px).abs() <= MULTI_CLICK_DISTANCE
                 && (y - py).abs() <= MULTI_CLICK_DISTANCE
         });
-        self.last_pointer_down = Some((now, x, y));
+        self.last_pointer_down = Some((press, x, y));
         if repeated {
             self.click_count.saturating_add(1).min(3)
         } else {
@@ -2537,10 +2546,6 @@ mod tests {
                     })
                     .expect("the letter in the layout")
             });
-            // The clicks follow each other at once, however busy the machine is.
-            if let Some((last, ..)) = &mut self.editor.last_pointer_down {
-                *last = Instant::now();
-            }
             let selection = self
                 .editor
                 .handle_pointer(
@@ -2567,6 +2572,23 @@ mod tests {
                 spelling_style(),
             );
             (selection.start, selection.end)
+        }
+    }
+
+    #[test]
+    fn clicks_count_by_when_they_were_made() {
+        for (made, count) in [
+            ([5_000, 5_100, 5_200], 3),
+            ([5_000, 6_000, 6_100], 2),
+            ([5_000, 5_100, 6_000], 1),
+            ([u32::MAX - 49, 50, 150], 3),
+        ] {
+            let mut editor = CosmicComposeEditor::default();
+            for made in made {
+                editor.set_press_time(Some(PressTime::made_at(made)));
+                editor.click_count = editor.next_click_count(5.0, 5.0);
+            }
+            assert_eq!(editor.click_count, count, "{made:?}");
         }
     }
 
