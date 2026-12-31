@@ -1749,6 +1749,7 @@ impl BaseDocument {
             if let Some(bytes) = &image.bytes {
                 request.body = Body::Bytes(bytes.clone());
             }
+            crate::net::note_decoded_width(&mut request, width);
             self.pending_images.insert(url, nodes);
             let limits = crate::net::ImageDecodeLimits {
                 target_dimension: width.min(limits.target_dimension),
