@@ -275,7 +275,7 @@ index 2d99869..108cd0f 100644
      }
  }
 diff --git a/crates/blitz-dom/src/layout/table.rs b/crates/blitz-dom/src/layout/table.rs
-index 61bff29..c4d79f1 100644
+index 4d4942e..2a7eb77 100644
 --- a/crates/blitz-dom/src/layout/table.rs
 +++ b/crates/blitz-dom/src/layout/table.rs
 @@ -1,7 +1,7 @@
@@ -287,7 +287,7 @@ index 61bff29..c4d79f1 100644
  use atomic_refcell::AtomicRefCell;
  use markup5ever::local_name;
  use style::color::AbsoluteColor;
-@@ -335,16 +335,17 @@ impl CollapsedEdge {
+@@ -342,16 +342,17 @@ impl CollapsedEdge {
          color.resolve_to_absolute(&styles.clone_color())
      }
  
@@ -312,7 +312,7 @@ index 61bff29..c4d79f1 100644
      }
  }
  
-@@ -360,9 +361,21 @@ pub struct CollapsedBorders {
+@@ -367,9 +368,21 @@ pub struct CollapsedBorders {
      horizontal: Vec<Option<CollapsedEdge>>,
      /// `rows * (columns + 1)` edges: the line before each column, then the end.
      vertical: Vec<Option<CollapsedEdge>>,
@@ -334,7 +334,7 @@ index 61bff29..c4d79f1 100644
      /// The edge on horizontal line `line` (0..=rows) over `column`.
      pub fn horizontal(&self, line: usize, column: usize) -> Option<&CollapsedEdge> {
          self.horizontal.get(line * self.columns + column)?.as_ref()
-@@ -721,6 +734,7 @@ pub(crate) fn build_table_context(
+@@ -728,6 +741,7 @@ pub(crate) fn build_table_context(
                  // own border survives conflict resolution.
                  style.border = taffy::Rect::ZERO.map(style_helpers::length);
              } else if slots <= MAX_COLLAPSED_SLOTS {
@@ -342,7 +342,7 @@ index 61bff29..c4d79f1 100644
                  let column_borders = column_border_candidates(doc, &columns);
                  let borders = resolve_collapsed_borders(
                      usize::from(row_count),
-@@ -732,11 +746,17 @@ pub(crate) fn build_table_context(
+@@ -739,11 +753,17 @@ pub(crate) fn build_table_context(
                      &groups,
                      &column_borders,
                      &table_borders,
@@ -362,7 +362,7 @@ index 61bff29..c4d79f1 100644
                  };
                  let (rows_n, cols_n) = (borders.rows, borders.columns);
                  let start_border = outer(
-@@ -1155,6 +1175,7 @@ fn resolve_collapsed_borders(
+@@ -1157,6 +1177,7 @@ fn resolve_collapsed_borders(
      groups: &[(u16, u16, [BorderCandidate; 4])],
      column_borders: &ColumnBorders,
      table_borders: &[BorderCandidate; 4],
@@ -370,7 +370,7 @@ index 61bff29..c4d79f1 100644
  ) -> CollapsedBorders {
      const EMPTY: u32 = u32::MAX;
      // The physical sides at the start and end of each row.
-@@ -1281,6 +1302,7 @@ fn resolve_collapsed_borders(
+@@ -1283,6 +1304,7 @@ fn resolve_collapsed_borders(
          columns,
          horizontal,
          vertical,
@@ -378,7 +378,7 @@ index 61bff29..c4d79f1 100644
      };
  
      for cell in cells.iter_mut() {
-@@ -1288,8 +1310,11 @@ fn resolve_collapsed_borders(
+@@ -1290,8 +1312,11 @@ fn resolve_collapsed_borders(
          let last_row = first_row + usize::from(cell.rowspan);
          let last_column = first_column + usize::from(cell.colspan);
          let widest = |edges: &mut dyn Iterator<Item = Option<&CollapsedEdge>>,
@@ -392,7 +392,7 @@ index 61bff29..c4d79f1 100644
          };
          let start_half = widest(
              &mut (first_row..last_row).map(|r| borders.vertical(r, first_column)),
-@@ -2690,8 +2715,11 @@ mod tests {
+@@ -2706,8 +2731,11 @@ mod tests {
              source: NodeId::from_u64(0),
              side: TOP as u8,
          };
