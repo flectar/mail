@@ -652,7 +652,12 @@ fn mail_destinations(session: &ImportSession, accounts: &[Account]) -> Vec<Optio
     let mut destinations: Vec<Option<MailAccount>> = vec![None];
     let here = accounts
         .iter()
-        .filter(|account| account.mail_protocol != MailProtocol::Graph)
+        .filter(|account| {
+            !matches!(
+                account.mail_protocol,
+                MailProtocol::Graph | MailProtocol::Owa
+            )
+        })
         .map(|account| MailAccount {
             email: account.email.clone(),
             protocol: account.mail_protocol,
@@ -723,6 +728,7 @@ fn destination_name(destinations: &[Option<MailAccount>], index: usize, device: 
         MailProtocol::Pop3 => "POP3",
         MailProtocol::Exchange => "Exchange",
         MailProtocol::Graph => "Microsoft Graph",
+        MailProtocol::Owa => "Outlook on the web",
         MailProtocol::Local => "",
     };
     format!("{} ({protocol})", account.email)

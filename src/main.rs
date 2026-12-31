@@ -2192,7 +2192,18 @@ pub struct PlatformContext {
 impl PlatformContext {
     #[cfg(desktop)]
     pub fn desktop() -> Result<Self, flectar_mail_core::error::CoreError> {
+        #[cfg(debug_assertions)]
+        let (paths, credentials) = match development_profile() {
+            Some(profile) => profile,
+            None => {
+                let paths = Paths::default_dirs()?;
+                let credentials = desktop_credential_store(&paths);
+                (paths, credentials)
+            }
+        };
+        #[cfg(not(debug_assertions))]
         let paths = Paths::default_dirs()?;
+        #[cfg(not(debug_assertions))]
         let credentials = desktop_credential_store(&paths);
         Ok(Self {
             paths,
@@ -2238,6 +2249,23 @@ impl PlatformContext {
     pub fn app_private_paths(data_root: PathBuf, cache_dir: PathBuf) -> Paths {
         Paths::new(data_root.join("data"), cache_dir)
     }
+}
+
+/// The profile in `FLECTAR_DEVELOPMENT_PROFILE`, for running a build beside the
+/// installed app. Its secrets stay in a plain file of the profile, as both
+/// would name the ones in the system's keychain alike.
+#[cfg(all(desktop, debug_assertions))]
+fn development_profile() -> Option<(
+    Paths,
+    flectar_mail_core::accounts::credentials::CredentialStoreHandle,
+)> {
+    let folder = std::path::PathBuf::from(std::env::var_os("FLECTAR_DEVELOPMENT_PROFILE")?);
+    let paths = Paths::new(folder.join("data"), folder.join("cache"));
+    let credentials =
+        flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore::for_profile(
+            &paths,
+        );
+    Some((paths, Arc::new(credentials)))
 }
 
 #[cfg(desktop)]
@@ -7626,6 +7654,44 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     let app_weak = app.as_weak();
+    let state_for_web_changes = Rc::clone(&state);
+    let runtime_for_web_changes = runtime.clone();
+    let ui_task_tx_for_web_changes = ui_task_tx.clone();
+    app.on_save_account_web_changes(move |account_id, allowed| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(core) = state_for_web_changes.borrow().core.clone() else {
+            app.set_sync_status(UiMessage::plain("Sync settings require local mail data."));
+            return;
+        };
+        let account_id = i64::from(account_id);
+        app.set_sync_status(UiMessage::plain("Updating sync settings…"));
+        let updates = ui_task_tx_for_web_changes.clone();
+        runtime_for_web_changes.spawn(async move {
+            let message = match core.set_account_web_changes(account_id, allowed).await {
+                Ok(()) => UiMessage::plain("Sync settings updated."),
+                Err(error) => UiMessage::detail("Could not update sync settings: {}", error),
+            };
+            // Reload either way so the switch shows the saved choice.
+            let accounts = core.load_account_snapshot().await.ok();
+            let _ = updates
+                .send(UiTaskUpdate {
+                    message,
+                    accounts,
+                    calendar_connections: None,
+                    carddav_connections: None,
+                    calendar_error: None,
+                    account_removal: None,
+                    clear_account_form: false,
+                    finishes_account_setup: false,
+                    finishes_oauth: false,
+                })
+                .await;
+        });
+    });
+
+    let app_weak = app.as_weak();
     let state_for_account_notifications = Rc::clone(&state);
     let runtime_for_account_notifications = runtime.clone();
     let ui_task_tx_for_account_notifications = ui_task_tx.clone();
@@ -8729,6 +8795,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     "Choose a supported account type and connection security.",
                 ))
             };
+            if protocol == MailProtocol::Owa.as_str() {
+                exchange_setup::add_outlook_web_account(
+                    &app,
+                    state_for_account.borrow().core.clone(),
+                    &runtime_for_account,
+                    &ui_task_tx_for_account,
+                );
+                return;
+            }
             let (
                 Some(mail_protocol),
                 Some(incoming_security),
@@ -8815,7 +8890,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     )
                 }
                 MailProtocol::Exchange => (0, 0, UiMessage::plain("Signing in to Exchange…")),
-                MailProtocol::Gmail | MailProtocol::Graph | MailProtocol::Local => {
+                MailProtocol::Gmail
+                | MailProtocol::Graph
+                | MailProtocol::Local
+                | MailProtocol::Owa => {
                     unsupported();
                     return;
                 }

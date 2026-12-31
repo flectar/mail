@@ -246,7 +246,8 @@ impl crate::Core {
             | MailProtocol::Imap
             | MailProtocol::Jmap
             | MailProtocol::Exchange
-            | MailProtocol::Graph => {
+            | MailProtocol::Graph
+            | MailProtocol::Owa => {
                 return self
                     .upload_mail(
                         super::upload::Upload {

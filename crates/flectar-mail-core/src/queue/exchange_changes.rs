@@ -33,6 +33,7 @@ use crate::db::repo::actions::{PendingAction, marks_mail};
 use crate::db::repo::ews::{KeptMessage, Removed};
 use crate::exchange::changes::{CHANGED_MOST, FolderRef, ItemRef, Marks, SAME_ID_MOST};
 use crate::exchange::mail::{BATCH, ItemKind};
+use crate::exchange::owa;
 use crate::exchange::{Client, Problem};
 use crate::graph::mail::{BATCH_MOST, Mail, Marked};
 use crate::sync::exchange::{Mailbox, content_changed, item_now, publish, read_items, same_draft};
@@ -278,7 +279,7 @@ impl OnExchange<'_> {
     async fn run(&mut self) -> Result<()> {
         let (db, account_id) = (&self.turn.ctx.db, self.turn.config.id);
         let (on_graph, most) = match self.client {
-            Mailbox::Ews(_) => (false, CHANGED_MOST),
+            Mailbox::Ews(_) | Mailbox::Owa(_) => (false, CHANGED_MOST),
             Mailbox::Graph(_) => (true, BATCH_MOST),
         };
         loop {
@@ -375,6 +376,20 @@ impl OnExchange<'_> {
                 })
             }
             Mailbox::Graph(graph) => graph.message_parents(&ids).await,
+            // Its ids stay the same, so the message is where it says, or gone.
+            Mailbox::Owa(client) => {
+                let items = client.items(ItemKind::Item, &ids).await;
+                items.map(|items| {
+                    let folders = items.into_iter().map(|item| match item {
+                        Ok(item) => item.folder_id.map(Some).ok_or_else(|| {
+                            CoreError::Exchange("the server named no folder for a message".into())
+                        }),
+                        Err(problem) if problem.code() == ITEM_NOT_FOUND => Ok(None),
+                        Err(problem) => Err(owa::Client::refusal(problem)),
+                    });
+                    folders.collect()
+                })
+            }
         };
         let known: Vec<Result<Option<String>>> = match known {
             Ok(known) => known,
@@ -446,7 +461,7 @@ impl OnExchange<'_> {
             };
             let wanted = ids.into_iter().map(|id| (id, ItemKind::Message));
             let wanted = wanted.collect::<Vec<_>>();
-            let items = read_items(client, &wanted).await?;
+            let items = read_items(client.as_ref(), &wanted).await?;
             // It can be one of those that didn't fit or can't be read.
             if wanted.len() >= SAME_ID_MOST || items.len() < wanted.len() {
                 return Ok(Place::Unknown);
@@ -665,6 +680,7 @@ impl OnExchange<'_> {
         match self.client {
             Mailbox::Ews(client) => over_ews(client, change, mail).await,
             Mailbox::Graph(graph) => self.over_graph(graph, change, mail).await,
+            Mailbox::Owa(client) => over_owa(client, self.turn.config, change, mail).await,
         }
     }
 
@@ -957,6 +973,41 @@ fn marks(mail: &[Changed]) -> Vec<(String, Marks)> {
         .iter()
         .map(|mail| (mail.id.there.clone(), marks_of(&mail.actions)));
     marks.collect()
+}
+
+/// Makes `change` through Outlook on the web. While the user hasn't allowed
+/// changes there, mail that is read here stays so here alone, and any other
+/// change fails for good.
+async fn over_owa(
+    client: &owa::Client,
+    config: &AccountConfig,
+    change: &Change,
+    mail: &[Changed],
+) -> Result<Vec<Outcome>> {
+    if !config.settings.web_changes {
+        let outcomes = mail.iter().map(|mail| {
+            if *change == Change::Mark && marks_of(&mail.actions) == Marks::READ {
+                Outcome::LeftUnread
+            } else {
+                Outcome::Failed(owa::read_only())
+            }
+        });
+        return Ok(outcomes.collect());
+    }
+    let answers = match change {
+        Change::Mark => client.mark_items(&marks(mail)).await?,
+        Change::Move(to) => client.move_items(&ids(mail), to).await?,
+        Change::Delete { .. } => {
+            let outcomes = mail.iter().map(|_| Outcome::Failed(owa::not_yet()));
+            return Ok(outcomes.collect());
+        }
+    };
+    let outcomes = answers.into_iter().map(|answer| match answer {
+        Ok(item) => Outcome::Done(item),
+        Err(problem) if problem.code() == ITEM_NOT_FOUND => Outcome::Gone,
+        Err(problem) => Outcome::Failed(owa::Client::refusal(problem)),
+    });
+    Ok(outcomes.collect())
 }
 
 async fn over_ews(client: &Client, change: &Change, mail: &[Changed]) -> Result<Vec<Outcome>> {

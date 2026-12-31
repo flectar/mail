@@ -734,6 +734,8 @@ pub struct SyncCtx {
     pub body_failures: Arc<super::body_failures::BodyFailures>,
     /// The push connections of JMAP sign-ins, one for each.
     pub(crate) push_hubs: Arc<crate::jmap::push::PushHubs>,
+    /// The browser sign-ins of the accounts of Outlook on the web.
+    pub(crate) web_sign_ins: Arc<crate::exchange::owa::browser::SignIns>,
     /// From when a complete sync of each account counts for agents (#1025).
     pub(crate) sync_baseline: Arc<crate::agents::sync::SyncBaseline>,
     /// The accounts' workers.
@@ -787,13 +789,18 @@ impl SyncCtx {
             credentials.clone(),
             Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
         );
+        let web_sign_ins = Arc::new(crate::exchange::owa::browser::SignIns::new(
+            Arc::new(crate::exchange::owa::browser::Installed),
+            &paths,
+        ));
         let calendars = crate::caldav::task::CalTasks::new(
             calendar_db.clone(),
             db.clone(),
             bus.clone(),
             tokens.clone(),
             credentials.clone(),
-        );
+        )
+        .with_web_sign_ins(web_sign_ins.clone());
         Self {
             db,
             calendar_db,
@@ -806,6 +813,7 @@ impl SyncCtx {
             calendars,
             body_failures: Default::default(),
             push_hubs: Default::default(),
+            web_sign_ins,
             sync_baseline: Arc::new(crate::agents::sync::SyncBaseline::new()),
             workers: Default::default(),
             open_drafts: Default::default(),
@@ -819,7 +827,9 @@ impl SyncCtx {
 /// download when the server is silent, and only then (#1701).
 fn ends_by_itself(protocol: MailProtocol) -> bool {
     match protocol {
-        MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph => true,
+        MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph | MailProtocol::Owa => {
+            true
+        }
         MailProtocol::Gmail | MailProtocol::Imap | MailProtocol::Pop3 | MailProtocol::Local => {
             false
         }
@@ -841,7 +851,11 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
     let attachment_timeout = (!ends_by_itself(config.mail_protocol)).then_some(server_timeout);
     let folder_checks = matches!(
         config.mail_protocol,
-        MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph
+        MailProtocol::Imap
+            | MailProtocol::Jmap
+            | MailProtocol::Exchange
+            | MailProtocol::Graph
+            | MailProtocol::Owa
     )
     .then(FolderChecks::default);
     // A JMAP account's worker syncs its contacts too.
@@ -965,7 +979,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
             ),
             // Its sends go out through a submission worker of their own, as
             // SMTP ones do, so they never wait behind the mailbox's sync.
-            MailProtocol::Exchange | MailProtocol::Graph => {
+            MailProtocol::Exchange | MailProtocol::Graph | MailProtocol::Owa => {
                 let (send_tx, send_rx) = mpsc::channel(1);
                 let mut joins = vec![crate::net::timeouts::spawn(run_send_dispatcher(
                     ctx.clone(),
@@ -1054,7 +1068,7 @@ async fn run_send_dispatcher(
                 // A change to an Exchange draft may have waited for this.
                 if matches!(
                     config.mail_protocol,
-                    MailProtocol::Exchange | MailProtocol::Graph
+                    MailProtocol::Exchange | MailProtocol::Graph | MailProtocol::Owa
                 ) && ctx
                     .db
                     .read(move |conn| {
@@ -2628,6 +2642,7 @@ pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> 
             | MailProtocol::Pop3
             | MailProtocol::Exchange
             | MailProtocol::Graph
+            | MailProtocol::Owa
             | MailProtocol::Local => repo::messages::ContentProgress {
                 done: 0,
                 total: 0,
@@ -2657,7 +2672,7 @@ pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> 
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?,
             // The folders whose listing is done, of those the account syncs.
-            MailProtocol::Exchange | MailProtocol::Graph => {
+            MailProtocol::Exchange | MailProtocol::Graph | MailProtocol::Owa => {
                 let unsynced = repo::accounts::get_config(conn, account_id)?
                     .map(|config| config.settings.unsynced_folders)
                     .unwrap_or_default();

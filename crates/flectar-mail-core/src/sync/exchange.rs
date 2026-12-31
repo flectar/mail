@@ -1,4 +1,5 @@
-//! Mail sync over Microsoft Graph or Exchange Web Services (#809).
+//! Mail sync over Microsoft Graph, Exchange Web Services (#809) or the service
+//! behind Outlook on the web, which takes the operations of the latter.
 //! First the folder tree under the root of the folders the user sees, with
 //! the folders for each purpose found by their well-known ids, then the
 //! changes in each folder, then the messages' bodies ahead of time. Changes
@@ -39,6 +40,7 @@ use crate::exchange::mail::{
     BATCH, Delta, Item, ItemChange, ItemKind, ItemPage, MAX_MESSAGE_BYTES, MessagePage,
     SYNC_ISSUES, WELL_KNOWN,
 };
+use crate::exchange::owa;
 use crate::exchange::{Client, Credentials, Endpoint, Problem, Tokens};
 use crate::graph::mail::{BATCH_MOST, Mail, only_this_failed};
 use crate::mime::{ParsedAttachment, ParsedBody};
@@ -130,7 +132,7 @@ pub(crate) fn spawn(
 ) -> Vec<tokio::task::JoinHandle<()>> {
     debug_assert!(matches!(
         config.mail_protocol,
-        MailProtocol::Exchange | MailProtocol::Graph
+        MailProtocol::Exchange | MailProtocol::Graph | MailProtocol::Owa
     ));
     let (signed_in_tx, signed_in_rx) = watch::channel(false);
     // One waiting signal stands for every newer one.
@@ -184,11 +186,12 @@ struct Signal {
     sends: mpsc::WeakSender<()>,
 }
 
-/// The two Exchange transports share the offline store, scheduling and
+/// The Exchange transports share the offline store, scheduling and
 /// message ingestion. Each exclusively owns its wire format and credentials.
 pub(crate) enum Mailbox {
     Ews(Box<Client>),
     Graph(Mail),
+    Owa(owa::Client),
 }
 
 impl Mailbox {
@@ -196,7 +199,34 @@ impl Mailbox {
         match config.mail_protocol {
             MailProtocol::Exchange => Ok(Self::Ews(Box::new(connect(ctx, config).await?))),
             MailProtocol::Graph => Ok(Self::Graph(graph_mail(ctx, config).await?)),
+            MailProtocol::Owa => {
+                let client = owa::Client::new(config.proxy_owner(), ctx.web_sign_ins.of(config)?);
+                Ok(Self::Owa(client.with_changes(config.settings.web_changes)))
+            }
             _ => Err(CoreError::Auth("Invalid Exchange account settings".into())),
+        }
+    }
+
+    /// A page of the changes in a folder, of a transport whose items are read
+    /// on their own.
+    async fn item_changes(
+        &self,
+        folder_id: &str,
+        state: Option<&str>,
+    ) -> Result<crate::exchange::mail::Outcome<crate::exchange::mail::ItemPage>> {
+        match self {
+            Self::Ews(client) => client.item_changes(folder_id, state).await,
+            Self::Owa(client) => client.item_changes(folder_id, state).await,
+            Self::Graph(_) => Err(CoreError::Other(
+                "Microsoft Graph gives messages with their changes".into(),
+            )),
+        }
+    }
+
+    fn problem(&self, problem: Problem) -> CoreError {
+        match self {
+            Self::Ews(client) => client.error(problem),
+            Self::Owa(_) | Self::Graph(_) => owa::error(problem),
         }
     }
 
@@ -204,7 +234,7 @@ impl Mailbox {
     async fn signed_in(&self) -> Result<()> {
         match self {
             Self::Graph(graph) => graph.signed_in().await,
-            Self::Ews(_) => Ok(()),
+            Self::Ews(_) | Self::Owa(_) => Ok(()),
         }
     }
 }
@@ -571,7 +601,11 @@ async fn actor(
                 finish_waiters(&mut waiters, Ok(()));
                 // The mailbox's calendars sync in the account's calendar
                 // task, which signs in as mail just did.
-                if config.mail_protocol == MailProtocol::Exchange && !config.is_shared_mailbox() {
+                if matches!(
+                    config.mail_protocol,
+                    MailProtocol::Exchange | MailProtocol::Owa
+                ) && !config.is_shared_mailbox()
+                {
                     crate::exchangecal::keep(&ctx, &config).await;
                 }
                 // Folders checked that have more to read go on in the next
@@ -907,6 +941,7 @@ async fn sync_mail(
         Mailbox::Ews(client) if scope.tree() => sync_folders(ctx, config, client, &known).await?,
         Mailbox::Ews(_) => {}
         Mailbox::Graph(client) => graph_folders(ctx, config.id, client, &known).await?,
+        Mailbox::Owa(client) => owa_folders(ctx, config.id, client).await?,
     }
     let account_id = config.id;
     let folders = ctx
@@ -1063,6 +1098,7 @@ async fn known_folders(session: &mut Session) -> Result<WellKnown> {
     let known = match &session.client {
         Mailbox::Ews(client) => well_known(client).await?,
         Mailbox::Graph(client) => graph_known(client).await?,
+        Mailbox::Owa(client) => owa_known(&client.folders().await?)?,
     };
     session.folders = Some(known.clone());
     Ok(known)
@@ -1088,6 +1124,50 @@ async fn graph_known(client: &Mail) -> Result<WellKnown> {
         }
     }
     Ok(known)
+}
+
+/// The folders with a purpose, which the whole tree names.
+fn owa_known(tree: &owa::Tree) -> Result<WellKnown> {
+    let id = |name: &str| tree.known.get(name).cloned();
+    let (Some(root), Some(_)) = (id("msgfolderroot"), id("inbox")) else {
+        return Err(CoreError::Exchange(
+            "Outlook on the web named no Inbox".into(),
+        ));
+    };
+    let roles = WELL_KNOWN.into_iter().chain(["archive"]);
+    Ok(WellKnown {
+        root,
+        roles: roles
+            .filter_map(|name| Some((id(name)?, role_of(name)?)))
+            .collect(),
+        sync_issues: id(SYNC_ISSUES),
+    })
+}
+
+/// Outlook on the web gives the whole tree each time. A mark made from it
+/// stands for the server's state, so that an unchanged one isn't written.
+async fn owa_folders(ctx: &SyncCtx, account_id: i64, client: &owa::Client) -> Result<()> {
+    let tree = client.folders().await?;
+    let known = owa_known(&tree)?;
+    let mut hasher = DefaultHasher::new();
+    let mut roles: Vec<_> = known.roles.iter().collect();
+    roles.sort_unstable();
+    format!("{:?} {roles:?} {:?}", tree.folders, known.sync_issues).hash(&mut hasher);
+    let mark = format!("owa:{:016x}", hasher.finish());
+    let saved = ctx
+        .db
+        .read(move |conn| repo::ews::folder_state(conn, account_id))
+        .await?;
+    if saved.as_ref() == Some(&mark) {
+        return Ok(());
+    }
+    let changes = TreeChanges {
+        changed: tree.folders,
+        deleted: Vec::new(),
+        whole: true,
+        state: Some(mark),
+    };
+    place_tree(ctx, account_id, &known, saved, changes).await
 }
 
 struct TreeChanges {
@@ -1233,6 +1313,7 @@ pub(crate) async fn refresh_tree(
             let known = graph_known(client).await?;
             graph_folders(ctx, config.id, client, &known).await
         }
+        Mailbox::Owa(client) => owa_folders(ctx, config.id, client).await,
     }
 }
 
@@ -1568,7 +1649,7 @@ async fn sync_items(
                     page => page?,
                 }
             }
-            Mailbox::Ews(ews) => match ews
+            Mailbox::Ews(_) | Mailbox::Owa(_) => match client
                 .item_changes(&folder.ews_id, folder.item_state.as_deref())
                 .await?
             {
@@ -1583,7 +1664,7 @@ async fn sync_items(
                 {
                     Delta::Missing
                 }
-                Err(problem) => return Err(ews.error(problem)),
+                Err(problem) => return Err(client.problem(problem)),
             },
         };
         let mut page = match next {
@@ -2241,7 +2322,8 @@ async fn apply_page(
         }
     }
     let items = match client {
-        Mailbox::Ews(ews) => read_items(ews, &wanted).await?,
+        Mailbox::Ews(ews) => read_items(ews.as_ref(), &wanted).await?,
+        Mailbox::Owa(owa) => read_items(owa, &wanted).await?,
         Mailbox::Graph(_) => wanted
             .into_iter()
             .filter_map(|(id, _)| data.items.remove(&id).map(|item| (id, item)))
@@ -2734,15 +2816,60 @@ pub(crate) async fn item_now(client: &Mailbox, id: &str) -> Result<Option<Item>>
         },
         Mailbox::Ews(ews) => {
             let wanted = [(id.to_owned(), ItemKind::Message)];
-            Ok(read_items(ews, &wanted).await?.remove(id))
+            Ok(read_items(ews.as_ref(), &wanted).await?.remove(id))
         }
+        Mailbox::Owa(owa) => {
+            let wanted = [(id.to_owned(), ItemKind::Message)];
+            Ok(read_items(owa, &wanted).await?.remove(id))
+        }
+    }
+}
+
+/// A transport that reads items a batch at a time, by their kind.
+#[async_trait::async_trait]
+pub(crate) trait Items: Send + Sync {
+    async fn items(
+        &self,
+        kind: ItemKind,
+        ids: &[String],
+    ) -> Result<Vec<crate::exchange::mail::Outcome<Item>>>;
+    fn error(&self, problem: Problem) -> CoreError;
+}
+
+#[async_trait::async_trait]
+impl Items for Client {
+    async fn items(
+        &self,
+        kind: ItemKind,
+        ids: &[String],
+    ) -> Result<Vec<crate::exchange::mail::Outcome<Item>>> {
+        Client::items(self, kind, ids).await
+    }
+
+    fn error(&self, problem: Problem) -> CoreError {
+        Client::error(self, problem)
+    }
+}
+
+#[async_trait::async_trait]
+impl Items for owa::Client {
+    async fn items(
+        &self,
+        kind: ItemKind,
+        ids: &[String],
+    ) -> Result<Vec<crate::exchange::mail::Outcome<Item>>> {
+        owa::Client::items(self, kind, ids).await
+    }
+
+    fn error(&self, problem: Problem) -> CoreError {
+        owa::error(problem)
     }
 }
 
 /// The properties of the items `wanted`, by their ids. Items gone since, or
 /// whose properties can't be read, are left out.
 pub(crate) async fn read_items(
-    client: &Client,
+    client: &dyn Items,
     wanted: &[(String, ItemKind)],
 ) -> Result<HashMap<String, Item>> {
     let mut items = HashMap::new();
@@ -2807,6 +2934,12 @@ async fn sync_counts(
                     Err(CoreError::NotFound(_)) => {}
                     Err(error) => return Err(error),
                 }
+            }
+        }
+        Mailbox::Owa(client) => {
+            let unread = client.folders().await?.unread;
+            for folder in folders {
+                counts.extend(unread.get(&folder.ews_id).map(|count| (folder.id, *count)));
             }
         }
         Mailbox::Ews(client) => {
@@ -2955,11 +3088,12 @@ pub(crate) async fn download(client: &Mailbox, ews_id: &str, size: Option<i64>) 
     {
         return Err(too_large());
     }
-    let client = match client {
+    let answer = match client {
         Mailbox::Graph(graph) => return graph.mime(ews_id, MAX_MESSAGE_BYTES).await,
-        Mailbox::Ews(ews) => ews,
+        Mailbox::Ews(ews) => ews.mime(ews_id).await?,
+        Mailbox::Owa(owa) => owa.mime(ews_id).await?,
     };
-    let raw = match client.mime(ews_id).await? {
+    let raw = match answer {
         Ok(raw) => raw,
         Err(problem) if problem.code() == ITEM_NOT_FOUND => {
             return Err(CoreError::NotFound(
@@ -2972,7 +3106,7 @@ pub(crate) async fn download(client: &Mailbox, ews_id: &str, size: Option<i64>) 
                 problem.code()
             )));
         }
-        Err(problem) => return Err(client.error(problem)),
+        Err(problem) => return Err(client.problem(problem)),
     };
     if raw.len() > MAX_MESSAGE_BYTES {
         return Err(too_large());

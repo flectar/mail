@@ -288,7 +288,7 @@ fn folders_state(
                 && !repo::gmail::any_history_thread(conn, account_id)?
         }
         // `backfill_done` is always 1 for both, also on the first listing.
-        MailProtocol::Exchange | MailProtocol::Graph => {
+        MailProtocol::Exchange | MailProtocol::Graph | MailProtocol::Owa => {
             repo::ews::synced_folders(conn, account_id)?
                 .iter()
                 .filter(|listed| folders.iter().any(|folder| folder.id == listed.id))

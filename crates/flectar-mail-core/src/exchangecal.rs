@@ -39,11 +39,12 @@ use crate::db::repo::sender_identities::OwnAddresses;
 use crate::error::{CoreError, Result};
 use crate::events::{CoreEvent, NewEventInfo};
 use crate::exchange::calendar::{
-    CalendarItem, Change, Day, Days, End, Index, ItemType, Pattern, Recurrence, Response, Role,
-    Sensitivity,
+    CalendarFolder, CalendarItem, Change, ChangePage, Day, Days, End, Index, ItemType, Pattern,
+    Recurrence, Response, Role, Sensitivity,
 };
-use crate::exchange::mail::BATCH;
-use crate::exchange::time_zone;
+use crate::exchange::mail::{BATCH, Outcome};
+use crate::exchange::owa;
+use crate::exchange::time_zone::{self, ZoneRules};
 use crate::exchange::{Client, Problem, TOO_LARGE};
 use crate::jscalendar::uuid5;
 use crate::models::{AccountConfig, Address, Calendar, CalendarConnectionKind, now_ms};
@@ -75,6 +76,62 @@ const MAX_FAILURES: usize = 20;
 /// changes each.
 const MAX_PAGES: usize = 1_000;
 
+/// The mailbox the calendars are read from.
+#[async_trait::async_trait]
+pub(crate) trait Calendars: Send + Sync {
+    async fn calendar_folders(&self) -> Result<Vec<CalendarFolder>>;
+    async fn calendar_changes(
+        &self,
+        folder_id: &str,
+        state: Option<&str>,
+    ) -> Result<Outcome<ChangePage>>;
+    async fn calendar_items(
+        &self,
+        ids: &[String],
+        described: bool,
+    ) -> Result<Vec<Outcome<CalendarItem>>>;
+    async fn zone_rules(&self, ids: &[String]) -> Result<Vec<Outcome<Option<ZoneRules>>>>;
+    fn error(&self, problem: Problem) -> CoreError;
+}
+
+macro_rules! calendars_of {
+    ($client:ty, $error:expr) => {
+        #[async_trait::async_trait]
+        impl Calendars for $client {
+            async fn calendar_folders(&self) -> Result<Vec<CalendarFolder>> {
+                <$client>::calendar_folders(self).await
+            }
+
+            async fn calendar_changes(
+                &self,
+                folder_id: &str,
+                state: Option<&str>,
+            ) -> Result<Outcome<ChangePage>> {
+                <$client>::calendar_changes(self, folder_id, state).await
+            }
+
+            async fn calendar_items(
+                &self,
+                ids: &[String],
+                described: bool,
+            ) -> Result<Vec<Outcome<CalendarItem>>> {
+                <$client>::calendar_items(self, ids, described).await
+            }
+
+            async fn zone_rules(&self, ids: &[String]) -> Result<Vec<Outcome<Option<ZoneRules>>>> {
+                <$client>::zone_rules(self, ids).await
+            }
+
+            fn error(&self, problem: Problem) -> CoreError {
+                ($error)(self, problem)
+            }
+        }
+    };
+}
+
+calendars_of!(Client, Client::error);
+calendars_of!(owa::Client, |_: &owa::Client, problem| owa::error(problem));
+
 /// Who the user is in a meeting: the account's address, or one it sends
 /// from.
 pub(crate) struct Me<'a> {
@@ -96,7 +153,7 @@ impl Me<'_> {
 /// were listed.
 pub(crate) async fn sync_connection(
     db: &Db,
-    client: &Client,
+    client: &dyn Calendars,
     connection: &ConnectionConfig,
     me: &Me<'_>,
     refresh_list: bool,
@@ -293,7 +350,7 @@ impl Place {
 /// hears of what is stored, also when something later fails.
 async fn sync_calendar(
     db: &Db,
-    client: &Client,
+    client: &dyn Calendars,
     calendar: &Calendar,
     me: &Me<'_>,
     synced: &mut Synced,
@@ -536,7 +593,7 @@ enum Missing {
 
 /// Reads events for one sync of a calendar.
 struct Reading<'a> {
-    client: &'a Client,
+    client: &'a dyn Calendars,
     me: &'a Me<'a>,
     /// The id of the calendar's folder.
     folder: &'a str,

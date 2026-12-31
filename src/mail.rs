@@ -3555,6 +3555,17 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    pub async fn set_account_web_changes(
+        &self,
+        account_id: i64,
+        allowed: bool,
+    ) -> Result<(), String> {
+        self.core
+            .set_account_web_changes(account_id, allowed)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn set_account_push(&self, account_id: i64, push: bool) -> Result<(), String> {
         self.core
             .set_account_push(account_id, push)
@@ -4957,6 +4968,15 @@ impl CoreMailSource {
     ) -> Result<Account, String> {
         self.core
             .add_exchange_account_device(args)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Add the mailbox of `email` that opens only in Outlook on the web, once
+    /// the user signed in in the browser window this opens.
+    pub async fn add_owa_account(&self, email: &str) -> Result<Account, String> {
+        self.core
+            .add_owa_account(email)
             .await
             .map_err(|error| error.to_string())
     }

@@ -523,7 +523,12 @@ pub(crate) fn snapshot(
         rows.collect::<rusqlite::Result<_>>()?
     };
     for config in repo::accounts::list_configs(conn)? {
-        if config.mail_protocol == MailProtocol::Local {
+        // An account of Outlook on the web needs a browser of its own on each
+        // device, and mobile ones have none.
+        if matches!(
+            config.mail_protocol,
+            MailProtocol::Local | MailProtocol::Owa
+        ) {
             continue;
         }
         let Some(id) = ids.by_local.get(&config.id).and_then(|s| sync_id_bytes(s)) else {

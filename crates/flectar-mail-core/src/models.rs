@@ -40,8 +40,9 @@ pub enum AuthKind {
     Password,
     Oauth2,
     /// The Kerberos sign-in the computer holds, which an Exchange account
-    /// signs in with as the principal in its user name (#809). Nothing
-    /// secret is kept.
+    /// signs in with as the principal in its user name (#809), or for Outlook
+    /// on the web, the sign-in of a browser on it. The app keeps nothing
+    /// secret.
     Device,
 }
 
@@ -69,6 +70,9 @@ pub enum MailProtocol {
     /// Exchange Web Services, for the Exchange Servers organizations run
     /// themselves (#809).
     Exchange,
+    /// The service behind Outlook on the web, for mailboxes that their
+    /// organization opens nowhere else.
+    Owa,
 }
 
 impl MailProtocol {
@@ -81,6 +85,7 @@ impl MailProtocol {
             Self::Local => "local",
             Self::Exchange => "exchange",
             Self::Graph => "graph",
+            Self::Owa => "owa",
         }
     }
 
@@ -93,6 +98,7 @@ impl MailProtocol {
             "local" => Some(Self::Local),
             "exchange" => Some(Self::Exchange),
             "graph" => Some(Self::Graph),
+            "owa" => Some(Self::Owa),
             _ => None,
         }
     }
@@ -103,7 +109,9 @@ impl MailProtocol {
     pub const fn has_multi_mailbox_messages(self) -> bool {
         match self {
             Self::Gmail | Self::Jmap => true,
-            Self::Imap | Self::Pop3 | Self::Local | Self::Exchange | Self::Graph => false,
+            Self::Imap | Self::Pop3 | Self::Local | Self::Exchange | Self::Graph | Self::Owa => {
+                false
+            }
         }
     }
 }
@@ -760,6 +768,11 @@ pub struct AccountSettings {
     /// Microsoft 365 directory, and only after an explicit opt-in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub company_directory: bool,
+    /// Accounts of Outlook on the web only: marking, moving and deleting mail
+    /// here changes it there too, and the account sends. Off until the user
+    /// turns it on.
+    #[serde(default)]
+    pub web_changes: bool,
     /// For a JMAP account, the shared accounts of its Session, by id, whose
     /// shared mailbox the user removed. They aren't added again by
     /// themselves, only from Add shared mailbox. Kept even when empty, as
@@ -853,6 +866,7 @@ impl AccountSettings {
             identity_copies: std::collections::BTreeMap::new(),
             microsoft_tenant: None,
             company_directory: false,
+            web_changes: false,
             declined_shared_accounts: std::collections::BTreeSet::new(),
             receives_only: false,
         }
@@ -1486,6 +1500,7 @@ impl AccountConfig {
             MailProtocol::Jmap => !self.settings.receives_only,
             MailProtocol::Gmail | MailProtocol::Exchange | MailProtocol::Graph => true,
             MailProtocol::Local => false,
+            MailProtocol::Owa => self.settings.web_changes,
         }
     }
 
@@ -1507,7 +1522,8 @@ impl AccountConfig {
             | MailProtocol::Pop3
             | MailProtocol::Local
             | MailProtocol::Exchange
-            | MailProtocol::Graph => false,
+            | MailProtocol::Graph
+            | MailProtocol::Owa => false,
         }
     }
 
@@ -1575,6 +1591,7 @@ impl From<&AccountConfig> for PortableAccountConfig {
             settings: {
                 let mut settings = config.settings.clone();
                 settings.company_directory = false;
+                settings.web_changes = false;
                 settings.archive_refused = None;
                 // A proxy belongs to the network a device is on, so an
                 // account moving to another device leaves its own behind.
@@ -6241,6 +6258,7 @@ mod tests {
             MailProtocol::Local,
             MailProtocol::Exchange,
             MailProtocol::Graph,
+            MailProtocol::Owa,
         ] {
             assert_eq!(MailProtocol::parse(protocol.as_str()), Some(protocol));
         }

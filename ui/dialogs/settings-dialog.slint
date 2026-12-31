@@ -941,6 +941,7 @@ export component SettingsDialog inherits Rectangle {
     callback save_account_subscribed_folders_only(int, bool);
     callback save_account_check_interval(int, string);
     callback save_account_push(int, bool);
+    callback save_account_web_changes(int, bool);
     callback save_account_notifications(int, bool);
     callback save_account_server_timeout(int, int);
     callback save_account_name(int, string);
@@ -1619,9 +1620,11 @@ export component SettingsDialog inherits Rectangle {
         }
     }
     private property <bool> ready_without_password: root.filled(root.account_email, "address") && AccountDiscovery.ready;
+    // The user signs in to Outlook on the web in a browser, not here.
+    private property <bool> account_web: root.account_protocol == "owa";
     private property <bool> account_form_valid: root.filled(root.account_email, "address")
-        && (root.filled(root.account_password, "password") || root.keeps_account_password)
-        && AccountDiscovery.ready
+        && (root.account_web || ((root.filled(root.account_password, "password") || root.keeps_account_password)
+            && AccountDiscovery.ready))
         && (!root.account_has_servers || (
             root.filled(root.incoming_host, "incoming-host")
             && root.filled(root.incoming_port, "incoming-port")
@@ -4109,7 +4112,7 @@ export component SettingsDialog inherits Rectangle {
                                 // IMAP IDLE too, then syncs through its API (#677), and an
                                 // Exchange account for its server's streaming notifications
                                 // (#809). POP3 servers don't push.
-                                private property <bool> has-push: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "gmail" || account.mail_protocol == "exchange";
+                                private property <bool> has-push: account.mail_protocol == "owa" || account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "gmail" || account.mail_protocol == "exchange";
                                 // Not where the app shows no notifications.
                                 private property <bool> has-notifications: SystemNotifications.availability != "";
                                 // IMAP and JMAP accounts download messages ahead of time
@@ -4496,16 +4499,26 @@ export component SettingsDialog inherits Rectangle {
                                                 y: drop-target.check-end + drop-target.gap - 16px;
                                                 width: parent.width - self.x - 16px + drop-target.row-end;
                                                 compact: root.compact;
-                                                title: @tr("Instant updates");
+                                                // Outlook on the web tells of nothing, so its choice
+                                                // about changes takes this place.
+                                                property <bool> web: account.mail_protocol == "owa";
+                                                title: self.web ? @tr("Allow changes and sending") : @tr("Instant updates");
                                                 control-shift: drop-target.switch-shift;
-                                                description: account.check_interval == "manual"
+                                                description: self.web ? @tr("Marking, moving and deleting mail here changes it in Outlook on the web too, and you can send. Off, the account only reads.")
+                                                    : account.check_interval == "manual"
                                                     ? @tr("Off while the account checks only when you ask.")
                                                     : @tr("The server tells Flectar Mail of new mail as soon as it arrives.");
-                                                checked: account.push && account.check_interval != "manual";
-                                                enabled: account.check_interval != "manual";
+                                                checked: self.web ? account.web_changes : account.push && account.check_interval != "manual";
+                                                enabled: self.web || account.check_interval != "manual";
                                                 title-color: root.body-text;
                                                 description-color: root.faint-text;
-                                                toggled(checked) => { root.save_account_push(account.id, checked); }
+                                                toggled(checked) => {
+                                                    if self.web {
+                                                        root.save_account_web_changes(account.id, checked);
+                                                    } else {
+                                                        root.save_account_push(account.id, checked);
+                                                    }
+                                                }
                                             }
                                             notifications-row := SettingsSwitchRow {
                                                 // The app icon counts the mail that notifies, also
@@ -6317,7 +6330,7 @@ export component SettingsDialog inherits Rectangle {
                                 padding: 0px;
                                 spacing: 2px;
                                 FittingTitle { text: root.account_editing ? @tr("Edit {}", root.account_email) : root.account_gmail ? GmailAppPassword.title : @tr("Connect a mail account"); color: root.title-color; }
-                                Text { min-width: 0px; text: root.account_gmail ? GmailAppPassword.help : root.account_protocol == "jmap" ? @tr("Uses JMAP for mail sync and sending, with automatic discovery.") : root.account_protocol == "exchange" ? @tr("Uses Exchange Web Services on your organization's Exchange Server.") : root.account_protocol == "pop3" ? @tr("Downloads mail from a POP3 server to this device and sends through SMTP.") : @tr("Uses separate IMAP and SMTP servers for mail sync and sending."); color: root.faint-text; font-size: TypeScale.caption; wrap: word-wrap; }
+                                Text { min-width: 0px; text: root.account_gmail ? GmailAppPassword.help : root.account_protocol == "jmap" ? @tr("Uses JMAP for mail sync and sending, with automatic discovery.") : root.account_protocol == "exchange" ? @tr("Uses Exchange Web Services on your organization's Exchange Server.") : root.account_web ? @tr("Opens the mailbox through Outlook on the web. A browser window opens for you to sign in. At first the account only reads; its settings allow changes and sending.") : root.account_protocol == "pop3" ? @tr("Downloads mail from a POP3 server to this device and sends through SMTP.") : @tr("Uses separate IMAP and SMTP servers for mail sync and sending."); color: root.faint-text; font-size: TypeScale.caption; wrap: word-wrap; }
                                 if root.account_gmail : Rectangle {
                                     height: how.height;
                                     how := GmailAppPasswordLink {
@@ -6408,17 +6421,17 @@ export component SettingsDialog inherits Rectangle {
                                     height: self.preferred-height;
                                     spacing: 10px;
                                     FormField { enabled: !root.account_setup_in_progress && !root.account_editing; horizontal-stretch: 1; label: @tr("Email address"); value <=> root.account_email; changed composing => { root.account_composing_field = self.composing ? "address" : ""; } placeholder: @tr("name@example.com"); label-color: root.secondary-text; edited(value) => { root.suggest-servers(value); } }
-                                    FormField { enabled: !root.account_setup_in_progress; horizontal-stretch: 1; label: @tr("Username"); value <=> root.account_username; placeholder: root.account_protocol == "exchange" ? @tr("Email address or DOMAIN\\name") : @tr("Usually your email address"); label-color: root.secondary-text; }
+                                    if !root.account_web : FormField { enabled: !root.account_setup_in_progress; horizontal-stretch: 1; label: @tr("Username"); value <=> root.account_username; placeholder: root.account_protocol == "exchange" ? @tr("Email address or DOMAIN\\name") : @tr("Usually your email address"); label-color: root.secondary-text; }
                                 }
                                 if !root.account_gmail && root.compact : VerticalBox {
                                     padding: 0px;
                                     height: self.preferred-height;
                                     spacing: 10px;
                                     FormField { enabled: !root.account_setup_in_progress && !root.account_editing; height: self.preferred-height; label: @tr("Email address"); value <=> root.account_email; changed composing => { root.account_composing_field = self.composing ? "address" : ""; } placeholder: @tr("name@example.com"); label-color: root.secondary-text; edited(value) => { root.suggest-servers(value); } }
-                                    FormField { enabled: !root.account_setup_in_progress; height: self.preferred-height; label: @tr("Username"); value <=> root.account_username; placeholder: root.account_protocol == "exchange" ? @tr("Email address or DOMAIN\\name") : @tr("Usually your email address"); label-color: root.secondary-text; }
+                                    if !root.account_web : FormField { enabled: !root.account_setup_in_progress; height: self.preferred-height; label: @tr("Username"); value <=> root.account_username; placeholder: root.account_protocol == "exchange" ? @tr("Email address or DOMAIN\\name") : @tr("Usually your email address"); label-color: root.secondary-text; }
                                 }
-                                if !root.account_editing && AccountDiscovery.state != "" : AccountDiscoveryNotice { enabled: !root.account_setup_in_progress; text-color: root.secondary-text; }
-                                if !root.account_gmail : VerticalBox {
+                                if !root.account_editing && !root.account_web && AccountDiscovery.state != "" : AccountDiscoveryNotice { enabled: !root.account_setup_in_progress; text-color: root.secondary-text; }
+                                if !root.account_gmail && !root.account_web : VerticalBox {
                                     padding: 0px;
                                     height: self.preferred-height;
                                     spacing: 10px;
@@ -6443,6 +6456,13 @@ export component SettingsDialog inherits Rectangle {
                                     if !root.account_editing : Button { row: 0; col: 1; horizontal-stretch: 1; preferred-width: 160px; height: parent.button-height; text: @tr("POP3"); enabled: !root.account_setup_in_progress; primary: root.account_protocol == "pop3"; clicked => { root.choose-protocol("pop3"); } }
                                     Button { row: parent.two-rows ? 1 : 0; col: parent.two-rows ? 0 : root.account_editing ? 1 : 2; horizontal-stretch: 1; preferred-width: 160px; height: parent.button-height; text: @tr("JMAP"); enabled: !root.account_setup_in_progress; primary: root.account_protocol == "jmap"; clicked => { root.choose-protocol("jmap"); } }
                                     if root.account_offers_exchange : Button { row: parent.two-rows ? 1 : 0; col: parent.two-rows ? 1 : 3; horizontal-stretch: 1; preferred-width: 160px; height: parent.button-height; text: @tr("Exchange"); enabled: !root.account_setup_in_progress; primary: root.account_protocol == "exchange"; clicked => { root.choose-protocol("exchange"); } }
+                                }
+                                if !root.account_gmail && !root.account_editing && ExchangeSetup.web-available : Button {
+                                    height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                                    text: @tr("Outlook on the web");
+                                    enabled: !root.account_setup_in_progress;
+                                    primary: root.account_web;
+                                    clicked => { root.choose-protocol("owa"); }
                                 }
                                 if !root.account_editing && root.account_has_servers && root.account_sends_mail : NewSenderNameField {
                                     enabled: !root.account_setup_in_progress;

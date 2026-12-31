@@ -476,8 +476,10 @@ pub(super) fn apply_connected_accounts(
                 username: config.username.clone().into(),
                 jmap_url: config.jmap_url.clone().into(),
                 ews_url: config.ews_url.clone().into(),
-                organization_sign_in: account.mail_protocol == MailProtocol::Exchange
-                    && account.auth_kind == flectar_mail_core::models::AuthKind::Oauth2,
+                // Outlook on the web signs in at a page in the browser too.
+                organization_sign_in: account.mail_protocol == MailProtocol::Owa
+                    || (account.mail_protocol == MailProtocol::Exchange
+                        && account.auth_kind == flectar_mail_core::models::AuthKind::Oauth2),
                 device_account,
                 device_sign_in: device_account
                     && exchange_setup::holds_device_sign_in(app, &config.username),
@@ -515,6 +517,7 @@ pub(super) fn apply_connected_accounts(
                 subscribed_folders_only: config.settings.subscribed_folders_only,
                 check_interval: check_interval_choice(config.settings.check_interval).into(),
                 push: config.settings.push,
+                web_changes: config.settings.web_changes,
                 notifications: config.settings.notifications,
                 server_timeout: config
                     .settings

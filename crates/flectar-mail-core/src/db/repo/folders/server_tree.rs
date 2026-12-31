@@ -74,7 +74,7 @@ impl ServerTree {
             }
             let remote = match protocol {
                 MailProtocol::Jmap => folder.jmap_id,
-                MailProtocol::Exchange | MailProtocol::Graph => {
+                MailProtocol::Exchange | MailProtocol::Graph | MailProtocol::Owa => {
                     repo::ews::folder_ews_id(conn, account, folder.id)?
                 }
                 _ => return Err(changed()),
@@ -215,7 +215,10 @@ impl ServerTree {
     }
 
     pub(crate) fn remove(&self, conn: &Connection) -> Result<()> {
-        if matches!(self.protocol, MailProtocol::Exchange | MailProtocol::Graph) {
+        if matches!(
+            self.protocol,
+            MailProtocol::Exchange | MailProtocol::Graph | MailProtocol::Owa
+        ) {
             let removed = self
                 .members
                 .iter()

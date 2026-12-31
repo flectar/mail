@@ -95,7 +95,8 @@ impl Core {
             MailProtocol::Imap
             | MailProtocol::Pop3
             | MailProtocol::Exchange
-            | MailProtocol::Graph => {
+            | MailProtocol::Graph
+            | MailProtocol::Owa => {
                 vec![primary_identity(&account)]
             }
             // It has no address to send from.
@@ -534,13 +535,13 @@ pub fn sender_name_choosable(account: &AccountConfig) -> bool {
     account.provider != Provider::Microsoft
         && !matches!(
             account.mail_protocol,
-            MailProtocol::Graph | MailProtocol::Exchange | MailProtocol::Local
+            MailProtocol::Graph | MailProtocol::Exchange | MailProtocol::Local | MailProtocol::Owa
         )
 }
 
 pub(crate) fn manual_identity_policy_for(protocol: MailProtocol) -> ManualIdentityPolicy {
     match protocol {
-        MailProtocol::Gmail | MailProtocol::Graph | MailProtocol::Local => {
+        MailProtocol::Gmail | MailProtocol::Graph | MailProtocol::Local | MailProtocol::Owa => {
             ManualIdentityPolicy::Never
         }
         MailProtocol::Jmap => ManualIdentityPolicy::WithinWildcard,

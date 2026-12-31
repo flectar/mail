@@ -181,7 +181,8 @@ pub fn list_info(conn: &Connection, account_id: Option<i64>) -> Result<Vec<Folde
                     | MailProtocol::Pop3
                     | MailProtocol::Local
                     | MailProtocol::Exchange
-                    | MailProtocol::Graph,
+                    | MailProtocol::Graph
+                    | MailProtocol::Owa,
                 )
                 | None => f.path.clone(),
             },

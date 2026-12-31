@@ -32,6 +32,7 @@ mod ntlm;
 pub mod oauth;
 #[cfg(test)]
 mod oauth_tests;
+pub(crate) mod owa;
 mod soap;
 #[cfg(test)]
 mod test_adfs;

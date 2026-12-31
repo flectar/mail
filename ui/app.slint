@@ -1255,6 +1255,7 @@ export global I18n {
         if (key == "Discovering JMAP and checking capabilities…") { return @tr("Discovering JMAP and checking capabilities…"); }
         if (key == "Looking for the Exchange server of {}…") { return @tr("Looking for the Exchange server of {}…", argument); }
         if (key == "Signing in to Exchange…") { return @tr("Signing in to Exchange…"); }
+        if (key == "Sign in to your mailbox in the browser window that opens. It closes by itself.") { return @tr("Sign in to your mailbox in the browser window that opens. It closes by itself."); }
         if (key == "No Exchange server was found for {}. Enter its server address.") { return @tr("No Exchange server was found for {}. Enter its server address.", argument); }
         if (key == "Autodiscover signs in with your password. Enter it to find the Exchange server.") { return @tr("Autodiscover signs in with your password. Enter it to find the Exchange server."); }
         if (key == "Finding your organization's sign-in page…") { return @tr("Finding your organization's sign-in page…"); }
@@ -1639,6 +1640,7 @@ export component AppWindow inherits Window {
     callback save_account_subscribed_folders_only(int, bool);
     callback save_account_check_interval(int, string);
     callback save_account_push(int, bool);
+    callback save_account_web_changes(int, bool);
     callback save_account_notifications(int, bool);
     callback save_account_server_timeout(int, int);
     callback save_account_name(int, string);
@@ -3823,6 +3825,7 @@ export component AppWindow inherits Window {
             save_account_subscribed_folders_only(account-id, enabled) => { root.save_account_subscribed_folders_only(account-id, enabled); }
             save_account_check_interval(account-id, value) => { root.save_account_check_interval(account-id, value); }
             save_account_push(account-id, enabled) => { root.save_account_push(account-id, enabled); }
+            save_account_web_changes(account-id, allowed) => { root.save_account_web_changes(account-id, allowed); }
             save_account_notifications(account-id, enabled) => { root.save_account_notifications(account-id, enabled); }
             save_account_server_timeout(account-id, seconds) => { root.save_account_server_timeout(account-id, seconds); }
             save_account_name(account-id, name) => { root.save_account_name(account-id, name); }

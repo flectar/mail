@@ -352,7 +352,12 @@ pub struct CalTasks {
     tokens: TokenProvider,
     credentials: CredentialStoreHandle,
     metered: Arc<Metered>,
+    web_sign_ins: WebSignIns,
 }
+
+/// The browser sign-ins of the accounts of Outlook on the web, whose calendars
+/// are read with them. Tests have none.
+type WebSignIns = Option<Arc<crate::exchange::owa::browser::SignIns>>;
 
 impl CalTasks {
     /// `db` is the calendar store, `mail_db` the mail store.
@@ -371,6 +376,7 @@ impl CalTasks {
             tokens,
             credentials,
             metered: Arc::default(),
+            web_sign_ins: None,
         }
     }
 
@@ -378,6 +384,16 @@ impl CalTasks {
     /// byte.
     pub fn with_metered(self, metered: Arc<Metered>) -> Self {
         Self { metered, ..self }
+    }
+
+    pub(crate) fn with_web_sign_ins(
+        self,
+        sign_ins: Arc<crate::exchange::owa::browser::SignIns>,
+    ) -> Self {
+        Self {
+            web_sign_ins: Some(sign_ins),
+            ..self
+        }
     }
 
     /// Start the account's task, in place of one running.
@@ -389,6 +405,7 @@ impl CalTasks {
             self.tokens.clone(),
             self.credentials.clone(),
             self.metered.clone(),
+            self.web_sign_ins.clone(),
             account_id,
         );
         self.handles.write().await.insert(account_id, handle);
@@ -488,13 +505,15 @@ impl CalTasks {
     }
 }
 
-pub fn spawn(
+#[allow(clippy::too_many_arguments)]
+fn spawn(
     db: Db,
     mail_db: Db,
     bus: EventBus,
     tokens: TokenProvider,
     credentials: CredentialStoreHandle,
     metered: Arc<Metered>,
+    web_sign_ins: WebSignIns,
     account_id: i64,
 ) -> CalTaskHandle {
     let (tx, mut rx) = mpsc::channel::<()>(1);
@@ -557,6 +576,7 @@ pub fn spawn(
                 credentials: &credentials,
                 account_id,
                 metered: metered.is_metered(),
+                web_sign_ins: &web_sign_ins,
                 in_front,
             };
             match large_step(cycle.run(&mut lists, check)).await {
@@ -596,7 +616,7 @@ enum Session {
     /// The Exchange Web Services of the account's mailbox, signed in as its
     /// mail is. Boxed, as the JMAP session is.
     Exchange {
-        client: Box<crate::exchange::Client>,
+        client: Box<dyn crate::exchangecal::Calendars>,
     },
 }
 
@@ -605,6 +625,7 @@ async fn sign_in(
     mail_db: &Db,
     tokens: &TokenProvider,
     credentials: &CredentialStoreHandle,
+    web_sign_ins: &WebSignIns,
     cfg: &ConnectionConfig,
 ) -> Result<Session> {
     match cfg.kind {
@@ -657,10 +678,25 @@ async fn sign_in(
             let config = mail_db
                 .read(move |conn| repo::accounts::get_config(conn, account_id))
                 .await?
-                .filter(|config| config.mail_protocol == MailProtocol::Exchange)
+                .filter(|config| {
+                    matches!(
+                        config.mail_protocol,
+                        MailProtocol::Exchange | MailProtocol::Owa
+                    )
+                })
                 .ok_or_else(|| {
                     CoreError::Exchange("the account no longer reads its mail over Exchange".into())
                 })?;
+            if config.mail_protocol == MailProtocol::Owa {
+                let sign_ins = web_sign_ins.as_ref().ok_or(CoreError::NeedsReauth)?;
+                let sign_in = sign_ins.of(&config)?;
+                return Ok(Session::Exchange {
+                    client: Box::new(crate::exchange::owa::Client::new(
+                        config.proxy_owner(),
+                        sign_in,
+                    )),
+                });
+            }
             let client = crate::sync::exchange::client_for(tokens, credentials, &config)
                 .await
                 .map_err(|error| match error {
@@ -688,7 +724,11 @@ pub(crate) async fn recolor(
     url: &str,
     color: &str,
 ) -> Result<bool> {
-    match sign_in(db, mail_db, tokens, credentials, cfg).await? {
+    // Exchange keeps no color for others to set.
+    if cfg.kind == CalendarConnectionKind::Exchange {
+        return Ok(false);
+    }
+    match sign_in(db, mail_db, tokens, credentials, &None, cfg).await? {
         Session::Dav {
             google_token: Some(token),
             ..
@@ -826,6 +866,7 @@ struct Cycle<'a> {
     credentials: &'a CredentialStoreHandle,
     account_id: i64,
     metered: bool,
+    web_sign_ins: &'a WebSignIns,
     in_front: bool,
 }
 
@@ -975,7 +1016,16 @@ impl Cycle<'_> {
         let mut states_changed = false;
         let mut sessions = Vec::new();
         for cfg in connections {
-            match sign_in(self.db, self.mail_db, self.tokens, self.credentials, &cfg).await {
+            match sign_in(
+                self.db,
+                self.mail_db,
+                self.tokens,
+                self.credentials,
+                self.web_sign_ins,
+                &cfg,
+            )
+            .await
+            {
                 Ok(session) => sessions.push((cfg, session)),
                 Err(error) => {
                     tracing::warn!(
@@ -1985,7 +2035,14 @@ impl Cycle<'_> {
                     email: self_email,
                     own: &own,
                 };
-                crate::exchangecal::sync_connection(self.db, client, cfg, &me, refresh_list).await
+                crate::exchangecal::sync_connection(
+                    self.db,
+                    client.as_ref(),
+                    cfg,
+                    &me,
+                    refresh_list,
+                )
+                .await
             }
         }
     }
@@ -2312,6 +2369,7 @@ mod tests {
             tokens,
             credentials,
             Arc::default(),
+            None,
             1,
         );
         let limit = std::time::Duration::from_secs(10);
@@ -2472,6 +2530,7 @@ mod tests {
             tokens,
             credentials,
             Arc::default(),
+            None,
             1,
         );
         handle.sync_now().await;
@@ -2531,6 +2590,7 @@ mod tests {
             credentials: &credentials,
             account_id: 1,
             metered: false,
+            web_sign_ins: &None,
             in_front: true,
         };
         let action = db
@@ -2589,6 +2649,7 @@ mod tests {
             credentials: &credentials,
             account_id: 1,
             metered: false,
+            web_sign_ins: &None,
             in_front: true,
         };
         let mut lists = HashMap::new();
@@ -2661,6 +2722,7 @@ mod tests {
             credentials: &credentials,
             account_id: 1,
             metered: false,
+            web_sign_ins: &None,
             in_front: true,
         };
         let add = |name: &'static str, count: i64, href: bool| {
@@ -2763,6 +2825,7 @@ mod tests {
             tokens.clone(),
             credentials.clone(),
             Arc::default(),
+            None,
             1,
         );
         handle.nudge();
@@ -2831,6 +2894,7 @@ mod tests {
                 credentials: &credentials,
                 account_id: 1,
                 metered: false,
+                web_sign_ins: &None,
                 in_front: true,
             };
             let mut lists = HashMap::new();
@@ -2902,6 +2966,7 @@ mod tests {
             credentials: &credentials,
             account_id: 1,
             metered: false,
+            web_sign_ins: &None,
             in_front: true,
         };
         let said = || async {
@@ -3024,6 +3089,7 @@ mod tests {
             credentials: &credentials,
             account_id: 1,
             metered: false,
+            web_sign_ins: &None,
             in_front: true,
         };
         let mut lists = HashMap::new();
@@ -3173,6 +3239,7 @@ mod tests {
             credentials: &credentials,
             account_id: 1,
             metered: false,
+            web_sign_ins: &None,
             in_front: true,
         };
         let mut lists = HashMap::new();
@@ -3320,6 +3387,7 @@ mod tests {
             credentials: &credentials,
             account_id: 1,
             metered: false,
+            web_sign_ins: &None,
             in_front: true,
         };
         let mut mock = MockGraph::start(vec![
@@ -3424,6 +3492,7 @@ mod tests {
             credentials: &credentials,
             account_id: 1,
             metered: false,
+            web_sign_ins: &None,
             in_front: true,
         };
         // That its server has no password is told once, so an answer that waits
@@ -3476,6 +3545,7 @@ mod tests {
                 credentials: &credentials,
                 account_id: 1,
                 metered: false,
+                web_sign_ins: &None,
                 in_front: true,
             };
             let mut mock = MockGraph::start(vec![Response {
@@ -3595,6 +3665,7 @@ mod tests {
                 credentials: &credentials,
                 account_id: 1,
                 metered: false,
+                web_sign_ins: &None,
                 in_front: true,
             };
             let body = if status == 404 {
@@ -3864,6 +3935,7 @@ mod tests {
             credentials: &credentials,
             account_id: 1,
             metered: false,
+            web_sign_ins: &None,
             in_front: true,
         };
         let missing = || Response {
@@ -4147,6 +4219,7 @@ mod tests {
             credentials: &credentials,
             account_id: 1,
             metered: false,
+            web_sign_ins: &None,
             in_front: true,
         };
         let mut mock = MockGraph::start(vec![

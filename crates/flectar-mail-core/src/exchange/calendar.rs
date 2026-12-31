@@ -59,7 +59,7 @@ const MAX_DEPTH: usize = 32;
 
 /// The properties of a calendar item that a sync reads. Exchange 2013 and
 /// later know each, as requests ask for Exchange2013_SP1.
-const PROPERTIES: [&str; 27] = [
+pub(super) const PROPERTIES: [&str; 27] = [
     "item:ParentFolderId",
     "item:Subject",
     DESCRIPTION,
@@ -90,11 +90,15 @@ const PROPERTIES: [&str; 27] = [
 ];
 
 /// The property of an item's description, by far its largest.
-const DESCRIPTION: &str = "item:Body";
+pub(super) const DESCRIPTION: &str = "item:Body";
 
 /// A property EWS has no name for ([MS-OXPROPS]): its property set, its
 /// number in it and its type.
-struct Extended(&'static str, u32, &'static str);
+pub(super) struct Extended(
+    pub(super) &'static str,
+    pub(super) u32,
+    pub(super) &'static str,
+);
 
 /// PidLidCleanGlobalObjectId, the id of a meeting that its every copy and
 /// occurrence shares ([MS-OXOCAL] 2.2.1.28), in PSETID_Meeting
@@ -110,7 +114,7 @@ const REPLACED_TIME: Extended = Extended("Appointment", 0x8228, "SystemTime");
 /// ([MS-OXPROPS] 2.304).
 const SERIES_TIME: Extended = Extended("Meeting", 0x0E, "Integer");
 
-const EXTENDED_PROPERTIES: [Extended; 4] = [
+pub(super) const EXTENDED_PROPERTIES: [Extended; 4] = [
     CLEAN_GLOBAL_OBJECT_ID,
     GLOBAL_OBJECT_ID,
     REPLACED_TIME,
@@ -740,7 +744,7 @@ fn change_key(item: &Element) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn calendar_item(message: &Element) -> Outcome<CalendarItem> {
+pub(super) fn calendar_item(message: &Element) -> Outcome<CalendarItem> {
     outcome(message)?;
     let item = message
         .child("Items")
@@ -858,7 +862,7 @@ fn calendar_item(message: &Element) -> Outcome<CalendarItem> {
     })
 }
 
-fn start_zone_rules(message: &Element) -> Outcome<Option<ZoneRules>> {
+pub(super) fn start_zone_rules(message: &Element) -> Outcome<Option<ZoneRules>> {
     outcome(message)?;
     Ok(message
         .child("Items")
