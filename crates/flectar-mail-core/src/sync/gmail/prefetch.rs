@@ -328,13 +328,15 @@ async fn room(pace: &AccountPace, wanted: usize) -> usize {
     };
     let enough = Instant::now() + PATIENCE;
     loop {
-        let (now, all) = (Instant::now(), at(wanted));
+        // The clock is read last: what has room now is told as of now.
+        let all = at(wanted);
+        let now = Instant::now();
         if all <= now {
             return wanted;
         }
         if now < enough {
             tokio::time::sleep_until(all.min(enough)).await;
-        } else if let Some(some) = (1..wanted).rev().find(|some| at(*some) <= now) {
+        } else if let Some(some) = (1..wanted).rev().find(|some| at(*some) <= Instant::now()) {
             return some;
         } else {
             tokio::time::sleep_until(at(1)).await;
@@ -518,6 +520,15 @@ mod tests {
                 "body": {"size": 5, "data": "Qm9keSA"},
             },
         })
+    }
+
+    /// On a clock that runs, as the others here stand still between steps.
+    #[tokio::test]
+    async fn a_minute_with_room_is_not_waited_for() {
+        let pace = crate::sync::pacing::Pace::default().account(1);
+        pace.spend(cost::BACKGROUND_MINUTE / 2);
+        let found = tokio::time::timeout(Duration::from_secs(5), room(&pace, GROUP));
+        assert_eq!(found.await, Ok(GROUP));
     }
 
     #[tokio::test]

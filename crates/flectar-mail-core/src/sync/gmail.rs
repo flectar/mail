@@ -207,7 +207,7 @@ struct GmailApi {
     rule_headers: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     /// The labels Gmail listed for the last pass that stored them, and how
     /// they are here since.
-    labels_here: std::sync::Arc<std::sync::Mutex<Option<(Vec<GmailLabel>, String)>>>,
+    labels_here: std::sync::Arc<std::sync::Mutex<LabelsHere>>,
     /// All mail over IMAP, for the pages of a full sync after the first.
     all_mail: std::sync::Arc<tokio::sync::Mutex<PagesFrom>>,
     /// The last page cost next to nothing of the quota.
@@ -222,6 +222,9 @@ enum PagesFrom {
     AllMail(all_mail::AllMail),
     Api,
 }
+
+/// The labels as Gmail listed them, and how they are here.
+type LabelsHere = Option<(Vec<GmailLabel>, String)>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct GmailLabel {
@@ -291,7 +294,7 @@ impl GmailApi {
         }
     }
 
-    fn labels_here(&self) -> std::sync::MutexGuard<'_, Option<(Vec<GmailLabel>, String)>> {
+    fn labels_here(&self) -> std::sync::MutexGuard<'_, LabelsHere> {
         self.labels_here
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
