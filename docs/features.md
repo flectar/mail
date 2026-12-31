@@ -1688,6 +1688,11 @@ Tab goes from the subject to the text, and Shift+Tab from the text to the
 toolbar. There the left and right arrow keys move between the buttons, Tab goes
 back to the text, and another Shift+Tab goes to the subject.
 
+Tab in the text goes on to the original of a reply or a forward below it. Enter
+or Space opens and closes the original there, the up and down arrow keys, Page
+Up and Page Down scroll through it. The next two stops are the buttons that turn
+it into text to edit and that remove it.
+
 **Alignment and direction** lets you set the reading direction and alignment
 of each paragraph separately. **Automatic direction** follows the first
 strong letter. If an Arabic paragraph starts with an English name, choose
