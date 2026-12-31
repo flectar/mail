@@ -1990,35 +1990,72 @@ pub async fn fetch_content_sections(
         .unwrap_or_default())
 }
 
-/// Fetch one attachment/inline section on demand. The section is validated as
-/// a numeric BODY path before being interpolated into the IMAP command.
-/// `read` gets its MIME header and its still-transfer-encoded content where
-/// they are in the server's answer, so that a large one isn't in memory twice.
-pub async fn fetch_attachment_section<T>(
-    session: &mut Session,
+/// One attachment or inline section that a FETCH was sent for, whose answer is
+/// still to be read. Several can be asked for ahead, and are read in the order
+/// they were asked for, each with its own time. Until all are read, the
+/// session can't be asked anything else.
+pub struct AskedSection {
     uid: u32,
-    part: &PartLocation,
-    mut read: impl FnMut(&[u8], &[u8]) -> T,
-) -> Result<Option<T>> {
-    let request = PartRequest::new(part)?;
-    let uid_set = normalized_uid_set(&[uid])?;
-    let query = section_fetch_query(std::slice::from_ref(&request));
-    let mut found = None;
-    with_deadline(
-        "UID FETCH attachment section",
-        ATTACHMENT_TIMEOUT,
-        selective_fetch(session, &uid_set, &query, |answered, attributes| {
-            if answered != uid || found.is_some() {
+    request: PartRequest,
+    tag: async_imap::imap_proto::RequestId,
+}
+
+impl AskedSection {
+    /// The section is validated as a numeric BODY path before being
+    /// interpolated into the IMAP command.
+    pub async fn ask<T>(
+        session: &mut async_imap::Session<T>,
+        uid: u32,
+        part: &PartLocation,
+    ) -> Result<Self>
+    where
+        T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+    {
+        let request = PartRequest::new(part)?;
+        let uid_set = normalized_uid_set(&[uid])?;
+        let query = section_fetch_query(std::slice::from_ref(&request));
+        let tag = with_deadline("UID FETCH attachment section", METADATA_TIMEOUT, async {
+            let command = format!("UID FETCH {uid_set} {query}");
+            let sent = session.run_command(command).await;
+            sent.map_err(selective_fetch_error)
+        })
+        .await?;
+        Ok(Self { uid, request, tag })
+    }
+
+    /// `read` gets its MIME header and its still-transfer-encoded content
+    /// where they are in the server's answer, so that a large one isn't in
+    /// memory twice.
+    pub async fn read<T, R>(
+        self,
+        session: &mut async_imap::Session<T>,
+        mut read: impl FnMut(&[u8], &[u8]) -> R,
+    ) -> Result<Option<R>>
+    where
+        T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+    {
+        let mut found = None;
+        let mut consume = |answered: u32, attributes: &[AttributeValue<'_>]| {
+            if answered != self.uid || found.is_some() {
                 return;
             }
-            if let Some(body) = section_data(attributes, &request.body) {
-                let header = section_data(attributes, &request.header).unwrap_or_default();
+            if let Some(body) = section_data(attributes, &self.request.body) {
+                let header = section_data(attributes, &self.request.header).unwrap_or_default();
                 found = Some(read(header, body));
             }
-        }),
-    )
-    .await?;
-    Ok(found)
+        };
+        with_deadline("UID FETCH attachment section", ATTACHMENT_TIMEOUT, async {
+            loop {
+                let end = read_fetch_reply(session, &self.tag, selective_fetch_error, &mut consume)
+                    .await?;
+                if let Some(end) = end {
+                    return end.into_result();
+                }
+            }
+        })
+        .await?;
+        Ok(found)
+    }
 }
 
 /// Fetch flags only, for a UID window (change detection without CONDSTORE).
