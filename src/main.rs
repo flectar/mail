@@ -85,6 +85,8 @@ mod import_controller;
 mod input_method;
 mod installed_fonts;
 mod invitation;
+#[cfg(target_os = "windows")]
+mod jump_list;
 mod kept_messages;
 mod keyboard_keys;
 mod label_keys;
@@ -1794,6 +1796,8 @@ fn apply_language(app: &AppWindow, preference: &str) {
     translation::language_changed(app, selected, language_mode != "system");
     #[cfg(target_os = "macos")]
     menu_bar::reload();
+    #[cfg(target_os = "windows")]
+    jump_list::offer_new_email(app.global::<I18n>().invoke_jump_list_new_email());
 }
 
 impl InboxState {
