@@ -28,7 +28,7 @@ use page::{Event, Page, Place, Site, Stream};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::{Notify, OwnedMutexGuard};
@@ -336,6 +336,8 @@ struct Running {
     child: Option<tokio::process::Child>,
     turn: Option<OwnedMutexGuard<()>>,
     limit: Duration,
+    /// What to delete when nobody waits for its end any more.
+    unfinished: Option<Home>,
 }
 
 impl Running {
@@ -371,9 +373,12 @@ impl Drop for Running {
         if (page.is_none() && child.is_none()) || tokio::runtime::Handle::try_current().is_err() {
             return;
         }
-        let limit = self.limit;
+        let (limit, unfinished) = (self.limit, self.unfinished.take());
         tokio::spawn(async move {
             close(page, child, limit).await;
+            if let Some(Err(error)) = unfinished.map(|home| home.delete()) {
+                tracing::warn!(%error, "a browser profile that no account has is left");
+            }
             drop(turn);
         });
     }
@@ -398,12 +403,16 @@ impl Home {
 
     /// Makes the folders, which only the user may read.
     fn make(&self, browser: Kind) -> Result<()> {
+        let new = !self.data.exists();
         for folder in [&self.data, &self.profile(), &self.cache] {
             let mut builder = std::fs::DirBuilder::new();
             builder.recursive(true);
             #[cfg(unix)]
             std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
             builder.create(folder)?;
+        }
+        if let Some(all) = self.data.parent().filter(|_| new) {
+            leave_out_of_backups(all);
         }
         std::fs::write(self.data.join("browser"), browser.name())?;
         Ok(())
@@ -426,6 +435,28 @@ impl Home {
         // The browser fills an empty cache again.
         let _ = std::fs::rename(&from.cache, &self.cache);
         Ok(())
+    }
+}
+
+/// Tells backups to leave the profiles in `folder` out. The user signs in
+/// again after a restore.
+fn leave_out_of_backups(folder: &Path) {
+    // Time Machine marks the folder itself.
+    #[cfg(target_os = "macos")]
+    let told = {
+        let mut command = std::process::Command::new("/usr/bin/tmutil");
+        command.arg("addexclusion").arg(folder).output().map(|_| ())
+    };
+    // Elsewhere backup programs look for this file when they are told to:
+    // <https://bford.info/cachedir/>.
+    #[cfg(not(target_os = "macos"))]
+    let told = std::fs::write(
+        folder.join("CACHEDIR.TAG"),
+        "Signature: 8a477f597d28d172789f06886806bc55\n\
+         # Browser profiles of Flectar Mail. Each account makes its own again.\n",
+    );
+    if let Err(error) = told {
+        tracing::warn!(%error, "browser profiles aren't left out of backups");
     }
 }
 
@@ -452,6 +483,8 @@ pub(crate) struct Account {
     stop: Notify,
     /// How many windows are open or about to be.
     windows: AtomicUsize,
+    /// The account is removed.
+    gone: AtomicBool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -468,7 +501,10 @@ impl Account {
         {
             return Some(Ok(held.session.clone()));
         }
-        if self.windows.load(Ordering::SeqCst) > 0 || state.needs_user {
+        if self.gone.load(Ordering::SeqCst)
+            || self.windows.load(Ordering::SeqCst) > 0
+            || state.needs_user
+        {
             return Some(Err(CoreError::NeedsReauth));
         }
         match state.pause {
@@ -613,6 +649,9 @@ impl Account {
         let _open = Open(&self.windows);
         // The user doesn't wait for a hidden browser, which can't do it.
         let turn = self.take_turn().await;
+        if self.gone.load(Ordering::SeqCst) {
+            return Err(CoreError::NeedsReauth);
+        }
         let usable = self.browsers.usable().map_err(missing)?;
         let kept = self.home.browser();
         let same = usable.iter().find(|browser| Some(browser.kind) == kept);
@@ -655,6 +694,14 @@ impl Account {
             }
         }
     }
+
+    /// Ends the account's browser and deletes what it left.
+    async fn remove(&self) -> Result<()> {
+        self.gone.store(true, Ordering::SeqCst);
+        lock(&self.state).held = None;
+        let _turn = self.take_turn().await;
+        Ok(self.home.delete()?)
+    }
 }
 
 #[async_trait::async_trait]
@@ -690,6 +737,7 @@ fn start(
         child: started.child,
         turn: Some(turn),
         limit: browsers.limits().close,
+        unfinished: None,
     })
 }
 
@@ -828,6 +876,7 @@ impl Shared {
                 turn: Arc::default(),
                 stop: Notify::new(),
                 windows: AtomicUsize::new(0),
+                gone: AtomicBool::new(false),
             })
         });
         Ok(account.clone())
@@ -851,6 +900,10 @@ impl SignIns {
             cache: paths.cache_dir.join("outlook-web"),
             accounts: Mutex::default(),
         });
+        // An adding that this app didn't live to see the end of.
+        if let Err(error) = shared.home(NEW).delete() {
+            tracing::warn!(%error, "a browser profile that no account has is left");
+        }
         Self {
             shared,
             adding: Arc::default(),
@@ -874,6 +927,8 @@ impl SignIns {
         let home = self.shared.home(NEW);
         home.delete()?;
         let mut running = start(browsers, &home, Owner::App, browser, true, turn)?;
+        // As when the user goes back in the form.
+        running.unfinished = Some(home.clone());
         let outcome = watch_window(&mut running, Owner::App, browsers.limits()).await;
         let Some(turn) = running.end().await else {
             return Err(browser_ended());
@@ -892,10 +947,13 @@ impl SignIns {
         }
     }
 
-    /// Deletes the sign-in of the account `id`.
+    /// Ends the browser of the account `id` and deletes its sign-in.
     pub(crate) async fn remove(&self, id: i64) -> Result<()> {
-        lock(&self.shared.accounts).remove(&id);
-        Ok(self.shared.home(&id.to_string()).delete()?)
+        let account = lock(&self.shared.accounts).remove(&id);
+        match account {
+            Some(account) => account.remove().await,
+            None => Ok(self.shared.home(&id.to_string()).delete()?),
+        }
     }
 
     #[cfg(test)]

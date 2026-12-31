@@ -10,7 +10,6 @@ use crate::models::{
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
-use std::sync::atomic::AtomicBool;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 const ORGANIZATION: &str = "00000000-0000-4000-8000-000000000001";
@@ -466,6 +465,17 @@ async fn answer_service(mut stream: tokio::net::TcpStream, status: u16) {
     let _ = stream.write_all(answer.as_bytes()).await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn leaving_the_form_closes_the_window_and_leaves_nothing() {
+    let f = fixture(vec![Does::WaitsForUser]);
+    let left = tokio::time::timeout(Duration::from_secs(30), f.sign_ins.add()).await;
+    assert!(left.is_err());
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(*lock(&f.browsers.running), (0, 1));
+    let home = f.sign_ins.shared.home(NEW);
+    assert!(!home.data.exists() && !home.cache.exists());
+}
+
 /// The same with short waits, as the requests of the window's sign-in go over
 /// a real connection.
 fn quick(does: Vec<Does>) -> Fixture {
@@ -582,6 +592,38 @@ async fn an_added_mailbox_takes_its_profile_along_or_leaves_nothing() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_adding_that_was_cut_off_is_deleted_at_the_next_start() {
+    let f = fixture(vec![]);
+    let paths = Paths::for_tests(f.dir.path());
+    let home = f.sign_ins.shared.home(NEW);
+    home.make(Kind::Edge).unwrap();
+    let _next = SignIns::new(f.browsers.clone(), &paths);
+    assert!(!home.data.exists() && !home.cache.exists());
+    assert!(f.sign_ins.profile(1).exists());
+}
+
+#[tokio::test(start_paused = true)]
+async fn removing_an_account_closes_its_window_before_its_profile_goes() {
+    let f = fixture(vec![Does::WaitsForUser]);
+    let account = f.account();
+    let window = tokio::spawn({
+        let account = account.clone();
+        async move { account.sign_in().await }
+    });
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(lock(&f.browsers.running).0, 1);
+    f.sign_ins.remove(1).await.unwrap();
+    assert_eq!(lock(&f.browsers.running).0, 0);
+    assert!(!f.sign_ins.shared.home("1").data.exists());
+    assert!(matches!(window.await.unwrap(), Err(CoreError::NeedsReauth)));
+    // What still holds the account makes no new profile.
+    assert!(account.session(None).await.is_err());
+    assert!(account.sign_in().await.is_err());
+    assert_eq!(f.starts(), 1);
+    assert!(!f.sign_ins.shared.home("1").data.exists());
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_window_does_not_wait_for_a_hidden_browser() {
     let f = fixture(vec![Does::ShowsOutlook, Does::IsClosed]);
     let account = f.account();
@@ -600,13 +642,20 @@ async fn a_window_does_not_wait_for_a_hidden_browser() {
 
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
-async fn only_the_user_reads_a_profile() {
+async fn only_the_user_reads_a_profile_and_backups_leave_it_out() {
     use std::os::unix::fs::PermissionsExt as _;
     let f = fixture(vec![]);
     let home = f.sign_ins.shared.home("1");
     for folder in [&home.data, &home.profile(), &home.cache] {
         let mode = std::fs::metadata(folder).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700, "{folder:?}");
+    }
+    if cfg!(not(target_os = "macos")) {
+        let tag = std::fs::read_to_string(home.data.parent().unwrap().join("CACHEDIR.TAG"));
+        assert!(
+            tag.unwrap()
+                .starts_with("Signature: 8a477f597d28d172789f06886806bc55")
+        );
     }
 }
 
