@@ -1,0 +1,1488 @@
+##[group]Run $ErrorActionPreference = 'Stop'
+[36;1m$ErrorActionPreference = 'Stop'[0m
+[36;1mcurl.exe -fsSL -o app.zip "https://github.com/flectar/mail/releases/download/v0.1.0-beta.2/flectar-mail-0.1.0-beta.2-windows-x64.zip"[0m
+[36;1mExpand-Archive app.zip beta2[0m
+[36;1m$old = (Get-ChildItem beta2 -Recurse -Filter flectar-mail.exe | Select-Object -First 1).FullName[0m
+[36;1m$dir = Split-Path $old[0m
+[36;1mCopy-Item $dir mainapp -Recurse; Copy-Item main/flectar-mail.exe mainapp/flectar-mail.exe -Force[0m
+[36;1mCopy-Item $dir jointapp -Recurse; Copy-Item (Get-ChildItem joint -Recurse -Filter flectar-mail.exe | Select-Object -First 1).FullName jointapp/flectar-mail.exe -Force[0m
+[36;1mCopy-Item $dir newapp -Recurse; Copy-Item (Get-ChildItem new -Recurse -Filter flectar-mail.exe | Select-Object -First 1).FullName newapp/flectar-mail.exe -Force[0m
+[36;1m$builds = @("beta2=$old", "main=mainapp/flectar-mail.exe", "joint=jointapp/flectar-mail.exe", "new=newapp/flectar-mail.exe")[0m
+[36;1mif ('record' -eq 'checks') { $builds = $builds[1, 3]; curl.exe -fsSL -o setup.exe "https://github.com/flectar/mail/releases/download/v0.1.0-beta.2/flectar-mail-0.1.0-beta.2-windows-x64-setup.exe" }[0m
+[36;1mif (@("rest", "record") -contains "record") { $builds = $builds[1, 3] }[0m
+[36;1mpython -I why.py record out @builds[0m
+[36;1mif ($LASTEXITCODE) { exit 1 }[0m
+shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+env:
+  PYTHONUTF8: 1
+  ROUNDS: 3
+  FROM: 420
+  LONG: 600
+  KINDS: list
+##[endgroup]
+screen 1920 1080 code 0
+   3.6 processors 4 {'main': 'D:\\a\\mail\\mail\\mainapp\\flectar-mail.exe', 'new': 'D:\\a\\mail\\mail\\newapp\\flectar-mail.exe'}
+  21.7 main mails here: 864 of 864 [('idle', None)] [(128,)]
+  52.0 new mails here: 864 of 864 [('idle', None)] [(129,)]
+  65.1 xperf: C:\Program Files (x86)\Windows Kits\10\Windows Performance Toolkit\xperf.exe
+  70.8 debugging tools: ['C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\dbghelp.dll']
+   117 samples and 210 waits of the main thread, 116 and 210 of them with calls; 67 libraries
+  71.5 new-1 main thread 3040 events: [(24.4, 'run_started'), (35.9, 'window_shown'), (37.3, 'warm_cache_loaded'), (38.9, 'warm_cache_applied'), (38.9, 'event_loop_entered'), (56.5, 'core_opened'), (60.8, 'startup_queries_loaded'), (67.4, 'first_frame'), (78.4, 'warm_cache_frame'), (148.9, 'local_startup_loaded'), (152.5, 'core_ready'), (177.5, 'core_ready_frame')]
+   samples by what the app called (1 each millisecond):
+     51  its own code
+     27  kernel!
+      9  ntdll.dll!LdrInitializeThunk
+      3  ntdll.dll!RtlAllocateHeap
+      3  ntdll.dll!RtlFreeHeap
+      3  ole32.dll!RegisterDragDrop
+      3  user32.dll!DefWindowProcW
+      2  user32.dll!CreateWindowExW
+      2  uiautomationcore.dll!UiaLookupId
+      1  shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll
+      1  kernelbase.dll!CreateFileW
+      1  user32.dll!SetWindowsHookExW
+      1  user32.dll!CreateIcon
+      1  kernelbase.dll!GetTimeZoneInformationForYear
+      1  win32u.dll!NtUserGetSystemMenu
+      1  combase.dll!CoCreateInstance
+      1  dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd
+      1  no stack
+      1  win32u.dll!NtUserMapVirtualKeyEx
+      1  user32.dll!ToUnicodeEx
+      1  user32.dll!CallWindowProcW
+      1  shell32.dll!Shell_NotifyIconW
+      1  user32.dll!PeekMessageW
+      0 ms  7 ntdll.dll!LdrInitializeThunk  |  1 kernel!
+     10 ms  2 kernel!  |  2 ntdll.dll!LdrInitializeThunk
+     20 ms  2 kernel!  |  1 shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll  |  1 kernelbase.dll!CreateFileW  |  1 user32.dll!CreateWindowExW
+     30 ms  6 its own code  |  1 user32.dll!SetWindowsHookExW  |  1 user32.dll!CreateIcon  |  1 kernelbase.dll!GetTimeZoneInformationForYear  |  1 kernel!
+     40 ms  5 its own code  |  3 kernel!  |  2 ntdll.dll!RtlAllocateHeap
+     50 ms  7 its own code  |  1 ntdll.dll!RtlFreeHeap  |  1 kernel!  |  1 ntdll.dll!RtlAllocateHeap
+     60 ms  9 its own code  |  1 ntdll.dll!RtlFreeHeap
+     70 ms  6 its own code  |  1 kernel!  |  1 ntdll.dll!RtlFreeHeap  |  1 win32u.dll!NtUserGetSystemMenu  |  1 ole32.dll!RegisterDragDrop
+     80 ms  2 ole32.dll!RegisterDragDrop  |  1 kernel!  |  1 combase.dll!CoCreateInstance
+     90 ms  2 uiautomationcore.dll!UiaLookupId  |  1 dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd  |  1 its own code
+    100 ms  5 kernel!  |  2 its own code
+    110 ms  3 kernel!  |  2 user32.dll!DefWindowProcW  |  1 no stack
+    120 ms  1 kernel!  |  1 user32.dll!DefWindowProcW  |  1 win32u.dll!NtUserMapVirtualKeyEx  |  1 user32.dll!ToUnicodeEx  |  1 user32.dll!CallWindowProcW
+    130 ms  2 its own code  |  1 kernel!  |  1 user32.dll!CreateWindowExW  |  1 shell32.dll!Shell_NotifyIconW
+    140 ms  1 its own code  |  1 kernel!
+    150 ms  2 kernel!  |  1 its own code
+    160 ms  5 its own code  |  1 kernel!
+    170 ms  6 its own code  |  1 kernel!  |  1 user32.dll!PeekMessageW
+   waits of the main thread from 0.3 ms on: ends at ms, how long, what the app called (from where), the innermost calls
+       1.3    1.0  ntdll.dll!RtlUserThreadStart ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by python.exe (9812) 6112 1.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+       6.7    1.1  ntdll.dll!LdrInitializeThunk ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe ( 832) 6000 6.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      17.7    6.1  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by Idle (   0) 0 17.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      27.6    2.4  kernelbase.dll!WaitOnAddress (+1f957a2)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe ( 832) 9364 27.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      85.6    0.7  explorerframe.dll!TaskbarList::AddTab (+8c624fb)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 85.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      92.7    6.3  kernelbase.dll!WaitForSingleObjectEx (+82abf81)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe ( 832) 7736 92.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      98.2    1.5  uiautomationcore.dll!UiaLookupId (+781197f)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe ( 832) 1956 98.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     110.2    3.5  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ctfmon.exe (8884) 9116 106.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     112.2    2.0  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ctfmon.exe (8884) 9116 106.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     117.1    0.3  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ctfmon.exe (8884) 8612 116.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     118.3    0.4  user32.dll!DefWindowProcW (+8c63e26)  <- kernel! < kernel! < kernel! < kernel! < msctf.dll!_delayLoadHelper2 < msctf.dll!_tailMerge_api_ms_win_core_textinput_client_l1_1_0_dll < msctf.dll!CThreadInputMgr::UpdateFocusHwnd
+           ended by ctfmon.exe (8884) 8612 117.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     118.9    0.5  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ctfmon.exe (8884) 8612 117.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     120.2    1.0  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ctfmon.exe (8884) 8612 117.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     120.9    0.3  user32.dll!DefWindowProcW (+8c63e26)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ctfmon.exe (8884) 8612 117.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     121.8    0.7  user32.dll!DefWindowProcW (+8c63e26)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ctfmon.exe (8884) 8612 117.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     140.9    6.4  shell32.dll!Shell_NotifyIconW (+7975e30)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 140.9: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     141.6    0.5  explorerframe.dll!TaskbarList::SetOverlayIcon (+377a54d)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 141.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     145.8    3.7  win32u.dll!NtUserMsgWaitForMultipleObjectsEx (+8c6a08b)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 9696 145.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     147.2    0.8  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 5816 146.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     164.2   11.2  shell32.dll!Shell_NotifyIconW (+7976290)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 164.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+   all waits by call, ms: [('kernel!', 20.2), ('shell32.dll!Shell_NotifyIconW', 17.6), ('kernelbase.dll!WaitForSingleObjectEx', 6.3), ('win32u.dll!NtUserMsgWaitForMultipleObjectsEx', 4.0), ('user32.dll!DefWindowProcW', 3.5), ('kernelbase.dll!WaitOnAddress', 2.4), ('uiautomationcore.dll!UiaLookupId', 1.6), ('ntdll.dll!LdrInitializeThunk', 1.3), ('ntdll.dll!RtlUserThreadStart', 1.0), ('explorerframe.dll!TaskbarList::AddTab', 0.7), ('explorerframe.dll!TaskbarList::SetOverlayIcon', 0.5), ('user32.dll!CreateWindowExW', 0.4), ('user32.dll!PeekMessageW', 0.4), ('win32u.dll!NtUserSetWindowPos', 0.3), ('ole32.dll!RegisterDragDrop', 0.3), ('combase.dll!CoCreateInstance', 0.3), ('user32.dll!GetPropW', 0.2), ('win32u.dll!NtUserMapVirtualKeyEx', 0.2), ('ntdll.dll!RtlAllocateHeap', 0.2), ('user32.dll!CallWindowProcW', 0.1), ('dwmapi.dll!DwmEnableBlurBehindWindow', 0.1), ('windows.storage.dll!SHGetKnownFolderPath_Internal', 0.1), ('comctl32.dll!DefSubclassProc', 0.1), ('kernelbase.dll!LoadLibraryA', 0.1), ('kernelbase.dll!GetTimeZoneInformationForYear', 0.1)]
+   pictures and other DXGI events: [('Profile/win:Start', 9), ('Profile/win:Stop', 9), ('Adapter/win:Start', 3), ('JournalEntry/win:Info', 3), ('Factory/win:Info', 2), ('Factory/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Start', 2), ('Output/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Stop', 2), ('IDXGIOutput_GetDesc/win:Start', 2), ('IDXGIOutput_GetDesc/win:Stop', 2), ('Output/win:Stop', 2)]
+   presentations at: [102.7, 132.3]
+  85.9 debugging tools: ['C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\dbghelp.dll']
+   145 samples and 407 waits of the main thread, 145 and 407 of them with calls; 81 libraries
+  86.5 main-1 main thread 3056 events: [(18.6, 'run_started'), (34.8, 'window_shown'), (38.7, 'event_loop_entered'), (44.4, 'warm_cache_loaded'), (60.4, 'first_frame'), (69.3, 'core_opened'), (73.6, 'startup_queries_loaded'), (128.0, 'warm_cache_applied'), (155.2, 'warm_cache_frame'), (156.4, 'local_startup_loaded'), (164.4, 'core_ready'), (185.2, 'core_ready_frame')]
+   samples by what the app called (1 each millisecond):
+     62  its own code
+     35  kernel!
+     12  ntdll.dll!LdrInitializeThunk
+      7  d3d11.dll!D3D11CreateDevice
+      4  ntdll.dll!RtlAllocateHeap
+      3  user32.dll!DefWindowProcW
+      2  user32.dll!CreateWindowExW
+      2  kernelbase.dll!GetTimeZoneInformationForYear
+      2  ole32.dll!RegisterDragDrop
+      2  win32u.dll!NtUserMapVirtualKeyEx
+      1  ntdll.dll!RtlReAllocateHeap
+      1  kernelbase.dll!CreateFileW
+      1  kernelbase.dll!ReadFile
+      1  user32.dll!SystemParametersInfoW
+      1  kernelbase.dll!CloseHandle
+      1  ntdll.dll!NtWriteFile
+      1  shell32.dll!Shell_NotifyIconW
+      1  user32.dll!RegisterClassExW
+      1  shell32.dll!SHGetPropertyStoreForWindow
+      1  combase.dll!CoCreateInstance
+      1  dxgi.dll!CreateDXGIFactory1
+      1  uiautomationcore.dll!UiaLookupId
+      1  user32.dll!ToUnicodeEx
+      1  dxgi.dll!CDXGISwapChain::[IDXGISwapChain4]::Present1
+      0 ms  7 ntdll.dll!LdrInitializeThunk
+     10 ms  5 ntdll.dll!LdrInitializeThunk  |  3 kernel!  |  1 ntdll.dll!RtlReAllocateHeap  |  1 kernelbase.dll!CreateFileW
+     20 ms  2 its own code  |  2 kernel!  |  1 kernelbase.dll!ReadFile  |  1 ntdll.dll!RtlAllocateHeap  |  1 user32.dll!CreateWindowExW  |  1 user32.dll!SystemParametersInfoW
+     30 ms  4 its own code  |  3 kernel!  |  2 kernelbase.dll!GetTimeZoneInformationForYear  |  1 ntdll.dll!NtWriteFile
+     40 ms  2 its own code  |  1 kernel!  |  1 shell32.dll!Shell_NotifyIconW
+     50 ms  9 its own code  |  1 user32.dll!RegisterClassExW
+     60 ms  2 ole32.dll!RegisterDragDrop  |  2 d3d11.dll!D3D11CreateDevice  |  1 user32.dll!CreateWindowExW  |  1 shell32.dll!SHGetPropertyStoreForWindow  |  1 combase.dll!CoCreateInstance
+     70 ms  5 d3d11.dll!D3D11CreateDevice  |  1 dxgi.dll!CreateDXGIFactory1  |  1 uiautomationcore.dll!UiaLookupId  |  1 kernel!
+     80 ms  5 kernel!  |  1 its own code
+    100 ms  4 kernel!  |  2 user32.dll!DefWindowProcW
+    110 ms  4 kernel!  |  2 win32u.dll!NtUserMapVirtualKeyEx  |  1 user32.dll!ToUnicodeEx  |  1 user32.dll!DefWindowProcW
+    120 ms  5 its own code  |  4 kernel!
+    130 ms  6 its own code  |  4 kernel!
+    140 ms  7 its own code  |  2 ntdll.dll!RtlAllocateHeap  |  1 kernel!
+    150 ms  6 its own code  |  1 ntdll.dll!RtlAllocateHeap  |  1 dxgi.dll!CDXGISwapChain::[IDXGISwapChain4]::Present1
+    160 ms  6 its own code  |  2 kernel!
+    170 ms  10 its own code
+    180 ms  4 its own code  |  1 kernel!
+   waits of the main thread from 0.3 ms on: ends at ms, how long, what the app called (from where), the innermost calls
+       1.3    1.0  ntdll.dll!RtlUserThreadStart ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by python.exe (9812) 6112 1.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+       8.1    1.2  ntdll.dll!LdrInitializeThunk ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (6716) 6448 8.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      48.3    5.9  shell32.dll!Shell_NotifyIconW (+8c19080)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 48.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      70.2    0.6  d3d11.dll!D3D11CreateDevice (+8ad8c22)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by svchost.exe ( 904) 1384 70.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      76.7    0.3  dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd (+8ad8d4d)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (6716) 2628 76.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      79.0    0.9  uiautomationcore.dll!UiaLookupId (+8ac2d1e)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (6716) 5084 78.9: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      87.3    1.1  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 86.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      88.5    1.1  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ShellHost.exe (3864) 4600 87.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      91.5    2.7  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by SearchHost.exe (8792) 8848 88.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      96.0    3.9  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 92.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      98.5    1.7  user32.dll!DefWindowProcW (+9f27ba6)  <- kernel! < kernel! < kernel! < kernel! < user32.dll!RealDefWindowProcWorker < user32.dll!DefWindowProcW < flectar-mail.exe!+9f27ba6
+           ended by explorer.exe (5960) 6500 96.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      99.5    0.5  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 99.0: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     106.0    0.7  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 104.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     107.5    0.5  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 104.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     110.1    0.5  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 109.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     125.5    0.6  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 5816 124.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     163.6    0.3  ntdll.dll!RtlAllocateHeap (+4274c27)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (6716) 2684 163.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     168.6    2.1  shell32.dll!Shell_NotifyIconW (+8c194e0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 168.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+   all waits by call, ms: [('kernel!', 14.5), ('shell32.dll!Shell_NotifyIconW', 8.1), ('user32.dll!DefWindowProcW', 5.8), ('ntdll.dll!LdrInitializeThunk', 1.5), ('uiautomationcore.dll!UiaLookupId', 1.2), ('d3d11.dll!D3D11CreateDevice', 1.1), ('user32.dll!CallWindowProcW', 1.1), ('win32u.dll!NtUserMapVirtualKeyEx', 1.1), ('ntdll.dll!RtlUserThreadStart', 1.0), ('win32u.dll!NtUserShowWindow', 0.9), ('user32.dll!CreateWindowExW', 0.9), ('comctl32.dll!DefSubclassProc', 0.7), ('user32.dll!GetPropW', 0.6), ('user32.dll!PeekMessageW', 0.6), ('explorerframe.dll!TaskbarList::SetOverlayIcon', 0.5), ('user32.dll!SetWindowLongW', 0.4), ('ntdll.dll!RtlAllocateHeap', 0.4), ('ole32.dll!RegisterDragDrop', 0.4), ('user32.dll!ToUnicodeEx', 0.4), ('dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd', 0.3), ('win32u.dll!NtUserRedrawWindow', 0.3), ('dwmapi.dll!DwmEnableBlurBehindWindow', 0.2), ('explorerframe.dll!TaskbarList::AddTab', 0.1), ('win32u.dll!NtUserGetSystemMenu', 0.1), ('shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll', 0.1)]
+   pictures and other DXGI events: [('Profile/win:Start', 9), ('Profile/win:Stop', 9), ('Adapter/win:Start', 3), ('JournalEntry/win:Info', 3), ('Factory/win:Info', 2), ('Factory/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Start', 2), ('Output/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Stop', 2), ('IDXGIOutput_GetDesc/win:Start', 2), ('IDXGIOutput_GetDesc/win:Stop', 2), ('Output/win:Stop', 2)]
+   presentations at: [82.1, 159.3]
+  91.6 debugging tools: ['C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\dbghelp.dll']
+   133 samples and 356 waits of the main thread, 133 and 356 of them with calls; 81 libraries
+  92.1 main-2 main thread 3972 events: [(19.7, 'run_started'), (35.3, 'window_shown'), (38.5, 'event_loop_entered'), (44.6, 'warm_cache_loaded'), (57.5, 'first_frame'), (67.5, 'core_opened'), (71.5, 'startup_queries_loaded'), (120.2, 'warm_cache_applied'), (146.1, 'warm_cache_frame'), (147.4, 'local_startup_loaded'), (154.3, 'core_ready'), (172.7, 'core_ready_frame')]
+   samples by what the app called (1 each millisecond):
+     64  its own code
+     28  kernel!
+      8  ntdll.dll!LdrInitializeThunk
+      5  d3d11.dll!D3D11CreateDevice
+      3  ole32.dll!RegisterDragDrop
+      3  user32.dll!DefWindowProcW
+      2  user32.dll!CreateWindowExW
+      2  combase.dll!CoCreateInstance
+      2  win32u.dll!NtUserSetWindowPos
+      2  dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd
+      2  win32u.dll!NtUserMapVirtualKeyEx
+      1  kernelbase.dll!SetUnhandledExceptionFilter
+      1  windows.storage.dll!SHGetKnownFolderPath_Internal
+      1  kernelbase.dll!CreateFileW
+      1  kernelbase.dll!ReadFile
+      1  user32.dll!_SetWindowLongPtr
+      1  ntdll.dll!RtlAllocateHeap
+      1  kernelbase.dll!GetTimeZoneInformationForYear
+      1  user32.dll!CreateIconIndirect
+      1  shell32.dll!Shell_NotifyIconW
+      1  uxtheme.dll!SetWindowTheme
+      1  shell32.dll!SHGetPropertyStoreForWindow
+      1  ntdll.dll!RtlFreeHeap
+      0 ms  4 ntdll.dll!LdrInitializeThunk  |  3 kernel!
+     10 ms  4 ntdll.dll!LdrInitializeThunk  |  2 kernel!  |  1 kernelbase.dll!SetUnhandledExceptionFilter  |  1 windows.storage.dll!SHGetKnownFolderPath_Internal  |  1 kernelbase.dll!CreateFileW
+     20 ms  3 its own code  |  2 kernel!  |  1 kernelbase.dll!ReadFile  |  1 user32.dll!CreateWindowExW  |  1 user32.dll!_SetWindowLongPtr  |  1 ntdll.dll!RtlAllocateHeap
+     30 ms  7 its own code  |  1 kernel!  |  1 kernelbase.dll!GetTimeZoneInformationForYear  |  1 user32.dll!CreateWindowExW
+     40 ms  3 its own code  |  1 user32.dll!CreateIconIndirect  |  1 shell32.dll!Shell_NotifyIconW
+     50 ms  7 its own code  |  2 ole32.dll!RegisterDragDrop  |  1 uxtheme.dll!SetWindowTheme
+     60 ms  3 d3d11.dll!D3D11CreateDevice  |  2 combase.dll!CoCreateInstance  |  1 ole32.dll!RegisterDragDrop  |  1 shell32.dll!SHGetPropertyStoreForWindow  |  1 win32u.dll!NtUserSetWindowPos  |  1 kernel!
+     70 ms  2 d3d11.dll!D3D11CreateDevice  |  2 dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd  |  2 its own code  |  1 win32u.dll!NtUserSetWindowPos  |  1 kernel!
+     80 ms  5 kernel!
+     90 ms  2 kernel!  |  1 user32.dll!DefWindowProcW
+    100 ms  3 kernel!
+    110 ms  2 win32u.dll!NtUserMapVirtualKeyEx  |  2 kernel!  |  1 user32.dll!DefWindowProcW
+    120 ms  7 its own code  |  2 kernel!
+    130 ms  8 its own code  |  1 ntdll.dll!RtlFreeHeap  |  1 kernel!
+    140 ms  9 its own code  |  1 user32.dll!DefWindowProcW
+    150 ms  7 its own code  |  2 kernel!
+    160 ms  10 its own code
+    170 ms  1 its own code  |  1 kernel!
+   waits of the main thread from 0.3 ms on: ends at ms, how long, what the app called (from where), the innermost calls
+       1.2    0.9  ntdll.dll!RtlUserThreadStart ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by python.exe (9812) 6112 1.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+       7.8    0.7  ntdll.dll!LdrInitializeThunk ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (3756) 7044 7.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      46.4    4.8  shell32.dll!Shell_NotifyIconW (+8c19080)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 46.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      65.1    0.3  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by Idle (   0) 0 65.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      67.5    0.3  d3d11.dll!D3D11CreateDevice (+8ad8c22)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by svchost.exe ( 904) 1384 67.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      75.6    1.0  uiautomationcore.dll!UiaLookupId (+8ac2d1e)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (3756) 8512 75.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      83.7    1.0  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 82.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      85.4    0.5  win32u.dll!NtUserShowWindow (+9f1b1b0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 8644 85.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      85.8    0.4  win32u.dll!NtUserShowWindow (+9f1b1b0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 6500 85.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      86.5    0.3  win32u.dll!NtUserShowWindow (+9f1b1b0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ShellHost.exe (3864) 4600 86.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      86.9    0.3  win32u.dll!NtUserRedrawWindow (+9f2e1ea)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ShellHost.exe (3864) 4600 86.9: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      91.0    0.5  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 5816 90.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      92.9    1.9  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 5816 90.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      95.6    0.5  user32.dll!DefWindowProcW (+9f27ba6)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 5816 93.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      98.3    1.9  user32.dll!DefWindowProcW (+9f27ba6)  <- kernel! < kernel! < kernel! < kernel! < msctf.dll!CInputProcessorProfiles::QueryInterface < msctf.dll!CicProfile::InitProfileInstance < msctf.dll!EnsureCicProfile
+           ended by explorer.exe (5960) 572 96.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      99.1    0.4  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 96.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     100.5    0.7  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 99.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     102.5    1.3  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 101.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     108.9    0.8  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 107.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     156.6    0.4  shell32.dll!Shell_NotifyIconW (+8c194e0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 156.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     172.5    0.4  user32.dll!PeekMessageW (+8aa5e65)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 172.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+   all waits by call, ms: [('kernel!', 10.2), ('user32.dll!DefWindowProcW', 7.1), ('shell32.dll!Shell_NotifyIconW', 5.3), ('win32u.dll!NtUserShowWindow', 2.9), ('ntdll.dll!LdrInitializeThunk', 1.3), ('uiautomationcore.dll!UiaLookupId', 1.2), ('ntdll.dll!RtlUserThreadStart', 0.9), ('d3d11.dll!D3D11CreateDevice', 0.8), ('user32.dll!CallWindowProcW', 0.8), ('user32.dll!PeekMessageW', 0.7), ('user32.dll!CreateWindowExW', 0.5), ('win32u.dll!NtUserMapVirtualKeyEx', 0.5), ('user32.dll!GetPropW', 0.4), ('ole32.dll!RegisterDragDrop', 0.4), ('comctl32.dll!DefSubclassProc', 0.4), ('explorerframe.dll!TaskbarList::SetOverlayIcon', 0.4), ('win32u.dll!NtUserRedrawWindow', 0.4), ('dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd', 0.3), ('user32.dll!SetWindowLongW', 0.2), ('combase.dll!CoCreateInstance', 0.2), ('dwmapi.dll!DwmEnableBlurBehindWindow', 0.1), ('win32u.dll!NtUserGetSystemMenu', 0.1), ('explorerframe.dll!TaskbarList::AddTab', 0.1), ('user32.dll!GetAsyncKeyState', 0.1), ('shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll', 0.1)]
+   pictures and other DXGI events: [('Profile/win:Start', 9), ('Profile/win:Stop', 9), ('Adapter/win:Start', 3), ('JournalEntry/win:Info', 3), ('Factory/win:Info', 2), ('Factory/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Start', 2), ('Output/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Stop', 2), ('IDXGIOutput_GetDesc/win:Start', 2), ('IDXGIOutput_GetDesc/win:Stop', 2), ('Output/win:Stop', 2)]
+   presentations at: [78.6, 149.7]
+  97.3 debugging tools: ['C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\dbghelp.dll']
+   116 samples and 382 waits of the main thread, 116 and 382 of them with calls; 67 libraries
+  97.9 new-2 main thread 5020 events: [(14.7, 'run_started'), (32.6, 'window_shown'), (33.8, 'warm_cache_loaded'), (35.8, 'warm_cache_applied'), (35.9, 'event_loop_entered'), (54.0, 'core_opened'), (58.1, 'startup_queries_loaded'), (64.1, 'first_frame'), (75.0, 'warm_cache_frame'), (147.1, 'local_startup_loaded'), (151.1, 'core_ready'), (167.7, 'core_ready_frame')]
+   samples by what the app called (1 each millisecond):
+     48  its own code
+     31  kernel!
+      6  ntdll.dll!RtlAllocateHeap
+      5  ntdll.dll!LdrInitializeThunk
+      4  user32.dll!DefWindowProcW
+      3  ntdll.dll!RtlFreeHeap
+      2  user32.dll!ToUnicodeEx
+      1  ntdll.dll!RtlUserThreadStart
+      1  shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll
+      1  windows.storage.dll!SHGetKnownFolderPath_Internal
+      1  kernelbase.dll!GetEnvironmentVariableW
+      1  kernelbase.dll!RegCreateKeyExW
+      1  user32.dll!CreateWindowExW
+      1  user32.dll!CreateIcon
+      1  user32.dll!RegisterWindowMessageA
+      1  shell32.dll!CWindowPropStore::SetValue
+      1  combase.dll!CoCreateInstance
+      1  kernelbase.dll!WaitForSingleObjectEx
+      1  dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd
+      1  win32u.dll!NtUserSetWindowPos
+      1  dxgi.dll!CDXGISwapChain::[IDXGISwapChain4]::Present1
+      1  dwmapi.dll!DwmGetCompositionTimingInfo
+      1  user32.dll!CreateIconIndirect
+      1  gdi32.dll!CreateDIBSectionStub
+      0 ms  4 ntdll.dll!LdrInitializeThunk  |  2 kernel!  |  1 ntdll.dll!RtlUserThreadStart
+     10 ms  2 kernel!  |  1 ntdll.dll!LdrInitializeThunk  |  1 shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll  |  1 windows.storage.dll!SHGetKnownFolderPath_Internal  |  1 kernelbase.dll!GetEnvironmentVariableW  |  1 kernelbase.dll!RegCreateKeyExW
+     20 ms  2 kernel!  |  1 its own code
+     30 ms  4 kernel!  |  3 its own code  |  2 ntdll.dll!RtlAllocateHeap  |  1 user32.dll!CreateIcon
+     40 ms  8 its own code  |  2 ntdll.dll!RtlAllocateHeap
+     50 ms  8 its own code  |  1 kernel!
+     60 ms  6 its own code  |  3 kernel!  |  1 ntdll.dll!RtlFreeHeap
+     70 ms  4 its own code  |  1 ntdll.dll!RtlFreeHeap  |  1 user32.dll!RegisterWindowMessageA  |  1 kernel!
+     80 ms  2 kernel!  |  1 shell32.dll!CWindowPropStore::SetValue  |  1 combase.dll!CoCreateInstance  |  1 kernelbase.dll!WaitForSingleObjectEx  |  1 dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd  |  1 win32u.dll!NtUserSetWindowPos
+     90 ms  4 kernel!  |  1 its own code  |  1 dxgi.dll!CDXGISwapChain::[IDXGISwapChain4]::Present1
+    100 ms  2 kernel!
+    110 ms  4 user32.dll!DefWindowProcW  |  2 kernel!
+    120 ms  2 user32.dll!ToUnicodeEx  |  1 its own code  |  1 kernel!  |  1 dwmapi.dll!DwmGetCompositionTimingInfo
+    130 ms  2 kernel!  |  2 its own code  |  1 user32.dll!CreateIconIndirect
+    140 ms  2 its own code  |  1 ntdll.dll!RtlAllocateHeap  |  1 kernel!
+    150 ms  7 its own code  |  2 kernel!
+    160 ms  4 its own code  |  1 ntdll.dll!RtlFreeHeap  |  1 ntdll.dll!RtlAllocateHeap  |  1 gdi32.dll!CreateDIBSectionStub
+   waits of the main thread from 0.3 ms on: ends at ms, how long, what the app called (from where), the innermost calls
+       1.2    0.9  ntdll.dll!RtlUserThreadStart ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by python.exe (9812) 6112 1.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+       6.5    0.9  ntdll.dll!LdrInitializeThunk ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (7624) 4496 6.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      17.4    1.9  kernelbase.dll!WaitOnAddress (+1f957a2)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (7624) 4148 17.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      27.1    6.9  kernelbase.dll!WaitForSingleObjectEx (+82abf81)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (7624) 4200 27.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      79.8    0.3  shell32.dll!CWindowPropStore::SetValue (+37d73d5)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (7624) 8488 79.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      84.3    0.8  kernelbase.dll!WaitForSingleObjectEx (+82abf81)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (7624) 8488 84.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      87.7    0.9  uiautomationcore.dll!UiaLookupId (+781197f)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (7624) 6944 87.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      96.3    0.4  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 5816 95.9: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      96.9    0.4  win32u.dll!NtUserShowWindow (+8c570c0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 96.9: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      97.9    0.4  win32u.dll!NtUserShowWindow (+8c570c0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 97.9: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      98.7    0.5  win32u.dll!NtUserRedrawWindow (+8c6a46a)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 98.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      99.1    0.3  win32u.dll!NtUserShowWindow (+8c570c0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by StartMenuExperienceHost.exe (8760) 8800 99.0: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      99.5    0.4  win32u.dll!NtUserShowWindow (+8c570c0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by SearchHost.exe (8792) 8848 99.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     100.9    1.4  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by SearchHost.exe (8792) 8848 99.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     102.1    0.5  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by StartMenuExperienceHost.exe (8760) 8800 101.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     102.8    0.4  kernel! (+8c4ed7c)  <- kernel! < kernel! < kernel! < kernel! < flectar-mail.exe!+8c4ed7c < flectar-mail.exe!+8c63ddc < user32.dll!UserCallWinProcCheckWow
+           ended by SearchHost.exe (8792) 8848 102.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     105.4    0.7  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 104.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     106.8    0.6  user32.dll!DefWindowProcW (+8c63e26)  <- kernel! < kernel! < kernel! < kernel! < ntdll.dll!strlen < ntdll.dll!LdrpHandleProtectedDelayload < ntdll.dll!LdrResolveDelayLoadedAPI
+           ended by explorer.exe (5960) 572 106.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     109.0    0.4  user32.dll!DefWindowProcW (+8c63e26)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 108.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     109.6    0.4  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 108.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     112.6    0.4  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 9696 112.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     114.4    0.9  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 113.4: kernel! < kernel! < kernel! < kernel! < kernel!
+     116.7    0.4  user32.dll!DefWindowProcW (+8c63e26)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 116.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     132.9    0.7  kernel! ()  <- kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 131.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     141.0    3.9  shell32.dll!Shell_NotifyIconW (+7975e30)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 141.0: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     145.5    4.2  win32u.dll!NtUserMsgWaitForMultipleObjectsEx (+8c6a08b)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by Idle (   0) 0 145.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     152.2    0.4  shell32.dll!Shell_NotifyIconW (+7976290)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 152.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     155.5    0.5  kernel! (+8e40fb9)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 152.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     164.4    0.5  kernel! (+7b0247f)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 152.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+   all waits by call, ms: [('kernel!', 10.3), ('kernelbase.dll!WaitForSingleObjectEx', 7.7), ('user32.dll!DefWindowProcW', 6.5), ('win32u.dll!NtUserMsgWaitForMultipleObjectsEx', 4.6), ('shell32.dll!Shell_NotifyIconW', 4.2), ('kernelbase.dll!WaitOnAddress', 1.9), ('win32u.dll!NtUserShowWindow', 1.8), ('user32.dll!CallWindowProcW', 1.3), ('uiautomationcore.dll!UiaLookupId', 1.3), ('ntdll.dll!LdrInitializeThunk', 1.1), ('ntdll.dll!RtlUserThreadStart', 0.9), ('ole32.dll!RegisterDragDrop', 0.8), ('user32.dll!ToUnicodeEx', 0.8), ('comctl32.dll!DefSubclassProc', 0.7), ('user32.dll!GetPropW', 0.6), ('win32u.dll!NtUserRedrawWindow', 0.6), ('explorerframe.dll!TaskbarList::SetOverlayIcon', 0.6), ('user32.dll!CreateWindowExW', 0.5), ('shell32.dll!CWindowPropStore::SetValue', 0.3), ('ntdll.dll!RtlAllocateHeap', 0.3), ('user32.dll!PeekMessageW', 0.2), ('user32.dll!DispatchMessageWorker', 0.2), ('explorerframe.dll!TaskbarList::AddTab', 0.1), ('win32u.dll!NtUserSetWindowPos', 0.1), ('user32.dll!SendMessageW', 0.1)]
+   pictures and other DXGI events: [('Profile/win:Start', 9), ('Profile/win:Stop', 9), ('Adapter/win:Start', 3), ('JournalEntry/win:Info', 3), ('Factory/win:Info', 2), ('Factory/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Start', 2), ('Output/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Stop', 2), ('IDXGIOutput_GetDesc/win:Start', 2), ('IDXGIOutput_GetDesc/win:Stop', 2), ('Output/win:Stop', 2)]
+   presentations at: [92.2, 134.9]
+ 101.6 debugging tools: ['C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\dbghelp.dll']
+   119 samples and 398 waits of the main thread, 119 and 398 of them with calls; 67 libraries
+ 102.2 new-3 main thread 9032 events: [(14.6, 'run_started'), (26.2, 'window_shown'), (27.5, 'warm_cache_loaded'), (29.1, 'warm_cache_applied'), (29.2, 'event_loop_entered'), (47.2, 'core_opened'), (51.0, 'startup_queries_loaded'), (56.8, 'first_frame'), (67.9, 'warm_cache_frame'), (141.4, 'local_startup_loaded'), (145.4, 'core_ready'), (160.8, 'core_ready_frame')]
+   samples by what the app called (1 each millisecond):
+     47  its own code
+     32  kernel!
+      9  ntdll.dll!LdrInitializeThunk
+      5  ntdll.dll!RtlAllocateHeap
+      4  user32.dll!DefWindowProcW
+      3  ole32.dll!RegisterDragDrop
+      2  kernelbase.dll!CreateFileW
+      2  dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd
+      2  user32.dll!ToUnicodeEx
+      1  shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll
+      1  windows.storage.dll!SHGetKnownFolderPath_Internal
+      1  user32.dll!CreateWindowExW
+      1  user32.dll!_SetWindowLongPtr
+      1  user32.dll!CreateIcon
+      1  kernelbase.dll!GetTimeZoneInformationForYear
+      1  uxtheme.dll!SetWindowTheme
+      1  ole32.dll!OleInitializeEx
+      1  combase.dll!CoCreateInstance
+      1  uiautomationcore.dll!UiaLookupId
+      1  shell32.dll!Shell_NotifyIconW
+      1  user32.dll!CreateIconIndirect
+      1  user32.dll!PeekMessageW
+      0 ms  8 ntdll.dll!LdrInitializeThunk
+     10 ms  1 ntdll.dll!LdrInitializeThunk  |  1 shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll  |  1 windows.storage.dll!SHGetKnownFolderPath_Internal  |  1 kernel!  |  1 kernelbase.dll!CreateFileW  |  1 user32.dll!CreateWindowExW
+     20 ms  4 its own code  |  2 kernel!  |  1 user32.dll!_SetWindowLongPtr  |  1 kernelbase.dll!CreateFileW  |  1 user32.dll!CreateIcon  |  1 kernelbase.dll!GetTimeZoneInformationForYear
+     30 ms  5 its own code  |  4 kernel!  |  1 ntdll.dll!RtlAllocateHeap
+     40 ms  6 its own code  |  2 ntdll.dll!RtlAllocateHeap  |  2 kernel!
+     50 ms  8 its own code  |  1 ntdll.dll!RtlAllocateHeap  |  1 kernel!
+     60 ms  7 its own code  |  1 uxtheme.dll!SetWindowTheme  |  1 ole32.dll!OleInitializeEx  |  1 ole32.dll!RegisterDragDrop
+     70 ms  2 ole32.dll!RegisterDragDrop  |  2 dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd  |  1 kernel!  |  1 combase.dll!CoCreateInstance  |  1 its own code  |  1 uiautomationcore.dll!UiaLookupId
+     80 ms  7 kernel!  |  1 its own code
+     90 ms  2 kernel!  |  1 user32.dll!DefWindowProcW
+    100 ms  2 kernel!  |  1 user32.dll!DefWindowProcW
+    110 ms  2 kernel!  |  2 user32.dll!DefWindowProcW  |  2 user32.dll!ToUnicodeEx
+    120 ms  4 kernel!  |  3 its own code
+    130 ms  1 shell32.dll!Shell_NotifyIconW
+    140 ms  4 its own code  |  2 kernel!  |  1 ntdll.dll!RtlAllocateHeap  |  1 user32.dll!CreateIconIndirect
+    150 ms  8 its own code  |  2 kernel!
+    160 ms  1 user32.dll!PeekMessageW
+   waits of the main thread from 0.3 ms on: ends at ms, how long, what the app called (from where), the innermost calls
+       1.2    0.9  ntdll.dll!RtlUserThreadStart ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by python.exe (9812) 6112 1.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+       6.4    0.9  ntdll.dll!LdrInitializeThunk ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (1344) 2284 6.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      18.0    2.7  kernelbase.dll!WaitOnAddress (+1f957a2)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (1344) 7872 18.0: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      77.5    1.7  kernelbase.dll!WaitForSingleObjectEx (+82abf81)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (1344) 8576 77.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      81.0    0.9  uiautomationcore.dll!UiaLookupId (+781197f)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (1344) 1416 80.9: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      90.4    1.1  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 89.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      90.9    0.4  win32u.dll!NtUserShowWindow (+8c570c0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ShellHost.exe (3864) 4600 90.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      93.0    0.3  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by SearchHost.exe (8792) 8848 92.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      94.4    0.3  user32.dll!DefWindowProcW (+8c63e26)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by SearchHost.exe (8792) 8848 94.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      99.3    0.5  user32.dll!DefWindowProcW (+8c63e26)  <- kernel! < kernel! < kernel! < kernel! < ntdll.dll!woutput_l < ntdll.dll!vsnwprintf_l < ntdll.dll!vsnwprintf
+           ended by ctfmon.exe (8884) 9116 98.0: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     101.0    0.5  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ctfmon.exe (8884) 8304 100.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     103.5    0.7  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 102.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     104.8    0.7  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 102.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     107.0    0.5  user32.dll!DefWindowProcW (+8c63e26)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 106.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     108.6    0.4  user32.dll!DefWindowProcW (+8c63e26)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (1344) 2284 108.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     110.1    0.7  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (1344) 2284 108.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     138.1    7.2  shell32.dll!Shell_NotifyIconW (+7975e30)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 138.0: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     138.6    0.4  win32u.dll!NtUserMsgWaitForMultipleObjectsEx (+8c6a08b)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 9696 138.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     139.9    1.0  win32u.dll!NtUserMsgWaitForMultipleObjectsEx (+8c6a08b)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by wsl.exe (9292) 10232 139.9: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     140.7    0.5  win32u.dll!NtUserMsgWaitForMultipleObjectsEx (+8c6a08b)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (1344) 9368 140.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     147.1    0.4  shell32.dll!Shell_NotifyIconW (+7976290)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 147.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     152.1    0.4  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 147.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+   all waits by call, ms: [('shell32.dll!Shell_NotifyIconW', 7.6), ('user32.dll!DefWindowProcW', 7.6), ('kernel!', 6.9), ('kernelbase.dll!WaitOnAddress', 2.7), ('user32.dll!ToUnicodeEx', 2.0), ('win32u.dll!NtUserMsgWaitForMultipleObjectsEx', 2.0), ('win32u.dll!NtUserShowWindow', 1.9), ('kernelbase.dll!WaitForSingleObjectEx', 1.7), ('user32.dll!CallWindowProcW', 1.3), ('uiautomationcore.dll!UiaLookupId', 1.2), ('ntdll.dll!LdrInitializeThunk', 1.1), ('ntdll.dll!RtlUserThreadStart', 0.9), ('user32.dll!GetPropW', 0.8), ('user32.dll!CreateWindowExW', 0.7), ('ole32.dll!RegisterDragDrop', 0.7), ('comctl32.dll!DefSubclassProc', 0.5), ('user32.dll!PeekMessageW', 0.5), ('explorerframe.dll!TaskbarList::SetOverlayIcon', 0.4), ('win32u.dll!NtUserRedrawWindow', 0.4), ('win32u.dll!NtUserSetWindowPos', 0.3), ('user32.dll!SetWindowLongW', 0.3), ('explorerframe.dll!TaskbarList::AddTab', 0.3), ('user32.dll!SendMessageW', 0.2), ('shell32.dll!CWindowPropStore::SetValue', 0.2), ('win32u.dll!NtUserGetSystemMenu', 0.2)]
+   pictures and other DXGI events: [('Profile/win:Start', 9), ('Profile/win:Stop', 9), ('Adapter/win:Start', 3), ('JournalEntry/win:Info', 3), ('Factory/win:Info', 2), ('Factory/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Start', 2), ('Output/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Stop', 2), ('IDXGIOutput_GetDesc/win:Start', 2), ('IDXGIOutput_GetDesc/win:Stop', 2), ('Output/win:Stop', 2)]
+   presentations at: [85.5, 128.3]
+ 106.0 debugging tools: ['C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\dbghelp.dll']
+   136 samples and 320 waits of the main thread, 136 and 320 of them with calls; 81 libraries
+ 106.5 main-3 main thread 9964 events: [(19.1, 'run_started'), (34.9, 'window_shown'), (37.9, 'event_loop_entered'), (44.2, 'warm_cache_loaded'), (57.0, 'first_frame'), (68.3, 'core_opened'), (72.3, 'startup_queries_loaded'), (113.0, 'warm_cache_applied'), (140.9, 'warm_cache_frame'), (142.0, 'local_startup_loaded'), (148.9, 'core_ready'), (167.1, 'core_ready_frame')]
+   samples by what the app called (1 each millisecond):
+     56  its own code
+     31  kernel!
+     11  ntdll.dll!LdrInitializeThunk
+      5  ntdll.dll!RtlAllocateHeap
+      5  d3d11.dll!D3D11CreateDevice
+      3  user32.dll!DefWindowProcW
+      2  kernelbase.dll!ReadFile
+      2  ole32.dll!RegisterDragDrop
+      2  dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd
+      2  uiautomationcore.dll!UiaLookupId
+      2  user32.dll!ToUnicodeEx
+      1  kernelbase.dll!LoadLibraryExW
+      1  shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll
+      1  windows.storage.dll!SHGetKnownFolderPath_Internal
+      1  ntdll.dll!RtlReAllocateHeap
+      1  user32.dll!CreateWindowExW
+      1  dwrite.dll!DWriteFontFallback::MapCharacters
+      1  user32.dll!CreateIcon
+      1  kernel32.dll!CreateMemoryResourceNotificationStub
+      1  kernelbase.dll!LoadLibraryA
+      1  combase.dll!CoCreateInstance
+      1  win32u.dll!NtUserSetWindowPos
+      1  win32u.dll!NtUserMapVirtualKeyEx
+      1  win32u.dll!NtUserReleaseDC
+      1  ntdll.dll!RtlFreeHeap
+      1  user32.dll!GetPropW
+      0 ms  7 ntdll.dll!LdrInitializeThunk
+     10 ms  4 ntdll.dll!LdrInitializeThunk  |  2 kernel!  |  1 kernelbase.dll!LoadLibraryExW  |  1 shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll  |  1 windows.storage.dll!SHGetKnownFolderPath_Internal  |  1 its own code
+     20 ms  2 kernelbase.dll!ReadFile  |  2 its own code  |  1 ntdll.dll!RtlAllocateHeap  |  1 ntdll.dll!RtlReAllocateHeap  |  1 user32.dll!CreateWindowExW  |  1 dwrite.dll!DWriteFontFallback::MapCharacters
+     30 ms  4 its own code  |  3 kernel!  |  1 user32.dll!CreateIcon  |  1 kernel32.dll!CreateMemoryResourceNotificationStub
+     40 ms  4 its own code  |  1 kernel!
+     50 ms  6 its own code  |  2 ole32.dll!RegisterDragDrop  |  1 kernelbase.dll!LoadLibraryA  |  1 kernel!
+     60 ms  4 d3d11.dll!D3D11CreateDevice  |  2 kernel!  |  1 combase.dll!CoCreateInstance  |  1 win32u.dll!NtUserSetWindowPos
+     70 ms  3 kernel!  |  2 dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd  |  2 uiautomationcore.dll!UiaLookupId  |  1 d3d11.dll!D3D11CreateDevice  |  1 its own code
+     80 ms  4 kernel!
+     90 ms  5 kernel!  |  2 user32.dll!DefWindowProcW
+    100 ms  2 user32.dll!ToUnicodeEx  |  1 win32u.dll!NtUserMapVirtualKeyEx  |  1 kernel!
+    110 ms  4 its own code  |  3 kernel!  |  2 ntdll.dll!RtlAllocateHeap
+    120 ms  6 its own code  |  2 kernel!  |  1 ntdll.dll!RtlAllocateHeap
+    130 ms  9 its own code  |  1 kernel!
+    140 ms  7 its own code  |  1 user32.dll!DefWindowProcW  |  1 kernel!
+    150 ms  6 its own code  |  1 win32u.dll!NtUserReleaseDC  |  1 ntdll.dll!RtlAllocateHeap  |  1 ntdll.dll!RtlFreeHeap  |  1 kernel!
+    160 ms  6 its own code  |  1 user32.dll!GetPropW
+   waits of the main thread from 0.3 ms on: ends at ms, how long, what the app called (from where), the innermost calls
+       1.5    1.1  ntdll.dll!RtlUserThreadStart ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by python.exe (9812) 6112 1.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+       8.4    0.5  ntdll.dll!LdrInitializeThunk ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (7972) 8776 8.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      45.7    4.8  shell32.dll!Shell_NotifyIconW (+8c19080)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 45.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      75.0    0.9  uiautomationcore.dll!UiaLookupId (+8ac2d1e)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (7972) 1964 75.0: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      83.3    1.2  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 82.0: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      85.4    0.3  win32u.dll!NtUserShowWindow (+9f1b1b0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 8644 85.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      89.2    0.6  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 88.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      89.8    0.5  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 88.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      90.1    0.3  user32.dll!DefWindowProcW (+9f27ba6)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 88.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      90.6    0.3  user32.dll!DefWindowProcW (+9f27ba6)  <- kernel! < kernel! < kernel! < kernel! < msctf.dll!SYSTHREAD::SYSTHREAD < msctf.dll!GetSYSTHREAD < msctf.dll!CtfImeCreateThreadMgr
+           ended by explorer.exe (5960) 572 88.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      92.4    0.4  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 91.9: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      93.1    0.3  user32.dll!DefWindowProcW (+9f27ba6)  <- kernel! < kernel! < kernel! < kernel! < kernel! < ntdll.dll!NtOpenMutant < kernelbase.dll!OpenMutexW
+           ended by explorer.exe (5960) 996 91.9: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      94.4    0.6  user32.dll!DefWindowProcW (+9f27ba6)  <- kernel! < kernel! < kernel! < kernel! < kernelbase.dll!InitOnceBeginInitialize < msctf.dll!wil::details::static_lazy<wil::details::FeatureLogging>::get < msctf.dll!wil::details::FeatureLoggingHook
+           ended by explorer.exe (5960) 572 93.4: kernel! < kernel! < kernel! < kernel! < kernel! < win32u.dll!NtUserReleaseDC < ?!
+      96.3    0.6  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 95.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      96.7    0.4  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 95.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     100.4    0.4  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ctfmon.exe (8884) 9116 99.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     105.8    0.4  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ctfmon.exe (8884) 9116 105.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     123.7    0.6  kernel! (+99f6209)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (7972) 5388 111.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     150.9    0.4  shell32.dll!Shell_NotifyIconW (+8c194e0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 150.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+   all waits by call, ms: [('kernel!', 7.7), ('shell32.dll!Shell_NotifyIconW', 5.3), ('user32.dll!DefWindowProcW', 4.7), ('win32u.dll!NtUserShowWindow', 2.8), ('uiautomationcore.dll!UiaLookupId', 1.4), ('user32.dll!CallWindowProcW', 1.2), ('ntdll.dll!RtlUserThreadStart', 1.1), ('ntdll.dll!LdrInitializeThunk', 0.8), ('d3d11.dll!D3D11CreateDevice', 0.8), ('user32.dll!CreateWindowExW', 0.7), ('user32.dll!GetPropW', 0.6), ('explorerframe.dll!TaskbarList::SetOverlayIcon', 0.4), ('comctl32.dll!DefSubclassProc', 0.4), ('ole32.dll!RegisterDragDrop', 0.4), ('win32u.dll!NtUserSetWindowPos', 0.4), ('win32u.dll!NtUserRedrawWindow', 0.3), ('user32.dll!PeekMessageW', 0.3), ('dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd', 0.3), ('ntdll.dll!RtlAllocateHeap', 0.1), ('explorerframe.dll!TaskbarList::AddTab', 0.1), ('dwmapi.dll!DwmEnableBlurBehindWindow', 0.1), ('user32.dll!SetWindowLongW', 0.1), ('shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll', 0.1), ('user32.dll!SendMessageW', 0.1), ('dwrite.dll!DWriteFontFallback::MapCharacters', 0.1)]
+   pictures and other DXGI events: [('Profile/win:Start', 9), ('Profile/win:Stop', 9), ('Adapter/win:Start', 3), ('JournalEntry/win:Info', 3), ('Factory/win:Info', 2), ('Factory/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Start', 2), ('Output/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Stop', 2), ('IDXGIOutput_GetDesc/win:Start', 2), ('IDXGIOutput_GetDesc/win:Stop', 2), ('Output/win:Stop', 2)]
+   presentations at: [78.1, 144.0]
+ 110.4 debugging tools: ['C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\dbghelp.dll']
+   136 samples and 402 waits of the main thread, 135 and 402 of them with calls; 81 libraries
+ 111.1 main-4 main thread 948 events: [(18.6, 'run_started'), (34.3, 'window_shown'), (37.4, 'event_loop_entered'), (43.7, 'warm_cache_loaded'), (56.5, 'first_frame'), (68.1, 'core_opened'), (72.0, 'startup_queries_loaded'), (118.4, 'warm_cache_applied'), (144.6, 'warm_cache_frame'), (145.7, 'local_startup_loaded'), (153.0, 'core_ready'), (171.5, 'core_ready_frame')]
+   samples by what the app called (1 each millisecond):
+     57  its own code
+     28  kernel!
+     10  ntdll.dll!LdrInitializeThunk
+      7  ntdll.dll!RtlFreeHeap
+      5  d3d11.dll!D3D11CreateDevice
+      4  ntdll.dll!RtlAllocateHeap
+      3  user32.dll!CreateWindowExW
+      2  kernelbase.dll!ReadFile
+      2  combase.dll!CoCreateInstance
+      2  dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd
+      2  user32.dll!DefWindowProcW
+      2  win32u.dll!NtUserMapVirtualKeyEx
+      1  shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll
+      1  ntdll.dll!NtWriteFile
+      1  dwrite.dll!DWriteFontFallback::MapCharacters
+      1  user32.dll!CreateIcon
+      1  win32u.dll!NtUserGetDC
+      1  shell32.dll!Shell_NotifyIconW
+      1  user32.dll!RegisterClassExW
+      1  ole32.dll!RegisterDragDrop
+      1  no stack
+      1  dxgi.dll!CDXGISwapChain::ResizeBuffers
+      1  user32.dll!ToUnicodeEx
+      1  kernel32.dll!GetProcessHeap
+      0 ms  5 ntdll.dll!LdrInitializeThunk  |  3 kernel!
+     10 ms  5 ntdll.dll!LdrInitializeThunk  |  1 shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll  |  1 kernel!  |  1 its own code  |  1 ntdll.dll!NtWriteFile  |  1 kernelbase.dll!ReadFile
+     20 ms  3 ntdll.dll!RtlFreeHeap  |  2 its own code  |  2 user32.dll!CreateWindowExW  |  1 kernelbase.dll!ReadFile  |  1 dwrite.dll!DWriteFontFallback::MapCharacters  |  1 kernel!
+     30 ms  6 its own code  |  1 user32.dll!CreateIcon  |  1 kernel!  |  1 win32u.dll!NtUserGetDC  |  1 shell32.dll!Shell_NotifyIconW
+     40 ms  4 its own code  |  1 ntdll.dll!RtlFreeHeap
+     50 ms  5 its own code  |  1 user32.dll!RegisterClassExW  |  1 ole32.dll!RegisterDragDrop  |  1 kernel!  |  1 user32.dll!CreateWindowExW
+     60 ms  5 d3d11.dll!D3D11CreateDevice  |  2 combase.dll!CoCreateInstance  |  1 no stack  |  1 kernel!
+     70 ms  6 kernel!  |  2 dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd  |  1 dxgi.dll!CDXGISwapChain::ResizeBuffers
+     80 ms  3 kernel!
+     90 ms  3 kernel!  |  2 user32.dll!DefWindowProcW
+    100 ms  2 kernel!  |  2 win32u.dll!NtUserMapVirtualKeyEx
+    110 ms  3 kernel!  |  2 ntdll.dll!RtlAllocateHeap  |  1 user32.dll!ToUnicodeEx  |  1 its own code
+    120 ms  7 its own code  |  2 kernel!  |  1 ntdll.dll!RtlFreeHeap
+    130 ms  9 its own code  |  1 ntdll.dll!RtlAllocateHeap
+    140 ms  7 its own code  |  1 ntdll.dll!RtlAllocateHeap  |  1 ntdll.dll!RtlFreeHeap  |  1 kernel32.dll!GetProcessHeap
+    150 ms  6 its own code  |  1 ntdll.dll!RtlFreeHeap  |  1 kernel!
+    160 ms  8 its own code
+    170 ms  1 its own code
+   waits of the main thread from 0.3 ms on: ends at ms, how long, what the app called (from where), the innermost calls
+       1.4    1.1  ntdll.dll!RtlUserThreadStart ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by python.exe (9812) 6112 1.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+       8.1    0.7  ntdll.dll!LdrInitializeThunk ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (6940) 1452 8.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      45.4    5.1  shell32.dll!Shell_NotifyIconW (+8c19080)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 45.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      65.8    0.4  d3d11.dll!D3D11CreateDevice (+8ad8c22)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by svchost.exe ( 904) 1384 65.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      74.0    1.0  uiautomationcore.dll!UiaLookupId (+8ac2d1e)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (6940) 9520 74.0: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      82.5    1.4  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ctfmon.exe (8884) 9116 81.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      90.1    0.4  user32.dll!DefWindowProcW (+9f27ba6)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 5816 90.0: kernel! < kernel! < kernel! < kernel! < kernel!
+      91.9    1.2  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 90.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      94.1    0.5  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 5816 93.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      99.5    0.5  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 98.9: kernel! < kernel! < kernel! < kernel! < kernel!
+     107.1    0.7  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by dwm.exe (7416) 1528 106.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     155.7    0.4  shell32.dll!Shell_NotifyIconW (+8c194e0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 155.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+   all waits by call, ms: [('kernel!', 7.9), ('shell32.dll!Shell_NotifyIconW', 5.7), ('user32.dll!DefWindowProcW', 5.3), ('win32u.dll!NtUserShowWindow', 2.2), ('win32u.dll!NtUserMapVirtualKeyEx', 1.5), ('uiautomationcore.dll!UiaLookupId', 1.3), ('ntdll.dll!RtlUserThreadStart', 1.1), ('ntdll.dll!LdrInitializeThunk', 1.0), ('user32.dll!GetAsyncKeyState', 1.0), ('d3d11.dll!D3D11CreateDevice', 0.9), ('user32.dll!CallWindowProcW', 0.8), ('user32.dll!ToUnicodeEx', 0.7), ('comctl32.dll!DefSubclassProc', 0.5), ('user32.dll!GetPropW', 0.5), ('user32.dll!CreateWindowExW', 0.5), ('ole32.dll!RegisterDragDrop', 0.4), ('explorerframe.dll!TaskbarList::SetOverlayIcon', 0.4), ('win32u.dll!NtUserRedrawWindow', 0.3), ('ntdll.dll!RtlFreeHeap', 0.3), ('user32.dll!PeekMessageW', 0.3), ('user32.dll!SetWindowLongW', 0.3), ('dwmapi.dll!DwmEnableBlurBehindWindow', 0.1), ('explorerframe.dll!TaskbarList::AddTab', 0.1), ('shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll', 0.1), ('user32.dll!SendMessageW', 0.1)]
+   pictures and other DXGI events: [('Profile/win:Start', 9), ('Profile/win:Stop', 9), ('Adapter/win:Start', 3), ('JournalEntry/win:Info', 3), ('Factory/win:Info', 2), ('Factory/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Start', 2), ('Output/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Stop', 2), ('IDXGIOutput_GetDesc/win:Start', 2), ('IDXGIOutput_GetDesc/win:Stop', 2), ('Output/win:Stop', 2)]
+   presentations at: [77.0, 148.0]
+ 114.9 debugging tools: ['C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\dbghelp.dll']
+   114 samples and 392 waits of the main thread, 114 and 392 of them with calls; 67 libraries
+ 115.5 new-4 main thread 2372 events: [(14.9, 'run_started'), (26.4, 'window_shown'), (27.6, 'warm_cache_loaded'), (29.3, 'warm_cache_applied'), (29.3, 'event_loop_entered'), (47.0, 'core_opened'), (51.8, 'startup_queries_loaded'), (58.0, 'first_frame'), (69.2, 'warm_cache_frame'), (147.7, 'local_startup_loaded'), (150.0, 'core_ready'), (166.5, 'core_ready_frame')]
+   samples by what the app called (1 each millisecond):
+     46  kernel!
+     43  its own code
+      6  ntdll.dll!LdrInitializeThunk
+      6  ntdll.dll!RtlAllocateHeap
+      2  user32.dll!DefWindowProcW
+      1  kernelbase.dll!CreateFileW
+      1  ntdll.dll!RtlReAllocateHeap
+      1  ntdll.dll!RtlFreeHeap
+      1  win32u.dll!NtUserGetSystemMenu
+      1  comctl32.dll!DefSubclassProc
+      1  combase.dll!CoCreateInstance
+      1  uiautomationcore.dll!UiaLookupId
+      1  win32u.dll!NtUserSetWindowPos
+      1  dxgi.dll!CDXGISwapChain::[IDXGISwapChain4]::Present1
+      1  user32.dll!ToUnicodeEx
+      1  shell32.dll!Shell_NotifyIconW
+      0 ms  6 ntdll.dll!LdrInitializeThunk  |  2 kernel!
+     10 ms  7 kernel!  |  1 kernelbase.dll!CreateFileW
+     20 ms  7 kernel!  |  2 its own code  |  1 ntdll.dll!RtlAllocateHeap
+     30 ms  6 kernel!  |  2 ntdll.dll!RtlAllocateHeap  |  2 its own code
+     40 ms  6 its own code  |  3 ntdll.dll!RtlAllocateHeap  |  1 ntdll.dll!RtlReAllocateHeap
+     50 ms  9 its own code  |  1 kernel!
+     60 ms  8 its own code  |  1 ntdll.dll!RtlFreeHeap  |  1 win32u.dll!NtUserGetSystemMenu
+     70 ms  4 kernel!  |  1 comctl32.dll!DefSubclassProc  |  1 combase.dll!CoCreateInstance
+     80 ms  2 kernel!  |  1 uiautomationcore.dll!UiaLookupId  |  1 win32u.dll!NtUserSetWindowPos  |  1 its own code  |  1 dxgi.dll!CDXGISwapChain::[IDXGISwapChain4]::Present1
+     90 ms  4 kernel!
+    100 ms  2 kernel!
+    110 ms  2 kernel!  |  2 user32.dll!DefWindowProcW
+    120 ms  1 kernel!  |  1 user32.dll!ToUnicodeEx  |  1 its own code
+    130 ms  3 kernel!  |  2 its own code  |  1 shell32.dll!Shell_NotifyIconW
+    140 ms  2 its own code  |  1 kernel!
+    150 ms  5 its own code  |  2 kernel!
+    160 ms  5 its own code  |  2 kernel!
+   waits of the main thread from 0.3 ms on: ends at ms, how long, what the app called (from where), the innermost calls
+       1.2    0.9  ntdll.dll!RtlUserThreadStart ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by python.exe (9812) 6112 1.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+       6.7    1.0  ntdll.dll!LdrInitializeThunk ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (1500) 1612 6.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      18.3    2.7  kernelbase.dll!WaitOnAddress (+1f957a2)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (1500) 1984 18.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      71.4    0.4  ole32.dll!RegisterDragDrop (+8c62b32)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (1500) 7420 71.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      80.6    3.3  kernelbase.dll!WaitForSingleObjectEx (+82abf81)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (1500) 7420 80.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      81.7    0.4  dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd (+782e208)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (1500) 7952 81.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      84.9    1.7  uiautomationcore.dll!UiaLookupId (+781197f)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (1500) 10016 84.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      93.8    0.4  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 5816 93.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      94.3    0.3  win32u.dll!NtUserShowWindow (+8c570c0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 94.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      94.7    0.3  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 94.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      96.0    0.4  win32u.dll!NtUserShowWindow (+8c570c0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 96.0: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      96.7    0.7  win32u.dll!NtUserShowWindow (+8c570c0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 96.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      97.2    0.4  win32u.dll!NtUserRedrawWindow (+8c6a46a)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 97.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      97.8    0.5  win32u.dll!NtUserShowWindow (+8c570c0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 97.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      98.3    0.4  win32u.dll!NtUserShowWindow (+8c570c0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by sihost.exe (7516) 5636 98.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     103.4    0.5  user32.dll!DefWindowProcW (+8c63e26)  <- kernel! < kernel! < kernel! < kernel! < kernel! < msctf.dll!ShellHandwriting::HandwritingClient::InitializeDelegation < msctf.dll!ShellHandwriting::HandwritingClient::Create
+           ended by explorer.exe (5960) 8136 102.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     108.0    2.2  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 105.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     109.9    0.6  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 109.2: kernel! < kernel! < kernel! < kernel! < kernel!
+     111.3    0.3  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 110.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     112.4    0.6  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 9828 111.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     135.9    0.6  kernel! ()  <- kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 132.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < win32u.dll!NtUserGetIconInfo
+     143.7    4.7  shell32.dll!Shell_NotifyIconW (+7975e30)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 143.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     146.3    2.4  win32u.dll!NtUserMsgWaitForMultipleObjectsEx (+8c6a08b)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by provjobd.exe2162088388 (7724) 8088 146.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     152.6    0.6  shell32.dll!Shell_NotifyIconW (+7976290)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 152.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     156.3    0.4  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 152.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+   all waits by call, ms: [('kernel!', 9.3), ('user32.dll!DefWindowProcW', 7.4), ('shell32.dll!Shell_NotifyIconW', 5.3), ('kernelbase.dll!WaitForSingleObjectEx', 3.3), ('win32u.dll!NtUserShowWindow', 2.9), ('kernelbase.dll!WaitOnAddress', 2.7), ('win32u.dll!NtUserMsgWaitForMultipleObjectsEx', 2.6), ('uiautomationcore.dll!UiaLookupId', 2.0), ('user32.dll!GetAsyncKeyState', 1.9), ('ntdll.dll!LdrInitializeThunk', 1.2), ('user32.dll!CallWindowProcW', 1.1), ('user32.dll!GetPropW', 1.0), ('ntdll.dll!RtlUserThreadStart', 0.9), ('ole32.dll!RegisterDragDrop', 0.8), ('win32u.dll!NtUserRedrawWindow', 0.5), ('user32.dll!PeekMessageW', 0.5), ('user32.dll!ToUnicodeEx', 0.5), ('comctl32.dll!DefSubclassProc', 0.4), ('user32.dll!CreateWindowExW', 0.4), ('dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd', 0.4), ('explorerframe.dll!TaskbarList::SetOverlayIcon', 0.3), ('user32.dll!SetWindowLongW', 0.2), ('explorerframe.dll!TaskbarList::AddTab', 0.1), ('dwmapi.dll!DwmEnableBlurBehindWindow', 0.1), ('win32u.dll!NtUserGetSystemMenu', 0.1)]
+   pictures and other DXGI events: [('Profile/win:Start', 9), ('Profile/win:Stop', 9), ('Adapter/win:Start', 3), ('JournalEntry/win:Info', 3), ('Factory/win:Info', 2), ('Factory/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Start', 2), ('Output/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Stop', 2), ('IDXGIOutput_GetDesc/win:Start', 2), ('IDXGIOutput_GetDesc/win:Stop', 2), ('Output/win:Stop', 2)]
+   presentations at: [89.4, 136.7]
+ 119.0 debugging tools: ['C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\dbghelp.dll']
+   117 samples and 373 waits of the main thread, 117 and 373 of them with calls; 67 libraries
+ 119.5 new-5 main thread 9428 events: [(15.8, 'run_started'), (27.6, 'window_shown'), (28.8, 'warm_cache_loaded'), (30.4, 'warm_cache_applied'), (30.4, 'event_loop_entered'), (48.1, 'core_opened'), (52.3, 'startup_queries_loaded'), (57.4, 'first_frame'), (68.4, 'warm_cache_frame'), (140.7, 'local_startup_loaded'), (144.0, 'core_ready'), (159.3, 'core_ready_frame')]
+   samples by what the app called (1 each millisecond):
+     47  its own code
+     34  kernel!
+      8  ntdll.dll!LdrInitializeThunk
+      3  ole32.dll!RegisterDragDrop
+      2  user32.dll!CreateWindowExW
+      2  user32.dll!DefWindowProcW
+      2  shell32.dll!Shell_NotifyIconW
+      1  kernelbase.dll!LoadLibraryExW
+      1  shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll
+      1  windows.storage.dll!SHGetKnownFolderPath_Internal
+      1  kernelbase.dll!CreateDirectoryW
+      1  kernelbase.dll!GetFileInformationByHandle
+      1  user32.dll!CreateIcon
+      1  kernelbase.dll!GetTimeZoneInformationForYear
+      1  ntdll.dll!RtlAllocateHeap
+      1  kernel32.dll!GetProcessHeap
+      1  comctl32.dll!SetWindowSubclass
+      1  ole32.dll!OleInitialize
+      1  shell32.dll!CWindowPropStore::SetValue
+      1  combase.dll!CoCreateInstance
+      1  dxgi.dll!CDXGISwapChain::ResizeBuffers
+      1  d3d11.dll!CContext::TID3D11DeviceContext_Unmap_<1>
+      1  user32.dll!GetAsyncKeyState
+      1  user32.dll!ToUnicodeEx
+      1  win32u.dll!NtUserShowWindow
+      1  kernelbase.dll!GetEnvironmentVariableW
+      0 ms  7 ntdll.dll!LdrInitializeThunk  |  1 kernel!
+     10 ms  1 ntdll.dll!LdrInitializeThunk  |  1 kernelbase.dll!LoadLibraryExW  |  1 shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll  |  1 windows.storage.dll!SHGetKnownFolderPath_Internal  |  1 kernelbase.dll!CreateDirectoryW  |  1 kernelbase.dll!GetFileInformationByHandle
+     20 ms  6 kernel!  |  1 user32.dll!CreateWindowExW  |  1 user32.dll!CreateIcon  |  1 kernelbase.dll!GetTimeZoneInformationForYear  |  1 its own code
+     30 ms  6 its own code  |  2 kernel!  |  1 ntdll.dll!RtlAllocateHeap  |  1 kernel32.dll!GetProcessHeap
+     40 ms  9 its own code  |  1 kernel!
+     50 ms  9 its own code  |  1 kernel!
+     60 ms  7 its own code  |  1 comctl32.dll!SetWindowSubclass  |  1 ole32.dll!OleInitialize  |  1 ole32.dll!RegisterDragDrop
+     70 ms  2 ole32.dll!RegisterDragDrop  |  2 kernel!  |  1 shell32.dll!CWindowPropStore::SetValue  |  1 combase.dll!CoCreateInstance  |  1 user32.dll!DefWindowProcW
+     80 ms  5 kernel!  |  1 dxgi.dll!CDXGISwapChain::ResizeBuffers  |  1 its own code  |  1 d3d11.dll!CContext::TID3D11DeviceContext_Unmap_<1>
+     90 ms  3 kernel!
+    100 ms  1 kernel!  |  1 user32.dll!DefWindowProcW
+    110 ms  2 kernel!  |  1 user32.dll!GetAsyncKeyState  |  1 user32.dll!ToUnicodeEx  |  1 win32u.dll!NtUserShowWindow
+    120 ms  4 kernel!  |  3 its own code  |  1 user32.dll!CreateWindowExW
+    130 ms  1 shell32.dll!Shell_NotifyIconW
+    140 ms  4 kernel!  |  4 its own code  |  1 shell32.dll!Shell_NotifyIconW
+    150 ms  7 its own code  |  2 kernel!  |  1 kernelbase.dll!GetEnvironmentVariableW
+   waits of the main thread from 0.3 ms on: ends at ms, how long, what the app called (from where), the innermost calls
+       1.2    0.9  ntdll.dll!RtlUserThreadStart ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by python.exe (9812) 6112 1.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+       6.3    1.0  ntdll.dll!LdrInitializeThunk ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (6568) 6948 6.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      19.2    2.3  kernelbase.dll!WaitOnAddress (+1f957a2)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (6568) 1324 19.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      78.1    1.9  kernelbase.dll!WaitForSingleObjectEx (+82abf81)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (6568) 8276 78.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      81.3    0.8  uiautomationcore.dll!UiaLookupId (+781197f)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (6568) 4556 81.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      90.2    0.5  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by dwm.exe (7416) 7796 89.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      91.2    0.6  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ctfmon.exe (8884) 9116 90.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      91.7    0.4  win32u.dll!NtUserShowWindow (+8c570c0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by SearchHost.exe (8792) 8848 91.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      92.9    0.4  win32u.dll!NtUserShowWindow (+8c570c0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 92.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      93.3    0.4  win32u.dll!NtUserShowWindow (+8c570c0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ShellHost.exe (3864) 4600 93.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      93.7    0.4  win32u.dll!NtUserRedrawWindow (+8c6a46a)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 6500 93.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      94.2    0.3  win32u.dll!NtUserShowWindow (+8c570c0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 6500 94.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      94.6    0.4  win32u.dll!NtUserShowWindow (+8c570c0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by StartMenuExperienceHost.exe (8760) 8800 94.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     101.2    0.8  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 100.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     102.0    0.5  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by dwm.exe (7416) 528 101.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     103.7    0.3  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 5816 103.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     104.8    0.4  user32.dll!DefWindowProcW (+8c63e26)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 104.2: kernel! < kernel! < kernel! < kernel! < kernel!
+     106.5    0.9  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 105.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     110.1    0.4  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 109.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < win32u.dll!NtUserSetWindowPos
+     111.5    0.5  user32.dll!DefWindowProcW (+8c63e26)  <- kernel! < kernel! < kernel! < kernel! < kernel! < user32.dll!GetFocus < msctf.dll!CicBridge::AssociateFocus
+           ended by explorer.exe (5960) 572 110.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     118.7    0.6  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 117.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     124.8    0.7  explorerframe.dll!TaskbarList::SetOverlayIcon (+377a54d)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 124.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     128.9    0.5  win32u.dll!NtUserGetDC (+7a3c71b)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 128.9: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     136.3    5.1  shell32.dll!Shell_NotifyIconW (+7975e30)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 136.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     139.3    2.2  win32u.dll!NtUserMsgWaitForMultipleObjectsEx (+8c6a08b)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by dwm.exe (7416) 9296 139.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     145.5    0.4  shell32.dll!Shell_NotifyIconW (+7976290)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 145.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+   all waits by call, ms: [('user32.dll!DefWindowProcW', 8.2), ('kernel!', 7.6), ('shell32.dll!Shell_NotifyIconW', 5.5), ('win32u.dll!NtUserMsgWaitForMultipleObjectsEx', 2.9), ('kernelbase.dll!WaitOnAddress', 2.3), ('win32u.dll!NtUserShowWindow', 2.0), ('kernelbase.dll!WaitForSingleObjectEx', 1.9), ('ntdll.dll!LdrInitializeThunk', 1.4), ('uiautomationcore.dll!UiaLookupId', 1.1), ('user32.dll!CallWindowProcW', 1.0), ('ntdll.dll!RtlUserThreadStart', 0.9), ('user32.dll!CreateWindowExW', 0.8), ('user32.dll!GetPropW', 0.8), ('explorerframe.dll!TaskbarList::SetOverlayIcon', 0.7), ('ole32.dll!RegisterDragDrop', 0.5), ('win32u.dll!NtUserGetDC', 0.5), ('win32u.dll!NtUserRedrawWindow', 0.4), ('comctl32.dll!DefSubclassProc', 0.4), ('user32.dll!CreateIconIndirect', 0.4), ('user32.dll!SetWindowLongW', 0.3), ('explorerframe.dll!TaskbarList::AddTab', 0.2), ('user32.dll!PeekMessageW', 0.2), ('ntdll.dll!RtlAllocateHeap', 0.2), ('shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll', 0.1), ('dwmapi.dll!DwmEnableBlurBehindWindow', 0.1)]
+   pictures and other DXGI events: [('Profile/win:Start', 9), ('Profile/win:Stop', 9), ('Adapter/win:Start', 3), ('JournalEntry/win:Info', 3), ('Factory/win:Info', 2), ('Factory/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Start', 2), ('Output/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Stop', 2), ('IDXGIOutput_GetDesc/win:Start', 2), ('IDXGIOutput_GetDesc/win:Stop', 2), ('Output/win:Stop', 2)]
+   presentations at: [86.1, 127.1]
+ 123.4 debugging tools: ['C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\dbghelp.dll']
+   139 samples and 397 waits of the main thread, 139 and 397 of them with calls; 81 libraries
+ 124.0 main-5 main thread 4484 events: [(17.9, 'run_started'), (33.8, 'window_shown'), (36.7, 'event_loop_entered'), (42.4, 'warm_cache_loaded'), (56.6, 'first_frame'), (65.4, 'core_opened'), (69.5, 'startup_queries_loaded'), (119.2, 'warm_cache_applied'), (145.8, 'warm_cache_frame'), (146.9, 'local_startup_loaded'), (154.3, 'core_ready'), (173.6, 'core_ready_frame')]
+   samples by what the app called (1 each millisecond):
+     63  its own code
+     31  kernel!
+      9  ntdll.dll!LdrInitializeThunk
+      5  ntdll.dll!RtlAllocateHeap
+      4  d3d11.dll!D3D11CreateDevice
+      3  ole32.dll!RegisterDragDrop
+      3  user32.dll!DefWindowProcW
+      2  kernelbase.dll!ReadFile
+      2  user32.dll!CreateWindowExW
+      2  win32u.dll!NtUserMapVirtualKeyEx
+      2  ntdll.dll!RtlReAllocateHeap
+      1  shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll
+      1  windows.storage.dll!SHGetKnownFolderPath_Internal
+      1  kernelbase.dll!CreateFileW
+      1  user32.dll!CreateIcon
+      1  kernel32.dll!CreateThreadStub
+      1  shell32.dll!Shell_NotifyIconW
+      1  combase.dll!CoCreateInstance
+      1  win32u.dll!NtUserSetWindowPos
+      1  dxgi.dll!CreateDXGIFactory1
+      1  uiautomationcore.dll!UiaLookupId
+      1  dxgi.dll!CDXGISwapChain::ResizeBuffers
+      1  user32.dll!ToUnicodeEx
+      1  ntdll.dll!RtlFreeHeap
+      0 ms  5 ntdll.dll!LdrInitializeThunk  |  3 kernel!
+     10 ms  4 ntdll.dll!LdrInitializeThunk  |  2 kernel!  |  1 shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll  |  1 windows.storage.dll!SHGetKnownFolderPath_Internal  |  1 kernelbase.dll!CreateFileW  |  1 kernelbase.dll!ReadFile
+     20 ms  3 kernel!  |  2 ntdll.dll!RtlAllocateHeap  |  2 its own code  |  2 user32.dll!CreateWindowExW  |  1 kernelbase.dll!ReadFile
+     30 ms  5 its own code  |  1 user32.dll!CreateIcon  |  1 kernel!  |  1 ntdll.dll!RtlAllocateHeap  |  1 kernel32.dll!CreateThreadStub  |  1 shell32.dll!Shell_NotifyIconW
+     40 ms  4 its own code  |  1 kernel!
+     50 ms  6 its own code  |  2 ole32.dll!RegisterDragDrop  |  1 kernel!
+     60 ms  4 d3d11.dll!D3D11CreateDevice  |  3 kernel!  |  1 ole32.dll!RegisterDragDrop  |  1 combase.dll!CoCreateInstance  |  1 win32u.dll!NtUserSetWindowPos
+     70 ms  4 kernel!  |  1 dxgi.dll!CreateDXGIFactory1  |  1 uiautomationcore.dll!UiaLookupId  |  1 dxgi.dll!CDXGISwapChain::ResizeBuffers  |  1 its own code
+     80 ms  4 kernel!
+     90 ms  2 kernel!  |  1 user32.dll!DefWindowProcW
+    100 ms  3 kernel!  |  1 user32.dll!DefWindowProcW  |  1 win32u.dll!NtUserMapVirtualKeyEx
+    110 ms  3 kernel!  |  1 user32.dll!ToUnicodeEx  |  1 win32u.dll!NtUserMapVirtualKeyEx  |  1 user32.dll!DefWindowProcW  |  1 its own code
+    120 ms  7 its own code  |  1 ntdll.dll!RtlFreeHeap  |  1 ntdll.dll!RtlReAllocateHeap  |  1 kernel!
+    130 ms  10 its own code
+    140 ms  8 its own code  |  1 ntdll.dll!RtlReAllocateHeap
+    150 ms  6 its own code  |  2 ntdll.dll!RtlAllocateHeap
+    160 ms  10 its own code
+    170 ms  3 its own code
+   waits of the main thread from 0.3 ms on: ends at ms, how long, what the app called (from where), the innermost calls
+       1.2    0.9  ntdll.dll!RtlUserThreadStart ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by python.exe (9812) 6112 1.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+       7.8    1.1  ntdll.dll!LdrInitializeThunk ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (7292) 9192 7.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      45.2    5.5  shell32.dll!Shell_NotifyIconW (+8c19080)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 45.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      65.6    0.3  d3d11.dll!D3D11CreateDevice (+8ad8c22)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by svchost.exe ( 904) 1384 65.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      71.3    0.3  dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd (+8ad8d4d)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (7292) 5992 71.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      73.6    1.0  uiautomationcore.dll!UiaLookupId (+8ac2d1e)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (7292) 8828 73.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      81.1    0.5  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 80.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      81.9    0.3  win32u.dll!NtUserShowWindow (+9f1b1b0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ctfmon.exe (8884) 9116 81.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      82.5    0.3  win32u.dll!NtUserShowWindow (+9f1b1b0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 82.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      83.1    0.3  win32u.dll!NtUserShowWindow (+9f1b1b0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 83.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      83.6    0.4  win32u.dll!NtUserShowWindow (+9f1b1b0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ShellHost.exe (3864) 4600 83.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      84.0    0.4  win32u.dll!NtUserRedrawWindow (+9f2e1ea)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ShellHost.exe (3864) 4600 84.0: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      84.6    0.4  win32u.dll!NtUserShowWindow (+9f1b1b0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ctfmon.exe (8884) 9116 84.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      89.6    0.3  user32.dll!DefWindowProcW (+9f27ba6)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 5816 89.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      94.0    1.0  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ctfmon.exe (8884) 9116 92.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      96.6    2.5  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 1760 94.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     102.1    1.4  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 100.4: kernel! < kernel! < kernel! < kernel! < kernel!
+     107.0    0.6  kernel! (+9f1bda0)  <- kernel! < kernel! < kernel! < kernel! < flectar-mail.exe!+9f1bda0 < flectar-mail.exe!+9f23e5a < flectar-mail.exe!+9f25e85
+           ended by explorer.exe (5960) 572 106.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     156.9    0.6  shell32.dll!Shell_NotifyIconW (+8c194e0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 156.9: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+   all waits by call, ms: [('kernel!', 8.8), ('shell32.dll!Shell_NotifyIconW', 6.0), ('user32.dll!DefWindowProcW', 5.7), ('win32u.dll!NtUserShowWindow', 3.1), ('win32u.dll!NtUserMapVirtualKeyEx', 2.6), ('ntdll.dll!LdrInitializeThunk', 1.4), ('uiautomationcore.dll!UiaLookupId', 1.1), ('ntdll.dll!RtlUserThreadStart', 0.9), ('user32.dll!CallWindowProcW', 0.9), ('d3d11.dll!D3D11CreateDevice', 0.7), ('user32.dll!CreateWindowExW', 0.6), ('win32u.dll!NtUserRedrawWindow', 0.5), ('explorerframe.dll!TaskbarList::SetOverlayIcon', 0.4), ('comctl32.dll!DefSubclassProc', 0.3), ('user32.dll!GetPropW', 0.3), ('dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd', 0.3), ('ole32.dll!RegisterDragDrop', 0.3), ('user32.dll!GetAsyncKeyState', 0.3), ('user32.dll!ToUnicodeEx', 0.2), ('dwmapi.dll!DwmEnableBlurBehindWindow', 0.1), ('user32.dll!PeekMessageW', 0.1), ('user32.dll!GetKeyboardLayout', 0.1), ('explorerframe.dll!TaskbarList::AddTab', 0.1), ('shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll', 0.1), ('windows.storage.dll!SHGetKnownFolderPath_Internal', 0.1)]
+   pictures and other DXGI events: [('Profile/win:Start', 9), ('Profile/win:Stop', 9), ('Adapter/win:Start', 3), ('JournalEntry/win:Info', 3), ('Factory/win:Info', 2), ('Factory/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Start', 2), ('Output/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Stop', 2), ('IDXGIOutput_GetDesc/win:Start', 2), ('IDXGIOutput_GetDesc/win:Stop', 2), ('Output/win:Stop', 2)]
+   presentations at: [76.6, 149.3]
+ 127.5 debugging tools: ['C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\dbghelp.dll']
+   135 samples and 435 waits of the main thread, 135 and 435 of them with calls; 81 libraries
+ 128.1 main-6 main thread 5888 events: [(17.8, 'run_started'), (33.7, 'window_shown'), (36.7, 'event_loop_entered'), (43.5, 'warm_cache_loaded'), (55.4, 'first_frame'), (66.4, 'core_opened'), (70.5, 'startup_queries_loaded'), (118.6, 'warm_cache_applied'), (146.3, 'warm_cache_frame'), (147.4, 'local_startup_loaded'), (154.7, 'core_ready'), (173.2, 'core_ready_frame')]
+   samples by what the app called (1 each millisecond):
+     54  its own code
+     37  kernel!
+     10  ntdll.dll!LdrInitializeThunk
+      6  d3d11.dll!D3D11CreateDevice
+      3  ntdll.dll!RtlAllocateHeap
+      3  ntdll.dll!RtlFreeHeap
+      2  ole32.dll!RegisterDragDrop
+      2  user32.dll!ToUnicodeEx
+      2  win32u.dll!NtUserMapVirtualKeyEx
+      1  shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll
+      1  windows.storage.dll!SHGetKnownFolderPath_Internal
+      1  kernelbase.dll!ReadFile
+      1  user32.dll!CreateWindowExW
+      1  kernelbase.dll!RegOpenKeyExW
+      1  user32.dll!CreateIcon
+      1  user32.dll!CreateIconIndirect
+      1  kernelbase.dll!GetProcAddressForCaller
+      1  combase.dll!CoCreateInstance
+      1  user32.dll!SetWindowLongW
+      1  uiautomationcore.dll!UiaLookupId
+      1  dxgi.dll!CDXGISwapChain::[IDXGISwapChain4]::Present1
+      1  user32.dll!DefWindowProcW
+      1  kernelbase.dll!GetTimeZoneInformationForYear
+      1  ntdll.dll!RtlpWakeByAddress
+      1  win32u.dll!NtUserReleaseDC
+      0 ms  7 ntdll.dll!LdrInitializeThunk
+     10 ms  3 ntdll.dll!LdrInitializeThunk  |  3 its own code  |  2 kernel!  |  1 shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll  |  1 windows.storage.dll!SHGetKnownFolderPath_Internal
+     20 ms  5 kernel!  |  1 kernelbase.dll!ReadFile  |  1 ntdll.dll!RtlAllocateHeap  |  1 its own code  |  1 user32.dll!CreateWindowExW  |  1 kernelbase.dll!RegOpenKeyExW
+     30 ms  4 its own code  |  3 kernel!  |  1 user32.dll!CreateIcon  |  1 user32.dll!CreateIconIndirect
+     40 ms  4 its own code  |  2 kernel!
+     50 ms  4 its own code  |  3 kernel!  |  2 ole32.dll!RegisterDragDrop  |  1 kernelbase.dll!GetProcAddressForCaller
+     60 ms  6 d3d11.dll!D3D11CreateDevice  |  1 combase.dll!CoCreateInstance  |  1 user32.dll!SetWindowLongW  |  1 kernel!
+     70 ms  4 kernel!  |  2 its own code  |  1 uiautomationcore.dll!UiaLookupId  |  1 dxgi.dll!CDXGISwapChain::[IDXGISwapChain4]::Present1
+     80 ms  1 kernel!
+     90 ms  1 kernel!  |  1 user32.dll!DefWindowProcW
+    100 ms  2 kernel!  |  1 user32.dll!ToUnicodeEx
+    110 ms  3 kernel!  |  2 win32u.dll!NtUserMapVirtualKeyEx  |  1 user32.dll!ToUnicodeEx  |  1 its own code  |  1 ntdll.dll!RtlAllocateHeap
+    120 ms  5 its own code  |  4 kernel!  |  1 ntdll.dll!RtlAllocateHeap
+    130 ms  8 its own code  |  2 kernel!
+    140 ms  9 its own code  |  1 ntdll.dll!RtlFreeHeap
+    150 ms  4 its own code  |  3 kernel!  |  1 kernelbase.dll!GetTimeZoneInformationForYear  |  1 ntdll.dll!RtlpWakeByAddress  |  1 win32u.dll!NtUserReleaseDC
+    160 ms  7 its own code  |  1 ntdll.dll!RtlFreeHeap  |  1 kernel!
+    170 ms  2 its own code  |  1 ntdll.dll!RtlFreeHeap
+   waits of the main thread from 0.3 ms on: ends at ms, how long, what the app called (from where), the innermost calls
+       1.1    0.8  ntdll.dll!RtlUserThreadStart ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by python.exe (9812) 6112 1.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+       7.7    0.8  ntdll.dll!LdrInitializeThunk ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (9532) 9916 7.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      44.2    4.7  shell32.dll!Shell_NotifyIconW (+8c19080)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 44.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      64.5    0.3  d3d11.dll!D3D11CreateDevice (+8ad8c22)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by svchost.exe ( 904) 1384 64.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      70.5    0.3  dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd (+8ad8d4d)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (9532) 5340 70.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      73.0    1.2  uiautomationcore.dll!UiaLookupId (+8ac2d1e)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (9532) 852 72.9: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      80.6    0.4  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 5816 80.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      81.7    0.6  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by WindowsTerminal.exe (6052) 4084 81.0: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      82.5    0.4  win32u.dll!NtUserShowWindow (+9f1b1b0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by SearchHost.exe (8792) 8848 82.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      83.0    0.6  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by SearchHost.exe (8792) 8848 82.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      83.4    0.3  win32u.dll!NtUserShowWindow (+9f1b1b0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 83.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      84.0    0.3  win32u.dll!NtUserShowWindow (+9f1b1b0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 84.0: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      84.4    0.3  win32u.dll!NtUserRedrawWindow (+9f2e1ea)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by SearchHost.exe (8792) 8848 84.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      91.7    1.7  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 5816 90.0: kernel! < kernel! < kernel! < kernel! < kernel!
+      92.8    0.3  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 92.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      94.1    1.2  user32.dll!DefWindowProcW (+9f27ba6)  <- kernel! < kernel! < kernel! < kernel! < user32.dll!NtUserGetObjectInformation < msctf.dll!GetThreadDesktopName < msctf.dll!CAssemblyCacheFile::Open
+           ended by explorer.exe (5960) 996 92.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     108.6    0.6  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 107.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < win32u.dll!NtUserMessageCall
+     123.9    0.5  kernel! (+689d2c1)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 117.0: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     156.9    0.4  shell32.dll!Shell_NotifyIconW (+8c194e0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 156.9: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+   all waits by call, ms: [('kernel!', 7.3), ('user32.dll!DefWindowProcW', 5.4), ('shell32.dll!Shell_NotifyIconW', 5.2), ('win32u.dll!NtUserMapVirtualKeyEx', 3.4), ('win32u.dll!NtUserShowWindow', 2.7), ('uiautomationcore.dll!UiaLookupId', 1.4), ('ntdll.dll!LdrInitializeThunk', 1.2), ('d3d11.dll!D3D11CreateDevice', 0.9), ('ntdll.dll!RtlUserThreadStart', 0.8), ('user32.dll!CallWindowProcW', 0.8), ('user32.dll!CreateWindowExW', 0.6), ('user32.dll!GetAsyncKeyState', 0.5), ('comctl32.dll!DefSubclassProc', 0.5), ('user32.dll!PeekMessageW', 0.5), ('user32.dll!GetPropW', 0.5), ('ole32.dll!RegisterDragDrop', 0.4), ('win32u.dll!NtUserRedrawWindow', 0.4), ('user32.dll!ToUnicodeEx', 0.4), ('explorerframe.dll!TaskbarList::SetOverlayIcon', 0.4), ('dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd', 0.3), ('explorerframe.dll!TaskbarList::AddTab', 0.1), ('shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll', 0.1), ('user32.dll!SetWindowLongW', 0.1), ('user32.dll!SendMessageW', 0.1), ('dwmapi.dll!DwmEnableBlurBehindWindow', 0.1)]
+   pictures and other DXGI events: [('Profile/win:Start', 9), ('Profile/win:Stop', 9), ('Adapter/win:Start', 3), ('JournalEntry/win:Info', 3), ('Factory/win:Info', 2), ('Factory/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Start', 2), ('Output/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Stop', 2), ('IDXGIOutput_GetDesc/win:Start', 2), ('IDXGIOutput_GetDesc/win:Stop', 2), ('Output/win:Stop', 2)]
+   presentations at: [76.1, 150.2]
+ 131.7 debugging tools: ['C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\dbghelp.dll']
+   116 samples and 419 waits of the main thread, 116 and 419 of them with calls; 67 libraries
+ 132.3 new-6 main thread 4792 events: [(14.2, 'run_started'), (25.7, 'window_shown'), (26.9, 'warm_cache_loaded'), (28.4, 'warm_cache_applied'), (28.4, 'event_loop_entered'), (45.3, 'core_opened'), (49.4, 'startup_queries_loaded'), (54.9, 'first_frame'), (65.9, 'warm_cache_frame'), (139.6, 'local_startup_loaded'), (142.6, 'core_ready'), (159.4, 'core_ready_frame')]
+   samples by what the app called (1 each millisecond):
+     45  its own code
+     35  kernel!
+      9  ntdll.dll!LdrInitializeThunk
+      4  ntdll.dll!RtlAllocateHeap
+      2  ntdll.dll!RtlReAllocateHeap
+      2  win32u.dll!NtUserSetWindowPos
+      2  ole32.dll!RegisterDragDrop
+      2  user32.dll!DefWindowProcW
+      2  user32.dll!ToUnicodeEx
+      1  shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll
+      1  windows.storage.dll!SHGetKnownFolderPath_Internal
+      1  kernel32.dll!CreateThreadStub
+      1  user32.dll!CreateWindowExW
+      1  user32.dll!SetWindowsHookExW
+      1  user32.dll!CreateIcon
+      1  combase.dll!CoCreateInstance
+      1  dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd
+      1  uiautomationcore.dll!UiaLookupId
+      1  dxgi.dll!CDXGISwapChain::ResizeBuffers
+      1  win32u.dll!NtUserMapVirtualKeyEx
+      1  dxgi.dll!CDXGISwapChain::[IDXGISwapChain4]::Present1
+      1  shell32.dll!Shell_NotifyIconW
+      0 ms  8 ntdll.dll!LdrInitializeThunk
+     10 ms  2 kernel!  |  1 ntdll.dll!LdrInitializeThunk  |  1 shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll  |  1 windows.storage.dll!SHGetKnownFolderPath_Internal  |  1 kernel32.dll!CreateThreadStub  |  1 user32.dll!CreateWindowExW
+     20 ms  5 its own code  |  3 kernel!  |  1 user32.dll!SetWindowsHookExW  |  1 user32.dll!CreateIcon
+     30 ms  8 its own code  |  1 ntdll.dll!RtlAllocateHeap  |  1 kernel!
+     40 ms  7 its own code  |  1 ntdll.dll!RtlAllocateHeap  |  1 kernel!  |  1 ntdll.dll!RtlReAllocateHeap
+     50 ms  8 its own code  |  2 kernel!
+     60 ms  5 its own code  |  2 kernel!  |  2 ole32.dll!RegisterDragDrop  |  1 win32u.dll!NtUserSetWindowPos
+     70 ms  2 kernel!  |  1 combase.dll!CoCreateInstance  |  1 win32u.dll!NtUserSetWindowPos  |  1 dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd  |  1 uiautomationcore.dll!UiaLookupId  |  1 dxgi.dll!CDXGISwapChain::ResizeBuffers
+     80 ms  6 kernel!  |  1 its own code
+     90 ms  4 kernel!
+    100 ms  3 kernel!  |  2 user32.dll!DefWindowProcW  |  1 win32u.dll!NtUserMapVirtualKeyEx
+    110 ms  2 user32.dll!ToUnicodeEx  |  2 ntdll.dll!RtlAllocateHeap  |  2 kernel!
+    120 ms  2 kernel!  |  1 ntdll.dll!RtlReAllocateHeap  |  1 its own code  |  1 dxgi.dll!CDXGISwapChain::[IDXGISwapChain4]::Present1  |  1 shell32.dll!Shell_NotifyIconW
+    130 ms  1 kernel!
+    140 ms  4 its own code  |  2 kernel!
+    150 ms  6 its own code  |  2 kernel!
+   waits of the main thread from 0.3 ms on: ends at ms, how long, what the app called (from where), the innermost calls
+       1.2    0.9  ntdll.dll!RtlUserThreadStart ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by python.exe (9812) 6112 1.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+       6.2    0.9  ntdll.dll!LdrInitializeThunk ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (2944) 6576 6.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      17.4    2.3  kernelbase.dll!WaitOnAddress (+1f957a2)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (2944) 5480 17.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      70.6    0.4  shell32.dll!CWindowPropStore::SetValue (+37d73d5)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (2944) 9628 70.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      75.0    1.2  kernelbase.dll!WaitForSingleObjectEx (+82abf81)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (2944) 9628 75.0: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      78.5    0.9  uiautomationcore.dll!UiaLookupId (+781197f)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (2944) 1404 78.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      88.5    1.2  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ctfmon.exe (8884) 9116 87.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      89.0    0.3  win32u.dll!NtUserShowWindow (+8c570c0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by StartMenuExperienceHost.exe (8760) 8800 89.0: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      89.7    0.4  win32u.dll!NtUserRedrawWindow (+8c6a46a)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 89.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      90.1    0.3  win32u.dll!NtUserShowWindow (+8c570c0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 8644 90.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      92.1    0.3  user32.dll!DefWindowProcW (+8c63e26)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 92.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      92.7    0.3  user32.dll!DefWindowProcW (+8c63e26)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 92.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     101.6    0.3  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 5816 101.1: kernel! < kernel! < kernel! < kernel! < kernel!
+     102.1    0.3  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 5816 101.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     105.0    0.4  user32.dll!DefWindowProcW (+8c63e26)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ctfmon.exe (8884) 8612 104.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     110.4    0.5  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 109.8: kernel! < kernel! < kernel! < kernel! < kernel!
+     117.4    0.6  user32.dll!ToUnicodeEx (+8c5764e)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 116.9: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     124.2    0.7  explorerframe.dll!TaskbarList::SetOverlayIcon (+377a54d)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 124.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     128.8    0.6  user32.dll!CreateWindowExW (+7975a48)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 128.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     136.0    5.6  shell32.dll!Shell_NotifyIconW (+7975e30)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 136.0: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     136.8    0.7  win32u.dll!NtUserMsgWaitForMultipleObjectsEx (+8c6a08b)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 2752 136.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     137.5    0.6  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 2752 136.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     138.3    0.5  win32u.dll!NtUserMsgWaitForMultipleObjectsEx (+8c6a08b)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 138.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     144.6    0.4  shell32.dll!Shell_NotifyIconW (+7976290)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 144.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     148.3    0.4  kernel! (+8e40fb9)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (2944) 4740 146.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     152.5    0.6  kernel! (+7b024a1)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (2944) 4740 146.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+   all waits by call, ms: [('user32.dll!DefWindowProcW', 7.4), ('kernel!', 7.3), ('shell32.dll!Shell_NotifyIconW', 6.2), ('user32.dll!ToUnicodeEx', 4.3), ('kernelbase.dll!WaitOnAddress', 2.3), ('user32.dll!CreateWindowExW', 1.7), ('win32u.dll!NtUserShowWindow', 1.5), ('win32u.dll!NtUserMsgWaitForMultipleObjectsEx', 1.3), ('kernelbase.dll!WaitForSingleObjectEx', 1.2), ('uiautomationcore.dll!UiaLookupId', 1.2), ('ntdll.dll!LdrInitializeThunk', 1.1), ('user32.dll!CallWindowProcW', 1.1), ('ntdll.dll!RtlUserThreadStart', 0.9), ('explorerframe.dll!TaskbarList::SetOverlayIcon', 0.7), ('win32u.dll!NtUserRedrawWindow', 0.7), ('ole32.dll!RegisterDragDrop', 0.7), ('user32.dll!GetPropW', 0.6), ('shell32.dll!CWindowPropStore::SetValue', 0.5), ('comctl32.dll!DefSubclassProc', 0.5), ('user32.dll!PeekMessageW', 0.2), ('explorerframe.dll!TaskbarList::AddTab', 0.2), ('ntdll.dll!RtlAllocateHeap', 0.1), ('dwmapi.dll!DwmEnableBlurBehindWindow', 0.1), ('win32u.dll!NtUserSetWindowPos', 0.1), ('user32.dll!SetWindowLongW', 0.1)]
+   pictures and other DXGI events: [('Profile/win:Start', 9), ('Profile/win:Stop', 9), ('Adapter/win:Start', 3), ('JournalEntry/win:Info', 3), ('Factory/win:Info', 2), ('Factory/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Start', 2), ('Output/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Stop', 2), ('IDXGIOutput_GetDesc/win:Start', 2), ('IDXGIOutput_GetDesc/win:Stop', 2), ('Output/win:Stop', 2)]
+   presentations at: [83.0, 126.5]
+ 136.2 debugging tools: ['C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\dbghelp.dll']
+   115 samples and 350 waits of the main thread, 115 and 350 of them with calls; 67 libraries
+ 136.9 new-7 main thread 9300 events: [(15.5, 'run_started'), (26.9, 'window_shown'), (28.1, 'warm_cache_loaded'), (29.7, 'warm_cache_applied'), (29.7, 'event_loop_entered'), (46.0, 'core_opened'), (49.9, 'startup_queries_loaded'), (56.4, 'first_frame'), (67.2, 'warm_cache_frame'), (142.3, 'local_startup_loaded'), (144.9, 'core_ready'), (159.5, 'core_ready_frame')]
+   samples by what the app called (1 each millisecond):
+     54  its own code
+     29  kernel!
+      9  ntdll.dll!LdrInitializeThunk
+      3  ntdll.dll!RtlAllocateHeap
+      3  user32.dll!CreateWindowExW
+      2  ole32.dll!RegisterDragDrop
+      2  dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd
+      2  user32.dll!DefWindowProcW
+      2  user32.dll!ToUnicodeEx
+      2  ntdll.dll!RtlFreeHeap
+      1  shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll
+      1  windows.storage.dll!SHGetKnownFolderPath_Internal
+      1  kernelbase.dll!RegSetValueExW
+      1  ntdll.dll!RtlReAllocateHeap
+      1  combase.dll!CoCreateInstance
+      1  dxgi.dll!CDXGISwapChain::ResizeBuffers
+      1  shell32.dll!Shell_NotifyIconW
+      0 ms  8 ntdll.dll!LdrInitializeThunk  |  1 kernel!
+     10 ms  2 kernel!  |  1 ntdll.dll!LdrInitializeThunk  |  1 shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll  |  1 windows.storage.dll!SHGetKnownFolderPath_Internal  |  1 ntdll.dll!RtlAllocateHeap  |  1 kernelbase.dll!RegSetValueExW
+     20 ms  6 its own code  |  2 user32.dll!CreateWindowExW  |  1 kernel!  |  1 ntdll.dll!RtlAllocateHeap
+     30 ms  7 its own code  |  2 kernel!  |  1 ntdll.dll!RtlReAllocateHeap
+     40 ms  6 its own code  |  3 kernel!  |  1 ntdll.dll!RtlAllocateHeap
+     50 ms  9 its own code  |  1 kernel!
+     60 ms  6 its own code  |  2 ole32.dll!RegisterDragDrop  |  1 kernel!
+     70 ms  2 kernel!  |  2 dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd  |  1 combase.dll!CoCreateInstance
+     80 ms  4 its own code  |  3 kernel!  |  1 dxgi.dll!CDXGISwapChain::ResizeBuffers
+     90 ms  4 kernel!
+    100 ms  2 kernel!  |  2 user32.dll!DefWindowProcW
+    110 ms  3 kernel!  |  2 user32.dll!ToUnicodeEx
+    120 ms  3 its own code  |  3 kernel!
+    130 ms  1 shell32.dll!Shell_NotifyIconW
+    140 ms  6 its own code
+    150 ms  7 its own code  |  2 ntdll.dll!RtlFreeHeap  |  1 kernel!
+   waits of the main thread from 0.3 ms on: ends at ms, how long, what the app called (from where), the innermost calls
+       1.3    1.0  ntdll.dll!RtlUserThreadStart ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by python.exe (9812) 6112 1.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+       6.9    0.9  ntdll.dll!LdrInitializeThunk ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (5040) 1392 6.9: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      18.5    2.3  kernelbase.dll!WaitOnAddress (+1f957a2)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (5040) 8784 18.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      69.8    0.4  ole32.dll!RegisterDragDrop (+8c62b32)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (5040) 3612 69.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      72.1    0.4  shell32.dll!CWindowPropStore::SetValue (+37d73d5)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (5040) 3612 72.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      77.9    1.8  kernelbase.dll!WaitForSingleObjectEx (+82abf81)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (5040) 3612 77.9: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      81.3    0.9  uiautomationcore.dll!UiaLookupId (+781197f)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (5040) 10152 81.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      91.5    1.5  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 90.0: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      93.3    0.4  win32u.dll!NtUserRedrawWindow (+8c6a46a)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by StartMenuExperienceHost.exe (8760) 8800 93.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      93.7    0.3  win32u.dll!NtUserShowWindow (+8c570c0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 2428 93.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     101.6    0.9  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 100.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     103.8    0.6  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 1760 103.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     104.7    0.9  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 1760 103.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     110.2    0.4  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 109.6: kernel! < kernel! < kernel! < kernel! < kernel!
+     111.8    0.6  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 111.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     123.2    3.8  user32.dll!CallWindowProcW (+3194e)  <- kernel! < kernel! < kernel! < kernel! < kernel! < win32u.dll!NtUserGetProp < user32.dll!GetPropW
+           ended by ctfmon.exe (8884) 9116 119.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     129.6    0.4  user32.dll!CreateIconIndirect (+7a3c851)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 129.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < win32u.dll!NtUserSetCursorIconDataEx
+     135.6    4.3  shell32.dll!Shell_NotifyIconW (+7975e30)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 135.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     140.8    4.6  win32u.dll!NtUserMsgWaitForMultipleObjectsEx (+8c6a08b)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by Idle (   0) 0 140.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     146.2    0.4  shell32.dll!Shell_NotifyIconW (+7976290)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 146.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     158.8    8.6  kernelbase.dll!GetEnvironmentVariableW (+82c2fcf)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (5040) 9912 158.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+   all waits by call, ms: [('kernelbase.dll!GetEnvironmentVariableW', 8.6), ('kernel!', 7.3), ('user32.dll!DefWindowProcW', 5.4), ('win32u.dll!NtUserMsgWaitForMultipleObjectsEx', 5.1), ('shell32.dll!Shell_NotifyIconW', 4.8), ('user32.dll!CallWindowProcW', 4.2), ('kernelbase.dll!WaitOnAddress', 2.3), ('user32.dll!GetAsyncKeyState', 1.8), ('kernelbase.dll!WaitForSingleObjectEx', 1.8), ('win32u.dll!NtUserShowWindow', 1.5), ('uiautomationcore.dll!UiaLookupId', 1.2), ('ntdll.dll!LdrInitializeThunk', 1.1), ('ntdll.dll!RtlUserThreadStart', 1.0), ('ole32.dll!RegisterDragDrop', 1.0), ('user32.dll!CreateWindowExW', 0.8), ('win32u.dll!NtUserMapVirtualKeyEx', 0.8), ('win32u.dll!NtUserRedrawWindow', 0.5), ('shell32.dll!CWindowPropStore::SetValue', 0.5), ('user32.dll!CreateIconIndirect', 0.5), ('user32.dll!ToUnicodeEx', 0.4), ('user32.dll!GetPropW', 0.3), ('user32.dll!RegisterClassW', 0.3), ('ntdll.dll!RtlAllocateHeap', 0.3), ('explorerframe.dll!TaskbarList::AddTab', 0.3), ('explorerframe.dll!TaskbarList::SetOverlayIcon', 0.2)]
+   pictures and other DXGI events: [('Profile/win:Start', 9), ('Profile/win:Stop', 9), ('Adapter/win:Start', 3), ('JournalEntry/win:Info', 3), ('Factory/win:Info', 2), ('Factory/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Start', 2), ('Output/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Stop', 2), ('IDXGIOutput_GetDesc/win:Start', 2), ('IDXGIOutput_GetDesc/win:Stop', 2), ('Output/win:Stop', 2)]
+   presentations at: [86.1, 127.4]
+ 141.4 debugging tools: ['C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\dbghelp.dll']
+   142 samples and 392 waits of the main thread, 142 and 392 of them with calls; 81 libraries
+ 142.0 main-7 main thread 6200 events: [(18.3, 'run_started'), (34.2, 'window_shown'), (37.0, 'event_loop_entered'), (42.8, 'warm_cache_loaded'), (58.9, 'first_frame'), (68.0, 'core_opened'), (71.7, 'startup_queries_loaded'), (120.8, 'warm_cache_applied'), (148.7, 'warm_cache_frame'), (149.8, 'local_startup_loaded'), (157.9, 'core_ready'), (177.3, 'core_ready_frame')]
+   samples by what the app called (1 each millisecond):
+     55  its own code
+     35  kernel!
+     11  ntdll.dll!LdrInitializeThunk
+      7  ntdll.dll!RtlAllocateHeap
+      6  d3d11.dll!D3D11CreateDevice
+      3  ole32.dll!RegisterDragDrop
+      3  user32.dll!DefWindowProcW
+      2  kernelbase.dll!ReadFile
+      2  user32.dll!ToUnicodeEx
+      2  ntdll.dll!RtlFreeHeap
+      1  ntdll.dll!RtlUserThreadStart
+      1  shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll
+      1  windows.storage.dll!SHGetKnownFolderPath_Internal
+      1  kernelbase.dll!CreateDirectoryW
+      1  ntdll.dll!RtlSizeHeap
+      1  user32.dll!CreateIcon
+      1  user32.dll!CreateWindowExW
+      1  shell32.dll!Shell_NotifyIconW
+      1  uxtheme.dll!SetWindowTheme
+      1  combase.dll!CoCreateInstance
+      1  win32u.dll!NtUserSetWindowPos
+      1  dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd
+      1  uiautomationcore.dll!UiaLookupId
+      1  d3d11.dll!CDevice::CreateTexture2D
+      1  win32u.dll!NtUserMapVirtualKeyEx
+      1  user32.dll!CreateIconIndirect
+      0 ms  6 ntdll.dll!LdrInitializeThunk  |  2 kernel!  |  1 ntdll.dll!RtlUserThreadStart
+     10 ms  5 ntdll.dll!LdrInitializeThunk  |  1 shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll  |  1 windows.storage.dll!SHGetKnownFolderPath_Internal  |  1 kernelbase.dll!CreateDirectoryW  |  1 kernel!  |  1 kernelbase.dll!ReadFile
+     20 ms  3 its own code  |  2 kernel!  |  2 ntdll.dll!RtlAllocateHeap  |  1 kernelbase.dll!ReadFile  |  1 ntdll.dll!RtlSizeHeap
+     30 ms  6 kernel!  |  1 user32.dll!CreateIcon  |  1 user32.dll!CreateWindowExW  |  1 its own code  |  1 shell32.dll!Shell_NotifyIconW
+     40 ms  4 its own code
+     50 ms  7 its own code  |  1 uxtheme.dll!SetWindowTheme  |  1 ole32.dll!RegisterDragDrop
+     60 ms  4 d3d11.dll!D3D11CreateDevice  |  2 ole32.dll!RegisterDragDrop  |  2 kernel!  |  1 combase.dll!CoCreateInstance  |  1 win32u.dll!NtUserSetWindowPos
+     70 ms  3 kernel!  |  2 d3d11.dll!D3D11CreateDevice  |  1 dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd  |  1 uiautomationcore.dll!UiaLookupId  |  1 d3d11.dll!CDevice::CreateTexture2D
+     80 ms  2 kernel!
+     90 ms  2 kernel!  |  1 user32.dll!DefWindowProcW
+    100 ms  5 kernel!  |  2 user32.dll!DefWindowProcW  |  1 user32.dll!ToUnicodeEx
+    110 ms  4 kernel!  |  1 win32u.dll!NtUserMapVirtualKeyEx  |  1 user32.dll!ToUnicodeEx  |  1 its own code  |  1 ntdll.dll!RtlAllocateHeap
+    120 ms  5 its own code  |  3 ntdll.dll!RtlAllocateHeap  |  1 kernel!
+    130 ms  7 its own code  |  1 kernel!  |  1 ntdll.dll!RtlAllocateHeap
+    140 ms  8 its own code  |  1 ntdll.dll!RtlFreeHeap  |  1 kernel!
+    150 ms  5 its own code  |  2 kernel!  |  1 user32.dll!CreateIconIndirect
+    160 ms  9 its own code  |  1 kernel!
+    170 ms  5 its own code  |  1 ntdll.dll!RtlFreeHeap
+   waits of the main thread from 0.3 ms on: ends at ms, how long, what the app called (from where), the innermost calls
+       1.3    0.9  ntdll.dll!RtlUserThreadStart ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by python.exe (9812) 6112 1.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+       8.0    0.4  ntdll.dll!LdrInitializeThunk ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (7800) 10004 8.0: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      45.4    5.6  shell32.dll!Shell_NotifyIconW (+8c19080)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 45.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      66.8    0.4  d3d11.dll!D3D11CreateDevice (+8ad8c22)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by svchost.exe ( 904) 1384 66.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      72.6    0.4  dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd (+8ad8d4d)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (7800) 6148 72.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      75.2    0.9  uiautomationcore.dll!UiaLookupId (+8ac2d1e)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (7800) 2572 75.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      83.2    1.0  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 82.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      84.7    0.6  win32u.dll!NtUserShowWindow (+9f1b1b0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 84.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      85.0    0.3  win32u.dll!NtUserShowWindow (+9f1b1b0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by sihost.exe (7516) 5636 85.0: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      85.4    0.3  win32u.dll!NtUserShowWindow (+9f1b1b0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ShellHost.exe (3864) 4600 85.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      86.0    0.3  win32u.dll!NtUserShowWindow (+9f1b1b0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 85.9: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      86.5    0.3  win32u.dll!NtUserRedrawWindow (+9f2e1ea)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 6500 86.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      90.1    1.8  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 5816 88.2: kernel! < kernel! < kernel! < kernel! < kernel!
+      91.2    0.4  user32.dll!DefWindowProcW (+9f27ba6)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 90.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      92.5    0.5  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 91.9: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      94.6    1.4  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 6700 93.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      96.0    0.5  user32.dll!DefWindowProcW (+9f27ba6)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 95.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      98.1    1.1  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 97.0: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     100.7    0.5  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ctfmon.exe (8884) 8612 100.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     121.5    0.6  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 5816 119.0: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     160.0    0.5  shell32.dll!Shell_NotifyIconW (+8c194e0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 160.0: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     174.0    0.7  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 160.0: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+   all waits by call, ms: [('kernel!', 10.1), ('shell32.dll!Shell_NotifyIconW', 6.1), ('user32.dll!DefWindowProcW', 5.6), ('win32u.dll!NtUserShowWindow', 3.1), ('user32.dll!PeekMessageW', 1.3), ('uiautomationcore.dll!UiaLookupId', 1.1), ('ntdll.dll!LdrInitializeThunk', 0.9), ('ntdll.dll!RtlUserThreadStart', 0.9), ('user32.dll!CallWindowProcW', 0.9), ('d3d11.dll!D3D11CreateDevice', 0.7), ('win32u.dll!NtUserRedrawWindow', 0.7), ('user32.dll!ToUnicodeEx', 0.7), ('user32.dll!CreateWindowExW', 0.6), ('win32u.dll!NtUserMapVirtualKeyEx', 0.6), ('dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd', 0.5), ('comctl32.dll!DefSubclassProc', 0.5), ('user32.dll!GetPropW', 0.5), ('user32.dll!GetAsyncKeyState', 0.4), ('ole32.dll!RegisterDragDrop', 0.3), ('powrprof.dll!PowerRegisterSuspendResumeNotification', 0.2), ('explorerframe.dll!TaskbarList::SetOverlayIcon', 0.2), ('user32.dll!PostMessageW', 0.1), ('dwmapi.dll!DwmEnableBlurBehindWindow', 0.1), ('shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll', 0.1), ('explorerframe.dll!TaskbarList::AddTab', 0.1)]
+   pictures and other DXGI events: [('Profile/win:Start', 9), ('Profile/win:Stop', 9), ('Adapter/win:Start', 3), ('JournalEntry/win:Info', 3), ('Factory/win:Info', 2), ('Factory/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Start', 2), ('Output/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Stop', 2), ('IDXGIOutput_GetDesc/win:Start', 2), ('IDXGIOutput_GetDesc/win:Stop', 2), ('Output/win:Stop', 2)]
+   presentations at: [78.2, 152.8]
+ 145.9 debugging tools: ['C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\dbghelp.dll']
+   137 samples and 366 waits of the main thread, 137 and 366 of them with calls; 81 libraries
+ 146.5 main-8 main thread 4560 events: [(18.8, 'run_started'), (34.9, 'window_shown'), (37.9, 'event_loop_entered'), (44.2, 'warm_cache_loaded'), (58.7, 'first_frame'), (70.4, 'core_opened'), (74.6, 'startup_queries_loaded'), (119.4, 'warm_cache_applied'), (146.0, 'warm_cache_frame'), (147.1, 'local_startup_loaded'), (154.4, 'core_ready'), (173.2, 'core_ready_frame')]
+   samples by what the app called (1 each millisecond):
+     67  its own code
+     23  kernel!
+     11  ntdll.dll!LdrInitializeThunk
+      7  d3d11.dll!D3D11CreateDevice
+      3  user32.dll!CreateWindowExW
+      3  user32.dll!DefWindowProcW
+      2  kernelbase.dll!CreateFileW
+      2  kernelbase.dll!GetTimeZoneInformationForYear
+      2  ole32.dll!RegisterDragDrop
+      2  dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd
+      2  user32.dll!ToUnicodeEx
+      1  ntdll.dll!RtlUserThreadStart
+      1  windows.storage.dll!SHGetKnownFolderPath_Internal
+      1  kernelbase.dll!ReadFile
+      1  kernelbase.dll!CloseHandle
+      1  user32.dll!CreateIcon
+      1  ntdll.dll!RtlFreeHeap
+      1  uxtheme.dll!SetWindowTheme
+      1  dwmapi.dll!DwmEnableBlurBehindWindow
+      1  combase.dll!CoCreateInstance
+      1  dxgi.dll!CDXGISwapChain::ResizeBuffers
+      1  win32u.dll!NtUserMapVirtualKeyEx
+      1  comctl32.dll!DefSubclassProc
+      1  shell32.dll!Shell_NotifyIconW
+      0 ms  6 ntdll.dll!LdrInitializeThunk  |  1 ntdll.dll!RtlUserThreadStart  |  1 kernel!
+     10 ms  5 ntdll.dll!LdrInitializeThunk  |  2 kernel!  |  2 kernelbase.dll!CreateFileW  |  1 windows.storage.dll!SHGetKnownFolderPath_Internal
+     20 ms  5 its own code  |  1 kernelbase.dll!ReadFile  |  1 user32.dll!CreateWindowExW  |  1 kernelbase.dll!CloseHandle
+     30 ms  4 its own code  |  2 kernel!  |  2 user32.dll!CreateWindowExW  |  1 user32.dll!CreateIcon  |  1 kernelbase.dll!GetTimeZoneInformationForYear
+     40 ms  5 its own code  |  1 kernel!
+     50 ms  7 its own code  |  1 ntdll.dll!RtlFreeHeap  |  1 uxtheme.dll!SetWindowTheme  |  1 kernel!
+     60 ms  4 d3d11.dll!D3D11CreateDevice  |  2 ole32.dll!RegisterDragDrop  |  1 dwmapi.dll!DwmEnableBlurBehindWindow  |  1 combase.dll!CoCreateInstance  |  1 kernel!
+     70 ms  3 d3d11.dll!D3D11CreateDevice  |  2 dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd  |  2 kernel!  |  1 dxgi.dll!CDXGISwapChain::ResizeBuffers  |  1 its own code
+     80 ms  3 kernel!
+     90 ms  1 user32.dll!DefWindowProcW  |  1 kernel!
+    100 ms  4 kernel!  |  2 user32.dll!DefWindowProcW  |  1 win32u.dll!NtUserMapVirtualKeyEx  |  1 user32.dll!ToUnicodeEx
+    110 ms  2 kernel!  |  2 its own code  |  1 user32.dll!ToUnicodeEx  |  1 comctl32.dll!DefSubclassProc
+    120 ms  8 its own code  |  1 kernel!
+    130 ms  10 its own code
+    140 ms  8 its own code  |  1 kernel!
+    150 ms  6 its own code  |  1 kernelbase.dll!GetTimeZoneInformationForYear  |  1 shell32.dll!Shell_NotifyIconW
+    160 ms  9 its own code  |  1 kernel!
+    170 ms  2 its own code
+   waits of the main thread from 0.3 ms on: ends at ms, how long, what the app called (from where), the innermost calls
+       1.5    1.2  ntdll.dll!RtlUserThreadStart ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by python.exe (9812) 6112 1.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+       8.2    1.1  ntdll.dll!LdrInitializeThunk ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (9492) 7852 8.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      45.2    4.6  shell32.dll!Shell_NotifyIconW (+8c19080)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 45.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      67.8    0.3  d3d11.dll!D3D11CreateDevice (+8ad8c22)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by svchost.exe ( 904) 1032 67.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      74.5    0.6  dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd (+8ad8d4d)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (9492) 7852 74.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      76.8    1.0  uiautomationcore.dll!UiaLookupId (+8ac2d1e)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (9492) 1780 76.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      84.6    0.3  win32u.dll!NtUserShowWindow (+9f1b1b0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by sihost.exe (7516) 5636 84.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      85.7    0.3  win32u.dll!NtUserShowWindow (+9f1b1b0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ShellHost.exe (3864) 4600 85.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      86.3    0.3  win32u.dll!NtUserShowWindow (+9f1b1b0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by WindowsTerminal.exe (6052) 4084 86.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      86.7    0.4  win32u.dll!NtUserRedrawWindow (+9f2e1ea)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 86.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      87.2    0.3  win32u.dll!NtUserShowWindow (+9f1b1b0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by WindowsTerminal.exe (6052) 4084 87.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      87.6    0.3  win32u.dll!NtUserShowWindow (+9f1b1b0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by WindowsTerminal.exe (6052) 4084 87.6: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      89.9    0.6  kernel! ()  <- kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 89.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      95.0    1.1  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 94.0: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      97.7    1.6  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 6700 95.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      98.4    0.3  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 6700 95.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     100.1    0.7  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 6700 95.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     100.8    0.3  user32.dll!DefWindowProcW (+9f27ba6)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 6700 95.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     101.9    0.9  user32.dll!DefWindowProcW (+9f27ba6)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 6700 95.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     122.8    0.6  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 117.9: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     157.0    0.4  shell32.dll!Shell_NotifyIconW (+8c194e0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 157.0: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+   all waits by call, ms: [('kernel!', 8.3), ('user32.dll!DefWindowProcW', 5.4), ('shell32.dll!Shell_NotifyIconW', 5.0), ('win32u.dll!NtUserShowWindow', 2.8), ('ntdll.dll!LdrInitializeThunk', 1.3), ('ntdll.dll!RtlUserThreadStart', 1.2), ('uiautomationcore.dll!UiaLookupId', 1.2), ('d3d11.dll!D3D11CreateDevice', 1.0), ('win32u.dll!NtUserMapVirtualKeyEx', 0.9), ('user32.dll!CallWindowProcW', 0.8), ('user32.dll!CreateWindowExW', 0.7), ('dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd', 0.6), ('win32u.dll!NtUserRedrawWindow', 0.5), ('user32.dll!ToUnicodeEx', 0.4), ('comctl32.dll!DefSubclassProc', 0.4), ('explorerframe.dll!TaskbarList::SetOverlayIcon', 0.4), ('ole32.dll!RegisterDragDrop', 0.4), ('user32.dll!GetPropW', 0.4), ('user32.dll!PeekMessageW', 0.3), ('explorerframe.dll!TaskbarList::AddTab', 0.2), ('dwmapi.dll!DwmEnableBlurBehindWindow', 0.2), ('windows.storage.dll!SHGetKnownFolderPath_Internal', 0.1), ('shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll', 0.1), ('dwrite.dll!DWriteFontFallback::MapCharacters', 0.1), ('win32u.dll!NtUserGetSystemMenu', 0.0)]
+   pictures and other DXGI events: [('Profile/win:Start', 9), ('Profile/win:Stop', 9), ('Adapter/win:Start', 3), ('JournalEntry/win:Info', 3), ('Factory/win:Info', 2), ('Factory/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Start', 2), ('Output/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Stop', 2), ('IDXGIOutput_GetDesc/win:Start', 2), ('IDXGIOutput_GetDesc/win:Stop', 2), ('Output/win:Stop', 2)]
+   presentations at: [79.9, 149.5]
+ 150.3 debugging tools: ['C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\dbghelp.dll']
+   121 samples and 352 waits of the main thread, 121 and 352 of them with calls; 67 libraries
+ 151.0 new-8 main thread 9948 events: [(14.3, 'run_started'), (26.0, 'window_shown'), (27.2, 'warm_cache_loaded'), (28.7, 'warm_cache_applied'), (28.7, 'event_loop_entered'), (46.3, 'core_opened'), (50.5, 'startup_queries_loaded'), (56.7, 'first_frame'), (67.9, 'warm_cache_frame'), (140.7, 'local_startup_loaded'), (143.1, 'core_ready'), (157.8, 'core_ready_frame')]
+   samples by what the app called (1 each millisecond):
+     47  its own code
+     38  kernel!
+      7  ntdll.dll!RtlAllocateHeap
+      6  ntdll.dll!LdrInitializeThunk
+      3  ntdll.dll!RtlFreeHeap
+      3  ole32.dll!RegisterDragDrop
+      2  dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd
+      1  shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll
+      1  ntdll.dll!RtlReAllocateHeap
+      1  kernelbase.dll!CreateNamedPipeW
+      1  kernelbase.dll!RegCreateKeyExW
+      1  user32.dll!CreateWindowExW
+      1  uxtheme.dll!SetWindowTheme
+      1  combase.dll!CoCreateInstance
+      1  uiautomationcore.dll!UiaLookupId
+      1  win32u.dll!NtUserSetWindowPos
+      1  win32u.dll!NtUserShowWindow
+      1  user32.dll!GetPropW
+      1  user32.dll!ToUnicodeEx
+      1  dxgi.dll!CDXGISwapChain::GetBuffer
+      1  shell32.dll!Shell_NotifyIconW
+      1  kernel32.dll!CreateThreadStub
+      0 ms  6 ntdll.dll!LdrInitializeThunk  |  2 kernel!
+     10 ms  3 kernel!  |  1 shell32.dll!_tailMerge_api_ms_win_shell_shellfolders_l1_1_0_dll  |  1 ntdll.dll!RtlReAllocateHeap  |  1 kernelbase.dll!CreateNamedPipeW  |  1 kernelbase.dll!RegCreateKeyExW  |  1 user32.dll!CreateWindowExW
+     20 ms  5 its own code  |  3 kernel!  |  2 ntdll.dll!RtlAllocateHeap
+     30 ms  6 its own code  |  2 kernel!  |  2 ntdll.dll!RtlAllocateHeap
+     40 ms  7 its own code  |  3 ntdll.dll!RtlAllocateHeap
+     50 ms  8 its own code  |  1 ntdll.dll!RtlFreeHeap  |  1 kernel!
+     60 ms  6 its own code  |  2 ole32.dll!RegisterDragDrop  |  1 ntdll.dll!RtlFreeHeap  |  1 uxtheme.dll!SetWindowTheme
+     70 ms  3 kernel!  |  2 dxgi.dll!CDXGIFactory::CreateSwapChainForHwnd  |  1 ole32.dll!RegisterDragDrop  |  1 combase.dll!CoCreateInstance  |  1 uiautomationcore.dll!UiaLookupId
+     80 ms  4 kernel!  |  1 win32u.dll!NtUserSetWindowPos  |  1 its own code  |  1 win32u.dll!NtUserShowWindow
+     90 ms  2 kernel!
+    100 ms  5 kernel!
+    110 ms  6 kernel!  |  1 user32.dll!GetPropW  |  1 user32.dll!ToUnicodeEx
+    120 ms  2 kernel!  |  2 its own code  |  1 dxgi.dll!CDXGISwapChain::GetBuffer  |  1 shell32.dll!Shell_NotifyIconW
+    130 ms  1 kernel!  |  1 its own code
+    140 ms  5 its own code  |  4 kernel!  |  1 kernel32.dll!CreateThreadStub
+    150 ms  6 its own code  |  1 ntdll.dll!RtlFreeHeap
+   waits of the main thread from 0.3 ms on: ends at ms, how long, what the app called (from where), the innermost calls
+       1.2    0.9  ntdll.dll!RtlUserThreadStart ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by python.exe (9812) 6112 1.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      17.6    2.3  kernelbase.dll!WaitOnAddress (+1f957a2)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (5432) 9368 17.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      70.5    0.4  ole32.dll!RegisterDragDrop (+8c62b32)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (5432) 4500 70.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      77.8    1.9  kernelbase.dll!WaitForSingleObjectEx (+82abf81)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (5432) 4500 77.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      81.3    0.9  uiautomationcore.dll!UiaLookupId (+781197f)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by flectar-mail.exe (5432) 4468 81.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      89.8    0.6  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 89.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      90.6    0.8  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 89.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      91.8    0.3  win32u.dll!NtUserShowWindow (+8c570c0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 5816 91.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      92.4    0.3  win32u.dll!NtUserRedrawWindow (+8c6a46a)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 92.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      93.0    0.5  win32u.dll!NtUserShowWindow (+8c570c0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ctfmon.exe (8884) 9116 93.0: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      93.4    0.4  win32u.dll!NtUserShowWindow (+8c570c0)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by WindowsTerminal.exe (6052) 4084 93.4: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+      95.2    0.3  user32.dll!DefWindowProcW (+8c63e26)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 95.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     100.6    0.9  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ctfmon.exe (8884) 8304 99.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     101.3    0.6  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ctfmon.exe (8884) 8304 99.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     102.4    0.8  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 996 101.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     105.6    0.6  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ctfmon.exe (8884) 8612 104.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     107.0    0.6  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 105.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     107.9    0.7  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 107.1: kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     109.2    0.4  user32.dll!DefWindowProcW (+8c63e26)  <- kernel! < kernel! < kernel! < kernel! < ntdll.dll!LdrpSnapModule < ntdll.dll!LdrpProcessWork < ntdll.dll!LdrpDrainWorkQueue
+           ended by ctfmon.exe (8884) 8612 108.3: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     111.8    0.5  kernel! ()  <- kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by ctfmon.exe (8884) 9116 111.2: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     133.8    4.3  shell32.dll!Shell_NotifyIconW (+7975e30)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 133.8: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     138.7    4.6  win32u.dll!NtUserMsgWaitForMultipleObjectsEx (+8c6a08b)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by Idle (   0) 0 138.7: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     139.5    0.8  win32u.dll!NtUserMsgWaitForMultipleObjectsEx (+8c6a08b)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by Idle (   0) 0 139.5: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+     144.9    0.4  shell32.dll!Shell_NotifyIconW (+7976290)  <- kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+           ended by explorer.exe (5960) 572 144.9: kernel! < kernel! < kernel! < kernel! < kernel! < kernel! < kernel!
+   all waits by call, ms: [('kernel!', 8.1), ('user32.dll!DefWindowProcW', 6.6), ('win32u.dll!NtUserMsgWaitForMultipleObjectsEx', 5.5), ('shell32.dll!Shell_NotifyIconW', 4.7), ('kernelbase.dll!WaitOnAddress', 2.3), ('win32u.dll!NtUserShowWindow', 2.1), ('kernelbase.dll!WaitForSingleObjectEx', 1.9), ('uiautomationcore.dll!UiaLookupId', 1.2), ('user32.dll!CallWindowProcW', 1.1), ('user32.dll!ToUnicodeEx', 1.1), ('ntdll.dll!RtlUserThreadStart', 0.9), ('ole32.dll!RegisterDragDrop', 0.8), ('user32.dll!GetPropW', 0.7), ('user32.dll!CreateWindowExW', 0.6), ('win32u.dll!NtUserSetWindowPos', 0.6), ('comctl32.dll!DefSubclassProc', 0.6), ('win32u.dll!NtUserRedrawWindow', 0.4), ('ntdll.dll!LdrInitializeThunk', 0.3), ('explorerframe.dll!TaskbarList::SetOverlayIcon', 0.3), ('shell32.dll!CWindowPropStore::SetValue', 0.2), ('win32u.dll!NtUserSetCursor', 0.1), ('user32.dll!SendMessageW', 0.1), ('explorerframe.dll!TaskbarList::AddTab', 0.1), ('dwmapi.dll!DwmEnableBlurBehindWindow', 0.1), ('windows.storage.dll!SHGetKnownFolderPath_Internal', 0.1)]
+   pictures and other DXGI events: [('Profile/win:Start', 9), ('Profile/win:Stop', 9), ('Adapter/win:Start', 3), ('JournalEntry/win:Info', 3), ('Factory/win:Info', 2), ('Factory/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Start', 2), ('Output/win:Start', 2), ('IDXGIAdapter_EnumOutputs/win:Stop', 2), ('IDXGIOutput_GetDesc/win:Start', 2), ('IDXGIOutput_GetDesc/win:Stop', 2), ('Output/win:Stop', 2)]
+   presentations at: [85.6, 127.0]
+== what went wrong: nothing
