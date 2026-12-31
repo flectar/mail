@@ -316,6 +316,10 @@ window manager reads as it shows it, and winit asks once more right after for on
 that doesn't. The window tells the size it probably gets, the part of its monitor
 that no panel covers, and keeps its own as the one it is restored to.
 
+`0026-windows-show-maximized.patch` lets the application show a hidden window
+maximized in one step on Windows. winit showed it at the size it is restored to
+first.
+
 `0022-x11-keep-whether-a-window-is-minimized.patch` keeps the answer to whether a
 window is minimized until the window manager changes the window's state. winit
 asked the X server each time and waited for its answer, and Slint asks for every
@@ -385,7 +389,7 @@ composition without marked text as well.
 Patch 0022 stays until winit keeps this answer itself. Patch 0023 goes with patch
 0060 of `patches/slint-winit`, and patch 0024 only saves time. Patch 0025 stays
 until winit makes a window maximized before it shows it; its size goes with patch
-0062 of `patches/slint-winit`.
+0062 of `patches/slint-winit`. Patch 0026 goes with patch 0063 there.
 
 When none is left, remove the vendored crate, this directory, the three
 manifest patches, the root workspace exclusion, the `.gitignore` and

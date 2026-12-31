@@ -1,0 +1,72 @@
+diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
+index 6d8ed7686f..2ebd343278 100644
+--- a/crates/i-slint-backend-winit/winitwindowadapter.rs
++++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
+@@ -733,6 +733,10 @@ pub struct WinitWindowAdapter {
+     /// frame when it is shown.
+     #[cfg(target_os = "windows")]
+     size_before_show: Cell<Option<winit::dpi::Size>>,
++    /// Whether the window opens maximized. winit would show one that is made so at once, without
++    /// a picture and before it has the place it is restored to.
++    #[cfg(target_os = "windows")]
++    opens_maximized: Cell<bool>,
+ 
+     /// Indicate whether we've ever received a resize event from winit after showing the window.
+     pending_resize_event_after_show: Cell<bool>,
+@@ -838,6 +842,8 @@ impl WinitWindowAdapter {
+             has_explicit_size: Default::default(),
+             #[cfg(target_os = "windows")]
+             size_before_show: Default::default(),
++            #[cfg(target_os = "windows")]
++            opens_maximized: Default::default(),
+             pending_resize_event_after_show: Default::default(),
+             place_before_hiding: Default::default(),
+             has_presentable_frame: Default::default(),
+@@ -1040,6 +1046,11 @@ impl WinitWindowAdapter {
+         //  a) need to compute the correct size based on the scale factor before it's shown on the screen (handled by set_visible)
+         //  b) need to create the accesskit adapter before it's shown on the screen, as required by accesskit.
+         let show_after_creation = std::mem::replace(&mut window_attributes.visible, false);
++        #[cfg(target_os = "windows")]
++        self.opens_maximized.set(
++            window_attributes.fullscreen.is_none()
++                && std::mem::take(&mut window_attributes.maximized),
++        );
+         let resizable = window_attributes.resizable;
+ 
+         let overriding_scale_factor = overriding_scale_factor();
+@@ -2402,6 +2413,23 @@ impl WinitWindowAdapter {
+                 );
+             }
+ 
++            // The first frame is drawn at the size the window gets when it is maximized, which is
++            // the work area for one that draws its own title bar. It stays hidden with the place
++            // it is restored to until then.
++            #[cfg(target_os = "windows")]
++            let opens_maximized =
++                self.opens_maximized.take() && winit_window.is_minimized() != Some(true);
++            #[cfg(target_os = "windows")]
++            if opens_maximized
++                && !winit_window.is_decorated()
++                && let Some(work) = win32_window(&winit_window).and_then(work_area)
++            {
++                self.resize_event(winit::dpi::PhysicalSize::new(
++                    (work.right - work.left) as u32,
++                    (work.bottom - work.top) as u32,
++                ))?;
++            }
++
+             // Pre-render the first frame before mapping the window to avoid a flash of
+             // uninitialized VRAM on X11 (no background_pixmap). Skipped on Wayland, where
+             // rendering before the initial configure makes the compositor mis-size the window.
+@@ -2439,6 +2467,11 @@ impl WinitWindowAdapter {
+                 }
+             }
+ 
++            #[cfg(target_os = "windows")]
++            if opens_maximized {
++                use winit::platform::windows::WindowExtWindows;
++                winit_window.show_maximized();
++            }
+             winit_window.set_visible(true);
+ 
+             // X11 and Windows discard what is drawn into a window that isn't mapped,
