@@ -1265,6 +1265,80 @@ impl DeferredImages {
     }
 }
 
+/// A picture whose size the message doesn't give, as a phone's mail writes it,
+/// pushes nothing away that is read below it.
+#[test]
+fn a_picture_that_gets_its_size_above_the_view_leaves_the_text_in_place() {
+    const PICTURE: f32 = 300.0;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(90, PICTURE as u32, image::Rgb([0, 180, 0]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let png = png.into_inner();
+    let lines = |name: &str| -> String { (0..60).map(|n| format!("{name} {n}<br>")).collect() };
+    let (before, after) = (lines("before"), lines("after"));
+    for html in [
+        // All of it is one paragraph, or the picture is a block of its own.
+        format!("{before}<img src='https://example.com/a.png'><br>{after}"),
+        format!(
+            "<p>{before}</p><img style='display:block' src='https://example.com/a.png'>\
+             <p>{after}</p>"
+        ),
+    ] {
+        // Where the line with `text` is in the document.
+        let line = |r: &GpuEmailRenderer, text: &str| {
+            let document = &r.email.as_ref().unwrap().document;
+            let found = r.unit_order.iter().find_map(|&id| {
+                let inline = super::text::inline(document, id)?;
+                let at = inline.text.find(text)?;
+                let mut lines = inline.layout.lines();
+                let line = lines.find(|line| line.text_range().contains(&at))?;
+                let y = line.metrics().block_min_coord / inline.layout.scale();
+                let node = document.get_node(id)?;
+                Some(node.absolute_position(0.0, 0.0).y + inline.block_offset + y)
+            });
+            found.unwrap()
+        };
+        let opened = |top: &str, above: f32| {
+            let (mut r, provider) = deferred(&html, 520, 1.0);
+            r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+            let top = line(&r, top) - above;
+            r.set_visible_region(top, 400.0);
+            r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+            (r, provider, top)
+        };
+        let arrives = |r: &mut GpuEmailRenderer, provider: &DeferredImages| {
+            let before = r.content_height;
+            provider.deliver("a.png", png.clone());
+            r.render_cpu_if_needed(520, 400, 1.0).unwrap().unwrap();
+            let grown = r.content_height - before;
+            assert!(grown > PICTURE / 2.0, "it had its size: {grown}");
+            grown
+        };
+
+        // It's above the view, and what shows stays.
+        let (mut r, provider, top) = opened("after 20", 7.0);
+        let grown = arrives(&mut r, &provider);
+        assert!((r.view_moved.get() - grown).abs() < 1.0, "{html}");
+        assert!((r.visible_region().0 - top - grown).abs() < 1.0, "{html}");
+        assert!((line(&r, "after 20") - r.visible_region().0 - 7.0).abs() < 1.0);
+
+        // It's in the view or below it, and what is before it stays.
+        for text in ["before 55", "before 10"] {
+            let (mut r, provider, top) = opened(text, 7.0);
+            arrives(&mut r, &provider);
+            assert_eq!(r.view_moved.get(), 0.0, "{html}");
+            assert_eq!(r.visible_region().0, top, "{html}");
+        }
+
+        // The start of a message stays at its start.
+        let (mut r, provider) = deferred(&html, 520, 1.0);
+        r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+        arrives(&mut r, &provider);
+        assert_eq!((r.view_moved.get(), r.visible_region().0), (0.0, 0.0));
+    }
+}
+
 #[test]
 fn image_updates_preserve_fixed_layout_and_invalidate_only_affected_tiles() {
     let provider = Arc::new(DeferredImages::default());
