@@ -57,6 +57,7 @@ pub(crate) struct LocalCalendarEvent {
     pub(crate) status: String,
     pub(crate) is_local: bool,
     pub(crate) editable: bool,
+    pub(crate) deletable: bool,
     /// An invitation the user may answer.
     pub(crate) answerable: bool,
     /// One that someone else cancelled, which the user may take out of its
@@ -131,11 +132,6 @@ impl LocalCalendarEvent {
             return Err(EventTimeError::EndBeforeStart);
         }
         Ok((starts_at, ends_at))
-    }
-
-    /// One of the user's own made here, which they can delete.
-    pub(crate) fn deletable(&self) -> bool {
-        self.is_local && self.editable
     }
 
     pub(crate) fn cancelled(&self) -> bool {
@@ -306,6 +302,28 @@ impl LocalCalendarState {
             Some(address) if namesakes => format!("{} · {address}", owner.name),
             _ => owner.name.clone(),
         })
+    }
+
+    /// Recheck the selected event after confirmation. Only an empty
+    /// recurrence id means the whole event, even if a sync changed the series.
+    pub(crate) fn deletion_target(
+        &self,
+        id: i32,
+        recurrence_id: &str,
+    ) -> Option<(&LocalCalendarEvent, Option<i64>)> {
+        let occurrence = if recurrence_id.is_empty() {
+            None
+        } else {
+            Some(recurrence_id.parse().ok()?)
+        };
+        let event = self.events.iter().find(|event| {
+            event.id == id
+                && match occurrence {
+                    Some(original) => event.deletable && event.recurrence_id == Some(original),
+                    None => event.deletable || event.removable,
+                }
+        })?;
+        Some((event, occurrence))
     }
 
     /// Take the events read in the background for `month` and `date`, unless
@@ -646,6 +664,19 @@ pub(crate) fn choose_editor_account(app: &AppWindow, account_id: i64) {
     form.set_most_reminders(if microsoft { 1 } else { 5 });
 }
 
+/// Whether the guests hear of a deletion, as the question before it shows it.
+pub(crate) fn notice_row(
+    notice: flectar_mail_core::models::CancellationNotice,
+) -> crate::CancellationNotice {
+    use flectar_mail_core::models::CancellationNotice as Core;
+    match notice {
+        Core::NoGuests => crate::CancellationNotice::NoGuests,
+        Core::Told => crate::CancellationNotice::Told,
+        Core::NotTold => crate::CancellationNotice::NotTold,
+        Core::MayBeTold => crate::CancellationNotice::MayBeTold,
+    }
+}
+
 pub(crate) fn core_calendar_event(event: CalendarEvent) -> LocalCalendarEvent {
     let start = if event.all_day {
         Utc.timestamp_millis_opt(event.starts_at)
@@ -709,6 +740,7 @@ pub(crate) fn core_calendar_event(event: CalendarEvent) -> LocalCalendarEvent {
         status: event.status.unwrap_or_default(),
         is_local: event.is_local,
         editable: event.editable,
+        deletable: event.deletable,
         answerable: event.answerable,
         removable: event.removable,
         private: event.private,
@@ -1236,7 +1268,7 @@ fn event_row(
         someone_elses: state.is_someone_elses(event.account_id) || in_shared_calendar,
         in_shared_calendar,
         removable: event.removable,
-        deletable: event.deletable(),
+        deletable: event.deletable,
         recurrence_id: event
             .recurrence_id
             .map(|original| original.to_string())
@@ -1833,6 +1865,7 @@ mod tests {
             status: String::new(),
             is_local: true,
             editable: true,
+            deletable: true,
             answerable: false,
             removable: false,
             private: false,
@@ -2560,6 +2593,24 @@ mod tests {
     }
 
     #[test]
+    fn deletion_checks_the_selected_occurrence_and_its_current_rights() {
+        let mut state = LocalCalendarState::new(date(8));
+        let mut first = event(42, 8, 600, 60, false);
+        first.is_local = false;
+        first.recurrence_id = Some(1000);
+        let mut second = first.clone();
+        second.recurrence_id = Some(2000);
+        state.events = vec![first, second];
+        assert_eq!(state.deletion_target(42, "2000").unwrap().1, Some(2000));
+        assert_eq!(state.deletion_target(42, "").unwrap().1, None);
+        state.events[1].deletable = false;
+        assert!(state.deletion_target(42, "2000").is_none());
+        assert!(state.deletion_target(42, "3000").is_none());
+        assert!(state.deletion_target(42, "invalid").is_none());
+        assert!(state.deletion_target(43, "").is_none());
+    }
+
+    #[test]
     fn synced_events_take_their_rights_from_the_core() {
         let mut event = CalendarEvent {
             id: 1,
@@ -2575,6 +2626,7 @@ mod tests {
             rsvp_status: None,
             is_local: false,
             editable: true,
+            deletable: true,
             calendar_id: Some(1),
             rrule: None,
             starts_at: 1_000,
@@ -2591,13 +2643,16 @@ mod tests {
         };
         let shown = core_calendar_event(event.clone());
         assert!(shown.editable && !shown.answerable && !shown.private);
-        assert!(!shown.deletable() && !shown.removable);
+        assert!(shown.deletable && !shown.removable);
         assert_eq!(shown.given_end, None);
         assert_eq!(shown.editor_end().date(), shown.date);
         // One occurrence of a series asks which events the change is for.
         event.rrule = Some("FREQ=WEEKLY".into());
         event.recurrence_id = Some(event.starts_at);
-        assert!(core_calendar_event(event.clone()).editable);
+        assert!(core_calendar_event(event.clone()).deletable);
+        event.deletable = false;
+        let restricted = core_calendar_event(event.clone());
+        assert!(restricted.editable && !restricted.deletable);
         event.editable = false;
         // The core says which invitations the user may answer, and which
         // cancelled events they may take out of their calendar.
@@ -2610,12 +2665,14 @@ mod tests {
         event.status = Some("CANCELLED".into());
         event.removable = true;
         let cancelled = core_calendar_event(event.clone());
-        assert!(!cancelled.editable && cancelled.removable && !cancelled.deletable());
+        assert!(!cancelled.editable && cancelled.removable && !cancelled.deletable);
         event.is_local = true;
         event.editable = true;
+        event.deletable = true;
+        event.removable = false;
         event.all_day = true;
         let local = core_calendar_event(event);
-        assert!(local.deletable());
+        assert!(local.deletable && !local.removable);
         assert_eq!(local.editor_end().date(), local.date);
     }
 

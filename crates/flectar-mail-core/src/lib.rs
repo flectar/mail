@@ -13876,6 +13876,10 @@ impl Core {
                 );
             event.removable = event_edit::removable(event, calendar);
             event.editable = event_edit::allowed(event, calendar, own.of(event), scheduling);
+            // A shared calendar may let us edit an appointment but only
+            // delete ones made here. Never offer Delete for an invitation.
+            event.deletable =
+                event.editable && !event.invited && event_edit::may_delete(event, calendar);
         }
         Ok(events)
     }
@@ -15298,8 +15302,79 @@ impl Core {
         Ok(server_schedules)
     }
 
+    /// Whether the guests of the event `event_id` hear that it is deleted (see
+    /// [`Self::delete_event`], without `notify`), for the question before it.
+    /// With `occurrence`, one date of a repeating event by its RECURRENCE-ID,
+    /// the question offers that date and every event of the series.
+    pub async fn cancellation_notice(
+        &self,
+        event_id: i64,
+        occurrence: Option<i64>,
+    ) -> Result<CancellationNotice> {
+        let (row, calendar, scheduling) = self.edit_context(event_id).await?;
+        let account_id = row.event.account_id;
+        let mut own = self
+            .db
+            .read(move |conn| repo::sender_identities::own_addresses(conn, account_id))
+            .await?;
+        if let (Some(calendar), Some(scheduling)) = (&calendar, &scheduling) {
+            event_edit::add_owner(&mut own, calendar, scheduling);
+        }
+        let own = event_edit::own_in(own, calendar.as_ref(), scheduling.as_ref());
+        // The deletion goes up alone, so an edit that still waits doesn't count.
+        let copy = row
+            .caldav_href
+            .as_ref()
+            .and(row.server_raw.as_ref().or(row.ical_raw.as_ref()))
+            .cloned()
+            .unwrap_or_else(|| caldav::push::build_put_body(&row, None));
+        let elsewhere = match &calendar {
+            Some(calendar) if calendar.kind == CalendarConnectionKind::Jmap => {
+                let connection_id = calendar.connection_id;
+                self.calendar_db
+                    .read(move |conn| {
+                        let Some(connection) = repo::jmap_calendars::get(conn, connection_id)?
+                        else {
+                            return Ok(false);
+                        };
+                        let events = repo::jmap_calendars::row_events(conn, &connection, event_id)?;
+                        Ok(!events.elsewhere.is_empty())
+                    })
+                    .await?
+            }
+            _ => false,
+        };
+        // As the series has the date, unless it was moved on its own.
+        let repeats = row.event.rrule.is_some();
+        let date = occurrence.filter(|_| repeats).map(|original| {
+            let length = row.event.ends_at.map(|end| end - row.event.starts_at);
+            let (starts_at, ends_at) =
+                calendar::edit::occurrence_read_on(&copy, &row.ical_uid, original, row.on_google)
+                    .map(|date| (date.starts_at_ms, date.ends_at_ms))
+                    .unwrap_or((original, length.map(|length| original + length)));
+            CalendarEvent {
+                starts_at,
+                ends_at,
+                rrule: None,
+                ..row.event.clone()
+            }
+        });
+        Ok(event_edit::cancellation_notice(
+            &row,
+            date.as_ref(),
+            &event_edit::ServerCopy {
+                ics: &copy,
+                elsewhere,
+            },
+            calendar.as_ref(),
+            scheduling.as_ref(),
+            &own,
+            now_ms(),
+        ))
+    }
+
     /// Delete an event that the user may delete (see
-    /// [`event_edit::check_deletion`]). The guests of a meeting made here hear
+    /// [`event_edit::check_deletion`]). The guests of a meeting we organize hear
     /// of its cancellation (METHOD:CANCEL) from its server, as the deletion
     /// goes up, when that schedules for the organizer: a CalDAV one of itself
     /// (RFC 6638 section 3.2.1.3), and a JMAP one as it's asked to, unless
@@ -15313,10 +15388,19 @@ impl Core {
         let (row, calendar, scheduling) = self.edit_context(event_id).await?;
         let ev = &row.event;
         event_edit::check_deletion(ev, calendar.as_ref())?;
-        let tell =
-            notify || (ev.is_local && !event_edit::is_over(ev, row.ical_raw.as_deref(), now_ms()));
-        let server_tells =
-            tell && event_edit::server_schedules(ev, calendar.as_ref(), scheduling.as_ref(), true);
+        // A meeting we organize can have been made on another device. Only
+        // an explicit request to notify may send a decline as a guest.
+        let server_tells = if notify {
+            event_edit::server_schedules(ev, calendar.as_ref(), scheduling.as_ref(), true)
+        } else {
+            event_edit::server_cancels(
+                ev,
+                calendar.as_ref(),
+                scheduling.as_ref(),
+                row.ical_raw.as_deref(),
+                now_ms(),
+            )
+        };
         if notify && ev.is_local && !ev.attendees.is_empty() {
             let account_id = ev.account_id;
             let (account, own) = self

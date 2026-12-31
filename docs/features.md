@@ -1244,17 +1244,21 @@ zone, its guests' details, its alarms and what other calendar apps keep in it
 stay as they were.
 Besides the events you make here, you can edit the appointments in CalDAV,
 JMAP and Google calendars you may write to, and the meetings you organize in
-your own CalDAV and JMAP calendars. Invitations from others, events in a
-calendar you can only read, meetings in a calendar someone shares with you, and
-cancelled events open without **Edit**. In other people's JMAP calendars, such
-as those of a [shared mailbox](#jmap-shared-mailboxes), that let you change
-every event, you can also edit the meetings they organize. When you change a
-meeting, your calendar server tells its guests if it sends invitations for you,
-and Flectar Mail mails an updated invitation to the guests it doesn't tell. In a
+your own CalDAV and JMAP calendars. You can also **Delete** these events,
+even when you created them on another device, if the calendar allows it.
+The deletion reaches your other devices when they sync. Invitations from
+others, events in a calendar you can only read, meetings in a calendar someone
+shares with you, and cancelled events open without **Edit** or **Delete**.
+So do events in Outlook and Exchange calendars that you made in another app.
+In other people's JMAP calendars, such as those of a
+[shared mailbox](#jmap-shared-mailboxes), that let you change every event, you
+can also edit or delete the meetings they organize. When you change a meeting,
+your calendar server tells its guests if it sends invitations for you, and
+Flectar Mail mails an updated invitation to the guests it doesn't tell. In a
 calendar shared with you without its owner's mail, only their server tells the
 guests, and a change it can't tell them of isn't saved. When you delete a
 meeting that isn't over, its guests hear of it from a calendar server that sends
-invitations for you.
+invitations for you. The question before it says if they will.
 The event editor includes a title, location, categories, an all-day switch,
 start and end date/time pickers, reminders and a formatted description.
 Separate categories with semicolons, or choose a suggestion from the selected

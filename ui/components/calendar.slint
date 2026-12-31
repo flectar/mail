@@ -9,6 +9,7 @@ import { CalendarFiles } from "../calendar-files.slint";
 import { CalendarSubscriptions } from "../calendar-subscriptions.slint";
 import { FloatingActionButton, IconButton, ToolbarIconButton } from "controls.slint";
 import { CalendarDetailsDialog } from "../dialogs/calendar-details-dialog.slint";
+import { CancellationNotice, EventDeletion } from "../event-deletion.slint";
 import { EventReminderChoice } from "../event-reminders.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
@@ -649,6 +650,10 @@ export component FunctionalCalendarView inherits Rectangle {
     private property <string> detail-my-answer: "";
     private property <bool> detail-repeats: false;
     private property <string> detail-recurrence-id: "";
+    // A series whose rule isn't read here. It shows once and is deleted whole.
+    private property <bool> detail-only-whole: root.detail-recurrence != "" && root.detail-recurrence-id == "";
+    // Whether the guests hear of the deletion the question is about.
+    private property <CancellationNotice> detail-notice;
     private property <bool> delete-confirmation-open: false;
     // The event details and the delete confirmation cover the whole view
     // above the navigation. The window dims around it while one is open.
@@ -1737,7 +1742,10 @@ export component FunctionalCalendarView inherits Rectangle {
             root.detail-open = false;
             root.edit-event(root.detail-event-id, root.detail-repeats ? root.detail-recurrence-id : "");
         }
-        delete-event => { root.delete-confirmation-open = true; }
+        delete-event => {
+            root.detail-notice = EventDeletion.notice(root.detail-event-id, root.detail-repeats ? root.detail-recurrence-id : "");
+            root.delete-confirmation-open = true;
+        }
         answer(response, whole) => {
             root.detail-my-answer = response == "accepted" ? "ACCEPTED" : response == "tentative" ? "TENTATIVE" : "DECLINED";
             root.answer-event(root.detail-event-id, response, whole ? "" : root.detail-recurrence-id);
@@ -1755,13 +1763,15 @@ export component FunctionalCalendarView inherits Rectangle {
         height: parent.height - root.end-cover;
         open <=> root.delete-confirmation-open;
         // One event of a repeating series goes alone, or with all the others.
-        title: root.detail-repeats ? @tr("Delete a repeating event?") : @tr("Delete this event?");
-        description: root.detail-repeats
+        title: root.detail-repeats || root.detail-only-whole ? @tr("Delete a repeating event?") : @tr("Delete this event?");
+        description: (root.detail-repeats
             ? @tr("Delete only this event, or every event in the series?")
             : root.detail-in-shared-calendar ? @tr("This event will be removed from the shared calendar.")
-            : @tr("This event will be removed from your calendar.");
+            : @tr("This event will be removed from your calendar."))
+            + (root.detail-notice == CancellationNotice.no-guests ? "" : "\n" + EventDeletion.words(root.detail-notice));
         detail: @tr("This action cannot be undone.");
-        confirm-label: root.detail-repeats ? @tr("Delete this event") : @tr("Delete event");
+        confirm-label: root.detail-repeats ? @tr("Delete this event")
+            : root.detail-only-whole ? @tr("Delete all events") : @tr("Delete event");
         alternative-label: root.detail-repeats ? @tr("Delete all events") : "";
         cancel-label: @tr("Keep event");
         icon: Icons.trash;

@@ -352,11 +352,15 @@ impl Scheduling {
     /// The server tells the organizer when `attendee` changes their answer
     /// in their own copy.
     pub fn answers_for(&self, attendee: &str) -> bool {
-        self.auto_schedule
-            && self
-                .addresses
-                .iter()
-                .any(|address| address.eq_ignore_ascii_case(attendee.trim()))
+        self.auto_schedule && self.knows(attendee)
+    }
+
+    /// `address` is one the server knows as the user's.
+    pub fn knows(&self, address: &str) -> bool {
+        let address = address.trim();
+        self.addresses
+            .iter()
+            .any(|own| own.eq_ignore_ascii_case(address))
     }
 }
 
