@@ -448,10 +448,38 @@ fn note_offer(
          VALUES (?1, ?2, ?3)
          ON CONFLICT (account_id) DO UPDATE SET
            base_url = excluded.base_url, remote_account_id = excluded.remote_account_id,
-           carried = NULL",
+           carried = NULL, gave_way_to = NULL",
         params![account_id, base_url, remote_account_id],
     )?;
     Ok(true)
+}
+
+/// Forgets which connection the account's calendars gave way to when its
+/// server now offers other ones: those of its account `remote_account_id` at
+/// `base_url`, which nobody compared with that connection's.
+pub fn offered_elsewhere(
+    conn: &Connection,
+    account_id: i64,
+    base_url: &str,
+    remote_account_id: &str,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE jmap_calendar_offers SET gave_way_to = NULL
+         WHERE account_id = ?1 AND (base_url <> ?2 OR remote_account_id <> ?3)",
+        params![account_id, base_url, remote_account_id],
+    )?;
+    Ok(())
+}
+
+/// Whether the account's calendars gave way to the CalDAV connection
+/// `caldav` (see [`note_gave_way_to`]).
+pub fn gave_way_to(conn: &Connection, account_id: i64, caldav: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM jmap_calendar_offers
+                        WHERE account_id = ?1 AND gave_way_to = ?2)",
+        [account_id, caldav],
+        |row| row.get(0),
+    )?)
 }
 
 /// Notes that the account's server offers the calendars of its account
@@ -772,6 +800,57 @@ pub fn withdraw(conn: &Connection, account_id: i64) -> Result<bool> {
         [account_id],
     )? > 0;
     Ok(give_way(conn, account_id)? || offered)
+}
+
+/// Whether the CalDAV connection `caldav` holds what the account's JMAP
+/// connection `jmap` syncs: every event of it, by UID, in calendars that show
+/// while the connection syncs. Invitations to the same meetings are in both by
+/// chance, so only events without guests tell, and a few of them don't. Neither
+/// does a JMAP connection whose events haven't all been listed yet, nor one
+/// with a change still to go up, which would never reach its server.
+pub fn events_all_in(conn: &Connection, jmap: &JmapConnection, caldav: i64) -> Result<bool> {
+    const ENOUGH: i64 = 5;
+    if jmap.event_state.is_none() || changes_wait(conn, jmap.id)? {
+        return Ok(false);
+    }
+    let (events, missing): (i64, i64) = conn.query_row(
+        "SELECT COUNT(*) FILTER (WHERE COALESCE(e.attendees_json, '[]') = '[]'),
+                COUNT(*) FILTER (WHERE e.ical_uid NOT IN (
+                  SELECT o.ical_uid FROM calendar_events o
+                  JOIN calendars k ON k.id = o.calendar_id AND k.enabled = 1
+                  JOIN calendar_connections n ON n.id = k.connection_id AND n.enabled = 1
+                  WHERE n.id = ?2 AND o.deleted = 0 AND o.caldav_href IS NOT NULL))
+         FROM calendar_events e JOIN calendars c ON c.id = e.calendar_id
+         WHERE c.connection_id = ?1 AND e.deleted = 0 AND e.caldav_href IS NOT NULL",
+        [jmap.id, caldav],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    Ok(events >= ENOUGH && missing == 0)
+}
+
+/// Whether a change made here to an event of the connection waits for its
+/// server: an edit, a deletion, an answer or what else is queued for it.
+fn changes_wait(conn: &Connection, connection_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (
+             SELECT 1 FROM calendar_events e JOIN calendars c ON c.id = e.calendar_id
+             WHERE c.connection_id = ?1
+               AND (e.dirty = 1 OR e.deleted = 1 OR e.id IN (
+                   SELECT json_extract(payload, '$.eventId') FROM pending_actions
+                   WHERE state IN ('pending', 'inflight'))))",
+        [connection_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Notes that the account's JMAP calendars give way to the CalDAV connection
+/// `caldav`, which stands for them until they sync again.
+pub fn note_gave_way_to(conn: &Connection, account_id: i64, caldav: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE jmap_calendar_offers SET gave_way_to = ?2 WHERE account_id = ?1",
+        [account_id, caldav],
+    )?;
+    Ok(())
 }
 
 /// Stops syncing the account's JMAP calendars while a CalDAV server on

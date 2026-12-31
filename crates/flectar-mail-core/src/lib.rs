@@ -15305,11 +15305,26 @@ impl Core {
         // archived invitation email resurrect the event. Purely local rows
         // go right away.
         if ev.calendar_id.is_some() {
+            // Its server cancels it as decided above, by which the
+            // cancellation was mailed or not: whatever it says of its
+            // scheduling meanwhile, one of the two tells the guests.
+            let account_id = ev.account_id;
             self.calendar_db
-                .write(move |conn| repo::calendar::mark_deleted(conn, event_id))
+                .write(move |conn| {
+                    let tx = conn.transaction()?;
+                    repo::calendar::mark_deleted(&tx, event_id)?;
+                    Self::queue_decided_cal_push(
+                        &tx,
+                        event_id,
+                        account_id,
+                        "cal_delete",
+                        server_tells,
+                    )?;
+                    tx.commit()?;
+                    Ok(())
+                })
                 .await?;
-            self.enqueue_cal_push(event_id, ev.account_id, "cal_delete", server_tells)
-                .await?;
+            self.nudge_cal(Some(account_id)).await;
         } else if ev.message_id.is_some() {
             self.calendar_db
                 .write(move |conn| repo::calendar::mark_deleted(conn, event_id))
@@ -15532,7 +15547,7 @@ impl Core {
             None => {
                 // A new connection waits, paused, until its password is saved.
                 connection.enabled = false;
-                let added = connection.clone();
+                let mut added = connection.clone();
                 let connection_id = self
                     .calendar_db
                     .write(move |conn| {
@@ -15563,6 +15578,7 @@ impl Core {
                         .await?;
                     return Err(error);
                 }
+                added.id = connection_id;
                 self.calendar_db
                     .write(move |conn| {
                         let tx = conn.transaction()?;
@@ -15963,12 +15979,12 @@ impl Core {
             let Some(offer) = repo::jmap_calendars::offer_of(conn, account_id)? else {
                 return Err(not_offered());
             };
-            let connections: Vec<_> = repo::caldav::account_connections(conn, account_id)?
-                .into_iter()
-                .filter(|connection| {
-                    jmap::calendars::syncs_the_same(connection, &offer.base_url, logins)
-                })
-                .collect();
+            let mut connections = Vec::new();
+            for connection in repo::caldav::account_connections(conn, account_id)? {
+                if jmap::calendars::syncs_the_same(conn, &connection, &offer.base_url, logins)? {
+                    connections.push(connection);
+                }
+            }
             if !connections.is_empty() {
                 Ok(Syncing::Caldav(offer, connections))
             } else if repo::jmap_calendars::of_account(conn, account_id)?.is_some() {
@@ -16199,12 +16215,21 @@ impl Core {
     }
 
     pub async fn list_calendar_connections(&self) -> Result<Vec<CalendarConnection>> {
-        let (mut connections, offers) = self
+        let (mut connections, offers, scheduled_for) = self
             .calendar_db
             .read(|conn| {
+                let connections = repo::caldav::list_connections(conn)?;
+                let mut scheduled_for = HashMap::new();
+                for connection in &connections {
+                    scheduled_for.insert(
+                        connection.id,
+                        jmap::calendars::scheduled_for(conn, connection.account_id, connection.id)?,
+                    );
+                }
                 Ok((
-                    repo::caldav::list_connections(conn)?,
+                    connections,
                     repo::jmap_calendars::offers(conn)?,
+                    scheduled_for,
                 ))
             })
             .await?;
@@ -16237,6 +16262,9 @@ impl Core {
                     connection.kind,
                     &connection.base_url,
                     &connection.username,
+                    scheduled_for
+                        .get(&connection.id)
+                        .map_or(&[][..], Vec::as_slice),
                     &offer.base_url,
                     logins,
                 );
@@ -16530,8 +16558,24 @@ impl Core {
         if !repo::caldav::account_has_connections(conn, account_id)? {
             return Ok(false);
         }
+        let server = tell && Self::server_schedules_in(conn, event_id, kind == "cal_delete")?;
+        Self::queue_decided_cal_push(conn, event_id, account_id, kind, server)
+    }
+
+    /// Queue the change just made to the event `event_id`, `kind`, as
+    /// [`Self::queue_cal_push`] does, its JMAP server to tell the meeting's
+    /// people of it when `server`, as was decided when it was made.
+    fn queue_decided_cal_push(
+        conn: &rusqlite::Connection,
+        event_id: i64,
+        account_id: i64,
+        kind: &str,
+        server: bool,
+    ) -> Result<bool> {
+        if !repo::caldav::account_has_connections(conn, account_id)? {
+            return Ok(false);
+        }
         let deletion = kind == "cal_delete";
-        let server = tell && Self::server_schedules_in(conn, event_id, deletion)?;
         let server_schedules =
             repo::calendar::note_server_schedules(conn, event_id, server, deletion)?;
         // Dirty guards the row against being clobbered by a pull that
@@ -31236,7 +31280,9 @@ mod invitation_tests {
                                 auto_schedule,
                                 addresses: vec!["me@test.dev".into()],
                             };
-                            repo::caldav::set_scheduling(conn, 5, &owner, now_ms())
+                            let connection = repo::caldav::get_connection(conn, 5)?.unwrap();
+                            repo::caldav::set_scheduling(conn, &connection, &owner, now_ms())?;
+                            Ok(())
                         })
                         .await
                         .unwrap();
@@ -31324,7 +31370,9 @@ mod invitation_tests {
                     auto_schedule: true,
                     addresses: vec!["me@test.dev".into()],
                 };
-                repo::caldav::set_scheduling(conn, 5, &owner, now_ms())
+                let connection = repo::caldav::get_connection(conn, 5)?.unwrap();
+                repo::caldav::set_scheduling(conn, &connection, &owner, now_ms())?;
+                Ok(())
             })
             .await
             .unwrap();
@@ -33401,6 +33449,46 @@ mod invitation_tests {
         let queued = queued_answers(&core).await;
         assert_eq!(queued.len(), 4);
         assert_eq!(queued[3].1.get("schedule"), None);
+    }
+
+    /// An event goes with the change that tells its server: one that can't be
+    /// queued leaves it as it was, rather than gone here and still there.
+    #[tokio::test]
+    async fn an_event_whose_deletion_cant_be_queued_stays() {
+        let (core, _temp, id) = invited().await;
+        let event = invitations(&core, id).await[0].id;
+        held_by(&core, event, CalendarConnectionKind::Jmap).await;
+        core.calendar_db
+            .write(|conn| {
+                conn.execute_batch(
+                    "CREATE TRIGGER no_deletion BEFORE INSERT ON pending_actions
+                     WHEN NEW.kind = 'cal_delete'
+                     BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let deleted = || async {
+            core.calendar_db
+                .read(move |conn| {
+                    Ok(conn.query_row(
+                        "SELECT deleted FROM calendar_events WHERE id = ?1",
+                        [event],
+                        |row| row.get::<_, bool>(0),
+                    )?)
+                })
+                .await
+                .unwrap()
+        };
+        core.delete_event(event, false).await.unwrap_err();
+        assert!(!deleted().await);
+        core.calendar_db
+            .write(|conn| Ok(conn.execute_batch("DROP TRIGGER no_deletion")?))
+            .await
+            .unwrap();
+        core.delete_event(event, false).await.unwrap();
+        assert!(deleted().await);
     }
 
     /// Has the organizer of `event` hear by mail that it is accepted, as
