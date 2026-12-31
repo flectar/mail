@@ -2413,10 +2413,15 @@ impl WinitWindowAdapter {
                 if is_mapped {
                     // This asks the X server, which wouldn't answer before the window manager is
                     // done.
-                    if self.pending_resize_event_after_show.take() {
-                        self.resize_event(winit_window.surface_size())?;
-                    }
                     use winit::platform::x11::WindowExtX11;
+                    // The window manager makes a maximized window larger as it shows it. Should
+                    // that be another size than this one, the window is drawn again.
+                    let maximized_size =
+                        winit_window.maximized_size().filter(|_| !winit_window.is_decorated());
+                    if self.pending_resize_event_after_show.take() || maximized_size.is_some() {
+                        let size = maximized_size.unwrap_or_else(|| winit_window.surface_size());
+                        self.resize_event(size)?;
+                    }
                     winit_window.set_background(self.ground());
                     winit_window.set_visible(true);
                 }

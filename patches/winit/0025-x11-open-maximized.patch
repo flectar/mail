@@ -1,0 +1,174 @@
+diff --git a/crates/winit/src/platform/x11.rs b/crates/winit/src/platform/x11.rs
+index 9df3d965a2..1cec0c6011 100644
+--- a/crates/winit/src/platform/x11.rs
++++ b/crates/winit/src/platform/x11.rs
+@@ -141,6 +141,10 @@ pub trait WindowExtX11 {
+     /// What the X server fills parts of the window with that nothing was drawn into yet, as
+     /// premultiplied ARGB, or `None` to leave there what was on the screen before.
+     fn set_background(&self, background: Option<u32>);
++
++    /// The size a window that is made maximized probably gets once it shows, as long as the
++    /// window manager puts no frame around it.
++    fn maximized_size(&self) -> Option<crate::dpi::PhysicalSize<u32>>;
+ }
+ 
+ impl WindowExtX11 for Window {
+@@ -149,6 +153,14 @@ impl WindowExtX11 for Window {
+             window.set_background(background);
+         }
+     }
++
++    fn maximized_size(&self) -> Option<crate::dpi::PhysicalSize<u32>> {
++        match &self.window {
++            crate::platform_impl::Window::X(window) => window.maximized_size(),
++            #[allow(unreachable_patterns)]
++            _ => None,
++        }
++    }
+ }
+ 
+ /// Connects to the X server that the event loop will use, if it will use one. A program with
+diff --git a/crates/winit/src/platform_impl/linux/x11/atoms.rs b/crates/winit/src/platform_impl/linux/x11/atoms.rs
+index c6d96c8fe0..faf12b4080 100644
+--- a/crates/winit/src/platform_impl/linux/x11/atoms.rs
++++ b/crates/winit/src/platform_impl/linux/x11/atoms.rs
+@@ -56,6 +56,7 @@ atom_manager! {
+     _NET_WM_STATE_MAXIMIZED_HORZ,
+     _NET_WM_STATE_MAXIMIZED_VERT,
+     _NET_WM_WINDOW_TYPE,
++    _NET_WORKAREA,
+ 
+     // Activation atoms.
+     _NET_STARTUP_INFO_BEGIN,
+diff --git a/crates/winit/src/platform_impl/linux/x11/util/geometry.rs b/crates/winit/src/platform_impl/linux/x11/util/geometry.rs
+index 63ec564730..335d20c388 100644
+--- a/crates/winit/src/platform_impl/linux/x11/util/geometry.rs
++++ b/crates/winit/src/platform_impl/linux/x11/util/geometry.rs
+@@ -18,6 +18,14 @@ impl AaRect {
+         AaRect { x, y, width, height }
+     }
+ 
++    /// The size of the part that both have, if there is one.
++    pub fn overlapping_size(&self, other: &Self) -> Option<(u32, u32)> {
++        let width = (self.x + self.width).min(other.x + other.width) - self.x.max(other.x);
++        let height = (self.y + self.height).min(other.y + other.height) - self.y.max(other.y);
++        let size = (width.try_into().ok()?, height.try_into().ok()?);
++        (size.0 > 0 && size.1 > 0).then_some(size)
++    }
++
+     pub fn contains_point(&self, x: i64, y: i64) -> bool {
+         x >= self.x && x <= self.x + self.width && y >= self.y && y <= self.y + self.height
+     }
+@@ -106,6 +114,21 @@ impl XConnection {
+         self.xcb_connection().get_geometry(window)?.reply().map_err(Into::into)
+     }
+ 
++    /// The part of the first desktop that no panel covers.
++    pub fn work_area(&self, root: xproto::Window) -> Option<AaRect> {
++        let areas: Vec<u32> = self
++            .get_property(
++                root,
++                self.atoms()[_NET_WORKAREA],
++                xproto::Atom::from(xproto::AtomEnum::CARDINAL),
++            )
++            .ok()?;
++        let &[x, y, width, height, ..] = &areas[..] else {
++            return None;
++        };
++        Some(AaRect::new((x as i32, y as i32), (width, height)))
++    }
++
+     fn get_frame_extents(&self, window: xproto::Window) -> Option<FrameExtents> {
+         let atoms = self.atoms();
+         let extents_atom = atoms[_NET_FRAME_EXTENTS];
+diff --git a/crates/winit/src/platform_impl/linux/x11/window.rs b/crates/winit/src/platform_impl/linux/x11/window.rs
+index c0ae673fe2..30ce8670de 100644
+--- a/crates/winit/src/platform_impl/linux/x11/window.rs
++++ b/crates/winit/src/platform_impl/linux/x11/window.rs
+@@ -2,6 +2,7 @@ use std::ffi::CString;
+ use std::mem::replace;
+ use std::os::raw::*;
+ use std::path::Path;
++use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::{Arc, Mutex, MutexGuard};
+ use std::{cmp, env};
+ 
+@@ -127,6 +128,10 @@ pub struct UnownedWindow {
+     pub shared_state: Mutex<SharedState>,
+     redraw_sender: WakeSender<WindowId>,
+     activation_sender: WakeSender<super::ActivationToken>,
++    /// The size it probably gets, when it was made maximized.
++    maximized_size: Option<(u32, u32)>, // never changes
++    /// Whether to ask for it to be maximized as it shows for the first time.
++    maximize_as_shown: AtomicBool,
+ }
+ 
+ macro_rules! leap {
+@@ -191,6 +196,10 @@ impl UnownedWindow {
+                 .unwrap_or_else(|| monitors.swap_remove(0))
+         };
+         let scale_factor = guessed_monitor.scale_factor();
++        let maximized_size = window_attrs
++            .maximized
++            .then(|| xconn.work_area(root)?.overlapping_size(&guessed_monitor.rect))
++            .flatten();
+ 
+         info!("Guessed window scale factor: {}", scale_factor);
+ 
+@@ -354,6 +363,8 @@ impl UnownedWindow {
+             shared_state: SharedState::new(guessed_monitor, &window_attrs),
+             redraw_sender: event_loop.redraw_sender.clone(),
+             activation_sender: event_loop.activation_sender.clone(),
++            maximized_size,
++            maximize_as_shown: AtomicBool::new(window_attrs.maximized && !window_attrs.visible),
+         };
+ 
+         // Title must be set before mapping. Some tiling window managers (i.e. i3) use the window
+@@ -419,6 +430,12 @@ impl UnownedWindow {
+                 flusher.ignore_error()
+             }
+ 
++            // A window manager reads this as the window shows, and leaves a request alone that
++            // comes before.
++            if window_attrs.maximized {
++                leap!(window.set_maximized_from_the_start()).ignore_error();
++            }
++
+             leap!(window.set_window_types(window_attrs.platform_specific.x11.x11_window_types))
+                 .ignore_error();
+ 
+@@ -1011,6 +1028,22 @@ impl UnownedWindow {
+         self.set_netwm(maximized.into(), (horz_atom, vert_atom, 0, 0))
+     }
+ 
++    fn set_maximized_from_the_start(&self) -> Result<VoidCookie<'_>, X11Error> {
++        let atoms = self.xconn.atoms();
++        self.xconn.change_property(
++            self.xwindow,
++            atoms[_NET_WM_STATE],
++            xproto::Atom::from(xproto::AtomEnum::ATOM),
++            xproto::PropMode::REPLACE,
++            &[atoms[_NET_WM_STATE_MAXIMIZED_HORZ], atoms[_NET_WM_STATE_MAXIMIZED_VERT]],
++        )
++    }
++
++    #[inline]
++    pub fn maximized_size(&self) -> Option<PhysicalSize<u32>> {
++        self.maximized_size.map(Into::into)
++    }
++
+     #[inline]
+     pub fn set_maximized(&self, maximized: bool) {
+         self.set_maximized_inner(maximized)
+@@ -1162,6 +1195,11 @@ impl UnownedWindow {
+                     &xproto::ConfigureWindowAux::new().stack_mode(xproto::StackMode::ABOVE),
+                 )
+                 .expect_then_ignore_error("Failed to call `xcb_configure_window`");
++            // For a window manager that doesn't read the property of a new window.
++            if self.maximize_as_shown.swap(false, Ordering::Relaxed) {
++                self.set_maximized_inner(true)
++                    .expect_then_ignore_error("Failed to change window maximization");
++            }
+             self.xconn.flush_requests().expect("Failed to call XMapRaised");
+             shared_state.visibility = Visibility::YesWait;
+         } else {

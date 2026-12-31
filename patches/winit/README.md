@@ -307,6 +307,13 @@ is shown before its first picture has what was on the screen before.
 `0024-x11-connect-early.patch` lets the application open the connection to the X
 server that the event loop takes later, while it waits for something else.
 
+`0025-x11-open-maximized.patch` lets a window that is made hidden and maximized
+show as that on X11. winit asked the window manager before the window was there,
+and it left that alone. The window now has the state as a property, which the
+window manager reads as it shows it, and winit asks once more right after for one
+that doesn't. The window tells the size it probably gets, the part of its monitor
+that no panel covers, and keeps its own as the one it is restored to.
+
 `0027-when-a-press-was-made.patch` passes on when the system says that a button or
 a finger went down or up, in milliseconds. X11 and Wayland send that time with the
 event, Windows has it with the message (`GetMessageTime`), and AppKit and UIKit
