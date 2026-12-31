@@ -15,6 +15,7 @@ use slint::{ComponentHandle, Rgb8Pixel, SharedString};
 use std::{cell::Cell, ops::ControlFlow, rc::Rc, time::Duration};
 
 #[path = "../src/form_focus.rs"]
+#[allow(dead_code)]
 mod form_focus;
 
 mod input_method {

@@ -218,6 +218,7 @@ mod mail_navigation;
 mod keyboard_keys;
 
 #[path = "../src/form_focus.rs"]
+#[allow(dead_code)]
 mod form_focus;
 #[path = "../src/input_method.rs"]
 #[allow(dead_code)]

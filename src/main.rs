@@ -10442,6 +10442,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         {
             renderer.release_paint_buffers();
         }
+        form_focus::let_go_of_closed();
         let core = idle_state
             .upgrade()
             .and_then(|state| state.try_borrow().ok()?.core.clone());
