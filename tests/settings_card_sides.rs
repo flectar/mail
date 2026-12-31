@@ -27,10 +27,13 @@ macro_rules! look {
                 import { LocalMailUi } from "../ui/local-mail.slint";
                 import { MotionSettings } from "../ui/design-system.slint";
                 import { SyncUi } from "../ui/device-sync.slint";
+                import { Diagnostics } from "../ui/diagnostics.slint";
                 import { AccountRow } from "../ui/models.slint";
                 import { AccountProxyRow, Network } from "../ui/network.slint";
+                import { WhatsNew } from "../ui/whats-new.slint";
                 export {
-                    AccountMailPreferences, AccountProxyRow, LocalMailUi, MotionSettings, Network, SyncUi
+                    AccountMailPreferences, AccountProxyRow, Diagnostics, LocalMailUi, MotionSettings,
+                    Network, SyncUi, WhatsNew
                 }
 
                 export component Page inherits Window {
@@ -461,6 +464,59 @@ fn two_buttons_go_one_under_the_other_where_a_phone_has_no_room() {
                 }
             }
             ui.hide().unwrap();
+        };
+    }
+    check!(windows);
+    check!(flectar);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn the_buttons_on_about_stay_inside_their_card_on_a_phone() {
+    let window = headless();
+    let mut wrong = Vec::new();
+    macro_rules! check {
+        ($look:ident) => {
+            for (font, width) in [(14.0, 390), (21.0, 390), (21.0, 280)] {
+                let ui = $look::Page::new().unwrap();
+                ui.global::<$look::Diagnostics>().set_offered(true);
+                ui.global::<$look::WhatsNew>().set_offered(true);
+                ui.set_tab("About".into());
+                ui.set_compact(true);
+                ui.show().unwrap();
+                WindowInner::from_pub(ui.window())
+                    .context()
+                    .set_platform_default_font_size(Some(LogicalLength::new(font)));
+                draw(&window, width, 3000);
+                let case = format!("{}, {font} px text, {width} wide", stringify!($look));
+                // The card's own text starts where its buttons may.
+                let start = sides(&ui, AccessibleRole::Text, "Credits").0;
+                let end = width as f32 - start;
+                let top = |label| {
+                    let button = shown(&ui, AccessibleRole::Button, label);
+                    button.map_to_window(button.geometry().origin).y
+                };
+                for label in ["What's new", "Copy diagnostics"] {
+                    let (left, right) = sides(&ui, AccessibleRole::Button, label);
+                    let height = shown(&ui, AccessibleRole::Button, label)
+                        .geometry()
+                        .height();
+                    if left < start - 0.5 || right > end + 0.5 || height < TOUCH_TARGET {
+                        wrong.push(format!(
+                            "{case}, {label} from {left} to {right}, {height} tall"
+                        ));
+                    }
+                }
+                let before = top("Copy diagnostics");
+                shown(&ui, AccessibleRole::Button, "Copy diagnostics")
+                    .accessible_action(&AccessibilityAction::Default);
+                draw(&window, width, 3000);
+                let after = top("Copied");
+                if before != after {
+                    wrong.push(format!("{case}, Copied moved from {before} to {after}"));
+                }
+                ui.hide().unwrap();
+            }
         };
     }
     check!(windows);

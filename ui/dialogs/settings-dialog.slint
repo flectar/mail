@@ -5617,8 +5617,9 @@ export component SettingsDialog inherits Rectangle {
                                     property <bool> beside: Diagnostics.offered && self.width + 8px + about-copy.width <= parent.width - 40px;
                                     x: (parent.width - self.width - (self.beside ? 8px + about-copy.width : 0px)) / 2;
                                     y: about-version.y + about-version.height + 14px;
-                                    width: max(112px, self.content-width);
-                                    height: root.compact ? LayoutMetrics.medium-control-height : LayoutMetrics.small-control-height;
+                                    width: root.compact ? min(parent.width - 40px, max(112px, self.content-width)) : max(112px, self.content-width);
+                                    height: root.compact ? max(LayoutMetrics.touch-target, self.label-height + 8px) : LayoutMetrics.small-control-height;
+                                    wrap-label: root.compact;
                                     visible: WhatsNew.offered;
                                     text: @tr("What's new");
                                     clicked => {
@@ -5626,12 +5627,16 @@ export component SettingsDialog inherits Rectangle {
                                         WhatsNew.open = true;
                                     }
                                 }
+                                copy-measure := Button { visible: false; width: self.content-width; text: @tr("Copy diagnostics"); }
                                 about-copy := Button {
                                     property <bool> copied;
                                     x: WhatsNew.offered && about-new.beside ? about-new.x + about-new.width + 8px : (parent.width - self.width) / 2;
                                     y: WhatsNew.offered && !about-new.beside ? about-new.y + about-new.height + 8px : about-new.y;
-                                    width: max(112px, self.content-width);
-                                    height: root.compact ? LayoutMetrics.medium-control-height : LayoutMetrics.small-control-height;
+                                    // On a phone it keeps the room of its first label, so that it doesn't
+                                    // move up beside the other one once it says that it copied.
+                                    width: root.compact ? min(parent.width - 40px, max(112px, self.content-width, copy-measure.width)) : max(112px, self.content-width);
+                                    height: root.compact ? max(LayoutMetrics.touch-target, self.label-height + 8px) : LayoutMetrics.small-control-height;
+                                    wrap-label: root.compact;
                                     visible: Diagnostics.offered;
                                     text: self.copied ? @tr("Copied") : @tr("Copy diagnostics");
                                     clicked => {
