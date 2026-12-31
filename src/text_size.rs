@@ -14,12 +14,19 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU16, Ordering};
 
 static MESSAGE_ZOOM_PERCENT: AtomicU16 = AtomicU16::new(0);
+static COMPOSE_DISPLAY_ZOOM_PERCENT: AtomicU16 = AtomicU16::new(100);
 
 /// Default opening zoom factor for message reading (`None` = fit to width,
 /// `Some(factor)` = fixed scale 0.5–3.0).
 pub(crate) fn message_zoom() -> Option<f32> {
     let percent = MESSAGE_ZOOM_PERCENT.load(Ordering::Relaxed);
     (percent > 0).then(|| f32::from(percent) / 100.0)
+}
+
+/// On-screen display scale factor for the composer and plain-text replies
+/// (0.5–3.0).
+pub(crate) fn compose_display_zoom() -> f32 {
+    f32::from(COMPOSE_DISPLAY_ZOOM_PERCENT.load(Ordering::Relaxed)) / 100.0
 }
 
 /// Applies the device's default message viewing zoom (`0` = fit to width,
@@ -56,6 +63,16 @@ pub(crate) fn apply_message_zoom(
     reader.invoke_command("viewport".into());
     #[cfg(desktop)]
     crate::reader_window::apply_default_zoom(zoom);
+}
+
+/// Applies the device's on-screen composer display scale to Settings and all
+/// open composer sessions.
+pub(crate) fn apply_compose_display_zoom(app: &AppWindow, percent: u16) {
+    let percent = percent.clamp(50, 300);
+    COMPOSE_DISPLAY_ZOOM_PERCENT.store(percent, Ordering::Relaxed);
+    app.global::<InterfaceText>()
+        .set_compose_display_zoom(i32::from(percent));
+    crate::composer::refresh_display_zoom();
 }
 
 /// Show the interface at `size`.

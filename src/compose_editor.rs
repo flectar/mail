@@ -72,6 +72,8 @@ pub struct ComposeEditorStyle {
     pub fixed_width: bool,
     /// The colors layout blocks show in, as messages do (#549).
     pub(crate) layout_colors: EmailAppearance,
+    /// Display scale factor for on-screen composer text (1.0 = default).
+    pub text_scale: f32,
 }
 
 #[derive(Clone)]
@@ -103,6 +105,7 @@ struct LayoutKey {
     link_color: u32,
     fixed_width: bool,
     layout_colors: EmailAppearance,
+    text_scale_bits: u32,
 }
 
 /// Retained cosmic-text layout and raster cache for the composer body.
@@ -711,6 +714,11 @@ impl CosmicComposeEditor {
         preedit_text: &str,
     ) -> bool {
         let physical_width = (logical_width.max(1.0) * scale_factor).ceil().max(1.0) as u32;
+        let text_scale = if style.text_scale > 0.0 {
+            style.text_scale.clamp(0.5, 3.0)
+        } else {
+            1.0
+        };
         let text = document.text();
         let key = LayoutKey {
             revision: document.revision(),
@@ -720,6 +728,7 @@ impl CosmicComposeEditor {
             link_color: style.link.as_argb_encoded(),
             fixed_width: style.fixed_width,
             layout_colors: style.layout_colors,
+            text_scale_bits: text_scale.to_bits(),
         };
         let preedit_offset = valid_offset(text, selection.end);
         if self.layout_key == Some(key)
@@ -730,8 +739,8 @@ impl CosmicComposeEditor {
         }
 
         let metrics = Metrics::new(
-            FONT_SIZE_LOGICAL * scale_factor,
-            LINE_HEIGHT_LOGICAL * scale_factor,
+            FONT_SIZE_LOGICAL * text_scale * scale_factor,
+            LINE_HEIGHT_LOGICAL * text_scale * scale_factor,
         );
         let family = if style.fixed_width {
             Family::Monospace
@@ -753,7 +762,8 @@ impl CosmicComposeEditor {
             self.tiles.clear();
         }
         if self.layout_key.is_none_or(|last| {
-            (last.physical_width, last.scale_bits) != (key.physical_width, key.scale_bits)
+            (last.physical_width, last.scale_bits, last.text_scale_bits)
+                != (key.physical_width, key.scale_bits, key.text_scale_bits)
         }) {
             self.tiles.clear();
         }
@@ -919,8 +929,11 @@ impl CosmicComposeEditor {
     }
 
     fn caret_geometry(&self, scale_factor: f32) -> (f32, f32, f32) {
+        let fallback_height = self.layout_key.map_or(LINE_HEIGHT_LOGICAL, |key| {
+            LINE_HEIGHT_LOGICAL * f32::from_bits(key.text_scale_bits)
+        });
         self.caret_at(self.editor.cursor())
-            .map_or((0.0, 0.0, LINE_HEIGHT_LOGICAL), |(x, y, height)| {
+            .map_or((0.0, 0.0, fallback_height), |(x, y, height)| {
                 (x / scale_factor, y / scale_factor, height / scale_factor)
             })
     }
@@ -3076,6 +3089,7 @@ mod tests {
             misspelling: Color::from_rgb_u8(183, 55, 49),
             fixed_width: false,
             layout_colors: EmailAppearance::default(),
+            text_scale: 1.0,
         };
         for scale in [1.0, 1.5, 2.0] {
             let mut surface = CosmicComposeEditor::default();
@@ -3161,6 +3175,7 @@ mod tests {
             misspelling: Color::from_rgb_u8(255, 0, 0),
             fixed_width: false,
             layout_colors: EmailAppearance::default(),
+            text_scale: 1.0,
         };
         for scale in [1.0, 2.0] {
             let render = |surface: &mut CosmicComposeEditor| {
@@ -3226,6 +3241,7 @@ mod tests {
             misspelling: Color::from_rgb_u8(183, 55, 49),
             fixed_width: false,
             layout_colors: EmailAppearance::default(),
+            text_scale: 1.0,
         };
         let mut document = RichComposeDocument::default();
         document.synchronize("abc def\nsecond line", 0, 0);
@@ -3276,6 +3292,7 @@ mod tests {
             misspelling: Color::from_rgb_u8(183, 55, 49),
             fixed_width: false,
             layout_colors: EmailAppearance::default(),
+            text_scale: 1.0,
         };
         for scale in [1.0, 1.5, 2.0] {
             let mut document = RichComposeDocument::default();
@@ -3414,6 +3431,7 @@ mod tests {
             misspelling: Color::from_rgb_u8(183, 55, 49),
             fixed_width: false,
             layout_colors: EmailAppearance::default(),
+            text_scale: 1.0,
         };
         for scale in [1.0, 1.5, 2.0] {
             let mut document = RichComposeDocument::default();
@@ -3484,6 +3502,7 @@ mod tests {
             misspelling: Color::from_rgb_u8(183, 55, 49),
             fixed_width: false,
             layout_colors: EmailAppearance::default(),
+            text_scale: 1.0,
         };
         for scale in [1.0, 1.5, 2.0] {
             let mut document = RichComposeDocument::default();
@@ -3642,6 +3661,7 @@ mod tests {
                 misspelling: Color::from_rgb_u8(183, 55, 49),
                 fixed_width: false,
                 layout_colors: EmailAppearance::default(),
+            text_scale: 1.0,
             },
             "",
         );
@@ -3687,6 +3707,7 @@ mod tests {
                 misspelling: Color::from_rgb_u8(183, 55, 49),
                 fixed_width: false,
                 layout_colors: EmailAppearance::default(),
+            text_scale: 1.0,
             },
             "世界",
         );
@@ -3786,6 +3807,7 @@ mod tests {
             misspelling: Color::from_rgb_u8(183, 55, 49),
             fixed_width: false,
             layout_colors: EmailAppearance::default(),
+            text_scale: 1.0,
         };
 
         for text in ["\n", "first\n", "\nsecond", "first\nsecond"] {
@@ -3847,6 +3869,7 @@ mod tests {
                 misspelling: Color::from_rgb_u8(183, 55, 49),
                 fixed_width: false,
                 layout_colors: EmailAppearance::default(),
+            text_scale: 1.0,
             },
             "",
         );
@@ -3915,6 +3938,7 @@ mod tests {
             misspelling: Color::from_rgb_u8(183, 55, 49),
             fixed_width: false,
             layout_colors: EmailAppearance::default(),
+            text_scale: 1.0,
         };
         let quote = (0..40)
             .map(|line| format!("> Row {line}: café العربية 👩‍💻 quoted text that wraps\n"))
@@ -4017,6 +4041,7 @@ mod tests {
             misspelling: Color::from_rgb_u8(255, 0, 0),
             fixed_width: false,
             layout_colors: EmailAppearance::default(),
+            text_scale: 1.0,
         }
     }
 

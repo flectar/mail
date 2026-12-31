@@ -181,7 +181,7 @@ pub(super) fn plain_quote_html(plain: &str) -> String {
     };
     let mut html = format!(
         "<body style=\"margin:8px 0;{font}font-size:{}px;white-space:pre-wrap\">",
-        crate::compose_editor::FONT_SIZE_LOGICAL
+        crate::compose_editor::FONT_SIZE_LOGICAL * crate::text_size::compose_display_zoom()
     );
     for line in plain.lines() {
         html.push_str("<div dir=\"auto\">");

@@ -1569,6 +1569,7 @@ fn apply_device_settings(
     settings: &Settings,
 ) {
     crate::text_size::apply_message_zoom(app, state, settings.message_zoom_percent);
+    crate::text_size::apply_compose_display_zoom(app, settings.compose_display_zoom_percent);
     crate::settings_controller::apply_event_reminders(app, settings);
     refresh_oauth_availability(app);
     app.set_custom_oauth_configured(custom_oauth_configured(

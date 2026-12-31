@@ -1306,6 +1306,7 @@ export component SettingsDialog inherits Rectangle {
                 + " " + @tr("allowed senders domains exceptions tracking pixels")
             : card == 8 ? @tr("Links") + " " + @tr("Remove tracking from links") + " " + @tr("links tracking utm clicks")
             : card == 9 ? @tr("Send new messages from") + " " + @tr("Font") + " " + @tr("Text size")
+                + " " + @tr("Editor display size") + " " + @tr("compose editor zoom reply font size")
                 + (InstalledFonts.offered ? " " + @tr("Installed font") : "")
                 + (WindowChrome.available ? " " + @tr("Write in a new window") + " " + @tr("Reply under the open message") : "")
                 + " " + @tr("Send and archive")
@@ -2851,6 +2852,27 @@ export component SettingsDialog inherits Rectangle {
                                             title-color: root.body-text;
                                             description-color: root.faint-text;
                                             selected(index, value) => { root.select-compose-size(index); }
+                                        }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        SettingsSelectRow {
+                                            compact: root.compact;
+                                            title: @tr("Editor display size");
+                                            description: @tr("Scales text in the composer while you write, including plain-text replies, without changing the size recipients see. Each device keeps its own choice.");
+                                            choices: ["85%", "100%", "115%", "130%", "150%", "175%", "200%"];
+                                            selected-index: InterfaceText.compose-display-zoom == 85 ? 0
+                                                : InterfaceText.compose-display-zoom == 115 ? 2
+                                                : InterfaceText.compose-display-zoom == 130 ? 3
+                                                : InterfaceText.compose-display-zoom == 150 ? 4
+                                                : InterfaceText.compose-display-zoom == 175 ? 5
+                                                : InterfaceText.compose-display-zoom == 200 ? 6 : 1;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            selected(index, value) => {
+                                                InterfaceText.choose-compose-display-zoom(
+                                                    index == 0 ? 85 : index == 2 ? 115 : index == 3 ? 130
+                                                        : index == 4 ? 150 : index == 5 ? 175 : index == 6 ? 200 : 100
+                                                );
+                                            }
                                         }
                                         // Phones have one window.
                                         if WindowChrome.available : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }

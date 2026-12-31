@@ -579,6 +579,21 @@ pub(super) fn install(
     composers
 }
 
+/// Re-lays out open composers and their quote previews when the editor display
+/// scale changes in Settings.
+pub(crate) fn refresh_display_zoom() {
+    with_composers(|composers| {
+        let sessions = composers.sessions.borrow().clone();
+        for session in sessions {
+            *session.quote_renderer.borrow_mut() = None;
+            if let Some(host) = session.host() {
+                session.apply_document(&host);
+                session.render_quote(&host);
+            }
+        }
+    });
+}
+
 /// The main window's look changed: composer windows follow it.
 #[cfg(desktop)]
 pub(super) fn appearance_changed(app: &AppWindow) {
@@ -2944,7 +2959,8 @@ impl ComposeSession {
             } else {
                 format!(
                     "<body style=\"margin:8px 0;font-size:{}px\">{}</body>",
-                    crate::compose_editor::FONT_SIZE_LOGICAL,
+                    crate::compose_editor::FONT_SIZE_LOGICAL
+                        * crate::text_size::compose_display_zoom(),
                     quote.html
                 )
             };
