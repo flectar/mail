@@ -882,6 +882,30 @@ async fn a_server_without_the_values_is_asked_about_every_folder() {
     assert_eq!(asked(&mailbox, before), folders);
 }
 
+/// Without the count of deleted messages, the count of all and the time tell of
+/// a deletion, also when a message came in for the one that went.
+#[tokio::test]
+async fn deletions_show_without_a_count_of_them() {
+    let (mailbox, mut fixture) = checked_twice().await;
+    mailbox.hide_deletions();
+    // The values differ from those with the count, so they settle anew.
+    for _ in 0..2 {
+        fixture.pass_of(&check(&[]), &HashSet::new()).await;
+    }
+    let before = mailbox.operations().len();
+    fixture.pass_of(&check(&[]), &HashSet::new()).await;
+    assert_eq!(asked(&mailbox, before), 0);
+    mailbox.delete_item("m-3");
+    fixture.pass_of(&check(&[]), &HashSet::new()).await;
+    assert!(fixture.message_id("m-3").await.is_none());
+    fixture.pass_of(&check(&[]), &HashSet::new()).await;
+    mailbox.delete_item("m-2");
+    mailbox.add_item(Mail::message("m-6", "f-projects", "Instead", &ago(0)));
+    fixture.pass_of(&check(&[]), &HashSet::new()).await;
+    assert!(fixture.message_id("m-2").await.is_none());
+    assert!(fixture.message_id("m-6").await.is_some());
+}
+
 /// A folder that is new is listed by the check that finds it, and one that is
 /// gone keeps no other from it.
 #[tokio::test]

@@ -261,6 +261,8 @@ struct State {
     clock_stands: bool,
     /// The server doesn't know that time.
     clockless: bool,
+    /// It doesn't tell how many messages were deleted.
+    deletions_untold: bool,
     /// Sync states from before the last [`Mailbox::forget_states`] are
     /// turned down.
     epoch: u32,
@@ -513,6 +515,11 @@ impl Mailbox {
     /// The time of a folder's last change stands still from now on.
     pub(crate) fn stop_clock(&self) {
         self.state().clock_stands = true;
+    }
+
+    /// The server doesn't tell how many messages were deleted from a folder.
+    pub(crate) fn hide_deletions(&self) {
+        self.state().deletions_untold = true;
     }
 
     /// The server doesn't know when mail in a folder last changed.
@@ -1608,7 +1615,10 @@ impl State {
             let time = format!("2026-12-19T09:{:02}:{:02}Z", changed / 60, changed % 60);
             values += &extended("0x670a", "SystemTime", time);
         }
-        values + &extended("0x670b", "Integer", deleted.to_string())
+        if !self.deletions_untold {
+            values += &extended("0x670b", "Integer", deleted.to_string());
+        }
+        values
     }
 
     fn get_folder(&self, operation: &Element) -> Vec<String> {

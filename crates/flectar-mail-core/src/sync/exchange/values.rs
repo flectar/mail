@@ -12,8 +12,10 @@
 //! and every now and then a check asks about each folder as before.
 //!
 //! How often the values miss a change, and which servers give all four, isn't
-//! in the documents, and this was only tried with made-up servers. So a
-//! check of every folder also tells whether the values can be trusted.
+//! in the documents. This was tried with Stalwart 1.3, which leaves out how
+//! many messages were deleted, and with the made-up mailbox of the tests, but
+//! never with Microsoft's own Exchange. So a check of every folder also tells
+//! whether the values can be trusted.
 
 use crate::db::repo::ews::SyncedFolder;
 use crate::error::{CoreError, Result};
