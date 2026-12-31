@@ -444,7 +444,8 @@ fn new_renderer(
             if let Some(reader) = find(id)
                 && !reader.resources_pending.replace(true)
             {
-                Timer::single_shot(Duration::from_millis(50), move || resources_ready(id));
+                let wait = reader.renderer.borrow().arrivals_wait();
+                Timer::single_shot(wait, move || resources_ready(id));
             }
         });
         if posted.is_err() {

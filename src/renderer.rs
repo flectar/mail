@@ -437,6 +437,10 @@ pub struct GpuEmailRenderer {
     net_waker: Option<Arc<dyn NetWaker>>,
     remote_resources_enabled: bool,
     resource_poll_ticks: Arc<AtomicU8>,
+    /// When what arrived for the message was last taken in.
+    arrivals_taken: Option<std::time::Instant>,
+    /// Whether one of its pictures has shown.
+    picture_shown: bool,
     resource_notifier: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
@@ -512,6 +516,8 @@ impl GpuEmailRenderer {
             net_waker: None,
             remote_resources_enabled: false,
             resource_poll_ticks: Arc::new(AtomicU8::new(0)),
+            arrivals_taken: None,
+            picture_shown: false,
             resource_notifier: None,
         }
     }
@@ -656,6 +662,30 @@ impl GpuEmailRenderer {
         })
     }
 
+    /// How long to wait for more once something arrived for the message, so
+    /// that one repaint follows a burst. The first picture shows at once,
+    /// unless something was taken in just before.
+    pub(crate) fn arrivals_wait(&self) -> std::time::Duration {
+        const BURST: std::time::Duration = std::time::Duration::from_millis(50);
+        match self.arrivals_taken {
+            _ if self.picture_shown => BURST,
+            Some(taken) => BURST.saturating_sub(taken.elapsed()),
+            None => std::time::Duration::ZERO,
+        }
+    }
+
+    /// Whether an image of the message has its pixels.
+    fn shows_picture(&self) -> bool {
+        let mut shows = false;
+        if let Some(email) = &self.email {
+            email.document.visit(|_, node| {
+                let image = node.element_data().and_then(|e| e.raster_image_data());
+                shows |= image.is_some_and(|image| !image.is_only_size());
+            });
+        }
+        shows
+    }
+
     /// Incorporate completed image/font requests into the retained DOM.
     /// Returns true while a bounded post-load polling window is active.
     pub fn poll_resources(&mut self) -> bool {
@@ -675,6 +705,8 @@ impl GpuEmailRenderer {
             match result {
                 Ok(_) => {
                     self.metadata_revision += 1;
+                    self.arrivals_taken = Some(std::time::Instant::now());
+                    self.picture_shown = self.picture_shown || self.shows_picture();
                 }
                 Err(_) => {
                     self.clear();
@@ -763,6 +795,8 @@ impl GpuEmailRenderer {
         self.backend.borrow_mut().cpu_painter = None;
         // Completions may have arrived while the document was being prepared.
         self.resource_poll_ticks.store(1, Ordering::Release);
+        self.arrivals_taken = None;
+        self.picture_shown = false;
         self.dirty = false;
         self.paint_dirty = false;
         self.region_dirty = true;

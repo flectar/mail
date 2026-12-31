@@ -2642,7 +2642,10 @@ fn a_photo_in_the_message_is_decoded_at_the_size_it_shows() {
         }
     }
 
+    // The first picture waits for no others, and those after it do.
+    assert_eq!(r.arrivals_wait(), std::time::Duration::ZERO);
     show(&mut r, (600, 1.0), "photo", 600);
+    assert_eq!(r.arrivals_wait().as_millis(), 50);
     show(&mut r, (600, 1.0), "small", 100);
     show(&mut r, (600, 1.0), "hidden", 0);
     let shown = r.render_cpu_if_needed(600, 600, 1.0).unwrap();
