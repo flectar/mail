@@ -69,6 +69,32 @@ fn every_item_has_one_command_and_every_menu_closes() {
     }
 }
 
+/// Settings that open from the menu while the window is closed have it for
+/// themselves, and the next opening tells what is new.
+#[test]
+fn what_is_new_leaves_the_window_to_settings() {
+    let (inbox, menus, _front) = open_app();
+    let app = &inbox.app;
+    for id in ["settings", "shortcuts"] {
+        let file = inbox._dir.path().join(format!("{id}.json"));
+        crate::whats_new::install_as(app, "99.0.0", file.clone(), false);
+        app.hide().unwrap();
+        crate::whats_new::store_opened(app, true);
+        (menus.command(None, id).unwrap().run)();
+        assert!(app.window().is_visible());
+        crate::whats_new::try_in(app, true);
+        assert!(!app.global::<WhatsNew>().get_open(), "{id}");
+        assert!(!file.exists(), "{id}");
+        app.invoke_close_settings();
+        app.hide().unwrap();
+        window_controller::activate(app, None);
+        crate::whats_new::try_in(app, true);
+        assert!(app.global::<WhatsNew>().get_open(), "after {id}");
+        app.global::<WhatsNew>().set_open(false);
+    }
+    app.hide().unwrap();
+}
+
 #[test]
 fn a_key_is_one_items() {
     let inbox = inbox();

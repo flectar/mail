@@ -3783,6 +3783,44 @@ mod tests {
     }
 
     #[test]
+    fn a_synced_snooze_change_supersedes_a_queued_wake() {
+        let (conn, thread) = device_with(&"cc".repeat(16), Some("plans@team.example"), 10);
+        let thread = thread.unwrap();
+        repo::snoozes::set(&conn, thread, 1, 1_000, None).unwrap();
+        let (thread, due) = repo::snoozes::woken(&conn, 1_500).unwrap()[0];
+
+        let (id, mut record) = snooze_records(&conn).remove(0);
+        let later = crate::models::now_ms() + 3_600_000;
+        record.body["wakeAt"] = json!(later);
+        // The other device has a newer message in the same conversation.
+        record.body["anchor"]["messageId"] = json!("reply@team.example");
+        let mut applied = Applied::default();
+        apply_snooze(&conn, &id, &record.body, &mut applied).unwrap();
+
+        assert_eq!(applied.threads_changed, [thread]);
+        assert!(!repo::snoozes::wake(&conn, thread, due).unwrap());
+        assert_eq!(snoozed_until(&conn, thread), Some(later));
+        assert_eq!(snooze_records(&conn), [(id, record)]);
+    }
+
+    #[test]
+    fn a_synced_snooze_cannot_reuse_another_accounts_thread() {
+        let (conn, thread) = device_with(&"cc".repeat(16), Some("plans@team.example"), 10);
+        let thread = thread.unwrap();
+        repo::snoozes::set(&conn, thread, 1, 1_000, None).unwrap();
+        let other = "dd".repeat(16);
+        account(&conn, "other@team.example", &other);
+        let (id, mut record) = snooze_records(&conn).remove(0);
+        record.body["account"] = json!(other);
+        record.body["wakeAt"] = json!(crate::models::now_ms() + 3_600_000);
+        let mut applied = Applied::default();
+        apply_snooze(&conn, &id, &record.body, &mut applied).unwrap();
+
+        assert!(applied.threads_changed.is_empty());
+        assert_eq!(snoozed_until(&conn, thread), Some(1_000));
+    }
+
+    #[test]
     fn snoozes_follow_the_conversation_to_other_devices() {
         let account = "cc".repeat(16);
         let (laptop, laptop_thread) = device_with(&account, Some("plans@example.com"), 10);

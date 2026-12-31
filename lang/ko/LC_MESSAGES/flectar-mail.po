@@ -3417,6 +3417,10 @@ msgid "This can no longer be undone."
 msgstr "이제 이 작업을 되돌릴 수 없습니다."
 
 #: ui/app.slint
+msgid "The mail wasn't moved, because the folder was deleted."
+msgstr "폴더가 삭제되어 메일을 이동하지 못했습니다."
+
+#: ui/app.slint
 msgid "Could not undo. The mail was moved or deleted in the meantime."
 msgstr "실행 취소하지 못했습니다. 그사이 메일이 이동되었거나 삭제되었습니다."
 
@@ -3590,6 +3594,10 @@ msgstr "폴더를 만들지 못했습니다. {}"
 #: ui/app.slint
 msgid "Could not rename folder: {}"
 msgstr "폴더 이름을 변경하지 못했습니다. {}"
+
+#: ui/app.slint
+msgid "Mail is still being moved out of this folder. Try again later."
+msgstr "이 폴더에서 메일을 아직 옮기는 중입니다. 나중에 다시 시도하십시오."
 
 #: ui/app.slint
 msgid "Could not delete folder: {}"
@@ -5705,9 +5713,9 @@ msgstr "여기서 만든 일정의 초대는 {} 주소로 보냅니다."
 #: ui/dialogs/import-dialog.slint ui/dialogs/rendering-info-dialog.slint
 #: ui/dialogs/settings-dialog.slint ui/dialogs/shortcut-editor.slint
 #: ui/dialogs/store-damage-dialog.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/dialogs/when-dialog.slint ui/folder-roles.slint ui/shared-mailboxes.slint
-#: ui/views/files-view.slint ui/views/transfers-page.slint
-#: ui/window-chrome.slint
+#: ui/dialogs/whats-new-dialog.slint ui/dialogs/when-dialog.slint
+#: ui/folder-roles.slint ui/shared-mailboxes.slint ui/views/files-view.slint
+#: ui/views/transfers-page.slint ui/window-chrome.slint
 msgid "Close"
 msgstr "닫기"
 
@@ -6128,11 +6136,11 @@ msgstr ""
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
-"Uses installed GnuPG 2.x and its secure key storage. Passphrases are entered "
-"in GnuPG's unlock dialog."
+"Uses installed GnuPG 2.x and its secure key storage. GnuPG asks for a key's "
+"passphrase when the key is first used, not when you import it."
 msgstr ""
-"설치된 GnuPG 2.x와 보안 키 저장소를 사용합니다. 암호문구는 GnuPG 잠금 해제 창"
-"에 입력하십시오."
+"설치된 GnuPG 2.x와 보안 키 저장소를 사용합니다. GnuPG는 키를 가져올 때가 아니"
+"라 처음 사용할 때 키의 암호문구를 묻습니다."
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
@@ -9659,6 +9667,7 @@ msgid "New version available"
 msgstr "새 버전 사용 가능"
 
 #: ui/components/sidebar.slint ui/dialogs/settings-dialog.slint
+#: ui/dialogs/whats-new-dialog.slint
 msgid "Version {}"
 msgstr "버전 {}"
 
@@ -11508,6 +11517,15 @@ msgstr "캘린더 만들기"
 msgid "Create folder"
 msgstr "폴더 만들기"
 
+#. After an import. The original is the mail that was imported from.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything could be looked through, so some mail may be missing. Keep "
+"the original, and import a missing folder on its own."
+msgstr ""
+"일부 항목을 확인하지 못해 빠진 메일이 있을 수 있습니다. 원본을 보관하고, 빠"
+"진 폴더는 따로 가져오십시오."
+
 #: ui/dialogs/import-dialog.slint
 msgid "No valid email address was found."
 msgstr "유효한 이메일 주소를 찾지 못했습니다."
@@ -11721,6 +11739,14 @@ msgstr "이 폴더에서 메일을 찾지 못했습니다."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
+"No mail was found, but not everything here could be looked through. Choose "
+"the folder or file the mail is in."
+msgstr ""
+"메일을 찾지 못했지만 일부 항목은 확인하지 못했습니다. 메일이 들어 있는 폴더"
+"나 파일을 선택하십시오."
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
 "This folder contains several Thunderbird profiles. Choose the profile folder "
 "inside it that you want to import."
 msgstr ""
@@ -11825,6 +11851,15 @@ msgstr "{} 가져오기"
 #: ui/dialogs/import-dialog.slint
 msgid "Where to import {}"
 msgstr "가져올 위치: {}"
+
+#. Before an import, below the name of a store whose folders are listed.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything here could be looked through, so some mail may be missing. If "
+"a folder isn't listed, import it on its own afterwards."
+msgstr ""
+"일부 항목을 확인하지 못해 빠진 메일이 있을 수 있습니다. 목록에 없는 폴더는 나"
+"중에 따로 가져오십시오."
 
 #. after the messages being stored.
 #: ui/dialogs/import-dialog.slint
@@ -12294,7 +12329,8 @@ msgstr "폴더 검색"
 msgid "No matching folders"
 msgstr "일치하는 폴더 없음"
 
-#: ui/dialogs/oauth-setup-dialog.slint ui/views/onboarding-view.slint
+#: ui/dialogs/oauth-setup-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
 msgid "Sign-in settings"
 msgstr "로그인 설정"
 
@@ -14764,10 +14800,6 @@ msgid "Uses a generated account color"
 msgstr "자동 계정 색상을 사용합니다"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "OAuth app credentials"
-msgstr "OAuth 앱 인증 정보"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Your own app keys are set up on this device."
 msgstr "이 기기에 직접 등록한 앱 키가 있습니다."
 
@@ -14781,10 +14813,6 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Microsoft app registration."
 msgstr "고급 설정에서 직접 등록한 Microsoft 앱을 사용합니다."
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Custom desktop app credentials are configured."
-msgstr "직접 등록한 데스크톱 앱의 인증 정보를 설정했습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
@@ -15036,6 +15064,10 @@ msgstr "Flectar Mail 로고"
 msgid "A native mail client for a calm, private inbox."
 msgstr ""
 "개인정보를 보호하고 메일에 집중할 수 있도록 만든 네이티브 메일 앱입니다."
+
+#: ui/dialogs/settings-dialog.slint
+msgid "What's new"
+msgstr "새로운 기능"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Updates"
@@ -16160,6 +16192,14 @@ msgstr "구독 해지"
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Keep them"
 msgstr "받은편지함에 유지"
+
+#: ui/dialogs/whats-new-dialog.slint
+msgid "What's new in Flectar Mail"
+msgstr "Flectar Mail의 새로운 기능"
+
+#: ui/dialogs/whats-new-dialog.slint
+msgid "All changes"
+msgstr "모든 변경 사항"
 
 #: ui/dialogs/when-dialog.slint
 msgid "Later today"
@@ -19102,9 +19142,83 @@ msgstr ""
 "검토가 필요한 변경 사항이 이미 처리되었을 수 있습니다. 다시 적용하기 전에 저"
 "장공간을 확인하십시오."
 
+#: ui/whats-new.slint
+msgid "What you write is kept"
+msgstr "작성한 내용이 보존됩니다"
+
+#. Drafts is the folder, by the name it has in the sidebar.
+#: ui/whats-new.slint
+msgid ""
+"Messages are saved while you write. After a crash or a power outage they're "
+"waiting in Drafts."
+msgstr ""
+"메일은 작성하는 동안 저장됩니다. 앱이 비정상 종료되거나 정전이 되어도 임시보"
+"관함에 남아 있습니다."
+
+#: ui/whats-new.slint
+msgid "More in your calendar"
+msgstr "더 많아진 캘린더 기능"
+
+#: ui/whats-new.slint
+msgid ""
+"Subscribe to public holidays or a team's games, and give each calendar its "
+"own color."
+msgstr ""
+"공휴일이나 팀 경기 일정을 구독하고 캘린더마다 다른 색상을 지정할 수 있습니다."
+
+#: ui/whats-new.slint
+msgid "Favorite folders"
+msgstr "즐겨찾는 폴더"
+
+#: ui/whats-new.slint
+msgid "Keep the folders you use most at the top of the sidebar."
+msgstr "가장 자주 쓰는 폴더를 사이드바 맨 위에 둘 수 있습니다."
+
+#. A heading. The menu says "Ignore conversation".
+#: ui/whats-new.slint
+msgid "Ignore a conversation"
+msgstr "대화 무시"
+
+#. "Its" is the conversation of the heading above.
+#: ui/whats-new.slint
+msgid "Its new messages arrive without a notification."
+msgstr "그 대화의 새 메일은 알림 없이 도착합니다."
+
+#: ui/whats-new.slint
+msgid "Undo in more places"
+msgstr "더 많은 곳에서 실행 취소"
+
+#. Archive and Spam are the folders, as the sidebar names them.
+#: ui/whats-new.slint
+msgid "Take back a change of labels, or a move out of Archive or Spam."
+msgstr "라벨 변경이나 보관함 또는 스팸함에서 옮긴 작업을 되돌릴 수 있습니다."
+
+#: ui/whats-new.slint
+msgid "The mail list as a table"
+msgstr "표로 보는 메일 목록"
+
+#: ui/whats-new.slint
+msgid "Choose the columns you want to see, and move or widen them."
+msgstr "보고 싶은 열을 고르고 위치를 옮기거나 너비를 넓힐 수 있습니다."
+
+#. A heading. Android lists the app when something is shared.
+#: ui/whats-new.slint
+msgid "Share to Flectar Mail"
+msgstr "Flectar Mail로 공유"
+
+#: ui/whats-new.slint
+msgid "Send photos, files and links from other apps as a new message."
+msgstr "다른 앱의 사진, 파일, 링크를 새 메일로 보낼 수 있습니다."
+
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "이전 크기로 복원"
+
+#~ msgid "OAuth app credentials"
+#~ msgstr "OAuth 앱 인증 정보"
+
+#~ msgid "Custom desktop app credentials are configured."
+#~ msgstr "직접 등록한 데스크톱 앱의 인증 정보를 설정했습니다."
 
 #~ msgid "Switch between list and message"
 #~ msgstr "메일 목록과 본문 사이 이동"

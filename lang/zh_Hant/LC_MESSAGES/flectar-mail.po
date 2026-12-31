@@ -3362,6 +3362,12 @@ msgid "This can no longer be undone."
 msgstr "此動作已無法復原。"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "The app was closed before the server answered."
+msgid "The mail wasn't moved, because the folder was deleted."
+msgstr "應用程式在伺服器回應前已關閉。"
+
+#: ui/app.slint
 msgid "Could not undo. The mail was moved or deleted in the meantime."
 msgstr "無法復原。郵件已在此期間被移動或刪除。"
 
@@ -3534,6 +3540,12 @@ msgstr "無法建立資料夾：{}"
 #: ui/app.slint
 msgid "Could not rename folder: {}"
 msgstr "無法重新命名資料夾：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Microsoft is limiting requests. Try again later."
+msgid "Mail is still being moved out of this folder. Try again later."
+msgstr "Microsoft 正在限制要求。請稍後再試。"
 
 #: ui/app.slint
 msgid "Could not delete folder: {}"
@@ -5589,9 +5601,9 @@ msgstr "您在此建立的活動邀請將由 {} 寄出。"
 #: ui/dialogs/import-dialog.slint ui/dialogs/rendering-info-dialog.slint
 #: ui/dialogs/settings-dialog.slint ui/dialogs/shortcut-editor.slint
 #: ui/dialogs/store-damage-dialog.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/dialogs/when-dialog.slint ui/folder-roles.slint ui/shared-mailboxes.slint
-#: ui/views/files-view.slint ui/views/transfers-page.slint
-#: ui/window-chrome.slint
+#: ui/dialogs/whats-new-dialog.slint ui/dialogs/when-dialog.slint
+#: ui/folder-roles.slint ui/shared-mailboxes.slint ui/views/files-view.slint
+#: ui/views/transfers-page.slint ui/window-chrome.slint
 msgid "Close"
 msgstr "關閉"
 
@@ -5995,9 +6007,13 @@ msgid ""
 msgstr "OpenPGP 可保護郵件內文與附件。數位簽章可讓收件者確認郵件由誰簽署。"
 
 #: ui/components/account-mail-preferences.slint
+#, fuzzy
+#| msgid ""
+#| "Uses installed GnuPG 2.x and its secure key storage. Passphrases are "
+#| "entered in GnuPG's unlock dialog."
 msgid ""
-"Uses installed GnuPG 2.x and its secure key storage. Passphrases are entered "
-"in GnuPG's unlock dialog."
+"Uses installed GnuPG 2.x and its secure key storage. GnuPG asks for a key's "
+"passphrase when the key is first used, not when you import it."
 msgstr ""
 "使用已安裝的 GnuPG 2.x 及其安全金鑰儲存區。密碼詞會在 GnuPG 的解鎖對話框中輸"
 "入。"
@@ -9485,6 +9501,7 @@ msgid "New version available"
 msgstr "有新版本可用"
 
 #: ui/components/sidebar.slint ui/dialogs/settings-dialog.slint
+#: ui/dialogs/whats-new-dialog.slint
 msgid "Version {}"
 msgstr "版本 {}"
 
@@ -11279,6 +11296,13 @@ msgstr "建立行事曆"
 msgid "Create folder"
 msgstr "建立資料夾"
 
+#. After an import. The original is the mail that was imported from.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything could be looked through, so some mail may be missing. Keep "
+"the original, and import a missing folder on its own."
+msgstr ""
+
 #: ui/dialogs/import-dialog.slint
 msgid "No valid email address was found."
 msgstr "找不到有效的電子郵件地址。"
@@ -11482,6 +11506,12 @@ msgstr "在此資料夾中找不到郵件。"
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
+"No mail was found, but not everything here could be looked through. Choose "
+"the folder or file the mail is in."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
 "This folder contains several Thunderbird profiles. Choose the profile folder "
 "inside it that you want to import."
 msgstr "此資料夾包含多個 Thunderbird 設定檔。請選擇其中要匯入的設定檔資料夾。"
@@ -11576,6 +11606,13 @@ msgstr "匯入 {}"
 #: ui/dialogs/import-dialog.slint
 msgid "Where to import {}"
 msgstr "要將 {} 匯入何處"
+
+#. Before an import, below the name of a store whose folders are listed.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything here could be looked through, so some mail may be missing. If "
+"a folder isn't listed, import it on its own afterwards."
+msgstr ""
 
 #. after the messages being stored.
 #: ui/dialogs/import-dialog.slint
@@ -12067,7 +12104,8 @@ msgstr "搜尋資料夾"
 msgid "No matching folders"
 msgstr "沒有相符的資料夾"
 
-#: ui/dialogs/oauth-setup-dialog.slint ui/views/onboarding-view.slint
+#: ui/dialogs/oauth-setup-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
 msgid "Sign-in settings"
 msgstr "登入設定"
 
@@ -14452,10 +14490,6 @@ msgid "Uses a generated account color"
 msgstr "使用自動產生的帳號顏色"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "OAuth app credentials"
-msgstr "OAuth 應用程式認證資訊"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Your own app keys are set up on this device."
 msgstr "此裝置已設定您自己的應用程式金鑰。"
 
@@ -14467,10 +14501,6 @@ msgstr "進階：在此裝置上使用您自己的 Gmail 或 Microsoft 應用程
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Microsoft app registration."
 msgstr "進階：使用您自己的 Microsoft 應用程式註冊。"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Custom desktop app credentials are configured."
-msgstr "已設定自訂的桌面應用程式認證資訊。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
@@ -14705,6 +14735,10 @@ msgstr "Flectar Mail 標誌"
 #: ui/dialogs/settings-dialog.slint
 msgid "A native mail client for a calm, private inbox."
 msgstr "為沉靜、私密的收件匣而生的原生郵件用戶端。"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "What's new"
+msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Updates"
@@ -15759,6 +15793,18 @@ msgstr "取消訂閱"
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Keep them"
 msgstr "保留它們"
+
+#: ui/dialogs/whats-new-dialog.slint
+#, fuzzy
+#| msgid "Created in Flectar Mail"
+msgid "What's new in Flectar Mail"
+msgstr "於 Flectar Mail 建立"
+
+#: ui/dialogs/whats-new-dialog.slint
+#, fuzzy
+#| msgid "{} messages"
+msgid "All changes"
+msgstr "{} 封訊息"
 
 #: ui/dialogs/when-dialog.slint
 msgid "Later today"
@@ -18655,9 +18701,92 @@ msgid ""
 "before you make it again."
 msgstr "需要審查的變更可能已經完成。再次進行變更前，請先查看您的儲存空間。"
 
+#: ui/whats-new.slint
+msgid "What you write is kept"
+msgstr ""
+
+#. Drafts is the folder, by the name it has in the sidebar.
+#: ui/whats-new.slint
+msgid ""
+"Messages are saved while you write. After a crash or a power outage they're "
+"waiting in Drafts."
+msgstr ""
+
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Removed from your calendar."
+msgid "More in your calendar"
+msgstr "已從您的行事曆移除。"
+
+#: ui/whats-new.slint
+msgid ""
+"Subscribe to public holidays or a team's games, and give each calendar its "
+"own color."
+msgstr ""
+
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Listed folders"
+msgid "Favorite folders"
+msgstr "列出的資料夾"
+
+#: ui/whats-new.slint
+msgid "Keep the folders you use most at the top of the sidebar."
+msgstr ""
+
+#. A heading. The menu says "Ignore conversation".
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Ignore conversation"
+msgid "Ignore a conversation"
+msgstr "忽略會話"
+
+#. "Its" is the conversation of the heading above.
+#: ui/whats-new.slint
+msgid "Its new messages arrive without a notification."
+msgstr ""
+
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Find and replace"
+msgid "Undo in more places"
+msgstr "尋找與取代"
+
+#. Archive and Spam are the folders, as the sidebar names them.
+#: ui/whats-new.slint
+msgid "Take back a change of labels, or a move out of Archive or Spam."
+msgstr ""
+
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "The mail database is damaged"
+msgid "The mail list as a table"
+msgstr "郵件資料庫已損毀"
+
+#: ui/whats-new.slint
+msgid "Choose the columns you want to see, and move or widen them."
+msgstr ""
+
+#. A heading. Android lists the app when something is shared.
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Show Flectar Mail"
+msgid "Share to Flectar Mail"
+msgstr "顯示 Flectar Mail"
+
+#: ui/whats-new.slint
+msgid "Send photos, files and links from other apps as a new message."
+msgstr ""
+
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "還原"
+
+#~ msgid "OAuth app credentials"
+#~ msgstr "OAuth 應用程式認證資訊"
+
+#~ msgid "Custom desktop app credentials are configured."
+#~ msgstr "已設定自訂的桌面應用程式認證資訊。"
 
 #~ msgid "Switch between list and message"
 #~ msgstr "在清單與訊息之間切換"

@@ -111,6 +111,14 @@ export component SettingsCard inherits CardSurface {
     }
 }
 
+// The room a row leaves by itself between its sides and its texts or control
+// on a desktop. On a phone every look's select rows leave 8px, and switch
+// rows 16px before their texts and 8px after the switch.
+export global SettingsRowRoom {
+    out property <length> start: SettingsMetrics.flush-rows ? 0px : 2 * StyleMetrics.layout-padding;
+    out property <length> end: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
+}
+
 // Shared preference row for boolean appearance and behavior settings. Keeping
 // the label, description, touch target, and spacing here prevents individual
 // settings cards from slowly drifting apart.

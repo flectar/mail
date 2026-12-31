@@ -13,6 +13,8 @@ use sha2::{Digest, Sha256};
 use std::{collections::HashMap, path::Path};
 use url::Url;
 const DAV: &str = "DAV:";
+/// Where Nextcloud and ownCloud have their own properties.
+const OWNCLOUD: &str = "http://owncloud.org/ns";
 
 #[derive(Clone, Debug, Default)]
 pub struct Property {
@@ -70,6 +72,12 @@ pub struct Listing {
     pub quota_used: Option<u64>,
     pub sync_token: Option<String>,
 }
+/// What a server says of the top folder alone.
+pub(super) struct Top {
+    pub tag: Option<String>,
+    /// Its tag changes with everything below it, as every folder's does.
+    pub tags_reach_up: bool,
+}
 /// All that is in a folder, at any depth, in a form that is small enough to
 /// keep with a deletion that waits.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +132,23 @@ impl DavClient {
         user: &str,
         secret: &str,
     ) -> Result<Self> {
+        let mut client = Self::unasked(owner, endpoint, user, secret)?;
+        let response = client
+            .transport
+            .send(client.transport.request("OPTIONS", &client.root)?)
+            .await?;
+        let dav = response
+            .headers()
+            .get("DAV")
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("");
+        client.supports_locks = dav.split(',').any(|s| s.trim() == "2");
+        client.supports_acl = dav.split(',').any(|s| s.trim() == "access-control");
+        Ok(client)
+    }
+
+    /// Without a question to the server yet, for one who only reads folders.
+    pub(super) fn unasked(owner: Owner, endpoint: &str, user: &str, secret: &str) -> Result<Self> {
         let mut url = canonical_url(validated_url(endpoint)?)?;
         if url.query().is_some() {
             return Err(err("WebDAV storage URLs cannot contain a query."));
@@ -131,21 +156,11 @@ impl DavClient {
         if !url.path().ends_with('/') {
             url.set_path(&format!("{}/", url.path()));
         }
-        let transport = Transport::new(owner, url.as_str(), user, secret)?;
-        let response = transport
-            .send(transport.request("OPTIONS", url.as_str())?)
-            .await?;
-        let dav = response
-            .headers()
-            .get("DAV")
-            .and_then(|h| h.to_str().ok())
-            .unwrap_or("")
-            .to_owned();
         Ok(Self {
-            transport,
+            transport: Transport::new(owner, url.as_str(), user, secret)?,
             root: url.into(),
-            supports_locks: dav.split(',').any(|s| s.trim() == "2"),
-            supports_acl: dav.split(',').any(|s| s.trim() == "access-control"),
+            supports_locks: false,
+            supports_acl: false,
             locks: HashMap::new(),
         })
     }
@@ -204,6 +219,25 @@ impl DavClient {
     }
     pub async fn properties(&self, url: &str) -> Result<Property> {
         self.xml("PROPFIND",url,"0","<d:propfind xmlns:d=\"DAV:\"><d:allprop/><d:include><d:acl/><d:current-user-privilege-set/><d:lockdiscovery/><d:quota-available-bytes/><d:quota-used-bytes/><d:sync-token/></d:include></d:propfind>".into(),&[]).await
+    }
+    /// Asks for the top folder's tag, and whether that is enough to know that
+    /// nothing changed. Nextcloud and ownCloud give every folder above a change
+    /// a new tag, and are known by the ids they have for folders. The tags of
+    /// other servers may say nothing of what is below.
+    pub(super) async fn top(&self) -> Result<Top> {
+        let tree = self.xml("PROPFIND",&self.root,"0",format!("<d:propfind xmlns:d=\"DAV:\" xmlns:o=\"{OWNCLOUD}\"><d:prop><d:getetag/><o:id/><o:fileid/></d:prop></d:propfind>"),&[]).await?;
+        let response = tree.child("response");
+        let response = response.ok_or_else(|| err("The server omitted the requested folder."))?;
+        let props = successful_properties(response)?;
+        let has_id = |p: &Property| {
+            p.namespace == OWNCLOUD
+                && matches!(p.name.as_str(), "id" | "fileid")
+                && !p.text.trim().is_empty()
+        };
+        Ok(Top {
+            tag: prop(&props, "getetag").map(|p| p.text.trim().to_owned()),
+            tags_reach_up: props.iter().any(has_id),
+        })
     }
     pub async fn list(&self, url: &str) -> Result<Listing> {
         let url = self.href(&self.root, url)?;

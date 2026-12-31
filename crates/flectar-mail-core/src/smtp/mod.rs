@@ -438,6 +438,11 @@ fn map_smtp_sign_in_error(
                 )
             }
         }),
+        // Google asks for an app password with it, for which no other sign-in
+        // method helps. As with any 534, the send fails for good.
+        Some(534) if crate::names_app_password(&error.to_string()) => CoreError::Smtp(format!(
+            "{host} rejected the username {user} or its password ({error})"
+        )),
         Some(534) => CoreError::Smtp(format!(
             "{host}:{port} requires a stronger sign-in method than this account uses ({error})"
         )),

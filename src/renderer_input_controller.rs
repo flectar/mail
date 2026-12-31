@@ -187,9 +187,14 @@ pub(super) fn register_renderer_input_callbacks(
         });
     });
     let open_web = move |host: &ReaderRef, url: &str| {
-        if let Err(error) = open_email_link(&opener, url) {
-            host.app()
-                .set_render_status(UiMessage::detail("Could not open link: {}", error));
+        let failed = |error| UiMessage::detail("Could not open link: {}", error);
+        if crate::browser::is_number(url) {
+            let later = crate::account_controller::tell_later(host.app(), failed);
+            if let Err(error) = opener.open_number(url, later) {
+                crate::undo::tell(host.app(), failed(error));
+            }
+        } else if let Err(error) = open_email_link(&opener, url) {
+            host.app().set_render_status(failed(error));
         }
     };
     let question = crate::link_warning::LinkQuestion::new(host, open_web.clone());

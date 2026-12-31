@@ -18,6 +18,7 @@ import { AppIcon } from "../app-icon.slint";
 import { DefaultEmailApp } from "../default-email-app.slint";
 import { SystemNotifications } from "../system-notifications.slint";
 import { Updates } from "../updates.slint";
+import { WhatsNew } from "../whats-new.slint";
 import { Diagnostics } from "../diagnostics.slint";
 import { AgentAccess } from "../agent-access.slint";
 import { AgentAccessPage } from "../components/agent-access-page.slint";
@@ -39,6 +40,7 @@ import { CertificateExceptionList, CertificateTrust, CertificateTrustPanel } fro
 import { OlderEncryption, OlderEncryptionList, OlderEncryptionPanel } from "../older-encryption.slint";
 import { AccountFormStatus, AccountFormSuccess } from "../account-form-status.slint";
 import { Button } from "../components/button.slint";
+import { ButtonPair } from "../components/button-pair.slint";
 import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
 import { IconButton, LineEdit, RadioButton, Switch } from "../components/controls.slint";
 import { CopyableDiagnostic } from "../components/copyable-diagnostic.slint";
@@ -46,9 +48,9 @@ import { AccountDiscovery, AccountDiscoveryNotice, DavLookup, DavLookupNotice } 
 import { NewSenderName, NewSenderNameField } from "../new-sender-name.slint";
 import { FittingTitle } from "../components/fitting-title.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
-import { GmailAppPassword, GmailAppPasswordFields, GmailAppPasswordLink } from "../components/gmail-app-password.slint";
+import { GmailAppPassword, GmailAppPasswordFields, GmailAppPasswordLink, GmailAppPasswordNeeded } from "../components/gmail-app-password.slint";
 import { GmailProviderButton, MailProviders, OtherProviderButton, OutlookProviderButton } from "../components/provider-button.slint";
-import { FormField, SettingsCard, SettingsLinkRow, SettingsNavItem, SettingsPickerRow, SettingsSelectRow, SettingsSidebarViewRow, SettingsSwitchRow, SettingsTextRow, FixedShortcutRow, ShortcutRow, ShortcutSection } from "../components/settings-components.slint";
+import { FormField, SettingsCard, SettingsLinkRow, SettingsNavItem, SettingsPickerRow, SettingsRowRoom, SettingsSelectRow, SettingsSidebarViewRow, SettingsSwitchRow, SettingsTextRow, FixedShortcutRow, ShortcutRow, ShortcutSection } from "../components/settings-components.slint";
 import { SidebarViewsUi } from "../sidebar-views.slint";
 import { SidebarGroupLabel, SidebarSearch } from "../components/sidebar-controls.slint";
 import { SidebarStyle } from "../components/sidebar-row.slint";
@@ -131,6 +133,14 @@ component AccountActions inherits HorizontalLayout {
         tooltip-text: @tr("Sync");
         clicked => { root.sync(); }
     }
+}
+
+// A select row of the Clean up card, whose texts start and whose select ends
+// 16px from the card's edges, in line with the list of rules above it.
+component CleanupRowInset inherits HorizontalLayout {
+    in property <bool> compact;
+    padding-left: 16px - (root.compact ? 8px : SettingsRowRoom.start);
+    padding-right: 16px - (root.compact ? 8px : SettingsRowRoom.end);
 }
 
 component SettingsPageTitle inherits Text {
@@ -3312,22 +3322,12 @@ export component SettingsDialog inherits Rectangle {
                                                 // A path has no spaces to break at.
                                                 wrap: root.download_directory == "" ? TextWrap.word-wrap : TextWrap.char-wrap;
                                             }
-                                            HorizontalBox {
-                                                padding: 0px;
-                                                spacing: 8px;
-                                                Button {
-                                                    horizontal-stretch: 1;
-                                                    preferred-width: 160px;
-                                                    text: @tr("Choose folder…");
-                                                    clicked => { root.choose_download_directory(); }
-                                                }
-                                                Button {
-                                                    horizontal-stretch: 1;
-                                                    preferred-width: 160px;
-                                                    text: @tr("Reset");
-                                                    enabled: root.download_directory != "";
-                                                    clicked => { root.clear_download_directory(); }
-                                                }
+                                            ButtonPair {
+                                                compact: true;
+                                                first: { text: @tr("Choose folder…"), enabled: true };
+                                                second: { text: @tr("Reset"), enabled: root.download_directory != "" };
+                                                first-clicked => { root.choose_download_directory(); }
+                                                second-clicked => { root.clear_download_directory(); }
                                             }
                                         }
                                     }
@@ -3800,26 +3800,32 @@ export component SettingsDialog inherits Rectangle {
                                 cleanup-list := VerticalLayout {
                                     padding-top: 4px;
                                     padding-bottom: 4px;
-                                    SettingsSelectRow {
+                                    CleanupRowInset {
                                         compact: root.compact;
-                                        title: @tr("Empty Trash");
-                                        description: @tr("Deletes mail for good once it has been in Trash this long. Starred mail stays.");
-                                        choices: root.cleanup-options;
-                                        selected-index <=> MailRules.trash-days;
-                                        title-color: root.body-text;
-                                        description-color: root.faint-text;
-                                        selected(index, value) => { MailRules.choose-cleanup(index, MailRules.junk-days); }
+                                        SettingsSelectRow {
+                                            compact: root.compact;
+                                            title: @tr("Empty Trash");
+                                            description: @tr("Deletes mail for good once it has been in Trash this long. Starred mail stays.");
+                                            choices: root.cleanup-options;
+                                            selected-index <=> MailRules.trash-days;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            selected(index, value) => { MailRules.choose-cleanup(index, MailRules.junk-days); }
+                                        }
                                     }
                                     Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
-                                    SettingsSelectRow {
+                                    CleanupRowInset {
                                         compact: root.compact;
-                                        title: @tr("Empty Junk");
-                                        description: @tr("Deletes mail for good once it has been in Junk this long. Starred mail stays.");
-                                        choices: root.cleanup-options;
-                                        selected-index <=> MailRules.junk-days;
-                                        title-color: root.body-text;
-                                        description-color: root.faint-text;
-                                        selected(index, value) => { MailRules.choose-cleanup(MailRules.trash-days, index); }
+                                        SettingsSelectRow {
+                                            compact: root.compact;
+                                            title: @tr("Empty Junk");
+                                            description: @tr("Deletes mail for good once it has been in Junk this long. Starred mail stays.");
+                                            choices: root.cleanup-options;
+                                            selected-index <=> MailRules.junk-days;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            selected(index, value) => { MailRules.choose-cleanup(MailRules.trash-days, index); }
+                                        }
                                     }
                                 }
                             }
@@ -4140,6 +4146,11 @@ export component SettingsDialog inherits Rectangle {
                                 // from the card's right edge.
                                 private property <length> content-x: root.compact ? 16px : 40px;
                                 private property <length> text-x: self.content-x + 56px;
+                                // How far select and switch rows start left of their texts,
+                                // and how far they go on after their controls.
+                                private property <length> select-start: root.compact ? 8px : SettingsRowRoom.start;
+                                private property <length> switch-start: root.compact ? 16px : SettingsRowRoom.start;
+                                private property <length> row-end: root.compact ? 8px : SettingsRowRoom.end;
                                 // Between the texts or controls of one setting and the next.
                                 private property <length> gap: root.compact ? 24px : 26px;
                                 // How far a row's texts sit below its top, and how far its
@@ -4382,9 +4393,9 @@ export component SettingsDialog inherits Rectangle {
                                             visible: root.account-tab > 0;
                                             accessible-role: tab-panel;
                                             accessible-label: account-tabs.labels[root.account-tab];
-                                            x: drop-target.content-x - 16px;
+                                            x: drop-target.content-x - drop-target.switch-start;
                                             y: drop-target.tabs-end + (root.compact ? 10px : 12px);
-                                            width: parent.width - self.x - 8px;
+                                            width: parent.width - self.x - 16px + drop-target.row-end;
                                             height: self.preferred-height;
                                             section: !drop-target.mail-settings-shown ? ""
                                                 : root.account-tab == 1 ? "signatures"
@@ -4405,14 +4416,12 @@ export component SettingsDialog inherits Rectangle {
                                             visible: root.account-tab == 0;
                                             accessible-role: tab-panel;
                                             accessible-label: account-tabs.labels[0];
-                                            // Select rows pad their texts by `select-top` and 8px on
-                                            // a phone, 16px on a desktop; switch rows by 16px. Each
-                                            // row is placed so its texts start at `content-x` and its
+                                            // Each row is placed so its texts start at `content-x` and its
                                             // control ends 16px from the card's edge.
                                             name-row := SettingsTextRow {
-                                                x: drop-target.content-x - (root.compact ? 8px : 16px);
+                                                x: drop-target.content-x - drop-target.select-start;
                                                 y: drop-target.tabs-end + (root.compact ? 18px : 22px) - drop-target.select-top;
-                                                width: parent.width - self.x - 8px;
+                                                width: parent.width - self.x - 16px + drop-target.row-end;
                                                 compact: root.compact;
                                                 compact-description-height: 51px;
                                                 title: @tr("Account name");
@@ -4480,9 +4489,9 @@ export component SettingsDialog inherits Rectangle {
                                             }
                                             push-row := SettingsSwitchRow {
                                                 visible: drop-target.has-push;
-                                                x: drop-target.content-x - 16px;
+                                                x: drop-target.content-x - drop-target.switch-start;
                                                 y: drop-target.check-end + drop-target.gap - 16px;
-                                                width: parent.width - self.x - 8px;
+                                                width: parent.width - self.x - 16px + drop-target.row-end;
                                                 compact: root.compact;
                                                 title: @tr("Instant updates");
                                                 control-shift: drop-target.switch-shift;
@@ -5084,20 +5093,21 @@ export component SettingsDialog inherits Rectangle {
 
                             // Mail kept on this device alone.
                             if LocalMailUi.account-id >= 0 : Rectangle {
-                                height: local-status.y + local-status.height + (root.compact ? 74px : 22px);
+                                height: local-status.y + local-status.height + (root.compact ? 38px + local-buttons.height : 22px);
                                 vertical-stretch: 0;
                                 local-card := SettingsCard { title: @tr("Mail on this device"); description: @tr("Mail you imported or moved to this device. It is kept only here, so export it to keep a copy elsewhere."); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading; secondary-text: root.faint-text; }
                                 Image { x: 20px; y: local-note.y + (local-note.height - self.height) / 2; width: LayoutMetrics.icon-size; height: LayoutMetrics.icon-size; source: Icons.file-directory; colorize: root.accent; image-fit: contain; accessible-role: none; }
                                 local-note := Text { x: 48px; y: local-card.content-y + 14px; width: root.compact ? parent.width - 68px : parent.width - 88px - local-buttons.width; height: max(42px, self.preferred-height); text: @tr("One message" | "{} messages" % LocalMailUi.messages, Numbers.count(LocalMailUi.messages)) + " · " + LocalMailUi.size; color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
                                 local-status := Text { x: 48px; y: local-note.y + local-note.height; width: local-note.width; height: root.mail_export_status == "" ? 0px : max(18px, self.preferred-height); text: root.mail_export_status; color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; }
-                                local-buttons := HorizontalLayout {
+                                local-buttons := ButtonPair {
                                     x: root.compact ? 20px : parent.width - self.width - 20px;
                                     y: root.compact ? local-status.y + local-status.height + 25px : local-note.y + (local-note.height - self.height) / 2;
                                     width: root.compact ? parent.width - 40px : max(264px, self.preferred-width);
-                                    height: 32px;
-                                    spacing: 8px;
-                                    Button { min-width: max(64px, self.content-width); text: @tr("Export mail…"); icon: Icons.download; has-icon: true; enabled: !root.mail_export_running; clicked => { root.export_device_mail(LocalMailUi.account-id); } }
-                                    Button { min-width: max(64px, self.content-width); text: @tr("Delete…"); icon: Icons.trash; has-icon: true; enabled: !root.account_setup_in_progress; clicked => { root.delete_local_mail_confirmation = true; } }
+                                    compact: root.compact;
+                                    first: { text: @tr("Export mail…"), icon: Icons.download, has-icon: true, enabled: !root.mail_export_running };
+                                    second: { text: @tr("Delete…"), icon: Icons.trash, has-icon: true, enabled: !root.account_setup_in_progress };
+                                    first-clicked => { root.export_device_mail(LocalMailUi.account-id); }
+                                    second-clicked => { root.delete_local_mail_confirmation = true; }
                                 }
                             }
 
@@ -5108,25 +5118,26 @@ export component SettingsDialog inherits Rectangle {
                                 snapshot-card := SettingsCard { title: @tr("Database snapshot"); description: @tr("Export verified copies of the mail and calendar databases with their schema versions."); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading; secondary-text: root.faint-text; }
                                 Image { x: 20px; y: snapshot-note.y + (snapshot-note.height - self.height) / 2; width: LayoutMetrics.icon-size; height: LayoutMetrics.icon-size; source: Icons.database; colorize: root.accent; image-fit: contain; accessible-role: none; }
                                 snapshot-note := Text { x: 48px; y: snapshot-card.content-y + 14px; width: root.compact ? parent.width - 68px : snapshot-button.x - 70px; height: max(42px, self.preferred-height); text: @tr("The snapshot contains private local mail and settings, but not passwords or OAuth tokens. Store it securely."); color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
-                                snapshot-button := Button { x: root.compact ? 20px : parent.width - self.width - 20px; y: root.compact ? snapshot-note.y + snapshot-note.height + 25px : snapshot-note.y + (snapshot-note.height - self.height) / 2; width: root.compact ? parent.width - 40px : max(170px, self.content-width); height: root.compact ? max(LayoutMetrics.medium-control-height, self.label-height + 8px) : LayoutMetrics.medium-control-height; wrap-label: root.compact; text: @tr("Export snapshot"); icon: Icons.download; has-icon: true; clicked => { root.export_database_snapshot(); } }
+                                snapshot-button := Button { x: root.compact ? 20px : parent.width - self.width - 20px; y: root.compact ? snapshot-note.y + snapshot-note.height + 25px : snapshot-note.y + (snapshot-note.height - self.height) / 2; width: root.compact ? parent.width - 40px : max(170px, self.content-width); height: root.compact ? max(LayoutMetrics.touch-target, self.label-height + 8px) : LayoutMetrics.medium-control-height; wrap-label: root.compact; text: @tr("Export snapshot"); icon: Icons.download; has-icon: true; clicked => { root.export_database_snapshot(); } }
                             }
 
                             Rectangle {
                                 visible: root.account-transfer-supported;
-                                height: root.account-transfer-supported ? transfer-note.y + transfer-note.height + (root.compact ? 74px : 22px) : 0px;
+                                height: root.account-transfer-supported ? transfer-note.y + transfer-note.height + (root.compact ? 38px + transfer-buttons.height : 22px) : 0px;
                                 vertical-stretch: 0;
                                 transfer-card := SettingsCard { title: @tr("Transfer account setup"); description: @tr("Import accounts and mail from Thunderbird, K-9 Mail, mail files, or a backup, or export one connected account and your preferences." | "Import accounts and mail from Thunderbird, K-9 Mail, mail files, or a backup, or export {n} connected accounts and your preferences." % root.connected_accounts.length); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading; secondary-text: root.faint-text; }
                                 Image { x: 20px; y: transfer-note.y + (transfer-note.height - self.height) / 2; width: LayoutMetrics.icon-size; height: LayoutMetrics.icon-size; source: Icons.check-circle; colorize: root.accent; image-fit: contain; accessible-role: none; }
                                 transfer-note := Text { x: 48px; y: transfer-card.content-y + 14px; width: root.compact ? parent.width - 68px : parent.width - 88px - transfer-buttons.width; height: max(42px, self.preferred-height); text: @tr("The backup is unencrypted and includes signatures, sender addresses and email templates. Passwords and OAuth tokens stay in the system keyring."); color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
                                 // Unpadded, so the buttons line up with the other cards'.
-                                transfer-buttons := HorizontalLayout {
+                                transfer-buttons := ButtonPair {
                                     x: root.compact ? 20px : parent.width - self.width - 20px;
                                     y: root.compact ? transfer-note.y + transfer-note.height + 25px : transfer-note.y + (transfer-note.height - self.height) / 2;
                                     width: root.compact ? parent.width - 40px : max(264px, self.preferred-width);
-                                    height: 32px;
-                                    spacing: 8px;
-                                    Button { min-width: max(64px, self.content-width); text: @tr("Import"); icon: Icons.download; has-icon: true; clicked => { root.import_accounts(); } }
-                                    Button { min-width: max(64px, self.content-width); text: @tr("Export"); icon: Icons.download; has-icon: true; primary: true; enabled: root.connected_accounts.length > 0; clicked => { root.export_account_backup(); } }
+                                    compact: root.compact;
+                                    first: { text: @tr("Import"), icon: Icons.download, has-icon: true, enabled: true };
+                                    second: { text: @tr("Export"), icon: Icons.download, has-icon: true, primary: true, enabled: root.connected_accounts.length > 0 };
+                                    first-clicked => { root.import_accounts(); }
+                                    second-clicked => { root.export_account_backup(); }
                                 }
                             }
 
@@ -5136,7 +5147,7 @@ export component SettingsDialog inherits Rectangle {
                                 delete-card := SettingsCard { title: @tr("Delete all local data"); description: @tr("Remove accounts, downloaded mail, calendars, contacts, preferences, and credentials from this device."); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading; secondary-text: root.faint-text; }
                                 Image { x: 20px; y: delete-note.y + (delete-note.height - self.height) / 2; width: LayoutMetrics.icon-size; height: LayoutMetrics.icon-size; source: Icons.trash; colorize: #d04a43; image-fit: contain; accessible-role: none; }
                                 delete-note := Text { x: 48px; y: delete-card.content-y + 14px; width: root.compact ? parent.width - 68px : delete-button.x - 70px; height: max(42px, self.preferred-height); text: LocalMailUi.account-id >= 0 ? @tr("Mail on this device and the mail of any POP3 account are stored only here. Nothing is deleted from Gmail, Outlook, or IMAP servers.") : root.has_device_mail ? @tr("POP3 mail is stored only on this device. Nothing is deleted from Gmail, Outlook, or IMAP servers.") : @tr("This does not delete anything from Gmail, Outlook, or your IMAP server."); color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
-                                delete-button := Button { x: root.compact ? 20px : parent.width - self.width - 20px; y: root.compact ? delete-note.y + delete-note.height + 25px : delete-note.y + (delete-note.height - self.height) / 2; width: root.compact ? parent.width - 40px : max(170px, self.content-width); height: root.compact ? max(LayoutMetrics.medium-control-height, self.label-height + 8px) : LayoutMetrics.medium-control-height; wrap-label: root.compact; text: @tr("Delete everything"); icon: Icons.trash; has-icon: true; clicked => { root.delete_data_confirmation = true; } }
+                                delete-button := Button { x: root.compact ? 20px : parent.width - self.width - 20px; y: root.compact ? delete-note.y + delete-note.height + 25px : delete-note.y + (delete-note.height - self.height) / 2; width: root.compact ? parent.width - 40px : max(170px, self.content-width); height: root.compact ? max(LayoutMetrics.touch-target, self.label-height + 8px) : LayoutMetrics.medium-control-height; wrap-label: root.compact; text: @tr("Delete everything"); icon: Icons.trash; has-icon: true; clicked => { root.delete_data_confirmation = true; } }
                             }
 
                             if root.sync_status != "" : Text { height: max(22px, self.preferred-height); text: root.sync_status; color: root.secondary-text; font-size: TypeScale.caption; vertical-alignment: center; wrap: word-wrap; }
@@ -5549,8 +5560,8 @@ export component SettingsDialog inherits Rectangle {
                             Text { height: max(root.compact ? 34px : 17px, self.preferred-height); text: @tr("Flectar Mail, its makers, and its community."); color: root.secondary-text; font-size: TypeScale.secondary; vertical-alignment: center; wrap: word-wrap; }
 
                             CardSurface {
-                                height: Diagnostics.offered
-                                    ? about-copy.y + about-copy.height + 20px
+                                height: Diagnostics.offered || WhatsNew.offered
+                                    ? max(about-copy.y + about-copy.height, about-new.y + about-new.height) + 20px
                                     : about-version.y + about-version.height + (root.compact ? 31px : 18px);
                                 fill: root.surface;
                                 border-radius: LayoutMetrics.container-radius;
@@ -5601,12 +5612,31 @@ export component SettingsDialog inherits Rectangle {
                                     horizontal-alignment: center;
                                     vertical-alignment: center;
                                 }
+                                about-new := Button {
+                                    // Side by side with the other one where both have room.
+                                    property <bool> beside: Diagnostics.offered && self.width + 8px + about-copy.width <= parent.width - 40px;
+                                    x: (parent.width - self.width - (self.beside ? 8px + about-copy.width : 0px)) / 2;
+                                    y: about-version.y + about-version.height + 14px;
+                                    width: root.compact ? min(parent.width - 40px, max(112px, self.content-width)) : max(112px, self.content-width);
+                                    height: root.compact ? max(LayoutMetrics.touch-target, self.label-height + 8px) : LayoutMetrics.small-control-height;
+                                    wrap-label: root.compact;
+                                    visible: WhatsNew.offered;
+                                    text: @tr("What's new");
+                                    clicked => {
+                                        WhatsNew.by-itself = false;
+                                        WhatsNew.open = true;
+                                    }
+                                }
+                                copy-measure := Button { visible: false; width: self.content-width; text: @tr("Copy diagnostics"); }
                                 about-copy := Button {
                                     property <bool> copied;
-                                    x: (parent.width - self.width) / 2;
-                                    y: about-version.y + about-version.height + 14px;
-                                    width: max(112px, self.content-width);
-                                    height: root.compact ? LayoutMetrics.medium-control-height : LayoutMetrics.small-control-height;
+                                    x: WhatsNew.offered && about-new.beside ? about-new.x + about-new.width + 8px : (parent.width - self.width) / 2;
+                                    y: WhatsNew.offered && !about-new.beside ? about-new.y + about-new.height + 8px : about-new.y;
+                                    // On a phone it keeps the room of its first label, so that it doesn't
+                                    // move up beside the other one once it says that it copied.
+                                    width: root.compact ? min(parent.width - 40px, max(112px, self.content-width, copy-measure.width)) : max(112px, self.content-width);
+                                    height: root.compact ? max(LayoutMetrics.touch-target, self.label-height + 8px) : LayoutMetrics.small-control-height;
+                                    wrap-label: root.compact;
                                     visible: Diagnostics.offered;
                                     text: self.copied ? @tr("Copied") : @tr("Copy diagnostics");
                                     clicked => {
@@ -6246,6 +6276,13 @@ export component SettingsDialog inherits Rectangle {
                         min(0px, account-scroll.visible-height - account-scroll.content-height), 0px);
                 }
 
+                // As show-field, for something that isn't in view as a whole.
+                function show-whole(top: length, height: length) {
+                    if top < account-scroll.absolute-position.y || top + height > account-scroll.absolute-position.y + account-scroll.visible-height {
+                        self.show-field(top);
+                    }
+                }
+
                     account-content := VerticalBox {
                         padding: 0px;
                         padding-top: 22px;
@@ -6276,12 +6313,14 @@ export component SettingsDialog inherits Rectangle {
                                     how := GmailAppPasswordLink {
                                         // In line with the words above it.
                                         x: -self.words-x;
-                                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
+                                        // Up to the close button's column.
+                                        most-width: beside-words.x + beside-words.width - account-words.x + self.words-x;
+                                        height: max(root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height, self.label-height);
                                         open-link(url) => { root.open-link(url); }
                                     }
                                 }
                             }
-                            Rectangle { horizontal-stretch: 1; }
+                            beside-words := Rectangle { horizontal-stretch: 1; }
                             IconButton { width: LayoutMetrics.desktop-icon-button-size; height: LayoutMetrics.desktop-icon-button-size; icon: Icons.x; icon-color: root.secondary-text; idle-background: transparent; hover-background: root.accent-soft; tooltip-text: @tr("Close"); clicked => { root.account_form_open = false; } }
                         }
 
@@ -6333,6 +6372,13 @@ export component SettingsDialog inherits Rectangle {
                                         root.add_password_account(root.account_protocol, root.account_email, root.account_username, root.account_password, root.jmap_url, root.incoming_host, root.incoming_port, root.smtp_host, root.smtp_port);
                                     }
                                 }
+                                if root.show_account_status && root.account_gmail && AccountFormStatus.app-password-answer != "" : GmailAppPasswordNeeded {
+                                    answer: AccountFormStatus.app-password-answer;
+                                    touch: root.compact;
+                                    has-link: true;
+                                    open-link(url) => { root.open-link(url); }
+                                    shown(top, height) => { account-panel.show-whole(top, height); }
+                                }
                                 if root.account_gmail : GmailAppPasswordFields {
                                     enabled: !root.account_setup_in_progress;
                                     label-color: root.secondary-text;
@@ -6362,7 +6408,19 @@ export component SettingsDialog inherits Rectangle {
                                     FormField { enabled: !root.account_setup_in_progress; height: self.preferred-height; label: @tr("Username"); value <=> root.account_username; placeholder: root.account_protocol == "exchange" ? @tr("Email address or DOMAIN\\name") : @tr("Usually your email address"); label-color: root.secondary-text; }
                                 }
                                 if !root.account_editing && AccountDiscovery.state != "" : AccountDiscoveryNotice { enabled: !root.account_setup_in_progress; text-color: root.secondary-text; }
-                                if !root.account_gmail : FormField { enabled: !root.account_setup_in_progress; height: self.preferred-height; label: root.account_protocol == "jmap" ? @tr("Password, app password, or API token") : root.account_protocol == "exchange" ? @tr("Password") : @tr("Password or app password"); value <=> root.account_password; changed composing => { root.account_composing_field = self.composing ? "password" : ""; } placeholder: root.keeps_account_password ? @tr("Leave blank to keep the current one") : @tr("Stored securely in your system keyring"); input-type: password; label-color: root.secondary-text; }
+                                if !root.account_gmail : VerticalBox {
+                                    padding: 0px;
+                                    height: self.preferred-height;
+                                    spacing: 10px;
+                                    // Above the password it is about, and in view with it.
+                                    if root.show_account_status && AccountFormStatus.app-password-answer != "" && !AccountFormStatus.app-password-for-smtp : GmailAppPasswordNeeded {
+                                        answer: AccountFormStatus.app-password-answer;
+                                        touch: root.compact;
+                                        open-link(url) => { root.open-link(url); }
+                                        shown(top, height) => { account-panel.show-whole(top, height + parent.spacing + account-password-field.height); }
+                                    }
+                                    account-password-field := FormField { enabled: !root.account_setup_in_progress; height: self.preferred-height; label: root.account_protocol == "jmap" ? @tr("Password, app password, or API token") : root.account_protocol == "exchange" ? @tr("Password") : @tr("Password or app password"); value <=> root.account_password; changed composing => { root.account_composing_field = self.composing ? "password" : ""; } placeholder: root.keeps_account_password ? @tr("Leave blank to keep the current one") : @tr("Stored securely in your system keyring"); input-type: password; label-color: root.secondary-text; }
+                                }
                                 // POP3 mail exists only on this device, so an account
                                 // never switches to or from POP3. Nor, yet, to or
                                 // from Exchange.
@@ -6447,6 +6505,10 @@ export component SettingsDialog inherits Rectangle {
                                     smtp-password <=> root.smtp_password;
                                     keeps-smtp-password: root.keeps_smtp_password;
                                     enabled: !root.account_setup_in_progress;
+                                    app-password-answer: root.show_account_status && AccountFormStatus.app-password-for-smtp ? AccountFormStatus.app-password-answer : "";
+                                    touch: root.compact;
+                                    open-link(url) => { root.open-link(url); }
+                                    app-password-shown(top, height) => { account-panel.show-whole(top, height); }
                                 }
                             }
                         }
@@ -6454,7 +6516,7 @@ export component SettingsDialog inherits Rectangle {
                         if root.show_account_status && root.sync_status != "" && root.shows_success : AccountFormSuccess {
                             text: root.sync_status;
                         }
-                        if root.show_account_status && root.sync_status != "" && !root.shows_success : Rectangle {
+                        if root.show_account_status && root.sync_status != "" && !root.shows_success && AccountFormStatus.app-password-answer == "" : Rectangle {
                             height: max(36px, account-status.preferred-height + 16px);
                             background: root.account_setup_in_progress ? root.accent-soft : AppTheme.destructive.transparentize(0.9);
                             border-radius: LayoutMetrics.corner-radius;

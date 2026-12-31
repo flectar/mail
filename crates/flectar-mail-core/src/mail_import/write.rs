@@ -4,7 +4,7 @@
 //! transaction. Originals are on stable storage before the transaction that
 //! refers to them commits, as for downloaded POP3 mail.
 
-use super::scan::Tree;
+use super::scan::{self, Tree};
 use super::state::{self, Recorded};
 use super::{FolderKind, Location, MailSource, ORIGINAL_SUFFIX, Part, SourceFolder};
 use crate::db::repo::{self, sender_identities::OwnAddresses};
@@ -576,8 +576,17 @@ pub(super) fn read_folders(
                 Part::Mbox(location) => {
                     read_mbox(&mut tree, location, folder, &mut read, sender, stop)
                 }
-                Part::Message(location) => {
-                    read_file(&mut tree, location, folder, &mut read, sender, stop)
+                Part::Message(location) | Part::NewDelivery(location) => {
+                    let new_delivery = matches!(part, Part::NewDelivery(_));
+                    read_file(
+                        &mut tree,
+                        location,
+                        new_delivery,
+                        folder,
+                        &mut read,
+                        sender,
+                        stop,
+                    )
                 }
             };
             match result {
@@ -644,6 +653,7 @@ fn read_mbox(
 fn read_file(
     tree: &mut Tree,
     location: &Location,
+    new_delivery: bool,
     folder: usize,
     read: &mut u64,
     sender: &mpsc::Sender<Item>,
@@ -661,7 +671,8 @@ fn read_file(
         .map_err(|error| Halt::Failed(error.to_string()))?;
     *read += raw.len() as u64;
     // An Outlook message is read as the message it stands for (#257).
-    if raw.len() <= MAX_MESSAGE_BYTES && crate::mime::msg::is_compound_file(&raw) {
+    let from_outlook = raw.len() <= MAX_MESSAGE_BYTES && crate::mime::msg::is_compound_file(&raw);
+    if from_outlook {
         raw = crate::mime::msg::to_eml(&raw)
             .ok_or_else(|| Halt::Failed("An Outlook message file could not be read".into()))?;
     }
@@ -672,7 +683,13 @@ fn read_file(
         }
     } else {
         match incoming(folder, raw, None, location.file_name(), *read) {
-            Some(message) => Item::Message(Box::new(message)),
+            Some(mut message) => {
+                // A new Maildir delivery often has no flag suffix yet.
+                if new_delivery && !from_outlook && !scan::is_mbox(&message.raw) {
+                    message.recorded.read.get_or_insert(false);
+                }
+                Item::Message(Box::new(message))
+            }
             None => return Ok(()),
         }
     };

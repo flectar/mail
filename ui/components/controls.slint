@@ -367,6 +367,7 @@ export component IconButton inherits Rectangle {
     in property <bool> active: false;
     in property <bool> interactive: true;
     out property <bool> focus-visible: keyboard.focus-visible;
+    out property <bool> has-focus: keyboard.has-focus;
     // The pointer is on it, for a parent that draws the help itself.
     out property <bool> hovered: hit-area.has-hover;
     // How wide the look draws it with its name.
@@ -920,6 +921,10 @@ export component TextLink inherits Rectangle {
     out property <bool> focus-visible: keyboard.focus-visible;
     // How far in the link its words start, to line them up with a text.
     out property <length> words-x: face.words-x;
+    // The height its words need at its width.
+    out property <length> label-height: face.height;
+    // The room it has. A longer label goes on in a second line.
+    in property <length> most-width: 100000px;
     callback clicked;
 
     width: face.width;
@@ -931,7 +936,7 @@ export component TextLink inherits Rectangle {
 
     face := TextLinkFace {
         y: (parent.height - self.height) / 2;
-        width: self.content-width();
+        width: min(self.content-width(), root.most-width);
         height: self.content-height();
         text: root.text;
         hovered: link-area.has-hover;

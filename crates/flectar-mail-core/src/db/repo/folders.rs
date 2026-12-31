@@ -670,6 +670,15 @@ pub fn get(conn: &Connection, id: i64) -> Result<Option<Folder>> {
     Ok(stmt.query_row(params![id], from_row).optional()?)
 }
 
+/// Whether the folder is here and, as far as known, on the server too.
+pub fn is_listed(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM folders WHERE id = ?1 AND missing_on_server = 0)",
+        params![id],
+        |row| row.get(0),
+    )?)
+}
+
 /// Give an account's folders the roles its server suggests, and then the
 /// ones `chosen` by hand, as paths by role (#252). A chosen folder takes its
 /// role from the folder that had it. One that isn't there leaves the role to
@@ -1092,12 +1101,14 @@ pub fn takes_uids_of(conn: &Connection, id: i64, uid_validity: Option<i64>) -> R
 /// Message-ID with a copy elsewhere on the server, such as under the folder's
 /// new name. Actions queued for it can no longer run, except sending and
 /// filing what was sent, which don't need the folder, and headers that failed
-/// in it can't be fetched again.
+/// in it can't be fetched again. Mail that was still to go there is put back
+/// first (see [`crate::queue::take_back_moves_into`]), and its conversations
+/// are returned.
 pub fn mark_missing_on_server(
     conn: &Connection,
     account_id: i64,
     listed: &HashSet<String>,
-) -> Result<()> {
+) -> Result<Vec<i64>> {
     let mut stmt = conn.prepare(
         "SELECT id, path FROM folders
          WHERE account_id = ?1 AND jmap_id IS NULL AND missing_on_server = 0",
@@ -1112,8 +1123,9 @@ pub fn mark_missing_on_server(
         .map(|(id, _)| id)
         .collect::<Vec<_>>();
     drop(stmt);
+    let mut threads = Vec::new();
     for folder_id in missing {
-        super::actions::end_empty_trash_for_lost_folder(conn, folder_id)?;
+        threads.extend(crate::queue::take_back_moves_into(conn, folder_id)?);
         conn.execute(
             "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2,
                last_error = 'the folder is no longer on the server'
@@ -1135,7 +1147,7 @@ pub fn mark_missing_on_server(
             params![folder_id],
         )?;
     }
-    Ok(())
+    Ok(threads)
 }
 
 pub fn set_last_seen_uid(conn: &Connection, id: i64, uid: i64) -> Result<()> {
@@ -1684,6 +1696,45 @@ mod tests {
             1
         );
         assert!(get(&conn, 1).unwrap().unwrap().jmap_id.is_none());
+    }
+
+    /// Each kind of account separates the names in a path its own way, and a
+    /// name can hold what another kind separates them with.
+    #[test]
+    fn a_path_has_the_names_of_its_folders() {
+        let gmail = "mail_protocol = 'gmail', provider = 'gmail'";
+        let jmap = "mail_protocol = 'jmap'";
+        let exchange = "mail_protocol = 'exchange', ews_url = 'https://test.dev/ews'";
+        let graph = "mail_protocol = 'graph', provider = 'microsoft', auth_kind = 'oauth2'";
+        let imap = "mail_protocol = 'imap'";
+        for (account, delimiter, path, expected) in [
+            (imap, ".", "Projects.Clients", "Projects|Clients"),
+            (imap, ".", "Projects.In/Out", "Projects|In/Out"),
+            (imap, "/", "Projects/v1.2", "Projects|v1.2"),
+            (imap, ".", "INBOX.Projects", "INBOX|Projects"),
+            (imap, ".", "Projects.Entw&APw-rfe", "Projects|Entwürfe"),
+            // The server says that its folders hold no others.
+            (imap, "", "Projects.Clients", "Projects.Clients"),
+            (gmail, "/", "Projects/Clients", "Projects|Clients"),
+            (jmap, "", "Projects / In/Out", "Projects|In/Out"),
+            (exchange, " / ", "Projects / In/Out", "Projects|In/Out"),
+            (graph, " / ", "Projects / In/Out", "Projects|In/Out"),
+        ] {
+            let conn = testutil::conn();
+            testutil::seed_account(&conn);
+            conn.execute(&format!("UPDATE accounts SET {account}"), [])
+                .unwrap();
+            let id = if account == jmap {
+                upsert_jmap(&conn, 1, "m1", path, None)
+            } else {
+                let delimiter = Some(delimiter).filter(|delimiter| !delimiter.is_empty());
+                upsert(&conn, 1, path, delimiter, None)
+            }
+            .unwrap();
+            let listed = list_info(&conn, Some(1)).unwrap();
+            let folder = listed.iter().find(|folder| folder.id == id).unwrap();
+            assert_eq!(folder.names().join("|"), expected, "{account} {path}");
+        }
     }
 
     #[test]

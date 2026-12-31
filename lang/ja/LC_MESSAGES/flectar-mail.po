@@ -3451,6 +3451,10 @@ msgid "This can no longer be undone."
 msgstr "この操作はもう元に戻せません。"
 
 #: ui/app.slint
+msgid "The mail wasn't moved, because the folder was deleted."
+msgstr "フォルダーが削除されたため、メールは移動されませんでした。"
+
+#: ui/app.slint
 msgid "Could not undo. The mail was moved or deleted in the meantime."
 msgstr "元に戻せませんでした。その間にメールが移動または削除されました。"
 
@@ -3625,6 +3629,12 @@ msgstr "フォルダーを作成できませんでした：{}"
 #: ui/app.slint
 msgid "Could not rename folder: {}"
 msgstr "フォルダー名を変更できませんでした：{}"
+
+#: ui/app.slint
+msgid "Mail is still being moved out of this folder. Try again later."
+msgstr ""
+"このフォルダーからまだメールを移動中です。しばらくしてからもう一度お試しくだ"
+"さい。"
 
 #: ui/app.slint
 msgid "Could not delete folder: {}"
@@ -5766,9 +5776,9 @@ msgstr "ここで作成した予定の招待は {} から送信されます。"
 #: ui/dialogs/import-dialog.slint ui/dialogs/rendering-info-dialog.slint
 #: ui/dialogs/settings-dialog.slint ui/dialogs/shortcut-editor.slint
 #: ui/dialogs/store-damage-dialog.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/dialogs/when-dialog.slint ui/folder-roles.slint ui/shared-mailboxes.slint
-#: ui/views/files-view.slint ui/views/transfers-page.slint
-#: ui/window-chrome.slint
+#: ui/dialogs/whats-new-dialog.slint ui/dialogs/when-dialog.slint
+#: ui/folder-roles.slint ui/shared-mailboxes.slint ui/views/files-view.slint
+#: ui/views/transfers-page.slint ui/window-chrome.slint
 msgid "Close"
 msgstr "閉じる"
 
@@ -6196,11 +6206,11 @@ msgstr ""
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
-"Uses installed GnuPG 2.x and its secure key storage. Passphrases are entered "
-"in GnuPG's unlock dialog."
+"Uses installed GnuPG 2.x and its secure key storage. GnuPG asks for a key's "
+"passphrase when the key is first used, not when you import it."
 msgstr ""
-"インストール済みの GnuPG 2.x とその安全な鍵の保存を使用します。パスフレーズ"
-"は GnuPG のロック解除ダイアログで入力します。"
+"インストール済みの GnuPG 2.x とその安全な鍵の保存を使用します。GnuPG が鍵のパ"
+"スフレーズを求めるのは、鍵を初めて使うときです。インポート時には求めません。"
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
@@ -9749,6 +9759,7 @@ msgid "New version available"
 msgstr "新しいバージョンがあります"
 
 #: ui/components/sidebar.slint ui/dialogs/settings-dialog.slint
+#: ui/dialogs/whats-new-dialog.slint
 msgid "Version {}"
 msgstr "バージョン {}"
 
@@ -11613,6 +11624,16 @@ msgstr "カレンダーを作成"
 msgid "Create folder"
 msgstr "フォルダーを作成"
 
+#. After an import. The original is the mail that was imported from.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything could be looked through, so some mail may be missing. Keep "
+"the original, and import a missing folder on its own."
+msgstr ""
+"すべてを確認できなかったため、一部のメールが含まれていない可能性があります。"
+"元のデータは残しておき、不足しているフォルダーは個別にインポートしてくださ"
+"い。"
+
 #: ui/dialogs/import-dialog.slint
 msgid "No valid email address was found."
 msgstr "有効なメールアドレスが見つかりませんでした。"
@@ -11840,6 +11861,14 @@ msgstr "このフォルダーにメールは見つかりませんでした。"
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
+"No mail was found, but not everything here could be looked through. Choose "
+"the folder or file the mail is in."
+msgstr ""
+"メールは見つかりませんでしたが、すべてを確認できたわけではありません。メール"
+"が入っているフォルダーまたはファイルを選択してください。"
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
 "This folder contains several Thunderbird profiles. Choose the profile folder "
 "inside it that you want to import."
 msgstr ""
@@ -11945,6 +11974,15 @@ msgstr "{} をインポート"
 #: ui/dialogs/import-dialog.slint
 msgid "Where to import {}"
 msgstr "{} のインポート先"
+
+#. Before an import, below the name of a store whose folders are listed.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything here could be looked through, so some mail may be missing. If "
+"a folder isn't listed, import it on its own afterwards."
+msgstr ""
+"すべてを確認できなかったため、一部のメールが含まれていない可能性があります。"
+"一覧にないフォルダーは、後で個別にインポートしてください。"
 
 #. after the messages being stored.
 #: ui/dialogs/import-dialog.slint
@@ -12423,7 +12461,8 @@ msgstr "フォルダーを検索"
 msgid "No matching folders"
 msgstr "一致するフォルダーはありません"
 
-#: ui/dialogs/oauth-setup-dialog.slint ui/views/onboarding-view.slint
+#: ui/dialogs/oauth-setup-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
 msgid "Sign-in settings"
 msgstr "サインイン設定"
 
@@ -14963,10 +15002,6 @@ msgid "Uses a generated account color"
 msgstr "生成されたアカウントカラーを使用"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "OAuth app credentials"
-msgstr "OAuth アプリの認証情報"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Your own app keys are set up on this device."
 msgstr "このデバイスには自分で登録したアプリキーが設定されています。"
 
@@ -14980,10 +15015,6 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Microsoft app registration."
 msgstr "詳細: 独自の Microsoft アプリ登録を使用します。"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Custom desktop app credentials are configured."
-msgstr "独自のデスクトップアプリの認証情報が設定されています。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
@@ -15237,6 +15268,10 @@ msgstr "Flectar Mail ロゴ"
 #: ui/dialogs/settings-dialog.slint
 msgid "A native mail client for a calm, private inbox."
 msgstr "穏やかでプライベートな受信トレイのためのネイティブメールクライアント。"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "What's new"
+msgstr "新機能"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Updates"
@@ -16383,6 +16418,14 @@ msgstr "配信停止"
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Keep them"
 msgstr "残す"
+
+#: ui/dialogs/whats-new-dialog.slint
+msgid "What's new in Flectar Mail"
+msgstr "Flectar Mail の新機能"
+
+#: ui/dialogs/whats-new-dialog.slint
+msgid "All changes"
+msgstr "すべての変更点"
 
 #: ui/dialogs/when-dialog.slint
 msgid "Later today"
@@ -19336,9 +19379,83 @@ msgstr ""
 "確認が必要な変更がすでに適用された可能性があります。もう一度行う前に、スト"
 "レージを確認してください。"
 
+#: ui/whats-new.slint
+msgid "What you write is kept"
+msgstr "書いた内容は失われません"
+
+#. Drafts is the folder, by the name it has in the sidebar.
+#: ui/whats-new.slint
+msgid ""
+"Messages are saved while you write. After a crash or a power outage they're "
+"waiting in Drafts."
+msgstr ""
+"メールは作成中に保存されます。アプリの異常終了や停電の後も、下書きに残ってい"
+"ます。"
+
+#: ui/whats-new.slint
+msgid "More in your calendar"
+msgstr "カレンダーがさらに便利に"
+
+#: ui/whats-new.slint
+msgid ""
+"Subscribe to public holidays or a team's games, and give each calendar its "
+"own color."
+msgstr ""
+"祝日やチームの試合日程を購読したり、カレンダーごとに色を付けたりできます。"
+
+#: ui/whats-new.slint
+msgid "Favorite folders"
+msgstr "お気に入りのフォルダー"
+
+#: ui/whats-new.slint
+msgid "Keep the folders you use most at the top of the sidebar."
+msgstr "よく使うフォルダーをサイドバーの一番上に置けます。"
+
+#. A heading. The menu says "Ignore conversation".
+#: ui/whats-new.slint
+msgid "Ignore a conversation"
+msgstr "スレッドを無視"
+
+#. "Its" is the conversation of the heading above.
+#: ui/whats-new.slint
+msgid "Its new messages arrive without a notification."
+msgstr "そのスレッドの新しいメールは、通知なしに届きます。"
+
+#: ui/whats-new.slint
+msgid "Undo in more places"
+msgstr "取り消せる操作が増えました"
+
+#. Archive and Spam are the folders, as the sidebar names them.
+#: ui/whats-new.slint
+msgid "Take back a change of labels, or a move out of Archive or Spam."
+msgstr "ラベルの変更や、アーカイブまたは迷惑メールからの移動を取り消せます。"
+
+#: ui/whats-new.slint
+msgid "The mail list as a table"
+msgstr "メール一覧を表として表示"
+
+#: ui/whats-new.slint
+msgid "Choose the columns you want to see, and move or widen them."
+msgstr "表示する列を選び、並べ替えたり幅を広げたりできます。"
+
+#. A heading. Android lists the app when something is shared.
+#: ui/whats-new.slint
+msgid "Share to Flectar Mail"
+msgstr "Flectar Mail に共有"
+
+#: ui/whats-new.slint
+msgid "Send photos, files and links from other apps as a new message."
+msgstr "他のアプリの写真、ファイル、リンクを新しいメールで送れます。"
+
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "元に戻す"
+
+#~ msgid "OAuth app credentials"
+#~ msgstr "OAuth アプリの認証情報"
+
+#~ msgid "Custom desktop app credentials are configured."
+#~ msgstr "独自のデスクトップアプリの認証情報が設定されています。"
 
 #~ msgid "Switch between list and message"
 #~ msgstr "メール一覧と本文の操作先を切り替え"

@@ -3559,6 +3559,12 @@ msgid "This can no longer be undone."
 msgstr "لم يعد يمكن التراجع عن هذا."
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "The app was closed before the server answered."
+msgid "The mail wasn't moved, because the folder was deleted."
+msgstr "تم إغلاق التطبيق قبل أن يستجيب الخادم."
+
+#: ui/app.slint
 msgid "Could not undo. The mail was moved or deleted in the meantime."
 msgstr "تعذّر التراجع. نُقل البريد أو حُذف في الأثناء."
 
@@ -3761,6 +3767,12 @@ msgstr "تعذر إنشاء المجلد: {}"
 #: ui/app.slint
 msgid "Could not rename folder: {}"
 msgstr "تعذر إعادة تسمية المجلد: {}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Microsoft is limiting requests. Try again later."
+msgid "Mail is still being moved out of this folder. Try again later."
+msgstr "Microsoft تحدّ من الطلبات. حاول مرة أخرى لاحقًا."
 
 #: ui/app.slint
 msgid "Could not delete folder: {}"
@@ -5965,9 +5977,9 @@ msgstr "تُرسل الدعوات الخاصة بالأحداث التي تنش�
 #: ui/dialogs/import-dialog.slint ui/dialogs/rendering-info-dialog.slint
 #: ui/dialogs/settings-dialog.slint ui/dialogs/shortcut-editor.slint
 #: ui/dialogs/store-damage-dialog.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/dialogs/when-dialog.slint ui/folder-roles.slint ui/shared-mailboxes.slint
-#: ui/views/files-view.slint ui/views/transfers-page.slint
-#: ui/window-chrome.slint
+#: ui/dialogs/whats-new-dialog.slint ui/dialogs/when-dialog.slint
+#: ui/folder-roles.slint ui/shared-mailboxes.slint ui/views/files-view.slint
+#: ui/views/transfers-page.slint ui/window-chrome.slint
 msgid "Close"
 msgstr "إغلاق"
 
@@ -6383,9 +6395,13 @@ msgstr ""
 "التحقق ممن وقّع الرسالة."
 
 #: ui/components/account-mail-preferences.slint
+#, fuzzy
+#| msgid ""
+#| "Uses installed GnuPG 2.x and its secure key storage. Passphrases are "
+#| "entered in GnuPG's unlock dialog."
 msgid ""
-"Uses installed GnuPG 2.x and its secure key storage. Passphrases are entered "
-"in GnuPG's unlock dialog."
+"Uses installed GnuPG 2.x and its secure key storage. GnuPG asks for a key's "
+"passphrase when the key is first used, not when you import it."
 msgstr ""
 "يستخدم GnuPG 2.x المثبّت وتخزينه الآمن للمفاتيح. تُدخل عبارات المرور في مربع "
 "حوار فتح القفل في GnuPG."
@@ -10030,6 +10046,7 @@ msgid "New version available"
 msgstr "إصدار جديد متاح"
 
 #: ui/components/sidebar.slint ui/dialogs/settings-dialog.slint
+#: ui/dialogs/whats-new-dialog.slint
 msgid "Version {}"
 msgstr "الإصدار {}"
 
@@ -11890,6 +11907,13 @@ msgstr "إنشاء تقويم"
 msgid "Create folder"
 msgstr "إنشاء مجلد"
 
+#. After an import. The original is the mail that was imported from.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything could be looked through, so some mail may be missing. Keep "
+"the original, and import a missing folder on its own."
+msgstr ""
+
 #: ui/dialogs/import-dialog.slint
 msgid "No valid email address was found."
 msgstr "لم يتم العثور على عنوان بريد إلكتروني صالح."
@@ -12117,6 +12141,12 @@ msgstr "لم يتم العثور على بريد في هذا المجلد."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
+"No mail was found, but not everything here could be looked through. Choose "
+"the folder or file the mail is in."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
 "This folder contains several Thunderbird profiles. Choose the profile folder "
 "inside it that you want to import."
 msgstr ""
@@ -12220,6 +12250,13 @@ msgstr "استيراد {}"
 #: ui/dialogs/import-dialog.slint
 msgid "Where to import {}"
 msgstr "مكان استيراد {}"
+
+#. Before an import, below the name of a store whose folders are listed.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything here could be looked through, so some mail may be missing. If "
+"a folder isn't listed, import it on its own afterwards."
+msgstr ""
 
 #. after the messages being stored.
 #: ui/dialogs/import-dialog.slint
@@ -12799,7 +12836,8 @@ msgstr "البحث في المجلدات"
 msgid "No matching folders"
 msgstr "لا توجد مجلدات مطابقة"
 
-#: ui/dialogs/oauth-setup-dialog.slint ui/views/onboarding-view.slint
+#: ui/dialogs/oauth-setup-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
 msgid "Sign-in settings"
 msgstr "إعدادات تسجيل الدخول"
 
@@ -15267,10 +15305,6 @@ msgid "Uses a generated account color"
 msgstr "يستخدم لون حساب مولّدًا"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "OAuth app credentials"
-msgstr "بيانات اعتماد تطبيق OAuth"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Your own app keys are set up on this device."
 msgstr "تم إعداد مفاتيح التطبيق الخاصة بك على هذا الجهاز."
 
@@ -15282,10 +15316,6 @@ msgstr "متقدم: استخدم تسجيل تطبيق Gmail أو Microsoft ال
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Microsoft app registration."
 msgstr "متقدم: استخدم تسجيل تطبيق Microsoft الخاص بك."
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Custom desktop app credentials are configured."
-msgstr "تم تكوين بيانات اعتماد تطبيق سطح المكتب المخصصة."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
@@ -15552,6 +15582,10 @@ msgstr "شعار Flectar Mail"
 #: ui/dialogs/settings-dialog.slint
 msgid "A native mail client for a calm, private inbox."
 msgstr "عميل بريد أصلي لبريد وارد هادئ وخاص."
+
+#: ui/dialogs/settings-dialog.slint
+msgid "What's new"
+msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Updates"
@@ -16738,6 +16772,18 @@ msgstr "إلغاء الاشتراك"
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Keep them"
 msgstr "الاحتفاظ بها"
+
+#: ui/dialogs/whats-new-dialog.slint
+#, fuzzy
+#| msgid "Created in Flectar Mail"
+msgid "What's new in Flectar Mail"
+msgstr "أُنشئ في Flectar Mail"
+
+#: ui/dialogs/whats-new-dialog.slint
+#, fuzzy
+#| msgid "{} messages"
+msgid "All changes"
+msgstr "{} رسالة"
 
 #: ui/dialogs/when-dialog.slint
 msgid "Later today"
@@ -19737,9 +19783,92 @@ msgstr ""
 "قد يكون تغيير يحتاج إلى مراجعة قد نُفّذ بالفعل. تحقق في مساحة التخزين لديك قبل "
 "إجرائه مرة أخرى."
 
+#: ui/whats-new.slint
+msgid "What you write is kept"
+msgstr ""
+
+#. Drafts is the folder, by the name it has in the sidebar.
+#: ui/whats-new.slint
+msgid ""
+"Messages are saved while you write. After a crash or a power outage they're "
+"waiting in Drafts."
+msgstr ""
+
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Removed from your calendar."
+msgid "More in your calendar"
+msgstr "أُزيل من تقويمك."
+
+#: ui/whats-new.slint
+msgid ""
+"Subscribe to public holidays or a team's games, and give each calendar its "
+"own color."
+msgstr ""
+
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Listed folders"
+msgid "Favorite folders"
+msgstr "عرض المجلدات"
+
+#: ui/whats-new.slint
+msgid "Keep the folders you use most at the top of the sidebar."
+msgstr ""
+
+#. A heading. The menu says "Ignore conversation".
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Ignore conversation"
+msgid "Ignore a conversation"
+msgstr "تجاهل المحادثة"
+
+#. "Its" is the conversation of the heading above.
+#: ui/whats-new.slint
+msgid "Its new messages arrive without a notification."
+msgstr ""
+
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Find and replace"
+msgid "Undo in more places"
+msgstr "بحث واستبدال"
+
+#. Archive and Spam are the folders, as the sidebar names them.
+#: ui/whats-new.slint
+msgid "Take back a change of labels, or a move out of Archive or Spam."
+msgstr ""
+
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "The mail database is damaged"
+msgid "The mail list as a table"
+msgstr "قاعدة بيانات البريد تالفة"
+
+#: ui/whats-new.slint
+msgid "Choose the columns you want to see, and move or widen them."
+msgstr ""
+
+#. A heading. Android lists the app when something is shared.
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Show Flectar Mail"
+msgid "Share to Flectar Mail"
+msgstr "إظهار Flectar Mail"
+
+#: ui/whats-new.slint
+msgid "Send photos, files and links from other apps as a new message."
+msgstr ""
+
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "استعادة"
+
+#~ msgid "OAuth app credentials"
+#~ msgstr "بيانات اعتماد تطبيق OAuth"
+
+#~ msgid "Custom desktop app credentials are configured."
+#~ msgstr "تم تكوين بيانات اعتماد تطبيق سطح المكتب المخصصة."
 
 #~ msgid "Switch between list and message"
 #~ msgstr "التبديل بين القائمة والرسالة"

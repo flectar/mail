@@ -2,6 +2,9 @@
 //! Remote credentials stay in the core and are bound to the configured origin.
 pub mod cache;
 pub mod dav;
+pub(crate) mod dav_check;
+#[cfg(test)]
+mod dav_check_tests;
 pub mod jmap;
 #[cfg(test)]
 mod jmap_tests;
@@ -321,17 +324,24 @@ impl Core {
         settings: ConnectionSettings,
     ) -> Result<()> {
         let value = serde_json::to_string(&settings)?;
-        self.files_db.write(move |conn| {
+        let anew = self.files_db.write(move |conn| {
             let tx=conn.transaction()?;
             let old:Option<String>=tx.query_row("SELECT settings_json FROM connections WHERE account_id=?1",[account],|r|r.get(0)).optional()?;
-            if old.is_some_and(|old|serde_json::from_str::<ConnectionSettings>(&old).ok().as_ref()!=Some(&settings)) {
+            let connected=old.is_some();
+            let same=old.is_some_and(|old|serde_json::from_str::<ConnectionSettings>(&old).ok().as_ref()==Some(&settings));
+            if connected && !same {
                 tx.execute("UPDATE operations SET state='cancelled',error='Storage connection changed. Select the source and destination again.' WHERE account_id=?1 AND state IN ('preparing','queued')",[account])?;
                 tx.execute("DELETE FROM spaces WHERE account_id=?1",[account])?;
                 tx.execute("UPDATE connections SET selected_space=NULL WHERE account_id=?1",[account])?;
             }
             tx.execute("INSERT INTO connections(account_id,settings_json,updated_at) VALUES(?1,?2,?3) ON CONFLICT(account_id) DO UPDATE SET settings_json=excluded.settings_json,updated_at=excluded.updated_at",params![account,value,chrono::Utc::now().timestamp_millis()])?;
-            tx.commit()?; Ok(())
-        }).await
+            tx.commit()?; Ok(!same)
+        }).await?;
+        // The view saves them each time it connects and before every change.
+        if anew {
+            self.file_attention.connected_anew(account);
+        }
+        Ok(())
     }
     /// Grants Microsoft Graph `Files.ReadWrite` consent if not already granted,
     /// and checks that the account has an accessible OneDrive.
@@ -377,17 +387,47 @@ impl Core {
         Ok(())
     }
 
+    async fn files_account(&self, account: i64) -> Result<AccountConfig> {
+        let configs = self.list_account_configs().await?;
+        let config = configs.into_iter().find(|a| a.id == account);
+        config.ok_or_else(|| err("Account was removed."))
+    }
+
+    /// Whom a WebDAV or JMAP storage of the account is asked as: the account
+    /// that signs in, its user name and its password.
+    async fn files_sign_in(
+        &self,
+        config: &AccountConfig,
+    ) -> Result<(AccountConfig, String, String)> {
+        if config.auth_kind != AuthKind::Password {
+            return Err(err(
+                "Connect storage using a Stalwart password or application-password account.",
+            ));
+        }
+        // A shared mailbox signs in as the account it was added from.
+        let (config, secret) =
+            crate::jmap::client::sign_in(&self.db, &self.credentials, config).await?;
+        let user = match config.username.is_empty() {
+            true => config.email.clone(),
+            false => config.username.clone(),
+        };
+        Ok((config, user, secret))
+    }
+
+    /// The account's WebDAV storage, to read its folders. Asks the server
+    /// nothing yet.
+    async fn webdav_to_read(&self, account: i64, endpoint: &str) -> Result<dav::DavClient> {
+        let config = self.files_account(account).await?;
+        let (_, user, secret) = self.files_sign_in(&config).await?;
+        dav::DavClient::unasked(Owner::Account(account), endpoint, &user, &secret)
+    }
+
     pub async fn connect_files(
         &self,
         account: i64,
         settings: &ConnectionSettings,
     ) -> Result<FileClient> {
-        let config = self
-            .list_account_configs()
-            .await?
-            .into_iter()
-            .find(|a| a.id == account)
-            .ok_or_else(|| err("Account was removed."))?;
+        let config = self.files_account(account).await?;
         if settings.onedrive {
             if !offers_onedrive(&config) {
                 return Err(err("Connect OneDrive using a Microsoft OAuth account."));
@@ -401,25 +441,13 @@ impl Core {
                 .await?,
             ));
         }
-        if config.auth_kind != AuthKind::Password {
-            return Err(err(
-                "Connect storage using a Stalwart password or application-password account.",
-            ));
-        }
-        // A shared mailbox signs in as the account it was added from.
-        let (config, secret) =
-            crate::jmap::client::sign_in(&self.db, &self.credentials, &config).await?;
-        let user = if config.username.is_empty() {
-            &config.email
-        } else {
-            &config.username
-        };
+        let (config, user, secret) = self.files_sign_in(&config).await?;
         if settings.webdav {
             Ok(FileClient::Dav(
                 dav::DavClient::connect_as(
                     Owner::Account(account),
                     &settings.endpoint,
-                    user,
+                    &user,
                     &secret,
                 )
                 .await?,
@@ -435,7 +463,7 @@ impl Core {
                 jmap::FileClient::connect_as(
                     Owner::Account(account),
                     &base,
-                    user,
+                    &user,
                     &secret,
                     config.jmap_account_id.as_deref(),
                 )

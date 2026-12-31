@@ -67,6 +67,16 @@ enum MailLookup {
     Unavailable,
 }
 
+/// A folder that can't be read costs the import neither the profile's accounts
+/// nor its other mail, so it is kept as a store that may miss mail.
+fn mail_lookup(scan: Result<MailSource, SourceError>) -> MailLookup {
+    match scan {
+        Ok(mail) => MailLookup::Found(mail),
+        Err(SourceError::NoMail) => MailLookup::Empty,
+        Err(_) => MailLookup::Found(MailSource::out_of_reach()),
+    }
+}
+
 /// A lone `prefs.js`: no other profile files are available.
 struct NoFiles;
 
@@ -111,18 +121,20 @@ impl ProfileFiles for DirectoryFiles {
     }
 
     fn mail(&mut self, relative: &str) -> MailLookup {
-        let Some(folder) = safe_relative(relative)
-            .and_then(|relative| self.root.join(relative).canonicalize().ok())
-        else {
+        let Some(relative) = safe_relative(relative) else {
             return MailLookup::Empty;
+        };
+        let folder = match self.root.join(relative).canonicalize() {
+            Ok(folder) => folder,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return MailLookup::Empty;
+            }
+            Err(_) => return MailLookup::Found(MailSource::out_of_reach()),
         };
         if !folder.starts_with(&self.root) {
             return MailLookup::Unavailable;
         }
-        match crate::mail_import::scan_folder(&folder) {
-            Ok(mail) => MailLookup::Found(mail),
-            Err(_) => MailLookup::Empty,
-        }
+        mail_lookup(crate::mail_import::scan_folder(&folder))
     }
 
     fn relative_of(&self, absolute: &str) -> Option<String> {
@@ -192,13 +204,10 @@ impl<R: Read + std::io::Seek> ProfileFiles for ZipFiles<R> {
             .map(|component| component.as_os_str().to_string_lossy())
             .collect::<Vec<_>>()
             .join("/");
-        match crate::mail_import::scan::scan_archive(
+        mail_lookup(crate::mail_import::scan::scan_archive(
             &self.path,
             &format!("{}{folder}/", self.prefix),
-        ) {
-            Ok(mail) => MailLookup::Found(mail),
-            Err(_) => MailLookup::Empty,
-        }
+        ))
     }
 }
 

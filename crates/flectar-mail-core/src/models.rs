@@ -3878,8 +3878,9 @@ pub struct FolderInfo {
     /// Stable local id of the parent mailbox. `None` means a top-level mailbox
     /// or an older cached row whose hierarchy has not been rediscovered yet.
     pub parent_id: Option<i64>,
-    /// Unicode name suitable for display. `path` remains the exact remote
-    /// identifier used in SELECT and other protocol commands.
+    /// The whole path in Unicode, suitable for display. [`Self::names`] has
+    /// its parts. `path` remains the exact remote identifier used in SELECT
+    /// and other protocol commands.
     pub display_name: String,
     pub is_jmap: bool,
     /// Full hierarchical folder name, joined with `delimiter`.
@@ -3894,6 +3895,26 @@ pub struct FolderInfo {
     pub can_rename: bool,
     pub can_delete: bool,
     pub mail_rights: MailRights,
+}
+
+impl FolderInfo {
+    /// The folder's name after its parents' names, outermost first, as
+    /// "Archive" and "2026". `display_name` is the whole path.
+    pub fn names(&self) -> Vec<String> {
+        // JMAP's names are joined here, whatever separator is stored.
+        let delimiter = if self.is_jmap {
+            " / "
+        } else {
+            self.delimiter.as_deref().unwrap_or_default()
+        };
+        if delimiter.is_empty() {
+            return vec![self.display_name.clone()];
+        }
+        self.display_name
+            .split(delimiter)
+            .map(str::to_owned)
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

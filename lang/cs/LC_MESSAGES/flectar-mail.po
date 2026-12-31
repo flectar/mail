@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-29 11:32+0000\n"
+"PO-Revision-Date: 2026-12-31 06:21+0000\n"
 "Last-Translator: Lukas Zlesak <lzlesak@gmail.com>\n"
 "Language-Team: Czech <https://translate.flectar.com/projects/flectar-mail/"
 "mail/cs/>\n"
@@ -3528,6 +3528,10 @@ msgid "This can no longer be undone."
 msgstr "Toto už nelze vrátit zpět."
 
 #: ui/app.slint
+msgid "The mail wasn't moved, because the folder was deleted."
+msgstr "Pošta nebyla přesunuta, protože složka byla smazána."
+
+#: ui/app.slint
 msgid "Could not undo. The mail was moved or deleted in the meantime."
 msgstr ""
 "Akci nebylo možné vrátit zpět. Zpráva byla mezitím přesunuta nebo smazána."
@@ -3714,6 +3718,10 @@ msgstr "Složku se nepodařilo vytvořit: {}"
 #: ui/app.slint
 msgid "Could not rename folder: {}"
 msgstr "Složku se nepodařilo přejmenovat: {}"
+
+#: ui/app.slint
+msgid "Mail is still being moved out of this folder. Try again later."
+msgstr "Z této složky se stále přesouvá pošta. Zkuste to znovu později."
 
 #: ui/app.slint
 msgid "Could not delete folder: {}"
@@ -5907,9 +5915,9 @@ msgstr "Pozvánky na události vytvořené zde se odesílají z {}."
 #: ui/dialogs/import-dialog.slint ui/dialogs/rendering-info-dialog.slint
 #: ui/dialogs/settings-dialog.slint ui/dialogs/shortcut-editor.slint
 #: ui/dialogs/store-damage-dialog.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/dialogs/when-dialog.slint ui/folder-roles.slint ui/shared-mailboxes.slint
-#: ui/views/files-view.slint ui/views/transfers-page.slint
-#: ui/window-chrome.slint
+#: ui/dialogs/whats-new-dialog.slint ui/dialogs/when-dialog.slint
+#: ui/folder-roles.slint ui/shared-mailboxes.slint ui/views/files-view.slint
+#: ui/views/transfers-page.slint ui/window-chrome.slint
 msgid "Close"
 msgstr "Zavřít"
 
@@ -6334,11 +6342,11 @@ msgstr ""
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
-"Uses installed GnuPG 2.x and its secure key storage. Passphrases are entered "
-"in GnuPG's unlock dialog."
+"Uses installed GnuPG 2.x and its secure key storage. GnuPG asks for a key's "
+"passphrase when the key is first used, not when you import it."
 msgstr ""
-"Používá nainstalovaný GnuPG 2.x a jeho zabezpečené úložiště klíčů. "
-"Přihlašovací fráze se zadávají v dialogu pro odemčení GnuPG."
+"Používá nainstalovaný GnuPG 2.x a jeho zabezpečené úložiště klíčů. GnuPG se "
+"na přihlašovací frázi klíče zeptá při jeho prvním použití, ne při importu."
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
@@ -9931,6 +9939,7 @@ msgid "New version available"
 msgstr "K dispozici nová verze"
 
 #: ui/components/sidebar.slint ui/dialogs/settings-dialog.slint
+#: ui/dialogs/whats-new-dialog.slint
 msgid "Version {}"
 msgstr "Verze {}"
 
@@ -11803,6 +11812,15 @@ msgstr "Vytvořit kalendář"
 msgid "Create folder"
 msgstr "Vytvořit složku"
 
+#. After an import. The original is the mail that was imported from.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything could be looked through, so some mail may be missing. Keep "
+"the original, and import a missing folder on its own."
+msgstr ""
+"Ne vše bylo možné projít, takže některé e-maily mohou chybět. Ponechte si "
+"původní data a chybějící složku importujte samostatně."
+
 #: ui/dialogs/import-dialog.slint
 msgid "No valid email address was found."
 msgstr "Nebyla nalezena žádná platná e-mailová adresa."
@@ -12040,6 +12058,14 @@ msgstr "V této složce nebyla nalezena žádná pošta."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
+"No mail was found, but not everything here could be looked through. Choose "
+"the folder or file the mail is in."
+msgstr ""
+"Žádná pošta nebyla nalezena, ale nebylo možné projít úplně vše. Vyberte "
+"složku nebo soubor, ve kterém se pošta nachází."
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
 "This folder contains several Thunderbird profiles. Choose the profile folder "
 "inside it that you want to import."
 msgstr ""
@@ -12144,6 +12170,15 @@ msgstr "Importovat {}"
 #: ui/dialogs/import-dialog.slint
 msgid "Where to import {}"
 msgstr "Kam importovat {}"
+
+#. Before an import, below the name of a store whose folders are listed.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything here could be looked through, so some mail may be missing. If "
+"a folder isn't listed, import it on its own afterwards."
+msgstr ""
+"Ne vše zde bylo možné projít, takže některé zprávy mohou chybět. Pokud "
+"nějaká složka není uvedena v seznamu, importujte ji dodatečně samostatně."
 
 #. after the messages being stored.
 #: ui/dialogs/import-dialog.slint
@@ -12521,7 +12556,8 @@ msgid_plural ""
 "Check {n} restored sender addresses in Settings before using them."
 msgstr[0] ""
 "Před použitím zkontrolujte v Nastavení jednu obnovenou adresu odesílatele."
-msgstr[1] "Před použitím zkontrolujte v Nastavení {n} obnovené adresy odesílatelů."
+msgstr[1] ""
+"Před použitím zkontrolujte v Nastavení {n} obnovené adresy odesílatelů."
 msgstr[2] ""
 "Před použitím zkontrolujte v Nastavení {n} obnovených adres odesílatelů."
 
@@ -12655,7 +12691,8 @@ msgstr "Hledat složky"
 msgid "No matching folders"
 msgstr "Žádné odpovídající složky"
 
-#: ui/dialogs/oauth-setup-dialog.slint ui/views/onboarding-view.slint
+#: ui/dialogs/oauth-setup-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
 msgid "Sign-in settings"
 msgstr "Nastavení přihlášení"
 
@@ -15192,10 +15229,6 @@ msgid "Uses a generated account color"
 msgstr "Používá vygenerovanou barvu účtu"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "OAuth app credentials"
-msgstr "Přihlašovací údaje aplikace OAuth"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Your own app keys are set up on this device."
 msgstr "Na tomto zařízení jsou nastaveny Vaše vlastní klíče aplikace."
 
@@ -15209,10 +15242,6 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Microsoft app registration."
 msgstr "Pokročilé: použijte vlastní registraci aplikace u Microsoftu."
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Custom desktop app credentials are configured."
-msgstr "Jsou nakonfigurovány vlastní přihlašovací údaje desktopové aplikace."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
@@ -15479,6 +15508,10 @@ msgstr "Logo aplikace Flectar Mail"
 #: ui/dialogs/settings-dialog.slint
 msgid "A native mail client for a calm, private inbox."
 msgstr "Nativní poštovní klient pro klidnou a soukromou doručenou poštu."
+
+#: ui/dialogs/settings-dialog.slint
+msgid "What's new"
+msgstr "Co je nového"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Updates"
@@ -16665,6 +16698,14 @@ msgstr "Odhlásit se"
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Keep them"
 msgstr "Ponechat je"
+
+#: ui/dialogs/whats-new-dialog.slint
+msgid "What's new in Flectar Mail"
+msgstr "Co je nového ve Flectar Mail"
+
+#: ui/dialogs/whats-new-dialog.slint
+msgid "All changes"
+msgstr "Všechny změny"
 
 #: ui/dialogs/when-dialog.slint
 msgid "Later today"
@@ -19645,9 +19686,86 @@ msgstr ""
 "Je možné, že změna, která vyžaduje posouzení, již proběhla. Než ji provedete "
 "znovu, podívejte se do svého úložiště."
 
+#: ui/whats-new.slint
+msgid "What you write is kept"
+msgstr "To, co napíšete, zůstává zachováno"
+
+#. Drafts is the folder, by the name it has in the sidebar.
+#: ui/whats-new.slint
+msgid ""
+"Messages are saved while you write. After a crash or a power outage they're "
+"waiting in Drafts."
+msgstr ""
+"Zprávy se ukládají, zatímco píšete. Po pádu aplikace nebo výpadku proudu na "
+"vás čekají v Konceptech."
+
+#: ui/whats-new.slint
+msgid "More in your calendar"
+msgstr "Více ve vašem kalendáři"
+
+#: ui/whats-new.slint
+msgid ""
+"Subscribe to public holidays or a team's games, and give each calendar its "
+"own color."
+msgstr ""
+"Přihlaste se k odběru státních svátků nebo zápasů týmu a přiřaďte každému "
+"kalendáři vlastní barvu."
+
+#: ui/whats-new.slint
+msgid "Favorite folders"
+msgstr "Oblíbené složky"
+
+#: ui/whats-new.slint
+msgid "Keep the folders you use most at the top of the sidebar."
+msgstr "Složky, které používáte nejčastěji, mějte v postranním panelu nahoře."
+
+#. A heading. The menu says "Ignore conversation".
+#: ui/whats-new.slint
+msgid "Ignore a conversation"
+msgstr "Ignorovat konverzaci"
+
+#. "Its" is the conversation of the heading above.
+#: ui/whats-new.slint
+msgid "Its new messages arrive without a notification."
+msgstr "Nové zprávy v ní přicházejí bez oznámení."
+
+#: ui/whats-new.slint
+msgid "Undo in more places"
+msgstr "Zpětné kroky na více místech"
+
+#. Archive and Spam are the folders, as the sidebar names them.
+#: ui/whats-new.slint
+msgid "Take back a change of labels, or a move out of Archive or Spam."
+msgstr "Vezměte zpět změnu štítků nebo přesun z archivu či složky Spam."
+
+#: ui/whats-new.slint
+msgid "The mail list as a table"
+msgstr "Seznam zpráv jako tabulka"
+
+#: ui/whats-new.slint
+msgid "Choose the columns you want to see, and move or widen them."
+msgstr ""
+"Vyberte sloupce, které chcete vidět, a přesuňte je nebo upravte jejich šířku."
+
+#. A heading. Android lists the app when something is shared.
+#: ui/whats-new.slint
+msgid "Share to Flectar Mail"
+msgstr "Sdílet do Flectar Mail"
+
+#: ui/whats-new.slint
+msgid "Send photos, files and links from other apps as a new message."
+msgstr "Odesílejte fotky, soubory a odkazy z jiných aplikací jako novou zprávu."
+
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Obnovit"
+
+#~ msgid "OAuth app credentials"
+#~ msgstr "Přihlašovací údaje aplikace OAuth"
+
+#~ msgid "Custom desktop app credentials are configured."
+#~ msgstr ""
+#~ "Jsou nakonfigurovány vlastní přihlašovací údaje desktopové aplikace."
 
 #~ msgid "Switch between list and message"
 #~ msgstr "Přepínat mezi seznamem a zprávou"

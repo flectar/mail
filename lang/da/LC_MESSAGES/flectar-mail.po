@@ -3469,6 +3469,10 @@ msgid "This can no longer be undone."
 msgstr "Dette kan ikke længere fortrydes."
 
 #: ui/app.slint
+msgid "The mail wasn't moved, because the folder was deleted."
+msgstr "Mailen blev ikke flyttet, fordi mappen blev slettet."
+
+#: ui/app.slint
 msgid "Could not undo. The mail was moved or deleted in the meantime."
 msgstr "Kunne ikke fortryde. Mailen blev flyttet eller slettet i mellemtiden."
 
@@ -3649,6 +3653,10 @@ msgstr "Kunne ikke oprette mappe: {}"
 #: ui/app.slint
 msgid "Could not rename folder: {}"
 msgstr "Kunne ikke omdøbe mappe: {}"
+
+#: ui/app.slint
+msgid "Mail is still being moved out of this folder. Try again later."
+msgstr "Der flyttes stadig e-mail ud af denne mappe. Prøv igen senere."
 
 #: ui/app.slint
 msgid "Could not delete folder: {}"
@@ -5807,9 +5815,9 @@ msgstr "Invitationer til begivenheder, du opretter her, sendes fra {}."
 #: ui/dialogs/import-dialog.slint ui/dialogs/rendering-info-dialog.slint
 #: ui/dialogs/settings-dialog.slint ui/dialogs/shortcut-editor.slint
 #: ui/dialogs/store-damage-dialog.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/dialogs/when-dialog.slint ui/folder-roles.slint ui/shared-mailboxes.slint
-#: ui/views/files-view.slint ui/views/transfers-page.slint
-#: ui/window-chrome.slint
+#: ui/dialogs/whats-new-dialog.slint ui/dialogs/when-dialog.slint
+#: ui/folder-roles.slint ui/shared-mailboxes.slint ui/views/files-view.slint
+#: ui/views/transfers-page.slint ui/window-chrome.slint
 msgid "Close"
 msgstr "Luk"
 
@@ -6235,11 +6243,11 @@ msgstr ""
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
-"Uses installed GnuPG 2.x and its secure key storage. Passphrases are entered "
-"in GnuPG's unlock dialog."
+"Uses installed GnuPG 2.x and its secure key storage. GnuPG asks for a key's "
+"passphrase when the key is first used, not when you import it."
 msgstr ""
-"Bruger installeret GnuPG 2.x og dets sikre nøglelager. Adgangsfraser "
-"indtastes i GnuPG's oplåsningsdialog."
+"Bruger installeret GnuPG 2.x og dets sikre nøglelager. GnuPG beder om en "
+"nøgles adgangsfrase, første gang nøglen bruges, ikke når du importerer den."
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
@@ -9805,6 +9813,7 @@ msgid "New version available"
 msgstr "Ny version tilgængelig"
 
 #: ui/components/sidebar.slint ui/dialogs/settings-dialog.slint
+#: ui/dialogs/whats-new-dialog.slint
 msgid "Version {}"
 msgstr "Version {}"
 
@@ -11666,6 +11675,15 @@ msgstr "Opret kalender"
 msgid "Create folder"
 msgstr "Opret mappe"
 
+#. After an import. The original is the mail that was imported from.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything could be looked through, so some mail may be missing. Keep "
+"the original, and import a missing folder on its own."
+msgstr ""
+"Ikke alt kunne gennemses, så noget e-mail mangler måske. Behold originalen, "
+"og importér en manglende mappe for sig."
+
 #: ui/dialogs/import-dialog.slint
 msgid "No valid email address was found."
 msgstr "Der blev ikke fundet nogen gyldig e-mailadresse."
@@ -11903,6 +11921,14 @@ msgstr "Der blev ikke fundet e-mail i denne mappe."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
+"No mail was found, but not everything here could be looked through. Choose "
+"the folder or file the mail is in."
+msgstr ""
+"Der blev ikke fundet e-mail, men ikke alt her kunne gennemses. Vælg den "
+"mappe eller fil, som e-mailen ligger i."
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
 "This folder contains several Thunderbird profiles. Choose the profile folder "
 "inside it that you want to import."
 msgstr ""
@@ -12008,6 +12034,15 @@ msgstr "Importér {}"
 #: ui/dialogs/import-dialog.slint
 msgid "Where to import {}"
 msgstr "Hvor {} skal importeres"
+
+#. Before an import, below the name of a store whose folders are listed.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything here could be looked through, so some mail may be missing. If "
+"a folder isn't listed, import it on its own afterwards."
+msgstr ""
+"Ikke alt her kunne gennemses, så noget e-mail mangler måske. Hvis en mappe "
+"ikke er på listen, kan du importere den for sig bagefter."
 
 #. after the messages being stored.
 #: ui/dialogs/import-dialog.slint
@@ -12501,7 +12536,8 @@ msgstr "Søg i mapper"
 msgid "No matching folders"
 msgstr "Ingen matchende mapper"
 
-#: ui/dialogs/oauth-setup-dialog.slint ui/views/onboarding-view.slint
+#: ui/dialogs/oauth-setup-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
 msgid "Sign-in settings"
 msgstr "Logind-indstillinger"
 
@@ -15005,10 +15041,6 @@ msgid "Uses a generated account color"
 msgstr "Bruger en genereret kontofarve"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "OAuth app credentials"
-msgstr "OAuth-appoplysninger"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Your own app keys are set up on this device."
 msgstr "Dine egne appnøgler er konfigureret på denne enhed."
 
@@ -15022,10 +15054,6 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Microsoft app registration."
 msgstr "Avanceret: brug din egen Microsoft-appregistrering."
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Custom desktop app credentials are configured."
-msgstr "Brugerdefinerede skrivebordsapp-oplysninger er konfigureret."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
@@ -15288,6 +15316,10 @@ msgstr "Flectar Mail-logo"
 #: ui/dialogs/settings-dialog.slint
 msgid "A native mail client for a calm, private inbox."
 msgstr "En native mailklient til en rolig, privat indbakke."
+
+#: ui/dialogs/settings-dialog.slint
+msgid "What's new"
+msgstr "Nyheder"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Updates"
@@ -16450,6 +16482,14 @@ msgstr "Opsig abonnement"
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Keep them"
 msgstr "Behold dem"
+
+#: ui/dialogs/whats-new-dialog.slint
+msgid "What's new in Flectar Mail"
+msgstr "Nyheder i Flectar Mail"
+
+#: ui/dialogs/whats-new-dialog.slint
+msgid "All changes"
+msgstr "Alle ændringer"
 
 #: ui/dialogs/when-dialog.slint
 msgid "Later today"
@@ -19421,9 +19461,84 @@ msgstr ""
 "En ændring, der kræver gennemgang, kan være gennemført. Se efter i din "
 "lagerplads, før du foretager den igen."
 
+#: ui/whats-new.slint
+msgid "What you write is kept"
+msgstr "Det, du skriver, bliver gemt"
+
+#. Drafts is the folder, by the name it has in the sidebar.
+#: ui/whats-new.slint
+msgid ""
+"Messages are saved while you write. After a crash or a power outage they're "
+"waiting in Drafts."
+msgstr ""
+"Beskeder gemmes, mens du skriver. Efter et nedbrud eller en strømafbrydelse "
+"ligger de klar i Kladder."
+
+#: ui/whats-new.slint
+msgid "More in your calendar"
+msgstr "Mere i din kalender"
+
+#: ui/whats-new.slint
+msgid ""
+"Subscribe to public holidays or a team's games, and give each calendar its "
+"own color."
+msgstr ""
+"Abonnér på helligdage eller et holds kampe, og giv hver kalender sin egen "
+"farve."
+
+#: ui/whats-new.slint
+msgid "Favorite folders"
+msgstr "Favoritmapper"
+
+#: ui/whats-new.slint
+msgid "Keep the folders you use most at the top of the sidebar."
+msgstr "Hav de mapper, du bruger mest, øverst i sidebjælken."
+
+#. A heading. The menu says "Ignore conversation".
+#: ui/whats-new.slint
+msgid "Ignore a conversation"
+msgstr "Ignorér en samtale"
+
+#. "Its" is the conversation of the heading above.
+#: ui/whats-new.slint
+msgid "Its new messages arrive without a notification."
+msgstr "Nye beskeder i den kommer uden en notifikation."
+
+#: ui/whats-new.slint
+msgid "Undo in more places"
+msgstr "Fortryd flere steder"
+
+#. Archive and Spam are the folders, as the sidebar names them.
+#: ui/whats-new.slint
+msgid "Take back a change of labels, or a move out of Archive or Spam."
+msgstr "Fortryd en ændring af labels eller en flytning ud af Arkiv eller Spam."
+
+#: ui/whats-new.slint
+msgid "The mail list as a table"
+msgstr "Beskedlisten som tabel"
+
+#: ui/whats-new.slint
+msgid "Choose the columns you want to see, and move or widen them."
+msgstr "Vælg de kolonner, du vil se, og flyt dem eller gør dem bredere."
+
+#. A heading. Android lists the app when something is shared.
+#: ui/whats-new.slint
+msgid "Share to Flectar Mail"
+msgstr "Del til Flectar Mail"
+
+#: ui/whats-new.slint
+msgid "Send photos, files and links from other apps as a new message."
+msgstr "Send fotos, filer og links fra andre apps som en ny besked."
+
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Gendan"
+
+#~ msgid "OAuth app credentials"
+#~ msgstr "OAuth-appoplysninger"
+
+#~ msgid "Custom desktop app credentials are configured."
+#~ msgstr "Brugerdefinerede skrivebordsapp-oplysninger er konfigureret."
 
 #~ msgid "Switch between list and message"
 #~ msgstr "Skift mellem liste og besked"

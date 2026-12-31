@@ -323,6 +323,7 @@ fn source_error(error: SourceError) -> (&'static str, String) {
         SourceError::NotAProfile => ("not-a-profile", String::new()),
         SourceError::NetworkProfile => ("network-profile", String::new()),
         SourceError::NoMail => ("no-mail", String::new()),
+        SourceError::NoMailInReach => ("no-mail-in-reach", String::new()),
     }
 }
 
@@ -776,7 +777,11 @@ fn show_mail_rows(app: &AppWindow, session: &mut ImportSession) {
             is_store: true,
             name: choice.store.label.as_str().into(),
             depth: 0,
-            size: crate::number_format::bytes(choice.store.mail.size()).into(),
+            size: if choice.folders().is_empty() {
+                slint::SharedString::default()
+            } else {
+                crate::number_format::bytes(choice.store.mail.size()).into()
+            },
             selected,
             partial,
             destination: choice.destination as i32,
@@ -794,6 +799,8 @@ fn show_mail_rows(app: &AppWindow, session: &mut ImportSession) {
             } else {
                 slint::SharedString::default()
             },
+            incomplete: choice.store.mail.incomplete,
+            empty: choice.folders().is_empty(),
         });
         for (index, folder) in choice.folders().iter().enumerate() {
             let (selected, partial) = if !folder.has_messages() {
@@ -824,6 +831,8 @@ fn show_mail_rows(app: &AppWindow, session: &mut ImportSession) {
                 destination: 0,
                 folder: slint::SharedString::default(),
                 upload_folder: slint::SharedString::default(),
+                incomplete: false,
+                empty: false,
             });
         }
     }
@@ -832,6 +841,15 @@ fn show_mail_rows(app: &AppWindow, session: &mut ImportSession) {
     ui.set_mail_rows(ModelRc::new(VecModel::from(models)));
     ui.set_mail_selected_count(chosen);
     ui.set_mail_selected_size(crate::number_format::bytes(chosen_bytes).into());
+}
+
+/// Whether an import of what is chosen may leave mail behind without the user
+/// having chosen so. A store without any folder found could not be chosen.
+fn misses_mail(session: &ImportSession) -> bool {
+    session.mail.iter().any(|choice| {
+        choice.store.mail.incomplete
+            && (choice.folders().is_empty() || choice.chosen().next().is_some())
+    })
 }
 
 /// The chosen mail, store by store.
@@ -1084,6 +1102,7 @@ fn clear_results(app: &AppWindow) {
     ui.set_mail_refused(0);
     ui.set_mail_refusal(slint::SharedString::default());
     ui.set_mail_stopped(false);
+    ui.set_mail_incomplete(false);
     ui.set_mail_failures(ModelRc::default());
 }
 
@@ -1650,7 +1669,7 @@ pub(super) fn register_import_callbacks(
         let Some(core) = confirm_state.borrow().core.clone() else {
             return show_storage_unavailable(&app);
         };
-        let (drafts, jobs, own_addresses, stop, generation) = {
+        let (drafts, jobs, mail_incomplete, own_addresses, stop, generation) = {
             let mut session = confirm_session.borrow_mut();
             let drafts = if stage == "outgoing" {
                 let Some(mut reviewed) = session.outgoing.take() else {
@@ -1691,6 +1710,7 @@ pub(super) fn register_import_callbacks(
             (
                 drafts,
                 jobs,
+                misses_mail(&session),
                 session.own_addresses.clone(),
                 stop,
                 session.advance(),
@@ -1699,6 +1719,7 @@ pub(super) fn register_import_callbacks(
         let has_accounts = !drafts.is_empty();
         let has_mail = !jobs.is_empty();
         clear_results(&app);
+        ui.set_mail_incomplete(mail_incomplete);
         ui.set_stopping(false);
         ui.set_mail_progress(if has_accounts { -1.0 } else { 0.0 });
         ui.set_mail_progress_count(0);
@@ -2480,6 +2501,28 @@ mod tests {
         // A store with nothing chosen is left out.
         session.mail[0].selected.fill(false);
         assert_eq!(mail_jobs(&session).len(), 1);
+    }
+
+    #[test]
+    fn an_import_misses_mail_only_where_the_user_chose_some_or_could_not() {
+        let (_directory, whole) = store(None);
+        let (_other_directory, mut partial) = store(Some("account1"));
+        partial.mail.incomplete = true;
+        let mut session = ImportSession {
+            mail: vec![MailChoice::new(whole), MailChoice::from_profile(partial)],
+            ..ImportSession::default()
+        };
+        assert!(misses_mail(&session));
+        // Without its mail, what the store misses doesn't matter.
+        session.mail[1].selected.fill(false);
+        assert!(!misses_mail(&session));
+        // Where nothing was found, there was nothing to choose.
+        session.mail[1].store.mail.folders.clear();
+        session.mail[1].selected.clear();
+        assert!(misses_mail(&session));
+        assert_eq!(mail_jobs(&session).len(), 1);
+        session.mail.truncate(1);
+        assert!(!misses_mail(&session));
     }
 
     #[test]

@@ -100,6 +100,8 @@ class StoreListingTests(unittest.TestCase):
         for number in (9, 8):
             (self.locale / f"images/phoneScreenshots/{number}.png").unlink()
         self.assertEqual(self.problems(), "")
+        # On case-insensitive volumes, writing to a new spelling keeps the old name.
+        (self.locale / "images/featureGraphic.png").unlink()
         png(self.locale / "images/featuregraphic.png", 1024, 500, 2)
         (self.locale / "description.txt").write_text("Typo")
         problems = self.problems()

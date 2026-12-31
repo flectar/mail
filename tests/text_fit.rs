@@ -4,7 +4,8 @@
 // GNOME 11pt (14.7px). This lays out the real window in each state below at
 // those base sizes, in English and every finished translation.
 // Each text element must get the size its own content needs, no clipping
-// container may cut it, and a button's label must stay inside the button.
+// container may cut it, and a button's label must stay inside the button. A
+// button on a page that scrolls up and down must not leave its sides.
 // A text of the app's own must show whole, not end in an ellipsis. Names,
 // subjects and addresses may.
 // Compared with the English layout at the fallback size, a text must not
@@ -20,13 +21,14 @@ use flectar_mail::{
     CalendarEditorForm, CalendarEditorTimes, CalendarEventRow, CalendarFiles, CalendarSourceRow,
     CalendarSubscriptionRow, CalendarSubscriptions, CalendarTimedBlock, CalendarWeekDay,
     ComposerUi, ComposerWindow, ContactAccountRow, ContactNameForm, ContactRow, ContactSidebarRow,
-    ContactSidebarRowKind, ContactSyncState, ContactValueRow, EmailRow, FilesUi, FindInText,
-    ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportProfileRow, ListColumn,
-    ListColumnsUi, LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow, MailListEntry,
-    MailProfileRow, MailboxRole, MailboxRow, MessageDetails, MessagePerson, MotionSettings,
-    OperationRow, ProfileEditor, ProfileMemberRow, ProfileMenu, QuickReply, ReaderUi, SidebarRow,
-    SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow,
-    SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow, UnsavedChanges, UnsavedForm,
+    ContactSidebarRowKind, ContactSyncState, ContactValueRow, Diagnostics, EmailRow, FilesUi,
+    FindInText, ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportProfileRow, ListColumn,
+    ListColumnsUi, LocalMailUi, LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow,
+    MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MessageDetails, MessagePerson,
+    MotionSettings, OperationRow, ProfileEditor, ProfileMemberRow, ProfileMenu, QuickReply,
+    ReaderUi, SidebarRow, SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility,
+    StorageUsageRow, SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow, UnsavedChanges, UnsavedForm,
+    WhatsNew,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -954,11 +956,13 @@ fn reset(app: &AppWindow) {
     app.global::<CalendarFiles>().set_stage("".into());
     show_week(app, &calendar_events());
     app.global::<CalendarSubscriptions>().set_open(false);
+    app.global::<WhatsNew>().set_open(false);
     app.global::<CalendarSubscriptions>().set_signs_in(false);
     show_agenda(app, &calendar_events());
     app.global::<CalendarEditorForm>()
         .set_confirm_discard(false);
     app.global::<UnsavedChanges>().set_asking(false);
+    app.global::<LocalMailUi>().set_account_id(-1);
     app.global::<ReaderUi>().set_rendering_info_open(false);
     app.global::<SyncUi>().set_state("off".into());
     app.global::<SyncUi>().set_billing("".into());
@@ -1696,6 +1700,14 @@ fn states() -> Vec<State> {
                 press(app, "Delete everything");
             })
         },
+        state("settings Data with mail on this device", |app| {
+            let local = app.global::<LocalMailUi>();
+            local.set_account_id(9);
+            local.set_messages(1204);
+            local.set_size("86 MB".into());
+            app.set_settings_tab("Data".into());
+            app.invoke_open_settings();
+        }),
         state("import choose", |app| open_import(app, "choose")),
         state("import review", |app| open_import(app, "review")),
         state("import done", |app| open_import(app, "done")),
@@ -1820,6 +1832,13 @@ fn states() -> Vec<State> {
             delta_y: -10_000.0,
         });
     }));
+    for system in ["linux", "android"] {
+        states.push(state(&format!("what's new on {system}"), move |app| {
+            let page = app.global::<WhatsNew>();
+            page.set_system(system.into());
+            page.set_open(true);
+        }));
+    }
     for tab in [
         "General",
         "Accounts",
@@ -1842,6 +1861,10 @@ fn states() -> Vec<State> {
                 let agents = app.global::<AgentAccess>();
                 agents.set_enabled(true);
                 agents.set_install_label(translate("Add to LM Studio").into());
+            }
+            if tab == "About" {
+                app.global::<Diagnostics>().set_offered(true);
+                app.global::<WhatsNew>().set_offered(true);
             }
             app.set_settings_tab(tab.into());
             app.invoke_open_settings();
@@ -2121,6 +2144,7 @@ enum Problem {
     Overlap,
     Hidden,
     Outside,
+    Page,
 }
 
 struct Finding {
@@ -2255,6 +2279,26 @@ fn button(item: &ItemRc) -> Option<ItemRc> {
         current = ancestor.parent_item(ParentItemTraversalMode::StopAtPopups);
     }
     None
+}
+
+/// How far the button reaches past the sides of the page it is on. A scroll
+/// view that also scrolls sideways has room there.
+fn beside_page(button: &ItemRc) -> f32 {
+    let mut current = button.parent_item(ParentItemTraversalMode::StopAtPopups);
+    while let Some(ancestor) = current {
+        if let Some(page) = ancestor.downcast::<Flickable>() {
+            let sides = window_rect(&ancestor);
+            if page.as_pin_ref().content_width().get() > sides.width() + TOLERANCE {
+                return 0.0;
+            }
+            let bounds = window_rect(button);
+            return (sides.min_x() - bounds.min_x())
+                .max(bounds.max_x() - sides.max_x())
+                .max(0.0);
+        }
+        current = ancestor.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    0.0
 }
 
 /// Whether the text is the hint of an empty field, which is under the
@@ -2457,6 +2501,10 @@ fn check(app: &AppWindow) -> (Vec<Finding>, Placements, Overlaps) {
                     .max(ink.max_y() - bounds.max_y());
                 if outside > TOLERANCE {
                     report(Problem::Outside, outside, 0.0);
+                }
+                let beside = beside_page(&button);
+                if beside > TOLERANCE {
+                    report(Problem::Page, beside, 0.0);
                 }
             }
             if let Some(ink) = ink.intersection(&clip_area(item, window)) {
@@ -2889,6 +2937,7 @@ fn check_fit(translations: &[Run]) {
                     format!("hides {actual:.1}px of a value that shows whole at the fallback size")
                 }
                 Problem::Outside => format!("reaches {actual:.1}px outside its button"),
+                Problem::Page => format!("is on a button {actual:.1}px past the side of its page"),
             };
             let location = hints
                 .get(&(element.clone(), *index))

@@ -249,6 +249,7 @@ mod ui_message;
 mod undo;
 mod unsubscribe;
 mod updates;
+mod whats_new;
 mod when_picker;
 mod whole_list;
 mod window_chrome;
@@ -257,16 +258,8 @@ mod window_controller;
 mod window_places;
 mod word_diff;
 
-slint::include_modules!();
-
-mod tray_ui {
-    include!(concat!(env!("OUT_DIR"), "/tray.rs"));
-}
-
-#[cfg(target_os = "macos")]
-mod menu_bar_ui {
-    include!(concat!(env!("OUT_DIR"), "/menu_bar.rs"));
-}
+// The interface, which Slint generates from ui/.
+pub use flectar_mail_ui::*;
 
 use account_controller::*;
 use calendar::{
@@ -336,7 +329,10 @@ use std::{
 };
 use tokio::sync::mpsc::error::TryRecvError;
 use ui_dispatch::{UiReceiver, UiSender, UiWake, bounded_ui_channel, recv_within};
-use ui_message::{AppWindowMessages, UiMessage, translated};
+use ui_message::{
+    AppWindowMessages, ComposerMessages, MessageTemplateMessages, NoticeMessages, UiMessage,
+    translated,
+};
 use window_controller::{
     create_and_register_window_lifecycle, register_window_preference_callbacks,
 };
@@ -2433,9 +2429,7 @@ fn spawn_startup_load(
         });
         // Once the mail is there, so that nothing waits for it.
         if cfg!(desktop) {
-            tokio::task::spawn_blocking(|| {
-                account_controller::delete_left_temporary_html(&std::env::temp_dir());
-            });
+            tokio::spawn(account_controller::clear_left_temporary_html());
         }
     });
 }
@@ -2820,7 +2814,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // Otherwise a notification can still start directly in the reader. The
     // click itself arrives through the platform later.
     #[cfg(desktop)]
-    let (start_in_background, start_for_reader) = {
+    let (start_in_background, start_for_reader, notification_launch) = {
         let settings = startup_presentation.background;
         let notification = launch_links.is_none() && notifications::launched_for_click();
         let launched_hidden = match background_launch {
@@ -2831,7 +2825,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let background = (launched_hidden || (notification && settings.keep_running_on_close))
             && window_controller::can_reopen(instance.as_deref());
         let reader = !background && notification && app.get_notification_open_in_window();
-        (background, reader)
+        (background, reader, notification)
     };
     #[cfg(mobile)]
     let (start_in_background, start_for_reader) = (false, false);
@@ -2945,6 +2939,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         #[cfg(desktop)]
         instance.clone(),
     )?;
+    // Before the links, which the page gives way to.
+    #[cfg(desktop)]
+    let opens_something = notification_launch;
+    #[cfg(mobile)]
+    let opens_something = false;
+    if !benchmark_disable_background {
+        whats_new::install(&app, &platform.paths.data_dir, opens_something);
+    }
     // They open once the mail store is ready and the composer connected.
     #[cfg(desktop)]
     mailto_links::open_noted(&app, "launch", launch_links.unwrap_or_default());
@@ -2996,6 +2998,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         window_chrome::launch_shown();
                         if let Some(app) = app.upgrade() {
                             mailto_links::open_pending_soon(&app);
+                            whats_new::try_soon(&app);
                         }
                     });
                 }
@@ -5366,6 +5369,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let failed = result.is_err();
             let message = match result {
                 Ok(()) => UiMessage::plain("Folder deleted."),
+                Err(flectar_mail_core::error::CoreError::MailIsLeaving) => UiMessage::plain(
+                    "Mail is still being moved out of this folder. Try again later.",
+                ),
                 Err(error) => UiMessage::detail("Could not delete folder: {}", error),
             };
             let _ = updates
@@ -6441,6 +6447,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     app.set_startup_hydrated(true);
                     app.set_startup_ready(true);
                     mailto_links::open_pending_soon(&app);
+                    whats_new::store_opened(&app, app.get_has_mail());
                     block_sender::refresh();
                     mail_rules::refresh();
                     app.invoke_product_changed(app.get_active_view());
@@ -8524,15 +8531,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        match open_shown_message_in_browser(&state_for_browser, ReaderKey::Main) {
-            Ok(()) => {
-                app.set_render_status(UiMessage::plain("Opened the message in your browser."))
-            }
-            Err(error) => app.set_render_status(UiMessage::detail(
-                "Could not open message in browser: {}",
-                error,
-            )),
-        }
+        open_in_browser(&app, &state_for_browser, ReaderKey::Main);
     });
 
     register_settings_preference_callbacks(&app, &state, &runtime);
@@ -8875,7 +8874,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 },
                 smtp_port,
                 // Empty keeps the saved one, or the account's password.
-                smtp_password: Some(app.get_smtp_password().to_string())
+                smtp_password: Some(smtp_password_to_send(&smtp_host, &app.get_smtp_password()))
                     .filter(|password| !password.is_empty()),
                 connection: MailConnectionSettings {
                     trusted_certificate_pem: app.get_trusted_certificate_pem().to_string(),
@@ -8925,7 +8924,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                                     older_encryption::show(&app, server);
                                 });
                             }
-                            break Err(exchange_setup::setup_failed(error));
+                            break Err(exchange_setup::mail_setup_failed(error));
                         };
                         let mismatch = (**mismatch).clone();
                         if let Some(exceptions) = certificate_trust::trusted_elsewhere(

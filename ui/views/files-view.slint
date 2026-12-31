@@ -323,6 +323,8 @@ export component FilesView inherits Rectangle {
     callback submit-oauth-redirect(string);
     in property <bool> compact: false;
     in property <bool> active: true;
+    // The window is in the tray, or minimized for a while.
+    in property <bool> suspended: false;
     in property <length> available-width: 0px;
     in property <string> layout-mode: "default";
     in-out property <length> list-pane-width: LayoutMetrics.list-pane-width;
@@ -449,10 +451,12 @@ export component FilesView inherits Rectangle {
         triggered => { if !FilesUi.busy { root.search-pending = false; FilesUi.command("search", root.search-text, ""); } }
     }
 
-    Timer { interval: 60s; running: root.active && FilesUi.connected && !FilesUi.attachments && !FilesUi.busy && FilesUi.dialog == "" && !FilesUi.preview-open; triggered => { FilesUi.command("poll", "", ""); } }
-    // Rust keeps the sync worker on the profile in use and says how far a
-    // transfer has come. It does both on these, so neither runs at rest.
-    Timer { interval: 500ms; running: root.active; triggered => { FilesUi.command("worker", "", ""); } }
+    // Nobody sees the storage while the window is hidden, so it is read again
+    // once somebody comes back.
+    private property <bool> shows-storage: root.active && FilesUi.connected && !FilesUi.attachments && !FilesUi.busy && FilesUi.dialog == "" && !FilesUi.preview-open;
+    Timer { interval: 60s; running: root.shows-storage && !root.suspended; triggered => { FilesUi.command("poll", "", ""); } }
+    changed suspended => { if !root.suspended && root.shows-storage { FilesUi.command("poll", "", ""); } }
+    // Rust says how far a transfer has come on this one.
     Timer { interval: 100ms; running: FilesUi.busy; triggered => { FilesUi.command("progress", "", ""); } }
     in-out property <bool> setup <=> FilesUi.setup-open;
     // The dialogs below cover the whole view above the navigation and the

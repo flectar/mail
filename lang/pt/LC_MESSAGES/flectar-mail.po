@@ -3510,6 +3510,12 @@ msgid "This can no longer be undone."
 msgstr "Isto já não pode ser anulado."
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "The app was closed before the server answered."
+msgid "The mail wasn't moved, because the folder was deleted."
+msgstr "A aplicação foi fechada antes de o servidor responder."
+
+#: ui/app.slint
 msgid "Could not undo. The mail was moved or deleted in the meantime."
 msgstr "Não foi possível anular. O correio foi movido ou eliminado entretanto."
 
@@ -3691,6 +3697,12 @@ msgstr "Não foi possível criar a pasta: {}"
 #: ui/app.slint
 msgid "Could not rename folder: {}"
 msgstr "Não foi possível mudar o nome da pasta: {}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Microsoft is limiting requests. Try again later."
+msgid "Mail is still being moved out of this folder. Try again later."
+msgstr "A Microsoft está a limitar os pedidos. Tente novamente mais tarde."
 
 #: ui/app.slint
 msgid "Could not delete folder: {}"
@@ -5884,9 +5896,9 @@ msgstr "Os convites para eventos que criar aqui são enviados a partir de {}."
 #: ui/dialogs/import-dialog.slint ui/dialogs/rendering-info-dialog.slint
 #: ui/dialogs/settings-dialog.slint ui/dialogs/shortcut-editor.slint
 #: ui/dialogs/store-damage-dialog.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/dialogs/when-dialog.slint ui/folder-roles.slint ui/shared-mailboxes.slint
-#: ui/views/files-view.slint ui/views/transfers-page.slint
-#: ui/window-chrome.slint
+#: ui/dialogs/whats-new-dialog.slint ui/dialogs/when-dialog.slint
+#: ui/folder-roles.slint ui/shared-mailboxes.slint ui/views/files-view.slint
+#: ui/views/transfers-page.slint ui/window-chrome.slint
 msgid "Close"
 msgstr "Fechar"
 
@@ -6313,9 +6325,13 @@ msgstr ""
 "digitais permitem aos destinatários verificar quem assinou uma mensagem."
 
 #: ui/components/account-mail-preferences.slint
+#, fuzzy
+#| msgid ""
+#| "Uses installed GnuPG 2.x and its secure key storage. Passphrases are "
+#| "entered in GnuPG's unlock dialog."
 msgid ""
-"Uses installed GnuPG 2.x and its secure key storage. Passphrases are entered "
-"in GnuPG's unlock dialog."
+"Uses installed GnuPG 2.x and its secure key storage. GnuPG asks for a key's "
+"passphrase when the key is first used, not when you import it."
 msgstr ""
 "Utiliza o GnuPG 2.x instalado e o seu armazenamento seguro de chaves. As "
 "frases-passe são introduzidas na janela de desbloqueio do GnuPG."
@@ -9933,6 +9949,7 @@ msgid "New version available"
 msgstr "Nova versão disponível"
 
 #: ui/components/sidebar.slint ui/dialogs/settings-dialog.slint
+#: ui/dialogs/whats-new-dialog.slint
 msgid "Version {}"
 msgstr "Versão {}"
 
@@ -11826,6 +11843,13 @@ msgstr "Criar calendário"
 msgid "Create folder"
 msgstr "Criar pasta"
 
+#. After an import. The original is the mail that was imported from.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything could be looked through, so some mail may be missing. Keep "
+"the original, and import a missing folder on its own."
+msgstr ""
+
 #: ui/dialogs/import-dialog.slint
 msgid "No valid email address was found."
 msgstr "Não foi encontrado nenhum endereço de e-mail válido."
@@ -12064,6 +12088,12 @@ msgstr "Não foi encontrado correio nesta pasta."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
+"No mail was found, but not everything here could be looked through. Choose "
+"the folder or file the mail is in."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
 "This folder contains several Thunderbird profiles. Choose the profile folder "
 "inside it that you want to import."
 msgstr ""
@@ -12167,6 +12197,13 @@ msgstr "Importar {}"
 #: ui/dialogs/import-dialog.slint
 msgid "Where to import {}"
 msgstr "Onde importar {}"
+
+#. Before an import, below the name of a store whose folders are listed.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything here could be looked through, so some mail may be missing. If "
+"a folder isn't listed, import it on its own afterwards."
+msgstr ""
 
 #. after the messages being stored.
 #: ui/dialogs/import-dialog.slint
@@ -12693,7 +12730,8 @@ msgstr "Pesquisar pastas"
 msgid "No matching folders"
 msgstr "Nenhuma pasta correspondente"
 
-#: ui/dialogs/oauth-setup-dialog.slint ui/views/onboarding-view.slint
+#: ui/dialogs/oauth-setup-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
 msgid "Sign-in settings"
 msgstr "Definições de início de sessão"
 
@@ -15258,10 +15296,6 @@ msgid "Uses a generated account color"
 msgstr "Utiliza uma cor de conta gerada"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "OAuth app credentials"
-msgstr "Credenciais da aplicação OAuth"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Your own app keys are set up on this device."
 msgstr ""
 "As suas próprias chaves de aplicação estão configuradas neste dispositivo."
@@ -15276,12 +15310,6 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Microsoft app registration."
 msgstr "Avançado: utilize o seu próprio registo de aplicação Microsoft."
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Custom desktop app credentials are configured."
-msgstr ""
-"As credenciais personalizadas da aplicação para computador estão "
-"configuradas."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
@@ -15547,6 +15575,10 @@ msgstr "Logótipo do Flectar Mail"
 msgid "A native mail client for a calm, private inbox."
 msgstr ""
 "Um cliente de correio nativo para uma Caixa de entrada tranquila e privada."
+
+#: ui/dialogs/settings-dialog.slint
+msgid "What's new"
+msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Updates"
@@ -16735,6 +16767,18 @@ msgstr "Cancelar subscrição"
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Keep them"
 msgstr "Mantê-las"
+
+#: ui/dialogs/whats-new-dialog.slint
+#, fuzzy
+#| msgid "Created in Flectar Mail"
+msgid "What's new in Flectar Mail"
+msgstr "Criado no Flectar Mail"
+
+#: ui/dialogs/whats-new-dialog.slint
+#, fuzzy
+#| msgid "{} messages"
+msgid "All changes"
+msgstr "{} mensagens"
 
 #: ui/dialogs/when-dialog.slint
 msgid "Later today"
@@ -19725,9 +19769,94 @@ msgstr ""
 "Uma alteração que necessita de revisão pode ter sido aplicada. Verifique no "
 "seu armazenamento antes de a fazer novamente."
 
+#: ui/whats-new.slint
+msgid "What you write is kept"
+msgstr ""
+
+#. Drafts is the folder, by the name it has in the sidebar.
+#: ui/whats-new.slint
+msgid ""
+"Messages are saved while you write. After a crash or a power outage they're "
+"waiting in Drafts."
+msgstr ""
+
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Removed from your calendar."
+msgid "More in your calendar"
+msgstr "Removido do seu calendário."
+
+#: ui/whats-new.slint
+msgid ""
+"Subscribe to public holidays or a team's games, and give each calendar its "
+"own color."
+msgstr ""
+
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Listed folders"
+msgid "Favorite folders"
+msgstr "Pastas listadas"
+
+#: ui/whats-new.slint
+msgid "Keep the folders you use most at the top of the sidebar."
+msgstr ""
+
+#. A heading. The menu says "Ignore conversation".
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Ignore conversation"
+msgid "Ignore a conversation"
+msgstr "Ignorar conversa"
+
+#. "Its" is the conversation of the heading above.
+#: ui/whats-new.slint
+msgid "Its new messages arrive without a notification."
+msgstr ""
+
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Find and replace"
+msgid "Undo in more places"
+msgstr "Localizar e substituir"
+
+#. Archive and Spam are the folders, as the sidebar names them.
+#: ui/whats-new.slint
+msgid "Take back a change of labels, or a move out of Archive or Spam."
+msgstr ""
+
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "The mail database is damaged"
+msgid "The mail list as a table"
+msgstr "A base de dados de correio está danificada"
+
+#: ui/whats-new.slint
+msgid "Choose the columns you want to see, and move or widen them."
+msgstr ""
+
+#. A heading. Android lists the app when something is shared.
+#: ui/whats-new.slint
+#, fuzzy
+#| msgid "Show Flectar Mail"
+msgid "Share to Flectar Mail"
+msgstr "Mostrar o Flectar Mail"
+
+#: ui/whats-new.slint
+msgid "Send photos, files and links from other apps as a new message."
+msgstr ""
+
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Restaurar"
+
+#~ msgid "OAuth app credentials"
+#~ msgstr "Credenciais da aplicação OAuth"
+
+#~ msgid "Custom desktop app credentials are configured."
+#~ msgstr ""
+#~ "As credenciais personalizadas da aplicação para computador estão "
+#~ "configuradas."
 
 #~ msgid "Switch between list and message"
 #~ msgstr "Alternar entre a lista e a mensagem"
