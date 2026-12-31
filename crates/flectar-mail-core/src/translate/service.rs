@@ -158,11 +158,6 @@ struct SoFar {
     /// The model is asked without JSON mode: its server has none, or it wrote
     /// damaged JSON or got stuck in it.
     plain: bool,
-    /// The model takes its token limit as `max_completion_tokens`, as OpenAI's
-    /// newer models do. Other servers may only know `max_tokens`.
-    completion_limit: bool,
-    /// The model takes no temperature but its own.
-    own_temperature: bool,
     /// The bytes of text in one request to the model.
     model_bytes: usize,
     /// When this try began, or a new translation last came in.
@@ -175,8 +170,6 @@ impl Default for Progress {
             done: HashMap::new(),
             found: Found::new(),
             plain: false,
-            completion_limit: false,
-            own_temperature: false,
             model_bytes: MODEL_BYTES,
             since: Instant::now(),
         };
@@ -223,6 +216,28 @@ impl Progress {
         if before.is_none() {
             so_far.since = Instant::now();
         }
+    }
+}
+
+/// What a model refuses to be sent. OpenAI's reasoning models take their token
+/// limit as `max_completion_tokens` only, and some no temperature but their own.
+/// Other servers may only know `max_tokens`, and Mistral's refuses names it
+/// doesn't know, so a model is asked the old way until it refuses that.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Refused {
+    max_tokens: bool,
+    /// A limit with [`MODEL_REASONING_TOKENS`] on top, as more than its server
+    /// allows.
+    room: bool,
+    temperature: bool,
+}
+
+impl Refused {
+    /// What each model refused since the app started, by its server's address
+    /// and its name.
+    fn known() -> MutexGuard<'static, BTreeMap<(String, String), Refused>> {
+        static KNOWN: Mutex<BTreeMap<(String, String), Refused>> = Mutex::new(BTreeMap::new());
+        KNOWN.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -1362,17 +1377,15 @@ async fn model_translate(
     // small models (IndexTranslate-2B, for one) do fill in more ids without
     // it, and so is the rest of the message.
     let mut queue = vec![(0..texts.len()).collect::<Vec<_>>()];
+    let asked_as = (url.to_owned(), model.to_owned());
+    let mut refused = Refused::known().get(&asked_as).copied().unwrap_or_default();
     while let Some(group) = queue.pop() {
-        let (json_mode, completion_limit, own_temperature) = {
+        let json_mode = {
             let so_far = progress.so_far();
             if so_far.since.elapsed() >= MODEL_STALLED {
                 return Err(TranslationError::TooMany);
             }
-            (
-                !so_far.plain,
-                so_far.completion_limit,
-                so_far.own_temperature,
-            )
+            !so_far.plain
         };
         let asked: Vec<Value> = group
             .iter()
@@ -1395,12 +1408,17 @@ async fn model_translate(
             ],
         });
         let answer_tokens = (chars * 2 + 256).clamp(1024, 16_384);
-        if completion_limit {
-            body["max_completion_tokens"] = json!(answer_tokens + MODEL_REASONING_TOKENS);
+        if refused.max_tokens {
+            let room = if refused.room {
+                0
+            } else {
+                MODEL_REASONING_TOKENS
+            };
+            body["max_completion_tokens"] = json!(answer_tokens + room);
         } else {
             body["max_tokens"] = json!(answer_tokens);
         }
-        if !own_temperature {
+        if !refused.temperature {
             body["temperature"] = json!(0);
         }
         if json_mode {
@@ -1421,22 +1439,32 @@ async fn model_translate(
         let gave_up = GAVE_UP.contains(&status);
         let bytes: usize = group.iter().map(|&index| texts[index].len()).sum();
         let stuck = gave_up && bytes <= MODEL_BYTES_SMALL;
-        let refused = status == 400 && text.contains("response_format");
-        if json_mode && (stuck || refused) {
+        // The error names what it is about in its `param` or, where a server
+        // leaves that out, in its message. Each is left out only once, so a
+        // word that stands there for another reason costs one more request,
+        // and that of the limit two.
+        let refuses = |name: &str| status == 400 && text.contains(name);
+        if json_mode && (stuck || refuses("response_format")) {
             // A server without JSON mode, or a model that gets stuck in it:
             // ask again without it.
             progress.so_far().plain = true;
             queue.push(group);
             continue;
         }
-        if !completion_limit && status == 400 && text.contains("max_completion_tokens") {
+        if !refused.max_tokens && refuses("max_completion_tokens") {
             // The model names the parameter it takes instead of max_tokens.
-            progress.so_far().completion_limit = true;
+            refused.max_tokens = true;
             queue.push(group);
             continue;
         }
-        if !own_temperature && status == 400 && text.contains("temperature") {
-            progress.so_far().own_temperature = true;
+        if !refused.room && refuses("max_completion_tokens") {
+            // It may take the name, but not a limit this large.
+            refused.room = true;
+            queue.push(group);
+            continue;
+        }
+        if !refused.temperature && refuses("temperature") {
+            refused.temperature = true;
             queue.push(group);
             continue;
         }
@@ -1445,7 +1473,15 @@ async fn model_translate(
             return Err(TranslationError::TooMany);
         }
         if status != 200 {
+            if matches!(status, 400 | 422) {
+                // Another model may answer to the name by now, so the next
+                // try finds out anew.
+                Refused::known().remove(&asked_as);
+            }
             return Err(status_error(status, &text));
+        }
+        if refused != Refused::default() {
+            Refused::known().insert(asked_as.clone(), refused);
         }
         let value = parse_json(&text)?;
         let content = value["choices"][0]["message"]["content"]
