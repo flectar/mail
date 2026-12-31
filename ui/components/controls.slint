@@ -6,6 +6,7 @@ import { TypeScale } from "../typography.slint";
 import { ActionTooltip, ActionTooltipSource } from "tooltip-bubble.slint";
 import { TextMenu } from "text-menu.slint";
 import { WindowChrome } from "../window-chrome.slint";
+import { TouchFeedback } from "../touch-feedback.slint";
 import { CheckBoxFace, FieldFace, FocusRing, IconButtonFace, Icons, RadioButtonFace, SelectionCheckBoxFace, SwitchFace, TextLinkFace } from "../look.slint";
 
 export component TextEdit inherits Rectangle {
@@ -519,12 +520,12 @@ export component IconButton inherits Rectangle {
             if event.kind == PointerEventKind.move {
                 ActionTooltip.keyboard = false;
             }
-            if ControlMetrics.menus-on-press && root.opens-menu && event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+            if ControlMetrics.menus-on-press && root.opens-menu && TouchFeedback.opens-at-press(event) {
                 hit-area.activate();
             }
         }
         clicked => {
-            if !(ControlMetrics.menus-on-press && root.opens-menu) {
+            if !(ControlMetrics.menus-on-press && root.opens-menu && TouchFeedback.opened-at-press) {
                 hit-area.activate();
             }
         }

@@ -2,6 +2,7 @@ import { FormFocus } from "../form-focus.slint";
 import { ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { ButtonFace, FocusRing } from "../look.slint";
+import { TouchFeedback } from "../touch-feedback.slint";
 
 // Application-owned button with deterministic geometry across compositors.
 // Outlined by default; `primary` fills it with the brand color for the main
@@ -125,12 +126,12 @@ export component Button inherits Rectangle {
     button-area := TouchArea {
         enabled: root.enabled;
         pointer-event(event) => {
-            if ControlMetrics.menus-on-press && root.opens-menu && event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+            if ControlMetrics.menus-on-press && root.opens-menu && TouchFeedback.opens-at-press(event) {
                 button-area.activate();
             }
         }
         clicked => {
-            if !(ControlMetrics.menus-on-press && root.opens-menu) {
+            if !(ControlMetrics.menus-on-press && root.opens-menu && TouchFeedback.opened-at-press) {
                 button-area.activate();
             }
         }
