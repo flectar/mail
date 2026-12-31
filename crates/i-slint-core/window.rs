@@ -757,6 +757,8 @@ pub struct WindowInner {
     next_popup_id: Cell<NonZeroU32>,
     overlays: RefCell<Vec<ItemTreeRc>>,
     had_popup_on_press: Cell<bool>,
+    /// True while the items get a press.
+    handles_press: Cell<bool>,
     /// Bit mask of the buttons whose press an open menu blocked, indexed by `PointerEventButton as u8`.
     buttons_blocked_by_menu: Cell<u8>,
     close_requested: Callback<(), CloseRequestResponse>,
@@ -845,6 +847,7 @@ impl WindowInner {
             next_popup_id: Cell::new(NonZeroU32::MIN),
             overlays: Default::default(),
             had_popup_on_press: Default::default(),
+            handles_press: Default::default(),
             buttons_blocked_by_menu: Default::default(),
             close_requested: Default::default(),
             click_state: ClickState::default(),
@@ -1142,6 +1145,7 @@ impl WindowInner {
             .then_some(popup.popup_id)
         });
 
+        self.handles_press.set(pressed_event);
         let grab_result =
             crate::input::handle_mouse_grab(&event, &window_adapter, &mut mouse_input_state);
         let grab_accepted = grab_result.accepted;
@@ -1254,6 +1258,7 @@ impl WindowInner {
         } else {
             mouse_input_state
         };
+        self.handles_press.set(false);
 
         let hover_position_after_drop =
             matches!(event, MouseEvent::Drop { .. }).then(|| event.position()).flatten();
@@ -1332,6 +1337,21 @@ impl WindowInner {
     /// Tells how the content glides on after a swipe on a touchpad under Linux.
     pub fn set_swipe_glide(&self, glide: crate::input::SwipeGlide) {
         self.swipe_glide.set(glide);
+    }
+
+    /// How long ago the last press reached the window. An item in something that scrolls gets it
+    /// later than that, or not at all.
+    pub fn time_since_press(&self) -> core::time::Duration {
+        self.click_state.time_since_press(self.context())
+    }
+
+    /// The text input that a finger or a button is down on. On phones it doesn't need to have the
+    /// focus, which a finger only brings as it lifts.
+    pub fn pressed_text_input(&self) -> Option<ItemRc> {
+        let state = self.mouse_input_state.take();
+        let pressed = state.top_item();
+        self.mouse_input_state.set(state);
+        pressed.filter(|item| item.downcast::<crate::items::TextInput>().is_some())
     }
 
     /// Follows the mouse for [`Self::content_scrolled`].
@@ -1587,6 +1607,12 @@ impl WindowInner {
                 &self.window_adapter(),
             )
         })
+    }
+
+    /// Whether an item gets the focus from an application that handles a press itself. The
+    /// pointer is on the content then, which stays where it is.
+    pub(crate) fn is_focused_by_press(&self, reason: FocusReason) -> bool {
+        reason == FocusReason::Programmatic && self.handles_press.get()
     }
 
     /// Called by the input code's internal timer to send an event that was delayed
@@ -1923,7 +1949,9 @@ impl WindowInner {
                 // Reveal offscreen item when it gains focus
                 if result == crate::input::FocusEventResult::FocusAccepted {
                     self.track_focus_item(item);
-                    item.try_scroll_into_visible(crate::items::ScrollBehavior::Smooth);
+                    if !self.is_focused_by_press(reason) {
+                        item.try_scroll_into_visible(crate::items::ScrollBehavior::Smooth);
+                    }
                 }
 
                 result

@@ -260,7 +260,7 @@ async fn issue_1704_a_full_sync_keeps_what_was_sent_meanwhile() {
 async fn issue_1704_a_send_refused_beside_the_pass_goes_out_after_it() {
     let (_dir, core, ctx, config, mock, draft) = core_with_mail(MockJmap {
         delay: Some(held_page),
-        one_at_a_time: true,
+        at_once: Arc::new(AtomicUsize::new(1)),
         ..MockJmap::default()
     })
     .await;
@@ -286,7 +286,7 @@ async fn issue_1704_a_send_refused_beside_the_pass_goes_out_after_it() {
 async fn issue_1704_a_server_that_takes_one_request_gets_the_send_afterwards() {
     let (_dir, ctx, config, mock, draft) = with_mail(MockJmap {
         takes_at_once: 1,
-        one_at_a_time: true,
+        at_once: Arc::new(AtomicUsize::new(1)),
         delay: Some(held_page),
         ..MockJmap::default()
     })

@@ -202,8 +202,17 @@ pub enum CoreEvent {
     /// meeting of a change made here, which this app tells them of by mail
     /// then (see [`crate::calendar_mail`]).
     CalendarMailOwed,
-    /// A local edit lost against the server (kept as a conflict copy).
+    /// A change made here lost against the server's version of the event. It
+    /// stays in a conflict copy when `kept`, unlike what was only deleted.
     CalendarConflict {
+        event_id: i64,
+        summary: Option<String>,
+        kept: bool,
+    },
+    /// The calendar server deleted a series of which a date was changed here,
+    /// or moved it to a calendar that doesn't show here. The change stays in
+    /// a conflict copy.
+    ChangedSeriesDeleted {
         event_id: i64,
         summary: Option<String>,
     },

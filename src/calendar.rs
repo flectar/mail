@@ -7,17 +7,21 @@ use crate::calendar_editor::new_event_times;
 use crate::{
     AppWindow, CalendarAgendaFilterRow, CalendarAgendaRow, CalendarBar, CalendarDay,
     CalendarEditorCalendars, CalendarEditorForm, CalendarEditorTarget, CalendarEventRow,
-    CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, I18n, calendar_colors,
+    CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, I18n,
+    avatar_tone::avatar_tone,
+    calendar_colors,
     calendar_layout::{self, EventSpan},
     date_format::{self, DateFormats, DateStyle},
+    mail_render_projection::avatar_initials,
 };
 use chrono::{
     Datelike, Duration as ChronoDuration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone,
     Timelike, Utc, Weekday,
 };
+use flectar_mail_core::display;
 use flectar_mail_core::models::{
     Account, Address, Calendar, CalendarConnection, CalendarConnectionKind, CalendarEvent,
-    EventAttendee,
+    CalendarOwner, EventAttendee,
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::{
@@ -54,6 +58,7 @@ pub(crate) struct LocalCalendarEvent {
     pub(crate) status: String,
     pub(crate) is_local: bool,
     pub(crate) editable: bool,
+    pub(crate) deletable: bool,
     /// An invitation the user may answer.
     pub(crate) answerable: bool,
     /// One that someone else cancelled, which the user may take out of its
@@ -130,11 +135,6 @@ impl LocalCalendarEvent {
         Ok((starts_at, ends_at))
     }
 
-    /// One of the user's own made here, which they can delete.
-    pub(crate) fn deletable(&self) -> bool {
-        self.is_local && self.editable
-    }
-
     pub(crate) fn cancelled(&self) -> bool {
         self.status.eq_ignore_ascii_case("cancelled")
     }
@@ -185,6 +185,9 @@ pub(crate) struct LocalCalendarSource {
     pub(crate) last_synced_at: Option<i64>,
     /// The calendar server connection it syncs through.
     pub(crate) connection_id: i64,
+    /// Whose it is, where someone shares it with the user whose mailbox
+    /// isn't open here.
+    pub(crate) owner: Option<CalendarOwner>,
     /// Someone else's, where the user may add only events without guests.
     pub(crate) plain_events_only: bool,
     /// A CalDAV server says it is someone else's.
@@ -256,16 +259,75 @@ impl LocalCalendarState {
 
     /// Whether the account is a shared mailbox, whose calendars are someone
     /// else's.
-    pub(crate) fn is_someone_elses(&self, account_id: i64) -> bool {
+    fn is_someone_elses(&self, account_id: i64) -> bool {
         self.accounts
             .iter()
             .any(|account| account.id == account_id && account.shared)
     }
 
-    /// Whether the event is in a calendar of a shared mailbox, rather than
-    /// known from its mail alone.
+    /// Whether the event is in someone else's calendar: of a shared mailbox,
+    /// rather than known from its mail alone, or one someone shares with the
+    /// user.
     pub(crate) fn in_someone_elses_calendar(&self, event: &LocalCalendarEvent) -> bool {
-        event.calendar_id.is_some() && self.is_someone_elses(event.account_id)
+        event.calendar_id.is_some_and(|calendar_id| {
+            self.is_someone_elses(event.account_id)
+                || self
+                    .sources
+                    .iter()
+                    .any(|source| source.id == calendar_id && source.owner.is_some())
+        })
+    }
+
+    /// Whom a calendar is named with, to tell it from others of its name:
+    /// its owner where someone shares it with the user, else its account.
+    fn whose(&self, source: &LocalCalendarSource) -> SharedString {
+        self.sharer(source).unwrap_or_else(|| {
+            self.accounts
+                .iter()
+                .find(|account| account.id == source.account_id)
+                .map(|account| display::address(&account.email).as_ref().into())
+                .unwrap_or_default()
+        })
+    }
+
+    /// Who shares the calendar with the user, if it is someone else's: their
+    /// name, with their address when others here have the same one.
+    fn sharer(&self, source: &LocalCalendarSource) -> Option<SharedString> {
+        let owner = source.owner.as_ref()?;
+        let namesakes = self
+            .sources
+            .iter()
+            .filter_map(|other| other.owner.as_ref())
+            .any(|other| other.name == owner.name && other.address != owner.address);
+        Some(match &owner.address {
+            Some(address) if namesakes => crate::direction::join(
+                &[&display::label(&owner.name), &display::address(address)],
+                " · ",
+            ),
+            _ => display::person(&owner.name).as_ref().into(),
+        })
+    }
+
+    /// Recheck the selected event after confirmation. Only an empty
+    /// recurrence id means the whole event, even if a sync changed the series.
+    pub(crate) fn deletion_target(
+        &self,
+        id: i32,
+        recurrence_id: &str,
+    ) -> Option<(&LocalCalendarEvent, Option<i64>)> {
+        let occurrence = if recurrence_id.is_empty() {
+            None
+        } else {
+            Some(recurrence_id.parse().ok()?)
+        };
+        let event = self.events.iter().find(|event| {
+            event.id == id
+                && match occurrence {
+                    Some(original) => event.deletable && event.recurrence_id == Some(original),
+                    None => event.deletable || event.removable,
+                }
+        })?;
+        Some((event, occurrence))
     }
 
     /// Take the events read in the background for `month` and `date`, unless
@@ -331,6 +393,7 @@ pub(crate) fn calendar_sources(mut calendars: Vec<Calendar>) -> Vec<LocalCalenda
         .into_iter()
         .map(|calendar| LocalCalendarSource {
             connection_id: calendar.connection_id,
+            owner: calendar.owner,
             plain_events_only: calendar.plain_events_only,
             shared_in: calendar.shared_in && calendar.kind == CalendarConnectionKind::Generic,
             id: calendar.id,
@@ -375,19 +438,18 @@ pub(crate) fn editor_targets(
         } else {
             &source.name
         };
-        let account = state
-            .accounts
-            .iter()
-            .find(|account| account.id == source.account_id)
-            .map(|account| account.email.as_str())
-            .unwrap_or_default();
+        let whose = state.whose(source);
+        // A server sends no invitations for someone without an address.
+        let sends = source
+            .owner
+            .as_ref()
+            .is_some_and(|owner| owner.address.is_some());
         CalendarEditorTarget {
             calendar_id: source.id.to_string().into(),
             account_id: source.account_id.to_string().into(),
-            label: crate::direction::join(
-                &[name, &flectar_mail_core::display::address(account)],
-                " · ",
-            ),
+            shared: source.owner.is_some(),
+            label: crate::direction::join(&[name, &whose], " · "),
+            organizer: if sends { whose } else { "".into() },
             local: false,
             paused: paused.contains(&source.connection_id),
             provider: source.provider.into(),
@@ -399,6 +461,8 @@ pub(crate) fn editor_targets(
         // Account zero is deliberately local: a real account without a
         // calendar id would route to that account's server default.
         account_id: "0".into(),
+        shared: false,
+        organizer: "".into(),
         label: local_label.into(),
         local: true,
         paused: false,
@@ -429,12 +493,53 @@ pub(crate) fn editor_targets(
     targets
 }
 
+/// The addresses of the accounts whose calendars here are all read-only, in
+/// the order of the accounts and each once: a new event can go to none of
+/// them. Calendars whose sync is off in the calendar view count as none, and
+/// so do other people's.
+pub(crate) fn read_only_accounts(state: &LocalCalendarState) -> Vec<String> {
+    let mut addresses: Vec<String> = Vec::new();
+    for account in &state.accounts {
+        let mut enabled = state
+            .sources
+            .iter()
+            .filter(|source| {
+                source.account_id == account.id && source.enabled && source.owner.is_none()
+            })
+            .peekable();
+        if enabled.peek().is_some()
+            && enabled.all(|source| source.read_only)
+            && !addresses
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(&account.email))
+        {
+            addresses.push(account.email.clone());
+        }
+    }
+    addresses
+}
+
+/// The accounts the editor says a new event can't go to, as their calendars
+/// are all read-only: only when this device's calendar is all it offers, so
+/// that it doesn't speak up when the user chooses this device over a
+/// calendar they could use.
+pub(crate) fn read_only_hint(
+    state: &LocalCalendarState,
+    targets: &[CalendarEditorTarget],
+) -> Vec<String> {
+    if targets.iter().any(|target| !target.local) {
+        return Vec::new();
+    }
+    read_only_accounts(state)
+}
+
 /// Whether an event may go to the calendar without the user choosing it: the
 /// account's default calendar, or another of the user's own. The core gives an
 /// account whose calendars are all someone else's no default.
 fn may_choose(state: &LocalCalendarState, source: &LocalCalendarSource) -> bool {
     source.is_default
         || (!source.shared_in
+            && source.owner.is_none()
             && state
                 .sources
                 .iter()
@@ -486,11 +591,7 @@ pub(crate) fn apply_editor_targets(
     let calendar_label =
         words.invoke_ui_message_calendar("Calendar".into(), "".into(), "".into(), "".into());
     let local_label = local_calendar_label(app);
-    let paused = connections
-        .iter()
-        .filter(|connection| !connection.enabled)
-        .map(|connection| connection.id)
-        .collect();
+    let paused = paused_connections(state, connections);
     let targets = editor_targets(state, editing, &paused, &calendar_label, &local_label);
     let microsoft = targets
         .first()
@@ -499,28 +600,63 @@ pub(crate) fn apply_editor_targets(
         .iter()
         .map(|target| target.label.clone())
         .collect::<Vec<_>>();
+    let hint = if editing.is_none() {
+        read_only_hint(state, &targets)
+    } else {
+        Vec::new()
+    };
+    let hint = hint
+        .iter()
+        .map(|address| display::address(address).as_ref().into())
+        .collect::<Vec<SharedString>>();
     let editor = app.global::<CalendarEditorCalendars>();
     editor.set_targets(ModelRc::new(VecModel::from(targets)));
     editor.set_labels(ModelRc::new(VecModel::from(labels)));
+    editor.set_read_only_accounts(ModelRc::new(VecModel::from(hint)));
     editor.set_current_index(0);
     app.global::<CalendarEditorForm>().set_microsoft(microsoft);
     app.global::<CalendarEditorForm>()
         .set_most_reminders(if microsoft { 1 } else { 5 });
 }
 
+/// Those of the calendars' connections whose sync is off, as `connections`,
+/// which Settings lists, say. What others share with an account pauses with
+/// its own calendars on their server, which Settings lists it with.
+fn paused_connections(
+    state: &LocalCalendarState,
+    connections: &[CalendarConnection],
+) -> HashSet<i64> {
+    let syncs = |source: &LocalCalendarSource, connection: &CalendarConnection| {
+        if source.owner.is_some() {
+            connection.kind == CalendarConnectionKind::Jmap
+                && connection.account_id == source.account_id
+        } else {
+            connection.id == source.connection_id
+        }
+    };
+    state
+        .sources
+        .iter()
+        .filter(|source| {
+            connections
+                .iter()
+                .any(|connection| !connection.enabled && syncs(source, connection))
+        })
+        .map(|source| source.connection_id)
+        .collect()
+}
+
 /// Pick the first calendar of `account_id` in the editor, which a new event
 /// from that account's message goes to first. Default calendars come first,
-/// so it is the account's default one when it has one.
+/// so it is the account's default one when it has one, and never one someone
+/// shares with it.
 pub(crate) fn choose_editor_account(app: &AppWindow, account_id: i64) {
     use slint::Model;
     let editor = app.global::<CalendarEditorCalendars>();
     let account = account_id.to_string();
-    let Some((index, target)) = editor
-        .get_targets()
-        .iter()
-        .enumerate()
-        .find(|(_, target)| !target.local && target.account_id.as_str() == account)
-    else {
+    let Some((index, target)) = editor.get_targets().iter().enumerate().find(|(_, target)| {
+        !target.local && !target.shared && target.account_id.as_str() == account
+    }) else {
         return;
     };
     let Ok(index) = i32::try_from(index) else {
@@ -531,6 +667,19 @@ pub(crate) fn choose_editor_account(app: &AppWindow, account_id: i64) {
     let form = app.global::<CalendarEditorForm>();
     form.set_microsoft(microsoft);
     form.set_most_reminders(if microsoft { 1 } else { 5 });
+}
+
+/// Whether the guests hear of a deletion, as the question before it shows it.
+pub(crate) fn notice_row(
+    notice: flectar_mail_core::models::CancellationNotice,
+) -> crate::CancellationNotice {
+    use flectar_mail_core::models::CancellationNotice as Core;
+    match notice {
+        Core::NoGuests => crate::CancellationNotice::NoGuests,
+        Core::Told => crate::CancellationNotice::Told,
+        Core::NotTold => crate::CancellationNotice::NotTold,
+        Core::MayBeTold => crate::CancellationNotice::MayBeTold,
+    }
 }
 
 pub(crate) fn core_calendar_event(event: CalendarEvent) -> LocalCalendarEvent {
@@ -596,6 +745,7 @@ pub(crate) fn core_calendar_event(event: CalendarEvent) -> LocalCalendarEvent {
         status: event.status.unwrap_or_default(),
         is_local: event.is_local,
         editable: event.editable,
+        deletable: event.deletable,
         answerable: event.answerable,
         removable: event.removable,
         private: event.private,
@@ -988,13 +1138,7 @@ pub(crate) fn apply_agenda(
                 account: if source.provider == "subscription" {
                     app.global::<crate::CalendarSubscriptions>().get_published()
                 } else {
-                    state
-                        .accounts
-                        .iter()
-                        .find(|account| account.id == source.account_id)
-                        .map(|account| account.email.clone())
-                        .unwrap_or_default()
-                        .into()
+                    state.whose(source)
                 },
                 color: calendar_colors::shown(&source.color, source.id),
                 checked: !state.agenda_hidden.contains(&source.id),
@@ -1040,6 +1184,7 @@ fn event_row(
         .accounts
         .iter()
         .find(|account| account.id == event.account_id);
+    let in_shared_calendar = state.in_someone_elses_calendar(event);
     // A link back to the email the event was made from opens the email
     // here, rather than showing as an address.
     let (url, message_link) = if flectar_mail_core::mid_url::message_id(&event.url).is_some() {
@@ -1092,7 +1237,7 @@ fn event_row(
             .into(),
         account: account
             .map(|account| {
-                let email = flectar_mail_core::display::address(&account.email);
+                let email = display::address(&account.email);
                 if account.name == account.email {
                     email.as_ref().into()
                 } else {
@@ -1101,7 +1246,10 @@ fn event_row(
             })
             .unwrap_or_default(),
         calendar: match source {
-            Some(source) => source.name.as_str().into(),
+            Some(source) => match state.sharer(source) {
+                None => source.name.as_str().into(),
+                Some(sharer) => crate::direction::join(&[&source.name, &sharer], " · "),
+            },
             // No account's: on this device alone (see `editor_targets`).
             None if event.account_id == 0 => local_calendar_label(app),
             None => SharedString::default(),
@@ -1121,10 +1269,10 @@ fn event_row(
         status: event.status.clone().into(),
         source: if event.is_local { "local" } else { "provider" }.into(),
         answerable: event.answerable && !event.cancelled(),
-        someone_elses: state.is_someone_elses(event.account_id),
-        in_shared_calendar: state.in_someone_elses_calendar(event),
+        someone_elses: state.is_someone_elses(event.account_id) || in_shared_calendar,
+        in_shared_calendar,
         removable: event.removable,
-        deletable: event.deletable(),
+        deletable: event.deletable,
         recurrence_id: event
             .recurrence_id
             .map(|original| original.to_string())
@@ -1339,63 +1487,12 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
         .collect::<Vec<_>>();
     let selected_day_events = grid.day(&spans, state.selected_date);
 
-    let accounts: HashMap<_, _> = state
-        .accounts
-        .iter()
-        .map(|account| (account.id, account))
-        .collect();
-    // An account heads its calendars as it heads its folders and contacts in
-    // the other sidebars: the same initials and picture.
-    let connected_accounts = app.get_connected_accounts();
-    let account_rows: HashMap<i64, crate::AccountRow> = connected_accounts
+    let account_rows = app
+        .get_connected_accounts()
         .iter()
         .map(|account| (i64::from(account.id), account))
         .collect();
-    let mut previous_source_account_id = None;
-    let source_rows = state
-        .sources
-        .iter()
-        .map(|source| {
-            let group_start = previous_source_account_id != Some(source.account_id);
-            previous_source_account_id = Some(source.account_id);
-            let account = accounts.get(&source.account_id);
-            let account_row = account_rows.get(&source.account_id);
-            CalendarSourceRow {
-                id: i32::try_from(source.id).unwrap_or(i32::MAX),
-                account_id: i32::try_from(source.account_id).unwrap_or(i32::MAX),
-                group_start,
-                name: source.name.clone().into(),
-                account_name: account
-                    .map(|account| account.name.as_str())
-                    .unwrap_or_default()
-                    .into(),
-                email: account
-                    .map(|account| account.email.as_str())
-                    .unwrap_or_default()
-                    .into(),
-                initials: account_row
-                    .map(|row| row.initials.clone())
-                    .unwrap_or_default(),
-                avatar: account_row
-                    .map(|row| row.avatar_small.clone())
-                    .unwrap_or_default(),
-                has_avatar: account_row.is_some_and(|row| row.has_avatar),
-                avatar_tone: account_row.map_or(-1, |row| row.avatar_tone),
-                provider: source.provider.into(),
-                color: calendar_colors::shown(&source.color, source.id),
-                color_here: source.color_here,
-                read_only: source.read_only,
-                enabled: source.enabled,
-                is_default: source.is_default,
-                last_synced: source
-                    .last_synced_at
-                    .and_then(|millis| Local.timestamp_millis_opt(millis).single())
-                    .map(|value| formats.date_time(DateStyle::Medium, value.naive_local()))
-                    .unwrap_or_default()
-                    .into(),
-            }
-        })
-        .collect::<Vec<_>>();
+    let source_rows = source_rows(state, &account_rows, &formats);
 
     apply_agenda(app, state, today, Local::now().time());
     app.set_calendar_month_days(ModelRc::new(VecModel::from(month_days)));
@@ -1449,6 +1546,87 @@ pub(crate) fn follow_time(app: &AppWindow, state: &LocalCalendarState, now: Naiv
 
 fn minute_of_day(time: NaiveTime) -> i32 {
     time.hour() as i32 * 60 + time.minute() as i32
+}
+
+/// The sidebar's calendars. An account heads its own as it heads its folders
+/// and contacts in the other sidebars, with the same initials and picture,
+/// and everyone who shares theirs with it heads those.
+fn source_rows(
+    state: &LocalCalendarState,
+    account_rows: &HashMap<i64, crate::AccountRow>,
+    formats: &DateFormats,
+) -> Vec<CalendarSourceRow> {
+    let accounts: HashMap<_, _> = state
+        .accounts
+        .iter()
+        .map(|account| (account.id, account))
+        .collect();
+    let mut group = None;
+    state
+        .sources
+        .iter()
+        .map(|source| {
+            let theirs = source.owner.as_ref().map(|_| source.connection_id);
+            let whose = Some((source.account_id, theirs));
+            let group_start = group != whose;
+            group = whose;
+            let account = accounts.get(&source.account_id);
+            let row = CalendarSourceRow {
+                id: i32::try_from(source.id).unwrap_or(i32::MAX),
+                account_id: i32::try_from(source.account_id).unwrap_or(i32::MAX),
+                group_start,
+                name: source.name.clone().into(),
+                account_name: account
+                    .map(|account| account.name.as_str())
+                    .unwrap_or_default()
+                    .into(),
+                email: account
+                    .map(|account| account.email.as_str())
+                    .unwrap_or_default()
+                    .into(),
+                whose: state.whose(source),
+                someone_elses: source.owner.is_some() || state.is_someone_elses(source.account_id),
+                provider: source.provider.into(),
+                color: calendar_colors::shown(&source.color, source.id),
+                color_here: source.color_here,
+                read_only: source.read_only,
+                enabled: source.enabled,
+                is_default: source.is_default,
+                last_synced: source
+                    .last_synced_at
+                    .and_then(|millis| Local.timestamp_millis_opt(millis).single())
+                    .map(|value| formats.date_time(DateStyle::Medium, value.naive_local()))
+                    .unwrap_or_default()
+                    .into(),
+                ..Default::default()
+            };
+            if let Some(owner) = &source.owner {
+                let address = owner.address.as_deref().unwrap_or_default();
+                CalendarSourceRow {
+                    owner_name: owner.name.as_str().into(),
+                    owner_address: if address == owner.name { "" } else { address }.into(),
+                    initials: avatar_initials(&owner.name).into(),
+                    avatar_tone: avatar_tone(if address.is_empty() {
+                        &owner.name
+                    } else {
+                        address
+                    }),
+                    ..row
+                }
+            } else {
+                let account = account_rows.get(&source.account_id);
+                CalendarSourceRow {
+                    initials: account.map(|row| row.initials.clone()).unwrap_or_default(),
+                    avatar: account
+                        .map(|row| row.avatar_small.clone())
+                        .unwrap_or_default(),
+                    has_avatar: account.is_some_and(|row| row.has_avatar),
+                    avatar_tone: account.map_or(-1, |row| row.avatar_tone),
+                    ..row
+                }
+            }
+        })
+        .collect()
 }
 
 /// The week view's hour ruler. The model is replaced only when the labels
@@ -1507,6 +1685,7 @@ mod tests {
             is_default,
             last_synced_at: None,
             connection_id: id,
+            owner: None,
             plain_events_only: false,
             shared_in: false,
         };
@@ -1557,10 +1736,88 @@ mod tests {
             targets[0].local,
             "an account without calendars keeps it here"
         );
+        assert!(
+            read_only_accounts(&state).is_empty(),
+            "its calendars take events"
+        );
+        // When every calendar of an account that syncs is read-only, a new
+        // event stays here, and the editor names the account. One whose
+        // sync is off doesn't count, and an account without calendars isn't
+        // named.
+        state.sources = vec![
+            source(9, true, true, false),
+            source(10, false, false, false),
+        ];
+        let targets = editor_targets(&state, None, &paused, "Calendar", "Local");
+        assert_eq!(targets.len(), 1);
+        assert!(targets[0].local);
+        assert_eq!(read_only_hint(&state, &targets), ["owner@calendar.example"]);
         state.sources.clear();
         let targets = editor_targets(&state, None, &paused, "Calendar", "Local");
         assert_eq!(targets.len(), 1);
         assert!(targets[0].local);
+        assert!(read_only_accounts(&state).is_empty(), "none at all");
+    }
+
+    #[test]
+    fn the_editor_names_read_only_accounts_only_when_events_can_only_stay_here() {
+        let mut state = LocalCalendarState::new(date(8));
+        let account = |id, email: &str| LocalCalendarAccount {
+            id,
+            name: format!("Account {id}"),
+            email: email.into(),
+            provider: "generic".into(),
+            shared: false,
+        };
+        state.accounts = vec![
+            account(1, "work@first.example"),
+            account(2, "shared@second.example"),
+            account(3, "Shared@Second.example"),
+        ];
+        let source = |id, account_id, read_only| LocalCalendarSource {
+            id,
+            account_id,
+            provider: "generic",
+            name: format!("Calendar {id}"),
+            color: String::new(),
+            read_only,
+            enabled: true,
+            is_default: true,
+            last_synced_at: None,
+            connection_id: id,
+            plain_events_only: false,
+            shared_in: false,
+            owner: None,
+            color_here: false,
+        };
+        let paused = HashSet::new();
+        // A writable calendar of one account: the user may still choose
+        // this device for an event, and the editor says nothing of the
+        // other account's read-only calendars.
+        state.sources = vec![source(1, 1, false), source(2, 2, true)];
+        let targets = editor_targets(&state, None, &paused, "Calendar", "Local");
+        assert_eq!(targets.len(), 2);
+        assert!(!targets[0].local);
+        assert_eq!(read_only_accounts(&state), ["shared@second.example"]);
+        assert!(read_only_hint(&state, &targets).is_empty());
+
+        // All read-only: each account is named once, in their order, an
+        // address that differs only in case as one.
+        state.sources = vec![source(1, 1, true), source(2, 2, true), source(3, 3, true)];
+        let targets = editor_targets(&state, None, &paused, "Calendar", "Local");
+        assert_eq!(targets.len(), 1);
+        assert_eq!(
+            read_only_hint(&state, &targets),
+            ["work@first.example", "shared@second.example"]
+        );
+
+        // Someone else's calendar is no calendar of the account.
+        state.sources[0].owner = Some(CalendarOwner {
+            name: "Carol".into(),
+            address: None,
+        });
+        let targets = editor_targets(&state, None, &paused, "Calendar", "Local");
+        assert_eq!(read_only_hint(&state, &targets), ["shared@second.example"]);
     }
 
     #[test]
@@ -1575,7 +1832,9 @@ mod tests {
             color: None,
             color_here: false,
             read_only: false,
+            keeps_events: false,
             shared_in: false,
+            owner: None,
             plain_events_only: false,
             enabled: true,
             is_default: false,
@@ -1622,6 +1881,7 @@ mod tests {
             status: String::new(),
             is_local: true,
             editable: true,
+            deletable: true,
             answerable: false,
             removable: false,
             private: false,
@@ -2005,6 +2265,35 @@ mod tests {
         }
     }
 
+    /// A calendar of an account, which it syncs through `connection_id`: its
+    /// own, or one that `owner` shares with it.
+    fn source(
+        id: i64,
+        account_id: i64,
+        connection_id: i64,
+        owner: Option<(&str, Option<&str>)>,
+    ) -> LocalCalendarSource {
+        LocalCalendarSource {
+            id,
+            account_id,
+            provider: "jmap",
+            name: format!("Calendar {id}"),
+            color: String::new(),
+            color_here: false,
+            read_only: false,
+            enabled: true,
+            is_default: false,
+            last_synced_at: None,
+            connection_id,
+            owner: owner.map(|(name, address)| CalendarOwner {
+                name: name.into(),
+                address: address.map(str::to_owned),
+            }),
+            plain_events_only: false,
+            shared_in: false,
+        }
+    }
+
     #[test]
     fn new_events_start_in_a_calendar_of_the_users_own() {
         let mut state = LocalCalendarState::new(date(8));
@@ -2020,19 +2309,8 @@ mod tests {
             account(2, "me@calendar.example", false),
         ];
         let source = |id, account_id, is_default| LocalCalendarSource {
-            id,
-            account_id,
-            provider: "jmap",
-            name: format!("Calendar {id}"),
-            color: String::new(),
-            color_here: false,
-            read_only: false,
-            enabled: true,
             is_default,
-            last_synced_at: None,
-            connection_id: account_id,
-            plain_events_only: false,
-            shared_in: false,
+            ..source(id, account_id, account_id, None)
         };
         let order = |state: &LocalCalendarState| {
             editor_targets(state, None, &HashSet::new(), "Calendar", "Local")
@@ -2061,6 +2339,219 @@ mod tests {
         assert_eq!(order(&state), ["", "10", "11"]);
     }
 
+    /// Those come after the user's own calendars, and after this device when
+    /// the user has none, and are named with whose they are. An event of the
+    /// account without a calendar never goes to one.
+    #[test]
+    fn events_go_to_someone_elses_calendar_only_when_the_user_chooses_it() {
+        let mut state = LocalCalendarState::new(date(8));
+        state.accounts = vec![LocalCalendarAccount {
+            id: 1,
+            name: String::new(),
+            email: "me@calendar.example".into(),
+            provider: "jmap".into(),
+            shared: false,
+        }];
+        let alice = Some(("Alice Example", Some("alice@calendar.example")));
+        let mine = LocalCalendarSource {
+            is_default: true,
+            ..source(11, 1, 1, None)
+        };
+        state.sources = vec![source(12, 1, 2, alice), mine];
+        let targets = |state: &LocalCalendarState, editing: Option<&LocalCalendarEvent>| {
+            editor_targets(state, editing, &HashSet::new(), "Calendar", "Local")
+                .iter()
+                .map(|target| (target.label.to_string(), target.organizer.to_string()))
+                .collect::<Vec<_>>()
+        };
+        let [own, theirs, local] = [
+            ("Calendar 11 · me@calendar.example", ""),
+            ("Calendar 12 · Alice Example", "Alice Example"),
+            ("Local", ""),
+        ]
+        .map(|(label, organizer)| (label.to_owned(), organizer.to_owned()));
+        assert_eq!(
+            targets(&state, None),
+            [own.clone(), theirs.clone(), local.clone()]
+        );
+        let mut editing = LocalCalendarEvent {
+            account_id: 1,
+            calendar_id: Some(12),
+            ..event(1, 8, 540, 60, false)
+        };
+        assert_eq!(
+            targets(&state, Some(&editing)),
+            std::slice::from_ref(&theirs)
+        );
+        editing.calendar_id = None;
+        assert_eq!(targets(&state, Some(&editing)), [own]);
+        state.sources.truncate(1);
+        assert_eq!(
+            targets(&state, Some(&editing)),
+            std::slice::from_ref(&local)
+        );
+        assert_eq!(targets(&state, None), [local, theirs]);
+
+        // Two of the same name go by their addresses too, and no server
+        // sends invitations for someone without one.
+        state.sources.extend([
+            source(
+                13,
+                1,
+                3,
+                Some(("Alice Example", Some("alice@home.example"))),
+            ),
+            source(14, 1, 4, Some(("Alice Example", None))),
+        ]);
+        let theirs = targets(&state, None).split_off(1);
+        assert_eq!(
+            theirs,
+            [
+                ("Calendar 12", "Alice Example · alice@calendar.example"),
+                ("Calendar 13", "Alice Example · alice@home.example"),
+                ("Calendar 14", "Alice Example"),
+            ]
+            .map(|(name, whose)| {
+                let organizer = if name == "Calendar 14" { "" } else { whose };
+                (format!("{name} · {whose}"), organizer.to_owned())
+            })
+        );
+    }
+
+    /// Settings lists what others share with an account under its own
+    /// calendars on their server, whose switch pauses them all.
+    #[test]
+    fn calendars_of_others_pause_with_the_accounts_own() {
+        let mut state = LocalCalendarState::new(date(8));
+        let alice = Some(("Alice Example", None));
+        state.sources = vec![
+            source(10, 1, 1, None),
+            source(11, 1, 2, alice),
+            source(12, 1, 3, None),
+            source(20, 2, 4, alice),
+        ];
+        let connection = |id, account_id, kind, enabled| CalendarConnection {
+            id,
+            account_id,
+            kind,
+            base_url: String::new(),
+            username: String::new(),
+            enabled,
+            last_error: None,
+            calendars: Vec::new(),
+            switches_to_jmap: false,
+        };
+        let (jmap, caldav) = (
+            CalendarConnectionKind::Jmap,
+            CalendarConnectionKind::Generic,
+        );
+        let paused = |own, other| {
+            let connections = [
+                connection(1, 1, jmap, own),
+                connection(3, 1, caldav, other),
+                connection(5, 2, jmap, true),
+            ];
+            paused_connections(&state, &connections)
+        };
+        assert!(paused(true, true).is_empty());
+        assert_eq!(paused(false, true), HashSet::from([1, 2]));
+        assert_eq!(paused(true, false), HashSet::from([3]));
+    }
+
+    /// An account heads its own calendars in the sidebar, and each person
+    /// those they share with it, also when two of them have the same name.
+    #[test]
+    fn the_sidebar_heads_calendars_with_whose_they_are() {
+        let mut state = LocalCalendarState::new(date(8));
+        state.accounts = [(1, "Me"), (2, "Work")]
+            .map(|(id, name)| LocalCalendarAccount {
+                id,
+                name: name.into(),
+                email: format!("{id}@calendar.example"),
+                provider: "jmap".into(),
+                shared: false,
+            })
+            .into();
+        let alice = "alice@calendar.example";
+        state.sources = vec![
+            source(10, 1, 1, None),
+            source(11, 1, 4, None),
+            source(12, 1, 2, Some(("Alice Example", Some(alice)))),
+            source(13, 1, 2, Some(("Alice Example", Some(alice)))),
+            source(14, 1, 3, Some(("Alice Example", None))),
+            source(
+                15,
+                1,
+                5,
+                Some(("team@calendar.example", Some("team@calendar.example"))),
+            ),
+            source(20, 2, 6, None),
+        ];
+        let account = crate::AccountRow {
+            initials: "M".into(),
+            has_avatar: true,
+            avatar_tone: 3,
+            ..Default::default()
+        };
+        let rows = source_rows(
+            &state,
+            &HashMap::from([(1, account)]),
+            &date_format::current(),
+        );
+        let headings = rows
+            .iter()
+            .filter(|row| row.group_start)
+            .map(|row| {
+                (
+                    row.id,
+                    row.owner_name.as_str(),
+                    row.owner_address.as_str(),
+                    row.initials.as_str(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            headings,
+            [
+                (10, "", "", "M"),
+                (12, "Alice Example", alice, "AE"),
+                (14, "Alice Example", "", "AE"),
+                // An address known as the name isn't shown twice.
+                (15, "team@calendar.example", "", "T"),
+                (20, "", "", ""),
+            ]
+        );
+        // Lists of calendars tell the two of the same name apart.
+        let whose = rows.iter().map(|row| row.whose.as_str());
+        assert_eq!(
+            whose.collect::<Vec<_>>(),
+            [
+                "1@calendar.example",
+                "1@calendar.example",
+                "Alice Example · alice@calendar.example",
+                "Alice Example · alice@calendar.example",
+                "Alice Example",
+                "team@calendar.example",
+                "2@calendar.example",
+            ]
+        );
+        // Each row has the user's account, whose picture heads only its own.
+        assert!(rows[..6].iter().all(|row| row.account_name == "Me"));
+        assert!(rows[0].has_avatar && !rows[2].has_avatar);
+        assert_eq!(rows[0].avatar_tone, 3);
+        assert_eq!(rows[2].avatar_tone, avatar_tone(alice));
+        assert_eq!(rows[5].avatar_tone, avatar_tone("team@calendar.example"));
+
+        // A shared mailbox's are someone else's too.
+        state.accounts[1].shared = true;
+        let rows = source_rows(&state, &HashMap::new(), &date_format::current());
+        let theirs = rows.iter().filter(|row| row.someone_elses);
+        assert_eq!(
+            theirs.map(|row| row.id).collect::<Vec<_>>(),
+            [12, 13, 14, 15, 20]
+        );
+    }
+
     /// The answer to one is its owner's all the same.
     #[test]
     fn an_event_known_from_a_shared_mailboxs_mail_is_in_no_calendar_of_its() {
@@ -2079,10 +2570,16 @@ mod tests {
                 shared,
             })
             .into();
+        state.sources = vec![
+            source(20, 2, 2, None),
+            source(21, 2, 3, Some(("Alice Example", None))),
+        ];
         for (account_id, calendar_id, someone_elses, in_shared_calendar) in [
             (1, Some(10), true, true),
             (1, None, true, false),
             (2, Some(20), false, false),
+            // In one that someone shares with the account.
+            (2, Some(21), true, true),
         ] {
             let event = LocalCalendarEvent {
                 account_id,
@@ -2094,7 +2591,14 @@ mod tests {
                 (row.someone_elses, row.in_shared_calendar),
                 (someone_elses, in_shared_calendar)
             );
-            assert_eq!(row.calendar, "");
+            let named = if calendar_id == Some(21) {
+                "Calendar 21 · Alice Example"
+            } else if calendar_id == Some(20) {
+                "Calendar 20"
+            } else {
+                ""
+            };
+            assert_eq!(row.calendar, named);
         }
         // One that only this device has names no server's calendar.
         let row = event_row(&app, &state, &formats, &event(1, 8, 600, 60, false));
@@ -2102,6 +2606,24 @@ mod tests {
             (&*row.provider, &*row.calendar),
             ("local", "Local calendar")
         );
+    }
+
+    #[test]
+    fn deletion_checks_the_selected_occurrence_and_its_current_rights() {
+        let mut state = LocalCalendarState::new(date(8));
+        let mut first = event(42, 8, 600, 60, false);
+        first.is_local = false;
+        first.recurrence_id = Some(1000);
+        let mut second = first.clone();
+        second.recurrence_id = Some(2000);
+        state.events = vec![first, second];
+        assert_eq!(state.deletion_target(42, "2000").unwrap().1, Some(2000));
+        assert_eq!(state.deletion_target(42, "").unwrap().1, None);
+        state.events[1].deletable = false;
+        assert!(state.deletion_target(42, "2000").is_none());
+        assert!(state.deletion_target(42, "3000").is_none());
+        assert!(state.deletion_target(42, "invalid").is_none());
+        assert!(state.deletion_target(43, "").is_none());
     }
 
     #[test]
@@ -2120,6 +2642,7 @@ mod tests {
             rsvp_status: None,
             is_local: false,
             editable: true,
+            deletable: true,
             calendar_id: Some(1),
             rrule: None,
             starts_at: 1_000,
@@ -2131,17 +2654,21 @@ mod tests {
             answerable: false,
             removable: false,
             private: false,
+            owner: None,
             recurrence_id: None,
         };
         let shown = core_calendar_event(event.clone());
         assert!(shown.editable && !shown.answerable && !shown.private);
-        assert!(!shown.deletable() && !shown.removable);
+        assert!(shown.deletable && !shown.removable);
         assert_eq!(shown.given_end, None);
         assert_eq!(shown.editor_end().date(), shown.date);
         // One occurrence of a series asks which events the change is for.
         event.rrule = Some("FREQ=WEEKLY".into());
         event.recurrence_id = Some(event.starts_at);
-        assert!(core_calendar_event(event.clone()).editable);
+        assert!(core_calendar_event(event.clone()).deletable);
+        event.deletable = false;
+        let restricted = core_calendar_event(event.clone());
+        assert!(restricted.editable && !restricted.deletable);
         event.editable = false;
         // The core says which invitations the user may answer, and which
         // cancelled events they may take out of their calendar.
@@ -2154,12 +2681,14 @@ mod tests {
         event.status = Some("CANCELLED".into());
         event.removable = true;
         let cancelled = core_calendar_event(event.clone());
-        assert!(!cancelled.editable && cancelled.removable && !cancelled.deletable());
+        assert!(!cancelled.editable && cancelled.removable && !cancelled.deletable);
         event.is_local = true;
         event.editable = true;
+        event.deletable = true;
+        event.removable = false;
         event.all_day = true;
         let local = core_calendar_event(event);
-        assert!(local.deletable());
+        assert!(local.deletable && !local.removable);
         assert_eq!(local.editor_end().date(), local.date);
     }
 
@@ -2232,6 +2761,7 @@ mod tests {
             is_default: false,
             last_synced_at: None,
             connection_id: 0,
+            owner: None,
             plain_events_only: false,
             shared_in: false,
         });
@@ -2538,6 +3068,7 @@ mod tests {
             is_default: false,
             last_synced_at: None,
             connection_id: 0,
+            owner: None,
             plain_events_only: false,
             shared_in: false,
         });

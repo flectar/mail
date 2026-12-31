@@ -1,4 +1,4 @@
-use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::items::{
     AccessibleRole, BasicBorderRectangle, BorderRectangle, ComplexText, Rectangle, SimpleText,
@@ -219,6 +219,19 @@ fn toggling_a_date_group_keeps_infinite_pagination_active() {
         1,
         "the date group should respond to the click"
     );
+
+    // A screen reader's command to close it.
+    let root = ItemRc::new_root(WindowInner::from_pub(ui.window()).component());
+    let group = root.visit_descendants(|item| {
+        match item.accessible_string_property(AccessibleStringProperty::Id) {
+            Some(id) if id == "mail-group-this-week" => ControlFlow::Break(item.clone()),
+            _ => ControlFlow::Continue(()),
+        }
+    });
+    group
+        .unwrap()
+        .accessible_action(&AccessibilityAction::Expand);
+    assert_eq!(toggles.get(), 2, "the open group should close");
 
     ui.set_more(true);
     for _ in 0..3 {

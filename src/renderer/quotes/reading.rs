@@ -20,7 +20,10 @@ use blitz_dom::util::{Color, ToColorColor};
 use blitz_dom::{BaseDocument, DocumentConfig, LocalName, Node, NodeId};
 use blitz_html::HtmlDocument;
 use blitz_traits::shell::{ColorScheme, Viewport};
-use flectar_mail_core::repeated_text::{Candidate, Written, is_block, is_inline, is_picture};
+use flectar_mail_core::link_safety::unwrapped;
+use flectar_mail_core::repeated_text::{
+    Candidate, SameWords, Written, is_block, is_inline, is_picture, same_words,
+};
 use parley::fontique::Collection;
 use std::collections::HashMap;
 use std::ops::{Range, RangeInclusive};
@@ -98,6 +101,7 @@ pub(crate) fn shows_alike(
         &html(reply),
         &html(earlier),
         &candidate.end,
+        candidate.plain,
         appearance,
         &limit,
     );
@@ -108,17 +112,35 @@ fn alike(
     reply: &str,
     earlier: &str,
     end: &str,
+    plain: bool,
     appearance: EmailAppearance,
     limit: &Limit<'_>,
 ) -> bool {
     // First in the sender's colors, then as the reader adapts them, which can
     // make more of a difference than the sender's colors have.
     [None, Some(appearance)].into_iter().all(|look| {
-        let read = |html: &str, quoted: bool| {
+        let read = |html: &str| {
             let document = styled(html, look, limit)?;
-            Reading::of(&document, end, quoted, look, limit)
+            let read = Reading::of(&document, look, limit)?;
+            Some((document, read))
         };
-        read(reply, true).is_some_and(|quote| read(earlier, false).as_ref() == Some(&quote))
+        let shown = || {
+            let ((document, reply), (_, earlier)) = (read(reply)?, read(earlier)?);
+            let start = reply.text.as_str().strip_suffix(end)?.len();
+            let same = same_words(reply.text.compared(), start, earlier.text.compared())?;
+            let nodes = reply.text.nodes_of_end(&document, body(&document)?, end)?;
+            let quote = reply.end(&nodes, &same)?;
+            Some((quote, earlier.quoted(&same)?))
+        };
+        shown().is_some_and(|(mut quote, mut earlier)| {
+            if plain {
+                quote.retain_mut(as_plain_text);
+                earlier.retain_mut(as_plain_text);
+            }
+            each_look_once(&mut quote);
+            each_look_once(&mut earlier);
+            quote == earlier && !limit.is_over()
+        })
     })
 }
 
@@ -193,27 +215,29 @@ fn has_conditions(sheet: &str) -> bool {
     })
 }
 
-/// What is read at a place of a message, by where the words before it end.
+/// What is read at a place of a message. First the place is where the words
+/// before it end, and for what is compared the number of the word that the two
+/// messages have in common, with the place in that word.
 #[derive(Clone, Debug, PartialEq)]
-enum Shown {
+enum Shown<At = usize> {
     /// Words begin, or go on in another look.
-    Words(usize, Look),
+    Words(At, Look),
     /// An element with what it does to those up to the second place, and the
     /// color of the sign that it draws.
-    Element(usize, usize, String, Option<[u8; 3]>),
+    Element(At, At, String, Option<[u8; 3]>),
     /// Someone else's words, up to the second place, and whether one sees that
     /// they are set in.
-    Quote(usize, usize, bool),
+    Quote(At, At, bool),
     /// A line stands beside these words, as beside a quote.
-    Beside(usize, usize),
+    Beside(At, At),
     /// These words are set in, which can look like a quote beside one.
-    SetIn(usize, usize),
+    SetIn(At, At),
     /// A link up to the second place, with its address.
-    Link(usize, usize, String),
+    Link(At, At, String),
     /// The first words of a line. Where anything goes from right to left it
     /// decides the order of the numbers and signs, and elsewhere it is no
     /// matter.
-    Line(usize),
+    Line(At),
     /// What can't be compared.
     Unknown,
 }
@@ -280,6 +304,8 @@ struct Unusual {
     room: [f32; 4],
     /// Text can't be compared under it.
     unknown: bool,
+    /// Nor under this, where it holds text ([`has_own_size`]).
+    own_size: bool,
 }
 
 /// An element that is open.
@@ -310,17 +336,65 @@ struct Reading<'a> {
     down: f32,
 }
 
+/// A message that was read.
+struct Read {
+    text: MessageText,
+    /// With the place of the node.
+    shown: Vec<(usize, Shown)>,
+}
+
+impl Read {
+    /// What a reply shows of the quote that it ends with, in `nodes`.
+    fn end(mut self, nodes: &[NodeId], same: &SameWords) -> Option<Vec<Shown<Place>>> {
+        let places = self.text.places(nodes);
+        let first = places.first()?.start;
+        // What is in those nodes, and the elements around them.
+        let text = &self.text;
+        self.shown.retain(|&(place, _)| {
+            let after = places.partition_point(|nodes| nodes.end <= place);
+            places
+                .get(after)
+                .is_some_and(|nodes| nodes.contains(&place))
+                || place < first && first < text.after(place)
+        });
+        self.compared(&same.quote, true)
+    }
+
+    /// What the earlier message shows of the words quoted.
+    fn quoted(self, same: &SameWords) -> Option<Vec<Shown<Place>>> {
+        self.compared(&same.earlier, same.is_whole())
+    }
+
+    /// `whole` says that nothing of the message is new to the other one.
+    fn compared(self, words: &[Range<usize>], whole: bool) -> Option<Vec<Shown<Place>>> {
+        let written = self.text.as_str();
+        let mut shown: Vec<Shown> = self.shown.into_iter().map(|(_, shown)| shown).collect();
+        // By the words that are the same in both messages, not by how each has
+        // them written, so that two addresses never pass for one.
+        shown.retain(|shown| match shown {
+            Shown::Link(from, to, address) => !is_address(&written[*from..*to], address),
+            _ => true,
+        });
+        let turned = |shown: &Shown| match shown {
+            Shown::Words(_, look) => look.rtl,
+            Shown::Element(_, _, does, _) => does.contains("direction:rtl"),
+            _ => false,
+        };
+        let said = &written[words.first()?.start..words.last()?.end];
+        if !said.contains(turns) && !shown.iter().any(turned) {
+            shown.retain(|shown| !matches!(shown, Shown::Line(_)));
+        }
+        compared(shown, words, whole)
+    }
+}
+
 impl<'a> Reading<'a> {
-    /// What a message shows of `end`: of the end that is folded in the reply,
-    /// and of the beginning in the message that is quoted. None where that
-    /// can't be told.
+    /// Reads all of a message. None where that takes too long.
     fn of(
         document: &'a BaseDocument,
-        end: &str,
-        quoted: bool,
         look: Option<EmailAppearance>,
         limit: &'a Limit<'a>,
-    ) -> Option<Vec<Shown>> {
+    ) -> Option<Read> {
         let mut reading = Self {
             document,
             limit,
@@ -355,42 +429,10 @@ impl<'a> Reading<'a> {
         reading.open(0, html, document.get_node(html)?, 0);
         let text = MessageText::of(document, body, &mut reading);
         reading.close(text.as_str().len());
-        let words = text.as_str();
-        let (start, places, rest) = if quoted {
-            let nodes = text.nodes_of_end(document, body, end)?;
-            (words.len() - end.len(), text.places(&nodes), "")
-        } else {
-            let all = std::iter::once(0..usize::MAX).collect();
-            (0, all, words.strip_prefix(end)?)
-        };
-        let first = places.first()?.start;
-        if limit.is_over() || !(rest.is_empty() || rest.starts_with(' ')) {
-            return None;
-        }
-        // What is in those nodes, and the elements around them.
-        let shown = reading.shown.into_iter().filter(|&(place, _)| {
-            let after = places.partition_point(|nodes| nodes.end <= place);
-            places
-                .get(after)
-                .is_some_and(|nodes| nodes.contains(&place))
-                || place < first && first < text.after(place)
-        });
-        let mut shown: Vec<Shown> = shown.map(|(_, shown)| shown).collect();
-        // By the words that are the same in both messages, not by how each has
-        // them written, so that two addresses never pass for one.
-        shown.retain(|shown| match shown {
-            Shown::Link(from, to, address) => !is_address(&words[*from..*to], address),
-            _ => true,
-        });
-        let turned = |shown: &Shown| match shown {
-            Shown::Words(_, look) => look.rtl,
-            Shown::Element(_, _, does, _) => does.contains("direction:rtl"),
-            _ => false,
-        };
-        if !end.contains(turns) && !shown.iter().any(turned) {
-            shown.retain(|shown| !matches!(shown, Shown::Line(_)));
-        }
-        compared(shown, start..start + end.len(), rest.is_empty(), quoted)
+        (!limit.is_over()).then_some(Read {
+            text,
+            shown: reading.shown,
+        })
     }
 
     fn around(&self) -> &Around {
@@ -560,14 +602,32 @@ impl Visit for Reading<'_> {
         let values = self.unusual(&style);
         let inline = display.is_inline_flow();
         let page = matches!(name, "html" | "body");
+        // These hold no text that their size could cut off.
         let mut unknown = values.unknown
-            || is_picture(name)
+            || values.own_size && !matches!(name, "hr" | "img")
+            // One that is only named here can be any (`Core`).
+            || is_picture(name) && name != "img"
             || !(is_inline(name) || is_block(name) || page)
             // Of a group only one is open.
             || name == "details" && attribute("name").is_some()
             || self.has_generated_content(node);
 
         let mut does = values.own.to_string();
+        if name == "img" {
+            // The same picture says the same in any size.
+            let sizes = [
+                "width:",
+                "height:",
+                "max-width:",
+                "max-height:",
+                "aspect-ratio:",
+            ];
+            let is_size = |value: &str| sizes.iter().any(|size| value.starts_with(size));
+            does = does
+                .split_inclusive(';')
+                .filter(|value| !is_size(value))
+                .collect();
+        }
         let shown_as = display.to_css_string();
         let (in_row, in_one_cell) = (around.in_row, around.one_cell);
         around.in_row = false;
@@ -735,6 +795,7 @@ impl Visit for Reading<'_> {
         };
         let kept = style.clone_white_space_collapse().to_css_string() != "collapse";
         let begins = !self.line_has_text;
+        let mut letters = 0;
         for c in line.chars() {
             match c {
                 '\t' if kept => self.spaces += COLUMN_SPACES,
@@ -743,19 +804,23 @@ impl Visit for Reading<'_> {
                 c if c.is_whitespace() => {}
                 _ => {
                     if self.spaces >= COLUMN_SPACES {
-                        // They can put a number under another heading.
-                        let at = word.unwrap_or_default();
-                        let columns = format!("spaces:{}", self.spaces / COLUMN_SPACES);
+                        // They can put a number under another heading, so in
+                        // a line all of them count, with where they stand and
+                        // whether each letter is as wide.
+                        let columns = if self.line_has_text {
+                            let wide = is_monospaced(&style);
+                            format!("spaces:{} after {letters} {wide}", self.spaces)
+                        } else {
+                            format!("spaces:{}", self.spaces / COLUMN_SPACES)
+                        };
                         self.show(
                             place,
-                            match self.line_has_text {
-                                true => Shown::Unknown,
-                                false => Shown::Element(at, at, columns, None),
-                            },
+                            word.map_or(Shown::Unknown, |at| Shown::Element(at, at, columns, None)),
                         );
                     }
                     self.spaces = 0;
                     self.line_has_text = true;
+                    letters += 1;
                 }
             }
         }
@@ -802,41 +867,70 @@ impl Visit for Reading<'_> {
     }
 }
 
-/// What is read of the words in `range`, if that can be compared. `whole` says
-/// that the message ends with them.
-fn compared(
-    shown: Vec<Shown>,
-    range: Range<usize>,
-    whole: bool,
-    quoted: bool,
-) -> Option<Vec<Shown>> {
-    let within = |at: usize| at.clamp(range.start, range.end) - range.start;
-    let mut read = Vec::new();
-    // The program's own mark around all that it quotes, an element or a line.
-    let mut mark = quoted;
+/// The number of a word, and a place in it.
+type Place = (usize, usize);
+
+/// What is read of `words`, if that can be compared. `whole` says that the
+/// message has nothing else that is new to the other one.
+fn compared(shown: Vec<Shown>, words: &[Range<usize>], whole: bool) -> Option<Vec<Shown<Place>>> {
+    let range = words.first()?.start..words.last()?.end;
+    let all = ((0, 0), (words.len(), 0));
+    // What stands between two of the words counts with the next one.
+    let place = |at: usize| {
+        let begun = words.partition_point(|word| word.start <= at);
+        match begun.checked_sub(1) {
+            Some(last) if at < words[last].end => (last, at - words[last].start),
+            _ => (begun, 0),
+        }
+    };
+    // Whether it holds only what the other message hasn't, as an address.
+    let is_beside = |from: usize, to: usize| from < to && place(from) == place(to);
+    let is_outside = |from: usize, to: usize| from >= range.end || to <= range.start && from < to;
+    let mut read: Vec<Shown<Place>> = Vec::new();
     for shown in shown {
-        read.push(match shown {
+        let shown = match shown {
             Shown::Unknown => return None,
-            Shown::Words(at, look) if at < range.end => Shown::Words(within(at), look),
-            Shown::Line(at) if at < range.end => Shown::Line(within(at)),
+            Shown::Words(at, look) if at < range.end => {
+                let at = place(at);
+                // The words that the other message hasn't stand before these.
+                read.retain(|shown| !matches!(shown, Shown::Words(before, _) if *before == at));
+                Shown::Words(at, look)
+            }
+            Shown::Line(at) if at < range.end => {
+                let at = place(at);
+                if read.contains(&Shown::Line(at)) {
+                    continue;
+                }
+                Shown::Line(at)
+            }
             Shown::Words(..) | Shown::Line(_) => continue,
-            // What the earlier message goes on with can still act on it.
-            Shown::Element(from, ..) if !whole && from >= range.end => return None,
-            Shown::Quote(from, ..)
-            | Shown::Beside(from, _)
-            | Shown::SetIn(from, _)
-            | Shown::Link(from, ..)
-                if !whole && from >= range.end =>
+            // What else the earlier message has can still act on it.
+            Shown::Element(from, to, ..) if !whole && is_outside(from, to) => return None,
+            Shown::Quote(from, to, _)
+            | Shown::Beside(from, to)
+            | Shown::SetIn(from, to)
+            | Shown::Link(from, to, _)
+                if !whole && is_outside(from, to) =>
             {
                 continue;
             }
-            Shown::Link(from, to, address) => Shown::Link(within(from), within(to), address),
+            Shown::Element(from, to, ..)
+            | Shown::Quote(from, to, _)
+            | Shown::Beside(from, to)
+            | Shown::SetIn(from, to)
+            | Shown::Link(from, to, _)
+                if is_beside(from, to) =>
+            {
+                continue;
+            }
+            Shown::Link(from, to, address) => Shown::Link(place(from), place(to), address),
             Shown::Element(from, to, does, sign) => {
-                Shown::Element(within(from), within(to), does, sign)
+                Shown::Element(place(from), place(to), does, sign)
             }
             Shown::Quote(from, to, seen) => {
-                let (from, to) = (within(from), within(to));
-                if from == 0 && to == range.len() && std::mem::take(&mut mark) {
+                let (from, to) = (place(from), place(to));
+                // The program's own mark around all that it quotes.
+                if (from, to) == all {
                     continue;
                 }
                 if !seen {
@@ -845,21 +939,22 @@ fn compared(
                 Shown::Quote(from, to, seen)
             }
             Shown::Beside(from, to) => {
-                let (from, to) = (within(from), within(to));
-                if from == 0 && to == range.len() && std::mem::take(&mut mark) {
+                let (from, to) = (place(from), place(to));
+                if (from, to) == all {
                     continue;
                 }
                 Shown::Beside(from, to)
             }
             Shown::SetIn(from, to) => {
-                let (from, to) = (within(from), within(to));
+                let (from, to) = (place(from), place(to));
                 // Around the whole quote it moves all alike.
-                if from == to || from == 0 && to == range.len() {
+                if from == to || (from, to) == all {
                     continue;
                 }
                 Shown::SetIn(from, to)
             }
-        });
+        };
+        read.push(shown);
     }
     if !read.iter().any(|shown| matches!(shown, Shown::Quote(..))) {
         read.retain(|shown| !matches!(shown, Shown::SetIn(..)));
@@ -869,27 +964,44 @@ fn compared(
     let mut colors = read.iter().filter_map(color_of);
     let first = colors.next();
     let own = first.filter(|&first| colors.all(|color| color == first) || is_gray(first));
-    let mut last: Option<Look> = None;
-    read.retain_mut(|shown| {
-        let color = match shown {
-            Shown::Words(_, look) => &mut look.color,
-            Shown::Element(.., sign) => sign,
-            _ => return true,
-        };
-        *color = color.filter(|_| *color != own);
-        match shown {
-            Shown::Words(_, look) if last.as_ref() == Some(look) => false,
-            Shown::Words(_, look) => {
-                last = Some(look.clone());
-                true
-            }
-            _ => true,
+    for shown in &mut read {
+        if let Shown::Words(_, Look { color, .. }) | Shown::Element(.., color) = shown {
+            *color = color.filter(|_| *color != own);
         }
-    });
+    }
     Some(read)
 }
 
-fn color_of(shown: &Shown) -> Option<[u8; 3]> {
+/// Leaves out words that go on as those before them look.
+fn each_look_once(read: &mut Vec<Shown<Place>>) {
+    let mut last: Option<Look> = None;
+    read.retain(|shown| match shown {
+        Shown::Words(_, look) if last.as_ref() == Some(look) => false,
+        Shown::Words(_, look) => {
+            last = Some(look.clone());
+            true
+        }
+        _ => true,
+    });
+}
+
+/// Takes out what no plain text can have, of which a quote in one says
+/// nothing. A line through words turns them around, so it still counts.
+fn as_plain_text(shown: &mut Shown<Place>) -> bool {
+    match shown {
+        Shown::Words(_, look) => {
+            look.values = Default::default();
+            look.lines[1] = None;
+            look.color = None;
+            true
+        }
+        Shown::Element(_, _, does, _) => does.starts_with("spaces:"),
+        Shown::Beside(..) | Shown::SetIn(..) | Shown::Link(..) => false,
+        Shown::Quote(..) | Shown::Line(_) | Shown::Unknown => true,
+    }
+}
+
+fn color_of<At>(shown: &Shown<At>) -> Option<[u8; 3]> {
     match shown {
         Shown::Words(_, look) => look.color,
         Shown::Element(.., sign) => *sign,
@@ -912,7 +1024,7 @@ fn is_item(node: &Node, style: &ComputedValues) -> bool {
 impl Unusual {
     fn of(style: &ComputedValues, fonts: &mut Fonts) -> Self {
         let (mut inherited, mut own) = (String::new(), String::new());
-        let mut unknown = has_own_size(style);
+        let mut unknown = false;
         let mut value = String::new();
         for (property, usual) in &*USUAL {
             value.clear();
@@ -942,8 +1054,17 @@ impl Unusual {
             inherited: inherited.into(),
             own: own.into(),
             unknown,
+            own_size: has_own_size(style),
         }
     }
+}
+
+/// Whether a style names a font whose letters are all as wide.
+fn is_monospaced(style: &ComputedValues) -> bool {
+    let fonts = value_of(style, LonghandId::FontFamily).to_lowercase();
+    ["mono", "courier", "consolas", "menlo", "monaco"]
+        .iter()
+        .any(|name| fonts.contains(name))
 }
 
 /// The room that margin, border and padding take at the left, the right, the
@@ -1027,10 +1148,11 @@ fn turns(c: char) -> bool {
     )
 }
 
-/// A link's address, in one way of writing it.
+/// A link's address, in one way of writing it, and without the link checker
+/// that a mail service puts before it.
 fn address(link: &str) -> String {
     let link = link.trim();
-    url::Url::parse(link).map_or_else(|_| link.to_owned(), String::from)
+    url::Url::parse(link).map_or_else(|_| link.to_owned(), |url| unwrapped(&url).to_string())
 }
 
 /// Whether plain text with these words shows them as a link to this address.
@@ -1147,6 +1269,9 @@ fn is_harmless(property: &str, value: &str, style: &ComputedValues) -> bool {
             .contains("line-through"),
         // The pointer, and the language that a program names.
         "cursor" | "-x-lang" => true,
+        // Nothing is typed in a message, and nothing changes while it shows.
+        "caret-color" => true,
+        _ if property.starts_with("transition-") => true,
         _ => false,
     }
 }
@@ -1175,6 +1300,7 @@ const TEXT_FONTS: &[&str] = &[
     "arial",
     "arial narrow",
     "arial unicode ms",
+    "batang",
     "book antiqua",
     "bookman old style",
     "calibri",
@@ -1192,9 +1318,12 @@ const TEXT_FONTS: &[&str] = &[
     "dejavu sans",
     "dejavu sans mono",
     "dejavu serif",
+    "dengxian",
+    "dotum",
     "garamond",
     "geneva",
     "georgia",
+    "gulim",
     "helvetica",
     "helvetica neue",
     "inter",
@@ -1205,20 +1334,32 @@ const TEXT_FONTS: &[&str] = &[
     "lucida console",
     "lucida grande",
     "lucida sans unicode",
+    "malgun gothic",
+    "meiryo",
     "menlo",
+    "microsoft jhenghei",
     "microsoft yahei",
     "monaco",
     "montserrat",
+    "ms gothic",
+    "ms mincho",
+    "ms pgothic",
     "noto sans",
     "noto serif",
+    "nsimsun",
     "open sans",
     "palatino",
     "palatino linotype",
+    "pingfang hk",
+    "pingfang sc",
+    "pingfang tc",
+    "pmingliu",
     "poppins",
     "roboto",
     "segoe ui",
     "sf mono",
     "sf pro text",
+    "simhei",
     "simsun",
     "tahoma",
     "times",
@@ -1226,6 +1367,20 @@ const TEXT_FONTS: &[&str] = &[
     "trebuchet ms",
     "ubuntu",
     "verdana",
+    "yu gothic",
+    "yu mincho",
+    "メイリオ",
+    "宋体",
+    "微軟正黑體",
+    "微软雅黑",
+    "新細明體",
+    "游ゴシック",
+    "等线",
+    "黑体",
+    "굴림",
+    "돋움",
+    "맑은 고딕",
+    "바탕",
 ];
 
 /// These are always there.

@@ -143,6 +143,19 @@ impl Stage {
             .to_string()
     }
 
+    /// A screen reader's command to open the list, and to close it.
+    fn open_and_close_protocols(&self) {
+        for open in ["true", "false"] {
+            self.protocols()
+                .accessible_action(&AccessibilityAction::Expand);
+            self.draw();
+            let state = self
+                .protocols()
+                .accessible_string_property(AccessibleStringProperty::Expanded);
+            assert_eq!(state.as_deref(), Some(open));
+        }
+    }
+
     /// Opens the list of protocols and takes the one next to the chosen one.
     fn choose_protocol(&self, towards: Key) {
         self.protocols()
@@ -470,6 +483,7 @@ fn onedrive_is_connected_opened_and_changed() {
     files.set_onedrive(false);
     stage.draw();
     assert_eq!(stage.protocol(), "JMAP");
+    stage.open_and_close_protocols();
     stage.choose_protocol(Key::DownArrow);
     assert!(files.get_webdav());
     assert_eq!(stage.protocol(), "WebDAV");

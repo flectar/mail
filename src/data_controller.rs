@@ -9,7 +9,8 @@ use super::*;
 use crate::mail::backup::{AccountBackup, account_backup_bytes};
 use flectar_mail_core::accounts::{backup as account_backup, mailbox_key};
 use flectar_mail_core::models::{
-    MailExport, Settings, normalized_workspace_list_pane_width, normalized_workspace_sidebar_width,
+    MAX_COMPOSE_ZOOM, MIN_COMPOSE_ZOOM, MailExport, Settings, normalized_workspace_list_pane_width,
+    normalized_workspace_sidebar_width,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -415,6 +416,13 @@ fn restore_preferences(
     {
         settings.interface_text_size = size;
     }
+    if let Some(percent) = preferences
+        .get("composeZoom")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|percent| u16::try_from(percent).ok())
+    {
+        settings.compose_zoom = percent.clamp(MIN_COMPOSE_ZOOM, MAX_COMPOSE_ZOOM);
+    }
     if let Some(preference) = preferences
         .get("reduceMotion")
         .and_then(|value| value.as_str())
@@ -508,6 +516,13 @@ fn restore_preferences(
     }
     if let Some(choice) = exported_mark_read(preferences) {
         settings.mark_read = choice;
+    }
+    if let Some(choice) = preferences
+        .get("afterRemoval")
+        .and_then(|value| value.as_str())
+        .and_then(flectar_mail_core::models::AfterRemoval::parse)
+    {
+        settings.after_removal = choice;
     }
     // Nor does it start remembering the people mail comes from or goes
     // to, or suggest them anywhere new: a sender it remembered could be
@@ -1417,6 +1432,7 @@ pub(super) fn register_data_management_callbacks(
                     "messageAppearance": settings.message_appearance,
                     "reduceMotion": settings.reduce_motion,
                     "interfaceTextSize": settings.interface_text_size,
+                    "composeZoom": settings.compose_zoom,
                     "readReceipts": settings.read_receipts,
                     "emptyTrashAfterDays": settings.empty_trash_after_days,
                     "emptyJunkAfterDays": settings.empty_junk_after_days,
@@ -1437,6 +1453,7 @@ pub(super) fn register_data_management_callbacks(
                     "remoteImageSenders": settings.remote_image_senders.iter().collect::<Vec<_>>(),
                     "removeLinkTracking": settings.remove_link_tracking,
                     "markRead": settings.mark_read.as_str(),
+                    "afterRemoval": settings.after_removal.as_str(),
                     "singleKeyShortcuts": settings.single_key_shortcuts,
                     "keyboardShortcuts": settings.keyboard_shortcuts,
                     "collectOutgoingContacts": settings.collect_outgoing_contacts,
@@ -1458,6 +1475,8 @@ pub(super) fn register_data_management_callbacks(
                     "startInBackground": settings.background.start_in_background,
                     "hideDockIcon": settings.background.hide_dock_icon,
                     "windowFrame": settings.window_frame,
+                    // Hide from screen sharing stays out. It belongs to one
+                    // device, and another's system may lack or refuse it.
                     "showAccountMarkers": settings.show_account_badges,
                     "excludeSpamTrashFromAccountUnread": settings
                         .exclude_spam_trash_from_account_unread,
@@ -1905,6 +1924,23 @@ mod tests {
         assert_eq!(settings.ai.model, "bigger");
     }
 
+    #[test]
+    fn a_backup_brings_back_the_zoom_for_writing() {
+        let mut settings = flectar_mail_core::models::Settings::default();
+        for (saved, restored) in [(144, 144), (900, 200), (5, 100)] {
+            restore_preferences(&mut settings, &serde_json::json!({ "composeZoom": saved }));
+            assert_eq!(settings.compose_zoom, restored);
+        }
+        settings.compose_zoom = 173;
+        for other in [
+            serde_json::json!({}),
+            serde_json::json!({ "composeZoom": "big" }),
+        ] {
+            restore_preferences(&mut settings, &other);
+            assert_eq!(settings.compose_zoom, 173);
+        }
+    }
+
     /// The columns aren't in a backup, so neither is the width they take.
     #[test]
     fn a_backup_has_the_lists_width_without_a_table() {
@@ -2075,6 +2111,24 @@ mod tests {
             None
         );
         assert_eq!(read("{}"), None);
+    }
+
+    /// What opens after a message leaves comes back with a backup. One from
+    /// before the choice, or with a choice this version doesn't know, changes
+    /// nothing.
+    #[test]
+    fn a_backup_brings_back_what_opens_after_a_message() {
+        use flectar_mail_core::models::{AfterRemoval, Settings};
+        let mut settings = Settings::default();
+        for (saved, choice) in [
+            (r#"{"afterRemoval":"list"}"#, AfterRemoval::List),
+            ("{}", AfterRemoval::List),
+            (r#"{"afterRemoval":"nextUnread"}"#, AfterRemoval::NextUnread),
+            (r#"{"afterRemoval":"oldest"}"#, AfterRemoval::NextUnread),
+        ] {
+            restore_preferences(&mut settings, &serde_json::from_str(saved).unwrap());
+            assert_eq!(settings.after_removal, choice, "{saved}");
+        }
     }
 
     #[test]

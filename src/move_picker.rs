@@ -228,9 +228,10 @@ pub(crate) fn offers_device_folder(
 
 /// The picker's rows: with no search, the recent folders and then every
 /// folder as a tree, under its account's name where rows are `named`; with
-/// one, the folders whose name, location or account contains it. With no
-/// search, `new_device_folder` adds "New folder…" after the folders of local
-/// mail (`local`), or under their heading while none are listed.
+/// one, the folders whose location, name and account have every word of it, in
+/// any order. With no search, `new_device_folder` adds "New folder…" after the
+/// folders of local mail (`local`), or under their heading while none are
+/// listed.
 pub(crate) fn picker_rows(
     targets: &[MoveTarget],
     recent: &[i64],
@@ -239,15 +240,21 @@ pub(crate) fn picker_rows(
     new_device_folder: bool,
     local: Option<i64>,
 ) -> Vec<PickerRow> {
-    let query = query.trim().to_lowercase();
-    if !query.is_empty() {
+    let query = query.to_lowercase();
+    let words: Vec<_> = query.split_whitespace().collect();
+    if !words.is_empty() {
         return targets
             .iter()
             .enumerate()
             .filter(|(_, target)| {
-                target.label.to_lowercase().contains(&query)
-                    || target.path.to_lowercase().contains(&query)
-                    || (named && target.account.to_lowercase().contains(&query))
+                let account = if named { target.account.as_str() } else { "" };
+                let place = [target.path.as_str(), target.label.as_str(), account]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" / ")
+                    .to_lowercase();
+                words.iter().all(|word| place.contains(word))
             })
             .map(|(index, _)| PickerRow::Target {
                 index,
@@ -1409,6 +1416,39 @@ mod tests {
             shown(picker_rows(&targets, &[], "home", named, false, None)),
             ["Inbox (Home)", "Travel (Home)"]
         );
+        for query in [
+            "projects 2024 work",
+            "WORK  2024 pro",
+            "projects / work / 2024",
+        ] {
+            assert_eq!(
+                shown(picker_rows(&targets, &[], query, named, false, None)),
+                ["2024 (Projects / Work · Work)", "2024 (Projects · Work)"],
+                "{query}"
+            );
+        }
+        assert_eq!(
+            shown(picker_rows(
+                &targets,
+                &[],
+                "travel home",
+                named,
+                false,
+                None
+            )),
+            ["Travel (Home)"]
+        );
+        // Every word counts, and accounts only where rows name them.
+        for (query, named) in [
+            ("travel 2024", true),
+            ("travel work", true),
+            ("travel home", false),
+        ] {
+            assert!(
+                picker_rows(&targets, &[], query, named, false, None).is_empty(),
+                "{query}"
+            );
+        }
         assert!(picker_rows(&targets, &[], "nothing like it", named, false, None).is_empty());
 
         // One account's folders need no names, but a heading for the rest.

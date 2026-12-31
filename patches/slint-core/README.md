@@ -120,11 +120,16 @@ Arabic ([Slint #7841](https://github.com/slint-ui/slint/issues/7841)).
 A text with `letter-spacing` has that space between the letters of an Arabic
 word as well. They join, so it tears them apart.
 
+What a finger holds should answer after the phone's own time. A `Flickable` that
+can scroll keeps a press to itself for 100 ms, and one inside another does so
+again. Slint 1.19 doesn't tell what is pressed how long the finger has been down
+by then, nor the backend that a text input without the focus is held.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus forty-one patches. The
-ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus the patches below. The ninth,
+the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
 `0001-keep-flings-with-reduced-motion.patch` lets a release fling as
@@ -314,9 +319,10 @@ limit.
 `0025-text-inputs-above-the-keyboard.patch` brings the line with the cursor into
 view where the whole input doesn't fit, when a keyboard opens, when the window
 changes its size beside one, and when the application or the Tab key gives an
-input the focus. A press leaves the content where it is, as the cursor goes to a
-place in view. A `Flickable` inside another one scrolls to the line first, and
-the outer one then to as much of the input as the inner one shows. Only the
+input the focus. A press leaves the content where it is, also one for which the
+application gives the input the focus itself. A right click can leave the cursor
+out of view. A `Flickable` inside another one scrolls to the line first, and the
+outer one then to as much of the input as the inner one shows. Only the
 outermost has less room for the keyboard, since it scrolls the others above it.
 An application can lay out its page for the keyboard in a `changed` callback, so
 that callback runs before the content scrolls. A keyboard that goes hides
@@ -425,6 +431,13 @@ not for one followed by U+FE0E
 ([UTS #51](https://www.unicode.org/reports/tr51/#Presentation_Style)).
 The fonts for text were asked first. Segoe UI and Arial have a heart of their
 own, DejaVu Sans has faces, and these stayed black.
+
+`0035-what-a-finger-holds.patch` tells the application how long ago a press
+reached the window, and the backend which text input is pressed. On Android an
+input gets the focus only as a finger lifts from it. A word held in it is
+selected before that, and not selected any more if the touch is taken away. The
+Android backend's `0016-a-held-word-without-the-focus.patch` goes together with
+it.
 
 `0040-text-without-spare-room.patch` keeps the layout of a text on the screen
 in exactly the room it takes. Parley's lists grow by doubling while a text is
@@ -563,19 +576,19 @@ keyboard, clicks nothing with two fingers, gives the hover to what is under the
 mouse after scrolling, keeps a step of the wheel in view, keeps the cursor's
 line of a tall text input in view, tells the backend when an input is pressed
 and which part of it shows, lets a list on iOS give at its top, taps nothing
-with a finger that stops a list, takes a swipe by the finger's own times, asks
-the application where the text is that it draws itself, places each end of a
-selection beside its own letter, pastes a line without its line break and a
-password without any, asks the font for emoji first for an emoji, glides after a
-touchpad as other apps do (the times of patch 0032 can go before that, once a
-release has slint#15678 and its winit backend passes the time, which master
-doesn't yet, and GTK's measure and glide with slint#15680, though KDE's glide
-isn't in either), shows an interface from right to left, keeps the values of a
-translated text apart from its words, puts the paragraphs of a long text on
-their own side, moves the cursor to the side of its arrow key in text from right
-to left, cuts a line with both directions where its text ends and lets the
-application say which way a text reads, remove the vendored crate, this
-directory, the three manifest patches, the root workspace exclusion, the
-`.gitattributes` entry, the verifier, its CI step, and its paragraph in
-`THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
-`packaging/flatpak/cargo-sources.json`.
+with a finger that stops a list, takes a swipe by the finger's own times, tells
+how long ago a press was and which input it is on, asks the application where
+the text is that it draws itself, places each end of a selection beside its own
+letter, pastes a line without its line break and a password without any, asks
+the font for emoji first for an emoji, glides after a touchpad as other apps do
+(the times of patch 0032 can go before that, once a release has slint#15678 and
+its winit backend passes the time, which master doesn't yet, and GTK's measure
+and glide with slint#15680, though KDE's glide isn't in either), shows an
+interface from right to left, keeps the values of a translated text apart from
+its words, puts the paragraphs of a long text on their own side, moves the
+cursor to the side of its arrow key in text from right to left, cuts a line with
+both directions where its text ends and lets the application say which way a
+text reads, remove the vendored crate, this directory, the three manifest
+patches, the root workspace exclusion, the `.gitattributes` entry, the verifier,
+its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then update the
+three lockfiles and `packaging/flatpak/cargo-sources.json`.

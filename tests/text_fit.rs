@@ -153,6 +153,7 @@ fn calendar(
         calendar_count,
         enabled,
         error: error.into(),
+        error_detail: Default::default(),
         switches_to_jmap: false,
     }
 }
@@ -195,6 +196,10 @@ fn accounts() -> Vec<AccountRow> {
                     true,
                     "Holidays: caldav error: calendar-query: HTTP 403",
                 ),
+                CalendarConnectionRow {
+                    error_detail: "jmap error: CalendarEvent/get failed: requestTooLarge".into(),
+                    ..calendar(5, "jmap", "mail.example.com", "", 3, true, "too_large")
+                },
             ]),
             carddav_connected: true,
             carddav_enabled: true,
@@ -609,7 +614,7 @@ fn apply_fixture(app: &AppWindow) {
             (MailboxRole::Snoozed, SidebarVisibility::IfNotEmpty, true),
             (MailboxRole::Sent, SidebarVisibility::UnderMore, false),
             (MailboxRole::Scheduled, SidebarVisibility::IfNotEmpty, true),
-            (MailboxRole::Archive, SidebarVisibility::UnderMore, false),
+            (MailboxRole::Archive, SidebarVisibility::UnderMore, true),
             (MailboxRole::Spam, SidebarVisibility::UnderMore, true),
             (MailboxRole::Trash, SidebarVisibility::UnderMore, true),
             (MailboxRole::Drafts, SidebarVisibility::Always, true),
@@ -619,6 +624,7 @@ fn apply_fixture(app: &AppWindow) {
                 role,
                 visibility,
                 offers_if_not_empty,
+                offers_never: role == MailboxRole::Starred,
             },
         )
         .to_vec(),

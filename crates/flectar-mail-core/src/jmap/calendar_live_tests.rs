@@ -4,7 +4,7 @@
 //! FLECTAR_CONTACTS_TEST_PASSWORD (see `real_server`), and never runs in CI.
 
 use super::*;
-use crate::jmap::calendars;
+use crate::jmap::calendars::{self, Listing, Place};
 
 /// What a call of the calendars of `c` answers, which must not fail.
 async fn on_calendars(c: &ConnectedClient, method: &str, arguments: Value) -> Value {
@@ -23,7 +23,9 @@ async fn on_calendars(c: &ConnectedClient, method: &str, arguments: Value) -> Va
     }
 }
 
-/// The address the server schedules the account of `c` by.
+/// The address the server schedules the account of `c` by: its first
+/// participant identity's, or the login of a server that lists none, such as
+/// one that schedules nothing.
 async fn calendar_address(c: &ConnectedClient) -> String {
     let account = calendars::remote_account(c).unwrap();
     let identities = on_calendars(
@@ -33,7 +35,10 @@ async fn calendar_address(c: &ConnectedClient) -> String {
     )
     .await;
     eprintln!("identities: {identities:#}");
-    let address = identities["list"][0]["calendarAddress"].as_str().unwrap();
+    let address = identities["list"][0]["calendarAddress"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| c.client.session().username().to_owned());
     address.trim_start_matches("mailto:").to_ascii_lowercase()
 }
 
@@ -49,17 +54,48 @@ async fn event_there(c: &ConnectedClient, remote: &str) -> Option<Value> {
     answer["list"].as_array_mut().unwrap().pop()
 }
 
-/// Takes every event out of the account of `c`, so that a test finds only
-/// its own, whatever ran there before. The tests share the account, so they
-/// run one at a time.
+/// Takes every event the user may remove out of the account of `c`, so that
+/// a test finds only its own, whatever ran there before. Those of calendars
+/// the user may not write in stay, such as a server's calendar of birthdays.
+/// The tests share the account, so they run one at a time.
 async fn clear_events(c: &ConnectedClient) {
     let account = calendars::remote_account(c).unwrap();
+    let listed = on_calendars(
+        c,
+        "Calendar/get",
+        json!({"accountId": account, "ids": null, "properties": ["myRights"]}),
+    )
+    .await;
+    let writable = listed["list"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|calendar| calendar["myRights"]["mayWriteAll"] == true)
+        .filter_map(|calendar| calendar["id"].as_str())
+        .collect::<HashSet<_>>();
     let found = on_calendars(c, "CalendarEvent/query", json!({"accountId": account})).await;
-    if found["ids"].as_array().is_some_and(|ids| !ids.is_empty()) {
+    let events = on_calendars(
+        c,
+        "CalendarEvent/get",
+        json!({"accountId": account, "ids": found["ids"], "properties": ["calendarIds"]}),
+    )
+    .await;
+    let removable = events["list"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|event| {
+            event["calendarIds"]
+                .as_object()
+                .is_some_and(|ids| ids.keys().all(|id| writable.contains(id.as_str())))
+        })
+        .map(|event| event["id"].clone())
+        .collect::<Vec<_>>();
+    if !removable.is_empty() {
         let cleared = on_calendars(
             c,
             "CalendarEvent/set",
-            json!({"accountId": account, "sendSchedulingMessages": false, "destroy": found["ids"]}),
+            json!({"accountId": account, "sendSchedulingMessages": false, "destroy": removable}),
         )
         .await;
         let refused = cleared["notDestroyed"].as_object();
@@ -84,6 +120,105 @@ fn live_event(uid: &str, calendars: &[&str], title: &str) -> Value {
 mod server_changes {
     use super::*;
 
+    /// The calendars and events of a real server come here without this app
+    /// writing anything there, as with an account the user may only read.
+    /// Runs against any account, as it changes nothing.
+    #[tokio::test]
+    #[ignore = "needs a disposable Stalwart or Cyrus account on loopback"]
+    async fn real_server_calendars_come_here_without_writes() {
+        let (url, user, password) = real_server(
+            "FLECTAR_CONTACTS_TEST_USER",
+            "FLECTAR_CONTACTS_TEST_PASSWORD",
+        );
+        let c = client::connect_with(&user, &user, &password, &url, None)
+            .await
+            .unwrap();
+        let account = calendars::remote_account(&c).unwrap();
+        let states = || async {
+            let calendars =
+                on_calendars(&c, "Calendar/get", json!({"accountId": account, "ids": []})).await;
+            let events = on_calendars(
+                &c,
+                "CalendarEvent/get",
+                json!({"accountId": account, "ids": []}),
+            )
+            .await;
+            (calendars["state"].clone(), events["state"].clone())
+        };
+        let before = states().await;
+        let (_dir, ctx, _config) = fixture().await;
+        let _nudges = ctx.calendars.watch(1).await;
+        let mut known = None;
+        calendars::offer(&ctx, 1, &c, &mut known).await;
+        assert_eq!(known, Some(Some(account.clone())));
+        let connection = jmap_connection(&ctx).await.unwrap().id;
+        let me = calendar_address(&c).await;
+        let place = Place::of(&c).unwrap();
+        let synced = calendars::sync(&ctx.calendar_db, &ctx.bus, &place, connection, &[], &me)
+            .await
+            .unwrap();
+        assert_eq!(synced.calendar_error, None);
+
+        // Each subscribed calendar is here, read-only where the user may
+        // write no event in it.
+        let listed = on_calendars(
+            &c,
+            "Calendar/get",
+            json!({"accountId": account, "ids": null}),
+        )
+        .await;
+        eprintln!("calendars: {listed:#}");
+        let mut expected = listed["list"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|calendar| calendar["isSubscribed"] != false)
+            .map(|calendar| {
+                let rights = &calendar["myRights"];
+                let writes = rights["mayWriteAll"] == true || rights["mayWriteOwn"] == true;
+                (calendar["name"].as_str().unwrap().to_owned(), !writes)
+            })
+            .collect::<Vec<_>>();
+        expected.sort();
+        let here = ctx
+            .calendar_db
+            .read(|conn| {
+                let calendars = repo::caldav::list_calendars(conn, Some(1))?;
+                Ok(calendars
+                    .into_iter()
+                    .map(|calendar| {
+                        (
+                            calendar.display_name.unwrap_or_default(),
+                            calendar.read_only,
+                        )
+                    })
+                    .collect::<Vec<_>>())
+            })
+            .await
+            .unwrap();
+        let mut here = here;
+        here.sort();
+        assert_eq!(here, expected);
+
+        // Every event of theirs is here, and the server's state didn't move.
+        let found = on_calendars(&c, "CalendarEvent/query", json!({"accountId": account})).await;
+        let events = on_calendars(
+            &c,
+            "CalendarEvent/get",
+            json!({"accountId": account, "ids": found["ids"], "properties": ["title"]}),
+        )
+        .await;
+        let shown = shown_events(&ctx).await;
+        for event in events["list"].as_array().unwrap() {
+            let title = event["title"].as_str().unwrap_or_default();
+            assert!(
+                shown.iter().any(|(here, _)| here == title),
+                "{title} not here: {shown:?}"
+            );
+        }
+        assert_eq!(states().await, before, "the sync wrote to the server");
+    }
+
     /// Calendars and their events come here from a real Stalwart or Cyrus,
     /// and follow as they change there.
     #[tokio::test]
@@ -105,7 +240,8 @@ mod server_changes {
         assert_eq!(known, Some(Some(account.clone())));
         let connection = jmap_connection(&ctx).await.unwrap().id;
         let me = calendar_address(&c).await;
-        let sync = || calendars::sync(&ctx.calendar_db, &ctx.bus, &c, connection, &[], &me);
+        let place = Place::of(&c).unwrap();
+        let sync = || calendars::sync(&ctx.calendar_db, &ctx.bus, &place, connection, &[], &me);
 
         let listed = on_calendars(
             &c,
@@ -414,7 +550,8 @@ mod edits {
             })
             .await
             .unwrap();
-        let synced = calendars::sync(&ctx.calendar_db, &ctx.bus, c, connection, &pushes, me)
+        let place = Place::of(c).unwrap();
+        let synced = calendars::sync(&ctx.calendar_db, &ctx.bus, &place, connection, &pushes, me)
             .await
             .unwrap();
         eprintln!("synced: {synced:?}");
@@ -644,7 +781,7 @@ mod edits {
             let changed = calendars::change_occurrence(
                 &ctx.calendar_db,
                 &ctx.bus,
-                &c,
+                &Place::of(&c).unwrap(),
                 connection,
                 &row,
                 &renamed(occurrence, title),
@@ -831,7 +968,8 @@ mod new_events {
             })
             .await
             .unwrap();
-        let synced = calendars::sync(&ctx.calendar_db, &ctx.bus, c, connection, &pushes, me)
+        let place = Place::of(c).unwrap();
+        let synced = calendars::sync(&ctx.calendar_db, &ctx.bus, &place, connection, &pushes, me)
             .await
             .unwrap();
         eprintln!("synced: {synced:?}");
@@ -943,7 +1081,8 @@ mod reminders {
             })
             .await
             .unwrap();
-        let synced = calendars::sync(&ctx.calendar_db, &ctx.bus, c, connection, &pushes, me)
+        let place = Place::of(c).unwrap();
+        let synced = calendars::sync(&ctx.calendar_db, &ctx.bus, &place, connection, &pushes, me)
             .await
             .unwrap();
         assert_eq!(synced.calendar_error, None);
@@ -973,9 +1112,17 @@ mod reminders {
             at,
             until,
         };
-        calendars::acknowledge(&ctx.calendar_db, c, connection, &row, &queued)
-            .await
-            .unwrap()
+        let place = Place::of(c).unwrap();
+        calendars::acknowledge(
+            &ctx.calendar_db,
+            &ctx.bus,
+            &place,
+            connection,
+            &row,
+            &queued,
+        )
+        .await
+        .unwrap()
     }
 
     async fn reminds(
@@ -986,9 +1133,17 @@ mod reminders {
         minutes: &[i64],
     ) -> bool {
         let row = event_row(ctx, id).await;
-        calendars::remind(&ctx.calendar_db, c, connection, &row, minutes)
-            .await
-            .unwrap()
+        let place = Place::of(c).unwrap();
+        calendars::remind(
+            &ctx.calendar_db,
+            &ctx.bus,
+            &place,
+            connection,
+            &row,
+            minutes,
+        )
+        .await
+        .unwrap()
     }
 
     fn alert(offset: &str) -> Value {
@@ -1466,7 +1621,8 @@ mod switch {
                 let switching: Vec<_> = repo::caldav::account_connections(conn, 1)?
                     .into_iter()
                     .filter(|connection| {
-                        calendars::syncs_the_same(connection, &offer.base_url, &logins)
+                        calendars::syncs_the_same(conn, connection, &offer.base_url, &logins)
+                            .unwrap()
                     })
                     .collect();
                 assert_eq!(switching.len(), 1, "{offer:?}");
@@ -1480,7 +1636,8 @@ mod switch {
 
         // The JMAP server's first listing takes the events over by their
         // UIDs, as the same events, without telling of them as new.
-        let synced = calendars::sync(&ctx.calendar_db, &ctx.bus, &c, jmap, &[], &me)
+        let place = Place::of(&c).unwrap();
+        let synced = calendars::sync(&ctx.calendar_db, &ctx.bus, &place, jmap, &[], &me)
             .await
             .unwrap();
         assert!(synced.new_events.is_empty(), "{:?}", synced.new_events);
@@ -1527,7 +1684,7 @@ mod switch {
         // A pass of mail keeps them so, and the next sync finds nothing new.
         calendars::offer(&ctx, 1, &c, &mut known).await;
         assert_eq!(jmap_connection(&ctx).await.unwrap().id, jmap);
-        let again = calendars::sync(&ctx.calendar_db, &ctx.bus, &c, jmap, &[], &me)
+        let again = calendars::sync(&ctx.calendar_db, &ctx.bus, &place, jmap, &[], &me)
             .await
             .unwrap();
         assert!(again.new_events.is_empty(), "{:?}", again.new_events);
@@ -1576,19 +1733,25 @@ mod management {
             .has_capability("https://cyrusimap.org/ns/jmap/contacts");
         let me = calendar_address(&c).await;
         let (_dir, ctx, _config) = fixture().await;
+        let place = Place::of(&c).unwrap();
         let sync =
-            |connection| calendars::sync(&ctx.calendar_db, &ctx.bus, &c, connection, &[], &me);
-        let change =
-            |change: CalendarChange| calendars::change_calendars(&ctx.calendar_db, &c, 1, change);
+            |connection| calendars::sync(&ctx.calendar_db, &ctx.bus, &place, connection, &[], &me);
+        let managed = async || {
+            let listing = Listing::read(&ctx.db, &ctx.calendar_db, 1, &c).await?;
+            listing.managed(&ctx.calendar_db, 1).await
+        };
+        let change = async |change: CalendarChange| {
+            let changed = Listing::changed(&ctx.db, &ctx.calendar_db, 1, &c, None, change);
+            let (changed, listing) = changed.await?;
+            Result::Ok((changed, listing.managed(&ctx.calendar_db, 1).await?))
+        };
 
         // The account's calendars sync here over JMAP.
         let _nudges = ctx.calendars.watch(1).await;
         calendars::offer(&ctx, 1, &c, &mut None).await;
         let connection = jmap_connection(&ctx).await.expect("calendars offered").id;
         sync(connection).await.unwrap();
-        let listed = calendars::calendars_to_manage(&ctx.calendar_db, &c, 1)
-            .await
-            .unwrap();
+        let listed = managed().await.unwrap();
         eprintln!("listed: {listed:?}");
         assert!(listed.has_default, "{listed:?}");
         let home = listed
@@ -1639,9 +1802,7 @@ mod management {
             titles(&shown).contains(&("Only there", "Flectar live")),
             "{shown:?}"
         );
-        let listed = calendars::calendars_to_manage(&ctx.calendar_db, &c, 1)
-            .await
-            .unwrap();
+        let listed = managed().await.unwrap();
         assert!(
             calendar_named(&listed, "Flectar live")
                 .calendar_id

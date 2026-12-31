@@ -4,6 +4,7 @@
 //! Microsoft calendars sync over Graph behind the same seams.
 
 pub mod discovery;
+pub(crate) mod gone_dates;
 pub mod http;
 pub mod listing;
 pub(crate) mod origins;

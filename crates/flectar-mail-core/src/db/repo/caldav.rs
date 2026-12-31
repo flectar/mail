@@ -5,9 +5,9 @@
 
 use crate::caldav::lies_in;
 use crate::error::Result;
-use crate::models::{Calendar, CalendarConnection, CalendarConnectionKind, now_ms};
+use crate::models::{Calendar, CalendarConnection, CalendarConnectionKind, CalendarOwner, now_ms};
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 macro_rules! connection_select {
     ($tail:literal) => {
@@ -24,7 +24,8 @@ macro_rules! calendar_select {
         concat!(
             "SELECT c.id, c.account_id, c.connection_id, k.kind, c.url, ",
             "c.display_name, COALESCE(c.own_color, c.color) AS color, ",
-            "c.own_color IS NOT NULL AS color_here, c.read_only, c.shared_in, c.enabled, c.is_default, ",
+            "c.own_color IS NOT NULL AS color_here, c.read_only, c.keeps_events, ",
+            "c.shared_in, k.owner_name, k.owner_address, c.enabled, c.is_default, ",
             "c.last_synced_at, c.shared_in AND EXISTS (SELECT 1 FROM jmap_calendars j ",
             "WHERE j.connection_id = c.connection_id AND j.remote_id = c.url ",
             "AND json_extract(j.object, '$.myRights.mayWriteOwn') = 1 ",
@@ -65,6 +66,13 @@ fn connection_row(row: &Row) -> rusqlite::Result<ConnectionConfig> {
     })
 }
 
+/// Whose calendars a connection syncs, when they are someone else's.
+pub(super) fn owner_of(row: &Row) -> rusqlite::Result<Option<CalendarOwner>> {
+    let name: Option<String> = row.get("owner_name")?;
+    let address = row.get("owner_address")?;
+    Ok(name.map(|name| CalendarOwner { name, address }))
+}
+
 fn calendar_row(row: &Row) -> rusqlite::Result<Calendar> {
     Ok(Calendar {
         id: row.get("id")?,
@@ -76,7 +84,9 @@ fn calendar_row(row: &Row) -> rusqlite::Result<Calendar> {
         color: row.get("color")?,
         color_here: row.get("color_here")?,
         read_only: row.get::<_, i64>("read_only")? != 0,
+        keeps_events: row.get("keeps_events")?,
         shared_in: row.get::<_, i64>("shared_in")? != 0,
+        owner: owner_of(row)?,
         plain_events_only: row.get("plain_events_only")?,
         enabled: row.get::<_, i64>("enabled")? != 0,
         is_default: row.get::<_, i64>("is_default")? != 0,
@@ -104,10 +114,27 @@ pub fn insert_connection(conn: &Connection, cfg: &ConnectionConfig) -> Result<i6
 }
 
 /// Replace a connection's server details after a successful discovery. The
-/// last sync error no longer applies.
+/// last sync error no longer applies. Neither does what the principal
+/// schedules for (see [`scheduling`]) once the connection signs in to
+/// another server, as another user or to another principal: its next sync
+/// asks again, and JMAP calendars that gave way to it are compared with it
+/// anew (see [`super::jmap_calendars::events_all_in`]).
 pub fn update_connection(conn: &Connection, cfg: &ConnectionConfig) -> Result<()> {
     conn.execute(
+        "UPDATE jmap_calendar_offers SET gave_way_to = NULL
+         WHERE gave_way_to = ?1 AND NOT EXISTS (
+             SELECT 1 FROM calendar_connections
+             WHERE id = ?1 AND base_url IS ?2 AND username IS ?3 AND principal_url IS ?4)",
+        params![cfg.id, cfg.base_url, cfg.username, cfg.principal_url],
+    )?;
+    conn.execute(
         "UPDATE calendar_connections SET
+            auto_schedule = CASE WHEN base_url IS ?2 AND username IS ?3
+                AND principal_url IS ?4 THEN auto_schedule END,
+            schedule_addresses = CASE WHEN base_url IS ?2 AND username IS ?3
+                AND principal_url IS ?4 THEN schedule_addresses END,
+            schedule_checked_at = CASE WHEN base_url IS ?2 AND username IS ?3
+                AND principal_url IS ?4 THEN schedule_checked_at END,
             base_url = ?2, username = ?3, principal_url = ?4, home_set_url = ?5,
             enabled = ?6, last_error = NULL
          WHERE id = ?1",
@@ -133,7 +160,6 @@ pub fn get_connection(conn: &Connection, connection_id: i64) -> Result<Option<Co
     .map_err(Into::into)
 }
 
-/// The account's Google or Microsoft connection, which exists at most once.
 /// How the connection's server schedules for the account, as last asked
 /// ([`crate::caldav::discovery::scheduling`]), and when it was asked. None
 /// until then.
@@ -165,33 +191,42 @@ pub fn scheduling(
     )))
 }
 
+/// Keeps what the principal of `connection` schedules for, as its server
+/// said at `checked_at`. False, with nothing changed, when the connection
+/// signs in to another server, as another user or to another principal
+/// since it asked (see [`update_connection`]), or is gone.
 pub fn set_scheduling(
     conn: &Connection,
-    connection_id: i64,
+    connection: &ConnectionConfig,
     scheduling: &crate::caldav::discovery::Scheduling,
     checked_at: i64,
-) -> Result<()> {
-    conn.execute(
+) -> Result<bool> {
+    let changed = conn.execute(
         "UPDATE calendar_connections
          SET auto_schedule = ?2, schedule_addresses = ?3, schedule_checked_at = ?4
-         WHERE id = ?1",
+         WHERE id = ?1 AND base_url IS ?5 AND username IS ?6 AND principal_url IS ?7",
         params![
-            connection_id,
+            connection.id,
             scheduling.auto_schedule,
             serde_json::to_string(&scheduling.addresses)?,
-            checked_at
+            checked_at,
+            connection.base_url,
+            connection.username,
+            connection.principal_url,
         ],
     )?;
-    Ok(())
+    Ok(changed > 0)
 }
 
+/// The account's own connection of `kind`, one other than CalDAV, which
+/// exists at most once.
 pub fn provider_connection(
     conn: &Connection,
     account_id: i64,
     kind: CalendarConnectionKind,
 ) -> Result<Option<ConnectionConfig>> {
     conn.query_row(
-        connection_select!("WHERE account_id = ?1 AND kind = ?2"),
+        connection_select!("WHERE account_id = ?1 AND kind = ?2 AND owner_name IS NULL"),
         params![account_id, kind],
         connection_row,
     )
@@ -200,15 +235,29 @@ pub fn provider_connection(
 }
 
 /// Every connection of one account: the provider's first, then CalDAV
-/// servers in the order they were added.
+/// servers in the order they were added. Without those to others' calendars
+/// on its JMAP server (see [`super::jmap_calendars::others`]).
 pub fn account_connections(conn: &Connection, account_id: i64) -> Result<Vec<ConnectionConfig>> {
     let mut stmt = conn.prepare(connection_select!(
-        "WHERE account_id = ?1 ORDER BY kind = 'generic', id"
+        "WHERE account_id = ?1 AND owner_name IS NULL ORDER BY kind = 'generic', id"
     ))?;
     let rows = stmt
         .query_map(params![account_id], connection_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
+}
+
+/// The CalDAV servers whose calendars of a user sync here, each by its
+/// address and the name it is signed in to with. One calendar's own address
+/// brings none of the user's others, and names no principal.
+pub fn caldav_sign_ins(conn: &Connection) -> Result<Vec<(String, String)>> {
+    Ok(conn
+        .prepare(
+            "SELECT base_url, username FROM calendar_connections
+             WHERE kind = 'generic' AND principal_url IS NOT NULL ORDER BY id",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 /// Whether the account syncs with a calendar server, which a subscription's
@@ -220,6 +269,19 @@ pub fn account_has_connections(conn: &Connection, account_id: i64) -> Result<boo
         params![account_id],
         |row| row.get(0),
     )?)
+}
+
+/// The error that the last sync of each of the account's connections ended
+/// with, if any, also of those to others' calendars. Not of those that are
+/// off.
+pub fn last_errors(conn: &Connection, account_id: i64) -> Result<Vec<Option<String>>> {
+    Ok(conn
+        .prepare(
+            "SELECT last_error FROM calendar_connections
+             WHERE account_id = ?1 AND enabled = 1 ORDER BY id",
+        )?
+        .query_map(params![account_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 /// Accounts with at least one connection that syncs.
@@ -275,7 +337,9 @@ fn rejected(conn: &Connection) -> Result<HashMap<i64, String>> {
     Ok(rows)
 }
 
-/// Every connection for account settings, with its calendars' names.
+/// Every connection for account settings, with its calendars' names. The
+/// calendars others share with an account are part of what its own JMAP
+/// server has, and so is what goes wrong with them.
 pub fn list_connections(conn: &Connection) -> Result<Vec<CalendarConnection>> {
     let mut rejected = rejected(conn)?;
     let mut names: HashMap<i64, Vec<String>> = HashMap::new();
@@ -285,37 +349,74 @@ pub fn list_connections(conn: &Connection) -> Result<Vec<CalendarConnection>> {
             .or_default()
             .push(calendar.display_name.unwrap_or_default());
     }
+    let mut listed = |cfg: ConnectionConfig| CalendarConnection {
+        calendars: names.remove(&cfg.id).unwrap_or_default(),
+        id: cfg.id,
+        account_id: cfg.account_id,
+        kind: cfg.kind,
+        base_url: cfg.base_url,
+        username: cfg.username,
+        enabled: cfg.enabled,
+        last_error: cfg.last_error.or_else(|| rejected.remove(&cfg.id)),
+        switches_to_jmap: false,
+    };
     let mut stmt = conn.prepare(connection_select!(
-        "ORDER BY account_id, kind = 'generic', id"
+        "WHERE owner_name IS NULL ORDER BY account_id, kind = 'generic', id"
     ))?;
-    let rows = stmt
-        .query_map([], connection_row)?
+    let mut connections = stmt
+        .query_map([], |row| Ok(listed(connection_row(row)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows
-        .into_iter()
-        .map(|cfg| CalendarConnection {
-            calendars: names.remove(&cfg.id).unwrap_or_default(),
-            id: cfg.id,
-            account_id: cfg.account_id,
-            kind: cfg.kind,
-            base_url: cfg.base_url,
-            username: cfg.username,
-            enabled: cfg.enabled,
-            last_error: cfg.last_error.or_else(|| rejected.remove(&cfg.id)),
-            switches_to_jmap: false,
-        })
-        .collect())
+    let mut stmt = conn.prepare(connection_select!(
+        "WHERE owner_name IS NOT NULL ORDER BY owner_name COLLATE NOCASE, id"
+    ))?;
+    let others = stmt
+        .query_map([], |row| Ok(listed(connection_row(row)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for theirs in others {
+        let own = connections.iter_mut().find(|connection| {
+            connection.account_id == theirs.account_id && connection.kind == theirs.kind
+        });
+        if let Some(own) = own {
+            own.calendars.extend(theirs.calendars);
+            own.last_error = own.last_error.take().or(theirs.last_error);
+        }
+    }
+    Ok(connections)
 }
 
+/// Has the connection sync, or not. The account's own to a JMAP server
+/// takes those to others' calendars there along.
 pub fn set_connection_enabled(
     conn: &Connection,
     connection_id: i64,
     enabled: bool,
 ) -> Result<bool> {
-    Ok(conn.execute(
-        "UPDATE calendar_connections SET enabled = ?2, last_error = NULL WHERE id = ?1",
-        params![connection_id, enabled as i64],
-    )? > 0)
+    let mut changed = 0;
+    for id in with_others(conn, connection_id)? {
+        changed += conn.execute(
+            "UPDATE calendar_connections SET enabled = ?2, last_error = NULL WHERE id = ?1",
+            params![id, enabled as i64],
+        )?;
+    }
+    Ok(changed > 0)
+}
+
+/// The connection `connection_id`, after those to others' calendars that
+/// are there by it: on the same JMAP server, when it is the account's own.
+fn with_others(conn: &Connection, connection_id: i64) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT theirs.id FROM calendar_connections own
+         JOIN calendar_connections theirs
+           ON theirs.account_id = own.account_id AND theirs.kind = own.kind
+              AND theirs.owner_name IS NOT NULL
+         WHERE own.id = ?1 AND own.owner_name IS NULL
+         ORDER BY theirs.id",
+    )?;
+    let mut ids = stmt
+        .query_map([connection_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    ids.push(connection_id);
+    Ok(ids)
 }
 
 pub fn set_connection_error(
@@ -331,16 +432,18 @@ pub fn set_connection_error(
 }
 
 /// Drop a connection with its collections; see [`forget_calendar`] for what
-/// happens to their events. A pending secret move goes with it.
+/// happens to their events. A pending secret move goes with it, and so do
+/// others' calendars on the account's JMAP server.
 pub fn remove_connection(conn: &Connection, connection_id: i64) -> Result<()> {
-    let calendars = connection_calendar_ids(conn, connection_id)?;
-    for calendar_id in calendars {
-        forget_calendar(conn, calendar_id)?;
+    for id in with_others(conn, connection_id)? {
+        for calendar_id in connection_calendar_ids(conn, id)? {
+            forget_calendar(conn, calendar_id)?;
+        }
+        conn.execute(
+            "DELETE FROM calendar_connections WHERE id = ?1",
+            params![id],
+        )?;
     }
-    conn.execute(
-        "DELETE FROM calendar_connections WHERE id = ?1",
-        params![connection_id],
-    )?;
     Ok(())
 }
 
@@ -398,8 +501,8 @@ pub fn upsert_calendar(
 
 /// Insert a newly discovered collection with the provider's initial
 /// visibility. Existing local visibility and sync state always survive
-/// re-discovery. A URL another connection of the account already syncs is an
-/// error: callers keep each collection with one connection.
+/// re-discovery. A web address another connection of the account already
+/// syncs is an error: callers keep each collection with one connection.
 pub fn upsert_calendar_with_initial_enabled(
     conn: &Connection,
     connection: &ConnectionConfig,
@@ -413,10 +516,9 @@ pub fn upsert_calendar_with_initial_enabled(
         "INSERT INTO calendars
             (account_id, connection_id, url, display_name, read_only, enabled)
          VALUES (?1,?2,?3,?4,?5,?6)
-         ON CONFLICT(account_id, url) DO UPDATE SET
+         ON CONFLICT(connection_id, url) DO UPDATE SET
             display_name = excluded.display_name,
-            read_only = excluded.read_only
-         WHERE calendars.connection_id = excluded.connection_id",
+            read_only = excluded.read_only",
         params![
             connection.account_id,
             connection.id,
@@ -444,13 +546,16 @@ pub fn set_calendar_rights(
     rights: crate::caldav::discovery::Rights,
 ) -> Result<bool> {
     let read_only = rights.writable.map(|writable| !writable);
+    let keeps_events = rights.removes.map(|removes| !removes);
     let changed = conn.execute(
         "UPDATE calendars
-         SET read_only = COALESCE(?2, read_only), shared_in = COALESCE(?3, shared_in)
+         SET read_only = COALESCE(?2, read_only), shared_in = COALESCE(?3, shared_in),
+             keeps_events = COALESCE(?4, keeps_events)
          WHERE id = ?1
            AND (read_only IS NOT COALESCE(?2, read_only)
-                OR shared_in IS NOT COALESCE(?3, shared_in))",
-        params![calendar_id, read_only, rights.shared_in],
+                OR shared_in IS NOT COALESCE(?3, shared_in)
+                OR keeps_events IS NOT COALESCE(?4, keeps_events))",
+        params![calendar_id, read_only, rights.shared_in, keeps_events],
     )?;
     Ok(changed > 0)
 }
@@ -766,39 +871,45 @@ pub fn forget_calendar(conn: &Connection, calendar_id: i64) -> Result<()> {
     else {
         return Ok(());
     };
+    let open = super::actions::open_occurrence();
     let occurrences = conn
-        .prepare(
-            "SELECT a.id FROM pending_actions a
+        .prepare(&format!(
+            "SELECT a.id, e.id FROM pending_actions a
              JOIN calendar_events e ON e.id = json_extract(a.payload, '$.eventId')
-             WHERE a.kind = 'cal_occurrence' AND a.state IN ('pending', 'inflight')
-               AND e.calendar_id = ?1",
-        )?
-        .query_map(params![calendar_id], |row| row.get::<_, i64>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    // A series whose occurrence changed isn't dirty: the change waits in the
-    // queue, and the copy here reads as changed already. An occurrence that
-    // was only deleted is no reason to keep the others. An edited event that
-    // belongs to a message leaves it, as a calendar that is back takes over
-    // what does (see `super::calendar::upsert_remote`). An invitation that is
-    // only answered stays the message's.
+             WHERE {open} AND e.calendar_id = ?1",
+        ))?
+        .query_map(params![calendar_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(i64, i64)>>>()?;
+    // The copies here read as changed while a change waits, but may not once
+    // it failed for good and a pull brought the server's.
+    let changed: BTreeSet<i64> = occurrences.iter().map(|&(_, event_id)| event_id).collect();
+    for event_id in changed {
+        crate::caldav::gone_dates::write_open(conn, event_id)?;
+    }
+    // A series whose occurrence changed isn't dirty: the change is in the
+    // queue, and in the copy here. An occurrence that was only deleted is no
+    // reason to keep the others. An edited event that belongs to a message
+    // leaves it, as a calendar that is back takes over what does (see
+    // `super::calendar::upsert_remote`). An invitation that is only answered
+    // stays the message's.
     let kept = conn
-        .prepare(
+        .prepare(&format!(
             "UPDATE calendar_events
          SET calendar_id = NULL, caldav_href = NULL, etag = NULL, dirty = 0, edited_fields = 0,
-             server_raw = NULL, is_local = 1, message_id = NULL, account_id = 0
+             server_raw = NULL, server_schedules = 0, is_local = 1, message_id = NULL,
+             account_id = 0
          WHERE calendar_id = ?1 AND deleted = 0
            AND ((dirty = 1 AND (message_id IS NULL OR is_local = 1 OR edited_fields <> 0))
-                OR id IN (SELECT json_extract(payload, '$.eventId') FROM pending_actions
-                          WHERE kind = 'cal_occurrence' AND state IN ('pending', 'inflight')
-                            AND json_extract(payload, '$.change') IS NOT NULL))
+                OR id IN (SELECT json_extract(a.payload, '$.eventId') FROM pending_actions a
+                          WHERE {open} AND json_extract(a.payload, '$.change') IS NOT NULL))
          RETURNING ical_uid",
-        )?
+        ))?
         .query_map(params![calendar_id], |row| row.get(0))?
         .collect::<rusqlite::Result<Vec<String>>>()?;
     conn.execute(
         "UPDATE calendar_events
          SET calendar_id = NULL, caldav_href = NULL, etag = NULL, dirty = 0, edited_fields = 0,
-             server_raw = NULL
+             server_raw = NULL, server_schedules = 0
          WHERE calendar_id = ?1 AND message_id IS NOT NULL",
         params![calendar_id],
     )?;
@@ -807,18 +918,12 @@ pub fn forget_calendar(conn: &Connection, calendar_id: i64) -> Result<()> {
         params![calendar_id],
     )?;
     // No server is left to take them.
-    for id in occurrences {
+    for (id, _) in occurrences {
         conn.execute("DELETE FROM pending_actions WHERE id = ?1", params![id])?;
     }
     conn.execute("DELETE FROM calendars WHERE id = ?1", params![calendar_id])?;
     for uid in kept {
-        let elsewhere: bool = conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM calendar_events
-                            WHERE account_id = ?1 AND ical_uid = ?2 AND calendar_id IS NOT NULL)",
-            params![account_id, uid],
-            |row| row.get(0),
-        )?;
-        if elsewhere {
+        if super::calendar::in_own_calendar(conn, account_id, &uid)? {
             super::calendar::set_kept_apart(conn, account_id, &uid)?;
         }
     }
@@ -868,28 +973,20 @@ fn connection_calendar_ids(conn: &Connection, connection_id: i64) -> Result<Vec<
     Ok(rows)
 }
 
+/// The calendars of one account or of all, in the sidebar's order: an
+/// account's own, its default one first, then those others share with it,
+/// each person's together.
 pub fn list_calendars(conn: &Connection, account_id: Option<i64>) -> Result<Vec<Calendar>> {
-    let mut out = Vec::new();
-    match account_id {
-        Some(id) => {
-            let mut stmt = conn.prepare(calendar_select!(
-                "WHERE c.account_id = ?1
-                 ORDER BY c.is_default DESC, c.shared_in, c.display_name COLLATE NOCASE, c.id"
-            ))?;
-            for row in stmt.query_map(params![id], calendar_row)? {
-                out.push(row?);
-            }
-        }
-        None => {
-            let mut stmt = conn.prepare(calendar_select!(
-                "ORDER BY c.account_id, c.is_default DESC, c.shared_in, c.display_name COLLATE NOCASE, c.id"
-            ))?;
-            for row in stmt.query_map([], calendar_row)? {
-                out.push(row?);
-            }
-        }
-    }
-    Ok(out)
+    let mut stmt = conn.prepare(calendar_select!(
+        "WHERE ?1 IS NULL OR c.account_id = ?1
+         ORDER BY c.account_id, k.owner_name IS NOT NULL, k.owner_name COLLATE NOCASE,
+                  CASE WHEN k.owner_name IS NOT NULL THEN k.id END,
+                  c.is_default DESC, c.shared_in, c.display_name COLLATE NOCASE, c.id"
+    ))?;
+    let rows = stmt
+        .query_map(params![account_id], calendar_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
 }
 
 pub fn connection_calendars(conn: &Connection, connection_id: i64) -> Result<Vec<Calendar>> {
@@ -1056,7 +1153,7 @@ pub fn color_the_rest(conn: &Connection) -> Result<()> {
 }
 
 /// Exactly one default (new-event target) per account, whichever of its
-/// connections holds it. The old default goes first: SQLite checks
+/// own connections holds it. The old default goes first: SQLite checks
 /// `idx_calendars_one_default` at each row an update changes, so a single
 /// statement that sets the new default and clears the old one fails when
 /// it reaches the new one first.
@@ -1077,7 +1174,8 @@ pub fn set_default_calendar(conn: &Connection, account_id: i64, calendar_id: i64
 /// events. A CalDAV server may list what others share along with those, by
 /// calendar or in home sets of their own (see [`crate::caldav::listing`]), so
 /// of its calendars only those in the home set the connection keeps count,
-/// and none it says is somebody else's.
+/// and none it says is somebody else's. What others share on a JMAP server
+/// syncs by connections that [`account_connections`] leaves out.
 fn own_calendars(conn: &Connection, account_id: i64) -> Result<Vec<(Calendar, bool)>> {
     let connections = account_connections(conn, account_id)?;
     Ok(list_calendars(conn, Some(account_id))?
@@ -1224,13 +1322,13 @@ pub(crate) mod tests {
         assert_eq!(add("work"), work);
         assert!(calendars_out_of_view(&c).unwrap().contains(&Some(work)));
 
-        // The next calendar can get the number of one that is gone.
+        // One that is gone stays gone, and the next gets a number of its own.
         forget_calendar(&c, work).unwrap();
         assert_eq!(calendars_out_of_view(&c).unwrap(), hidden(&[None]));
         set_calendar_in_view(&c, Some(work), false).unwrap();
         assert_eq!(calendars_out_of_view(&c).unwrap(), hidden(&[None]));
         let next = add("next");
-        assert_eq!(next, work);
+        assert_ne!(next, work);
 
         set_calendar_in_view(&c, Some(next), false).unwrap();
         set_calendar_in_view(&c, None, true).unwrap();
@@ -1474,7 +1572,7 @@ pub(crate) mod tests {
         };
         let queue = |event: i64, change: serde_json::Value, state: &str| {
             let payload = serde_json::json!({
-                "eventId": event, "occurrence": 1000, "change": change,
+                "eventId": event, "occurrence": 1000, "change": change, "at": 1,
             });
             let id = crate::db::repo::actions::enqueue(
                 &c,
@@ -1493,6 +1591,19 @@ pub(crate) mod tests {
             queue(series(state, gone), changed.clone(), state);
         }
         queue(series("deleted", gone), serde_json::Value::Null, "pending");
+        // The server's copy came here again since this one failed.
+        let failed = series("failed", gone);
+        c.execute(
+            "UPDATE calendar_events SET ical_raw = ?2 WHERE id = ?1",
+            params![
+                failed,
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:failed\r\n\
+                 DTSTART:19700101T000001Z\r\nDTEND:19700101T010001Z\r\nRRULE:FREQ=DAILY\r\n\
+                 SUMMARY:Lunch\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            ],
+        )
+        .unwrap();
+        queue(failed, changed.clone(), "failed");
         series("untouched", gone);
         queue(series("elsewhere", kept), changed.clone(), "pending");
         // Made here, and not filed in a calendar yet.
@@ -1507,7 +1618,7 @@ pub(crate) mod tests {
 
         forget_calendar(&c, gone).unwrap();
 
-        let left: Vec<(String, Option<i64>, bool, String)> = c
+        let mut left: Vec<(String, Option<i64>, bool, String)> = c
             .prepare(
                 "SELECT ical_uid, calendar_id, is_local, ical_raw FROM calendar_events
                  ORDER BY id",
@@ -1520,6 +1631,10 @@ pub(crate) mod tests {
             .collect::<rusqlite::Result<_>>()
             .unwrap();
         let copy = "changed here".to_owned();
+        let at = left.iter().position(|row| row.0 == "failed").unwrap();
+        let (_, calendar, local, raw) = left.remove(at);
+        assert_eq!((calendar, local), (None, true));
+        assert!(raw.contains("SUMMARY:Moved"), "{raw}");
         assert_eq!(
             left,
             [
@@ -1531,6 +1646,8 @@ pub(crate) mod tests {
         );
         let waiting = crate::db::repo::actions::waiting_occurrences(&c, 1).unwrap();
         assert_eq!(waiting.len(), 2, "those of the forgotten calendar are gone");
+        let open = crate::db::repo::actions::open_occurrences(&c, failed).unwrap();
+        assert!(open.is_empty(), "{open:?}");
     }
 
     /// A switch to the server's JMAP calendars keeps them the same way.
@@ -1657,6 +1774,25 @@ pub(crate) mod tests {
             })
             .collect();
         assert_eq!(left, expected);
+    }
+
+    /// Another network may reach a server that this one didn't.
+    #[test]
+    fn a_failed_sync_of_someones_calendars_is_known_too() {
+        let c = testutil::calendar_conn();
+        c.execute_batch(
+            "INSERT INTO calendar_connections
+               (account_id, kind, base_url, remote_account_id, owner_name, enabled, last_error)
+             VALUES (1, 'jmap', 'https://jmap.test/', 'mine', NULL, 1, NULL),
+                    (1, 'jmap', 'https://jmap.test/', 'anns', 'Ann', 1, 'offline'),
+                    (1, 'google', 'https://google.test/', NULL, NULL, 0, 'off'),
+                    (2, 'google', 'https://google.test/', NULL, NULL, 1, 'other account');",
+        )
+        .unwrap();
+        assert_eq!(
+            last_errors(&c, 1).unwrap(),
+            [None, Some("offline".to_owned())]
+        );
     }
 
     #[test]

@@ -1587,7 +1587,7 @@ async fn perform(
             if let Some(path) = destination {
                 match &entry {
                     Entry::Attachment(a) => {
-                        let source = core
+                        let (source, _held) = core
                             .attachment_file_content(a)
                             .await
                             .map_err(|e| e.to_string())?;
@@ -1615,7 +1615,7 @@ async fn perform(
             }
             let data = match &entry {
                 Entry::Attachment(a) => {
-                    let path = core
+                    let (path, _held) = core
                         .attachment_file_content(a)
                         .await
                         .map_err(|e| e.to_string())?;

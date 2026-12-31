@@ -193,7 +193,19 @@ impl AccessKitAdapter {
                 }
                 _ => return None,
             },
-            Action::Expand => AccessibilityAction::Expand,
+            // Slint has one action for both. AccessKit compares with the last tree it got, which
+            // can be older than the control, so only what still changes it goes on.
+            Action::Expand | Action::Collapse => {
+                let expanded = self
+                    .nodes
+                    .item_rc_for_node_id(request.target_node)?
+                    .accessible_string_property(AccessibleStringProperty::Expanded)
+                    .is_some_and(|x| x == "true");
+                if expanded == (request.action == Action::Expand) {
+                    return None;
+                }
+                AccessibilityAction::Expand
+            }
             Action::SetTextSelection => {
                 let Some(accesskit::ActionData::SetTextSelection(sel)) = request.data.as_ref()
                 else {
@@ -1025,6 +1037,7 @@ impl NodeCollection {
         }
         if supported.contains(SupportedAccessibilityAction::Expand) {
             node.add_action(accesskit::Action::Expand);
+            node.add_action(accesskit::Action::Collapse);
         }
 
         node

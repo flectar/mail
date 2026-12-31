@@ -6,6 +6,8 @@ mod address_books;
 #[cfg(any(desktop, http_agents))]
 pub mod agents;
 mod ai_features;
+#[cfg(test)]
+mod ai_features_tests;
 #[cfg(any(test, all(glibc, target_arch = "aarch64")))]
 pub mod allocator_restart;
 mod app_icon;
@@ -49,6 +51,7 @@ mod compose_controller;
 mod compose_editor;
 mod compose_paste;
 mod compose_quote;
+mod compose_zoom;
 mod composer;
 mod contact_import;
 mod contacts;
@@ -86,6 +89,8 @@ mod import_controller;
 mod input_method;
 mod installed_fonts;
 mod invitation;
+#[cfg(target_os = "windows")]
+mod jump_list;
 mod kept_messages;
 mod keyboard_keys;
 mod label_keys;
@@ -124,6 +129,8 @@ mod model_rows;
 mod motion;
 mod move_picker;
 mod network;
+#[cfg(test)]
+mod network_page_tests;
 mod next_frame;
 #[cfg(any(target_os = "macos", test))]
 mod notification_claim;
@@ -160,6 +167,7 @@ mod photo_shrink;
 mod plain_text_view;
 pub mod platform;
 mod popup_back;
+mod popup_place;
 mod preview_controls;
 mod print_page;
 mod product_news;
@@ -205,7 +213,9 @@ mod repeated_ends;
 mod retained_model;
 mod rich_compose;
 mod saved_searches;
+mod screen_sharing;
 mod sender_contact;
+mod sender_search;
 mod sender_name;
 mod sender_picker;
 mod server_search;
@@ -242,6 +252,8 @@ mod text_search;
 mod text_size;
 mod theme;
 mod tile_rows;
+#[cfg(mobile)]
+mod touch_feedback;
 mod translation;
 mod tray;
 mod ui_dispatch;
@@ -281,6 +293,7 @@ use favicon::{
     physical_pixel_side,
 };
 use filed::Filed;
+use flectar_mail_core::attachment_cache::AttachmentHold;
 use flectar_mail_core::config::Paths;
 #[cfg(test)]
 use flectar_mail_core::models::{ContactRecord, ThreadCursor};
@@ -440,6 +453,9 @@ struct ComposeFile {
     /// clearing the composer releases it; drafts and sends stage the file in
     /// Core first.
     _import: Option<Rc<documents::ImportedDocument>>,
+    /// Keeps the app's copy of an attachment behind `path` until then, also
+    /// when its message is deleted.
+    _held: Option<Rc<AttachmentHold>>,
     /// A JPEG photo large enough to go out shrunk.
     shrinkable: bool,
     /// The photo this file is a shrunk copy of, which comes back when the message's photos
@@ -1784,7 +1800,8 @@ fn apply_language_from(app: &AppWindow, preference: &str, offered: &[&'static st
     sidebar_model::reload_mailbox_names(app);
     show_profile_menu(app);
     renderer::set_default_summary(&app.global::<I18n>().invoke_details_summary());
-    renderer::set_quote_name(&app.global::<I18n>().invoke_quoted_text());
+    let i18n = app.global::<I18n>();
+    renderer::set_quote_names([0, 1, 2].map(|kind| i18n.invoke_quoted_text(kind)));
     let line = |message: UiMessage| translated(app, &message).to_string();
     renderer::set_header_lines(renderer::HeaderLines {
         from: line(UiMessage::detail("From: {}", renderer::HEADER_VALUE)),
@@ -1796,6 +1813,11 @@ fn apply_language_from(app: &AppWindow, preference: &str, offered: &[&'static st
     attachment_controller::set_unnamed_message(&translated(
         app,
         &UiMessage::plain("Forwarded message"),
+    ));
+    // The core writes it into the title of the copy (#2046).
+    flectar_mail_core::caldav::push::name_conflict_copies(translated_unmarked(
+        app,
+        &UiMessage::detail("{} (conflict copy)", "{}"),
     ));
     app.set_language_mode(language_mode.into());
     app.global::<ContactNameForm>().set_surname_first(
@@ -1811,6 +1833,8 @@ fn apply_language_from(app: &AppWindow, preference: &str, offered: &[&'static st
     translation::language_changed(app, selected, language_mode != "system");
     #[cfg(target_os = "macos")]
     menu_bar::reload();
+    #[cfg(target_os = "windows")]
+    jump_list::offer_new_email(app.global::<I18n>().invoke_jump_list_new_email());
 }
 
 impl InboxState {
@@ -2707,6 +2731,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // saved list width and window frame. Full settings validation still
     // happens during normal background startup.
     window_chrome::prepare(window_frame);
+    screen_sharing::prepare(startup_presentation.hide_from_screen_sharing);
     // In GPU mode the window looks for a GPU again as it is created.
     #[cfg(desktop)]
     gpu_start::calling();
@@ -2733,6 +2758,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     app.global::<KeyboardKeys>().on_chord(keyboard_keys::chord);
     #[cfg(desktop)]
     label_keys::find_number_keys(&app.global::<NumberKeys>());
+    app.global::<PopupMenuSpace>()
+        .on_popup_place(popup_place::on_top(&app));
     if let Some(width) = startup_presentation.workspace_list_pane_width {
         app.set_workspace_list_pane_width(width as f32);
     }
@@ -2740,6 +2767,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.global::<SidebarPane>().set_chosen(width as f32);
     }
     window_chrome::register(&app, &runtime);
+    screen_sharing::register(&app);
     // The window comes back at the size and place it had (#254).
     #[cfg(desktop)]
     {
@@ -2765,6 +2793,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     window_chrome::appearance_changed(&app);
     #[cfg(mobile)]
     platform::watch_edge_swipes(&app);
+    #[cfg(mobile)]
+    touch_feedback::watch(&app);
     app_icon::apply(&app, startup_presentation.app_icon);
     app.set_app_version(app_version().into());
     #[cfg(desktop)]
@@ -4686,6 +4716,24 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         apply_calendar(&app, &calendar, today);
     });
 
+    let runtime_for_notice = runtime.clone();
+    let inbox_for_notice = Rc::clone(&state);
+    app.global::<EventDeletion>()
+        .on_notice(move |event_id, occurrence| {
+            let core = inbox_for_notice.borrow().core.clone();
+            let Some(core) = core else {
+                return CancellationNotice::NoGuests;
+            };
+            // Empty for a whole event.
+            let occurrence = occurrence.parse().ok();
+            let notice = runtime_for_notice
+                .block_on(core.cancellation_notice(i64::from(event_id), occurrence))
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, "whether an event's guests are told isn't known");
+                    flectar_mail_core::models::CancellationNotice::MayBeTold
+                });
+            calendar::notice_row(notice)
+        });
     let app_weak = app.as_weak();
     let calendar_for_delete = Rc::clone(&calendar_state);
     let runtime_for_calendar_delete = runtime.clone();
@@ -4697,23 +4745,22 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        // One occurrence of a repeating event, by its RECURRENCE-ID, or
-        // empty for the whole event.
-        let occurrence = occurrence.parse::<i64>().ok();
-        // Events created here, and cancelled ones from others, which leave
-        // the calendar without telling anyone.
         let deleting = {
             let calendar = calendar_for_delete.borrow();
             calendar
-                .events
-                .iter()
-                .find(|event| event.id == event_id && (event.deletable() || event.removable))
-                .map(|event| (event.is_local, calendar.in_someone_elses_calendar(event)))
+                .deletion_target(event_id, &occurrence)
+                .map(|(event, occurrence)| {
+                    (
+                        occurrence,
+                        event.deletable,
+                        calendar.in_someone_elses_calendar(event),
+                    )
+                })
         };
-        let Some((is_local, someone_elses)) = deleting else {
+        let Some((occurrence, deleting_event, someone_elses)) = deleting else {
             undo::warn(
                 &app,
-                UiMessage::plain("Only events created in Flectar Mail can be deleted."),
+                UiMessage::plain("This event can no longer be deleted."),
             );
             return;
         };
@@ -4751,7 +4798,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 &app,
                 UiMessage::detail("Event deleted, but refresh failed: {}", error),
             );
-        } else if is_local {
+        } else if deleting_event {
             undo::tell(&app, UiMessage::plain("Event deleted."));
         } else if someone_elses {
             undo::tell(&app, UiMessage::plain("Removed from the shared calendar."));
@@ -5875,6 +5922,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         {
             undo::drafts_moved(&app, moved);
         }
+        if !pending.overruled.is_empty()
+            && let Some(app) = mail_update_app.upgrade()
+        {
+            undo::overruled(&app, pending.overruled);
+        }
         // Moves and copies to another account can't be undone, so the
         // notice tells how they went, and a failure stays until it's read.
         if let Some(report) = pending.transfers
@@ -6268,6 +6320,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             let error = failure.message;
                             let diagnostic_id = startup_diagnostic_id(&error);
                             tracing::error!(%diagnostic_id, error = %error, "mail core startup failed");
+                            screen_sharing::launch_failed();
                             app.set_startup_diagnostic_id(diagnostic_id.clone().into());
                             // The damaged mail database is named: no
                             // retry opens it. A launch goes on without the
@@ -8588,10 +8641,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     network::install(&app, &state, &runtime);
     block_sender::install(&app, &state, &runtime);
     sender_contact::install(&app, &state, &runtime);
+    sender_search::attach(&ReaderRef::main(&app));
     ignored_mail::install(&app, &state, &runtime);
     label_keys::register(&app, &state);
     label_keys::attach(&ReaderRef::main(&app), &state);
     text_encoding::install(&app, &state, &runtime);
+    compose_zoom::install(&app, &state, &runtime);
     quick_reply::install(&app, &state, &runtime);
     remote_images::install(
         &app,
@@ -10110,8 +10165,23 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         // Opening another message ends the wait for the one before, which
         // stays unread.
         read_marking::cancel();
+        match select_message(&app, &state_for_selection, &runtime_for_selection, id) {
+            Ok(_) => app.invoke_mark_opened(id),
+            Err(error) => {
+                app.set_render_status(UiMessage::detail("Message load failed: {}", error));
+            }
+        }
+    });
+
+    let app_weak = app.as_weak();
+    let state_for_marking = Rc::clone(&state);
+    app.on_mark_opened(move |id| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        read_marking::cancel();
         let read_target = {
-            let state = state_for_selection.borrow();
+            let state = state_for_marking.borrow();
             state
                 .mark_read
                 .delay()
@@ -10124,13 +10194,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         .find(|row| row.id == id && row.unread && row.rights.mark_read)
                         .and_then(MailTarget::of),
                 )
-        };
-        match select_message(&app, &state_for_selection, &runtime_for_selection, id) {
-            Ok(_) => {}
-            Err(error) => {
-                app.set_render_status(UiMessage::detail("Message load failed: {}", error));
-                return;
-            }
         };
         let Some(((delay, core), target)) = read_target else {
             return;
@@ -10156,7 +10219,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         }
         // Only a message still open when the wait ends counts as read.
-        let state = Rc::downgrade(&state_for_selection);
+        let state = Rc::downgrade(&state_for_marking);
         read_marking::after(delay, move || {
             if state
                 .upgrade()

@@ -31,8 +31,12 @@ export global Network {
     in-out property <string> port;
     in-out property <string> user;
     in-out property <string> bypass;
+    // The saved settings haven't come in, so there is nothing to save yet.
+    in property <bool> loading;
     // A password is saved for it.
     in property <bool> password-saved;
+    // The keyring hasn't said whether one is, as while it is locked.
+    in property <bool> password-unknown;
     // "" until saved, "saving", "checking", "ready" once a mail server
     // answered through it, "saved" when there was none to try, or "failed"
     // with `failure` and `failure-detail` saying why, as
@@ -51,6 +55,7 @@ export global Network {
     in-out property <string> account-port;
     in-out property <string> account-user;
     in property <bool> account-password-saved;
+    in property <bool> account-password-unknown;
     // As `state` and `failure`, for the account being changed.
     in property <string> account-state;
     in property <string> account-failure;
@@ -115,6 +120,7 @@ component ProxyFields inherits VerticalLayout {
     in property <color> secondary-text;
     in property <color> faint-text;
     in property <bool> password-saved;
+    in property <bool> password-unknown;
     in-out property <int> kind-index;
     in-out property <string> host;
     in-out property <string> port;
@@ -176,7 +182,8 @@ component ProxyFields inherits VerticalLayout {
         text <=> root.user;
         edited => { root.edited(); }
     }
-    if root.password-saved : HorizontalLayout {
+    // The keyring can answer while a password is being typed.
+    if root.password-saved && root.password == "" : HorizontalLayout {
         spacing: 12px;
         Text {
             text: @tr("A password is saved.");
@@ -190,9 +197,9 @@ component ProxyFields inherits VerticalLayout {
             clicked => { root.remove-password(); }
         }
     }
-    if !root.password-saved : Field {
+    if !root.password-saved || root.password != "" : Field {
         label: @tr("Password");
-        placeholder: "";
+        placeholder: root.password-unknown ? @tr("Leave blank to keep the current one") : "";
         secret: true;
         label-color: root.secondary-text;
         text <=> root.password;
@@ -224,7 +231,7 @@ export global NetworkWords {
             : failure == "protocol" ? @tr("The proxy's answer can't be read. Check that it's the kind of proxy chosen above.")
             : failure == "server" && detail != "" ? @tr("Your mail server can't be reached through the proxy. {}", detail)
             : failure == "server" ? @tr("Your mail server can't be reached through the proxy.")
-            : failure == "keyring" ? @tr("The password can't be saved, as the system's password storage isn't available.")
+            : failure == "keyring" ? @tr("The system keyring is locked or can't be used, so the proxy's password can't be read or saved. Unlock it and try again.")
             : detail != "" ? detail
             : @tr("The proxy settings can't be saved.");
     }
@@ -296,6 +303,7 @@ export component NetworkPage inherits VerticalLayout {
                 secondary-text: root.secondary-text;
                 faint-text: root.faint-text;
                 password-saved: Network.password-saved;
+                password-unknown: Network.password-unknown;
                 kind-index <=> Network.kind-index;
                 host <=> Network.host;
                 port <=> Network.port;
@@ -324,7 +332,7 @@ export component NetworkPage inherits VerticalLayout {
                     width: max(96px, self.content-width);
                     primary: true;
                     text: @tr("Save");
-                    enabled: Network.state != "saving" && Network.state != "checking"
+                    enabled: !Network.loading && Network.state != "saving" && Network.state != "checking"
                         && Network.host != "" && Network.port != "";
                     clicked => {
                         Network.save(root.password);
@@ -404,6 +412,7 @@ export component NetworkPage inherits VerticalLayout {
                     secondary-text: root.secondary-text;
                     faint-text: root.faint-text;
                     password-saved: Network.account-password-saved;
+                    password-unknown: Network.account-password-unknown;
                     kind-index <=> Network.account-kind-index;
                     host <=> Network.account-host;
                     port <=> Network.account-port;

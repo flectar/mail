@@ -37,6 +37,7 @@ A closer look at what the [README](../README.md) summarizes.
 - [Importance](#importance)
 - [Read receipts](#read-receipts)
 - [Remote images](#remote-images)
+- [Hiding from screen sharing](#hiding-from-screen-sharing)
 - [Calendar invitations](#calendar-invitations)
 - [Translation](#translation)
 - [AI](#ai)
@@ -55,11 +56,21 @@ A closer look at what the [README](../README.md) summarizes.
 Replies stay grouped in chronological order, with the active message expanded
 inside the reading pane. When a reply ends with the message it answers, and that
 message is in the conversation too, the repeated part folds behind a button with
-three dots. Click it, or press **Enter** on it, to show that part. Forwarded
-messages are left open on purpose, as you may not have seen what they carry, and
-so is a quote that holds a picture or that doesn't show the message as it was
-sent, with the same words, columns, list numbers, links, colors, markings and
-quotes within it. A message you had not read yet when you opened the
+three dots. Click it, or press **Enter** on it, to show that part. The dots mean
+that the quote says nothing new. It has the same words, numbers, columns,
+list numbers, links, pictures, colors, markings and quotes within it. Only what
+mail programs and mailing lists change on their own may differ, such as an
+address written out beside its link, or the footer of a list.
+
+Any other quote at the end of a reply folds behind a button that says so in
+words, **Quoted text with changes** or **Quoted text that isn't in this
+conversation**. A link that leads elsewhere than in the message counts as a
+change, too. Such a quote stays open where someone may have written in it or
+below it, or where nothing but a header stands above it. Where the message isn't
+in the conversation, words with a color of their own keep it open as well.
+
+Forwarded messages are left open on purpose, as you may not have seen what they
+carry. A message you had not read yet when you opened the
 conversation is never folded away that time. One that you marked as read without
 opening it, or that was read on another device, counts as one you know.
 A message that opens together with its list, as after switching folders or a
@@ -77,6 +88,12 @@ open message's header closes it.
 Opening an unread message marks it read. **Mark messages as read** in Settings →
 General → Reading can wait 2 or 5 seconds instead, so messages you only pass
 over, such as with the arrow keys, stay unread. **Never** leaves marking to you.
+
+When the open message leaves the list, because you delete, archive, move or
+snooze it or mark it as spam, the next one opens. **After deleting or archiving**
+in Settings → General → Reading can open the previous message instead, or the
+next unread one, which is the nearest above or below, or go back to the list. A
+message in a window of its own closes the window, as before.
 
 From the keyboard, **M** marks the message read or unread, and **S** stars it
 or takes its star away. **Shift+I** marks it read, **Shift+U** marks it unread
@@ -289,6 +306,11 @@ word in mail that has 2026. Parentheses group parts, and a dash before a word,
 a phrase, an operator or a group leaves out what it matches, as in
 `-from:billing` or `-(draft OR old)`. **Search tips** in the menu beside the
 search field lists them.
+
+**Find mail from this sender** fills in `from:` with their address, so you can
+add more words. It is in the menu of a message in the list, and in the menu
+that a click on the sender's name opens above a message. By touch it is only in
+the second one.
 
 At the end of the results, **Search on server** asks the servers of the
 accounts in view for mail this device doesn't have: mail older than it keeps,
@@ -608,15 +630,26 @@ Starred, Snoozed, Sent, Scheduled, Archive, Spam, Trash and Drafts each show in
 the sidebar when you choose. **Show in sidebar** in a mailbox's menu offers
 **Always**, **If not empty**, which shows it only while it holds mail, and
 **Under More**, which keeps it under a **More** row after the other mailboxes,
-shut until you open it. **Sidebar** in Settings → General → Appearance lists
-every mailbox with its choice. A choice applies to the mailbox in every account
-and in All accounts, and Flectar Mail Sync takes it to your other devices.
+shut until you open it. Starred also offers **Never**, as its mail is in its
+folders too. **Sidebar** in Settings → General → Appearance lists every mailbox
+with its choice, and brings Starred back. A choice applies to the mailbox in
+every account and in All accounts, and Flectar Mail Sync takes it to your other
+devices.
 
 Snoozed and Scheduled show only while they hold mail, and the others always,
-until you choose otherwise. Sent and Archive hold mail from an account's first
-days, so they offer no **If not empty**. The Inbox always shows, and so does the
-mailbox you have open, below **More** when it's under it. A mailbox with folders
-in it keeps its row while it's empty.
+until you choose otherwise. Sent holds mail from an account's first days, so it
+offers no **If not empty**. The Inbox always shows, and so does the mailbox you
+have open, below **More** when it's under it. A mailbox with folders in it keeps
+its row while it's empty. Archive also counts older mail that is only on the
+server. With JMAP and Exchange it can't tell when all of that mail is read, and
+counts as empty if there is no other.
+
+The **Categories** section holds Important, Other and the app's own categories.
+To hide it, turn off **Show the Categories section** in Settings → General →
+Appearance → Sidebar. Only the sidebar changes. Mail stays in its categories,
+and rules go on filing it there. **Find folder or label** still finds the app's
+own categories, but not Important and Other. To open those two, show the section
+again. The choice goes to your other devices with Flectar Mail Sync.
 
 Starred, Sent and labels leave out mail in Trash and Spam, and in the folders
 inside them, such as one that was deleted as a whole. Such a folder still shows
@@ -629,8 +662,10 @@ all when every account is collapsed. Its tooltip reads **Collapse all accounts**
 or **Expand all accounts**. Expanding brings back each account's previous labels
 and **More** rows. A new account starts expanded.
 
-The next start shows the accounts, folders and sections expanded or collapsed
-as you left them on this device.
+The arrow beside a folder or label with others in it opens and closes it. Where
+the sidebar stands beside the list, so does a double click on its row. The next
+start shows the accounts, folders and sections expanded or collapsed as you left
+them on this device.
 
 A collapsed account shows the sum of its folders' unread counts, except for
 Starred and Drafts. To leave out Spam and Trash too, turn off **Include Spam and
@@ -798,7 +833,8 @@ address books, and a team's address book, turned off until you turn them on
 there. While the JMAP account syncs one of the mailbox's calendars over CalDAV,
 the mailbox syncs none of them itself, until you remove that CalDAV server or
 choose **Switch to JMAP** for it. The same goes for its address books and
-CardDAV. Calendars and address books shared without any mail don't open yet.
+CardDAV. [Calendars shared without any mail](#calendar-contacts-and-files) show
+beside your own. Address books shared without any don't open yet.
 
 The server decides what you can change in a shared mailbox's calendars too, and
 their meetings belong to whoever the mailbox belongs to. When you invite people
@@ -960,15 +996,13 @@ calendar says, so the reminders you set in their own apps work here too. In your
 own Outlook, CalDAV and JMAP calendars, a reminder you dismiss or snooze is
 dismissed or snoozed on your other devices and in the calendar's other apps too,
 and one dismissed or snoozed in another app follows here where the calendar
-keeps track of that. A JMAP calendar someone shares with you does this too when
-they let you change your own reminders there, unless it belongs to a [shared
-mailbox](#jmap-shared-mailboxes). In Google calendars, and in the other
-calendars someone shares with you, each device keeps its own. Events you make in
-Flectar Mail, and invitations from mail that only Flectar Mail keeps, use the
-**Default reminders** in Settings → Notifications: 15 minutes before the event
-unless you change them, and none for all-day events. An event you make in a
-Google, Microsoft, CalDAV or JMAP calendar takes them along, so the calendar's
-other apps remind you too.
+keeps track of that. In Google calendars, and in the calendars someone shares
+with you, each device keeps its own. Events you make in Flectar Mail, and
+invitations from mail that only Flectar Mail keeps, use the **Default
+reminders** in Settings → Notifications: 15 minutes before the event unless you
+change them, and none for all-day events. An event you make in a Google,
+Microsoft, CalDAV or JMAP calendar takes them along, so the calendar's other
+apps remind you too.
 
 To change an event's reminders, open it in the calendar and choose them under
 **Reminders**, up to five, or one in an Outlook calendar. They apply to every
@@ -1061,8 +1095,9 @@ together, and right-to-left lists put bullets and numbers on the right.
 
 When a selection crosses from Arabic into English, the highlight can split
 into two areas on the same line. Copy keeps the letters in reading order.
-On the desktop, **Copy formatted selection** also keeps the direction of
-each paragraph and isolated phrase in the HTML it puts on the clipboard.
+On the desktop, **Copy formatted selection** also keeps bold and the other
+marks, links, lists, tables, headings and quotes, and the direction of each
+paragraph and isolated phrase, in the HTML it puts on the clipboard.
 
 Plain-text mail written as format=flowed (RFC 3676) shows each paragraph as
 one, wrapping with the window rather than at the sender's line length. Mail
@@ -1112,6 +1147,13 @@ fades in and out, so it doesn't look stuck.
 **Interface text size**, in the same place, makes the text in menus, lists and
 settings smaller or larger, from 90% to 150% of your device's text size. Message
 zoom and the text size of new messages stay separate.
+
+While you write, Ctrl (Command on a Mac) with plus or minus makes the text of
+your message larger or smaller on your screen, from 100% to 200%, and with 0 as
+large as before. Pictures, tables and the original below a reply grow with it as
+far as they fit. **Zoom in**, **Zoom out** and **Reset zoom** are under **More
+options** too. This device keeps your choice for the next message. The message
+you send, save or print stays the same.
 
 **Corners**, there too, makes the whole app squarer or rounder: **Square**,
 **Small**, **Default**, **Large** or **Larger**. Buttons, fields, cards, menus and
@@ -1209,15 +1251,23 @@ zone, its guests' details, its alarms and what other calendar apps keep in it
 stay as they were.
 Besides the events you make here, you can edit the appointments in CalDAV,
 JMAP and Google calendars you may write to, and the meetings you organize in
-your own CalDAV and JMAP calendars. Invitations from others, events in a
-calendar you can only read, meetings in a calendar someone shares with you, and
-cancelled events open without **Edit**. In the calendars of a [shared
-mailbox](#jmap-shared-mailboxes) that let you change every event, you can also
-edit the meetings the mailbox organizes. When you change a meeting, your
-calendar server tells its guests if it sends invitations for you, and Flectar
-Mail mails an updated invitation to the guests it doesn't tell. When you delete
-one that isn't over, its guests hear of it from a calendar server that sends
-invitations for you.
+your own CalDAV and JMAP calendars. You can also **Delete** these events,
+even when you created them on another device, if the calendar allows it.
+The deletion reaches your other devices when they sync. Invitations from
+others, events in a calendar you can only read, meetings in a calendar someone
+shares with you, and cancelled events open without **Edit** or **Delete**.
+So do events in Outlook and Exchange calendars that you made in another app.
+In other people's JMAP calendars, such as those of a
+[shared mailbox](#jmap-shared-mailboxes), that let you change every event, you
+can also edit or delete the meetings they organize. When you change a meeting,
+your calendar server tells its guests if it sends invitations for you, and
+Flectar Mail mails an updated invitation to the guests it doesn't tell. In a
+calendar shared with you without its owner's mail, only their server tells the
+guests, and a change it can't tell them of isn't saved. When you delete a
+meeting that isn't over, its guests hear of it from a calendar server that sends
+invitations for you. The question before it says if they will.
+A CalDAV server can let you change events and not remove them. **Delete** isn't
+offered there.
 The event editor includes a title, location, categories, an all-day switch,
 start and end date/time pickers, reminders and a formatted description.
 Separate categories with semicolons, or choose a suggestion from the selected
@@ -1286,7 +1336,7 @@ newsletter, adds no attendees. The editor picks a calendar of the message's
 account, or your default one when you can add events to none there, and **Send**
 saves the event and emails each attendee an invitation. The attendees field
 suggests your contacts as you type. An event only on this device has no
-attendees, and neither has one in a shared mailbox's calendar where you can
+attendees, and neither has one in someone else's JMAP calendar where you can
 change only your own events. The event keeps a link to the message, so its
 details have **Open email**, which shows the message in whatever folder it's
 in, or says it's no longer on this device.
@@ -1298,12 +1348,32 @@ that row lists the account's calendars on the server. Choose which ones sync,
 which one new events go to and the color each shows in, or create, rename and
 delete them. A calendar's color and the default chosen on another device
 follow here. An account that already syncs its calendars over CalDAV from the
-same server, signed in as the same user, keeps doing so until you choose
-**Switch to JMAP** on that server's row. That moves its events over as the
+same server, signed in as the same user (by the account's login name or
+address, or with a user name of its own on a server that schedules for that
+address and has the same events), keeps doing so until you choose **Switch to
+JMAP** on that server's row. That moves its events over as the
 same events, so their reminders don't come again, and keeps the colors, hidden
 calendars and default you chose. A CalDAV server signed in as someone else,
 such as a team's account, keeps syncing beside them. [Calendars over
 JMAP](jmap-calendars.md) describes how they sync.
+
+Calendars that other people share with a JMAP account are in **Calendars** too,
+under the name of whoever shares them. You don't need access to their mail for
+it. Someone whose calendars come with their own mailbox or account in Flectar
+Mail has them there instead. Some servers, such as Cyrus, turn on what someone
+shares with you, and others, such as Stalwart, keep another person's calendars
+turned off until you turn them on there. The ones you sync show beside your own
+in the calendar, under their owner's name. The server decides what you can
+change in them, and meetings there belong to the calendar's owner, as in the
+calendars of a [shared mailbox](#jmap-shared-mailboxes). The server invites
+guests in their name, and when you answer an invitation there, you answer for
+them. New events go to a calendar of your own unless you choose another, and an
+invitation to you isn't checked against other people's events.
+
+What another person changes comes when Flectar Mail checks your calendars, and
+what a team changes comes at once from a server that tells of it, such as
+Stalwart. Calendars no longer shared with you go from this device, but for new
+events and changes that never reached the server.
 
 When you connect a CalDAV server rather than the address of one calendar, its
 list of calendars is followed. One you add there, or that someone shares with
@@ -1630,6 +1700,11 @@ across the message on a line of its own.
 Tab goes from the subject to the text, and Shift+Tab from the text to the
 toolbar. There the left and right arrow keys move between the buttons, Tab goes
 back to the text, and another Shift+Tab goes to the subject.
+
+Tab in the text goes on to the original of a reply or a forward below it. Enter
+or Space opens and closes the original there, the up and down arrow keys, Page
+Up and Page Down scroll through it. The next two stops are the buttons that turn
+it into text to edit and that remove it.
 
 **Alignment and direction** lets you set the reading direction and alignment
 of each paragraph separately. **Automatic direction** follows the first
@@ -2199,8 +2274,12 @@ its images blocked until you choose **Load images**.
 Open **Allowed senders** under Settings → General → Reading → Remote images
 to search or remove them. You can have up to 512 addresses and domains in
 all. [Flectar Mail Sync](#flectar-mail-sync) carries additions and removals
-to your other devices. **Load images from all senders** lets all mail load
-images, including tracking pixels, and turns on sender icons too.
+to your other devices.
+
+**Load images from all senders** lets mail load images, including tracking
+pixels, and turns on sender icons too. Mail in Spam and mail from senders you
+blocked keep their images blocked. There, **Load images** still shows them for
+the message you have open.
 
 **Export…** saves the list as a plain text JSON file. Keep it private since
 it contains email addresses. **Import…** shows the new addresses and domains
@@ -2244,6 +2323,22 @@ A site whose name has letters that could pass for others, such as Cyrillic
 letters that look Latin in `аррӏе.com`, shows in ASCII instead, as
 `xn--80ak6aa92e.com`, and Flectar Mail asks before opening it. Other names,
 such as `bücher.de` or `пример.рф`, show as written.
+
+## Hiding from screen sharing
+
+On Windows and Android, turn on **Hide from screen sharing** in Settings →
+General → System to keep Flectar Mail's windows out of screen sharing,
+recordings and screenshots. You still see them yourself. Neither system
+guarantees that every app respects it.
+
+Notifications, the tray icon with its menu, and the system's own file dialogs
+stay visible. Messages and drafts in windows of their own are named "Flectar
+Mail" in the taskbar, and not by their subject. On Android the picture in the
+app switcher is empty too, and the app usually doesn't show on a screen you
+cast to.
+
+Remote control and remote desktop don't show the window either, so if you turn
+this on from afar, you can turn it off only at the device itself.
 
 ## Calendar invitations
 
@@ -2290,9 +2385,9 @@ senders, stay out of your calendar, so their card has no answers.
 An invitation to one occurrence of a repeating event, such as one meeting of a
 weekly series moved to another day, is answered for that occurrence alone.
 Invitations can also be answered from **My response** in an event's details in
-the calendar, called **Response** in a shared mailbox's, and for an occurrence
-of a repeating event Flectar Mail asks whether the answer is for **This event**
-or **All events**.
+the calendar, called **Response** where the answer is someone else's, and for an
+occurrence of a repeating event Flectar Mail asks whether the answer is for
+**This event** or **All events**.
 
 In the calendar, an invitation waiting for your answer is outlined, and
 declined or cancelled events are faded with their title struck through. An
@@ -2800,9 +2895,9 @@ messages, events, and contacts the full screen when they need it.
 
 Swipe a message in the list to the left to archive it, or to the right to mark
 it as read or unread. The row uncovers what the swipe does, in color once it
-has moved far enough. Let go then to do it, or move the row back first to leave
-the message as it is. [Undo](#undo) works as it does for the same action chosen
-from a menu.
+has moved far enough, which an iPhone or an Android phone also lets you feel.
+Let go then to do it, or move the row back first to leave the message as it is.
+[Undo](#undo) works as it does for the same action chosen from a menu.
 
 **Swipe left** and **Swipe right** in Settings → General → Reading choose what
 each does: archive, move to trash, mark as read or unread, star, move to a

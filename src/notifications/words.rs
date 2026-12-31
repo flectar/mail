@@ -7,6 +7,7 @@
 use super::FixedWords;
 use crate::date_format::{English, JoinKey, MonthForm, PatternKey, Vocabulary};
 use crate::number_format::Digits;
+use flectar_mail_core::mime::without_bidi_controls;
 use i_slint_core::{mirroring::with_direction, translations::format_translation};
 
 struct Catalog {
@@ -26,7 +27,7 @@ struct Catalog {
 include!(concat!(env!("OUT_DIR"), "/notification_words.rs"));
 
 /// The phrases app.slint's I18n uses, in build.rs's order.
-const SINGLES: [&str; 17] = [
+const SINGLES: [&str; 18] = [
     "New message",
     "(No subject)",
     "Open",
@@ -44,11 +45,13 @@ const SINGLES: [&str; 17] = [
     "Tomorrow",
     "All day",
     "(untitled event)",
+    "{} (conflict copy)",
 ];
 const TODAY: usize = 13;
 const TOMORROW: usize = 14;
 const ALL_DAY: usize = 15;
 const UNTITLED_EVENT: usize = 16;
+const CONFLICT_COPY: usize = 17;
 const PLURALS: [[&str; 2]; 4] = [
     ["{n} new message", "{n} new messages"],
     ["{0} and {n} more", "{0} and {n} more"],
@@ -162,6 +165,12 @@ impl Speech {
             all_day: self.single(ALL_DAY),
             untitled_event: self.single(UNTITLED_EVENT),
         }
+    }
+
+    /// What a conflict copy of an event is called, with `{}` for its title.
+    /// The copy keeps it, so it is without the marks for a screen.
+    pub(crate) fn conflict_copy(&self) -> String {
+        without_bidi_controls(&self.single(CONFLICT_COPY)).into_owned()
     }
 
     /// "3 new messages", the title of a summary.
@@ -552,6 +561,17 @@ mod tests {
                     i18n.invoke_calendar_all_day().as_str(),
                     i18n.invoke_untitled_event().as_str()
                 ),
+                "{language}"
+            );
+            assert_eq!(
+                speech.conflict_copy(),
+                i18n.invoke_ui_message(
+                    "{} (conflict copy)".into(),
+                    "{}".into(),
+                    "".into(),
+                    "".into()
+                )
+                .as_str(),
                 "{language}"
             );
             for cycle in [HourCycle::Twelve, HourCycle::TwentyFour] {

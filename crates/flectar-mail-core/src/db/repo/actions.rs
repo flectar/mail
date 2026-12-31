@@ -540,6 +540,25 @@ pub fn has_due_sends(conn: &Connection, account_id: i64, now: i64) -> Result<boo
     )?)
 }
 
+/// A series answer changes every occurrence. It must neither overtake an
+/// earlier answer to one date nor be overtaken by one (#1676). Different
+/// dates are independent. The queue id also orders clicks in the same ms.
+fn behind_answer_sql(waits: &str) -> String {
+    format!(
+        "EXISTS (
+           SELECT 1 FROM pending_actions older
+           WHERE older.account_id = pending_actions.account_id
+             AND older.kind = 'cal_answer' AND older.id < pending_actions.id
+             AND older.state IN ('pending', 'inflight') AND {waits}
+             AND json_extract(older.payload, '$.eventId')
+                 = json_extract(pending_actions.payload, '$.eventId')
+             AND (json_extract(older.payload, '$.occurrence') IS NULL
+               OR json_extract(pending_actions.payload, '$.occurrence') IS NULL
+               OR json_extract(older.payload, '$.occurrence')
+                  = json_extract(pending_actions.payload, '$.occurrence')))"
+    )
+}
+
 /// Due CalDAV write actions (the calendar task's slice of the queue).
 pub fn due_calendar(
     conn: &Connection,
@@ -547,14 +566,18 @@ pub fn due_calendar(
     now: i64,
     limit: i64,
 ) -> Result<Vec<PendingAction>> {
-    let mut stmt = conn.prepare(
+    // Keep a retry out of the way of other events. If both answers are
+    // due they can run in one pass, with a fresh check just before sending.
+    let waiting = behind_answer_sql("(older.state = 'inflight' OR older.not_before > ?2)");
+    let mut stmt = conn.prepare(&format!(
         "SELECT id, account_id, kind, message_id, thread_id, payload, state,
                 attempts, not_before, created_at
          FROM pending_actions
          WHERE account_id = ?1 AND state = 'pending' AND (not_before IS NULL OR not_before <= ?2)
            AND kind LIKE 'cal!_%' ESCAPE '!'
-         ORDER BY created_at ASC LIMIT ?3",
-    )?;
+           AND (kind <> 'cal_answer' OR NOT {waiting})
+         ORDER BY id ASC LIMIT ?3"
+    ))?;
     let rows = stmt
         .query_map(params![account_id, now, limit], from_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -822,7 +845,8 @@ pub fn next_send_due_at(conn: &Connection, account_id: i64, now: i64) -> Result<
 
 /// Cancel the answers still waiting to reach the server of event
 /// `event_id`, for the same occurrence of it (`occurrence`, a RECURRENCE-ID)
-/// or, with None, for the whole event. Returns how many there were.
+/// or, with None, for the whole event and each of its occurrences, as an
+/// answer to a series is one to all of them. Returns how many there were.
 pub fn cancel_waiting_answers(
     conn: &Connection,
     event_id: i64,
@@ -832,7 +856,7 @@ pub fn cancel_waiting_answers(
         "UPDATE pending_actions SET state = 'cancelled'
          WHERE kind = 'cal_answer' AND state = 'pending'
            AND json_extract(payload, '$.eventId') = ?1
-           AND json_extract(payload, '$.occurrence') IS ?2",
+           AND (?2 IS NULL OR json_extract(payload, '$.occurrence') = ?2)",
         params![event_id, occurrence],
     )?)
 }
@@ -867,6 +891,129 @@ pub fn take_waiting_occurrences(
         payloads.push(parse_json_column(&payload, 1)?);
     }
     Ok(payloads)
+}
+
+/// A change of an occurrence `a` that failed for good, and that no later one
+/// of the same occurrence made up for.
+const FAILED_OCCURRENCE: &str = "a.kind = 'cal_occurrence' AND a.state = 'failed'
+    AND NOT EXISTS (
+        SELECT 1 FROM pending_actions newer
+        WHERE newer.account_id = a.account_id AND newer.kind = a.kind
+          AND newer.id > a.id AND newer.state = 'done'
+          AND json_extract(newer.payload, '$.eventId') = json_extract(a.payload, '$.eventId')
+          AND json_extract(newer.payload, '$.occurrence')
+              = json_extract(a.payload, '$.occurrence'))";
+
+/// A change of an occurrence `a` that waits to go up or goes up now.
+const UNSENT_OCCURRENCE: &str = "a.kind = 'cal_occurrence' AND a.state IN ('pending', 'inflight')";
+
+/// A change of an occurrence `a` that waits to go up or failed for good.
+pub(super) fn open_occurrence() -> String {
+    format!("(({UNSENT_OCCURRENCE}) OR ({FAILED_OCCURRENCE}))")
+}
+
+/// The events of the calendars of the connection `connection_id` with a
+/// change of an occurrence that failed for good, while no other change of
+/// theirs waits to go up.
+pub fn events_with_failed_occurrences(conn: &Connection, connection_id: i64) -> Result<Vec<i64>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT DISTINCT e.id FROM pending_actions a
+         JOIN calendar_events e ON e.id = json_extract(a.payload, '$.eventId')
+         JOIN calendars c ON c.id = e.calendar_id
+         WHERE c.connection_id = ?1 AND e.dirty = 0 AND e.deleted = 0 AND {FAILED_OCCURRENCE}
+           AND NOT EXISTS (
+               SELECT 1 FROM pending_actions waiting
+               WHERE waiting.kind = 'cal_occurrence' AND waiting.state IN ('pending', 'inflight')
+                 AND json_extract(waiting.payload, '$.eventId') = e.id)
+         ORDER BY e.id"
+    ))?;
+    let events = statement
+        .query_map([connection_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(events)
+}
+
+/// The payloads of the changes to occurrences of event `event_id` that failed
+/// for good, oldest first.
+pub fn failed_occurrences(conn: &Connection, event_id: i64) -> Result<Vec<serde_json::Value>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT a.payload FROM pending_actions a
+         WHERE json_extract(a.payload, '$.eventId') = ?1 AND {FAILED_OCCURRENCE}
+         ORDER BY a.created_at ASC, a.id ASC"
+    ))?;
+    let payloads = statement
+        .query_map([event_id], |row| {
+            parse_json_column(&row.get::<_, String>(0)?, 0)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(payloads)
+}
+
+/// End every change to occurrences of event `event_id`, those that failed
+/// for good too, as the event takes its server's copy back.
+pub fn end_occurrences(conn: &Connection, event_id: i64) -> Result<()> {
+    for (id, _) in open_occurrences(conn, event_id)? {
+        set_state(conn, id, "done", None)?;
+    }
+    Ok(())
+}
+
+/// The changes to occurrences of event `event_id` that wait to go up or
+/// failed for good, by their ids and payloads, oldest first.
+pub fn open_occurrences(conn: &Connection, event_id: i64) -> Result<Vec<(i64, serde_json::Value)>> {
+    occurrences_of(conn, event_id, &open_occurrence())
+}
+
+/// As [`open_occurrences`], those only that wait to go up, or go up now.
+pub fn unsent_occurrences(
+    conn: &Connection,
+    event_id: i64,
+) -> Result<Vec<(i64, serde_json::Value)>> {
+    occurrences_of(conn, event_id, UNSENT_OCCURRENCE)
+}
+
+/// The changes `a` to occurrences of event `event_id` that are as `which`
+/// says.
+fn occurrences_of(
+    conn: &Connection,
+    event_id: i64,
+    which: &str,
+) -> Result<Vec<(i64, serde_json::Value)>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT a.id, a.payload FROM pending_actions a
+         WHERE json_extract(a.payload, '$.eventId') = ?1 AND ({which})
+         ORDER BY a.created_at ASC, a.id ASC"
+    ))?;
+    let changes = statement
+        .query_map([event_id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                parse_json_column(&row.get::<_, String>(1)?, 1)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(changes)
+}
+
+/// The series of the account with a change of an occurrence that waits to go
+/// up or failed for good, where the copy here says which occurrences the
+/// server's has: no edit of the series waits, and its calendar isn't
+/// Outlook's or Exchange's.
+pub fn events_with_open_occurrences(conn: &Connection, account_id: i64) -> Result<Vec<i64>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT DISTINCT e.id FROM pending_actions a
+         JOIN calendar_events e ON e.id = json_extract(a.payload, '$.eventId')
+         JOIN calendars c ON c.id = e.calendar_id
+         JOIN calendar_connections k ON k.id = c.connection_id
+         WHERE a.account_id = ?1 AND (({UNSENT_OCCURRENCE}) OR ({FAILED_OCCURRENCE}))
+           AND e.dirty = 0 AND e.deleted = 0 AND e.caldav_href IS NOT NULL
+           AND k.kind NOT IN ('microsoft', 'exchange')
+         ORDER BY e.id"
+    ))?;
+    let events = statement
+        .query_map([account_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(events)
 }
 
 /// The payloads of the account's changes to occurrences still to reach the
@@ -974,31 +1121,40 @@ pub fn end_empty_trash_for_arrival(
     Ok(ids)
 }
 
-/// The messages that waiting moves are to put into the folder `folder_id`.
+/// The messages that waiting moves are to put into the folder `folder_id` on
+/// the server. Mail that is only on this device is there already.
 pub fn messages_moving_into(conn: &Connection, folder_id: i64) -> Result<Vec<i64>> {
     Ok(conn
-        .prepare(
+        .prepare(&format!(
             "SELECT DISTINCT pa.message_id FROM pending_actions pa
              JOIN folders f ON f.id = ?1 AND f.account_id = pa.account_id
              WHERE pa.message_id IS NOT NULL AND pa.state IN ('pending', 'inflight')
                AND pa.kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')
-               AND json_extract(pa.payload, '$.targetFolderId') = ?1",
-        )?
+               AND json_extract(pa.payload, '$.targetFolderId') = ?1
+               AND pa.account_id NOT IN {DEVICE_ACCOUNTS}"
+        ))?
         .query_map(params![folder_id], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?)
 }
 
 /// Cancel what waits to file `message_id`, up to the move `last`, as the
-/// folder that one names is no longer on the server.
-pub fn cancel_for_lost_folder(conn: &Connection, message_id: i64, last: i64) -> Result<()> {
+/// folder `gone` that one names is no longer on the server. A copy to another
+/// folder still goes out.
+pub fn cancel_for_lost_folder(
+    conn: &Connection,
+    message_id: i64,
+    last: i64,
+    gone: i64,
+) -> Result<()> {
     conn.execute(
         &format!(
             "UPDATE pending_actions SET state = 'cancelled', finished_at = ?3,
                last_error = 'the folder is no longer on the server'
              WHERE message_id = ?1 AND id <= ?2 AND state IN ('pending', 'inflight')
-               AND {FILES_MAIL}"
+               AND {FILES_MAIL}
+               AND (kind != 'copy' OR json_extract(payload, '$.targetFolderId') = ?4)"
         ),
-        params![message_id, last, now_ms()],
+        params![message_id, last, now_ms(), gone],
     )?;
     Ok(())
 }
@@ -1032,13 +1188,26 @@ pub fn is_moved_on(conn: &Connection, moved: &PendingAction) -> Result<bool> {
 }
 
 /// Have the waiting move `id` take its message from `folder_id`, where it is
-/// `uid` if that is known.
-pub fn take_from(conn: &Connection, id: i64, folder_id: i64, uid: Option<i64>) -> Result<()> {
+/// `uid` if that is known, and on JMAP from all the folders `filed`.
+pub fn take_from(
+    conn: &Connection,
+    id: i64,
+    folder_id: i64,
+    uid: Option<i64>,
+    filed: Option<&[i64]>,
+) -> Result<()> {
     conn.execute(
         "UPDATE pending_actions
          SET payload = json_set(payload, '$.srcFolderId', ?2, '$.srcUid', ?3) WHERE id = ?1",
         params![id, folder_id, uid],
     )?;
+    if let Some(filed) = filed {
+        conn.execute(
+            "UPDATE pending_actions
+             SET payload = json_set(payload, '$.srcFolderIds', json(?2)) WHERE id = ?1",
+            params![id, serde_json::to_string(filed)?],
+        )?;
+    }
     Ok(())
 }
 
@@ -1282,6 +1451,16 @@ pub fn claim(conn: &Connection, id: i64) -> Result<Option<Vec<i64>>> {
         )
         .optional()?;
     let send = kind.as_deref() == Some("send");
+    if kind.as_deref() == Some("cal_answer")
+        && conn
+            .prepare_cached(&format!(
+                "SELECT {} FROM pending_actions WHERE id = ?1",
+                behind_answer_sql("TRUE")
+            ))?
+            .query_row([id], |row| row.get::<_, bool>(0))?
+    {
+        return Ok(None);
+    }
     if kind.as_deref() == Some("empty_trash")
         && conn.query_row(
             &format!(
@@ -2231,17 +2410,31 @@ pub fn forget_refused(conn: &Connection, account_id: i64, email_id: &str) -> Res
     Ok(())
 }
 
+/// Have an action wait for its next try. One that ended while the server was
+/// asked, as when the folder of a move was deleted, stays as it is.
 pub fn bump_attempt(conn: &Connection, id: i64, retry_at: i64, error: &str) -> Result<()> {
     conn.execute(
         "UPDATE pending_actions SET attempts = attempts + 1, state = 'pending',
                 not_before = ?2, last_error = ?3
-         WHERE id = ?1",
+         WHERE id = ?1 AND state IN ('pending', 'inflight')",
         params![id, retry_at, error],
     )?;
     Ok(())
 }
 
-/// Return an action to the pending queue without consuming its retry budget.
+/// Have a claimed action wait as it did, unless it ended meanwhile (see
+/// [`bump_attempt`]).
+pub fn wait_again(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions SET state = 'pending', last_error = NULL
+         WHERE id = ?1 AND state IN ('pending', 'inflight')",
+        params![id],
+    )?;
+    Ok(())
+}
+
+/// Return an action to the pending queue without consuming its retry budget,
+/// unless it ended meanwhile (see [`bump_attempt`]).
 ///
 /// A connection failure says nothing about whether the action itself is
 /// valid. Keeping transport availability separate from delivery attempts lets
@@ -2249,7 +2442,7 @@ pub fn bump_attempt(conn: &Connection, id: i64, retry_at: i64, error: &str) -> R
 pub fn defer_offline(conn: &Connection, id: i64, retry_at: i64, error: &str) -> Result<()> {
     conn.execute(
         "UPDATE pending_actions SET state = 'pending', not_before = ?2, last_error = ?3
-         WHERE id = ?1",
+         WHERE id = ?1 AND state IN ('pending', 'inflight')",
         params![id, retry_at, error],
     )?;
     Ok(())
@@ -2421,7 +2614,8 @@ pub fn note_moved(
            ORDER BY id LIMIT 1)",
         params![message_id, done.id, folder_id, uid],
     )?;
-    if waits == 0 {
+    // The folder can be gone here since.
+    if waits == 0 && super::folders::get(conn, folder_id)?.is_some() {
         // A search on the server can have listed it by that UID already. The
         // next sync tells whether the two are the same.
         let listed = super::messages::uid_is_anothers(conn, message_id, folder_id, uid)?;
@@ -3042,7 +3236,67 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_gives_way_only_to_one_for_the_same_occurrence() {
+    fn retrying_a_series_and_a_date_keeps_the_users_order() {
+        for (first, last) in [(None, Some(100)), (Some(100), None)] {
+            let conn = testutil::calendar_conn();
+            let answer = |event: i64, date: Option<i64>| {
+                let mut payload = serde_json::json!({ "eventId": event });
+                if let Some(date) = date {
+                    payload["occurrence"] = date.into();
+                }
+                enqueue(&conn, 1, "cal_answer", None, None, &payload, None).unwrap()
+            };
+            let due = |now| {
+                due_calendar(&conn, 1, now, 50)
+                    .unwrap()
+                    .into_iter()
+                    .map(|a| a.id)
+                    .collect::<Vec<_>>()
+            };
+            let older = answer(7, first);
+            let newer = answer(7, last);
+            let other = answer(8, None);
+            conn.execute("UPDATE pending_actions SET created_at = 0", [])
+                .unwrap();
+            assert_eq!(due(0), [older, newer, other]);
+            assert!(try_claim(&conn, older).unwrap());
+            assert!(!try_claim(&conn, newer).unwrap(), "still in flight");
+            assert_eq!(due(0), [other]);
+            bump_attempt(&conn, older, 300, "busy").unwrap();
+            assert!(!try_claim(&conn, newer).unwrap(), "stale batch");
+            assert_eq!(due(299), [other]);
+            assert!(try_claim(&conn, other).unwrap());
+            set_state(&conn, other, "done", None).unwrap();
+            assert_eq!(due(300), [older, newer]);
+            assert!(try_claim(&conn, older).unwrap());
+            set_state(&conn, older, "done", None).unwrap();
+            assert!(try_claim(&conn, newer).unwrap());
+            set_state(&conn, newer, "done", None).unwrap();
+            assert!(due(500).is_empty());
+        }
+    }
+
+    #[test]
+    fn answers_to_independent_dates_and_a_terminal_failure_do_not_block() {
+        let conn = testutil::calendar_conn();
+        let answer = |date: Option<i64>| {
+            let payload = serde_json::json!({ "eventId": 7, "occurrence": date });
+            enqueue(&conn, 1, "cal_answer", None, None, &payload, None).unwrap()
+        };
+        let first = answer(Some(100));
+        let second = answer(Some(200));
+        assert!(try_claim(&conn, first).unwrap());
+        defer_offline(&conn, first, 5000, "offline").unwrap();
+        assert!(try_claim(&conn, second).unwrap());
+        set_state(&conn, second, "done", None).unwrap();
+        let series = answer(None);
+        assert!(!try_claim(&conn, series).unwrap());
+        set_state(&conn, first, "failed", Some("no longer invited")).unwrap();
+        assert!(try_claim(&conn, series).unwrap());
+    }
+
+    #[test]
+    fn a_waiting_answer_gives_way_to_a_newer_one_for_the_same_dates() {
         let conn = testutil::calendar_conn();
         let answer = |event: i64, occurrence: Option<i64>| {
             let mut payload = serde_json::json!({ "eventId": event });
@@ -3051,6 +3305,8 @@ mod tests {
             }
             enqueue(&conn, 1, "cal_answer", None, None, &payload, None).unwrap()
         };
+        let sent = answer(7, Some(300));
+        assert!(try_claim(&conn, sent).unwrap());
         let (whole, first, second, other) = (
             answer(7, None),
             answer(7, Some(100)),
@@ -3058,7 +3314,7 @@ mod tests {
             answer(8, None),
         );
         assert_eq!(cancel_waiting_answers(&conn, 7, Some(100)).unwrap(), 1);
-        assert_eq!(cancel_waiting_answers(&conn, 7, None).unwrap(), 1);
+        assert_eq!(cancel_waiting_answers(&conn, 7, None).unwrap(), 2);
         let state = |id: i64| -> String {
             conn.query_row(
                 "SELECT state FROM pending_actions WHERE id = ?1",
@@ -3069,8 +3325,10 @@ mod tests {
         };
         assert_eq!(
             [state(whole), state(first), state(second), state(other)],
-            ["cancelled", "cancelled", "pending", "pending"]
+            ["cancelled", "cancelled", "cancelled", "pending"]
         );
+        // The server may have one that is on its way already.
+        assert_eq!(state(sent), "inflight");
 
         // The clean-up forgets those that gave way, once they are old.
         let left = || -> i64 {
@@ -3078,7 +3336,7 @@ mod tests {
                 .unwrap()
         };
         gc(&conn, now_ms() - KEEP_FINISHED_MS).unwrap();
-        assert_eq!(left(), 4);
+        assert_eq!(left(), 5);
         gc(&conn, now_ms() + 1).unwrap();
         assert_eq!(left(), 2);
     }
@@ -3658,6 +3916,60 @@ mod tests {
         // The calendar's changes never counted.
         queue("cal_put", None);
         assert!(!busy());
+    }
+
+    /// Mail that is only on this device is in its new folder as soon as it is
+    /// moved, and goes with it.
+    #[test]
+    fn mail_moves_into_a_folder_only_on_a_server() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute(
+            "INSERT INTO folders (id, account_id, path) VALUES (2, 1, 'Trips')",
+            [],
+        )
+        .unwrap();
+        let (_, plans) = testutil::seed_message(&conn, "alice@test.dev", "Plans", false);
+        let sides = serde_json::json!({ "srcFolderId": 1, "targetFolderId": 2 });
+        enqueue(&conn, 1, "move", Some(plans), None, &sides, None).unwrap();
+        for (protocol, moving) in [
+            ("imap", vec![plans]),
+            ("jmap", vec![plans]),
+            ("pop3", vec![]),
+        ] {
+            conn.execute("UPDATE accounts SET mail_protocol = ?1", [protocol])
+                .unwrap();
+            assert_eq!(
+                messages_moving_into(&conn, 2).unwrap(),
+                moving,
+                "{protocol}"
+            );
+        }
+    }
+
+    /// The folder of a move is deleted while the server is asked to make it.
+    /// Whatever became of that, the move doesn't wait again.
+    #[test]
+    fn a_move_that_ended_while_it_ran_does_not_wait_again() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let (_, plans) = testutil::seed_message(&conn, "alice@test.dev", "Plans", false);
+        let sides = serde_json::json!({ "srcFolderId": 1, "targetFolderId": 2 });
+        let moved = enqueue(&conn, 1, "move", Some(plans), None, &sides, None).unwrap();
+        let state = || get(&conn, moved).unwrap().unwrap().state;
+        assert!(try_claim(&conn, moved).unwrap());
+        for again in [bump_attempt, defer_offline] {
+            again(&conn, moved, 0, "no answer").unwrap();
+            assert_eq!(state(), "pending");
+            assert!(try_claim(&conn, moved).unwrap());
+        }
+        cancel_for_lost_folder(&conn, plans, moved, 2).unwrap();
+        for again in [bump_attempt, defer_offline] {
+            again(&conn, moved, 0, "no answer").unwrap();
+            assert_eq!(state(), "cancelled");
+        }
+        wait_again(&conn, moved).unwrap();
+        assert_eq!(state(), "cancelled");
     }
 
     /// Mail is leaving a folder tree from the time it is moved, copied or sent

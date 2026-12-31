@@ -7,6 +7,10 @@ import { WindowChrome } from "../window-chrome.slint";
 // shows its start. It stands in a parent that clips, as wide as `view-width`.
 export component LineInput inherits TextInput {
     in property <length> view-width;
+    // The text stays where it is while the field's menu has the keyboard.
+    in property <bool> menu-is-open;
+    // Where the caret is in the text, once it has moved.
+    out property <Point> caret: { x: -1px, y: 0px };
     // An Arabic subject starts at the far end of its line in an English window.
     // The word that an input method is at counts as well. A hidden password is
     // a line of dots, whatever its letters.
@@ -45,7 +49,7 @@ export component LineInput inherits TextInput {
         if root.has-focus {
             root.scrolled = root.showing(caret, root.x);
             root.shows-start = false;
-        } else if root.window-active {
+        } else if root.window-active && !root.menu-is-open {
             // The place stays while the person is in another window, so a click
             // that comes back meets the letter it was aimed at.
             root.shows-start = true;
@@ -57,6 +61,7 @@ export component LineInput inherits TextInput {
     }
 
     cursor-position-changed(cursor) => {
+        root.caret = cursor;
         if root.preedit-text == "" {
             root.behind-caret = root.starts-far ? cursor.x : root.text-width - cursor.x;
             // The caret takes some of the width itself.

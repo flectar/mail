@@ -9,6 +9,7 @@ import { CalendarFiles } from "../calendar-files.slint";
 import { CalendarSubscriptions } from "../calendar-subscriptions.slint";
 import { FloatingActionButton, IconButton, ToolbarIconButton } from "controls.slint";
 import { CalendarDetailsDialog } from "../dialogs/calendar-details-dialog.slint";
+import { CancellationNotice, EventDeletion } from "../event-deletion.slint";
 import { EventReminderChoice } from "../event-reminders.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
@@ -342,10 +343,15 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
             for calendar[index] in root.sources: Rectangle {
                 x: LayoutMetrics.sidebar-inset;
                 width: max(0px, source-scroll.visible-width - self.x - LayoutMetrics.sidebar-scrollbar-gutter);
-                // An account's first calendar carries the account's heading,
-                // and the first subscription one for all of them.
+                // The first calendar of an account, and of everyone who shares
+                // theirs with it, carries the heading of whose they are, and
+                // the first subscription one for all of them.
+                private property <string> whose: calendar.owner-name != "" ? calendar.owner-name
+                    : calendar.account-name != "" ? calendar.account-name : calendar.email;
+                private property <string> address: calendar.owner-name != "" ? calendar.owner-address
+                    : calendar.account-name != "" ? calendar.email : "";
                 private property <length> heading-height: calendar.provider == "subscription" ? SidebarStyle.group-gap + SidebarStyle.group-label-height
-                    : calendar.email == "" || calendar.account-name == "" ? SidebarStyle.row-height
+                    : self.address == "" ? SidebarStyle.row-height
                     : 7px + max(20px, account-name-probe.preferred-height) + max(15px, account-detail-probe.preferred-height);
                 private property <length> row-y: calendar.group-start ? self.heading-height + SidebarStyle.row-gap : 0px;
                 // The last row keeps clear of the system's bar at the screen's end.
@@ -363,8 +369,8 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
                     x: 0px;
                     y: 0px;
                     width: parent.width;
-                    label: UiDirection.person-label(calendar.account-name != "" ? calendar.account-name : calendar.email);
-                    detail: calendar.account-name != "" ? UiDirection.address-label(calendar.email) : "";
+                    label: UiDirection.person-label(parent.whose);
+                    detail: UiDirection.address-label(parent.address);
                     avatar: calendar.initials;
                     avatar-image: calendar.avatar;
                     has-avatar-image: calendar.has-avatar;
@@ -644,6 +650,10 @@ export component FunctionalCalendarView inherits Rectangle {
     private property <string> detail-my-answer: "";
     private property <bool> detail-repeats: false;
     private property <string> detail-recurrence-id: "";
+    // A series whose rule isn't read here. It shows once and is deleted whole.
+    private property <bool> detail-only-whole: root.detail-recurrence != "" && root.detail-recurrence-id == "";
+    // Whether the guests hear of the deletion the question is about.
+    private property <CancellationNotice> detail-notice;
     private property <bool> delete-confirmation-open: false;
     // The event details and the delete confirmation cover the whole view
     // above the navigation. The window dims around it while one is open.
@@ -686,6 +696,7 @@ export component FunctionalCalendarView inherits Rectangle {
         root.detail-kind = "calendar";
         root.detail-title = source.name != "" ? source.name : @tr("Calendar");
         root.detail-subtitle = source.provider == "subscription" ? CalendarSubscriptions.published
+            : source.owner-name != "" ? @tr("Shared by {}", UiDirection.person-label(source.owner-name))
             : UiDirection.person-label(source.account-name != "" ? source.account-name : source.email);
         root.detail-provider = source.provider;
         root.detail-date-time = "";
@@ -1730,7 +1741,10 @@ export component FunctionalCalendarView inherits Rectangle {
             root.detail-open = false;
             root.edit-event(root.detail-event-id, root.detail-repeats ? root.detail-recurrence-id : "");
         }
-        delete-event => { root.delete-confirmation-open = true; }
+        delete-event => {
+            root.detail-notice = EventDeletion.notice(root.detail-event-id, root.detail-repeats ? root.detail-recurrence-id : "");
+            root.delete-confirmation-open = true;
+        }
         answer(response, whole) => {
             root.detail-my-answer = response == "accepted" ? "ACCEPTED" : response == "tentative" ? "TENTATIVE" : "DECLINED";
             root.answer-event(root.detail-event-id, response, whole ? "" : root.detail-recurrence-id);
@@ -1748,13 +1762,15 @@ export component FunctionalCalendarView inherits Rectangle {
         height: parent.height - root.end-cover;
         open <=> root.delete-confirmation-open;
         // One event of a repeating series goes alone, or with all the others.
-        title: root.detail-repeats ? @tr("Delete a repeating event?") : @tr("Delete this event?");
-        description: root.detail-repeats
+        title: root.detail-repeats || root.detail-only-whole ? @tr("Delete a repeating event?") : @tr("Delete this event?");
+        description: (root.detail-repeats
             ? @tr("Delete only this event, or every event in the series?")
             : root.detail-in-shared-calendar ? @tr("This event will be removed from the shared calendar.")
-            : @tr("This event will be removed from your calendar.");
+            : @tr("This event will be removed from your calendar."))
+            + (root.detail-notice == CancellationNotice.no-guests ? "" : "\n" + EventDeletion.words(root.detail-notice));
         detail: @tr("This action cannot be undone.");
-        confirm-label: root.detail-repeats ? @tr("Delete this event") : @tr("Delete event");
+        confirm-label: root.detail-repeats ? @tr("Delete this event")
+            : root.detail-only-whole ? @tr("Delete all events") : @tr("Delete event");
         alternative-label: root.detail-repeats ? @tr("Delete all events") : "";
         cancel-label: @tr("Keep event");
         icon: Icons.trash;

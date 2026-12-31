@@ -13,7 +13,6 @@ import { Icons, PressSurface } from "../look.slint";
 import { PopupMenuSpace } from "popup-menu.slint";
 import { WindowChrome } from "../window-chrome.slint";
 import { CalendarColors } from "../calendar-colors.slint";
-import { CalendarSubscriptions } from "../calendar-subscriptions.slint";
 import { Numbers } from "../numbers.slint";
 
 export global CalendarAgendaNavigation {
@@ -113,7 +112,7 @@ export component CalendarAgendaFilter inherits Rectangle {
                                     Image { visible: filter.checked; x: 3px; y: 3px; width: 12px; height: 12px; source: Icons.check; colorize: CalendarColors.check(parent.border-color); }
                                 }
                                 filter-name := Text { x: 36px; y: filter.account == "" ? max(14px, (52px - self.height) / 2) : 6px; width: parent.width - 44px; height: max(24px, self.preferred-height); text: filter.name; color: AppTheme.heading; font-size: TypeScale.body; overflow: elide; vertical-alignment: center; }
-                                filter-account := Text { x: 36px; y: filter-name.y + filter-name.height - 1px; width: parent.width - 44px; height: max(17px, self.preferred-height); text: filter.account == CalendarSubscriptions.published ? filter.account : UiDirection.address-label(filter.account); color: AppTheme.secondary; font-size: TypeScale.caption; overflow: elide; }
+                                filter-account := Text { x: 36px; y: filter-name.y + filter-name.height - 1px; width: parent.width - 44px; height: max(17px, self.preferred-height); text: filter.account; color: AppTheme.secondary; font-size: TypeScale.caption; overflow: elide; }
                                 filter-keyboard := FocusVisibleScope {
                                     key-pressed(event) => {
                                         if event.text == Key.Return || event.text == Key.Space { root.toggled(filter.id, !filter.checked); return accept; }
@@ -179,9 +178,12 @@ export component CalendarAgenda inherits Rectangle {
     background: TabStripMetrics.layered ? TabStripMetrics.content : AppTheme.surface;
     forward-focus: agenda-keyboard;
 
+    // The list doesn't know yet how high its rows are as the agenda opens or
+    // gets those of another month, so they are counted.
     public function scroll-to-selection() {
+        let height = (root.top-slots + root.rows.length + root.bottom-slots) * root.slot;
         root.keyboard-key = "";
-        root.scroll-y = -min(max(0px, root.anchor * 1px - root.edge-gutter), max(0px, agenda-list.content-height - agenda-list.visible-height));
+        root.scroll-y = -min(max(0px, root.anchor * 1px - root.edge-gutter), max(0px, height - agenda-list.visible-height));
     }
     changed selected-date => { root.scroll-to-selection(); }
     changed period-title => { root.scroll-to-selection(); }

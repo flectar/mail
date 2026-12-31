@@ -6,6 +6,28 @@ use crate::graph::test_server::{MockGraph, Response};
 use crate::models::UpdateEventArgs;
 use serde_json::json;
 
+/// The pull of a calendar, with no one to tell of what it finds.
+async fn sync_calendar(
+    db: &Db,
+    token: &str,
+    account_id: i64,
+    calendar_id: i64,
+    graph_cal_id: &str,
+    pushes: &[PendingPush],
+) -> Result<Pulled> {
+    let bus = EventBus::new();
+    super::sync_calendar(
+        db,
+        &bus,
+        token,
+        account_id,
+        calendar_id,
+        graph_cal_id,
+        pushes,
+    )
+    .await
+}
+
 struct NoCredentials;
 impl CredentialStore for NoCredentials {
     fn store(&self, _: i64, _: Slot, _: &str) -> Result<()> {
@@ -153,7 +175,9 @@ async fn left_after(change: &str) -> Vec<String> {
         push_routed(db, owner, &mock.token, &pushes).await.unwrap()
     };
     assert!(up(pushes(db).await).await.1.is_some());
-    sync_connection(db, &mock.token, 1, 1, &[]).await.unwrap();
+    sync_connection(db, &EventBus::new(), &mock.token, 1, 1, &[])
+        .await
+        .unwrap();
     let mut waiting = pushes(db).await;
     assert_eq!(waiting.len(), 1);
     let change = change.to_owned();
@@ -244,7 +268,9 @@ async fn what_outlook_took_from_a_file_is_not_added_again() {
     .await;
     let pushed = push_routed(db, Owner::Account(1), &mock.token, &pushes(db).await).await;
     assert_eq!(pushed.unwrap(), (true, None));
-    sync_connection(db, &mock.token, 1, 1, &[]).await.unwrap();
+    sync_connection(db, &EventBus::new(), &mock.token, 1, 1, &[])
+        .await
+        .unwrap();
     mock.finish().await;
     let uid: String = db
         .read(|conn| {
@@ -458,7 +484,15 @@ async fn sync_errors_name_neither_the_event_nor_the_calendar_id() {
     // The calendar has no name. First the upload fails, then the pull too.
     let mut errors = Vec::new();
     for pushes in [&pushes[..], &[]] {
-        let synced = sync_connection(&core.calendar_db, &mock.token, 1, 1, pushes).await;
+        let synced = sync_connection(
+            &core.calendar_db,
+            &EventBus::new(),
+            &mock.token,
+            1,
+            1,
+            pushes,
+        )
+        .await;
         errors.push(synced.unwrap().calendar_error.unwrap());
     }
     mock.finish().await;
@@ -2117,7 +2151,7 @@ async fn the_window_moves_on_when_too_little_is_left_ahead() {
         ])
         .await;
         let sync = || async {
-            sync_connection(db, &mock.token, 1, 1, &[])
+            sync_connection(db, &EventBus::new(), &mock.token, 1, 1, &[])
                 .await
                 .unwrap()
                 .new_events
@@ -2198,7 +2232,9 @@ async fn events_that_a_whole_round_does_not_name_go() {
             },
         ])
         .await;
-        sync_connection(db, &mock.token, 1, 1, &[]).await.unwrap();
+        sync_connection(db, &EventBus::new(), &mock.token, 1, 1, &[])
+            .await
+            .unwrap();
         change(
             db,
             "UPDATE calendar_events SET dirty = 1 WHERE caldav_href = 'edited';
@@ -2316,7 +2352,9 @@ async fn an_event_outside_the_window_stays_when_outlook_calls_it_removed() {
             rounds.push(round(vec![], "third"));
         }
         let mut mock = MockGraph::start(rounds).await;
-        sync_connection(db, &mock.token, 1, 1, &[]).await.unwrap();
+        sync_connection(db, &EventBus::new(), &mock.token, 1, 1, &[])
+            .await
+            .unwrap();
         // Series made here, which Outlook names by their own id.
         change(
             db,
@@ -2333,7 +2371,9 @@ async fn an_event_outside_the_window_stays_when_outlook_calls_it_removed() {
         if !known {
             window_left(db, None).await;
         }
-        sync_connection(db, &mock.token, 1, 1, &[]).await.unwrap();
+        sync_connection(db, &EventBus::new(), &mock.token, 1, 1, &[])
+            .await
+            .unwrap();
         let left: Vec<String> = if known {
             [
                 "ahead",
@@ -2370,9 +2410,13 @@ async fn a_new_window_that_fails_keeps_what_the_old_one_brought() {
         round(vec![event_in("new", 8)], "fourth"),
     ])
     .await;
-    sync_connection(db, &mock.token, 1, 1, &[]).await.unwrap();
+    sync_connection(db, &EventBus::new(), &mock.token, 1, 1, &[])
+        .await
+        .unwrap();
     window_left(db, Some(100)).await;
-    let synced = sync_connection(db, &mock.token, 1, 1, &[]).await.unwrap();
+    let synced = sync_connection(db, &EventBus::new(), &mock.token, 1, 1, &[])
+        .await
+        .unwrap();
     assert_eq!(synced.new_events.len(), 1);
     assert!(synced.calendar_error.is_some());
     assert!(matches!(
@@ -2381,7 +2425,9 @@ async fn a_new_window_that_fails_keeps_what_the_old_one_brought() {
     ));
     assert_eq!(held(db).await.0, ["new", "soon"]);
 
-    let synced = sync_connection(db, &mock.token, 1, 1, &[]).await.unwrap();
+    let synced = sync_connection(db, &EventBus::new(), &mock.token, 1, 1, &[])
+        .await
+        .unwrap();
     assert!(synced.stopped.is_none() && synced.calendar_error.is_none());
     assert_eq!(held(db).await, (vec!["new".into()], Some(400)));
     mock.finish().await;
@@ -2487,4 +2533,78 @@ async fn a_color_the_server_never_heard_of_is_not_taken_here() {
         .unwrap()
         .color;
     assert_eq!(color.as_deref(), Some("#123456"));
+}
+
+/// A date changed here of a series that is deleted in Outlook stays on this
+/// device (#2059).
+#[tokio::test]
+async fn a_changed_date_of_a_series_deleted_in_outlook_is_kept() {
+    let (_temp, core) = core().await;
+    let master = local_series(&core.calendar_db).await;
+    let start = core
+        .calendar_db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE calendar_events SET caldav_href = 'master', dirty = 0, edited_fields = 0
+                 WHERE id = ?1",
+                [master],
+            )?;
+            let link = "https://graph.microsoft.com/v1.0/delta/before";
+            repo::caldav::set_sync_state(conn, 1, None, Some(link), 0)?;
+            let start = repo::calendar::sync_row_for(conn, master)?
+                .unwrap()
+                .event
+                .starts_at;
+            let payload = serde_json::to_value(QueuedOccurrence {
+                event_id: master,
+                occurrence: start,
+                change: Some(crate::caldav::task::OccurrenceChange {
+                    summary: Some("Outside".into()),
+                    ..Default::default()
+                }),
+                at: 1,
+                schedule: false,
+            })?;
+            let kind = crate::caldav::task::OCCURRENCE_KIND;
+            repo::actions::enqueue(conn, 1, kind, None, None, &payload, None)?;
+            Ok(start)
+        })
+        .await
+        .unwrap();
+    let gone = json!({"id": "master", "@removed": {"reason": "deleted"}});
+    let mock = MockGraph::start(vec![
+        round(vec![gone], "after"),
+        round(Vec::new(), "renewed"),
+    ])
+    .await;
+    let mut told = core.bus.subscribe();
+    super::sync_calendar(
+        &core.calendar_db,
+        &core.bus,
+        &mock.token,
+        1,
+        1,
+        "calendar-1",
+        &[],
+    )
+    .await
+    .unwrap();
+    let mut deleted = Vec::new();
+    while let Ok(event) = told.try_recv() {
+        if let crate::events::CoreEvent::ChangedSeriesDeleted { event_id, .. } = event {
+            deleted.push(event_id);
+        }
+    }
+    assert_eq!(deleted, [master]);
+    let events = core
+        .calendar_db
+        .read(|conn| {
+            Ok(conn
+                .prepare("SELECT summary, starts_at FROM calendar_events")?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<(String, i64)>>>()?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(events, [("Outside (conflict copy)".to_owned(), start)]);
 }

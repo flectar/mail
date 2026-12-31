@@ -99,6 +99,8 @@ export global Shortcuts {
     in property <[Shortcut]> edit-as-new: [{ keys: @keys(Control + E) }];
     // Thunderbird's key for a message's source (#253).
     in property <[Shortcut]> message-source: [{ keys: @keys(Control + U) }];
+    // It has no key until people give it one.
+    in property <[Shortcut]> open-in-browser: [];
     // Takes back a message just sent, as Edit > Undo does in Apple Mail.
     in property <[Shortcut]> undo: [{ keys: @keys(Control + Z) }];
     // It has no key until people give it one.
@@ -243,6 +245,7 @@ export global Shortcuts {
         if action == "copy-to" { return copy-to; }
         if action == "edit-as-new" { return edit-as-new; }
         if action == "message-source" { return message-source; }
+        if action == "open-in-browser" { return open-in-browser; }
         if action == "undo" { return undo; }
         if action == "send-and-archive" { return send-and-archive; }
         if action == "check-mail" { return check-mail; }
@@ -297,6 +300,7 @@ export global Shortcuts {
         if action == "copy-to" { return @tr("Copy to a folder"); }
         if action == "edit-as-new" { return @tr("Edit a message as new"); }
         if action == "message-source" { return @tr("Show a message's source"); }
+        if action == "open-in-browser" { return @tr("Open in browser"); }
         if action == "undo" { return @tr("Take back a message just sent"); }
         if action == "send-and-archive" { return @tr("Send and archive"); }
         // Its key, Control+Return, stays as it is unless another action gets it.

@@ -445,7 +445,7 @@ fn on_the_internet(host: &Host<&str>) -> bool {
 /// Safe Links, Proofpoint's URL Defense, Trend Micro's and Google's. Their
 /// links all point at the checker, so comparing those with the text would
 /// warn about every link. Anything else comes back as it is.
-fn unwrapped(link: &Url) -> Cow<'_, Url> {
+pub fn unwrapped(link: &Url) -> Cow<'_, Url> {
     let mut url = Cow::Borrowed(link);
     // A checker can wrap another's link, so look a few levels in.
     for _ in 0..3 {

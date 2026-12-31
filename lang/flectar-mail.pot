@@ -311,6 +311,13 @@ msgid ""
 msgstr ""
 
 #: ui/ai.slint
+#: ui/app.slint
+msgid ""
+"The system keyring is locked or can't be used, so the AI server's key can't "
+"be read or saved. Unlock it and try again."
+msgstr ""
+
+#: ui/ai.slint
 msgid "The server didn't answer as expected. It said: {}"
 msgstr ""
 
@@ -372,6 +379,14 @@ msgid "API key, if the server asks for one"
 msgstr ""
 
 #: ui/ai.slint
+#: ui/components/mail-security-fields.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/network.slint
+#: ui/translation.slint
+msgid "Leave blank to keep the current one"
+msgstr ""
+
+#: ui/ai.slint
 #: ui/calendars.slint
 #: ui/components/account-mail-preferences.slint
 #: ui/components/composer-actions.slint
@@ -392,6 +407,12 @@ msgstr ""
 
 #: ui/ai.slint
 msgid "The server is ready."
+msgstr ""
+
+#: ui/ai.slint
+#: ui/app.slint
+#: ui/network.slint
+msgid "Saved."
 msgstr ""
 
 #: ui/ai.slint
@@ -924,6 +945,18 @@ msgctxt "title of a collapsible section in a message"
 msgid "Details"
 msgstr ""
 
+#. The name of a button that shows the quote below a reply.
+#: ui/app.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Quoted text with changes"
+msgstr ""
+
+#. The name of a button that shows the quote below a reply.
+#: ui/app.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Quoted text that isn't in this conversation"
+msgstr ""
+
 #: ui/app.slint
 #: ui/components/email-composer.slint
 #: ui/views/mail-reading-pane.slint
@@ -1048,6 +1081,12 @@ msgstr ""
 
 #: ui/app.slint
 msgid "New mail without sound"
+msgstr ""
+
+#: ui/app.slint
+#: ui/components/sidebar.slint
+#: ui/views/mail-list-pane.slint
+msgid "New email"
 msgstr ""
 
 #: ui/app.slint
@@ -2385,6 +2424,10 @@ msgid "The server kept its default calendar."
 msgstr ""
 
 #: ui/app.slint
+msgid "the server doesn't allow it"
+msgstr ""
+
+#: ui/app.slint
 msgid "Updating download settings…"
 msgstr ""
 
@@ -2771,7 +2814,7 @@ msgid "Calendar update failed: {}"
 msgstr ""
 
 #: ui/app.slint
-msgid "Only events created in Flectar Mail can be deleted."
+msgid "This event can no longer be deleted."
 msgstr ""
 
 #: ui/app.slint
@@ -2945,6 +2988,58 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Event saved in a calendar you've hidden."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"The calendar server kept its version of “{}”. Your change is in a copy "
+"on this device."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"The calendar server kept its version of “{}”, so what you deleted is "
+"back."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"The calendar server kept its version of {0} event. Your change is in a copy "
+"on this device."
+msgid_plural ""
+"The calendar server kept its version of {0} events. Your changes are in "
+"copies on this device."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+msgid ""
+"The calendar server kept its version of {0} event, so what you deleted is "
+"back."
+msgid_plural ""
+"The calendar server kept its version of {0} events, so what you deleted is "
+"back."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+msgid ""
+"“{}” was removed from its calendar on the server. Your change is in a "
+"copy on this device."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"{0} event was removed from its calendar on the server. Your change is in a "
+"copy on this device."
+msgid_plural ""
+"{0} events were removed from their calendars on the server. Your changes are "
+"in copies on this device."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+msgid "{} (conflict copy)"
 msgstr ""
 
 #: ui/app.slint
@@ -3525,6 +3620,10 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Could not unblock: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Flectar Mail couldn't be hidden from screen sharing."
 msgstr ""
 
 #: ui/app.slint
@@ -4390,11 +4489,6 @@ msgid "Allow Flectar Mail to change Gmail settings in your browser."
 msgstr ""
 
 #: ui/app.slint
-#: ui/network.slint
-msgid "Saved."
-msgstr ""
-
-#: ui/app.slint
 msgid "Could not save automatic replies: {}"
 msgstr ""
 
@@ -4729,6 +4823,7 @@ msgstr ""
 #: ui/components/workspace-navigation.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/menu-bar.slint
+#: ui/reader-window.slint
 #: ui/tray.slint
 #: ui/views/onboarding-view.slint
 msgid "Flectar Mail"
@@ -5034,6 +5129,7 @@ msgstr ""
 #: ui/components/agent-access-page.slint
 #: ui/components/email-composer.slint
 #: ui/components/selectable-text.slint
+#: ui/components/text-menu.slint
 #: ui/device-sync.slint
 #: ui/dialogs/oauth-setup-dialog.slint
 #: ui/menu-bar.slint
@@ -5503,6 +5599,13 @@ msgstr ""
 
 #: ui/calendars.slint
 msgid ""
+"The calendars on this account's server, and those other people share with "
+"it. New events go to the default one, and events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+
+#: ui/calendars.slint
+msgid ""
 "The calendars on this account's server. New events go to the default one, "
 "and events only in calendars that don't sync stay on the server."
 msgstr ""
@@ -5755,6 +5858,10 @@ msgid "Sign-in required"
 msgstr ""
 
 #: ui/components/account-calendars.slint
+msgid "Some events are too large for the server to send."
+msgstr ""
+
+#: ui/components/account-calendars.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "Switch to JMAP"
 msgstr ""
@@ -5777,6 +5884,7 @@ msgid "Add CalDAV calendar"
 msgstr ""
 
 #: ui/components/account-calendars.slint
+#: ui/dialogs/calendar-event-dialog.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "Invitations for events you create here are sent from {}."
 msgstr ""
@@ -6972,6 +7080,7 @@ msgstr ""
 
 #: ui/components/calendar-editor-extras.slint
 #: ui/components/sidebar.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Categories"
 msgstr ""
 
@@ -7162,6 +7271,10 @@ msgid ""
 msgstr ""
 
 #: ui/components/calendar.slint
+msgid "Shared by {}"
+msgstr ""
+
+#: ui/components/calendar.slint
 msgid "Read only"
 msgstr ""
 
@@ -7288,11 +7401,11 @@ msgid "Delete this event"
 msgstr ""
 
 #: ui/components/calendar.slint
-msgid "Delete event"
+msgid "Delete all events"
 msgstr ""
 
 #: ui/components/calendar.slint
-msgid "Delete all events"
+msgid "Delete event"
 msgstr ""
 
 #: ui/components/calendar.slint
@@ -7804,6 +7917,25 @@ msgid "Find and replace…"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+#: ui/components/zoom-controls.slint
+#: ui/menu-bar.slint
+#: ui/shortcuts.slint
+msgid "Zoom in"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+#: ui/components/zoom-controls.slint
+#: ui/menu-bar.slint
+#: ui/shortcuts.slint
+msgid "Zoom out"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+#: ui/components/zoom-controls.slint
+msgid "Reset zoom ({}%)"
+msgstr ""
+
+#: ui/components/composer-actions.slint
 msgid "Request a read receipt"
 msgstr ""
 
@@ -8236,11 +8368,13 @@ msgid "Alt text…"
 msgstr ""
 
 #: ui/components/email-composer.slint
+#: ui/components/text-menu.slint
 #: ui/menu-bar.slint
 msgid "Cut"
 msgstr ""
 
 #: ui/components/email-composer.slint
+#: ui/components/text-menu.slint
 #: ui/menu-bar.slint
 msgid "Paste"
 msgstr ""
@@ -8252,6 +8386,7 @@ msgstr ""
 
 #: ui/components/email-composer.slint
 #: ui/components/selectable-text.slint
+#: ui/components/text-menu.slint
 #: ui/menu-bar.slint
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
@@ -8267,10 +8402,12 @@ msgid "No dictionaries installed"
 msgstr ""
 
 #: ui/components/email-composer.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Hide the quoted message"
 msgstr ""
 
 #: ui/components/email-composer.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Show the quoted message"
 msgstr ""
 
@@ -9018,11 +9155,6 @@ msgid "SMTP password"
 msgstr ""
 
 #: ui/components/mail-security-fields.slint
-#: ui/dialogs/settings-dialog.slint
-msgid "Leave blank to keep the current one"
-msgstr ""
-
-#: ui/components/mail-security-fields.slint
 msgid "Leave blank to use the account's"
 msgstr ""
 
@@ -9721,6 +9853,13 @@ msgid ""
 "device."
 msgstr ""
 
+#. Stands in a list with Always, If not empty and Under More.
+#: ui/components/settings-components.slint
+#: ui/components/sidebar-controls.slint
+msgctxt "when the sidebar shows a mailbox"
+msgid "Never"
+msgstr ""
+
 #: ui/components/settings-components.slint
 #: ui/components/sidebar-controls.slint
 #: ui/dialogs/settings-dialog.slint
@@ -9903,11 +10042,6 @@ msgstr ""
 
 #: ui/components/sidebar.slint
 msgid "Hide until the next version"
-msgstr ""
-
-#: ui/components/sidebar.slint
-#: ui/views/mail-list-pane.slint
-msgid "New email"
 msgstr ""
 
 #: ui/components/sidebar.slint
@@ -10296,23 +10430,7 @@ msgid "Close tabs to the right"
 msgstr ""
 
 #: ui/components/zoom-controls.slint
-#: ui/menu-bar.slint
-#: ui/shortcuts.slint
-msgid "Zoom out"
-msgstr ""
-
-#: ui/components/zoom-controls.slint
-msgid "Reset zoom ({}%)"
-msgstr ""
-
-#: ui/components/zoom-controls.slint
 msgid "Zoom percentage"
-msgstr ""
-
-#: ui/components/zoom-controls.slint
-#: ui/menu-bar.slint
-#: ui/shortcuts.slint
-msgid "Zoom in"
 msgstr ""
 
 #: ui/components/zoom-controls.slint
@@ -11225,6 +11343,16 @@ msgstr ""
 msgid ""
 "Sync is paused for this calendar. Changes wait until you turn it back on in "
 "Settings."
+msgstr ""
+
+#: ui/dialogs/calendar-event-dialog.slint
+msgid "The calendars of {} are read-only, so new events can't be saved to them."
+msgstr ""
+
+#: ui/dialogs/calendar-event-dialog.slint
+msgid ""
+"The calendars of these accounts are read-only, so new events can't be saved "
+"to them:"
 msgstr ""
 
 #: ui/dialogs/calendar-event-dialog.slint
@@ -12943,6 +13071,22 @@ msgid "After 5 seconds"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Open the next message"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Open the previous message"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Open the next unread message"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Go back to the list"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 #: ui/shortcuts.slint
 msgid "Mark as read or unread"
 msgstr ""
@@ -13274,6 +13418,10 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Show the Categories section"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Include Spam and Trash in account unread counts"
 msgstr ""
 
@@ -13304,6 +13452,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Mark messages as read"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "After deleting or archiving"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -13491,6 +13643,16 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Download location"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Hide from screen sharing"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Keeps Flectar Mail out of screenshots, recordings and remote control too. "
+"Your system doesn't guarantee this."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -13789,6 +13951,10 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Hiding it changes only the sidebar. Mail stays in its categories."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid ""
 "This changes the total beside a collapsed account. Each folder keeps its own "
 "count."
@@ -13834,6 +14000,12 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
+"What shows when the message you're reading leaves the list, also when you "
+"move it, snooze it or mark it as spam."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
 "How messages show when you open them. Each one can switch to plain text or "
 "back in its menu."
 msgstr ""
@@ -13874,8 +14046,9 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
-"Includes sender icons and tracking pixels. When off, images load "
-"automatically only in mail from your allowed senders."
+"Leaves out mail in Spam and from blocked senders. Includes sender icons and "
+"tracking pixels. When off, images load automatically only in mail from your "
+"allowed senders."
 msgstr ""
 
 #. "utm_source" is part of web addresses; it stays as it is.
@@ -14075,6 +14248,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Remove from Windows"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Privacy"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -15065,10 +15242,6 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Meet the people who have contributed on GitHub"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Privacy"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -16145,6 +16318,21 @@ msgstr ""
 msgid "Pick date and time"
 msgstr ""
 
+#. Asked before a meeting is deleted. "Its" and "it" are the meeting.
+#: ui/event-deletion.slint
+msgid "Its guests will be told that it's cancelled."
+msgstr ""
+
+#. Asked before a meeting is deleted. Nobody tells its guests.
+#: ui/event-deletion.slint
+msgid "Its guests won't be told that it's cancelled."
+msgstr ""
+
+#. Asked before a meeting is deleted. Only its server knows.
+#: ui/event-deletion.slint
+msgid "Its guests may be told that it's cancelled."
+msgstr ""
+
 #: ui/event-reminders.slint
 msgid "At the time of the event"
 msgstr ""
@@ -16820,6 +17008,12 @@ msgid "Copy to…"
 msgstr ""
 
 #: ui/menu-bar.slint
+#: ui/shortcuts.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Open in browser"
+msgstr ""
+
+#: ui/menu-bar.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Show message source"
 msgstr ""
@@ -16950,8 +17144,8 @@ msgstr ""
 
 #: ui/network.slint
 msgid ""
-"The password can't be saved, as the system's password storage isn't "
-"available."
+"The system keyring is locked or can't be used, so the proxy's password can't "
+"be read or saved. Unlock it and try again."
 msgstr ""
 
 #: ui/network.slint
@@ -17366,6 +17560,12 @@ msgstr ""
 
 #: ui/translation.slint
 msgid "Parts of this message weren't translated."
+msgstr ""
+
+#: ui/translation.slint
+msgid ""
+"The system keyring is locked or can't be used, so the translation service's "
+"key can't be read or saved. Unlock it and try again."
 msgstr ""
 
 #: ui/translation.slint
@@ -18453,6 +18653,11 @@ msgstr ""
 msgid "No mail on this device matches."
 msgstr ""
 
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Find mail from this sender"
+msgstr ""
+
 #: ui/views/mail-reading-pane.slint
 msgid "Rendering message…"
 msgstr ""
@@ -18556,10 +18761,6 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Print message"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "Open in browser"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint

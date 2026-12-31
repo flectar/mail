@@ -5,6 +5,7 @@ import { TypeScale } from "../typography.slint";
 import { ComposerToolbar, LinkEditor } from "composer-actions.slint";
 import { LeftToRight, LeftToRightInput } from "left-to-right.slint";
 import { NumberKeys } from "number-keys.slint";
+import { TextMenu } from "text-menu.slint";
 import { TextPressArea } from "text-press-area.slint";
 
 // The same rich document and cosmic-text surface as the mail composer.
@@ -83,6 +84,11 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
     // its first line, at the side where the text starts.
     private property <length> input-caret-x: CalendarDescription.caret-x * 1px;
     private property <length> input-caret-y;
+    // The text keeps its sides in every language, and Rust gives the places on
+    // it from its left edge. This one counts from where the interface starts.
+    pure function on-text(x: length) -> length {
+        return UiDirection.right-to-left ? scroll.content-width - x : x;
+    }
     private property <color> ink: AppTheme.heading;
     private property <bool> link-open: CalendarDescription.link-editor-open;
     spacing: 4px;
@@ -153,7 +159,7 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
     Rectangle {
         height: 210px;
         border-width: 1px;
-        border-color: input.has-focus ? AppTheme.focus-ring : AppTheme.input-border;
+        border-color: input.has-focus || text-menu.is-open ? AppTheme.focus-ring : AppTheme.input-border;
         border-radius: LayoutMetrics.corner-radius;
         background: AppTheme.input-bg;
         clip: true;
@@ -240,6 +246,7 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
                     CalendarDescription.pasting = (event.modifiers.control && !event.modifiers.alt)
                         || event.modifiers.meta || event.text == Key.Insert;
                     if self.preedit-text != "" { return reject; }
+                    if text-menu.takes-key(event) { return accept; }
                     if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "b" { root.format("bold"); return accept; }
                     if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "i" { root.format("italic"); return accept; }
                     if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "u" { root.format("underline"); return accept; }
@@ -264,6 +271,21 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
                     width: 1px; height: CalendarDescription.caret-height * 1px; background: AppTheme.heading;
                 }
             }
+            text-menu := TextMenu {
+                width: scroll.content-width;
+                height: input.height;
+                has-text: CalendarDescription.text != "";
+                has-selection: input.has-selection;
+                line-height: CalendarDescription.caret-height * 1px;
+                cursor: { x: root.on-text(CalendarDescription.caret-x * 1px), y: CalendarDescription.caret-y * 1px };
+                view-top: -scroll.content-y;
+                view-height: scroll.visible-height;
+                take-focus => { input.focus(); }
+                cut => { input.cut(); }
+                copy => { input.copy(); }
+                paste => { input.paste(); }
+                select-all => { input.select-all(); }
+            }
             TextPressArea {
                 width: scroll.content-width;
                 height: max(scroll.visible-height,CalendarDescription.content-height * 1px);
@@ -274,6 +296,18 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
                     input.focus();
                 }
                 take-focus => { input.focus(); }
+                menu-requested(at) => {
+                    // The text goes on to show what is selected when the focus leaves, and the
+                    // field lets go of it. The text scrolls to its cursor as the field is told
+                    // of that, and goes back to where it was.
+                    if input.anchor-position-byte-offset != CalendarDescription.anchor
+                        || input.cursor-position-byte-offset != CalendarDescription.cursor {
+                        let view = scroll.content-y;
+                        input.set-selection-offsets(CalendarDescription.anchor,CalendarDescription.cursor);
+                        scroll.content-y = view;
+                    }
+                    text-menu.open({ x: root.on-text(at.x), y: at.y });
+                }
                 pointed(kind,at,event) => {
                     CalendarDescription.pointer(at.x / 1px,at.y / 1px,kind,event.modifiers.shift,event.touch-finger-id != 0);
                     // Placing the cursor would scroll back to it.

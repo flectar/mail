@@ -3,6 +3,7 @@ import { ControlMetrics, LayoutMetrics, MenuMetrics } from "../design-system.sli
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { FocusRing, PopoverSurface, SelectFace, SelectOptionFace, SystemMenu } from "../look.slint";
 import { PopupMenuSpace } from "popup-menu.slint";
+import { TouchFeedback } from "../touch-feedback.slint";
 import { TypeScale } from "../typography.slint";
 
 // Chooses one value from a list: a field showing the chosen value with a
@@ -70,7 +71,10 @@ export component Select inherits Rectangle {
     accessible-expandable: true;
     accessible-expanded: root.open;
     accessible-value: root.current-value;
-    accessible-action-expand => { root.open-list(root.current-index); }
+    // Asked for to close the open list as well.
+    accessible-action-expand => {
+        if list-popup.is-open { list-popup.close(); } else { root.open-list(root.current-index); }
+    }
     accessible-action-default => { root.open-list(root.current-index); }
 
     // Opens the list on the chosen value.
@@ -161,12 +165,15 @@ export component Select inherits Rectangle {
                 // pointer can go on to a value and choose it by letting go.
                 // The cursor stays in the text it is in, as at a button of
                 // the system's with such a list.
-                if system.system-menus && event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                if system.system-menus && TouchFeedback.opens-at-press(event) {
                     root.open-list(root.current-index);
                 }
             }
             clicked => {
                 if system.system-menus {
+                    if !TouchFeedback.opened-at-press {
+                        root.open-list(root.current-index);
+                    }
                     return;
                 }
                 trigger.focus();

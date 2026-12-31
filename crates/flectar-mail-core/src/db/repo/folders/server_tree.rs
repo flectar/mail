@@ -2,7 +2,7 @@
 //! between two displayed names can also occur in a single name. Never use
 //! that text to decide which mailboxes (or their mail) to remove.
 
-use super::{Folder, TreeMessage};
+use super::Folder;
 use crate::db::repo;
 use crate::error::{CoreError, Result};
 use crate::models::MailProtocol;
@@ -147,7 +147,8 @@ impl ServerTree {
     /// A sync can finish while a deletion is in flight. Work from the
     /// confirmed IDs, never a new subtree or a reused local path. Both
     /// steps of cleanup run in one transaction with the message deletes.
-    pub(crate) fn prepare_removal(&mut self, conn: &Connection) -> Result<Vec<TreeMessage>> {
+    /// Returns the folders whose mail goes.
+    pub(crate) fn prepare_removal(&mut self, conn: &Connection) -> Result<Vec<i64>> {
         if repo::accounts::protocol(conn, self.account)? != Some(self.protocol) {
             self.members.clear();
             return Ok(Vec::new());
@@ -183,7 +184,6 @@ impl ServerTree {
         }
         let mut forget = HashSet::new();
         let mut remove = HashSet::new();
-        let mut messages = Vec::new();
         for member in &self.members {
             let Some(folder) = current.get(&member.id) else {
                 // Already gone or detached by sync. Let the usual account
@@ -199,7 +199,6 @@ impl ServerTree {
                 folder.jmap_id.as_ref() == Some(&member.remote)
             };
             if same {
-                messages.extend(super::messages_in(conn, member.id)?);
                 remove.insert(member.id);
                 forget.insert(member.path.as_str());
                 forget.insert(folder.path.as_str());
@@ -211,7 +210,7 @@ impl ServerTree {
         }
         super::forget_paths(conn, self.account, |path| forget.contains(path))?;
         self.members.retain(|member| remove.contains(&member.id));
-        Ok(messages)
+        Ok(self.members.iter().map(|member| member.id).collect())
     }
 
     pub(crate) fn remove(&self, conn: &Connection) -> Result<()> {

@@ -161,6 +161,12 @@ pub trait CredentialStore: Send + Sync {
     /// each call without asking. Never waits for a prompt that is open.
     fn ask_again(&self) {}
 
+    /// Whether a call can bring back a prompt the user dismissed even without
+    /// [`Self::ask_again`], so that nothing may call again and again by itself.
+    fn repeats_prompts(&self) -> bool {
+        false
+    }
+
     /// Verify that this backend can complete a write/read/delete cycle before
     /// an external OAuth grant or a remote account check begins.
     fn check_available(&self) -> Result<()> {
@@ -340,6 +346,8 @@ mod tests {
         // is checked for new mail.
         let _ = core.get_attachment(1).await;
         let _ = core.check_folder(1).await;
+        // Settings lists the languages of the translation service.
+        let _ = core.translation_targets().await;
         assert_eq!(asked(), 0);
 
         let _ = core.sync_accounts(None).await;
@@ -352,6 +360,8 @@ mod tests {
         assert_eq!(asked(), 1, "a send");
         let _ = check_available_async(memory.clone()).await;
         assert_eq!(asked(), 1, "a sign-in");
+        let _ = core.check_translation_service().await;
+        assert_eq!(asked(), 1, "a translation service that is saved");
         core.ask_for_credentials_again();
         assert_eq!(asked(), 1, "an attachment the user opened");
     }

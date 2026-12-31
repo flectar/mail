@@ -100,6 +100,8 @@ fn refresh() {
         // text size may have changed as well.
         #[cfg(mobile)]
         crate::text_size::refresh(&app);
+        #[cfg(mobile)]
+        crate::touch_feedback::refresh(&app);
     }
 }
 

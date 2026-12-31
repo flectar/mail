@@ -142,7 +142,7 @@ pub async fn sync_connection(
                     continue;
                 }
                 Ok(Said::Here(state)) => {
-                    sync_calendar(db, t, account_id, &cal, principal.as_deref(), state).await
+                    sync_calendar(db, bus, t, account_id, &cal, principal.as_deref(), state).await
                 }
                 Err(error) => Err(error),
             };
@@ -175,6 +175,7 @@ pub async fn sync_connection(
 /// server said of the calendar in this cycle, if anything.
 async fn sync_calendar(
     db: &Db,
+    bus: &EventBus,
     t: &dyn Transport,
     account_id: i64,
     calendar: &Calendar,
@@ -383,15 +384,18 @@ async fn sync_calendar(
 
     if !removed.is_empty() {
         changed_any = true;
-        db.write(move |conn| {
-            let tx = conn.transaction()?;
-            for href in &removed {
-                repo::calendar::delete_by_href(&tx, calendar_id, href)?;
-            }
-            tx.commit()?;
-            Ok(())
-        })
-        .await?;
+        let deleted = db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let mut deleted = Vec::new();
+                for href in &removed {
+                    deleted.extend(repo::calendar::delete_by_href(&tx, calendar_id, href)?);
+                }
+                tx.commit()?;
+                Ok(deleted)
+            })
+            .await?;
+        super::gone_dates::tell_deleted(bus, deleted);
     }
 
     let synced_at = now_ms();
@@ -554,6 +558,13 @@ END:VCALENDAR</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:
         assert!(sync_account(&db, &bus, &t, 1, "me@test.dev").await.unwrap());
         let calendar = calendar_10(&db).await;
         assert!(!calendar.read_only && !calendar.shared_in);
+        assert!(!calendar.keeps_events);
+        // To add and change events, and no more.
+        let adds = ["read", "bind", "write-content"];
+        let t = MockTransport::new(vec![rights(&adds, "/principals/me/")]);
+        assert!(sync_account(&db, &bus, &t, 1, "me@test.dev").await.unwrap());
+        let calendar = calendar_10(&db).await;
+        assert!(!calendar.read_only && calendar.keeps_events);
         // What the server doesn't say stays as it was.
         db.write(|c| {
             c.execute("UPDATE calendars SET read_only = 1 WHERE id = 10", [])?;
@@ -563,7 +574,8 @@ END:VCALENDAR</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:
         .unwrap();
         let t = MockTransport::new(vec![ms207(CTAG_1)]);
         assert!(!sync_account(&db, &bus, &t, 1, "me@test.dev").await.unwrap());
-        assert!(calendar_10(&db).await.read_only);
+        let calendar = calendar_10(&db).await;
+        assert!(calendar.read_only && calendar.keeps_events);
     }
 
     #[tokio::test]

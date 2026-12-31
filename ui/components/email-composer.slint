@@ -16,16 +16,88 @@ import { UnsavedChanges, UnsavedForm } from "../unsaved-changes.slint";
 import { TypeScale } from "../typography.slint";
 import { MenuCommands } from "../shortcuts.slint";
 import { SendAndArchive } from "../send-and-archive.slint";
+import { ComposeZoom } from "../compose-zoom.slint";
 import { GoogleTranslateBadge } from "../translation.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { IconButton } from "controls.slint";
+import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings, UiDirection } from "../design-system.slint";
 import { LeftToRight, LeftToRightInput } from "left-to-right.slint";
 import { NumberKeys } from "number-keys.slint";
 import { PopupMenu, PopupMenuEntry, PopupMenuSpace } from "popup-menu.slint";
 import { TextPressArea } from "text-press-area.slint";
-import { Icons } from "../look.slint";
+import { FocusRing, IconButtonFace, Icons } from "../look.slint";
 
+
+// A row over the original of a reply or a forward: an icon and a name, which a
+// click, Enter and Space activate. It reaches 6 px past both at each end.
+component QuoteRow inherits FocusVisibleScope {
+    in property <string> name;
+    in property <image> icon;
+    in property <color> icon-color;
+    in property <color> name-color;
+    out property <bool> has-hover: touch.has-hover;
+    callback activated();
+    callback other-key(key: string) -> EventResult;
+
+    // A click leaves the cursor in the text.
+    focus-on-click: false;
+    focus-on-tab-navigation: true;
+    accessible-role: button;
+    accessible-label: root.name;
+    accessible-action-default => { root.activated(); }
+    other-key(key) => { reject }
+
+    key-pressed(event) => {
+        if event.text == Key.Return || event.text == Key.Space {
+            root.activated();
+            return accept;
+        }
+        root.other-key(event.text)
+    }
+
+    touch := TouchArea {
+        mouse-cursor: ControlMetrics.press-cursor;
+        clicked => { root.activated(); }
+    }
+
+    // Shows the focus as the buttons with an icon do.
+    IconButtonFace {
+        width: parent.width;
+        height: parent.height;
+        border-radius: LayoutMetrics.corner-radius;
+        ghost: true;
+        fill: transparent;
+        enabled: true;
+        focus-visible: root.focus-visible;
+    }
+    if root.focus-visible && !ControlMetrics.faces-draw-focus : FocusRing {
+        around-width: parent.width;
+        around-height: parent.height;
+        radius: LayoutMetrics.corner-radius;
+    }
+
+    Image {
+        x: 6px;
+        y: (parent.height - 16px) / 2;
+        width: 16px;
+        height: 16px;
+        source: root.icon;
+        colorize: root.icon-color;
+    }
+
+    Text {
+        x: 28px;
+        width: parent.width - 34px;
+        height: parent.height;
+        text: root.name;
+        color: root.name-color;
+        font-size: TypeScale.body;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+}
 
 // cosmic-text owns visible layout, selection, hit-testing, and caret geometry.
 // The transparent TextInput only preserves Slint's native IME and clipboard
@@ -97,6 +169,8 @@ export component EmailComposer inherits Rectangle {
     // Another number for each text.
     in property <int> text-revision: 0;
     in property <float> view-shift: 0;
+    in-out property <string> view-keeps;
+    in property <float> view-top;
     in property <[ComposeEditorTile]> editor-tiles: [];
     in property <float> editor-content-height: 18;
     in property <float> editor-caret-x: 0;
@@ -128,7 +202,6 @@ export component EmailComposer inherits Rectangle {
     in property <string> active-image-size: "";
     in property <string> active-image-alt: "";
     in property <int> active-image-width: 0;
-    in property <int> active-image-shown-width: 0;
     // Whether the selection is one layout block, kept in the layout it was pasted with.
     in property <bool> active-layout: false;
     in property <bool> can-pop-out: false;
@@ -374,7 +447,7 @@ export component EmailComposer inherits Rectangle {
     // The keys for Send, and for Send and archive, from wherever the focus is in the message.
     // The window it is in asks before a field or a button gets a key. Menus are outside of it
     // and keep their keys. In a signature, Send's key saves it. `control` is Command on a Mac.
-    public function takes-send-key(event: KeyEvent) -> bool {
+    function takes-send-key(event: KeyEvent) -> bool {
         // Before Send, as people chose this key.
         let archives = !root.signature-mode && SendAndArchive.is-asked-by(event);
         if !archives && (!event.modifiers.control || event.modifiers.meta || event.text != Key.Return) {
@@ -409,6 +482,17 @@ export component EmailComposer inherits Rectangle {
             root.submit(true);
         }
         true
+    }
+
+    // The same for the keys that zoom the text, but not under a form or a question.
+    public function takes-key(event: KeyEvent) -> bool {
+        if root.takes-send-key(event) {
+            return true;
+        }
+        if root.asks || root.covered || body-input.preedit-text != "" {
+            return false;
+        }
+        ComposeZoom.takes-key(event)
     }
 
     // What is still being typed in To, Cc or Bcc counts as typed, as when the field loses the
@@ -451,7 +535,11 @@ export component EmailComposer inherits Rectangle {
     // takes only that.
     function copy-formatted(cut: bool) {
         if (root.copy-requested(cut, root.body, body-input.anchor-position-byte-offset, body-input.cursor-position_byte_offset)) {
-            body-input.set-selection-offsets(root.selection-start, root.selection-end);
+            // The message scrolls to its cursor each time the field is told of that,
+            // and a copy leaves it where it was.
+            if (cut) {
+                body-input.set-selection-offsets(root.selection-start, root.selection-end);
+            }
         } else if (cut) {
             body-input.cut();
         } else {
@@ -675,7 +763,12 @@ export component EmailComposer inherits Rectangle {
     changed cursor-moves => {
         let view = body-scroll.content-y;
         body-input.set-selection-offsets(root.selection-start, root.selection-end);
-        if (root.view-stays) {
+        if (root.view-keeps != "") {
+            root.kept-view = min(0px, max(
+                body-scroll.visible-height - body-scroll.content-height,
+                -root.view-top * 1px - (root.view-keeps == "original" ? root.quote-top : 14px)));
+            root.views-kept += 1;
+        } else if (root.view-stays) {
             // What is on the screen stays there, also as text above it changes.
             let before = (root.editor-caret-y - root.view-shift) * 1px + view;
             let seen = before >= 0px && before < body-scroll.visible-height;
@@ -689,6 +782,7 @@ export component EmailComposer inherits Rectangle {
     // app may have heard of that place meanwhile, and `editor-scroll-y` is as it was.
     changed views-kept => {
         body-scroll.content-y = root.kept-view;
+        root.view-keeps = "";
         root.editor-layout-changed();
     }
 
@@ -715,6 +809,14 @@ export component EmailComposer inherits Rectangle {
                 0px,
             );
         }
+    }
+
+    function scroll-body(way: length) {
+        body-scroll.content-y = clamp(
+            body-scroll.content-y - way,
+            body-scroll.visible-height - body-scroll.content-height,
+            0px,
+        );
     }
 
     private property <bool> focus-waits;
@@ -789,6 +891,8 @@ export component EmailComposer inherits Rectangle {
         }
     }
     changed editor-width => { root.editor-layout-changed(); }
+    private property <float> zoom: ComposeZoom.factor;
+    changed zoom => { root.editor-layout-changed(); }
     // How high the view was before it changed. The first layout calls no `changed`.
     private property <length> last-view-height: -1px;
     Timer {
@@ -1211,7 +1315,7 @@ export component EmailComposer inherits Rectangle {
                     horizontal-alignment: root.active-align == "center" ? center
                         : (root.active-align == "right" || root.auto-align-right) != UiDirection.right-to-left ? right : left;
                     color: root.muted-color;
-                    font-size: TypeScale.body-large;
+                    font-size: TypeScale.body-large * root.zoom;
                     wrap: word-wrap;
                 }
 
@@ -1254,7 +1358,7 @@ export component EmailComposer inherits Rectangle {
                     // Unseen, but Android's cursor handles take its color.
                     selection-background-color: AppTheme.text-selection.with-alpha(0);
                     selection-foreground-color: transparent;
-                    font-size: TypeScale.body-large;
+                    font-size: TypeScale.body-large * root.zoom;
                     text-cursor-width: 0px;
                     single-line: false;
                     enabled: !root.sending;
@@ -1566,8 +1670,16 @@ export component EmailComposer inherits Rectangle {
                             root.editor-menu-keys = false;
                             root.editor-menu-position = at;
                             root.editor-menu-requested(at.x / 1px, at.y / 1px);
-                            // A right click on an image selects it.
-                            body-input.set-selection-offsets(root.selection-start, root.selection-end);
+                            // A right click on an image selects it. Any other one leaves the
+                            // cursor alone, but the field let go of what is selected when its
+                            // focus left. The message scrolls to its cursor as the field is
+                            // told of that, and goes back to where it was.
+                            if (body-input.anchor-position-byte-offset != root.selection-start
+                                || body-input.cursor-position-byte-offset != root.selection-end) {
+                                let view = body-scroll.content-y;
+                                body-input.set-selection-offsets(root.selection-start, root.selection-end);
+                                body-scroll.content-y = view;
+                            }
                         }
                         pointed(kind, at, event) => {
                             root.editor-pointer-event(
@@ -1607,35 +1719,29 @@ export component EmailComposer inherits Rectangle {
                     width: root.editor-width;
                     height: 32px;
 
-                    quote-toggle := TouchArea {
-                        width: parent.width - 80px;
-                        mouse-cursor: ControlMetrics.press-cursor;
-                        clicked => { root.quote-expanded = !root.quote-expanded; }
-                    }
-
-                    Image {
-                        x: 0px;
-                        y: (parent.height - 16px) / 2;
-                        width: 16px;
-                        height: 16px;
-                        source: root.quote-expanded
-                            ? Icons.chevron-down
-                            : Icons.chevron-right;
-                        colorize: root.secondary-color;
-                    }
-
-                    Text {
-                        x: 22px;
-                        width: parent.width - 102px;
-                        height: parent.height;
-                        text: root.quote == "forward" ? @tr("Forwarded message") : @tr("Quoted text");
-                        color: quote-toggle.has-hover ? root.body-color : root.secondary-color;
-                        font-size: TypeScale.body;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        accessible-role: button;
-                        accessible-label: root.quote-expanded ? @tr("Hide the quoted message") : @tr("Show the quoted message");
-                        accessible-action-default => { root.quote-expanded = !root.quote-expanded; }
+                    QuoteRow {
+                        x: -6px;
+                        width: parent.width - 74px;
+                        name: root.quote == "forward" ? @tr("Forwarded message") : @tr("Quoted text");
+                        icon: root.quote-expanded ? Icons.chevron-down : Icons.chevron-right;
+                        icon-color: root.secondary-color;
+                        name-color: self.has-hover ? root.body-color : root.secondary-color;
+                        // Not every system tells a screen reader the state, so the
+                        // description says it too.
+                        accessible-expandable: true;
+                        accessible-expanded: root.quote-expanded;
+                        accessible-description: root.quote-expanded ? @tr("Hide the quoted message") : @tr("Show the quoted message");
+                        accessible-action-expand => { self.activated(); }
+                        activated => { root.quote-expanded = !root.quote-expanded; }
+                        // The quoted text takes no focus, so these keys
+                        // scroll through it from here.
+                        other-key(key) => {
+                            if key == Key.DownArrow { root.scroll-body(40px); return accept; }
+                            if key == Key.UpArrow { root.scroll-body(-40px); return accept; }
+                            if key == Key.PageDown { root.scroll-body(body-scroll.visible-height * 0.85); return accept; }
+                            if key == Key.PageUp { root.scroll-body(-body-scroll.visible-height * 0.85); return accept; }
+                            reject
+                        }
                     }
 
                     // Its text can only be edited once it is here.
@@ -1676,33 +1782,19 @@ export component EmailComposer inherits Rectangle {
                     width: root.editor-width;
                     height: 32px;
 
-                    restore-touch := TouchArea {
-                        width: parent.width;
-                        mouse-cursor: ControlMetrics.press-cursor;
-                        clicked => { root.restore-quote(); }
-                    }
-
-                    Image {
-                        x: 0px;
-                        y: (parent.height - 16px) / 2;
-                        width: 16px;
-                        height: 16px;
-                        source: Icons.undo;
-                        colorize: restore-touch.has-hover ? root.body-color : root.secondary-color;
-                    }
-
-                    Text {
-                        x: 22px;
-                        width: parent.width - 22px;
-                        height: parent.height;
-                        text: root.quote-left-out == "forward" ? @tr("Add the forwarded message back") : @tr("Add the quoted text back");
-                        color: restore-touch.has-hover ? root.body-color : root.secondary-color;
-                        font-size: TypeScale.body;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        accessible-role: button;
-                        accessible-label: self.text;
-                        accessible-action-default => { root.restore-quote(); }
+                    QuoteRow {
+                        x: -6px;
+                        width: parent.width + 12px;
+                        name: root.quote-left-out == "forward" ? @tr("Add the forwarded message back") : @tr("Add the quoted text back");
+                        icon: Icons.undo;
+                        icon-color: self.name-color;
+                        name-color: self.has-hover ? root.body-color : root.secondary-color;
+                        // The row goes away with its focus.
+                        activated => {
+                            let focused = self.has-focus;
+                            root.restore-quote();
+                            if focused { root.leave-tool(); }
+                        }
                     }
                 }
 
@@ -1754,7 +1846,6 @@ export component EmailComposer inherits Rectangle {
                     y: 14px + root.editor-object-y * 1px;
                     image-width: root.editor-object-width * 1px;
                     image-height: root.editor-object-height * 1px;
-                    shown-css-width: root.active-image-shown-width;
                     natural-width: root.active-image-width;
                     room: root.editor-width - root.editor-object-x * 1px;
                     accent-color: root.accent-color;

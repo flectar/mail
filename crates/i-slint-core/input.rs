@@ -1463,6 +1463,13 @@ impl ClickState {
         self.click_count_time_stamp.replace(None);
     }
 
+    /// How long ago the last press was counted, unless that was cancelled.
+    pub(crate) fn time_since_press(&self, ctx: &crate::SlintContext) -> Duration {
+        self.click_count_time_stamp.get().map_or(Duration::ZERO, |time_stamp| {
+            crate::animations::Instant::now(ctx).duration_since(time_stamp)
+        })
+    }
+
     /// Check if the click is repeated.
     /// Takes the context rather than just the interval: the timestamps it compares have to
     /// come from the same clock, which only the context can name.
@@ -1577,7 +1584,7 @@ pub struct MouseInputState {
 
 impl MouseInputState {
     /// Return the item in the top of the stack
-    fn top_item(&self) -> Option<ItemRc> {
+    pub(crate) fn top_item(&self) -> Option<ItemRc> {
         self.item_stack.last().and_then(|x| x.0.upgrade())
     }
 

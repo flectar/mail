@@ -310,6 +310,8 @@ struct Download {
     preview: Option<i32>,
     downloads: Rc<Downloads>,
     key: (usize, i64),
+    /// The file stays until it is saved, however long the dialog is open.
+    _held: flectar_mail_core::attachment_cache::AttachmentHold,
 }
 
 impl Download {
@@ -417,6 +419,7 @@ fn download(
     let id = file.id;
     let source = Arc::clone(&core);
     let download = Rc::new(Download {
+        _held: core.hold_attachment(id),
         core,
         file,
         name,
@@ -615,6 +618,7 @@ pub(crate) fn register(
         while let Some((message, attachment, core)) = thumbnail_job_receiver.recv().await {
             let attachment_id = attachment.id;
             let result = async {
+                let _held = core.hold_attachment(attachment_id);
                 let path = core
                     .get_attachment(attachment_id)
                     .await
@@ -935,6 +939,7 @@ pub(crate) fn register(
                                 .into(),
                         );
                     }
+                    let _held = core.hold_attachment(selected.id);
                     let path = core
                         .get_attachment(selected.id)
                         .await

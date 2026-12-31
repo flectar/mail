@@ -149,6 +149,8 @@ fn open(services: impl FnOnce() -> Result<EngineServices, String>) -> Result<Hol
         let speech = Arc::new(Speech::new(selected).with_digits(counts));
         // Names the channels, in a process the window never ran in.
         host.set_words(&speech.fixed());
+        // So does the title of the copy a sync may keep of an event (#2046).
+        flectar_mail_core::caldav::push::name_conflict_copies(speech.conflict_copy());
         let hour_cycle = HourCycle::for_preference(
             settings
                 .map(|settings| settings.time_format)

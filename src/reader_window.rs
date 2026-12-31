@@ -363,6 +363,9 @@ fn open_row(
         .global::<QuickReply>()
         .set_offered(app.global::<QuickReply>().get_offered());
     crate::shortcuts::show_in(&window.global::<Shortcuts>());
+    window
+        .global::<crate::PopupMenuSpace>()
+        .on_popup_place(crate::popup_place::on_top(&window));
     crate::date_fields_ui::install(&window, crate::date_format::current);
     crate::date_fields_ui::set_today(&window, chrono::Local::now().date_naive());
     let renderer = new_renderer(windows, &window, id);
@@ -851,6 +854,8 @@ fn copy_appearance(app: &AppWindow, window: &ReaderWindow) {
     crate::window_chrome::follow_app(window.window());
     window.set_theme(app.get_theme_mode());
     window.set_interface_text_size(app.get_interface_text_size());
+    let hidden = app.global::<ScreenSharing>().get_hidden();
+    window.global::<ScreenSharing>().set_hidden(hidden);
     window.set_print_supported(app.get_print_supported());
     window.set_browser_supported(app.get_browser_supported());
     let preference = app.global::<MessageColors>().get_preference();
@@ -880,6 +885,13 @@ pub(super) fn single_keys_changed(enabled: bool) {
 pub(super) fn quick_reply_offered(enabled: bool) {
     for reader in all() {
         reader.window.global::<QuickReply>().set_offered(enabled);
+    }
+}
+
+/// Replies being written show at another zoom: the windows follow.
+pub(super) fn compose_zoom_changed(factor: f32) {
+    for reader in all() {
+        reader.window.global::<ComposeZoom>().set_factor(factor);
     }
 }
 
@@ -988,6 +1000,7 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     crate::unsubscribe::attach(&host);
     crate::block_sender::attach(&host);
     crate::sender_contact::attach(&host);
+    crate::sender_search::attach(&host);
     crate::ignored_mail::attach(&host);
     crate::label_keys::attach(&host, &windows.state);
     crate::text_encoding::attach(&host);

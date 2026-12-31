@@ -612,8 +612,70 @@ fn here(setup: &Setup, file: &MissingFile) -> (MissingFile, Result<Vec<FetchedFi
         filename: file.name(),
         size: 10,
         temporary: None,
+        held: None,
     };
     (file.clone(), Ok(vec![fetched]))
+}
+
+/// The original can be deleted while its file is attached to a message being
+/// written. The file goes once the message is closed.
+#[test]
+fn an_attached_file_of_a_deleted_original_stays_until_the_message_closes() {
+    let (setup, core, _events) = setup_that_downloads();
+    let (session, files) = forward_without(&setup, &core, &[WhyMissing::Failed]);
+    let store = core.file_core();
+    let folder = flectar_mail_core::config::Paths::for_tests(&setup._dir.path().join("data"))
+        .attachments_dir(1)
+        .join("5");
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("report.pdf");
+    std::fs::write(&path, "0123456789").unwrap();
+    let written = path.to_string_lossy().into_owned();
+    setup
+        ._runtime
+        .block_on(store.db.write(move |conn| {
+            conn.execute_batch(
+                "INSERT INTO folders (id, account_id, path, role) VALUES (1, 1, 'INBOX', 'inbox');
+                 INSERT INTO messages (id, account_id, folder_id, subject, from_addr, date)
+                 VALUES (50, 1, 1, 'Report', 'ana@example.test', 0);",
+            )?;
+            conn.execute(
+                "INSERT INTO attachments (id, message_id, filename, file_path)
+                 VALUES (5, 50, 'report.pdf', ?1)",
+                [written],
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+    let fetched = FetchedFile {
+        path: path.clone(),
+        filename: "report.pdf".into(),
+        size: 10,
+        temporary: None,
+        held: Some(store.hold_attachment(5)),
+    };
+    session.originals_fetched(vec![(files[0].clone(), Ok(vec![fetched]))], false);
+    assert_eq!(session.files.borrow().len(), 1);
+    setup
+        ._runtime
+        .block_on(store.db.write(|conn| {
+            conn.execute("DELETE FROM messages WHERE id = 50", [])?;
+            Ok(())
+        }))
+        .unwrap();
+    let wait = |done: &dyn Fn() -> bool| {
+        (0..400).any(|_| {
+            setup._runtime.block_on(async {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            });
+            done()
+        })
+    };
+    assert!(!wait(&|| !path.exists()), "it is attached");
+    session.close();
+    slint::platform::update_timers_and_animations();
+    drop(session);
+    assert!(wait(&|| !folder.exists()), "nothing uses it");
 }
 
 /// Each file that didn't come says why, and one line speaks for all: of what the user can do
@@ -1772,6 +1834,7 @@ fn a_phone_keeps_messages_at_once_and_uploads_them_when_it_is_hidden() {
         filename: "video.mp4".into(),
         size: 3 * 1024 * 1024,
         _import: None,
+        _held: None,
         shrinkable: false,
         original: None,
     });
@@ -2132,6 +2195,7 @@ fn a_message_edited_as_new_is_kept_only_once_it_changes() {
             filename: "report.pdf".into(),
             size: 10,
             temporary: None,
+            held: None,
         };
         session.originals_fetched(vec![(missing[0].clone(), Ok(vec![file]))], false);
         assert_eq!(session.files.borrow().len(), 1);
