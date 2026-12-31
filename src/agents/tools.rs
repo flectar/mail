@@ -165,7 +165,8 @@ when the user allows it, from their mail.",
     Tool {
         name: "list_events",
         title: "List calendar events",
-        description: "Calendar events in a time range, by default the next 7 days.",
+        description: "Calendar events in a time range, by default the next 7 days. An all-day \
+event has its first and last day as start and end, and any other its times.",
         input_schema: list_events,
         effect: READS,
     },
@@ -595,7 +596,8 @@ fn list_events() -> Value {
             },
             "end": {
                 "type": "string",
-                "description": "Like start. Seven days after start unless given.",
+                "description": "Like start, and not included, so for one day give the day after it. \
+    Seven days after start unless given.",
             },
             "limit": limit(50),
         },
