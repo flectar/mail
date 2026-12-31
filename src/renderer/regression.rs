@@ -3875,3 +3875,55 @@ fn a_message_fitted_to_the_reader_keeps_its_thin_borders() {
         }
     }
 }
+
+/// Finding, selecting, reading aloud and links take the text that shows, also
+/// where something visible is in something hidden.
+#[test]
+fn hidden_text_is_left_out_and_visible_text_in_it_is_not() {
+    let mut r = renderer(
+        "<body style='margin:0'><p>one <span style='visibility:hidden'>secret</span> two</p>\
+         <p style='visibility:hidden'>quiet <b style='visibility:visible'>loud </b>\
+         <a href='https://example.com/no'>no</a> \
+         <a href='https://example.com/yes' style='visibility:visible'>yes</a></p>\
+         <div style='visibility:hidden'><img alt='picture' width='90' height='40'>\
+         <p style='visibility:visible'>last</p></div></body>",
+    );
+    assert_eq!(r.plain_text(), "one two\n\nloud yes\n\nlast");
+    for (words, count) in [
+        ("two", 1),
+        ("loud", 1),
+        ("last", 1),
+        ("secret", 0),
+        ("quiet", 0),
+    ] {
+        assert_eq!(r.find(words, 0).1, count, "{words}");
+    }
+    let links = &r.email.as_ref().unwrap().links;
+    assert_eq!(links.len(), 1, "{links:?}");
+    assert_eq!(links[0].url, "https://example.com/yes");
+    let (x, y) = (links[0].x * 520.0 + 3.0, links[0].y * 520.0 + 3.0);
+    assert_eq!(r.link_at(x, y).as_deref(), Some("https://example.com/yes"));
+    let rows = r.reader_items();
+    let names: Vec<&str> = rows.iter().map(|row| row.name.as_str().trim()).collect();
+    let words: Vec<&str> = names
+        .iter()
+        .flat_map(|name| name.split_whitespace())
+        .collect();
+    for word in ["one", "two", "loud", "yes", "last"] {
+        assert!(words.contains(&word), "{names:?}");
+    }
+    for word in ["secret", "quiet", "no", "picture"] {
+        assert!(!words.contains(&word), "{names:?}");
+    }
+    assert_eq!(r.missing_image_counts(), MissingImageCounts::default());
+    r.select_all();
+    let copied = r.selected_text().unwrap();
+    assert!(
+        copied.contains("loud") && copied.contains("last"),
+        "{copied}"
+    );
+    assert!(
+        !copied.contains("quiet") && !copied.contains("secret"),
+        "{copied}"
+    );
+}

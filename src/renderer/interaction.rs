@@ -428,7 +428,7 @@ impl GpuEmailRenderer {
                 Searchable::Shown(id) => {
                     if let Some(inline) = text::inline(&email.document, id) {
                         self.find_matches.extend(
-                            text::matches(inline, &sought)
+                            text::matches(&email.document, inline, &sought)
                                 .take(2000 - self.find_matches.len())
                                 .map(|r| FindMatch::Shown(id, r.start, r.end)),
                         );
@@ -552,9 +552,13 @@ impl GpuEmailRenderer {
                 .primary_styles()
                 .is_some_and(|style| style.clone_display().outside() == DisplayOutside::Inline);
             let continues = Some(id) != selection_end && !atomic;
-            for (_, bbox) in
-                blitz_paint::text_selection_rects(&inline.layout, start, end, continues)
-            {
+            for (_, bbox) in blitz_paint::text_selection_rects(
+                &email.document,
+                &inline.layout,
+                start,
+                end,
+                continues,
+            ) {
                 let y = base_y + bbox.y0 as f32 / scale;
                 let h = (bbox.y1 - bbox.y0) as f32 / scale;
                 let w = (bbox.x1 - bbox.x0) as f32 / scale;

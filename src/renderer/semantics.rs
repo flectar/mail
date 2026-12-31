@@ -51,6 +51,15 @@ pub(super) fn visible(node: &blitz_dom::Node) -> bool {
         !style.clone_display().is_none() && style.clone_visibility() == Visibility::Visible
     })
 }
+/// Whether a laid out node shows something of its own. The lines of a hidden
+/// one can hold an element that is visible again.
+pub(super) fn shows(document: &BaseDocument, node: &blitz_dom::Node) -> bool {
+    visible(node)
+        || node
+            .element_data()
+            .and_then(|element| element.inline_layout_data.as_deref())
+            .is_some_and(|inline| text::shown_chars(document, inline).next().is_some())
+}
 /// Elements that hold no text of the message.
 fn metadata(node: &blitz_dom::Node) -> bool {
     node.element_data().is_some_and(|e| {
@@ -60,8 +69,14 @@ fn metadata(node: &blitz_dom::Node) -> bool {
         )
     })
 }
-fn excluded(node: &blitz_dom::Node) -> bool {
-    metadata(node) || !visible(node)
+/// Whether nothing under `node` shows, whatever its own style is. What is only
+/// `visibility: hidden` can hold something visible.
+pub(super) fn left_out(node: &blitz_dom::Node) -> bool {
+    metadata(node) || is_none(node)
+}
+fn is_none(node: &blitz_dom::Node) -> bool {
+    node.primary_styles()
+        .is_some_and(|style| style.clone_display().is_none())
 }
 fn boundary(output: &mut String, count: usize) {
     while output.ends_with(' ') || output.ends_with('\t') {
@@ -95,8 +110,8 @@ fn text_under(
     closed_sections: bool,
 ) -> String {
     let mut output = String::new();
-    let mut stack = vec![(root, false, false)];
-    while let Some((id, end, pre)) = stack.pop() {
+    let mut stack = vec![(root, false, false, !document.hides_text(root))];
+    while let Some((id, end, pre, shown)) = stack.pop() {
         let Some(node) = document.get_node(id) else {
             continue;
         };
@@ -104,11 +119,15 @@ fn text_under(
             || without == Some(id)
             // Text right inside a section has no box of its own to be hidden.
             || (!closed_sections && details::hidden_by_closed_section(document, id))
-            || (!visible(node)
+            || (is_none(node)
                 && !(closed_sections && details::hidden_by_closed_section(document, id)))
         {
             continue;
         }
+        // Text has the visibility of the element around it.
+        let shown = node.primary_styles().map_or(shown, |style| {
+            style.clone_visibility() == Visibility::Visible
+        });
         let tag = node
             .element_data()
             .map(|e| e.name.local.as_str())
@@ -134,7 +153,7 @@ fn text_under(
                 boundary(&mut output, 2);
             } else if matches!(tag, "li" | "tr") {
                 boundary(&mut output, 1);
-            } else if matches!(tag, "td" | "th") {
+            } else if shown && matches!(tag, "td" | "th") {
                 output.push('\t');
             }
             continue;
@@ -142,19 +161,22 @@ fn text_under(
         if block {
             boundary(&mut output, 2);
         }
-        if tag == "br" {
+        if shown && tag == "br" {
             output.push('\n');
         }
         if tag == "li" {
             boundary(&mut output, 1);
-            output.push_str("• ");
+            if shown {
+                output.push_str("• ");
+            }
         }
-        if tag == "img"
+        if shown
+            && tag == "img"
             && let Some(alt) = node.data.attr(local_name!("alt"))
         {
             output.push_str(alt);
         }
-        if let Some(text) = node.text_data() {
+        if let Some(text) = node.text_data().filter(|_| shown) {
             if pre {
                 output.push_str(&text.content);
             } else {
@@ -169,12 +191,12 @@ fn text_under(
                 }
             }
         }
-        stack.push((id, true, pre));
+        stack.push((id, true, pre, shown));
         stack.extend(
             node.children
                 .iter()
                 .rev()
-                .map(|id| (*id, false, pre || tag == "pre")),
+                .map(|id| (*id, false, pre || tag == "pre", shown)),
         );
     }
     output.trim().to_owned()
@@ -208,10 +230,9 @@ impl GpuEmailRenderer {
         let mut quoted = 0;
         email.document.visit(|id, node| {
             let chain = email.document.node_chain(id);
-            if !visible(node)
-                || chain
-                    .iter()
-                    .any(|id| email.document.get_node(*id).is_some_and(excluded))
+            if chain
+                .iter()
+                .any(|id| email.document.get_node(*id).is_some_and(left_out))
                 // A summary is one button, so nothing inside it is listed apart.
                 || chain[1..]
                     .iter()
@@ -219,7 +240,9 @@ impl GpuEmailRenderer {
             {
                 return;
             }
-            if let Some((section, open)) = details::summarized_section(&email.document, id) {
+            if let Some((section, open)) =
+                details::summarized_section(&email.document, id).filter(|_| visible(node))
+            {
                 let repeated = quote == Some(section);
                 if repeated {
                     button = Some(items.len());
@@ -277,13 +300,11 @@ impl GpuEmailRenderer {
             let name = if semantic {
                 subtree_text(&email.document, id)
             } else {
-                let inline = inline_root.unwrap();
-                inline
-                    .document_text(0..inline.text.len())
-                    .unwrap()
-                    .into_owned()
+                text::shown_chars(&email.document, inline_root.unwrap())
+                    .map(|(_, c)| c)
+                    .collect()
             };
-            if name.is_empty() {
+            if name.trim().is_empty() {
                 return;
             }
             let url = if tag == "a" {
@@ -361,9 +382,11 @@ impl GpuEmailRenderer {
             .filter(|&&id| within(id))
             .filter_map(|&id| {
                 let inline = text::inline(document, id)?;
-                let name = inline.document_text(0..inline.text.len())?;
+                let name: String = text::shown_chars(document, inline)
+                    .map(|(_, c)| c)
+                    .collect();
                 (!name.trim().is_empty()).then(|| crate::ReaderItem {
-                    name: name.as_ref().into(),
+                    name: name.into(),
                     rtl: inline.layout.is_rtl(),
                     kind: "text".into(),
                     ..Default::default()
@@ -604,11 +627,12 @@ impl GpuEmailRenderer {
                 && node
                     .element_data()
                     .is_some_and(|element| element.raster_image_data().is_none())
+                && visible(node)
                 && !email
                     .document
                     .node_chain(id)
                     .iter()
-                    .any(|id| email.document.get_node(*id).is_some_and(excluded))
+                    .any(|id| email.document.get_node(*id).is_some_and(left_out))
             {
                 each(node, image_state(&ledger, &email.document, node));
             }

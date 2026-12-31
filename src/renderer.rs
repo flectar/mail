@@ -2408,7 +2408,7 @@ fn content_surface_width(document: &HtmlDocument, viewport: f32) -> f32 {
         .into_iter()
         .filter_map(|id| document.get_node(id))
     {
-        if node.try_stylo_element_data().is_some() && visible(node) {
+        if node.try_stylo_element_data().is_some() && shows(document, node) {
             let layout = node.final_layout();
             let right = node.absolute_position(0.0, 0.0).x
                 + layout.size.width.max(layout.scrollable_overflow_rect.right);
@@ -2515,7 +2515,7 @@ fn content_bottom(document: &HtmlDocument) -> f32 {
         // Blitz stores box geometry only on document, element, and
         // anonymous-block nodes. Text and comment nodes are represented by
         // their parent's inline layout and must not be queried directly.
-        if node.try_stylo_element_data().is_none() || !visible(node) {
+        if node.try_stylo_element_data().is_none() || !shows(document, node) {
             continue;
         }
         let is_viewport_box = node.data.is_element_with_tag_name(&local_name!("html"))
@@ -3048,12 +3048,13 @@ fn anchor_for_node(document: &HtmlDocument, mut node_id: NodeId) -> Option<NodeI
 
 fn collect_email_links(document: &HtmlDocument, logical_width: f32) -> Vec<EmailLink> {
     let mut boxes: BTreeMap<NodeId, (f32, f32, f32, f32)> = BTreeMap::new();
+    // A link can be hidden with something visible in it, which still opens it.
     let anchor = |mut id| -> Option<NodeId> {
+        if document.hides_text(id) {
+            return None;
+        }
         loop {
             let node = document.get_node(id)?;
-            if !visible(node) {
-                return None;
-            }
             if node.data.is_element_with_tag_name(&local_name!("a"))
                 && node
                     .data
@@ -3122,14 +3123,6 @@ fn collect_email_links(document: &HtmlDocument, logical_width: f32) -> Vec<Email
         let Some(node) = document.get_node(id) else {
             continue;
         };
-        if !visible(node)
-            || document
-                .node_chain(id)
-                .iter()
-                .any(|id| document.get_node(*id).is_some_and(|n| !visible(n)))
-        {
-            continue;
-        }
         let Some(element) = node.element_data() else {
             continue;
         };
