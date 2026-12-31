@@ -11,7 +11,10 @@ kernel can run a 32-bit userland.
 built for one machine, and every load segment must be aligned for the largest
 page size that machine's kernels use. Arm64 kernels use 4, 16 or 64 KiB pages
 (the Raspberry Pi 5 kernel uses 16 KiB), and they cannot load a segment that
-is aligned only for 4 KiB pages.
+is aligned only for 4 KiB pages. A program must also have full RELRO: the
+loader resolves its symbols at the start and makes their table read-only. Rust
+is told to use partial RELRO, so that it calls the app's own functions
+directly, and the linker to complete it.
 """
 
 import argparse
@@ -20,6 +23,11 @@ import struct
 from pathlib import Path
 
 PT_LOAD = 1
+PT_DYNAMIC = 2
+PT_INTERP = 3
+PT_GNU_RELRO = 0x6474E552
+DT_FLAGS = 30
+DF_BIND_NOW = 8
 
 # ELF e_machine: machine name, Debian architecture, PDFium archive and the
 # largest page size its Linux kernels use.
@@ -53,6 +61,25 @@ def read_elf(path):
             alignment = struct.unpack_from("<Q", table, entry + 48)[0]
             loads.append((offset, address, alignment))
     return machine, loads
+
+
+def has_full_relro(path):
+    """Whether a program's relocated tables are read-only once it runs. True for
+    files that aren't programs."""
+    with open(path, "rb") as stream:
+        header = stream.read(64)
+        stream.seek(struct.unpack_from("<Q", header, 32)[0])
+        entry_size, count = struct.unpack_from("<HH", header, 54)
+        entries = [stream.read(entry_size) for _ in range(count)]
+        segments = {struct.unpack_from("<I", entry)[0]: entry for entry in entries}
+        if PT_INTERP not in segments:
+            return True
+        if PT_GNU_RELRO not in segments or PT_DYNAMIC not in segments:
+            return False
+        stream.seek(struct.unpack_from("<Q", segments[PT_DYNAMIC], 8)[0])
+        dynamic = stream.read(struct.unpack_from("<Q", segments[PT_DYNAMIC], 32)[0])
+    tags = dict(struct.iter_unpack("<QQ", dynamic))
+    return bool(tags.get(DT_FLAGS, 0) & DF_BIND_NOW)
 
 
 def machine_names(machine, path):
@@ -105,6 +132,8 @@ def verify(paths):
                     f"{path}: a load segment cannot be mapped with the "
                     f"{page_size // 1024} KiB pages that {name} kernels can use"
                 )
+        if not has_full_relro(path):
+            raise ValueError(f"{path}: the program lacks full RELRO")
         count += 1
     if first is None:
         raise ValueError("no ELF files found in " + ", ".join(map(str, paths)))
@@ -118,7 +147,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     names = commands.add_parser("arch", help="print the package architecture names")
     names.add_argument("executable", type=Path)
-    check = commands.add_parser("verify", help="check machines and page alignment")
+    check = commands.add_parser("verify", help="check machines, page alignment and RELRO")
     check.add_argument("paths", nargs="+", type=Path)
     args = parser.parse_args()
     try:

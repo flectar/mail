@@ -168,7 +168,8 @@ every build:
   the `.lproj` folders iOS looks for, so `CFBundleLocalizations` names the
   languages it is in. The App Store lists them, and iOS shows its own parts
   of the app, such as the file picker, in them. A test in
-  `src/ui_language.rs` keeps the list in step with `UI_LANGUAGES`.
+  `src/ui_language.rs` keeps the list in step with `UI_LANGUAGES` in
+  `crates/flectar-mail-ui/src/languages.rs`.
 
 ## Known limitations
 

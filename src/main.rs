@@ -258,16 +258,8 @@ mod window_controller;
 mod window_places;
 mod word_diff;
 
-slint::include_modules!();
-
-mod tray_ui {
-    include!(concat!(env!("OUT_DIR"), "/tray.rs"));
-}
-
-#[cfg(target_os = "macos")]
-mod menu_bar_ui {
-    include!(concat!(env!("OUT_DIR"), "/menu_bar.rs"));
-}
+// The interface, which Slint generates from ui/.
+pub use flectar_mail_ui::*;
 
 use account_controller::*;
 use calendar::{
@@ -337,7 +329,10 @@ use std::{
 };
 use tokio::sync::mpsc::error::TryRecvError;
 use ui_dispatch::{UiReceiver, UiSender, UiWake, bounded_ui_channel, recv_within};
-use ui_message::{AppWindowMessages, UiMessage, translated};
+use ui_message::{
+    AppWindowMessages, ComposerMessages, MessageTemplateMessages, NoticeMessages, UiMessage,
+    translated,
+};
 use window_controller::{
     create_and_register_window_lifecycle, register_window_preference_callbacks,
 };
