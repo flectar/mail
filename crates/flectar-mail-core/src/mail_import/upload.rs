@@ -76,12 +76,11 @@ pub(crate) enum Uploaded {
     Refused(String),
 }
 
-/// The upload's connection to the server, made when first needed. The
-/// JMAP, Gmail and Exchange connections are boxed, as they are much larger
-/// than an IMAP one.
+/// The upload's connection to the server, made when first needed, and boxed
+/// for its size.
 enum Remote {
     Imap {
-        session: Option<imap::Session>,
+        session: Option<Box<imap::Session>>,
         selected: Option<i64>,
         /// Each folder's next UID before anything was uploaded to it.
         first_uids: HashMap<i64, i64>,
@@ -628,7 +627,7 @@ impl crate::Core {
     async fn imap_upload(
         &self,
         config: &AccountConfig,
-        session: &mut Option<imap::Session>,
+        session: &mut Option<Box<imap::Session>>,
         selected: &mut Option<i64>,
         first_uids: &mut HashMap<i64, i64>,
         message: &Incoming,
@@ -650,7 +649,7 @@ impl crate::Core {
     async fn imap_upload_steps(
         &self,
         config: &AccountConfig,
-        session: &mut Option<imap::Session>,
+        session: &mut Option<Box<imap::Session>>,
         selected: &mut Option<i64>,
         first_uids: &mut HashMap<i64, i64>,
         message: &Incoming,
@@ -863,13 +862,15 @@ impl crate::Core {
     async fn imap_session<'a>(
         &self,
         config: &AccountConfig,
-        session: &'a mut Option<imap::Session>,
+        session: &'a mut Option<Box<imap::Session>>,
     ) -> Result<&'a mut imap::Session> {
         if session.is_none() {
-            *session = Some(sync::engine::connect(&self.sync_ctx(), config).await?);
+            *session = Some(Box::new(
+                sync::engine::connect(&self.sync_ctx(), config).await?,
+            ));
         }
         session
-            .as_mut()
+            .as_deref_mut()
             .ok_or_else(|| CoreError::Imap("no IMAP session".into()))
     }
 
@@ -899,7 +900,7 @@ impl crate::Core {
         } = remote
         {
             if let Some(session) = session.take() {
-                imap::logout(session).await;
+                imap::logout(*session).await;
             }
             let first_uids = first_uids.clone();
             self.db
