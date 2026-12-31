@@ -3513,6 +3513,10 @@ msgid "This can no longer be undone."
 msgstr "Это действие уже нельзя отменить."
 
 #: ui/app.slint
+msgid "The mail wasn't moved, because the folder was deleted."
+msgstr "Письмо не было перемещено, потому что папка была удалена."
+
+#: ui/app.slint
 msgid "Could not undo. The mail was moved or deleted in the meantime."
 msgstr "Не удалось отменить. Письмо тем временем было перемещено или удалено."
 
@@ -3701,10 +3705,8 @@ msgid "Could not rename folder: {}"
 msgstr "Не удалось переименовать папку: {}"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Microsoft is limiting requests. Try again later."
 msgid "Mail is still being moved out of this folder. Try again later."
-msgstr "Microsoft ограничивает число запросов. Попробуйте позже."
+msgstr "Из этой папки ещё перемещаются письма. Попробуйте позже."
 
 #: ui/app.slint
 msgid "Could not delete folder: {}"
@@ -5896,9 +5898,9 @@ msgstr "Приглашения на созданные здесь события
 #: ui/dialogs/import-dialog.slint ui/dialogs/rendering-info-dialog.slint
 #: ui/dialogs/settings-dialog.slint ui/dialogs/shortcut-editor.slint
 #: ui/dialogs/store-damage-dialog.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/dialogs/when-dialog.slint ui/folder-roles.slint ui/shared-mailboxes.slint
-#: ui/views/files-view.slint ui/views/transfers-page.slint
-#: ui/window-chrome.slint
+#: ui/dialogs/whats-new-dialog.slint ui/dialogs/when-dialog.slint
+#: ui/folder-roles.slint ui/shared-mailboxes.slint ui/views/files-view.slint
+#: ui/views/transfers-page.slint ui/window-chrome.slint
 msgid "Close"
 msgstr "Закрыть"
 
@@ -6326,16 +6328,13 @@ msgstr ""
 "получателям проверить, кто подписал сообщение."
 
 #: ui/components/account-mail-preferences.slint
-#, fuzzy
-#| msgid ""
-#| "Uses installed GnuPG 2.x and its secure key storage. Passphrases are "
-#| "entered in GnuPG's unlock dialog."
 msgid ""
 "Uses installed GnuPG 2.x and its secure key storage. GnuPG asks for a key's "
 "passphrase when the key is first used, not when you import it."
 msgstr ""
-"Использует установленный GnuPG 2.x и его защищённое хранилище ключей. "
-"Парольные фразы вводятся в диалоге разблокировки GnuPG."
+"Использует установленный GnuPG 2.x и его защищённое хранилище ключей. GnuPG "
+"запрашивает парольную фразу ключа при его первом использовании, а не при "
+"импорте."
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
@@ -9930,6 +9929,7 @@ msgid "New version available"
 msgstr "Доступна новая версия"
 
 #: ui/components/sidebar.slint ui/dialogs/settings-dialog.slint
+#: ui/dialogs/whats-new-dialog.slint
 msgid "Version {}"
 msgstr "Версия {}"
 
@@ -11816,6 +11816,15 @@ msgstr "Создать календарь"
 msgid "Create folder"
 msgstr "Создать папку"
 
+#. After an import. The original is the mail that was imported from.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything could be looked through, so some mail may be missing. Keep "
+"the original, and import a missing folder on its own."
+msgstr ""
+"Не всё удалось просмотреть, поэтому часть почты может отсутствовать. "
+"Сохраните оригинал и импортируйте недостающую папку отдельно."
+
 #: ui/dialogs/import-dialog.slint
 msgid "No valid email address was found."
 msgstr "Не найден действительный адрес электронной почты."
@@ -12054,6 +12063,14 @@ msgstr "В этой папке не найдено почты."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
+"No mail was found, but not everything here could be looked through. Choose "
+"the folder or file the mail is in."
+msgstr ""
+"Почта не найдена, но просмотреть удалось не всё. Выберите папку или файл, "
+"где находится почта."
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
 "This folder contains several Thunderbird profiles. Choose the profile folder "
 "inside it that you want to import."
 msgstr ""
@@ -12159,6 +12176,15 @@ msgstr "Импортировать {}"
 #: ui/dialogs/import-dialog.slint
 msgid "Where to import {}"
 msgstr "Куда импортировать {}"
+
+#. Before an import, below the name of a store whose folders are listed.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything here could be looked through, so some mail may be missing. If "
+"a folder isn't listed, import it on its own afterwards."
+msgstr ""
+"Не всё удалось просмотреть, поэтому часть почты может отсутствовать. Если "
+"папки нет в списке, импортируйте её потом отдельно."
 
 #. after the messages being stored.
 #: ui/dialogs/import-dialog.slint
@@ -15509,6 +15535,10 @@ msgstr ""
 "конфиденциальности."
 
 #: ui/dialogs/settings-dialog.slint
+msgid "What's new"
+msgstr "Что нового"
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Updates"
 msgstr "Обновления"
 
@@ -16711,6 +16741,14 @@ msgstr "Отписаться"
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Keep them"
 msgstr "Оставить их"
+
+#: ui/dialogs/whats-new-dialog.slint
+msgid "What's new in Flectar Mail"
+msgstr "Что нового в Flectar Mail"
+
+#: ui/dialogs/whats-new-dialog.slint
+msgid "All changes"
+msgstr "Все изменения"
 
 #: ui/dialogs/when-dialog.slint
 msgid "Later today"
@@ -19705,6 +19743,78 @@ msgid ""
 msgstr ""
 "Изменение, требующее проверки, могло пройти. Посмотрите в хранилище, прежде "
 "чем вносить его снова."
+
+#: ui/whats-new.slint
+msgid "What you write is kept"
+msgstr "Написанное не пропадёт"
+
+#. Drafts is the folder, by the name it has in the sidebar.
+#: ui/whats-new.slint
+msgid ""
+"Messages are saved while you write. After a crash or a power outage they're "
+"waiting in Drafts."
+msgstr ""
+"Сообщения сохраняются, пока вы пишете. После сбоя или отключения "
+"электричества они будут ждать вас в папке «Черновики»."
+
+#: ui/whats-new.slint
+msgid "More in your calendar"
+msgstr "Больше возможностей в календаре"
+
+#: ui/whats-new.slint
+msgid ""
+"Subscribe to public holidays or a team's games, and give each calendar its "
+"own color."
+msgstr ""
+"Подпишитесь на праздничные дни или матчи команды и выберите для каждого "
+"календаря свой цвет."
+
+#: ui/whats-new.slint
+msgid "Favorite folders"
+msgstr "Избранные папки"
+
+#: ui/whats-new.slint
+msgid "Keep the folders you use most at the top of the sidebar."
+msgstr ""
+"Держите папки, которыми вы пользуетесь чаще всего, вверху боковой панели."
+
+#. A heading. The menu says "Ignore conversation".
+#: ui/whats-new.slint
+msgid "Ignore a conversation"
+msgstr "Игнорирование переписки"
+
+#. "Its" is the conversation of the heading above.
+#: ui/whats-new.slint
+msgid "Its new messages arrive without a notification."
+msgstr "Новые сообщения в ней приходят без уведомления."
+
+#: ui/whats-new.slint
+msgid "Undo in more places"
+msgstr "Отмена для большего числа действий"
+
+#. Archive and Spam are the folders, as the sidebar names them.
+#: ui/whats-new.slint
+msgid "Take back a change of labels, or a move out of Archive or Spam."
+msgstr "Отменяйте изменение меток или перемещение из папок «Архив» и «Спам»."
+
+#: ui/whats-new.slint
+msgid "The mail list as a table"
+msgstr "Список сообщений в виде таблицы"
+
+#: ui/whats-new.slint
+msgid "Choose the columns you want to see, and move or widen them."
+msgstr "Выберите нужные столбцы, перемещайте и расширяйте их."
+
+#. A heading. Android lists the app when something is shared.
+#: ui/whats-new.slint
+msgid "Share to Flectar Mail"
+msgstr "Поделиться через Flectar Mail"
+
+#: ui/whats-new.slint
+msgid "Send photos, files and links from other apps as a new message."
+msgstr ""
+"Отправляйте фотографии, файлы и ссылки из других приложений в новом "
+"сообщении."
 
 #: ui/window-chrome.slint
 msgid "Restore"

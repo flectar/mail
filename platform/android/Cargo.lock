@@ -2099,6 +2099,7 @@ dependencies = [
  "data-url",
  "flectar-macos-sandbox",
  "flectar-mail-core",
+ "flectar-mail-ui",
  "flectar-print",
  "flectar-spell",
  "fontique",
@@ -2143,7 +2144,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "slint",
- "slint-build",
  "stylo",
  "stylo_traits",
  "swash",
@@ -2304,6 +2304,14 @@ source = "git+https://github.com/flectar/mail-sync-client?rev=f09489df8b9c7c870e
 dependencies = [
  "base64 0.23.1",
  "serde",
+]
+
+[[package]]
+name = "flectar-mail-ui"
+version = "0.1.0"
+dependencies = [
+ "slint",
+ "slint-build",
 ]
 
 [[package]]

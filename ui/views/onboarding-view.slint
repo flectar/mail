@@ -396,9 +396,12 @@ export component OnboardingView inherits Rectangle {
                     font-size: TypeScale.secondary;
                     horizontal-alignment: center;
                 }
-                if root.gmail-app-password : HorizontalLayout {
-                    alignment: center;
-                    GmailAppPasswordLink { open-link(url) => { root.open-link(url); } }
+                if root.gmail-app-password : Rectangle {
+                    height: how.height;
+                    how := GmailAppPasswordLink {
+                        most-width: parent.width;
+                        open-link(url) => { root.open-link(url); }
+                    }
                 }
                 Rectangle { height: 8px; }
                 if root.gmail-app-password : GmailAppPasswordFields {
