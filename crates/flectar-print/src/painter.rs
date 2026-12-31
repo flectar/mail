@@ -1,5 +1,6 @@
 //! Hands what the reader draws to the PDF writer, with text as text.
 
+use anyrender::filters::{FilterEffect, color_transformation::ColorMatrix};
 use anyrender::{Filter, Glyph, NormalizedCoord, Paint, PaintRef, PaintScene, RenderContext};
 use blitz_paint::{KeepsText, RunText};
 use krilla::color::rgb;
@@ -176,6 +177,19 @@ fn placed(transform: Affine, bounds: Rect) -> Option<Rect> {
     let edges = |rect: Rect| [rect.x0, rect.y0, rect.x1, rect.y1];
     let place = transform.transform_rect_bbox(bounds);
     (near(&transform.as_coeffs()) && near(&edges(bounds)) && near(&edges(place))).then_some(place)
+}
+
+/// How much `filter` lets through, as far as that is all it does.
+fn filter_opacity(filter: &Filter) -> f32 {
+    let nodes = filter.nodes().iter();
+    nodes
+        .filter_map(|node| match &node.effect {
+            FilterEffect::ColorMatrix(matrix) if *matrix == ColorMatrix::opacity(matrix.0[18]) => {
+                Some(matrix.0[18])
+            }
+            _ => None,
+        })
+        .product()
 }
 
 fn unit(value: f32) -> NormalizedF32 {
@@ -368,8 +382,8 @@ impl RenderContext for PageScene<'_, '_> {
 impl PaintScene for PageScene<'_, '_> {
     fn reset(&mut self) {}
 
-    /// Filters aren't applied: a picture that is grey on the screen prints in
-    /// colour. Nor are masks, whose content prints whole.
+    /// Of the filters only the opacity is applied. A picture that is grey on the
+    /// screen prints in colour. Nor are masks, whose content prints whole.
     fn push_layer(
         &mut self,
         fill: Fill,
@@ -377,11 +391,12 @@ impl PaintScene for PageScene<'_, '_> {
         alpha: f32,
         transform: Affine,
         clip: &impl Shape,
-        _filter: Option<Arc<Filter>>,
+        filter: Option<Arc<Filter>>,
         _backdrop_filter: Option<Arc<Filter>>,
     ) {
         let blend = blend.into();
-        if blend.compose != Compose::SrcOver {
+        let alpha = alpha * filter.map_or(1.0, |filter| filter_opacity(&filter));
+        if blend.compose != Compose::SrcOver || alpha <= 0.0 {
             self.layers.push(None);
             return;
         }
@@ -395,9 +410,9 @@ impl PaintScene for PageScene<'_, '_> {
 
     fn push_clip_layer(&mut self, fill: Fill, transform: Affine, clip: &impl Shape) {
         let place = placed(transform, clip.bounding_box());
-        let here = self.is_here(place);
+        let open = self.is_here(place) && place.is_some_and(|place| !place.is_zero_area());
         let clip = path(clip)
-            .filter(|_| here)
+            .filter(|_| open)
             .and_then(|clip| clip.transform(matrix(transform)));
         // An empty clip shows nothing.
         self.layers.push(clip.map(|clip| {

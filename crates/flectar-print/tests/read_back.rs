@@ -419,3 +419,25 @@ fn what_is_larger_than_any_paper_is_left_out() {
         assert_eq!(write(&format!("{body}<p>After</p>"), 1000.0).1, 1, "{body}");
     }
 }
+
+/// The text of the first page.
+fn read(body: &str) -> String {
+    let (bytes, _) = write(body, 1000.0);
+    let document = PDFIUM.load_pdf_from_byte_slice(&bytes, None).unwrap();
+    plain(&document.pages().get(0).unwrap().text().unwrap().all())
+}
+
+#[test]
+#[ignore = "needs PDFium"]
+fn a_box_without_height_leaves_no_text() {
+    let hidden = "<div style='max-height:0;overflow:hidden'>Preview</div><p>Shown</p>";
+    assert_eq!(read(hidden), "Shown");
+}
+
+#[test]
+#[ignore = "needs PDFium"]
+fn text_that_a_filter_hides_is_left_out() {
+    let hidden = "<p style='filter:opacity(0)'>Hidden</p>\
+        <p style='filter:opacity(0.5) grayscale(1)'>Shown</p>";
+    assert_eq!(read(hidden), "Shown");
+}
