@@ -299,9 +299,12 @@ export component MailView inherits FocusScope {
     // The keys wait until the last thing over the page closes. It gives them
     // back itself, unless the layout has changed and what had them is gone.
     private property <bool> keys-wait;
+    // Where they go then, "reader" or "list", or "" for the page that shows.
+    private property <string> keys-go-to;
     // The page gets the keys only while nothing lies over it.
     function may-have-keys() -> bool {
         root.keys-wait = root.covered || reading-pane.dialog-open || FormFocus.menu-open();
+        if !root.keys-wait { root.keys-go-to = ""; }
         !root.keys-wait
     }
     function return-keys() {
@@ -311,7 +314,12 @@ export component MailView inherits FocusScope {
         interval: 50ms;
         running: root.keys-wait && !root.covered && !reading-pane.dialog-open;
         triggered => {
-            if root.may-have-keys() && !FormFocus.page-has-focus() { root.focus-page(); }
+            let go-to = root.keys-go-to;
+            if root.may-have-keys() && !FormFocus.page-has-focus() {
+                if go-to == "reader" && root.reader-shown { root.focus-reader(); }
+                else if go-to == "list" && root.list-page-shown { root.focus-list(false); }
+                else { root.focus-page(); }
+            }
         }
     }
 
@@ -334,7 +342,7 @@ export component MailView inherits FocusScope {
     // Until that has happened, both pages show what they have in use, which
     // would close or lose the cursor as it goes.
     private property <bool> page-chosen;
-    private property <bool> list-shown: !root.single-pane || root.compact-page == "list"
+    private property <bool> list-page-shown: !root.single-pane || root.compact-page == "list"
         || (!root.page-chosen && list-pane.search-focused);
     private property <bool> reader-shown: !root.single-pane || root.compact-page == "message"
         || (!root.page-chosen && root.reader-in-use);
@@ -544,7 +552,11 @@ export component MailView inherits FocusScope {
     // Focus goes back to where Move to was opened from.
     private property <bool> move-picker-open: MovePickerUi.open;
     changed move-picker-open => {
-        if root.move-picker-open || !root.may-have-keys() { return; }
+        if root.move-picker-open { return; }
+        if !root.may-have-keys() {
+            root.keys-go-to = MovePickerUi.return-to;
+            return;
+        }
         if MovePickerUi.return-to == "reader" { root.focus-reader(); }
         else { root.focus-list(false); }
     }
@@ -641,7 +653,7 @@ export component MailView inherits FocusScope {
                 spans-accounts: root.spans_accounts;
                 loading: root.loading;
                 profile-id: root.active_mail_profile.id;
-                visible: root.list-shown;
+                visible: root.list-page-shown;
                 x: root.content-x + (root.single-pane ? root.list-page-offset : 0px);
                 y: 0px;
                 width: root.single-pane ? root.content-width : root.effective-list-pane-width;

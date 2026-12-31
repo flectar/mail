@@ -2374,6 +2374,19 @@ impl Mail {
         mail
     }
 
+    /// Lets what follows from a change of layout happen. The window can be drawn
+    /// before the timers run.
+    fn changed(&self, draws_first: bool) {
+        if draws_first {
+            self.window.request_redraw();
+            self.window.draw_if_needed(|renderer| {
+                let mut pixels = vec![Rgb8Pixel::default(); 1320 * 900];
+                renderer.render(&mut pixels, 1320);
+            });
+        }
+        self.settle();
+    }
+
     /// Long enough for keys that wait to come back to the page.
     fn settle(&self) {
         for _ in 0..4 {
@@ -2413,7 +2426,8 @@ impl Mail {
     }
 }
 
-type Change = (&'static str, fn(&MailViewKeyboardHarness));
+type Changes = fn(&MailViewKeyboardHarness);
+type Change = (&'static str, Changes);
 
 const CHANGES: [Change; 6] = [
     ("narrower", |ui| ui.set_compact(true)),
@@ -2423,6 +2437,14 @@ const CHANGES: [Change; 6] = [
     ("the message's page", |ui| ui.set_page("message".into())),
     ("the list's page", |ui| ui.set_page("list".into())),
 ];
+
+fn both_orders(changes: &[Change]) -> impl Iterator<Item = (&'static str, Changes, bool)> {
+    [false, true].into_iter().flat_map(move |draws_first| {
+        changes
+            .iter()
+            .map(move |(name, change)| (*name, *change, draws_first))
+    })
+}
 
 /// The cursor stays in a message that is written over the mail, whatever
 /// changes behind it, and the page has the keys again afterwards (#2152).
@@ -2436,9 +2458,9 @@ fn another_layout_leaves_the_cursor_in_what_lies_over_the_mail() {
     mail.settle();
     ui.invoke_write();
     let mut written = String::new();
-    for (name, change) in CHANGES {
+    for (name, change, draws_first) in both_orders(&CHANGES) {
         change(ui);
-        mail.settle();
+        mail.changed(draws_first);
         mail.type_in("maybe");
         written += "maybe";
         assert_eq!(ui.get_written(), written.as_str(), "{name}");
@@ -2465,9 +2487,9 @@ fn another_layout_leaves_the_cursor_in_the_search() {
     key(ui.window(), "/");
     mail.settle();
     let mut written = String::new();
-    for compact in [true, false, true] {
+    for (compact, draws_first) in [(true, false), (false, false), (true, true), (false, true)] {
         ui.set_compact(compact);
-        mail.settle();
+        mail.changed(draws_first);
         mail.type_in("reader");
         written += "reader";
         assert_eq!(ui.get_query(), written.as_str(), "narrow: {compact}");
@@ -2488,12 +2510,34 @@ fn another_layout_leaves_the_cursor_in_the_reply() {
     assert_eq!(reply.get_written(), "a");
     key(ui.window(), slint::platform::Key::Backspace);
     written.clear();
-    for (name, change) in [CHANGES[0], CHANGES[1], CHANGES[2], CHANGES[3]] {
+    for (name, change, draws_first) in both_orders(&CHANGES[..4]) {
         change(ui);
-        mail.settle();
+        mail.changed(draws_first);
         mail.type_in("maybe");
         written += "maybe";
         assert_eq!(reply.get_written(), written.as_str(), "{name}");
         assert_eq!(mail.done(), [""; 0], "{name}");
     }
+}
+
+/// A reply that was begun stays in a narrow window while its buttons are used,
+/// until another message shows.
+#[test]
+fn a_begun_reply_stays_in_another_layout() {
+    let mail = Mail::new();
+    let ui = &mail.ui;
+    ui.global::<QuickReply>().set_offered(true);
+    mail.settle();
+    mail.click("Your reply");
+    ui.set_compact(true);
+    mail.settle();
+    let card = || find(ui.window(), AccessibleStringProperty::Label, "Your reply").is_some();
+    assert!(card(), "while it has the cursor");
+    input_method::leave_field(ui.window());
+    mail.settle();
+    assert!(!ui.global::<QuickReply>().get_focused());
+    assert!(card(), "without the cursor");
+    ui.global::<EmailReader>().set_message_id(3);
+    mail.settle();
+    assert!(!card(), "under another message");
 }

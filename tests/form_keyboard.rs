@@ -13,7 +13,7 @@ use flectar_mail::{
     CalendarSourceRow, CalendarsUi, CompanyDirectory, ComposerUi, ContactEditor, ContactImport,
     EmailRow, EmailTemplateRow, FilesUi, FormFocus, InstalledFonts, MailAttachments, MailListEntry,
     MailListNavigation, MailNavigationTarget, MailRules, MailboxRow, MenuCommands, MotionSettings,
-    MovePickerUi, MoveTargetRow, Notice, ProfileEditor, RuleConditionRow, SavedSearchUi,
+    MovePickerUi, MoveTargetRow, Network, Notice, ProfileEditor, RuleConditionRow, SavedSearchUi,
     SidebarNavigation, SidebarRow, SidebarRowKind, SidebarTarget, StoreDamage, SyncUi,
     TemplateForm, UnsavedChanges, UnsavedForm, Unsubscribe, WhatsNew, WhenUi,
 };
@@ -55,6 +55,8 @@ fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
 struct App {
     app: AppWindow,
     window: Rc<MinimalSoftwareWindow>,
+    /// A window that changes is drawn before the timers run (see `width`).
+    draws_first: bool,
 }
 
 impl App {
@@ -114,7 +116,11 @@ impl App {
         app.show().unwrap();
         app.window()
             .dispatch_event(WindowEvent::WindowActiveChanged(true));
-        let app = Self { app, window };
+        let app = Self {
+            app,
+            window,
+            draws_first: false,
+        };
         app.settle();
         app
     }
@@ -124,15 +130,19 @@ impl App {
     fn settle(&self) {
         for _ in 0..3 {
             slint::platform::update_timers_and_animations();
-            // Only what changed is drawn.
-            self.window.request_redraw();
-            let size = self.window.size();
-            self.window.draw_if_needed(|renderer| {
-                let width = size.width as usize;
-                let mut pixels = vec![Rgb8Pixel::default(); width * size.height as usize];
-                renderer.render(&mut pixels, width);
-            });
+            self.draw();
         }
+    }
+
+    fn draw(&self) {
+        // Only what changed is drawn.
+        self.window.request_redraw();
+        let size = self.window.size();
+        self.window.draw_if_needed(|renderer| {
+            let width = size.width as usize;
+            let mut pixels = vec![Rgb8Pixel::default(); width * size.height as usize];
+            renderer.render(&mut pixels, width);
+        });
     }
 
     fn key(&self, key: impl Into<SharedString>) {
@@ -2664,11 +2674,30 @@ fn with_mail(app: &App) -> Rc<RefCell<Vec<String>>> {
     done
 }
 
+/// Runs the test twice, each time with an app of its own. A window that changes
+/// in one step, as when it is maximized, can be drawn before the timers run or
+/// after them.
+fn in_both_orders(run: fn(App)) {
+    for draws_first in [false, true] {
+        std::thread::spawn(move || {
+            run(App {
+                draws_first,
+                ..App::new()
+            });
+        })
+        .join()
+        .unwrap_or_else(|_| panic!("drawn first: {draws_first}"));
+    }
+}
+
 /// Makes the window this wide and lets what follows from it happen.
 fn width(app: &App, width: u32) {
     app.app
         .window()
         .set_size(slint::PhysicalSize::new(width, 900));
+    if app.draws_first {
+        app.draw();
+    }
     for _ in 0..3 {
         app.settle();
         std::thread::sleep(std::time::Duration::from_millis(30));
@@ -2691,8 +2720,11 @@ fn with_letter(app: &App, letter: &str) -> Option<String> {
     Some(text)
 }
 
-fn keeps_the_keyboard((name, open, _): Form) -> Result<(), String> {
-    let app = App::new();
+fn keeps_the_keyboard((name, open, _): Form, draws_first: bool) -> Result<(), String> {
+    let app = App {
+        draws_first,
+        ..App::new()
+    };
     let done = with_mail(&app);
     open(&app)?;
     app.settle();
@@ -2750,15 +2782,20 @@ fn every_form_keeps_the_keyboard_in_a_narrower_window() {
             .chunks(FORMS.len().div_ceil(4))
             .map(|forms| {
                 scope.spawn(move || {
-                    let problem = |form: &Form| {
-                        let form = *form;
-                        std::thread::spawn(move || keeps_the_keyboard(form))
+                    let problem = |(form, draws_first): (Form, bool)| {
+                        std::thread::spawn(move || keeps_the_keyboard(form, draws_first))
                             .join()
                             .unwrap_or_else(|_| Err("it panics".into()))
                             .err()
-                            .map(|problem| format!("{}: {problem}", form.0))
+                            .map(|problem| {
+                                format!("{}, drawn first {draws_first}: {problem}", form.0)
+                            })
                     };
-                    forms.iter().filter_map(problem).collect::<Vec<_>>()
+                    forms
+                        .iter()
+                        .flat_map(|form| [(*form, false), (*form, true)])
+                        .filter_map(problem)
+                        .collect::<Vec<_>>()
                 })
             })
             .collect();
@@ -2773,7 +2810,13 @@ fn every_form_keeps_the_keyboard_in_a_narrower_window() {
 /// the cursor, wherever it is in the text, also as the window gets wide again.
 #[test]
 fn every_field_keeps_the_cursor_in_another_layout() {
-    let forms: [(&str, fn(&App), usize); 2] = [
+    in_both_orders(each_field_keeps_the_cursor);
+}
+
+fn each_field_keeps_the_cursor(app: App) {
+    // How each opens, and how many fields it has at least.
+    type Fields = (&'static str, fn(&App), usize);
+    let forms: [Fields; 4] = [
         (
             "a rule",
             |app| {
@@ -2792,15 +2835,24 @@ fn every_field_keeps_the_cursor_in_another_layout() {
             },
             6,
         ),
+        (
+            "a proxy",
+            |app| {
+                app.app.global::<Network>().set_mode_index(2);
+                app.settings("Network");
+            },
+            5,
+        ),
+        ("an account's name", |app| app.account(1), 1),
     ];
     let mut problems = Vec::new();
-    let app = App::new();
     for (name, open, least) in forms {
         open(&app);
         app.settle();
         let mut fields = Vec::new();
         for _ in 0..80 {
-            if !app.keyboard_up() {
+            // A narrow window has no search for the settings.
+            if !app.keyboard_up() || app.focused_label() == "Search settings" {
                 app.step(Key::Tab);
                 continue;
             }
@@ -2838,6 +2890,30 @@ fn every_field_keeps_the_cursor_in_another_layout() {
     app.app.hide().unwrap();
 }
 
+/// A word that an input method is still at stays in the name of an account, and
+/// a change of the window saves nothing.
+#[test]
+fn an_unfinished_name_stays_in_another_layout() {
+    in_both_orders(|app| {
+        let saved = Rc::new(Cell::new(0));
+        let saves = saved.clone();
+        app.app
+            .on_save_account_name(move |_, _| saves.set(saves.get() + 1));
+        app.account(1);
+        app.tab_to("Account name");
+        app.key("a");
+        app.compose_word("wo");
+        for size in [900, 1320] {
+            width(&app, size);
+            assert_eq!(app.focused_label(), "Account name", "at {size}");
+            let field = app.focused().unwrap().downcast::<TextInput>().unwrap();
+            assert_eq!(field.as_pin_ref().preedit_text(), "wo", "at {size}");
+            assert_eq!(saved.get(), 0, "at {size}");
+        }
+        app.app.hide().unwrap();
+    });
+}
+
 /// What screen readers call the text of a message.
 const TEXT: &str = "Write your message…";
 
@@ -2845,7 +2921,10 @@ const TEXT: &str = "Write your message…";
 /// opens over it.
 #[test]
 fn a_message_keeps_the_keyboard_in_a_narrower_window() {
-    let app = App::new();
+    in_both_orders(message_keeps_the_keyboard);
+}
+
+fn message_keeps_the_keyboard(app: App) {
     let done = with_mail(&app);
     let composer = app.app.global::<ComposerUi>();
     app.compose();
@@ -2895,7 +2974,10 @@ fn a_message_keeps_the_keyboard_in_a_narrower_window() {
 /// that shows then.
 #[test]
 fn a_menu_keeps_the_keys_in_a_narrower_window() {
-    let app = App::new();
+    in_both_orders(menu_keeps_the_keys);
+}
+
+fn menu_keeps_the_keys(app: App) {
     let done = with_mail(&app);
     app.press("More message actions").unwrap();
     let menus = || {
@@ -2936,7 +3018,8 @@ fn no_key_reaches_a_view_beneath_something() {
         );
     };
     app.compose();
-    let covers: [(&str, fn(&AppWindow, bool)); 3] = [
+    type Cover = (&'static str, fn(&AppWindow, bool));
+    let covers: [Cover; 3] = [
         ("a message", |_, _| ()),
         ("What's new", |app, open| {
             app.global::<WhatsNew>().set_open(open)

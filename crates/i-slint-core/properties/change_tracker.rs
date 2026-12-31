@@ -11,6 +11,7 @@ use core::ptr::addr_of;
 
 // TODO a pinned thread local key?
 crate::thread_local! {static CHANGED_NODES : Pin<Box<DependencyListHead>> = Box::pin(DependencyListHead::default()) }
+crate::thread_local! {static RUNNING_HANDLERS : Cell<bool> = Cell::new(false) }
 
 struct ChangeTrackerInner<T, EvalFn, NotifyFn, Data> {
     eval_fn: EvalFn,
@@ -255,6 +256,7 @@ impl ChangeTracker {
             let old_list = DependencyListHead::default();
             let old_list = core::pin::pin!(old_list);
             DependencyListHead::swap(list.as_ref(), old_list.as_ref());
+            let was_running = RUNNING_HANDLERS.with(|running| running.replace(true));
             while let Some(node) = old_list.take_head() {
                 unsafe {
                     ((*addr_of!((*node).vtable)).evaluate)(
@@ -263,8 +265,20 @@ impl ChangeTracker {
                     );
                 }
             }
+            RUNNING_HANDLERS.with(|running| running.set(was_running));
             true
         })
+    }
+
+    /// Run one round of pending change handlers for a change that comes from the windowing
+    /// system, before anything else sees it.
+    /// The same change can come from a change handler or while a binding is evaluated, when the
+    /// application or the window's own properties resize the window. The handlers then stay
+    /// queued for the next round, so that none runs inside itself.
+    pub(crate) fn run_change_handlers_for_system_change() {
+        if !RUNNING_HANDLERS.with(|running| running.get()) && !super::is_currently_tracking() {
+            Self::run_change_handlers_once();
+        }
     }
 
     pub(super) unsafe fn mark_dirty(_self: *const BindingHolder, _was_dirty: bool) {

@@ -71,6 +71,11 @@ fn focused(window: &slint::Window) -> Option<ItemRc> {
     WindowInner::from_pub(window).focus_item.borrow().upgrade()
 }
 
+/// What has the focus, unless it is hidden or gone from the window.
+fn focused_in(window: &slint::Window) -> Option<ItemRc> {
+    focused(window).filter(|item| shown(item) && in_window(window, item))
+}
+
 /// What a text field looked like as the window's layout changed.
 struct Field {
     label: SharedString,
@@ -373,14 +378,14 @@ where
     let weak = window.as_weak();
     forms.on_page_has_focus(move || {
         weak.upgrade()
-            .and_then(|window| focused(window.window()))
-            .is_some_and(|item| shown(&item))
+            .and_then(|window| focused_in(window.window()))
+            .is_some()
     });
     let weak = window.as_weak();
     forms.on_field_has_focus(move || {
         weak.upgrade()
-            .and_then(|window| focused(window.window()))
-            .is_some_and(|item| item.downcast::<TextInput>().is_some() && shown(&item))
+            .and_then(|window| focused_in(window.window()))
+            .is_some_and(|item| item.downcast::<TextInput>().is_some())
     });
     let weak = window.as_weak();
     forms.on_menu_open(move || {
