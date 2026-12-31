@@ -1,0 +1,87 @@
+diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
+index ffd3f6a..815572c 100644
+--- a/crates/i-slint-backend-winit/winitwindowadapter.rs
++++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
+@@ -467,6 +467,27 @@ fn icon_to_winit(
+     winit::window::Icon::from_rgba(pixels.as_bytes().to_vec(), pixels.width(), pixels.height()).ok()
+ }
+ 
++/// Draws the icon on a thread of its own and gives it to the window there, which takes a request
++/// to the X server. The window manager still puts its frame around the window then. Returns false
++/// for an icon that isn't an SVG in the program.
++#[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
++fn draw_icon_beside(
++    window: &Arc<winit::window::Window>,
++    icon: &corelib::graphics::Image,
++    size: euclid::Size2D<Coord, PhysicalPx>,
++) -> bool {
++    let Some(data) = corelib::graphics::embedded_svg_data(icon) else { return false };
++    let window = window.clone();
++    std::thread::Builder::new()
++        .name("window-icon".into())
++        .spawn(move || {
++            let format = b"svg".as_slice();
++            let icon = corelib::graphics::load_image_from_embedded_data(data.into(), format.into());
++            window.set_window_icon(icon_to_winit(icon, size));
++        })
++        .is_ok()
++}
++
+ /// The size an SVG window icon is drawn at. X11 window switchers show the icon at up to 256
+ /// pixels, so it is drawn at least that large, the size of a full-size raster icon. Its pixels
+ /// are only kept until winit has them. A raster icon keeps its own size.
+@@ -979,9 +1000,20 @@ impl WinitWindowAdapter {
+             }
+         }
+ 
++        // On X11 the icon can still come once there is a window.
++        #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
++        let icon_beside = (!self.shared_backend_data.is_wayland)
++            .then(|| WindowInner::from_pub(self.window()).window_item())
++            .flatten()
++            .map(|window_item| window_item.as_pin_ref().icon())
++            .filter(|icon| corelib::graphics::embedded_svg_data(icon).is_some());
++        #[cfg(not(all(unix, not(target_vendor = "apple"), feature = "x11")))]
++        let icon_beside = None::<Image>;
++
+         // A window shown before the event loop runs has its icon in the attributes already, from
+         // update_window_properties(). Drawing an SVG icon takes milliseconds.
+-        if self.shows_window_icon()
++        if icon_beside.is_none()
++            && self.shows_window_icon()
+             && let Some(window_item) = WindowInner::from_pub(self.window()).window_item()
+             && let icon_image = window_item.as_pin_ref().icon()
+             && (window_attributes.window_icon.is_none()
+@@ -1046,6 +1078,15 @@ impl WinitWindowAdapter {
+             self.renderer.resume(active_event_loop, window_attributes, self.self_weak.clone())?;
+         self.has_presentable_frame.set(false);
+ 
++        #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
++        if let Some(icon) = icon_beside {
++            let size = window_icon_size(self.window().scale_factor());
++            if !draw_icon_beside(&winit_window, &icon, size) {
++                winit_window.set_window_icon(icon_to_winit(icon.clone(), size));
++            }
++            *self.window_icon.borrow_mut() = icon;
++        }
++
+         // The renderer took the transparency of its frames from the window's attributes.
+         #[cfg(target_os = "macos")]
+         if self.transparent.get()
+@@ -2652,8 +2693,14 @@ impl WindowAdapter for WinitWindowAdapter {
+             let icon_image = window_item.icon();
+             if !is_same_icon(&self.window_icon.borrow(), &icon_image) {
+                 *self.window_icon.borrow_mut() = icon_image.clone();
+-                winit_window_or_none
+-                    .set_window_icon(icon_to_winit(icon_image, window_icon_size(sf)));
++                // ensure_window() sees to it for a window that isn't there yet.
++                let icon_beside = cfg!(all(unix, not(target_vendor = "apple"), feature = "x11"))
++                    && winit_window_or_none.as_window().is_none()
++                    && corelib::graphics::embedded_svg_data(&icon_image).is_some();
++                if !icon_beside {
++                    winit_window_or_none
++                        .set_window_icon(icon_to_winit(icon_image, window_icon_size(sf)));
++                }
+             }
+         }
+         winit_window_or_none.set_title(&properties.title());

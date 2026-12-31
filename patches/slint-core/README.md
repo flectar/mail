@@ -557,6 +557,10 @@ letters were made from, compares it when one of its properties was set, and keep
 its letters and line breaks if nothing differs. The test is in
 `tests/kept_text.rs`.
 
+`0074-the-source-of-an-svg-in-the-program.patch` hands out the source of an SVG
+that is part of the program, so that patch 0061 of `patches/slint-winit` can draw
+the window's icon on another thread. The test is in `tests/embedded_icons.rs`.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -578,7 +582,8 @@ eighteenth and the twenty-second patch, and those of
 0040, 0041, 0043, 0046, 0047, 0048, 0050, 0051, 0052, 0056, 0057, 0058 and
 0072 only save memory and time, and don't have to outlive the others. 0049 only saves
 time too, but the application calls its function at its start, and 0042 only
-saves memory, but `src/packed_tiles.rs` calls it. When a Slint release keeps
+saves memory, but `src/packed_tiles.rs` calls it. 0074 goes with patch 0061 of
+`patches/slint-winit`. When a Slint release keeps
 flings with reduced motion, scrolls a `Flickable` for a drag near its edge,
 reports a reliable layer texture limit, places the Android text menu of
 read-only text, shows an image the application draws at the size it takes, lets
