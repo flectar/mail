@@ -106,6 +106,13 @@ mod renderer {
             false
         }
 
+        // Draws the next frame without presenting it, so that present_again() can show it. Returns
+        // false when the renderer can't.
+        #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
+        fn draw_unseen(&self) -> bool {
+            false
+        }
+
         // The application took the window off the screen a while ago. Unlike a covered or minimized
         // one, no window list shows its picture, and the next frame is drawn before the window is
         // shown.
