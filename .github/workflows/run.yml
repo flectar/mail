@@ -1,0 +1,28 @@
+name: What an Edit menu and a key load on the Mac
+on:
+  push:
+    branches: [tmp/mac-menu]
+permissions:
+  contents: read
+jobs:
+  menu:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: The variants in turns
+        run: |
+          A="$RUNNER_TEMP/MenuTest.app/Contents"; mkdir -p "$A/MacOS" out
+          printf '%s' '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>org.example.menutest</string><key>CFBundleExecutable</key><string>menu</string><key>CFBundleName</key><string>Menu test</string><key>CFBundlePackageType</key><string>APPL</string><key>NSHighResolutionCapable</key><true/></dict></plist>' > "$A/Info.plist"
+          swiftc -O -swift-version 5 main.swift -o "$A/MacOS/menu"
+          python3 -I menu.py "$A/MacOS/menu" out | tee out/table.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: mac-menu
+          path: out
+          retention-days: 14
