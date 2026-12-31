@@ -13,6 +13,7 @@
 
 use flectar_mail_core::tasks::SpawnTask as _;
 use serde::{Deserialize, Serialize};
+use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Timer, TimerMode};
 use std::cell::{Cell, RefCell};
 use std::io::Write as _;
@@ -91,7 +92,13 @@ impl WindowState {
         let size = window.size().to_logical(window.scale_factor());
         Self {
             minimized: window.is_minimized(),
-            maximized: window.is_maximized(),
+            // Slint hears that it is maximized with its new size, and that comes
+            // after its new position.
+            maximized: window.is_maximized()
+                || cfg!(any(target_os = "windows", target_os = "macos"))
+                    && window
+                        .with_winit_window(|window| window.is_maximized())
+                        .unwrap_or_default(),
             full_screen: window.is_fullscreen(),
             width: size.width,
             height: size.height,
