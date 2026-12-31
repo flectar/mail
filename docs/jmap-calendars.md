@@ -150,8 +150,7 @@ with these differences.
   its events. So the mailbox's worker asks, once for each session, and again
   when `sessionState` changes, as it does when someone starts or stops sharing.
   The connection and its events come and go with that answer. New events and
-  changed ones that never reached the server stay on this device, but for a
-  change of one occurrence of a series, and of an event that came by mail.
+  changed ones that never reached the server stay on this device.
 - The user's own `isSubscribed` says which of the calendars sync. It starts
   false for another person's calendars on Stalwart and true on Cyrus.
 - A calendar shared later comes in Calendar/changes as an updated one, and no
