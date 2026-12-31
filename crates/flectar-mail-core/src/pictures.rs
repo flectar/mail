@@ -279,6 +279,7 @@ impl Core {
             mime_type,
         };
         picture.end(Some(here), Some(arrived));
+        crate::mark(format_args!("telling {id}"));
         true
     }
 }
