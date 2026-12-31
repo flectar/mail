@@ -125,7 +125,8 @@ impl State {
 impl Figures {
     fn slow(&mut self, took: Duration, what: String) {
         self.slowest.push((took, what));
-        self.slowest.sort_by(|a, b| b.0.cmp(&a.0));
+        self.slowest
+            .sort_by_key(|(took, _)| std::cmp::Reverse(*took));
         self.slowest.truncate(SLOWEST);
     }
 }
@@ -712,11 +713,12 @@ fn bring_account(conn: &mut Connection, live: &std::path::Path, account_id: i64)
 }
 
 /// Columns that say nothing of the message: ids and times of this device.
-const OWN: [&str; 16] = [
+const OWN: [&str; 17] = [
     "id",
     "account_id",
     "thread_id",
     "folder_id",
+    "folder_since",
     "label_id",
     "message_id",
     "body_id",
@@ -775,9 +777,11 @@ fn fields(
     }
     for (what, sql) in [
         (
+            // The app's own labels go by the rest of the mail as well, which the
+            // store beside it doesn't have.
             "labels",
             "SELECT l.name FROM message_labels ml JOIN labels l ON l.id = ml.label_id
-             WHERE ml.message_id = ?1",
+             WHERE ml.message_id = ?1 AND l.is_auto = 0",
         ),
         (
             "folders",
