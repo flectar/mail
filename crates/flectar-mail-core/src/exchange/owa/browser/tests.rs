@@ -44,6 +44,9 @@ enum Does {
     ShowsOutlook,
     /// It passes the page to sign in at on its way.
     ComesBack(String),
+    /// It asks with the first token, then goes to the page to sign in at for a
+    /// while, and asks with the second one.
+    SignsInAnew(String, String),
     Unreachable,
     /// The user closes the window.
     IsClosed,
@@ -208,6 +211,16 @@ async fn behave(mut stream: tokio::io::DuplexStream, does: Does, slow_to_close: 
                         tell(&mut stream, at("https://outlook.cloud.microsoft/mail/")).await;
                         tokio::time::sleep(Duration::from_secs(20)).await;
                         tell(&mut stream, asks(token, 1)).await;
+                    }
+                    Does::SignsInAnew(old, new) => {
+                        tell(&mut stream, at("https://outlook.cloud.microsoft/mail/")).await;
+                        tell(&mut stream, asks(old, 1)).await;
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        tell(&mut stream, at(SIGN_IN_PAGE)).await;
+                        tokio::time::sleep(Duration::from_millis(900)).await;
+                        tell(&mut stream, at("https://outlook.cloud.microsoft/mail/")).await;
+                        tell(&mut stream, asks(old, 2)).await;
+                        tell(&mut stream, asks(new, 3)).await;
                     }
                     Does::WaitsForUser => tell(&mut stream, at(SIGN_IN_PAGE)).await,
                     Does::ShowsOutlook => {
@@ -544,6 +557,18 @@ async fn a_window_whose_token_is_turned_down_does_not_stay_open() {
     let f = quick(vec![Does::IsClosed]);
     let closed = f.account().sign_in().await;
     assert!(matches!(closed, Err(CoreError::NeedsReauth)), "{closed:?}");
+}
+
+#[tokio::test]
+async fn the_window_stays_while_the_user_signs_in_anew() {
+    let (old, new) = (token("ana", 60, "past"), token("ana", 60, "anew"));
+    serve(&old, 401).await;
+    serve(&new, 200).await;
+    // Three times as long as a page may go on with the old token.
+    let f = quick(vec![Does::SignsInAnew(old, new.clone())]);
+    let account = f.account();
+    account.sign_in().await.unwrap();
+    assert_eq!(account.session(None).await.unwrap().token(), new);
 }
 
 #[tokio::test]

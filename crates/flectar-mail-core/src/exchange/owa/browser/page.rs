@@ -82,7 +82,7 @@ pub(super) enum Event {
     Opened,
     /// A request of the page to Outlook's service carried this.
     Request(Session),
-    /// The tab went to another page.
+    /// A tab went to another page.
     Moved,
     /// The first page couldn't be reached.
     Unreachable,
@@ -160,6 +160,12 @@ impl Page {
     pub(super) fn place(&self) -> (Place, Instant) {
         let first = self.first.as_ref().and_then(|id| self.tabs.get(id));
         (first.copied().unwrap_or(Place::Nowhere), self.moved)
+    }
+
+    /// Whether a tab is at another page than Outlook's, as while the user signs
+    /// in.
+    pub(super) fn elsewhere(&self) -> bool {
+        self.tabs.values().any(|place| *place == Place::Elsewhere)
     }
 
     /// Asks the browser to close, which keeps its cookies on the disk.
@@ -244,12 +250,11 @@ impl Page {
                 let id = target["targetId"].as_str()?;
                 let place = self.site.place(target["url"].as_str().unwrap_or_default());
                 self.tabs.insert(id.to_owned(), place);
-                if self.first.as_deref() != Some(id) {
-                    return None;
+                if self.first.as_deref() == Some(id) {
+                    // It says so for a new title too, and a page that goes on
+                    // to another one of the same site isn't at rest either.
+                    self.moved = Instant::now();
                 }
-                // It says so for a new title too, and a page that goes on to
-                // another one of the same site isn't at rest either.
-                self.moved = Instant::now();
                 Some(Event::Moved)
             }
             Some("Target.targetDestroyed") => {

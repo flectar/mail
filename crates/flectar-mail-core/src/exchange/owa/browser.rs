@@ -61,7 +61,8 @@ pub(crate) struct WaitLimits {
     hidden: Duration,
     /// A sign-in of the user in a window.
     window: Duration,
-    /// How long the window stays once Outlook turned the page's token down.
+    /// How long the window stays at Outlook's page once the page's token was
+    /// turned down.
     refused: Duration,
     /// Until the browser has closed.
     close: Duration,
@@ -793,7 +794,6 @@ async fn watch_window(running: &mut Running, owner: Owner, limits: WaitLimits) -
     let mut refused_since: Option<Instant> = None;
     let mut waiting: Option<Session> = None;
     loop {
-        let end = refused_since.map_or(limit, |since| limit.min(since + limits.refused));
         // The page goes on while its token is tried, as its requests wait for
         // this app.
         let tried = waiting.clone();
@@ -804,6 +804,7 @@ async fn watch_window(running: &mut Running, owner: Owner, limits: WaitLimits) -
             }
         });
         let answer = loop {
+            let end = refused_since.map_or(limit, |since| limit.min(since + limits.refused));
             tokio::select! {
                 answer = &mut check => break answer,
                 event = page.next() => match event {
@@ -811,6 +812,12 @@ async fn watch_window(running: &mut Running, owner: Owner, limits: WaitLimits) -
                         waiting = Some(session);
                         break Ok(false);
                     }
+                    // The page goes on with a token that was turned down.
+                    Event::Request(session) if refused.contains(&session) && !page.elsewhere() => {
+                        refused_since.get_or_insert_with(Instant::now);
+                    }
+                    // The page has let that token go, and the user signs in.
+                    Event::Moved if page.elsewhere() => refused_since = None,
                     // The user reads what the window says of the network.
                     Event::Request(_) | Event::Opened | Event::Moved | Event::Unreachable => {}
                     // As the user closed it.
@@ -835,7 +842,9 @@ async fn watch_window(running: &mut Running, owner: Owner, limits: WaitLimits) -
                     return Ok(signed_in);
                 }
                 refused.push(session);
-                refused_since.get_or_insert_with(Instant::now);
+                if !page.elsewhere() {
+                    refused_since.get_or_insert_with(Instant::now);
+                }
             }
             // The page sends the token again with its next request.
             Err(error) => tracing::debug!(%error, "a sign-in couldn't be tried"),
