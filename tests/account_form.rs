@@ -12,7 +12,7 @@ use i_slint_core::items::{AccessibleRole, Clip};
 use i_slint_core::window::WindowInner;
 use slint::ComponentHandle;
 use slint::platform::{
-    Platform, WindowAdapter,
+    Key, Platform, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use std::{
@@ -75,7 +75,12 @@ slint::slint! {
         preferred-width: 1320px;
         preferred-height: 800px;
         in-out property <int> edit-account: -1;
+        in-out property <int> open-account: -1;
+        in-out property <bool> form-open;
+        in-out property <string> username;
         in-out property <string> password;
+        in-out property <string> caldav-password;
+        in-out property <string> carddav-password;
         in-out property <bool> compact;
         callback connect(string, string);
 
@@ -85,7 +90,12 @@ slint::slint! {
             settings_tab: "Accounts";
             compact: root.compact;
             sign-in-account <=> root.edit-account;
+            open-account <=> root.open-account;
+            account_form_open <=> root.form-open;
+            account_username <=> root.username;
             account_password <=> root.password;
+            caldav_password <=> root.caldav-password;
+            carddav_password <=> root.carddav-password;
             connected_accounts: [{
                 id: 7,
                 email: "me@example.com",
@@ -107,6 +117,19 @@ slint::slint! {
                 mail_protocol: "imap",
                 username: "refused",
                 status: "needs_reauth",
+                calendar_connections: [{
+                    id: 3,
+                    kind: "generic",
+                    base_url: "https://calendar.example.com/",
+                    host: "calendar.example.com",
+                    username: "refused",
+                    calendar_count: 1,
+                    enabled: true,
+                    error: "needs_reauth",
+                }],
+                carddav_connected: true,
+                carddav_url: "https://contacts.example.com/",
+                carddav_username: "refused",
                 incoming_security: "tls",
                 smtp_security: "tls",
                 incoming_host: "imap.example.com",
@@ -436,6 +459,100 @@ fn an_account_that_has_to_sign_in_again_asks_for_its_password() {
     press(ui.window(), "Add mail account");
     assert!(shows_label(ui.window(), PASSWORD));
     assert!(!shows_label(ui.window(), KEEP_PASSWORD));
+}
+
+/// Types with the keys, which go to where the focus is.
+fn type_keys(ui: &EditAccountHarness, text: &str) {
+    for key in text.chars() {
+        press_key(ui, key.into());
+    }
+}
+
+fn press_key(ui: &EditAccountHarness, text: slint::SharedString) {
+    let window = ui.window();
+    window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    window.dispatch_event(WindowEvent::KeyReleased { text });
+    slint::platform::update_timers_and_animations();
+}
+
+/// The settings with the focus in their window, and each account they save.
+#[expect(clippy::type_complexity, reason = "an address and a password")]
+fn edit_with_keys() -> (EditAccountHarness, Rc<RefCell<Vec<(String, String)>>>) {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let ui = EditAccountHarness::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(1320, 800));
+    ui.show().unwrap();
+    ui.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    let saved = Rc::new(RefCell::new(Vec::new()));
+    let recorded = saved.clone();
+    ui.on_connect(move |email, password| {
+        recorded
+            .borrow_mut()
+            .push((email.to_string(), password.to_string()));
+    });
+    (ui, saved)
+}
+
+/// An account that has to sign in again starts in its password, and Return
+/// saves it. Any other edit starts in the first field (#2157).
+#[test]
+fn signing_in_again_starts_in_the_password() {
+    let (ui, saved) = edit_with_keys();
+    let open = |account| {
+        ui.set_form_open(false);
+        slint::platform::update_timers_and_animations();
+        ui.set_edit_account(account);
+        slint::platform::update_timers_and_animations();
+        slint::platform::update_timers_and_animations();
+    };
+    for _ in 0..2 {
+        open(8);
+        press_key(&ui, Key::Return.into());
+        assert!(saved.borrow().is_empty(), "without a password");
+        type_keys(&ui, "new-secret");
+        assert_eq!(ui.get_username(), "refused");
+        assert_eq!(ui.get_password(), "new-secret");
+        press_key(&ui, Key::Return.into());
+        assert_eq!(
+            saved.take(),
+            [("refused@example.com".to_owned(), "new-secret".to_owned())]
+        );
+
+        open(7);
+        type_keys(&ui, "x");
+        assert_ne!(ui.get_username(), "me");
+        assert_eq!(ui.get_password(), "");
+    }
+}
+
+/// So do the calendars whose server refused the password, and contacts, which
+/// connect again only with it.
+#[test]
+fn calendars_and_contacts_that_sign_in_again_start_in_the_password() {
+    let (ui, _) = edit_with_keys();
+    ui.set_open_account(8);
+    slint::platform::update_timers_and_animations();
+    for (button, name, password) in [
+        (
+            "Edit calendar",
+            "CalDAV settings",
+            EditAccountHarness::get_caldav_password as fn(&EditAccountHarness) -> _,
+        ),
+        (
+            "Manage",
+            "CardDAV settings",
+            EditAccountHarness::get_carddav_password,
+        ),
+    ] {
+        press(ui.window(), button);
+        slint::platform::update_timers_and_animations();
+        assert!(shows_label(ui.window(), name));
+        type_keys(&ui, "new-secret");
+        assert_eq!(password(&ui), "new-secret", "{name}");
+        press_key(&ui, Key::Escape.into());
+        assert!(!shows_label(ui.window(), name));
+    }
 }
 
 /// An edit keeps the account's address. Edits find the account by it, so
