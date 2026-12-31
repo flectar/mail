@@ -1,0 +1,133 @@
+//! What only Gmail's IMAP server tells: the ids that its API names messages
+//! and conversations by, and labels
+//! (<https://developers.google.com/workspace/gmail/imap/imap-extensions>).
+
+use super::{
+    CONTENT_TIMEOUT, Session, fetched_header, normalized_uid_set, selective_fetch, with_deadline,
+};
+use crate::error::Result;
+use crate::mime::as_gmail;
+use async_imap::imap_proto::AttributeValue;
+use serde_json::{Value, json};
+
+/// The API's id of each message in the open mailbox, as a number, with its
+/// UID, by id.
+pub(crate) async fn message_ids(session: &mut Session) -> Result<Vec<(u64, u32)>> {
+    let mut ids = Vec::new();
+    let fetch = selective_fetch(session, "1:*", "(UID X-GM-MSGID)", |uid, attributes| {
+        for attribute in attributes {
+            if let AttributeValue::GmailMsgId(id) = attribute {
+                ids.push((*id, uid));
+            }
+        }
+    });
+    with_deadline("UID FETCH message ids", CONTENT_TIMEOUT, fetch).await?;
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids)
+}
+
+/// Each message as the API's metadata has it, without a preview and without
+/// the names of its labels turned into ids, which `labels` holds as the
+/// server names them. `names` are the header's fields to bring.
+pub(crate) async fn metadata(
+    session: &mut Session,
+    uids: &[u32],
+    names: &[String],
+) -> Result<Vec<(u32, Value)>> {
+    let query = format!(
+        "(UID X-GM-MSGID X-GM-THRID X-GM-LABELS FLAGS INTERNALDATE RFC822.SIZE BODYSTRUCTURE \
+         BODY.PEEK[HEADER.FIELDS ({})])",
+        names.join(" ").to_ascii_uppercase()
+    );
+    listed(session, uids, &query).await
+}
+
+/// Each message's parts, and the fields of its header that reading them needs.
+pub(crate) async fn parts(session: &mut Session, uids: &[u32]) -> Result<Vec<(u32, Value)>> {
+    let query = "(UID X-GM-MSGID BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (FROM DATE IN-REPLY-TO)])";
+    listed(session, uids, query).await
+}
+
+async fn listed(session: &mut Session, uids: &[u32], query: &str) -> Result<Vec<(u32, Value)>> {
+    let uid_set = normalized_uid_set(uids)?;
+    let mut found = Vec::new();
+    if uid_set.is_empty() {
+        return Ok(found);
+    }
+    let fetch = selective_fetch(session, &uid_set, query, |uid, attributes| {
+        if let Some(message) = message(attributes) {
+            found.push((uid, message));
+        }
+    });
+    with_deadline("UID FETCH message parts", CONTENT_TIMEOUT, fetch).await?;
+    Ok(found)
+}
+
+/// None when an answer lacks what the message can't be read without, as with
+/// a BODYSTRUCTURE that doesn't parse.
+fn message(attributes: &[AttributeValue<'_>]) -> Option<Value> {
+    let mut value = json!({"threadId": ""});
+    let mut payload = None;
+    let mut labels = Vec::new();
+    for attribute in attributes {
+        match attribute {
+            AttributeValue::GmailMsgId(id) => value["id"] = json!(format!("{id:x}")),
+            AttributeValue::GmailThrId(id) => value["threadId"] = json!(format!("{id:x}")),
+            AttributeValue::GmailLabels(names) => {
+                labels.extend(names.iter().map(|name| name.to_string()));
+            }
+            AttributeValue::Flags(flags) => {
+                value["seen"] = json!(flags.iter().any(|flag| flag.eq_ignore_ascii_case("\\Seen")));
+            }
+            AttributeValue::Rfc822Size(size) => value["sizeEstimate"] = json!(size),
+            AttributeValue::BodyStructure(structure) => {
+                payload = Some(as_gmail::payload(structure));
+            }
+            _ => {}
+        }
+    }
+    if let Some(date) = super::fetched_internal_date_ms(attributes) {
+        value["internalDate"] = json!(date.to_string());
+    }
+    value["labels"] = json!(labels);
+    let mut payload = payload?;
+    value.get("id")?;
+    if let Some(headers) = payload["headers"].as_array_mut() {
+        // The root part's own fields come with the others where those were
+        // asked for, as they are written.
+        let fields = fields(fetched_header(attributes)?);
+        for name in ["Content-Type", "Content-Disposition", "Content-ID"] {
+            if fields
+                .iter()
+                .any(|(field, _)| field.eq_ignore_ascii_case(name))
+            {
+                headers.retain(|header| header["name"] != name);
+            }
+        }
+        headers.extend(
+            fields
+                .into_iter()
+                .map(|(name, value)| json!({"name": name, "value": value})),
+        );
+    }
+    value["payload"] = payload;
+    Some(value)
+}
+
+/// The fields of a header, each with its line breaks as they are.
+fn fields(header: &[u8]) -> Vec<(String, String)> {
+    let header = String::from_utf8_lossy(header);
+    let mut fields = Vec::<(String, String)>::new();
+    for line in header.split("\r\n").filter(|line| !line.is_empty()) {
+        if line.starts_with([' ', '\t']) {
+            if let Some((_, value)) = fields.last_mut() {
+                value.push_str("\r\n");
+                value.push_str(line);
+            }
+        } else if let Some((name, value)) = line.split_once(':') {
+            fields.push((name.trim_end().to_owned(), value.trim_start().to_owned()));
+        }
+    }
+    fields
+}

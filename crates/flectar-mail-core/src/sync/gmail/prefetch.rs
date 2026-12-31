@@ -15,6 +15,7 @@
 //! user's other devices keep the rest. The bodies come in groups that are
 //! stored together, and the device rests between them.
 
+use super::all_mail::{self, AllMail};
 use super::{GMAIL_API, GmailApi, HydratedBody, SyncCtx, cost, hydrate_at, store_hydrated_bodies};
 use crate::db::repo::{self, messages::GmailQueued};
 use crate::error::{CoreError, Result};
@@ -27,6 +28,7 @@ use crate::sync::pacing::{AccountPace, Backoff};
 use crate::sync::rest::more_to_download;
 use crate::waiting::large_step;
 use futures::stream::{FuturesUnordered, StreamExt};
+use std::collections::HashSet;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
@@ -89,6 +91,8 @@ async fn run_at(
     // Set while no body is left to download: when the next that failed gets
     // another try, if one does.
     let mut none_left: Option<Option<i64>> = None;
+    // The trial: once more than a group is missing, all mail is asked first.
+    let mut all_mail_asked = !all_mail::trial().0;
     loop {
         let soonest = Instant::now() + delay;
         let look = async {
@@ -120,7 +124,7 @@ async fn run_at(
         let queue = ctx
             .db
             .read(move |conn| {
-                let queue = queue(conn, account_id, since)?;
+                let queue = queue(conn, account_id, since, GROUP)?;
                 let retry_at = repo::messages::next_content_retry(conn, account_id, now_ms())?;
                 Ok((queue, retry_at))
             })
@@ -134,6 +138,14 @@ async fn run_at(
         };
         if queue.is_empty() {
             none_left = Some(retry_at);
+            continue;
+        }
+        if !all_mail_asked && queue.len() == GROUP {
+            all_mail_asked = true;
+            if let Err(error) = from_all_mail(&ctx, &config, &settings_rx, since).await {
+                tracing::info!(account_id, %error, "Gmail's IMAP isn't there, the API goes on");
+            }
+            delay = Duration::ZERO;
             continue;
         }
         // The account's own requests come first.
@@ -227,9 +239,49 @@ async fn run_at(
     }
 }
 
+/// Brings what is missing over IMAP, as far as it comes this way.
+async fn from_all_mail(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    settings: &watch::Receiver<AccountSettings>,
+    since: Option<i64>,
+) -> Result<()> {
+    let account_id = config.id;
+    let mut all = AllMail::open(ctx, config).await?;
+    let mut left = HashSet::new();
+    let mut result = Ok(());
+    while wanted(ctx, settings) && !all.day_is_over() {
+        let limit = all_mail::GROUP + left.len();
+        let read = ctx
+            .db
+            .read(move |conn| queue(conn, account_id, since, limit));
+        let mut next = read.await?;
+        next.retain(|message| !left.contains(&message.message_id));
+        if next.is_empty() {
+            break;
+        }
+        let mut walk = Walk::default();
+        let texts = large_step(all.texts(ctx, config, next, &mut walk)).await;
+        if let Some(error) = walk.not_stored {
+            result = Err(error);
+            break;
+        }
+        match texts {
+            Ok(rest) if walk.stored == 0 && rest.is_empty() => break,
+            Ok(rest) => left.extend(rest.into_iter().map(|message| message.message_id)),
+            Err(error) => {
+                result = Err(error);
+                break;
+            }
+        }
+    }
+    all.close().await;
+    result
+}
+
 /// One group's walk: what it stored and why it stopped.
 #[derive(Default)]
-struct Walk {
+pub(super) struct Walk {
     stored: usize,
     failed: Vec<(i64, String)>,
     last_error: Option<CoreError>,
@@ -240,7 +292,7 @@ struct Walk {
 }
 
 impl Walk {
-    async fn store(
+    pub(super) async fn store(
         &mut self,
         ctx: &SyncCtx,
         config: &AccountConfig,
@@ -303,6 +355,7 @@ fn queue(
     conn: &rusqlite::Connection,
     account_id: i64,
     since: Option<i64>,
+    limit: usize,
 ) -> Result<Vec<GmailQueued>> {
     let signed_out = repo::accounts::get(conn, account_id)?
         .is_none_or(|account| account.sync_state == "needs_reauth");
@@ -314,7 +367,7 @@ fn queue(
         account_id,
         since,
         MAX_MESSAGE_BYTES,
-        GROUP as i64,
+        limit as i64,
     )
 }
 
