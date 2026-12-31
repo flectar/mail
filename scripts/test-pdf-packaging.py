@@ -119,6 +119,26 @@ class PackagingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "no ELF files"):
                 linux_elf.verify([empty])
 
+    def test_a_linux_program_needs_full_relro(self):
+        def program(flags, relro):
+            data = bytearray(linux_elf_file(62, (0, 0, 4096), *[(0, 0, 4096)] * 3))
+            # The interpreter, the dynamic table after the headers, and RELRO.
+            for index, kind in ((1, 3), (2, 2), (3, 0x6474E552 if relro else 0)):
+                struct.pack_into("<I", data, 64 + 56 * index, kind)
+            struct.pack_into("<Q", data, 64 + 56 * 2 + 8, len(data))
+            struct.pack_into("<Q", data, 64 + 56 * 2 + 32, 32)
+            return bytes(data) + struct.pack("<QQQQ", 30, flags, 0, 0)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory, "flectar-mail")
+            path.write_bytes(program(8, True))
+            self.assertEqual(linux_elf.verify([path]), (linux_elf.MACHINES[62], 1))
+            for flags, relro in ((0, True), (8, False)):
+                with self.subTest(flags=flags, relro=relro):
+                    path.write_bytes(program(flags, relro))
+                    with self.assertRaisesRegex(ValueError, "lacks full RELRO"):
+                        linux_elf.verify([path])
+
     def test_cached_archive_is_verified_before_writing(self):
         data = archive({"lib/libpdfium.so": b"library", "LICENSE": b"license", "licenses/notice": b"notice"})
         checksum = hashlib.sha256(data).hexdigest()
@@ -176,6 +196,7 @@ class PackagingTests(unittest.TestCase):
                 "scripts/package-macos.sh",
                 "scripts/macos-disk-image.sh",
                 "platform/macos/Info.plist.in",
+                "platform/macos/com.flectar.mail.start.plist",
                 "platform/macos/com.flectar.mail.login.plist",
                 "platform/macos/flectar-mail.entitlements",
                 "LICENSE",
@@ -192,7 +213,7 @@ class PackagingTests(unittest.TestCase):
             (root / "resources/app-icon/flectar-mail.iconset").mkdir(parents=True)
             (root / "Cargo.toml").write_text('[package]\nversion = "0.1.0-alpha.5"\n')
             (root / "target/release").mkdir(parents=True)
-            shutil.copyfile("/bin/true", root / "target/release/flectar-mail")
+            (root / "target/release/flectar-mail").write_text("#!/bin/sh\nexit 0\n")
             (root / "target/release/flectar-mail").chmod(0o755)
 
             (root / "scripts/stage-pdfium.py").write_text(
@@ -293,9 +314,8 @@ class PackagingTests(unittest.TestCase):
                     self.assertTrue((app / "Resources/FlectarMail.icns").is_file())
                     self.assertTrue((app / "Resources/Licenses/PDFium/build.json").is_file())
                     self.assertFalse((app / "MacOS/libpdfium.dylib").exists())
-                    self.assertTrue(
-                        (app / "Library/LaunchAgents/com.flectar.mail.login.plist").is_file()
-                    )
+                    for agent in ("start", "login"):
+                        self.assertTrue((app / f"Library/LaunchAgents/com.flectar.mail.{agent}.plist").is_file())
                     self.assertTrue((output_dir / f"flectar-mail-macos-{architecture}.zip").is_file())
                     self.assertTrue((output_dir / f"flectar-mail-macos-{architecture}.dmg").is_file())
                     signatures = codesign_log.read_text().splitlines()

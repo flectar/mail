@@ -187,4 +187,46 @@ mod tests {
             }
         }
     }
+
+    /// What Google said goes to the form apart from the text, and goes with
+    /// the next status. Any other failure keeps it in the text (#2104).
+    #[test]
+    fn googles_answer_comes_apart_from_the_text() {
+        use flectar_mail_core::error::CoreError;
+        const ANSWER: &str = "imap.gmail.com (Application-specific password required)";
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        let platform = crate::mail_window_tests::Headless(window);
+        slint::platform::set_platform(Box::new(platform)).unwrap();
+        let app = AppWindow::new().unwrap();
+        let form = app.global::<AccountFormStatus>();
+        let say = |message: UiMessage| {
+            app.set_sync_status(message.clone());
+            crate::ui_message::translated(&app, &message)
+        };
+        let failed = crate::exchange_setup::mail_setup_failed;
+
+        for for_smtp in [true, false] {
+            let error = CoreError::AppPasswordNeeded {
+                answer: ANSWER.into(),
+                for_smtp,
+            };
+            let text = say(failed(error));
+            // As the status outside the form has it.
+            assert_eq!(
+                text,
+                "Account setup failed: Use an app password created in your Google Account. Keep your regular Google password private."
+            );
+            assert_eq!(form.get_app_password_answer(), ANSWER);
+            assert_eq!(form.get_app_password_for_smtp(), for_smtp);
+            say(UiMessage::plain("Testing the IMAP connection…"));
+            assert_eq!(form.get_app_password_answer(), "");
+            assert!(!form.get_app_password_for_smtp());
+        }
+        let text = say(failed(CoreError::Auth("Invalid credentials".into())));
+        assert_eq!(
+            text,
+            "Account setup failed: auth failed: Invalid credentials"
+        );
+        assert_eq!(form.get_app_password_answer(), "");
+    }
 }

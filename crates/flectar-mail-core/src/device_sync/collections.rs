@@ -149,7 +149,9 @@ pub(crate) const SYNCED_PREFERENCES: &[&str] = &[
     "composeFont",
     "composeTextSize",
     "composeInWindow",
+    "composeMarkdown",
     "replyUnderMessage",
+    "sendAndArchive",
     "emptyTrashAfterDays",
     "emptyJunkAfterDays",
     "linkExpiryDays",
@@ -306,7 +308,8 @@ fn entry(collection: &str, body: Value) -> Entry {
 /// Account settings each device keeps to itself: how much mail it keeps,
 /// for POP3 what it leaves on the server, how often it checks for mail and
 /// whether it listens for it, which go with the device's battery and network,
-/// and its OpenPGP settings, whose keys only that device has.
+/// whether it shows notifications, and its OpenPGP settings, whose keys only
+/// that device has.
 const PER_DEVICE_ACCOUNT_SETTINGS: &[&str] = &[
     "mailHistory",
     "download",
@@ -315,6 +318,7 @@ const PER_DEVICE_ACCOUNT_SETTINGS: &[&str] = &[
     "keepOnServer",
     "checkInterval",
     "push",
+    "notifications",
     "security",
     "archiveRefused",
 ];
@@ -1888,6 +1892,7 @@ fn merged_account_settings(current: &AccountSettings, synced: &AccountSettings) 
         keep_on_server: current.keep_on_server,
         check_interval: current.check_interval,
         push: current.push,
+        notifications: current.notifications,
         security: current.security.clone(),
         receives_only: current.receives_only,
         archive_refused: current.archive_refused.clone(),
@@ -3778,6 +3783,44 @@ mod tests {
     }
 
     #[test]
+    fn a_synced_snooze_change_supersedes_a_queued_wake() {
+        let (conn, thread) = device_with(&"cc".repeat(16), Some("plans@team.example"), 10);
+        let thread = thread.unwrap();
+        repo::snoozes::set(&conn, thread, 1, 1_000, None).unwrap();
+        let (thread, due) = repo::snoozes::woken(&conn, 1_500).unwrap()[0];
+
+        let (id, mut record) = snooze_records(&conn).remove(0);
+        let later = crate::models::now_ms() + 3_600_000;
+        record.body["wakeAt"] = json!(later);
+        // The other device has a newer message in the same conversation.
+        record.body["anchor"]["messageId"] = json!("reply@team.example");
+        let mut applied = Applied::default();
+        apply_snooze(&conn, &id, &record.body, &mut applied).unwrap();
+
+        assert_eq!(applied.threads_changed, [thread]);
+        assert!(!repo::snoozes::wake(&conn, thread, due).unwrap());
+        assert_eq!(snoozed_until(&conn, thread), Some(later));
+        assert_eq!(snooze_records(&conn), [(id, record)]);
+    }
+
+    #[test]
+    fn a_synced_snooze_cannot_reuse_another_accounts_thread() {
+        let (conn, thread) = device_with(&"cc".repeat(16), Some("plans@team.example"), 10);
+        let thread = thread.unwrap();
+        repo::snoozes::set(&conn, thread, 1, 1_000, None).unwrap();
+        let other = "dd".repeat(16);
+        account(&conn, "other@team.example", &other);
+        let (id, mut record) = snooze_records(&conn).remove(0);
+        record.body["account"] = json!(other);
+        record.body["wakeAt"] = json!(crate::models::now_ms() + 3_600_000);
+        let mut applied = Applied::default();
+        apply_snooze(&conn, &id, &record.body, &mut applied).unwrap();
+
+        assert!(applied.threads_changed.is_empty());
+        assert_eq!(snoozed_until(&conn, thread), Some(1_000));
+    }
+
+    #[test]
     fn snoozes_follow_the_conversation_to_other_devices() {
         let account = "cc".repeat(16);
         let (laptop, laptop_thread) = device_with(&account, Some("plans@example.com"), 10);
@@ -5072,7 +5115,7 @@ mod tests {
     }
 
     #[test]
-    fn checking_and_proxy_settings_stay_on_their_device() {
+    fn checking_notification_and_proxy_settings_stay_on_their_device() {
         use crate::models::CheckInterval;
         use crate::net::proxy::AccountProxy;
         let conn = testutil::conn();
@@ -5080,6 +5123,7 @@ mod tests {
         let mut config = repo::accounts::get_config(&conn, id).unwrap().unwrap();
         config.settings.check_interval = CheckInterval::Minutes(30);
         config.settings.push = false;
+        config.settings.notifications = false;
         config.settings.connection.proxy = AccountProxy::Direct;
         config.settings.connection.server_timeout_secs = Some(120);
         config.settings.download = crate::models::DownloadPolicy::Everything;
@@ -5091,6 +5135,7 @@ mod tests {
         assert!(body["settings"].get("unsyncedFolders").is_none(), "{body}");
         assert!(body["settings"].get("companyDirectory").is_none());
         assert!(body["settings"].get("push").is_none(), "{body}");
+        assert!(body["settings"].get("notifications").is_none(), "{body}");
         assert!(
             body["settings"]["connection"].get("proxy").is_none(),
             "{body}"
@@ -5106,6 +5151,7 @@ mod tests {
         let mut synced = config.settings.clone();
         synced.check_interval = CheckInterval::App;
         synced.push = true;
+        synced.notifications = true;
         synced.connection.proxy = AccountProxy::App;
         synced.connection.server_timeout_secs = None;
         synced.download = crate::models::DownloadPolicy::Headers;
@@ -5121,6 +5167,7 @@ mod tests {
         assert!(!merged_account_settings(&synced, &config.settings).company_directory);
         assert_eq!(merged.check_interval, CheckInterval::Minutes(30));
         assert!(!merged.push);
+        assert!(!merged.notifications);
         assert_eq!(merged.connection.proxy, AccountProxy::Direct);
         assert_eq!(merged.connection.server_timeout_secs, Some(120));
     }

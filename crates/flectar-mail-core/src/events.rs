@@ -77,6 +77,8 @@ pub enum ChangeFailure {
     Unanswered,
     /// An Undo whose mail isn't where the change had put it any more.
     MovedOn,
+    /// The folder that a move goes to was deleted.
+    FolderGone,
     /// An Empty Trash that ended, as mail went to Trash while it waited.
     TrashGrew,
 }
@@ -139,6 +141,11 @@ pub enum CoreEvent {
     /// from its server or saved to it, or the account's address did, or the
     /// account is gone.
     AutoReplyChanged {
+        account_id: i64,
+    },
+    /// An account's server can't delete single messages for good, so old mail
+    /// stays in its Trash and Junk (see [`crate::Core::keeps_old_mail`]).
+    OldMailKept {
         account_id: i64,
     },
     /// Where an account's rules run changed: on its server or in the app.

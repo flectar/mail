@@ -13,7 +13,8 @@ import linux
 from linux import (CACHE, DATA, SCALE, SCREEN, SEEN, State, clock, finish, keep, keyring, password, picture, run, start,  # noqa: F401
                    stop, wait)
 
-PICTURES = {"flectar": ["frameless/linux-gnome"]}
+PICTURES = {"flectar": ["frameless/linux-gnome", "frameless/linux-gnome-thread", "frameless/linux-gnome-calendar",
+                        "frameless/linux-gnome-contacts"]}
 MINE = "global.get_window_actors().map(a => a.meta_window).find(w => (w.get_wm_class() ?? '').includes('flectar'))"
 
 
@@ -76,6 +77,36 @@ def focus():
 
 def active():
     return ask(f"global.display.focus_window === {MINE} && !Main.overview.visible") is True
+
+
+def hand(what):
+    """A mouse made in the shell, as its keyboard on the screen makes one of its own."""
+    made = ("globalThis.mouse ??= global.stage.context.get_backend().get_default_seat()"
+            ".create_virtual_device(imports.gi.Clutter.InputDeviceType.POINTER_DEVICE)")
+    if ask(f"{made}; mouse.{what.replace('(', '(imports.gi.GLib.get_monotonic_time(), ', 1)}; true") is not True:
+        raise SystemExit(f"GNOME takes no {what}")
+    time.sleep(0.15)
+
+
+def point(x, y):
+    left, top, _, _ = place()
+    hand(f"notify_absolute_motion({left / SCALE + x}, {top / SCALE + y})")
+    time.sleep(0.3)
+
+
+def click(x, y):
+    point(x, y)
+    for state in ("PRESSED", "RELEASED"):
+        hand(f"notify_button(1, imports.gi.Clutter.ButtonState.{state})")
+    point(-20, y)
+
+
+def top(x, y):
+    point(x, y)
+    for _ in range(20):
+        hand("notify_discrete_scroll(imports.gi.Clutter.ScrollDirection.UP, imports.gi.Clutter.ScrollSource.WHEEL)")
+    time.sleep(1)
+    point(-20, y)
 
 
 def screen():

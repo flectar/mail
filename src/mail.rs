@@ -5,7 +5,7 @@ use crate::recipient_field::{parse_address, recipient_entries};
 pub(crate) use flectar_mail_core::mime::own_html;
 use flectar_mail_core::repeated_text::RepeatedEnd;
 use flectar_mail_core::{
-    Core, DraftHold, ReminderChoice,
+    ArchiveAnswered, Core, DraftHold, NotArchived, ReminderChoice,
     calendar_subscriptions::{CalendarSubscription, Login},
     config::Paths,
     error::CoreError,
@@ -35,6 +35,8 @@ use std::pin::Pin;
 use std::slice;
 use std::sync::Arc;
 use std::time::Duration;
+
+pub(crate) mod backup;
 
 /// How long an opened message may wait to know which of its end repeats an
 /// earlier one: less than two frames on the screen.
@@ -659,13 +661,15 @@ pub struct MailPage {
 }
 
 /// The reader's conversation as a refresh found it, when the rows it read
-/// leave it out and more rows follow them.
+/// leave it out and more rows follow them, or the list is a search.
 #[derive(Clone, Debug)]
 pub struct OpenRow {
     pub id: i32,
     /// Its row as the list has it now, or None once the list no longer has
     /// it.
     pub row: Option<MailMessage>,
+    /// The list is a search that found it only until it was read.
+    pub read_since: bool,
 }
 
 /// What a search of the servers found, for the mail list.
@@ -1402,7 +1406,9 @@ impl CoreMailSource {
     /// The rows a refresh reads, as [`Self::load_page`] gives them. When they
     /// leave out `open`, the reader's conversation, and more rows follow, it
     /// also looks for that conversation: mail that arrived since may have
-    /// pushed its row further down, and then it has not left the list.
+    /// pushed its row further down, and then it has not left the list. A
+    /// search looks in any case, as one for unread mail stops finding the
+    /// conversation by the reader showing it.
     pub async fn refresh_page(
         &self,
         scope: Scope,
@@ -1813,9 +1819,12 @@ impl CoreMailSource {
         // Mail that arrives pushes the reader's conversation down the list,
         // past these rows when there is much of it. Then it is missing from
         // them without having left the list, which only the store can say.
-        let open_row = match (open, next_cursor) {
-            (Some(id), Some(next)) if !messages.iter().any(|row| row.id == id) => {
-                Some(self.open_row(list, order, next, id).await?)
+        let open_row = match open {
+            Some(id)
+                if (next_cursor.is_some() || !query.trim().is_empty())
+                    && !messages.iter().any(|row| row.id == id) =>
+            {
+                Some(self.open_row(list, order, next_cursor, id).await?)
             }
             _ => None,
         };
@@ -1962,29 +1971,47 @@ impl CoreMailSource {
         &'a self,
         list: ListRead<'a>,
         order: ListOrder,
-        next: MailCursor,
+        next: Option<MailCursor>,
         id: i32,
     ) -> Pin<Box<dyn Future<Output = Result<Box<OpenRow>, String>> + Send + 'a>> {
         Box::pin(async move {
-            let row = self.listed_row(list, order, next, id).await?;
-            Ok(Box::new(OpenRow { id, row }))
+            // A search read to its end has only what stopped matching.
+            let mut row = match next {
+                Some(_) => self.listed_row(list, order, next, id, false).await?,
+                None => None,
+            };
+            let mut read_since = false;
+            if row.is_none() && !list.query.trim().is_empty() {
+                row = self.listed_row(list, order, next, id, true).await?;
+                read_since = row.is_some();
+            }
+            Ok(Box::new(OpenRow {
+                id,
+                row,
+                read_since,
+            }))
         })
     }
 
     /// Row `id` as the list has it now, wherever in the list that is, or
     /// None when the list no longer has it. `next` is where the list's rows
-    /// go on.
+    /// go on. With `read_too` a search also has what it found until that was
+    /// read.
     async fn listed_row(
         &self,
         list: ListRead<'_>,
         order: ListOrder,
-        next: MailCursor,
+        next: Option<MailCursor>,
         id: i32,
+        read_too: bool,
     ) -> Result<Option<MailMessage>, String> {
         let relaxed = match next {
-            MailCursor::Search(cursor) => cursor.relaxed,
-            MailCursor::MessageSearch(cursor) => cursor.relaxed,
-            MailCursor::Thread(_) | MailCursor::Message(_) => {
+            Some(MailCursor::Search(cursor)) => cursor.relaxed,
+            Some(MailCursor::MessageSearch(cursor)) => cursor.relaxed,
+            // A search read to its end doesn't say, and any of its words
+            // match whatever all of them do.
+            None => true,
+            Some(MailCursor::Thread(_) | MailCursor::Message(_)) => {
                 // Mail that arrives in the conversation between the two
                 // reads moves it, so a look that misses it is made again from
                 // where it is by then. A few times at most, were it to keep
@@ -2021,13 +2048,27 @@ impl CoreMailSource {
         let row = match list.grouping {
             MailGrouping::Conversations => self
                 .core
-                .search_thread_row(query, account_id, account_ids, i64::from(id), relaxed)
+                .search_thread_row(
+                    query,
+                    account_id,
+                    account_ids,
+                    i64::from(id),
+                    relaxed,
+                    read_too,
+                )
                 .await
                 .map_err(|error| error.to_string())?
                 .and_then(|thread| summary_to_message(thread, list.accounts, title)),
             MailGrouping::Messages => self
                 .core
-                .search_message_row(query, account_id, account_ids, i64::from(id), relaxed)
+                .search_message_row(
+                    query,
+                    account_id,
+                    account_ids,
+                    i64::from(id),
+                    relaxed,
+                    read_too,
+                )
                 .await
                 .map_err(|error| error.to_string())?
                 .and_then(|message| message_summary_to_message(message, list.accounts, title)),
@@ -3299,26 +3340,13 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    pub async fn delete_folder(&self, folder_id: i64) -> Result<(), String> {
-        self.core
-            .delete_folder(folder_id)
-            .await
-            .map_err(|error| error.to_string())
+    pub async fn delete_folder(&self, folder_id: i64) -> Result<(), CoreError> {
+        self.core.delete_folder(folder_id).await
     }
 
     pub async fn load_account_configs(&self) -> Result<Vec<AccountConfig>, String> {
         self.core
             .list_account_configs()
-            .await
-            .map_err(|error| error.to_string())
-    }
-
-    pub async fn import_account_configs(
-        &self,
-        configs: Vec<PortableAccountConfig>,
-    ) -> Result<usize, String> {
-        self.core
-            .import_account_configs(configs)
             .await
             .map_err(|error| error.to_string())
     }
@@ -3523,6 +3551,17 @@ impl CoreMailSource {
     pub async fn set_account_push(&self, account_id: i64, push: bool) -> Result<(), String> {
         self.core
             .set_account_push(account_id, push)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn set_account_notifications(
+        &self,
+        account_id: i64,
+        enabled: bool,
+    ) -> Result<(), String> {
+        self.core
+            .set_account_notifications(account_id, enabled)
             .await
             .map_err(|error| error.to_string())
     }
@@ -3825,8 +3864,18 @@ impl CoreMailSource {
             .await
     }
 
+    pub async fn set_compose_markdown(&self, enabled: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.compose_markdown = enabled)
+            .await
+    }
+
     pub async fn set_reply_under_message(&self, enabled: bool) -> Result<(), String> {
         self.update_settings(move |settings| settings.reply_under_message = enabled)
+            .await
+    }
+
+    pub async fn set_send_and_archive(&self, enabled: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.send_and_archive = enabled)
             .await
     }
 
@@ -4657,6 +4706,15 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// The accounts whose old mail stays in Trash and Junk, as their server
+    /// can't delete single messages.
+    pub async fn keeps_old_mail(&self) -> Result<Vec<i64>, String> {
+        self.core
+            .keeps_old_mail()
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     /// Where each account's rules run, as last checked.
     pub async fn server_rules(&self) -> Result<Vec<ServerRules>, String> {
         self.core
@@ -5393,8 +5451,21 @@ impl CoreMailSource {
         args: QueueSendArgs,
         as_opened: bool,
     ) -> Result<QueueSendResult, NotQueued> {
+        self.queue_send_and_archive(args, as_opened, None).await
+    }
+
+    /// [`Self::queue_send`], which also archives the conversation in `archive`.
+    async fn queue_send_and_archive(
+        &self,
+        args: QueueSendArgs,
+        as_opened: bool,
+        archive: Option<ArchiveAnswered>,
+    ) -> Result<QueueSendResult, NotQueued> {
         let draft_id = Some(args.draft_id);
-        let queued = self.core.queue_send_as_opened(args, as_opened).await;
+        let queued = self
+            .core
+            .queue_send_and_archive(args, as_opened, archive)
+            .await;
         queued.map_err(|error| NotQueued {
             error: error.into(),
             draft_id,
@@ -5505,13 +5576,14 @@ impl CoreMailSource {
     /// Save the message and queue it to leave once the user's undo delay
     /// has passed (`dispatch_at`), which is at once when it is off;
     /// `remind_at` reminds the user unless someone replies by then. `as_opened` is as for
-    /// [`Self::schedule_new_message`].
+    /// [`Self::schedule_new_message`]. The conversation in `archive` is archived with it.
     pub async fn send_new_message(
         &self,
         message: ComposeMessage<'_>,
         remind_at: Option<i64>,
         kept: Option<&str>,
         as_opened: bool,
+        archive: Option<ArchiveAnswered>,
     ) -> Result<QueueSendResult, NotQueued> {
         let draft_id = self.save_to_send(message, kept).await?;
         let args = QueueSendArgs {
@@ -5519,7 +5591,44 @@ impl CoreMailSource {
             send_at: None,
             remind_at,
         };
-        self.queue_send(args, as_opened).await
+        self.queue_send_and_archive(args, as_opened, archive).await
+    }
+
+    /// What archives with an answer that is begun now (see
+    /// [`flectar_mail_core::Core::archive_answered`]).
+    pub async fn archive_answered(
+        &self,
+        thread_id: i64,
+        message_id: Option<i64>,
+        alone: bool,
+        from: ArchiveFrom,
+    ) -> Result<Option<ArchiveAnswered>, String> {
+        self.core
+            .archive_answered(thread_id, message_id, alone, from)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// The actions that archived a conversation with the send `action_id`, or
+    /// None while it is where it was.
+    pub async fn archived_with(&self, action_id: i64) -> Result<Option<Vec<i64>>, String> {
+        self.core
+            .archived_with(action_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Why the conversation that was to go with the send `action_id` stays, as
+    /// Archive would say it.
+    pub async fn not_archived_with(&self, action_id: i64) -> Result<Option<Acted>, String> {
+        let why = self.core.not_archived_with(action_id).await;
+        why.map(|why| {
+            why.map(|why| match why {
+                NotArchived::NoArchive(address) => Acted::NoArchive(address),
+                NotArchived::NotAllowed => Acted::NotAllowed,
+            })
+        })
+        .map_err(|error| error.to_string())
     }
 
     /// Send a queued message without waiting for the rest of its delay.
@@ -7155,13 +7264,10 @@ fn folder_label(folder: &FolderInfo) -> String {
         Some("trash") => "Trash".to_owned(),
         Some("spam") => "Spam".to_owned(),
         _ => folder
-            .is_jmap
-            .then_some(" / ")
-            .or(folder.delimiter.as_deref())
-            .filter(|delimiter| !delimiter.is_empty())
-            .and_then(|delimiter| folder.display_name.rsplit_once(delimiter))
-            .map(|(_, leaf)| leaf.trim().to_owned())
-            .unwrap_or_else(|| folder.display_name.clone()),
+            .names()
+            .last()
+            .map(|name| name.trim().to_owned())
+            .unwrap_or_default(),
     }
 }
 
@@ -9037,6 +9143,34 @@ mod search_pagination_adapter_tests {
             .open_row
             .expect("looked");
         assert_eq!((found.id, found.row.is_none()), (4, true));
+
+        // A search for unread mail also finds what it listed until that was
+        // read, whether or not more rows follow.
+        source
+            .core
+            .db
+            .write(|conn| {
+                conn.execute("UPDATE messages SET is_read = id IN (6, 7)", [])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        for grouping in [MailGrouping::Conversations, MailGrouping::Messages] {
+            source.set_grouping(grouping);
+            for limit in [10, 50] {
+                let look = async |query, id| {
+                    let page = refresh(query, limit, Some(id)).await;
+                    let found = page.open_row.expect("looked");
+                    (found.row.map(|row| row.id), found.read_since)
+                };
+                assert_eq!(look("is:unread", 6).await, (Some(6), true));
+                assert_eq!(look("needle is:unread", 7).await, (Some(7), true));
+                assert_eq!(look("needle is:unread", 4).await, (None, false));
+                assert_eq!(look("is:unread", 404).await, (None, false));
+            }
+            let page = refresh("is:unread", 10, Some(5)).await;
+            assert!(!page.open_row.expect("looked").read_since);
+        }
     }
 
     #[tokio::test]

@@ -2,11 +2,8 @@ use async_trait::async_trait;
 use flectar_mail::flectar_mail_core::{
     error::{CoreError, Result},
     models::Provider,
-    oauth::{
-        loopback::AuthCode,
-        redirect::{
-            OAuthRedirectBroker, OAuthRedirectGuard, OAuthRedirectSession, PlatformAuthorization,
-        },
+    oauth::redirect::{
+        AppRedirects, Delivered, OAuthRedirectBroker, OAuthRedirectSession, PlatformAuthorization,
     },
 };
 use jni::{
@@ -16,28 +13,21 @@ use jni::{
 };
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicI64, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 use tokio::sync::oneshot;
 
 const MICROSOFT_SCHEME: &str = "msauth";
 const MICROSOFT_HOST: &str = "com.flectar.mail";
 
-struct PendingRedirect {
-    guard: OAuthRedirectGuard,
-    redirect_uri: String,
-    sender: oneshot::Sender<Result<AuthCode>>,
-}
-
 struct BrokerState {
-    pending_redirect: Mutex<Option<PendingRedirect>>,
+    redirects: AppRedirects,
     pending_google: Mutex<HashMap<i64, oneshot::Sender<Result<PlatformAuthorization>>>>,
-    transaction_path: PathBuf,
     /// The visible activity, which interactive sign-in needs. `None` once it
     /// has ended, or in a process started without it.
     activity: Mutex<Option<GlobalRef>>,
@@ -51,12 +41,6 @@ pub(super) struct AndroidOAuthBroker {
     state: Arc<BrokerState>,
 }
 
-struct AndroidRedirectSession {
-    state: Arc<BrokerState>,
-    redirect_uri: String,
-    receiver: oneshot::Receiver<Result<AuthCode>>,
-}
-
 static BROKER: OnceLock<Arc<AndroidOAuthBroker>> = OnceLock::new();
 
 impl AndroidOAuthBroker {
@@ -64,8 +48,6 @@ impl AndroidOAuthBroker {
         app: &slint::android::AndroidApp,
         private_root: &Path,
     ) -> Result<Arc<Self>> {
-        let transient_microsoft_callback = activity_intent_data(app)
-            .is_some_and(|uri| uri.starts_with("msauth://com.flectar.mail/"));
         // SAFETY: Android owns this process-wide VM pointer for the lifetime of
         // the process. JavaVM is a non-owning handle.
         let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) }
@@ -81,18 +63,12 @@ impl AndroidOAuthBroker {
             .map_err(|error| CoreError::Other(format!("retain Android Activity: {error}")))?;
 
         if let Some(broker) = BROKER.get() {
-            // A redirect launches a short-lived second NativeActivity. Keep
-            // the original visible Activity as the Google authorization host;
-            // replacing it here would retain an Activity that is immediately
-            // finished below.
-            if !transient_microsoft_callback {
-                *broker
-                    .state
-                    .activity
-                    .lock()
-                    .map_err(|_| CoreError::Other("OAuth Activity lock is unavailable".into()))? =
-                    Some(retained);
-            }
+            *broker
+                .state
+                .activity
+                .lock()
+                .map_err(|_| CoreError::Other("OAuth Activity lock is unavailable".into()))? =
+                Some(retained);
             return Ok(broker.clone());
         }
         let context = application_context(&mut env, &activity)?;
@@ -127,9 +103,8 @@ impl AndroidOAuthBroker {
     ) -> Result<Arc<Self>> {
         let broker = Arc::new(Self {
             state: Arc::new(BrokerState {
-                pending_redirect: Mutex::new(None),
+                redirects: AppRedirects::new(private_root.join("oauth/pending.json")),
                 pending_google: Mutex::new(HashMap::new()),
-                transaction_path: private_root.join("oauth/pending.json"),
                 activity: Mutex::new(activity),
                 context,
                 vm,
@@ -159,51 +134,10 @@ impl AndroidOAuthBroker {
         if parsed.scheme() != MICROSOFT_SCHEME || parsed.host_str() != Some(MICROSOFT_HOST) {
             return Err(CoreError::Auth("unclaimed Android OAuth callback".into()));
         }
-        let mut pending = self
-            .state
-            .pending_redirect
-            .lock()
-            .map_err(|_| CoreError::Other("OAuth redirect lock is unavailable".into()))?;
-        let response = pending
-            .as_mut()
-            .ok_or_else(|| CoreError::Auth("OAuth callback is expired or already used".into()))?;
-        if uri.split('?').next() != Some(response.redirect_uri.as_str()) {
-            return Err(CoreError::Auth(
-                "OAuth callback does not match this signed application".into(),
-            ));
+        match self.state.redirects.deliver(uri)? {
+            Delivered::Answered => {}
+            Delivered::CutOff => flectar_mail::sign_in_cut_off(),
         }
-        // A refusal, such as Cancel on the page, ends the sign-in as well.
-        let answer = response.guard.accept(uri)?;
-        let pending = pending
-            .take()
-            .ok_or_else(|| CoreError::Auth("OAuth callback is already used".into()))?;
-        let _ = std::fs::remove_file(&self.state.transaction_path);
-        pending
-            .sender
-            .send(answer)
-            .map_err(|_| CoreError::Auth("OAuth request is no longer active".into()))
-    }
-
-    fn persist_pending(&self, provider: Provider, state: &str, redirect_uri: &str) -> Result<()> {
-        let path = &self.state.transaction_path;
-        let parent = path
-            .parent()
-            .ok_or_else(|| CoreError::Other("OAuth transaction path has no parent".into()))?;
-        std::fs::create_dir_all(parent)?;
-        let expires_at_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis()
-            .saturating_add(5 * 60 * 1_000);
-        let value = serde_json::json!({
-            "provider": provider.as_str(),
-            "state": state,
-            "redirect_uri": redirect_uri,
-            "expires_at_ms": expires_at_ms,
-        });
-        let temporary = parent.join(".pending.json.tmp");
-        std::fs::write(&temporary, serde_json::to_vec(&value)?)?;
-        std::fs::rename(temporary, path)?;
         Ok(())
     }
 
@@ -370,28 +304,7 @@ impl OAuthRedirectBroker for AndroidOAuthBroker {
             ));
         }
 
-        let (sender, receiver) = oneshot::channel();
-        let mut pending = self
-            .state
-            .pending_redirect
-            .lock()
-            .map_err(|_| CoreError::Other("OAuth redirect lock is unavailable".into()))?;
-        if pending.is_some() {
-            return Err(CoreError::Auth(
-                "another browser authorization is already in progress".into(),
-            ));
-        }
-        self.persist_pending(provider, expected_state, &redirect_uri)?;
-        *pending = Some(PendingRedirect {
-            guard: OAuthRedirectGuard::new(expected_state, Duration::from_secs(300)),
-            redirect_uri: redirect_uri.clone(),
-            sender,
-        });
-        Ok(Box::new(AndroidRedirectSession {
-            state: self.state.clone(),
-            redirect_uri,
-            receiver,
-        }))
+        self.state.redirects.begin(redirect_uri, expected_state)
     }
 
     async fn authorize_platform(
@@ -417,47 +330,18 @@ impl OAuthRedirectBroker for AndroidOAuthBroker {
     }
 }
 
-#[async_trait]
-impl OAuthRedirectSession for AndroidRedirectSession {
-    fn redirect_uri(&self) -> &str {
-        &self.redirect_uri
-    }
-
-    async fn wait(self: Box<Self>, timeout: Duration) -> Result<AuthCode> {
-        let AndroidRedirectSession {
-            state, receiver, ..
-        } = *self;
-        let result = match tokio::time::timeout(timeout, receiver).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(CoreError::Auth("sign-in callback was cancelled".into())),
-            Err(_) => Err(CoreError::Auth("sign-in timed out".into())),
-        };
-        let _ = std::fs::remove_file(&state.transaction_path);
-        if let Ok(mut pending) = state.pending_redirect.lock() {
-            pending.take();
-        }
-        result
-    }
-}
-
-/// Deliver an Entra callback from a transient NativeActivity and finish it so
-/// the original Slint Activity becomes visible again.
-pub(super) fn route_callback_activity(
-    app: &slint::android::AndroidApp,
-    broker: &AndroidOAuthBroker,
-) -> bool {
+/// Take the Microsoft callback that started the activity. Android ended the
+/// app while the browser was in front, or an old callback opened it again: the
+/// sign-in is over either way, and the app starts as it always does.
+pub(super) fn take_callback(app: &slint::android::AndroidApp, broker: &AndroidOAuthBroker) {
     let Some(uri) = activity_intent_data(app) else {
-        return false;
+        return;
     };
-    if !uri.starts_with("msauth://com.flectar.mail/") {
-        return false;
+    if uri.starts_with("msauth://com.flectar.mail/")
+        && let Err(error) = broker.publish_redirect(&uri)
+    {
+        tracing::warn!(%error, "rejected Android Microsoft OAuth callback");
     }
-    match broker.publish_redirect(&uri) {
-        Ok(()) => tracing::info!("delivered Android Microsoft OAuth callback"),
-        Err(error) => tracing::warn!(%error, "rejected Android Microsoft OAuth callback"),
-    }
-    finish_activity(app);
-    true
 }
 
 #[unsafe(no_mangle)]
@@ -589,17 +473,4 @@ fn activity_intent_data(app: &slint::android::AndroidApp) -> Option<String> {
     }
     let data = JString::from(data);
     env.get_string(&data).ok().map(|value| value.into())
-}
-
-fn finish_activity(app: &slint::android::AndroidApp) {
-    // SAFETY: Android owns this process-wide VM pointer.
-    let Ok(vm) = (unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) }) else {
-        return;
-    };
-    let Ok(mut env) = vm.attach_current_thread() else {
-        return;
-    };
-    // SAFETY: see activity_intent_data.
-    let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
-    let _ = env.call_method(activity, "finish", "()V", &[]);
 }

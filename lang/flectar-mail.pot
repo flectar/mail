@@ -2699,6 +2699,7 @@ msgid "No events found in this file."
 msgstr ""
 
 #: ui/app.slint
+#: ui/dialogs/import-dialog.slint
 msgid "This file is larger than {} MB."
 msgstr ""
 
@@ -3482,6 +3483,10 @@ msgid "This can no longer be undone."
 msgstr ""
 
 #: ui/app.slint
+msgid "The mail wasn't moved, because the folder was deleted."
+msgstr ""
+
+#: ui/app.slint
 msgid "Could not undo. The mail was moved or deleted in the meantime."
 msgstr ""
 
@@ -3660,6 +3665,10 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Could not rename folder: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Mail is still being moved out of this folder. Try again later."
 msgstr ""
 
 #: ui/app.slint
@@ -3903,6 +3912,7 @@ msgstr ""
 
 #. {} is one or more email addresses, separated by commas.
 #: ui/app.slint
+#: ui/dialogs/import-dialog.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Replies go to {}"
 msgstr ""
@@ -5785,6 +5795,7 @@ msgstr ""
 #: ui/dialogs/shortcut-editor.slint
 #: ui/dialogs/store-damage-dialog.slint
 #: ui/dialogs/unsubscribe-dialog.slint
+#: ui/dialogs/whats-new-dialog.slint
 #: ui/dialogs/when-dialog.slint
 #: ui/folder-roles.slint
 #: ui/shared-mailboxes.slint
@@ -5827,6 +5838,16 @@ msgstr ""
 
 #: ui/components/account-mail-preferences.slint
 msgid "Server allows any address at this domain"
+msgstr ""
+
+#: ui/components/account-mail-preferences.slint
+msgid ""
+"Restored from a backup. Replies will go to {}. Edit and save this address to "
+"use it."
+msgstr ""
+
+#: ui/components/account-mail-preferences.slint
+msgid "Restored from a backup. Edit and save this address to use it."
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint
@@ -6040,6 +6061,7 @@ msgid "New signature"
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint
+#: ui/dialogs/import-dialog.slint
 msgid "New messages"
 msgstr ""
 
@@ -6048,6 +6070,7 @@ msgid "Signature inserted when you start a message."
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint
+#: ui/dialogs/import-dialog.slint
 msgid "Replies & forwards"
 msgstr ""
 
@@ -6182,8 +6205,8 @@ msgstr ""
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
-"Uses installed GnuPG 2.x and its secure key storage. Passphrases are entered "
-"in GnuPG's unlock dialog."
+"Uses installed GnuPG 2.x and its secure key storage. GnuPG asks for a key's "
+"passphrase when the key is first used, not when you import it."
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint
@@ -7721,7 +7744,15 @@ msgstr ""
 #: ui/dialogs/calendar-event-dialog.slint
 #: ui/menu-bar.slint
 #: ui/quick-reply.slint
+#: ui/shortcuts.slint
 msgid "Send"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/quick-reply.slint
+#: ui/shortcuts.slint
+msgid "Send and archive"
 msgstr ""
 
 #: ui/components/composer-actions.slint
@@ -9790,6 +9821,7 @@ msgstr ""
 
 #: ui/components/sidebar.slint
 #: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/whats-new-dialog.slint
 msgid "Version {}"
 msgstr ""
 
@@ -9816,6 +9848,14 @@ msgstr ""
 
 #: ui/components/sidebar.slint
 msgid "Clear folder filter"
+msgstr ""
+
+#: ui/components/sidebar.slint
+#: ui/dialogs/move-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/folder-visibility.slint
+#: ui/views/files-view.slint
+msgid "Folders"
 msgstr ""
 
 #: ui/components/sidebar.slint
@@ -11619,6 +11659,13 @@ msgstr ""
 msgid "Create folder"
 msgstr ""
 
+#. After an import. The original is the mail that was imported from.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything could be looked through, so some mail may be missing. Keep "
+"the original, and import a missing folder on its own."
+msgstr ""
+
 #: ui/dialogs/import-dialog.slint
 msgid "No valid email address was found."
 msgstr ""
@@ -11778,15 +11825,15 @@ msgstr[0] ""
 msgstr[1] ""
 
 #: ui/dialogs/import-dialog.slint
+msgid "Replies will come to this address, not to {}."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
 msgid "A signature stored in a file outside the profile was not imported."
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
-msgid "A signature larger than 32 KB was not imported."
-msgstr ""
-
-#: ui/dialogs/import-dialog.slint
-msgid "The settings file is too large."
+msgid "A signature larger than {} KiB was not imported."
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
@@ -11814,6 +11861,12 @@ msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
+"No mail was found, but not everything here could be looked through. Choose "
+"the folder or file the mail is in."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
 "This folder contains several Thunderbird profiles. Choose the profile folder "
 "inside it that you want to import."
 msgstr ""
@@ -11831,6 +11884,12 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
+msgid ""
+"Accounts, signatures and templates were restored, but not all preferences: "
+"{}. Restore the same backup again to add the rest."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
 msgid "The backup could not be restored: {}"
 msgstr ""
 
@@ -11842,6 +11901,10 @@ msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "Import failed: {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Backup partly restored"
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
@@ -11898,6 +11961,13 @@ msgstr ""
 msgid "Where to import {}"
 msgstr ""
 
+#. Before an import, below the name of a store whose folders are listed.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything here could be looked through, so some mail may be missing. If "
+"a folder isn't listed, import it on its own afterwards."
+msgstr ""
+
 #. after the messages being stored.
 #: ui/dialogs/import-dialog.slint
 msgid "Continue in background"
@@ -11919,6 +11989,10 @@ msgstr ""
 #. With no folder chosen, the accounts chosen before are imported alone.
 #: ui/dialogs/import-dialog.slint
 msgid "Choose file…"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Restore backup"
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
@@ -11944,11 +12018,19 @@ msgid "Choose accounts to import"
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
+msgid "Review outgoing mail"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
 msgid "Choose mail to import"
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "Import stopped"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Backup restored"
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
@@ -12006,6 +12088,94 @@ msgid "One message · {1} of {2}"
 msgid_plural "{0} messages · {1} of {2}"
 msgstr[0] ""
 msgstr[1] ""
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Review which sender addresses to import and where replies go. You can add "
+"others later in Settings → Accounts."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Choose what to add automatically to mail you send. Copies you leave "
+"unchecked aren't restored."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Choose what to add automatically to mail you send."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Send automatic copies from {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Copies of every message"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Copies when sending from {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Cc: {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Bcc: {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Display name: {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Otherwise mail is sent from {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} as the default sender for {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Import {0} as a sender for {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Default sender: {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Sender: {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Signatures are saved even if you leave them off. Pictures and formatting "
+"don't show here."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} for all messages from {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} for new messages from {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} for replies and forwards from {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "All messages"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"This signature is too long to show in full. It will be saved, and you can "
+"turn it on in Settings → Accounts → Signatures."
+msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -12074,6 +12244,12 @@ msgid "No accounts were imported."
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
+msgid "One existing account kept its settings."
+msgid_plural "{n} existing accounts kept their settings."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/import-dialog.slint
 msgid "One account was already in Flectar Mail and was left unchanged."
 msgid_plural ""
 "{n} accounts were already in Flectar Mail and were left unchanged."
@@ -12115,6 +12291,39 @@ msgstr[1] ""
 #: ui/dialogs/import-dialog.slint
 msgid "The import was stopped. Importing the same mail again adds the rest."
 msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Added one signature."
+msgid_plural "Added {n} signatures."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Check one restored sender address in Settings before using it."
+msgid_plural ""
+"Check {n} restored sender addresses in Settings before using them."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Added one email template."
+msgid_plural "Added {n} email templates."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "One signature wasn't added because its account has 20 already."
+msgid_plural ""
+"{n} signatures weren't added because their accounts have 20 already."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "One sender address wasn't added because its account has 1,000 already."
+msgid_plural ""
+"{n} sender addresses weren't added because their accounts have 1,000 already."
+msgstr[0] ""
+msgstr[1] ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "{} could not be imported: {}"
@@ -12214,14 +12423,8 @@ msgstr ""
 msgid "No matching folders"
 msgstr ""
 
-#: ui/dialogs/move-dialog.slint
-#: ui/dialogs/settings-dialog.slint
-#: ui/folder-visibility.slint
-#: ui/views/files-view.slint
-msgid "Folders"
-msgstr ""
-
 #: ui/dialogs/oauth-setup-dialog.slint
+#: ui/dialogs/settings-dialog.slint
 #: ui/views/onboarding-view.slint
 msgid "Sign-in settings"
 msgstr ""
@@ -13110,6 +13313,10 @@ msgid "Reply under the open message"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Format Markdown as you type"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "spelling spell check dictionary misspelled words"
 msgstr ""
 
@@ -13643,6 +13850,18 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
+"In replies and forwards, shows a button next to Send that also archives the "
+"conversation."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Turns marks such as **bold**, # Heading and [text](link) into formatting "
+"while you write."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
 "Add a language in Windows Settings, under Time & language, to check spelling."
 msgstr ""
 
@@ -14085,6 +14304,12 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
+"Old mail stays in Trash and Junk of {}: the mail server can't delete single "
+"messages."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
 "Manage connected mailboxes and add providers. Drag an account to change its "
 "order everywhere."
 msgstr ""
@@ -14289,6 +14514,16 @@ msgid "The server tells Flectar Mail of new mail as soon as it arrives."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid ""
+"With this switch off, the account's mail still arrives but counts only in "
+"the sidebar."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Notifications are off for all accounts."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Server timeout"
 msgstr ""
 
@@ -14468,10 +14703,6 @@ msgid "Uses a generated account color"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "OAuth app credentials"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Your own app keys are set up on this device."
 msgstr ""
 
@@ -14482,10 +14713,6 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Microsoft app registration."
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Custom desktop app credentials are configured."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -14580,8 +14807,8 @@ msgstr[1] ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
-"Passwords and OAuth tokens stay in the system keyring. A restored device "
-"asks you to sign in securely."
+"The backup is unencrypted and includes signatures, sender addresses and "
+"email templates. Passwords and OAuth tokens stay in the system keyring."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -14715,6 +14942,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "A native mail client for a calm, private inbox."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "What's new"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -15266,6 +15497,10 @@ msgid "Text fields copy, cut, paste and select all with this key."
 msgstr ""
 
 #: ui/dialogs/shortcut-editor.slint
+msgid "This key already does something while you write a message."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
 msgid "Many keyboards type characters with Ctrl+Alt, so shortcuts can't use it."
 msgstr ""
 
@@ -15752,6 +15987,14 @@ msgstr ""
 
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Keep them"
+msgstr ""
+
+#: ui/dialogs/whats-new-dialog.slint
+msgid "What's new in Flectar Mail"
+msgstr ""
+
+#: ui/dialogs/whats-new-dialog.slint
+msgid "All changes"
 msgstr ""
 
 #: ui/dialogs/when-dialog.slint
@@ -16997,7 +17240,11 @@ msgid "Select message"
 msgstr ""
 
 #: ui/shortcuts.slint
-msgid "Switch between list and message"
+msgid "Go to next pane"
+msgstr ""
+
+#: ui/shortcuts.slint
+msgid "Go to previous pane"
 msgstr ""
 
 #: ui/shortcuts.slint
@@ -18622,6 +18869,71 @@ msgstr ""
 msgid ""
 "A change that needs review may have gone through. Look in your storage "
 "before you make it again."
+msgstr ""
+
+#: ui/whats-new.slint
+msgid "What you write is kept"
+msgstr ""
+
+#. Drafts is the folder, by the name it has in the sidebar.
+#: ui/whats-new.slint
+msgid ""
+"Messages are saved while you write. After a crash or a power outage they're "
+"waiting in Drafts."
+msgstr ""
+
+#: ui/whats-new.slint
+msgid "More in your calendar"
+msgstr ""
+
+#: ui/whats-new.slint
+msgid ""
+"Subscribe to public holidays or a team's games, and give each calendar its "
+"own color."
+msgstr ""
+
+#: ui/whats-new.slint
+msgid "Favorite folders"
+msgstr ""
+
+#: ui/whats-new.slint
+msgid "Keep the folders you use most at the top of the sidebar."
+msgstr ""
+
+#. A heading. The menu says "Ignore conversation".
+#: ui/whats-new.slint
+msgid "Ignore a conversation"
+msgstr ""
+
+#. "Its" is the conversation of the heading above.
+#: ui/whats-new.slint
+msgid "Its new messages arrive without a notification."
+msgstr ""
+
+#: ui/whats-new.slint
+msgid "Undo in more places"
+msgstr ""
+
+#. Archive and Spam are the folders, as the sidebar names them.
+#: ui/whats-new.slint
+msgid "Take back a change of labels, or a move out of Archive or Spam."
+msgstr ""
+
+#: ui/whats-new.slint
+msgid "The mail list as a table"
+msgstr ""
+
+#: ui/whats-new.slint
+msgid "Choose the columns you want to see, and move or widen them."
+msgstr ""
+
+#. A heading. Android lists the app when something is shared.
+#: ui/whats-new.slint
+msgid "Share to Flectar Mail"
+msgstr ""
+
+#: ui/whats-new.slint
+msgid "Send photos, files and links from other apps as a new message."
 msgstr ""
 
 #: ui/window-chrome.slint

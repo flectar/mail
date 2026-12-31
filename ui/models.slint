@@ -215,6 +215,29 @@ export struct SidebarRow {
     reveal_row: bool,
 }
 
+// The row of the mail sidebar the keyboard goes to (#1902).
+export struct SidebarTarget {
+    key: string,
+    // Its place among all rows, or -1 for none.
+    index: int,
+    // The keys of the rows it is in, one a line, the closest first.
+    within: string,
+    // The mailbox it opens, or "" for a row that opens none.
+    scope: string,
+    // The row opens or closes instead, or was closed around a lost cursor,
+    // and whether it is open now.
+    turns: bool,
+    open: bool,
+}
+
+export global SidebarNavigation {
+    // Leads from the row with this key to another one, by a movement of so
+    // many rows. The open mailbox and the open saved search, or -1, come last.
+    pure callback target([SidebarRow], string, string, int, string, int) -> SidebarTarget;
+    // The place of the row with this key, or -1.
+    pure callback index([SidebarRow], string) -> int;
+}
+
 // A file shown on a message-list row.
 export struct ListAttachment {
     id: string,
@@ -547,6 +570,8 @@ export struct AccountRow {
     // IMAP, JMAP, Gmail and Exchange: the server tells of new mail as it
     // arrives.
     push: bool,
+    // New mail in it shows notifications and counts on the app icon.
+    notifications: bool,
     // IMAP, POP3 and JMAP: how long to wait for the account's servers, in
     // seconds, as "30", "60", "120" or "300".
     server_timeout: string,
@@ -999,6 +1024,10 @@ export global EmailReader {
     in-out property <string> query;
     in-out property <string> find-status;
     in-out property <string> notice;
+    // The open message can't be shown rendered, so its text shows with the
+    // notice. A wider or narrower reader may show it, and asks again.
+    in-out property <bool> unshown: false;
+    callback show-again();
     in-out property <bool> find-open: false;
     changed find-open => {
         if !self.find-open {
@@ -1006,6 +1035,10 @@ export global EmailReader {
         }
     }
     in-out property <bool> reader-mode: false;
+    // The message is one that opens in reader mode, as set in Settings.
+    in-out property <bool> opens-in-reader-mode: false;
+    // A section of the message was opened or closed since it opened.
+    in-out property <bool> sections-changed: false;
     in-out property <bool> caret-mode: false;
     in-out property <[ReaderItem]> items;
     in-out property <string> authored-text;

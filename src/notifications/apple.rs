@@ -543,10 +543,23 @@ impl Look {
             .objectForKey(&NSString::from_str(ROUTE_KEY))
             .and_then(|value| value.downcast::<NSString>().ok())
             .map(|route| route.to_string());
+        // A text nobody set is nil here, although the framework's headers
+        // rule that out, and the bindings' own getters panic on it.
+        let text = |text: Option<Retained<NSString>>| {
+            text.map(|text| text.to_string()).unwrap_or_default()
+        };
+        // SAFETY: each getter takes no argument and returns a string or nil.
+        let (title, subtitle, body) = unsafe {
+            (
+                text(msg_send![content, title]),
+                text(msg_send![content, subtitle]),
+                text(msg_send![content, body]),
+            )
+        };
         Self {
-            title: content.title().to_string(),
-            subtitle: content.subtitle().to_string(),
-            body: content.body().to_string(),
+            title,
+            subtitle,
+            body,
             category: content.categoryIdentifier().to_string(),
             thread: content.threadIdentifier().to_string(),
             sound: content.sound().is_some(),
@@ -802,5 +815,24 @@ impl Delegate {
         let this = Self::alloc().set_ivars(());
         // SAFETY: `init` is NSObject's designated initializer.
         unsafe { msg_send![super(this), init] }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_look_reads_texts_nobody_set_as_empty() {
+        let content = UNMutableNotificationContent::new();
+        content.setTitle(&NSString::from_str("Lunch"));
+        content.setBody(&NSString::from_str("12:00"));
+        let look = Look::of(&content);
+        assert_eq!(look.title, "Lunch");
+        assert_eq!(look.subtitle, "");
+        assert_eq!(look.body, "12:00");
+
+        let empty = Look::of(&UNMutableNotificationContent::new());
+        assert_eq!((empty.title.as_str(), empty.body.as_str()), ("", ""));
     }
 }

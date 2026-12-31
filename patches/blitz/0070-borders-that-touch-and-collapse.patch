@@ -1,0 +1,583 @@
+diff --git a/crates/blitz-dom/src/layout/round.rs b/crates/blitz-dom/src/layout/round.rs
+index 2d99869..108cd0f 100644
+--- a/crates/blitz-dom/src/layout/round.rs
++++ b/crates/blitz-dom/src/layout/round.rs
+@@ -2,112 +2,210 @@
+ 
+ use taffy::{Layout, Point, Size};
+ #[cfg(not(feature = "writing-mode"))]
+-use taffy::{NodeId, RoundTree as _, TraversePartialTree as _};
++use taffy::{RoundTree as _, TraversePartialTree as _};
+ 
+ #[cfg(not(feature = "writing-mode"))]
+ use super::LayoutPassState;
++use crate::{NodeId, document::BaseDocument};
+ 
+-pub(crate) struct RoundedNodeLayout {
+-    pub layout: Layout,
++/// How far a computed border width can be from the whole device pixels it
++/// stands for: it is kept in 1/60ths of a CSS pixel.
++const BORDER_ERROR: f32 = 1.0 / 50.0;
++
++/// Round a CSS-pixel position to a whole device pixel. A position halfway
++/// between two at a fractional scale carries an error in its last digits, and
++/// boxes that meet there have to round the same way.
++fn device(v: f32, scale: f32) -> f32 {
++    let v = v * scale;
++    if scale.fract() == 0.0 {
++        v.round()
++    } else {
++        ((v * 256.0).round() / 256.0).round()
++    }
++}
++
++/// The width of a border in device pixels. One that shows takes at least one.
++/// It was computed for the scale the page was last styled at, which can be
++/// another than `scale`.
++pub(crate) fn device_width(width: f32, scale: f32) -> f32 {
++    match width > 0.0 {
++        true => device(width, scale).max(1.0),
++        false => 0.0,
++    }
++}
++
++/// The inner edge of a border: where it is in the document, in CSS and in
++/// device pixels, and how near another edge has to be to be the same one.
++#[derive(Clone, Copy, Default)]
++struct InnerEdge {
++    pos: f32,
++    device_pos: f32,
++    reach: f32,
++}
++
++impl InnerEdge {
++    fn holds(&self, pos: f32) -> bool {
++        (pos - self.pos).abs() < self.reach
++    }
++
++    /// `outer` moved in by a border, `width` CSS or `device_width` device
++    /// pixels wide. A width that is whole in both has no error of its own, and
++    /// what touches the border rounds to its inner edge by itself.
++    fn inside(outer: Self, width: f32, device_width: f32, scale: f32) -> Self {
++        Self {
++            pos: outer.pos + width,
++            device_pos: outer.device_pos + device_width,
++            reach: match width.fract() == 0.0 && device_width == width * scale {
++                true => outer.reach,
++                false => BORDER_ERROR,
++            },
++        }
++    }
++}
++
++/// A box after rounding, which its children are rounded in.
++#[derive(Clone, Copy, Default)]
++pub(crate) struct RoundedBox {
+     pub pos: Point<f32>,
+     pub rounded_device_pos: Point<f32>,
++    /// The start and end of the padding box on each axis.
++    x: [InnerEdge; 2],
++    y: [InnerEdge; 2],
++}
++
++impl RoundedBox {
++    /// Round an edge of a child. One that touches the inside of a border is
++    /// put there, or an error in the last digits could round it the other way
++    /// and the child would cover the border.
++    fn snap(edges: &[InnerEdge; 2], pos: f32, scale: f32) -> InnerEdge {
++        match edges.iter().find(|edge| edge.holds(pos)) {
++            Some(edge) => InnerEdge { pos, ..*edge },
++            None => InnerEdge {
++                pos,
++                device_pos: device(pos, scale),
++                reach: 0.0,
++            },
++        }
++    }
+ }
+ 
+ /// Round a single node's physical `unrounded` CSS-pixel layout to whole device pixels at `scale`.
+ ///
+ /// Outer box edges are snapped in cumulative device-pixel coordinates so adjacent boxes meet
+-/// cleanly without gaps or overlaps. Border widths are snapped independently (matching Stylo's
+-/// device-pixel border snapping) so a non-zero border never rounds to 0 on one side due to the
++/// cleanly without gaps or overlaps. Border widths are snapped independently (css-values-4, "snap
++/// a length as a border width") so a non-zero border never rounds to 0 on one side due to the
+ /// box's fractional position.
+ pub(crate) fn round_node_layout(
+     unrounded: Layout,
+-    parent_pos: Point<f32>,
+-    rounded_parent_device_pos: Point<f32>,
++    parent: &RoundedBox,
+     scale: f32,
+-) -> RoundedNodeLayout {
+-    let pos = parent_pos + unrounded.location;
+-    let end = pos
+-        + Point {
+-            x: unrounded.size.width,
+-            y: unrounded.size.height,
+-        };
+-
+-    let rounded_device_pos = pos.map(|v| (v * scale).round());
+-    let rounded_device_end = end.map(|v| (v * scale).round());
+-
+-    let round_border = |v: f32| {
+-        if v <= 0.0 {
+-            0.0
+-        } else {
+-            (v * scale).round().max(1.0) / scale
+-        }
++) -> (Layout, RoundedBox) {
++    let pos = Point {
++        x: parent.pos.x + unrounded.location.x,
++        y: parent.pos.y + unrounded.location.y,
++    };
++    let end = Point {
++        x: pos.x + unrounded.size.width,
++        y: pos.y + unrounded.size.height,
+     };
++    let left = RoundedBox::snap(&parent.x, pos.x, scale);
++    let right = RoundedBox::snap(&parent.x, end.x, scale);
++    let top = RoundedBox::snap(&parent.y, pos.y, scale);
++    let bottom = RoundedBox::snap(&parent.y, end.y, scale);
++
++    let device = |v: f32| device(v, scale);
++    let border = unrounded.border.map(|v| device_width(v, scale));
+ 
+     let mut layout = unrounded;
+     layout.location = Point {
+-        x: rounded_device_pos.x - rounded_parent_device_pos.x,
+-        y: rounded_device_pos.y - rounded_parent_device_pos.y,
+-    }
+-    .map(|v| v / scale);
++        x: (left.device_pos - parent.rounded_device_pos.x) / scale,
++        y: (top.device_pos - parent.rounded_device_pos.y) / scale,
++    };
+     layout.size = Size {
+-        width: rounded_device_end.x - rounded_device_pos.x,
+-        height: rounded_device_end.y - rounded_device_pos.y,
+-    }
+-    .map(|v| v / scale);
+-    layout.scrollbar_size = unrounded
+-        .scrollbar_size
+-        .map(|v| (v * scale).round() / scale);
+-    layout.border = unrounded.border.map(round_border);
++        width: (right.device_pos - left.device_pos) / scale,
++        height: (bottom.device_pos - top.device_pos) / scale,
++    };
++    layout.scrollbar_size = unrounded.scrollbar_size.map(|v| device(v) / scale);
++    layout.border = border.map(|v| v / scale);
+     layout.padding = taffy::Rect {
+-        left: ((pos.x + unrounded.padding.left) * scale).round() - rounded_device_pos.x,
+-        right: rounded_device_end.x - ((end.x - unrounded.padding.right) * scale).round(),
+-        top: ((pos.y + unrounded.padding.top) * scale).round() - rounded_device_pos.y,
+-        bottom: rounded_device_end.y - ((end.y - unrounded.padding.bottom) * scale).round(),
++        left: device(pos.x + unrounded.padding.left) - device(pos.x),
++        right: device(end.x) - device(end.x - unrounded.padding.right),
++        top: device(pos.y + unrounded.padding.top) - device(pos.y),
++        bottom: device(end.y) - device(end.y - unrounded.padding.bottom),
+     }
+     .map(|v| v / scale);
+     let overflow = unrounded.scrollable_overflow_rect;
+     layout.scrollable_overflow_rect = taffy::Rect {
+-        left: ((pos.x + overflow.left) * scale).round() - rounded_device_pos.x,
+-        right: ((pos.x + overflow.right) * scale).round() - rounded_device_pos.x,
+-        top: ((pos.y + overflow.top) * scale).round() - rounded_device_pos.y,
+-        bottom: ((pos.y + overflow.bottom) * scale).round() - rounded_device_pos.y,
++        left: device(pos.x + overflow.left) - left.device_pos,
++        right: device(pos.x + overflow.right) - left.device_pos,
++        top: device(pos.y + overflow.top) - top.device_pos,
++        bottom: device(pos.y + overflow.bottom) - top.device_pos,
+     }
+     .map(|v| v / scale);
+ 
+-    RoundedNodeLayout {
+-        layout,
++    let rounded = RoundedBox {
+         pos,
+-        rounded_device_pos,
+-    }
++        rounded_device_pos: Point {
++            x: left.device_pos,
++            y: top.device_pos,
++        },
++        x: [
++            InnerEdge::inside(left, unrounded.border.left, border.left, scale),
++            InnerEdge::inside(right, -unrounded.border.right, -border.right, scale),
++        ],
++        y: [
++            InnerEdge::inside(top, unrounded.border.top, border.top, scale),
++            InnerEdge::inside(bottom, -unrounded.border.bottom, -border.bottom, scale),
++        ],
++    };
++    (layout, rounded)
+ }
+ 
+ #[cfg(not(feature = "writing-mode"))]
+ impl LayoutPassState<'_> {
+     /// Round every node's `unrounded_layout` to whole device pixels into `final_layout`.
+-    pub(crate) fn round_layout(&mut self, root: NodeId) {
++    pub(crate) fn round_layout(&mut self, root: taffy::NodeId) {
+         let scale = self.viewport.scale();
+-        self.round_layout_inner(root, Point::ZERO, Point::ZERO, scale);
++        self.round_layout_inner(root, &RoundedBox::default(), scale);
+     }
+ 
+-    fn round_layout_inner(
+-        &mut self,
+-        node_id: NodeId,
+-        parent_pos: Point<f32>,
+-        rounded_parent_device_pos: Point<f32>,
+-        scale: f32,
+-    ) {
++    fn round_layout_inner(&mut self, node_id: taffy::NodeId, parent: &RoundedBox, scale: f32) {
+         let unrounded = self.get_unrounded_layout(node_id);
+-        let rounded = round_node_layout(unrounded, parent_pos, rounded_parent_device_pos, scale);
+-        self.set_final_layout(node_id, &rounded.layout);
++        let (layout, rounded) = round_node_layout(unrounded, parent, scale);
++        self.set_final_layout(node_id, &layout);
++
+         for index in 0..self.child_count(node_id) {
+             let child = self.get_child_id(node_id, index);
+             if !self.is_out_of_flow(child) {
+-                self.round_layout_inner(child, rounded.pos, rounded.rounded_device_pos, scale);
++                self.round_layout_inner(child, &rounded, scale);
+             }
+         }
+         for index in 0..self.hoisted_child_count(node_id) {
+             let child = self.get_hoisted_child_id(node_id, index);
+-            self.round_layout_inner(child, rounded.pos, rounded.rounded_device_pos, scale);
++            self.round_layout_inner(child, &rounded, scale);
++        }
++    }
++}
++
++impl BaseDocument {
++    /// Rounds edges inside a node's box as those of its children are rounded.
++    /// Takes the horizontal and vertical offset of an edge in unrounded CSS
++    /// pixels and gives it in device pixels, both from the node's own corner.
++    /// With the `writing-mode` feature the layouts here are those of the box's
++    /// placer, so it holds for horizontal text only.
++    pub fn device_edges(&self, node_id: NodeId) -> impl Fn(Point<f32>) -> Point<f32> + use<> {
++        let scale = self.viewport.scale();
++        let mut chain: Vec<_> =
++            std::iter::successors(Some(node_id), |&id| self.nodes[id].containing_block()).collect();
++        let mut rounded = RoundedBox::default();
++        while let Some(id) = chain.pop() {
++            (_, rounded) = round_node_layout(*self.nodes[id].unrounded_layout(), &rounded, scale);
++        }
++        move |offset| Point {
++            x: RoundedBox::snap(&rounded.x, rounded.pos.x + offset.x, scale).device_pos
++                - rounded.rounded_device_pos.x,
++            y: RoundedBox::snap(&rounded.y, rounded.pos.y + offset.y, scale).device_pos
++                - rounded.rounded_device_pos.y,
+         }
+     }
+ }
+diff --git a/crates/blitz-dom/src/layout/table.rs b/crates/blitz-dom/src/layout/table.rs
+index 61bff29..c4d79f1 100644
+--- a/crates/blitz-dom/src/layout/table.rs
++++ b/crates/blitz-dom/src/layout/table.rs
+@@ -1,7 +1,7 @@
+ use blitz_traits::node_id::NodeId;
+ use std::{ops::Range, sync::Arc};
+ 
+-use crate::layout::LayoutPassState;
++use crate::layout::{LayoutPassState, round::device_width};
+ use atomic_refcell::AtomicRefCell;
+ use markup5ever::local_name;
+ use style::color::AbsoluteColor;
+@@ -335,16 +335,17 @@ impl CollapsedEdge {
+         color.resolve_to_absolute(&styles.clone_color())
+     }
+ 
+-    /// The part of the edge before (above or left of) its grid line. Odd
+-    /// pixel widths put the extra pixel after the line, so a 1px border sits
+-    /// on whole pixels instead of straddling two.
+-    pub fn before(&self) -> f32 {
+-        (self.width / 2.0).floor()
++    /// The part of the edge before (above or left of) its grid line, at
++    /// `scale` device pixels to the CSS pixel. Odd widths in device pixels put
++    /// the extra pixel after the line, so a border one pixel wide sits on
++    /// whole pixels instead of straddling two.
++    pub fn before(&self, scale: f32) -> f32 {
++        (device_width(self.width, scale) / 2.0).floor() / scale
+     }
+ 
+     /// The part of the edge after (below or right of) its grid line.
+-    pub fn after(&self) -> f32 {
+-        self.width - self.before()
++    pub fn after(&self, scale: f32) -> f32 {
++        (device_width(self.width, scale) / 2.0).ceil() / scale
+     }
+ }
+ 
+@@ -360,9 +361,21 @@ pub struct CollapsedBorders {
+     horizontal: Vec<Option<CollapsedEdge>>,
+     /// `rows * (columns + 1)` edges: the line before each column, then the end.
+     vertical: Vec<Option<CollapsedEdge>>,
++    /// The scale the edges were split at for the cells' borders.
++    scale: f32,
+ }
+ 
+ impl CollapsedBorders {
++    /// The room an edge takes before and after its grid line, in device pixels
++    /// at `scale`. It is that of the cells' borders, which stay as they are
++    /// when only the scale changes.
++    pub fn device_extent(&self, edge: &CollapsedEdge, scale: f32) -> (f32, f32) {
++        (
++            device_width(edge.before(self.scale), scale),
++            device_width(edge.after(self.scale), scale),
++        )
++    }
++
+     /// The edge on horizontal line `line` (0..=rows) over `column`.
+     pub fn horizontal(&self, line: usize, column: usize) -> Option<&CollapsedEdge> {
+         self.horizontal.get(line * self.columns + column)?.as_ref()
+@@ -721,6 +734,7 @@ pub(crate) fn build_table_context(
+                 // own border survives conflict resolution.
+                 style.border = taffy::Rect::ZERO.map(style_helpers::length);
+             } else if slots <= MAX_COLLAPSED_SLOTS {
++                let scale = doc.viewport.scale();
+                 let column_borders = column_border_candidates(doc, &columns);
+                 let borders = resolve_collapsed_borders(
+                     usize::from(row_count),
+@@ -732,11 +746,17 @@ pub(crate) fn build_table_context(
+                     &groups,
+                     &column_borders,
+                     &table_borders,
++                    scale,
+                 );
+                 // The table box holds the outer half of its edges.
+                 let outer = |edges: &mut dyn Iterator<Item = Option<&CollapsedEdge>>,
+-                             part: fn(&CollapsedEdge) -> f32| {
+-                    style_helpers::length(edges.flatten().map(part).fold(0.0, f32::max))
++                             part: fn(&CollapsedEdge, f32) -> f32| {
++                    style_helpers::length(
++                        edges
++                            .flatten()
++                            .map(|edge| part(edge, scale))
++                            .fold(0.0, f32::max),
++                    )
+                 };
+                 let (rows_n, cols_n) = (borders.rows, borders.columns);
+                 let start_border = outer(
+@@ -1155,6 +1175,7 @@ fn resolve_collapsed_borders(
+     groups: &[(u16, u16, [BorderCandidate; 4])],
+     column_borders: &ColumnBorders,
+     table_borders: &[BorderCandidate; 4],
++    scale: f32,
+ ) -> CollapsedBorders {
+     const EMPTY: u32 = u32::MAX;
+     // The physical sides at the start and end of each row.
+@@ -1281,6 +1302,7 @@ fn resolve_collapsed_borders(
+         columns,
+         horizontal,
+         vertical,
++        scale,
+     };
+ 
+     for cell in cells.iter_mut() {
+@@ -1288,8 +1310,11 @@ fn resolve_collapsed_borders(
+         let last_row = first_row + usize::from(cell.rowspan);
+         let last_column = first_column + usize::from(cell.colspan);
+         let widest = |edges: &mut dyn Iterator<Item = Option<&CollapsedEdge>>,
+-                      part: fn(&CollapsedEdge) -> f32| {
+-            edges.flatten().map(part).fold(0.0, f32::max)
++                      part: fn(&CollapsedEdge, f32) -> f32| {
++            edges
++                .flatten()
++                .map(|edge| part(edge, scale))
++                .fold(0.0, f32::max)
+         };
+         let start_half = widest(
+             &mut (first_row..last_row).map(|r| borders.vertical(r, first_column)),
+@@ -2690,8 +2715,11 @@ mod tests {
+             source: NodeId::from_u64(0),
+             side: TOP as u8,
+         };
+-        assert_eq!((edge(1.0).before(), edge(1.0).after()), (0.0, 1.0));
+-        assert_eq!((edge(2.0).before(), edge(2.0).after()), (1.0, 1.0));
+-        assert_eq!((edge(3.0).before(), edge(3.0).after()), (1.0, 2.0));
++        let halves = |width, scale| (edge(width).before(scale), edge(width).after(scale));
++        assert_eq!(halves(1.0, 1.0), (0.0, 1.0));
++        assert_eq!(halves(2.0, 1.0), (1.0, 1.0));
++        assert_eq!(halves(3.0, 1.0), (1.0, 2.0));
++        // Three device pixels at 150%.
++        assert_eq!(halves(2.0, 1.5), (1.0 / 1.5, 2.0 / 1.5));
+     }
+ }
+diff --git a/crates/blitz-dom/src/layout/writing_mode.rs b/crates/blitz-dom/src/layout/writing_mode.rs
+index 4181028..96494a7 100644
+--- a/crates/blitz-dom/src/layout/writing_mode.rs
++++ b/crates/blitz-dom/src/layout/writing_mode.rs
+@@ -20,6 +20,7 @@
+ //! [`compute_child_layout_in_own_wm`]: LayoutPassState::compute_child_layout_in_own_wm
+ //! [`physicalise_and_round_layout`]: LayoutPassState::physicalise_and_round_layout
+ 
++use super::round::RoundedBox;
+ use super::{BlockContext, LayoutPassState};
+ use crate::document::BaseDocument;
+ use crate::dom_node_id;
+@@ -207,7 +208,7 @@ impl LayoutPassState<'_> {
+         };
+         let root_wm = self.layout_wm_of(dom_node_id(root));
+         let scale = self.viewport.scale();
+-        self.physicalise_and_round_inner(root, root_wm, viewport, Point::ZERO, Point::ZERO, scale);
++        self.physicalise_and_round_inner(root, root_wm, viewport, &RoundedBox::default(), scale);
+     }
+ 
+     fn physicalise_and_round_inner(
+@@ -215,23 +216,17 @@ impl LayoutPassState<'_> {
+         node_id: NodeId,
+         placer_wm: WritingMode,
+         placer_size: Size<f32>,
+-        parent_pos: Point<f32>,
+-        rounded_parent_device_pos: Point<f32>,
++        parent: &RoundedBox,
+         scale: f32,
+     ) {
+         let unrounded = physical_layout(self.get_unrounded_layout(node_id), placer_wm, placer_size);
+ 
+         let size = unrounded.size;
+-        let rounded = super::round::round_node_layout(
+-            unrounded,
+-            parent_pos,
+-            rounded_parent_device_pos,
+-            scale,
+-        );
++        let (layout, rounded) = super::round::round_node_layout(unrounded, parent, scale);
+ 
+         // `unrounded_layout` is left in the placer's writing mode: Taffy's cache may skip re-placing
+         // this node on a later layout, and only `final_layout` is read downstream.
+-        self.set_final_layout(node_id, &rounded.layout);
++        self.set_final_layout(node_id, &layout);
+ 
+         let wm = self.layout_wm_of(dom_node_id(node_id));
+         self.node_from_id_mut(node_id)
+@@ -240,26 +235,12 @@ impl LayoutPassState<'_> {
+         for index in 0..self.child_count(node_id) {
+             let child = self.get_child_id(node_id, index);
+             if !self.is_out_of_flow(child) {
+-                self.physicalise_and_round_inner(
+-                    child,
+-                    wm,
+-                    size,
+-                    rounded.pos,
+-                    rounded.rounded_device_pos,
+-                    scale,
+-                );
++                self.physicalise_and_round_inner(child, wm, size, &rounded, scale);
+             }
+         }
+         for index in 0..self.hoisted_child_count(node_id) {
+             let child = self.get_hoisted_child_id(node_id, index);
+-            self.physicalise_and_round_inner(
+-                child,
+-                wm,
+-                size,
+-                rounded.pos,
+-                rounded.rounded_device_pos,
+-                scale,
+-            );
++            self.physicalise_and_round_inner(child, wm, size, &rounded, scale);
+         }
+     }
+ }
+diff --git a/crates/blitz-paint/src/render/border.rs b/crates/blitz-paint/src/render/border.rs
+index 5c35a63..5787f68 100644
+--- a/crates/blitz-paint/src/render/border.rs
++++ b/crates/blitz-paint/src/render/border.rs
+@@ -597,31 +597,35 @@ impl ElementCx<'_, '_> {
+         }
+ 
+         let rtl = table.rtl;
+-        // Grid line positions in the table's border box. Vertical lines are
++        // Grid line positions in the table's border box, in device pixels. Vertical lines are
+         // numbered in column order, which runs right to left in RTL tables.
+-        // Layout rounds each cell's position within the table, so rounding the
+-        // lines the same way keeps borders on the cells' edges instead of
+-        // smearing them across two pixels.
++        // Layout rounds the cells' edges to device pixels where they are in the
++        // document, so rounding the lines the same way keeps borders on the
++        // cells' edges instead of smearing them across two pixels.
++        let scale = self.scale as f32;
++        let device_edge = self.context.dom.device_edges(self.node.id);
+         let column_line = |line: usize| -> f64 {
+-            f64::from(match (rtl, line < column_count) {
++            let line = match (rtl, line < column_count) {
+                 (false, true) => columns[line].start,
+                 (false, false) => columns[column_count - 1].end,
+                 (true, true) => columns[line].end,
+                 (true, false) => columns[column_count - 1].start,
+-            })
+-            .round()
++            };
++            f64::from(device_edge(taffy::Point { x: line, y: 0.0 }).x)
+         };
+         let row_line = |line: usize| -> f64 {
+-            f64::from(if line < row_count {
++            let line = if line < row_count {
+                 rows[line].start
+             } else {
+                 rows[row_count - 1].end
+-            })
+-            .round()
++            };
++            f64::from(device_edge(taffy::Point { x: 0.0, y: line }).y)
+         };
++        let before = |edge: &CollapsedEdge| f64::from(borders.device_extent(edge, scale).0);
++        let after = |edge: &CollapsedEdge| f64::from(borders.device_extent(edge, scale).1);
+         // The physical extent of a vertical edge to the left and right of its line.
+         let vertical_extent = |edge: &CollapsedEdge| -> (f64, f64) {
+-            let (before, after) = (f64::from(edge.before()), f64::from(edge.after()));
++            let (before, after) = (before(edge), after(edge));
+             if rtl {
+                 (after, before)
+             } else {
+@@ -685,12 +689,7 @@ impl ElementCx<'_, '_> {
+                     }
+                     (finished, next) => {
+                         if let Some(((edge, color), x0, x1)) = finished {
+-                            let rect = Rect::new(
+-                                x0,
+-                                y - f64::from(edge.before()),
+-                                x1,
+-                                y + f64::from(edge.after()),
+-                            );
++                            let rect = Rect::new(x0, y - before(&edge), x1, y + after(&edge));
+                             self.fill_collapsed_edge(scene, &edge, color, rect, true);
+                         }
+                         next
+@@ -732,11 +731,9 @@ impl ElementCx<'_, '_> {
+                     .then(|| borders.vertical(row, line))
+                     .flatten()
+                     .and_then(|edge| {
+-                        let y0 = row_line(row)
+-                            + horizontal_owner(row, line).map_or(0.0, |h| f64::from(h.after()));
+-                        let y1 = row_line(row + 1)
+-                            - horizontal_owner(row + 1, line)
+-                                .map_or(0.0, |h| f64::from(h.before()));
++                        let y0 = row_line(row) + horizontal_owner(row, line).map_or(0.0, after);
++                        let y1 =
++                            row_line(row + 1) - horizontal_owner(row + 1, line).map_or(0.0, before);
+                         (y1 > y0).then(|| (painted(edge), y0, y1))
+                     });
+                 run = match (run, segment) {
+@@ -761,7 +758,7 @@ impl ElementCx<'_, '_> {
+     /// Fill one merged collapsed edge the way Blink paints collapsed borders
+     /// (`table_painters.cc`): each edge is a top (horizontal) or left
+     /// (vertical) box side, `inset` paints as `ridge` and `outset` as `groove`
+-    /// (CSS 2.1 §17.6.3), and patterns are laid out in device pixels.
++    /// (CSS 2.1 §17.6.3), and patterns are laid out in device pixels, as `rect` is.
+     fn fill_collapsed_edge(
+         &self,
+         scene: &mut impl PaintScene,
+@@ -771,7 +768,6 @@ impl ElementCx<'_, '_> {
+         horizontal: bool,
+     ) {
+         let color = color.as_srgb_color();
+-        let rect = rect.scale_from_origin(self.scale);
+         if color.components[3] <= 0.0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
+             return;
+         }

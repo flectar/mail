@@ -127,13 +127,10 @@ pub fn with_new_uid(card: &Card) -> Option<Card> {
     let lines = vcard::unfold(card.document())
         .into_iter()
         .map(|line| {
-            let is_uid = line
-                .split_once(':')
-                .is_some_and(|(head, _)| head.trim().eq_ignore_ascii_case("UID"));
-            if is_uid {
+            if vcard::uid_property(&line).is_some() {
                 Cow::Owned(format!("UID:{uid}"))
             } else {
-                Cow::Owned(line.into_owned())
+                line
             }
         })
         .collect();
@@ -500,10 +497,24 @@ mod tests {
 
     #[test]
     fn a_copy_gets_a_uid_of_its_own() {
-        let file = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:urn:uuid:ada\r\nFN:Ada\r\nEND:VCARD\r\n";
-        let card = &read_text(file).cards[0];
-        let copy = with_new_uid(card).unwrap();
-        assert_ne!(vcard::uid(copy.document()), vcard::uid(card.document()));
-        assert_eq!(copy.record().name, "Ada");
+        for property in [
+            "UID:urn:uuid:ada",
+            "uId:urn:uuid:ada",
+            "item1.UID:urn:uuid:ada",
+            "UID;VALUE=text:external-42",
+            "item1.uId;VALUE=text:external-42",
+        ] {
+            let file = format!(
+                "BEGIN:VCARD\r\nVERSION:4.0\r\n{property}\r\nFN:Alex\r\n\
+                 item1.EMAIL:alex@people.example\r\nX-UID:keep\r\nEND:VCARD\r\n"
+            );
+            let card = &read_text(&file).cards[0];
+            let copy = with_new_uid(card).unwrap();
+            let uid = vcard::uid(copy.document()).unwrap();
+            assert_ne!(uid, vcard::uid(card.document()).unwrap(), "{property}");
+            assert!(uid.starts_with("urn:uuid:"), "{property}");
+            let expected = file.replace(property, &format!("UID:{uid}"));
+            assert!(vcard::equivalent(copy.document(), &expected), "{property}");
+        }
     }
 }

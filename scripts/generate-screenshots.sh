@@ -80,7 +80,7 @@ render() {
       + "), y: " + (.y | tostring) + ", height: " + (.height | tostring) + "}"]
     | "[" + join(", ") + "]"
   ' "$data_file")"
-  # Phone and tablet screenshots show the mobile app, which checks mail by
+  # Phone screenshots show the mobile app, which checks mail by
   # pulling the list down rather than with a toolbar button.
   local platform=""
   [[ "$output_name" == desktop-* ]] || platform="android"
@@ -152,13 +152,6 @@ render_selected desktop-storage-light 1320 800 light default default mail false 
 render_selected desktop-storage-dark 1320 800 dark default default mail false false Data
 render_selected mobile-light 390 844 light
 render_selected mobile-dark 390 844 dark
-
-render_selected desktop-agenda-light 1320 800 light default default calendar false false "" agenda
-render_selected desktop-agenda-dark 1320 800 dark default default calendar false false "" agenda
-render_selected tablet-agenda-light 768 1024 light default default calendar false false "" agenda
-render_selected tablet-agenda-dark 768 1024 dark default default calendar false false "" agenda
-render_selected mobile-agenda-light 390 844 light default default calendar false false "" agenda
-render_selected mobile-agenda-dark 390 844 dark default default calendar false false "" agenda
 
 if (( ${#macos_screenshots[@]} > 0 )); then
   cargo run --quiet --example paint-screenshot-traffic-lights -- "${macos_screenshots[@]}"

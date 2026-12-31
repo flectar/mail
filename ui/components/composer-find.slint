@@ -20,6 +20,8 @@ export global FindInText {
     in property <int> text-revision;
     // Whether the cursor is in one of the bar's fields.
     in-out property <bool> has-cursor;
+    // Whether the focus is in the bar, on a button as well.
+    in-out property <bool> has-focus;
     // Counts up for the cursor to go to the field for what to find.
     in-out property <int> asked;
     // Takes the words that are selected in the message as `query`.
@@ -48,10 +50,11 @@ component StatusText inherits Text {
 
 component FindButtons inherits HorizontalLayout {
     in property <length> size;
+    out property <bool> has-focus: previous.has-focus || next.has-focus || close.has-focus;
     callback find(/* direction */ int);
     callback closed();
 
-    IconButton {
+    previous := IconButton {
         width: root.size;
         height: root.size;
         icon: Icons.chevron-up;
@@ -60,7 +63,7 @@ component FindButtons inherits HorizontalLayout {
         tooltip-text: @tr("Previous match");
         clicked => { root.find(-1); }
     }
-    IconButton {
+    next := IconButton {
         width: root.size;
         height: root.size;
         icon: Icons.chevron-down;
@@ -69,7 +72,7 @@ component FindButtons inherits HorizontalLayout {
         tooltip-text: @tr("Next match");
         clicked => { root.find(1); }
     }
-    IconButton {
+    close := IconButton {
         width: root.size;
         height: root.size;
         icon: Icons.x;
@@ -140,6 +143,11 @@ export component ComposerFind inherits FocusScope {
     // line wouldn't show. The bar's own buttons take the focus and leave the bar there.
     private property <bool> away: root.compact && root.cursor-outside
         && root.room - rows.preferred-height < root.line-height;
+    // The buttons beside the second field, while the others are away.
+    private property <bool> second-buttons-focused;
+    private property <bool> holds-focus: sought.has-focus || substitute.has-focus || buttons.has-focus
+        || replace-button.has-focus || all-button.has-focus || (root.buttons-away && root.second-buttons-focused);
+    changed holds-focus => { FindInText.has-focus = self.holds-focus; }
 
     focus-on-tab-navigation: false;
     visible: !root.away;
@@ -159,6 +167,7 @@ export component ComposerFind inherits FocusScope {
         sought.select-all();
         // `changed` isn't called for a cursor that is there as the bar opens.
         FindInText.has-cursor = sought.has-focus || substitute.has-focus;
+        FindInText.has-focus = root.holds-focus;
     }
     function find(direction: int) {
         FindInText.find(FindInText.query, direction);
@@ -269,7 +278,7 @@ export component ComposerFind inherits FocusScope {
                     wrap: root.compact ? word-wrap : no-wrap;
                     overflow: elide;
                 }
-                FindButtons {
+                buttons := FindButtons {
                     spacing: root.button-gap;
                     size: root.control-size;
                     find(direction) => { root.find(direction); }
@@ -311,6 +320,8 @@ export component ComposerFind inherits FocusScope {
                     colspan: 2;
                     spacing: root.button-gap;
                     size: root.control-size;
+                    init => { root.second-buttons-focused = self.has-focus; }
+                    changed has-focus => { root.second-buttons-focused = self.has-focus; }
                     find(direction) => { root.find(direction); }
                     closed => { root.closed(); }
                 }

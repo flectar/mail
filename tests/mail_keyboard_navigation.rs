@@ -1,5 +1,8 @@
 //! Drive real keyboard events through the mail components without a display.
-use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
+use i_slint_core::accessibility::{
+    AccessibilityAction, AccessibleStringProperty, accessible_descendents,
+    accessible_focus_delegate_position, nearest_accessible_item,
+};
 use i_slint_core::input::TouchPhase;
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::lengths::LogicalPoint;
@@ -44,6 +47,7 @@ slint::slint! {
         in-out property <bool> dark: false;
         in-out property <bool> more: false;
         in-out property <string> scope: "Inbox";
+        in property <string> scope_title;
         in-out property <int> checked-count: 0;
         in-out property <bool> compact: false;
         out property <int> cursor: list.keyboard-email-id;
@@ -66,6 +70,7 @@ slint::slint! {
             list_entries: root.entries;
             preview-on-navigation: root.preview;
             selected_scope: root.scope;
+            scope_title: root.scope_title;
             can_load_more: root.more;
             selection-count: root.checked-count;
             compact: root.compact;
@@ -223,6 +228,7 @@ fn header(key: &str) -> MailListEntry {
         group_key: key.into(),
         group_kind: "today".into(),
         expanded: true,
+        email_index: -1,
         ..Default::default()
     }
 }
@@ -303,6 +309,90 @@ fn render(window: &Rc<MinimalSoftwareWindow>, width: usize, height: usize, name:
         )
         .unwrap();
     }
+}
+
+/// What a screen reader is told has the focus, found the way the desktop
+/// builds find it.
+fn told(window: &slint::Window) -> String {
+    let focused = WindowInner::from_pub(window)
+        .focus_item
+        .borrow()
+        .upgrade()
+        .expect("something has the focus");
+    let around = nearest_accessible_item(focused);
+    accessible_focus_delegate_position(&around)
+        .and_then(|position| accessible_descendents(&around).nth(position))
+        .unwrap_or(around)
+        .accessible_string_property(AccessibleStringProperty::Label)
+        .unwrap_or_default()
+        .into()
+}
+
+#[test]
+fn a_screen_reader_is_told_the_message_the_keys_reach() {
+    use slint::platform::Key;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailKeyboardHarness::new().unwrap();
+    ui.global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(500, 400));
+    ui.set_scope_title("Inbox".into());
+    // The closed group holds the messages 3 to 5, which have no rows.
+    let mut closed = header("yesterday");
+    closed.expanded = false;
+    closed.group_count = 3;
+    let mut rows = vec![header("today"), message(1), message(2), closed];
+    rows.push(header("last-week"));
+    rows.extend((6..=30).map(message));
+    let entries = Rc::new(VecModel::from(rows));
+    ui.set_emails(ModelRc::new(VecModel::from(
+        (1..=30).map(|id| message(id).email).collect::<Vec<_>>(),
+    )));
+    ui.set_entries(entries.clone().into());
+    ui.show().unwrap();
+    render(&window, 500, 400, "told-first");
+
+    let row = |id| format!("Sender {id}, Message {id}, Keyboard test");
+    ui.invoke_focus_list();
+    render(&window, 500, 400, "told-first");
+    assert_eq!(told(ui.window()), row(1));
+    for id in [2, 6, 7] {
+        key(ui.window(), Key::DownArrow);
+        render(&window, 500, 400, "told-next");
+        assert_eq!(told(ui.window()), row(id));
+    }
+    // New mail comes in above, which moves the row but not the cursor.
+    entries.insert(1, message(99));
+    for row in 2..entries.row_count() {
+        let mut entry = entries.row_data(row).unwrap();
+        if !entry.is_header {
+            entry.email_index += 1;
+            entries.set_row_data(row, entry);
+        }
+    }
+    let mut new = entries.row_data(1).unwrap();
+    new.email_index = 0;
+    entries.set_row_data(1, new);
+    render(&window, 500, 400, "told-moved");
+    assert_eq!(told(ui.window()), row(7));
+    key(ui.window(), Key::End);
+    render(&window, 500, 400, "told-last");
+    assert_eq!(told(ui.window()), row(30));
+
+    // Without a message there is only the list to name.
+    entries.set_vec(Vec::new());
+    ui.set_emails(ModelRc::default());
+    render(&window, 500, 400, "told-empty");
+    assert_eq!(told(ui.window()), "Inbox");
+    // Undo brings the cursor's message back, without a key.
+    let mut back = message(30);
+    back.email_index = 0;
+    ui.set_emails(ModelRc::new(VecModel::from(vec![back.email.clone()])));
+    entries.push(back);
+    render(&window, 500, 400, "told-back");
+    assert_eq!(told(ui.window()), row(30));
 }
 
 #[test]

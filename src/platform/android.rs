@@ -6,7 +6,7 @@ use flectar_mail_core::models::AppIcon;
 use std::{
     path::PathBuf,
     sync::{
-        OnceLock,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -150,8 +150,14 @@ pub(crate) fn clipboard_html() -> Option<String> {
 
 /// The host does not read a picture from the clipboard; pictures paste as
 /// files picked through the document picker.
-pub(crate) fn clipboard_image_png() -> Option<Vec<u8>> {
+pub(crate) fn clipboard_image_png() -> Option<Arc<[u8]>> {
     None
+}
+
+/// Whether this copy may lead people to a page that names Flectar Mail on other
+/// systems, as each release's page does.
+pub(crate) fn may_name_other_systems() -> bool {
+    true
 }
 
 static SELLS_SYNC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -221,10 +227,12 @@ pub fn set_app_active(active: bool) {
         follow_network_in_front();
         let _ = slint::invoke_from_event_loop(crate::notifications::ui::came_to_front);
         let _ = slint::invoke_from_event_loop(crate::composer::app_came_back);
+        let _ = slint::invoke_from_event_loop(crate::whats_new::app_came_back);
     } else {
         follow_network_in_front();
         crate::notifications::app_left_the_front();
         let _ = slint::invoke_from_event_loop(crate::composer::app_left_the_front);
+        let _ = slint::invoke_from_event_loop(crate::whats_new::app_left_the_front);
     }
 }
 

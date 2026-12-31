@@ -896,6 +896,10 @@ async fn an_account_has_caught_up_once_all_its_changes_are_here() {
 /// The clock stands still but for the one step.
 #[tokio::test]
 async fn between_passes_of_older_mail_texts_and_changes_have_their_turn() {
+    fn texts(state: &State) -> usize {
+        let paths = state.requests.iter();
+        paths.filter(|path| path.contains("/$value")).count()
+    }
     let (server, f) = Server::start(100 * PAGE).await;
     let mut events = f.ctx.bus.subscribe();
     tokio::time::pause();
@@ -906,14 +910,11 @@ async fn between_passes_of_older_mail_texts_and_changes_have_their_turn() {
             tokio::task::yield_now().await;
         }
     };
-    let texts = |state: &State| {
-        let texts = state
-            .requests
-            .iter()
-            .filter(|path| path.contains("/$value"));
-        texts.count() >= PAGES_PER_PASS * PAGE
-    };
-    at_this_moment(until(texts)).await;
+    // Texts come once the pause has begun. Without one the next pass would
+    // still wait for the clock's next millisecond.
+    at_this_moment(until(|state| texts(state) > 0)).await;
+    tokio::time::advance(Duration::from_millis(1)).await;
+    at_this_moment(until(|state| texts(state) >= PAGES_PER_PASS * PAGE)).await;
     let pages = || server.with(|state| state.sizes.len());
     assert_eq!(pages(), PAGES_PER_PASS, "the next pass waits");
     let id = at_this_moment(f.message_id("old-0")).await.unwrap();

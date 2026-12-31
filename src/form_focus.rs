@@ -25,6 +25,18 @@ fn shown(item: &ItemRc) -> bool {
     true
 }
 
+/// Whether the control is still in the window. A button that was clicked
+/// outlives the form or the message it closed until the click is over.
+fn in_window(window: &slint::Window, item: &ItemRc) -> bool {
+    let mut outermost = item.clone();
+    while let Some(around) = outermost.parent_item(ParentItemTraversalMode::FindAllParents) {
+        outermost = around;
+    }
+    WindowInner::from_pub(window)
+        .try_component()
+        .is_some_and(|window| outermost == ItemRc::new_root(window))
+}
+
 /// Whether the control is a button, also where a part of it has the focus.
 fn is_button(item: &ItemRc) -> bool {
     let mut around = Some(item.clone());
@@ -219,7 +231,9 @@ where
         // A question over the page gave the focus back by itself, and one that
         // the system asks never took it. A form that goes away is still there
         // with its focus until the window is laid out again.
-        if focused(window).is_some_and(|item| shown(&item) && !opened.borrow().hold(&item)) {
+        if focused(window).is_some_and(|item| {
+            shown(&item) && in_window(window, &item) && !opened.borrow().hold(&item)
+        }) {
             return true;
         }
         if let Some(item) = opener.upgrade().filter(shown) {
@@ -241,7 +255,7 @@ where
         };
         let phone = window.global::<crate::FormFocus>().get_on_screen_keyboard();
         let window = window.window();
-        if focused(window).is_some_and(|item| shown(&item)) {
+        if focused(window).is_some_and(|item| shown(&item) && in_window(window, &item)) {
             return true;
         }
         // A phone's keyboard doesn't come up for a field on the page.

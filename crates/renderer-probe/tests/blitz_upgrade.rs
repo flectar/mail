@@ -41,6 +41,7 @@ fn node<'a>(doc: &'a HtmlDocument, selector: &str) -> &'a Node {
         .unwrap()
 }
 
+#[track_caller]
 fn close(actual: f32, expected: f32) {
     assert!((actual - expected).abs() <= 1.0, "{actual} != {expected}");
 }
@@ -644,6 +645,201 @@ fn collapsed_border_lines_land_on_whole_pixels() {
         .count();
     let solid = row.iter().filter(|pixel| pixel[3] == 255).count();
     assert_eq!((partial, solid), (0, 7));
+}
+
+/// The scale a message is loaded at and the one it is drawn at. It is loaded at
+/// that of the screen, or of the zoom the last one was left at, and zoomed or
+/// moved to another screen after that.
+const SCALES: [(f32, f32); 17] = [
+    (1.0, 1.0),
+    (1.25, 1.25),
+    (1.5, 1.5),
+    (1.54, 1.54),
+    (1.6, 1.6),
+    (1.75, 1.75),
+    (2.0, 2.0),
+    (1.0, 0.5),
+    (1.0, 0.77),
+    (1.0, 0.9),
+    (1.0, 1.25),
+    (1.0, 1.5),
+    (1.035, 2.595),
+    (1.0416666, 2.592),
+    (1.75, 0.875),
+    (2.0, 1.0),
+    (2.0, 1.54),
+];
+
+/// A border of `css` pixels as computed at the scale `loaded`, in device pixels
+/// there.
+fn computed_border(css: f32, loaded: f32) -> f32 {
+    (css * loaded + 0.001).floor().max(1.0)
+}
+
+/// What `css` pixels of a border take at `scale`.
+fn drawn_border(css: f32, scale: f32) -> usize {
+    match css > 0.0 {
+        true => (css * scale + 0.002).round().max(1.0) as usize,
+        false => 0,
+    }
+}
+
+/// A document of 80 by 60 CSS pixels, loaded at one scale and drawn on white at
+/// another, as opaque rows of pixels.
+fn drawn_at(html: &str, (loaded, scale): (f32, f32)) -> Vec<Vec<[u8; 3]>> {
+    let [width, height] = [80.0, 60.0].map(|side: f32| (side * scale).ceil() as u32);
+    let mut doc = HtmlDocument::from_html(
+        &format!("<style>html{{background:#fff}}body{{margin:0}}td{{padding:0}}</style>{html}"),
+        DocumentConfig {
+            viewport: Some(Viewport::new(width, height, loaded, ColorScheme::Light)),
+            ..Default::default()
+        },
+    );
+    doc.resolve(0.0);
+    if scale != loaded {
+        doc.set_viewport(Viewport::new(width, height, scale, ColorScheme::Light));
+        doc.resolve(0.0);
+    }
+    let pixels = render_to_buffer::<VelloCpuImageRenderer, _>(
+        |scene| blitz_paint::paint_scene(scene, &mut doc, scale.into(), width, height, 0, 0),
+        width,
+        height,
+    );
+    pixels.as_chunks::<4>().0[..]
+        .chunks(width as usize)
+        .map(|row| row.iter().map(|p| [p[0], p[1], p[2]]).collect())
+        .collect()
+}
+
+/// The colours along a line of pixels, with the length of each run.
+fn runs(line: impl IntoIterator<Item = [u8; 3]>) -> Vec<([u8; 3], usize)> {
+    let mut runs: Vec<([u8; 3], usize)> = Vec::new();
+    for color in line {
+        match runs.last_mut() {
+            Some((last, length)) if *last == color => *length += 1,
+            _ => runs.push((color, 1)),
+        }
+    }
+    runs
+}
+
+#[test]
+fn thin_borders_keep_all_four_edges_at_every_scale() {
+    // A computed border width is a whole number of device pixels and never
+    // less than one (css-values-4, "snap a length as a border width"). The
+    // child fills the box inside the border, so it covers an edge that takes
+    // no room. Colours in between would show an edge smeared over two pixels.
+    const WHITE: [u8; 3] = [255; 3];
+    const LINE: [u8; 3] = [0, 0, 255];
+    const FILL: [u8; 3] = [255, 255, 0];
+    let mut wrong = Vec::new();
+    for (loaded, scale) in SCALES {
+        for step in 0..24 {
+            let place = 10.0 + step as f32 / 8.0;
+            for (css, border) in [("1px", 1.0_f32), ("2px", 2.0), ("0.5px", 0.5)] {
+                let image = drawn_at(
+                    &format!(
+                        "<div style='position:absolute;left:{place}px;top:{place}px;width:60px;
+                         height:28px;border:{css} solid #00f'>
+                         <div style='height:100%;background:#ff0'></div></div>"
+                    ),
+                    (loaded, scale),
+                );
+                // The computed width is kept in 1/60ths of a CSS pixel.
+                let kept = (computed_border(border, loaded) / loaded * 60.0 + 0.001).floor();
+                let device = drawn_border(kept / 60.0, scale);
+                let middle = ((place + 15.0) * scale) as usize;
+                for (name, line) in [
+                    ("across", runs(image[middle].iter().copied())),
+                    ("down", runs(image.iter().map(|row| row[middle]))),
+                ] {
+                    let colors: Vec<_> = line.iter().map(|run| run.0).collect();
+                    if colors != [WHITE, LINE, FILL, LINE, WHITE]
+                        || (line[1].1, line[3].1) != (device, device)
+                    {
+                        wrong.push(format!(
+                            "{css} at {place}, {loaded} to {scale}, {name}: {line:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+#[test]
+fn collapsed_lines_touch_their_cells_at_every_scale() {
+    // The lines of a `border-collapse: collapse` table are drawn by the table,
+    // its cells' backgrounds and content by the cells. Neither a gap nor a
+    // smeared line may show between them, on either side of a cell, and an odd
+    // width is split unevenly between two cells. Content that is painted over
+    // the lines would cut into one that reached over the room for text.
+    const WHITE: [u8; 3] = [255; 3];
+    const LINE: [u8; 3] = [0, 0, 255];
+    const FILL: [u8; 3] = [255, 255, 0];
+    let mut wrong = Vec::new();
+    for (loaded, scale) in SCALES {
+        for step in 0..24 {
+            let place = 10.0 + step as f32 / 8.0;
+            for (border, frame) in [
+                (1.0_f32, 0),
+                (2.0, 0),
+                (3.0, 0),
+                (6.0, 0),
+                (1.0, 1),
+                (2.0, 1),
+            ] {
+                for (background, content) in [
+                    ("#ff0", ""),
+                    ("#f00", "background:#ff0"),
+                    ("#f00", "background:#ff0;position:relative;z-index:1"),
+                ] {
+                    let cell = format!(
+                        "<td style='background:{background};border:{border}px solid #00f'>
+                     <div style='width:20.3px;height:12.3px;{content}'></div></td>"
+                    );
+                    // Inside a frame the table starts where the frame's border ends.
+                    let image = drawn_at(
+                        &format!(
+                            "<div style='position:absolute;left:{place}px;top:{place}px;
+                         border:{frame}px solid #fff'><table style='border-collapse:collapse'>
+                         <tr>{cell}{cell}</tr><tr>{cell}{cell}</tr></table></div>"
+                        ),
+                        (loaded, scale),
+                    );
+                    let computed = computed_border(border, loaded);
+                    let device = drawn_border((computed / 2.0).floor() / loaded, scale)
+                        + drawn_border((computed / 2.0).ceil() / loaded, scale);
+                    let middle = ((place + 9.0) * scale) as usize;
+                    for (name, line) in [
+                        ("across", runs(image[middle].iter().copied())),
+                        ("down", runs(image.iter().map(|row| row[middle]))),
+                    ] {
+                        let colors: Vec<_> = line.iter().map(|run| run.0).collect();
+                        if colors != [WHITE, LINE, FILL, LINE, FILL, LINE, WHITE]
+                            || [line[1].1, line[3].1, line[5].1] != [device; 3]
+                        {
+                            wrong.push(format!(
+                            "{border}px in {frame}px at {place}, {loaded} to {scale}, {name}, {content}: {line:?}"
+                        ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
 }
 
 #[test]
@@ -2039,6 +2235,152 @@ fn block_cells_of_a_row_stack_in_one_anonymous_cell() {
     close(b_pos.y, a_pos.y + a.final_layout().size.height);
 }
 
+/// Where the element `selector` finds starts, and its size.
+fn place(doc: &HtmlDocument, selector: &str) -> (f32, f32, f32, f32) {
+    let node = node(doc, selector);
+    let (at, size) = (node.absolute_position(0.0, 0.0), node.final_layout().size);
+    (at.x, at.y, size.width, size.height)
+}
+
+#[test]
+fn table_parts_with_another_display_keep_their_place() {
+    // A responsive email turns rows, row groups or cells into blocks or tables
+    // on a narrow screen. CSS 2.2 §17.2.1 puts anonymous rows and cells around
+    // them. Two rows of two cells, 20px high, are as Chromium lays them out.
+    let table = "<table style='width:200px;border-spacing:0'><tbody>
+         <tr><td><p id='a'>A</p></td><td><p id='b'>B</p></td></tr>
+         <tr><td><p id='c'>C</p></td><td><p id='d'>D</p></td></tr></tbody></table>";
+    for (rule, side_by_side) in [
+        ("tr{display:table;width:100%}", true),
+        ("tr{display:inline-table;width:100%}", true),
+        ("tr{display:block}", true),
+        ("tbody{display:table;width:100%}", true),
+        ("tbody{display:block}", true),
+        ("tbody,tr{display:block}", true),
+        ("td{display:table;width:100%}", false),
+        ("td{display:table-row}", false),
+        ("tr,td{display:block}", false),
+        ("tbody,tr,td{display:block}", false),
+        ("tr{display:table-cell}", true),
+    ] {
+        let doc = document(&format!(
+            "<style>p{{margin:0;height:20px}}{rule}</style>{table}"
+        ));
+        let [a, b, c, d] = ["#a", "#b", "#c", "#d"].map(|id| place(&doc, id));
+        for (name, cell) in [("a", a), ("b", b), ("c", c), ("d", d)] {
+            assert!(cell.2 > 5.0 && cell.3 >= 19.0, "{rule}: {name} is {cell:?}");
+        }
+        if side_by_side {
+            assert!(b.0 >= a.0 + a.2 - 1.0, "{rule}: {a:?} {b:?}");
+            close(b.1, a.1);
+        } else {
+            close(b.0, a.0);
+            assert!(b.1 >= a.1 + a.3 - 1.0, "{rule}: {a:?} {b:?}");
+        }
+        if rule == "tr{display:table-cell}" {
+            // Both rows are cells of one anonymous row.
+            close(c.1, a.1);
+            assert!(c.0 >= b.0 + b.2 - 1.0, "{rule}: {b:?} {c:?}");
+        } else {
+            close(c.0, a.0);
+            assert!(c.1 >= b.1 + b.3 - 1.0, "{rule}: {b:?} {c:?}");
+        }
+        close(d.1 - c.1, b.1 - a.1);
+    }
+}
+
+#[test]
+fn missing_table_rows_and_cells_are_generated() {
+    // The rules of CSS Tables 3 §2.2.1, after WPT's css-tables/table-model-fixup.
+    let style = "<style>x-table{display:table;border-spacing:0}x-tbody{display:table-row-group}
+         x-tr{display:table-row}x-td{display:table-cell}x-col{display:table-column}
+         x-caption{display:table-caption}
+         span{display:inline-block}</style>";
+    let laid_out = |html: &str| document(&format!("{style}{html}"));
+
+    // Consecutive children of a table that belong elsewhere share a row.
+    let cells = "<x-td id='a' style='width:50%'>1</x-td>
+         <x-td id='b' style='width:50px;height:100px'>2</x-td>";
+    let missing = laid_out(&format!("<x-table>{cells}</x-table>"));
+    let written = laid_out(&format!("<x-table><x-tr>{cells}</x-tr></x-table>"));
+    for id in ["#a", "#b"] {
+        assert_eq!(place(&missing, id), place(&written, id));
+    }
+    close(place(&missing, "#a").3, 100.0);
+
+    // So do those of a row group, in which each run between cells is a cell.
+    let doc = laid_out(
+        "<x-table><x-tbody>
+         <span id='a'>1</span><x-col style='width:100px'></x-col><x-td id='b'>2</x-td>
+         <span id='c'>3</span><x-caption id='d'>x</x-caption></x-tbody>
+         <x-col style='width:50px'></x-col><x-col style='width:50px'></x-col>
+         <x-col style='width:50px'></x-col></x-table>",
+    );
+    let [a, b, c, d] = ["#a", "#b", "#c", "#d"].map(|id| place(&doc, id));
+    close(b.0 - a.0, 50.0);
+    close(c.0 - a.0, 100.0);
+    close(d.0, c.0);
+    assert!(d.1 >= c.1 + c.3 - 1.0, "{c:?} {d:?}");
+
+    // A row of its own ends the run: what follows starts another.
+    let doc = laid_out(
+        "<x-table><x-td id='a'>1</x-td><x-tr><x-td id='b'>2</x-td></x-tr><x-td id='c'>3</x-td></x-table>",
+    );
+    let [a, b, c] = ["#a", "#b", "#c"].map(|id| place(&doc, id));
+    close(b.0, a.0);
+    close(c.0, a.0);
+    close(b.1, a.1 + a.3);
+    close(c.1, b.1 + b.3);
+
+    // White space goes between table parts and stays between other content.
+    let doc = laid_out(
+        "<x-table><x-tr> <span id='a'>A</span> <span id='b'>B</span> </x-tr></x-table>
+         <pre><x-table>\n\n<x-tr>\n<x-td id='c'>C</x-td>\n</x-tr>\n</x-table></pre>",
+    );
+    let [a, b] = ["#a", "#b"].map(|id| place(&doc, id));
+    assert!(b.0 > a.0 + a.2 + 1.0, "{a:?} {b:?}");
+    let table = place(&doc, "pre x-table");
+    close(table.3, place(&doc, "#c").3);
+
+    // Text alone in a table, a row group or a row gets a cell too.
+    for html in [
+        "<x-table id='t'>text</x-table>",
+        "<x-table id='t'><x-tbody>text</x-tbody></x-table>",
+        "<x-table id='t'><x-tr>text</x-tr></x-table>",
+        "<x-table id='t'><i style='display:contents'>text</i></x-table>",
+    ] {
+        let table = place(&laid_out(html), "#t");
+        assert!(table.2 > 10.0 && table.3 > 10.0, "{html}: {table:?}");
+    }
+}
+
+#[test]
+fn table_parts_follow_a_display_that_changes() {
+    // A reader made narrower or wider switches a message's rows between rows
+    // and tables, and back, on the document it has.
+    let mut doc = document(
+        "<style>@media (max-width:300px){tr{display:table;width:100%}}</style>
+         <table style='width:100%;border-spacing:0'><tr><td id='a'>A</td><td id='b'>B</td></tr>
+         <tr><td id='c'>A longer word</td><td id='d'>D</td></tr></table>",
+    );
+    let places = |doc: &HtmlDocument| ["#a", "#b", "#c", "#d"].map(|id| place(doc, id));
+    let wide = places(&doc);
+    close(wide[1].0, wide[3].0);
+    for _ in 0..2 {
+        doc.set_viewport(Viewport::new(250, 300, 1.0, ColorScheme::Light));
+        doc.resolve(0.0);
+        let narrow = places(&doc);
+        assert!(
+            (narrow[1].0 - narrow[3].0).abs() > 5.0,
+            "each row has columns of its own: {narrow:?}"
+        );
+        close(narrow[2].1, narrow[0].1 + narrow[0].3);
+        doc.set_viewport(Viewport::new(400, 300, 1.0, ColorScheme::Light));
+        doc.resolve(0.0);
+        assert_eq!(places(&doc), wide);
+    }
+}
+
 #[test]
 fn auto_columns_share_width_in_proportion_to_their_range() {
     // Chromium gives each auto column its min-content width plus the same
@@ -2217,6 +2559,41 @@ fn captions_sit_above_the_grid_outside_the_table_border() {
     let pixels = paint(&mut doc);
     let red = bounds_where(&pixels, |pixel| *pixel == [255, 0, 0, 255]).expect("border painted");
     assert_eq!((red.1, red.3), (20, 57), "{red:?}");
+}
+
+#[test]
+fn hidden_parts_of_a_cell_do_not_keep_it_wide() {
+    // CSS Display 3 §2.5: `display: none` leaves no boxes for the element and
+    // all below it, so the long word is all the cell holds, and breaks.
+    let word = "letters".repeat(40);
+    for hidden in [
+        "<div style='display:none'><b>more</b></div>",
+        "<table style='display:none'><tr><td>more</td></tr></table>",
+        "<div style='display:none;width:700px'>more</div>",
+        "<img style='display:none' width=700 height=10>",
+    ] {
+        let doc = document(&format!(
+            "<table style='border-spacing:0;max-width:100%;overflow-wrap:break-word'>
+             <tr><td id='a'>{word}{hidden}</td></tr></table>"
+        ));
+        let cell = node(&doc, "#a").final_layout().size;
+        close(cell.width, 400.0);
+        assert!(cell.height > 40.0, "the word takes several lines");
+    }
+    // `display: contents` takes away the element's box alone, as on every
+    // `<picture>`. What is in it keeps its width.
+    let image = "<img width=700 height=10 style='max-width:none'>";
+    for shown in [
+        format!("<picture>{image}</picture>"),
+        format!("<span style='display:contents'>{image}</span>"),
+    ] {
+        let doc = document(&format!(
+            "<table style='border-spacing:0;max-width:100%;overflow-wrap:break-word'>
+             <tr><td id='a'>{shown}</td><td id='b'>{word}</td></tr></table>"
+        ));
+        close(node(&doc, "#a").final_layout().size.width, 700.0);
+        close(node(&doc, "#b").absolute_position(0.0, 0.0).x, 700.0);
+    }
 }
 
 #[test]

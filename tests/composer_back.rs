@@ -373,7 +373,7 @@ fn back_closes_the_link_editor() {
     ui.set_end(5);
     draw();
     scroll_toolbar(&ui, &draw);
-    tap_label(&ui, &draw, "Add or edit link");
+    tap_label(&ui, &draw, "Add or edit link · Ctrl+K");
     assert!(shown(&ui, "Add link").is_some(), "the link editor opens");
 
     ui.invoke_back();

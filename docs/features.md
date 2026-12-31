@@ -136,7 +136,13 @@ device shows. It can't be undone, so it asks first.
 | **Shift+Home/End** and **Shift+Page Up/Page Down** | Check every message from where you started to the first, the last, or a page away |
 | **Ctrl+A** (**⌘A** on a Mac) | Select the whole list |
 | **Tab/Shift+Tab** | Move between controls |
-| **F6** | In the full workspace, move focus between the message list and reader |
+| **F6** and **Shift+F6** | Move to the next or the previous pane: the message list, the message, and the folders while the sidebar shows |
+
+In the folders, the arrow keys, **Home**, **End**, **Page Up** and **Page Down**
+move between the rows.
+**Right** opens an account or a folder with folders in it and **Left** closes it.
+**Enter** or **Space** opens the mailbox and goes to its messages. **Down** goes
+from **Find folder or label** to the first folder or label it found.
 
 With the mouse, **Ctrl+click** (**⌘-click** on a Mac) checks or unchecks a
 message, and the first one also checks the message you have open. **Shift+click**
@@ -851,6 +857,12 @@ turns notifications off. On a computer, mail that came in while Flectar Mail
 wasn't running waits quietly in the Inbox, and mail that reaches the inbox
 you're looking at simply appears in the list.
 
+An account or shared mailbox can stay quiet while the others notify you. Turn
+off **New mail notifications** in its card in Settings → Accounts. Its mail still
+arrives and counts in the sidebar, but not on the app icon. What it already
+showed goes away, and turning it on again doesn't bring back older mail. Each
+device keeps its own choice, and event reminders aren't affected.
+
 Click a notification to open its conversation, or use its buttons to mark the
 message as read or move it to the archive, or to the trash for accounts without
 an archive, without opening the window. On a computer, turn on **Open in a new
@@ -920,15 +932,15 @@ from a notification asks you to unlock the device first.
 
 The app icon shows how many unread messages are in the Inbox, counting the
 same mail as notifications: Important mail, or every message with **All new
-mail**. The number stays until the mail is read, here or on another device;
-turn it off with **Unread count on the app icon** in Settings → Notifications.
-macOS shows it on the Dock and iOS on the Home Screen icon when badges are
-allowed for Flectar Mail in its notification settings, Windows on the taskbar
-button, and Linux on docks that show counts, such as KDE Plasma's, Ubuntu Dock
-and Dash to Dock, elementary OS's and Plank. With **Show tray icon** on, the
-tray icon shows the count too on Windows and Linux, so it stays in sight while
-the window is closed. Pointing at the tray icon shows the number
-as well, except in GNOME, whose top bar has no tooltips.
+mail**, in the accounts that notify you. The number stays until the mail is
+read, here or on another device; turn it off with **Unread count on the app
+icon** in Settings → Notifications. macOS shows it on the Dock and iOS on the
+Home Screen icon when badges are allowed for Flectar Mail in its notification
+settings, Windows on the taskbar button, and Linux on docks that show counts,
+such as KDE Plasma's, Ubuntu Dock and Dash to Dock, elementary OS's and Plank.
+With **Show tray icon** on, the tray icon shows the count too on Windows and
+Linux, so it stays in sight while the window is closed. Pointing at the tray
+icon shows the number as well, except in GNOME, whose top bar has no tooltips.
 
 ## Event reminders
 
@@ -1556,8 +1568,40 @@ highlight** takes a color off. New messages, replies and forwards start in the
 font and size set in Settings → General → Composing. **Remove formatting**
 returns the selection to that style and keeps its links and alignment. From
 the keyboard, Ctrl+Shift+L, Ctrl+Shift+E and Ctrl+Shift+R align paragraphs
-left, center and right, and Ctrl+\\ removes formatting (Command instead of
-Ctrl on a Mac).
+left, center and right, and Ctrl+\\ removes formatting. Ctrl+Shift+7 makes a
+numbered list, Ctrl+Shift+8 a bulleted one and Ctrl+Shift+9 a quote, and the same
+keys take them off again. Ctrl+K links the selected text (Command instead of
+Ctrl on a Mac). The description of an event has these four keys too.
+
+Typing `- ` or `* ` at the start of a line makes a bulleted list, and `1. ` or
+`1) ` a numbered one, also in front of text that is there already. Backspace
+right after that, or one undo, brings back what you typed for `-`, `*` and `1)`.
+Pasted text and plain-text messages stay as they are.
+
+**Format Markdown as you type** in Settings → General → Composing does the same
+for more marks. It starts off. These turn into formatting as soon as you type
+the last character:
+
+| You type | You get |
+| --- | --- |
+| `**bold**`, `*italic*`, `***both***`, `~~struck~~` | The text formatted, without the marks |
+| `` `code` `` | Inline code |
+| `__bold__`, `_italic_` | The same, at the next space or sign |
+| `[text](https://example.com)` | A link, for web and mail addresses |
+| `# `, `## `, `### ` at the start of a line | A heading in one of the three sizes |
+| `> ` at the start of a line | A quote |
+| `---` and Enter | A horizontal line |
+| ` ``` ` and Enter | Inline code for the lines you type next, until ` ``` ` and Enter again |
+
+A mark counts only where you typed it yourself, so pasted text stays as it is.
+On Android, a single mark or a word with one mark behind it counts as typed when
+it comes from the system's own Paste.
+Marks with a space right inside them, as in `** this **`, in names such as
+`snake_case`, in sums such as `2*3*4`, in addresses and in code stay too, and so
+do marks behind a backslash.
+Backspace right after a change, or one undo, brings back what you typed, and it
+isn't changed again. The description of an event takes the marks for bold, italic,
+struck text, links and quotes.
 
 **Find and replace…** in the composer's **⋯** menu, or Ctrl+F while writing
 (Command-F on a Mac), finds text in the message, whatever its case, and
@@ -1695,7 +1739,8 @@ With **Reply under the open message** on in Settings → General → Composing,
 **Your reply** under the message takes a short answer without opening the
 composer first, in a window with room for it. It is a reply like any other: it
 quotes the original, gets the signature, and makes the usual checks when you
-press **Send** or Ctrl+Return (Cmd+Return on a Mac). The composer opens when
+press **Send** or Ctrl+Return (Cmd+Return on a Mac), or [**Send and
+archive**](#undo-send). The composer opens when
 something keeps the reply from going out, and for **Schedule send**. Choose
 **Reply all** above the field to answer everyone, or the button beside it to go
 on in the composer with what you wrote. Above the field you see who the reply
@@ -1870,6 +1915,9 @@ anyway** sends the message as it is. Only what you wrote counts, so quoted
 text, your signature and links don't. Each language has its own words, and the
 English ones always count.
 
+Ctrl+Return (Cmd+Return on a Mac) does the same as **Send**, wherever the
+cursor is in the message. An address you are still typing is added first.
+
 ## Undo send
 
 When you send a message, its composer closes and the message waits ten seconds
@@ -1879,6 +1927,18 @@ shows, takes the message back and opens it again as the draft it was,
 attachments included. Choose 5, 10, 20 or 30 seconds, or turn the delay off,
 with **Undo send** in Settings → General → Composing. With it off, the composer
 stays open until the message is sent, and keeps it to fix if sending fails.
+
+A reply or a forward can take its conversation out of the way as well. Turn on
+**Send and archive** in Settings → General → Composing, and a button of that
+name stands next to **Send**, under **More options** where there is no room for
+it. It archives the conversation as **Archive** would where you began to
+answer, and Undo brings back both. The conversation stays, or comes back, when
+the message can't be sent. One that is snoozed, or back because nobody replied,
+leaves once the message is out. So does a Gmail conversation with older mail
+that isn't on this device. A conversation also stays when somebody else wrote in
+it after you began, so that you see the new message. A message you schedule
+archives nothing. In Settings → Keyboard shortcuts you can give **Send and archive** a
+key, which works without the button too.
 
 If a message can't be sent, the notice says why, the message stays in Drafts,
 and **Open draft** brings it back to fix and send again. A server can also take
@@ -2544,9 +2604,30 @@ has been imported there, since mail kept only on a phone is easily lost.
 
 Settings → Storage shows how much space mail, attachments, offline files, and
 databases use on the device. From the same page, you can export verified database
-snapshots or transfer connected-account setup and preferences through a backup.
+snapshots or transfer connected accounts, preferences, profiles, signatures,
+manual sender addresses and email templates through a backup. Keep the
+unencrypted JSON file private.
 Passwords and OAuth tokens stay in the system keyring, so a restored device asks
 you to sign in again.
+
+A restored account's signatures and automatic copies are shown before they
+are used. Choose which signatures to add to new messages and replies and
+whether to restore the listed Cc and Bcc recipients for each new account.
+Unchecked signatures are saved for manual use. Unchecked copies are omitted.
+You can review long signatures in full in Settings and choose them there.
+Existing accounts keep their choices. Choose the default sender address
+again after you restore an account.
+
+Backups can hold up to 16 MB, including signature pictures, and up to
+1,000 email templates with names of up to 256 characters.
+Restoring the same backup again adds no duplicate signatures or templates.
+If a local template already uses a shortcut, the imported template is
+available without that shortcut.
+
+To use a restored sender address, open **Settings → Accounts**, choose the
+account and go to **Signatures**. Choose **Edit**, check the name and where
+replies go, then save the address. You can then choose it as the default.
+Addresses your provider manages come from the provider when you sign in.
 
 POP3 accounts download mail to this device and leave it on the server unless
 you choose otherwise: each account can remove mail from the server after 7, 14,
@@ -2638,6 +2719,13 @@ explained instead of changed silently, and POP3 accounts keep their rule for
 removing mail from the server. Thunderbird identities set to leave out the
 `-- ` line above signatures keep doing so. Existing accounts are never
 modified, and passwords are never imported.
+
+For each new account, review the sender addresses and where replies go.
+Extra addresses start checked unless they would become the default sender
+or send replies somewhere other than that address or the account address.
+You can add others later in Settings → Accounts.
+Signatures are saved for manual use. Only the ones you select appear
+automatically on new messages and replies.
 
 Saved mail comes over the same way: Thunderbird's Local Folders and the mail
 its POP3 accounts downloaded, mbox files such as a Google Takeout export or

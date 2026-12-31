@@ -316,6 +316,8 @@ impl FilesService {
                     .map_err(|e| e.to_string())?
                     .ok_or(CANNOT_TELL)?;
                 if !unchanged {
+                    // The next deletion goes by what is there now.
+                    core.file_attention.want_everything(account);
                     return Err(CHANGED_SINCE.into());
                 }
             }
@@ -496,6 +498,12 @@ impl FilesService {
                 .await
                 .map_err(|e| e.to_string())?;
         }
+        if action == "refresh"
+            && !self.attachments
+            && let Some(account) = self.account_id()
+        {
+            core.file_attention.want_everything(account);
+        }
         if matches!(
             action,
             "transfers" | "retry-operation" | "cancel-operation" | "resolve-operation"
@@ -524,6 +532,7 @@ impl FilesService {
                     super::store::start(&core.files_db, id)
                         .await
                         .map_err(|e| e.to_string())?;
+                    core.file_attention.note_change();
                     let node = pending.selection(0);
                     let result = perform(
                         &mut pending,
@@ -595,6 +604,9 @@ impl FilesService {
                 | "lock"
                 | "unlock"
         );
+        if mutation {
+            core.file_attention.note_change();
+        }
         let mut local_path = local_path;
         let by_id;
         let b = if action == "copy-space" {
@@ -872,6 +884,9 @@ impl FilesService {
                 self.quota_total = None;
                 return Ok(());
             }
+            if let Some(account) = self.account_id() {
+                core.file_attention.looks(account);
+            }
             if self.client.is_none() {
                 self.connect(core).await?;
             }
@@ -894,7 +909,13 @@ impl FilesService {
                 .await
                 .map_err(|e| e.to_string())?;
             self.cached_space = Some(space);
-            core.files_db.write(move |c|{c.execute("UPDATE connections SET selected_space=(SELECT remote_id FROM spaces WHERE id=?2) WHERE account_id=?1",rusqlite::params![account,space])?;Ok(())}).await.map_err(|e|e.to_string())?;
+            if super::store::selected_space(&core.files_db, account)
+                .await
+                .map_err(|e| e.to_string())?
+                != Some(space)
+            {
+                core.files_db.write(move |c|{c.execute("UPDATE connections SET selected_space=(SELECT remote_id FROM spaces WHERE id=?2) WHERE account_id=?1",rusqlite::params![account,space])?;Ok(())}).await.map_err(|e|e.to_string())?;
+            }
             match self.client.as_mut().unwrap() {
                 FileClient::Jmap(client) => {
                     let state = client.state.clone();
@@ -979,7 +1000,7 @@ impl FilesService {
                     for node in &mut nodes {
                         node.parent_id = cache_parent.clone();
                     }
-                    super::store::replace_collection(
+                    let changed = super::store::replace_collection(
                         &core.files_db,
                         space,
                         cache_parent,
@@ -990,6 +1011,9 @@ impl FilesService {
                     )
                     .await
                     .map_err(|e| e.to_string())?;
+                    if changed {
+                        core.file_attention.note_change();
+                    }
                     // WebDAV (RFC 4331) tells what's used and what's left.
                     self.quota = String::new();
                     (self.quota_used, self.quota_total) =

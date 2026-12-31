@@ -254,6 +254,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       SOURCE_DATE_EPOCH: ${{ needs.metadata.outputs.source_date_epoch }}
+      # Direct calls to the app's own functions, see scripts/build-appimage.sh.
+      # For the whole job, as the cache's key has it too.
+      RUSTFLAGS: -C relro-level=partial -C link-arg=-Wl,-z,relro,-z,now
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -310,9 +313,14 @@ jobs:
           appstreamcli validate --no-net resources/com.flectar.mail.metainfo.xml
 
       - name: Make room for the release build
-        # The app crate's release build peaks near all the memory a hosted
-        # runner has; see scripts/ci-swap.sh.
-        run: ./scripts/ci-swap.sh on
+        # The app crate's release build needs more memory than a hosted runner
+        # has; see scripts/ci-swap.sh. Ubuntu 22.04 packs the zram module apart
+        # from the kernel, and the images leave that package out. Without the
+        # module the script would go on with too little swap, so stop here.
+        run: |
+          sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+          sudo modprobe zram num_devices=0
+          ./scripts/ci-swap.sh on
 
       - name: Build release executable
         env:
@@ -411,6 +419,9 @@ jobs:
         - /lib/modules:/lib/modules:ro
     env:
       SOURCE_DATE_EPOCH: ${{ needs.metadata.outputs.source_date_epoch }}
+      # Direct calls to the app's own functions, see scripts/build-appimage.sh.
+      # For the whole job, as the cache's key has it too.
+      RUSTFLAGS: -C relro-level=partial -C link-arg=-Wl,-z,relro,-z,now
     steps:
       - name: Install Fedora build dependencies
         run: |
@@ -449,8 +460,8 @@ jobs:
           key: native-fedora-43-rpm-${{ matrix.arch }}
           save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'schedule' }}
       - name: Make room for the release build
-        # The app crate's release build peaks near all the memory a hosted
-        # runner has; see scripts/ci-swap.sh.
+        # The app crate's release build needs more memory than a hosted runner
+        # has; see scripts/ci-swap.sh.
         run: |
           ./scripts/ci-protect-runner.sh
           ./scripts/ci-swap.sh on
@@ -662,8 +673,8 @@ jobs:
             org.freedesktop.Sdk//26.08 \
             org.freedesktop.Sdk.Extension.rust-stable//26.08
       - name: Make room for the release build
-        # The app crate's release build peaks near all the memory a hosted
-        # runner has; see scripts/ci-swap.sh.
+        # The app crate's release build needs more memory than a hosted runner
+        # has; see scripts/ci-swap.sh.
         run: ./scripts/ci-swap.sh on
       - name: Build Flatpak bundle from locked sources
         env:
@@ -778,8 +789,8 @@ jobs:
           flatpak run --command=flatpak-builder-lint org.flatpak.Builder \
             --exceptions --gha-format manifest target/flathub/release/com.flectar.mail.yml
       - name: Make room for the release build
-        # The app crate's release build peaks near all the memory a hosted
-        # runner has; see scripts/ci-swap.sh.
+        # The app crate's release build needs more memory than a hosted runner
+        # has; see scripts/ci-swap.sh.
         run: ./scripts/ci-swap.sh on
       - name: Build this checkout the way Flathub does
         run: |
@@ -1402,8 +1413,8 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Make room for the release build
-        # The app crate's release build peaks near all the memory a hosted
-        # runner has; see scripts/ci-swap.sh.
+        # The app crate's release build needs more memory than a hosted runner
+        # has; see scripts/ci-swap.sh.
         run: ./scripts/ci-swap.sh on
       - name: Build signed release APK
         env:

@@ -119,6 +119,7 @@ mod menu_titles;
 mod message_appearance;
 mod message_files;
 mod message_source;
+mod model_rows;
 mod motion;
 mod move_picker;
 mod network;
@@ -215,9 +216,11 @@ mod signature_pictures;
 pub mod spelling;
 pub use composer::{drag_files_hovered, files_drop_failed, files_dropped};
 pub use mailto_links::{Shared, open_external_links, open_shared};
+pub use oauth_browser::sign_in_cut_off;
 pub use spelling::{SpellingHost, SpellingSession};
 mod sidebar_drag;
 mod sidebar_model;
+mod sidebar_navigation;
 mod sidebar_state;
 mod sidebar_views;
 #[cfg(desktop)]
@@ -247,6 +250,7 @@ mod ui_message;
 mod undo;
 mod unsubscribe;
 mod updates;
+mod whats_new;
 mod when_picker;
 mod whole_list;
 mod window_chrome;
@@ -255,16 +259,8 @@ mod window_controller;
 mod window_places;
 mod word_diff;
 
-slint::include_modules!();
-
-mod tray_ui {
-    include!(concat!(env!("OUT_DIR"), "/tray.rs"));
-}
-
-#[cfg(target_os = "macos")]
-mod menu_bar_ui {
-    include!(concat!(env!("OUT_DIR"), "/menu_bar.rs"));
-}
+// The interface, which Slint generates from ui/.
+pub use flectar_mail_ui::*;
 
 use account_controller::*;
 use calendar::{
@@ -307,10 +303,11 @@ use mail_groups::{
 use mail_render_projection::*;
 use mail_scope::{Scope, StandardMailbox, accounts_to_check, spans_accounts};
 use mail_view_model::*;
+use model_rows::{reconcile_model_rows, reconcile_model_rows_by};
 use reader_host::{PerReader, ReaderHost, ReaderKey, ReaderRef};
 use renderer::{GpuEmailRenderer, RenderedEmail};
 use renderer_input_controller::{
-    paint_margin_later, paint_reader, register_renderer_input_callbacks,
+    paint_margin_later, paint_reader, reader_suspended, register_renderer_input_callbacks,
 };
 use rich_compose::{ComposeSelection, RichComposeDocument};
 use settings_controller::register_settings_preference_callbacks;
@@ -333,7 +330,10 @@ use std::{
 };
 use tokio::sync::mpsc::error::TryRecvError;
 use ui_dispatch::{UiReceiver, UiSender, UiWake, bounded_ui_channel, recv_within};
-use ui_message::{AppWindowMessages, UiMessage, translated};
+use ui_message::{
+    AppWindowMessages, ComposerMessages, MessageTemplateMessages, NoticeMessages, UiMessage,
+    translated,
+};
 use window_controller::{
     create_and_register_window_lifecycle, register_window_preference_callbacks,
 };
@@ -428,118 +428,6 @@ fn insert_bounded_favicon_result_with_limits(
 
 fn paged_visible_count(page: usize, total: usize) -> usize {
     page.saturating_mul(PAGE_SIZE).min(total)
-}
-
-/// Reconcile a retained Slint model by stable row id.
-///
-/// Keeping the same `VecModel` lets `ListView` retain its virtualization and
-/// scroll anchor. The common pagination path is one batched tail insertion;
-/// live updates near the top use granular insert/remove notifications so the
-/// row currently under the pointer does not move on screen.
-fn reconcile_model_rows<T>(model: &VecModel<T>, rows: Vec<T>, key: impl Fn(&T) -> i32)
-where
-    T: Clone + PartialEq + 'static,
-{
-    reconcile_model_rows_by(model, rows, key, PartialEq::eq);
-}
-
-fn reconcile_model_rows_by<T: Clone + 'static, K: Eq + std::hash::Hash>(
-    model: &VecModel<T>,
-    rows: Vec<T>,
-    key: impl Fn(&T) -> K,
-    same: impl Fn(&T, &T) -> bool,
-) {
-    let current_len = model.row_count();
-
-    if rows.is_empty() {
-        if current_len != 0 {
-            model.clear();
-        }
-        return;
-    }
-    if current_len == 0 {
-        model.extend(rows);
-        return;
-    }
-
-    // Most refreshes keep the same row IDs. Inspect one old row at a time so
-    // their strings/images are not all cloned into a second retained vector.
-    let common_len = current_len.min(rows.len());
-    let mut changed = Vec::new();
-    let mut shared_prefix = 0;
-    for (index, row) in rows.iter().take(common_len).enumerate() {
-        let old = model.row_data(index).expect("index is within row_count");
-        if key(&old) != key(row) {
-            break;
-        }
-        if !same(&old, row) {
-            changed.push(index);
-        }
-        shared_prefix += 1;
-    }
-    if shared_prefix == common_len {
-        for index in changed {
-            model.set_row_data(index, rows[index].clone());
-        }
-        if rows.len() > current_len {
-            model.extend(rows[current_len..].iter().cloned());
-        } else {
-            for index in (rows.len()..current_len).rev() {
-                model.remove(index);
-            }
-        }
-        return;
-    }
-
-    // Only row identities are needed for reordering. Keeping whole rows here
-    // would deep-clone every retained string and selected body until refresh
-    // completes.
-    let mut current_keys = model.iter().map(|row| key(&row)).collect::<Vec<_>>();
-    // Unrelated result sets should reset in one notification. Related sets
-    // (new mail inserted, a thread removed, or rows reordered) are edited by
-    // id so Slint can keep the visible delegate anchored.
-    let current_ids = current_keys.iter().collect::<HashSet<_>>();
-    let overlap = rows
-        .iter()
-        .filter(|row| current_ids.contains(&key(row)))
-        .count();
-    if overlap.saturating_mul(2) < current_keys.len().min(rows.len()) {
-        model.set_vec(rows);
-        return;
-    }
-
-    let mut index = 0;
-    while index < rows.len() {
-        if index >= current_keys.len() {
-            model.extend(rows[index..].iter().cloned());
-            break;
-        }
-        if current_keys[index] == key(&rows[index]) {
-            let old = model.row_data(index).expect("index is within row_count");
-            if !same(&old, &rows[index]) {
-                model.set_row_data(index, rows[index].clone());
-            }
-            index += 1;
-            continue;
-        }
-        if let Some(relative) = current_keys[index + 1..]
-            .iter()
-            .position(|old_key| *old_key == key(&rows[index]))
-        {
-            let found = index + 1 + relative;
-            for _ in index..found {
-                current_keys.remove(index);
-                model.remove(index);
-            }
-        } else {
-            current_keys.insert(index, key(&rows[index]));
-            model.insert(index, rows[index].clone());
-        }
-    }
-    while current_keys.len() > rows.len() {
-        current_keys.pop();
-        model.remove(current_keys.len());
-    }
 }
 
 #[derive(Clone)]
@@ -2542,9 +2430,7 @@ fn spawn_startup_load(
         });
         // Once the mail is there, so that nothing waits for it.
         if cfg!(desktop) {
-            tokio::task::spawn_blocking(|| {
-                account_controller::delete_left_temporary_html(&std::env::temp_dir());
-            });
+            tokio::spawn(account_controller::clear_left_temporary_html());
         }
     });
 }
@@ -2559,6 +2445,13 @@ fn spawn_startup_load(
 pub unsafe fn take_launch_activation_token() {
     // SAFETY: forwarded from the caller.
     unsafe { window_chrome::take_launch_activation_token() };
+}
+
+/// Run as macOS's sign-in agent when launched as one, and return its exit
+/// code.
+#[cfg(target_os = "macos")]
+pub fn run_sign_in_agent_if_requested() -> Option<i32> {
+    autostart::run_agent_if_requested()
 }
 
 /// Slint installs one backend per process. Retry failed GPU startup in a fresh
@@ -2785,7 +2678,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let noto_emoji = emoji_font::use_for_emoji()?;
     let mut fonts = slint::fontique_012::shared_collection();
     han_fallback::install_ui(&mut fonts);
-    let symbols = emoji_font::symbols(&mut fonts);
+    let symbols = emoji_font::last_symbols(&mut fonts);
     emoji_font::ask_last(&mut fonts, symbols.into_iter().chain([noto_emoji]));
     renderer::share_system_fonts(&fonts);
 
@@ -2815,7 +2708,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     }
     app.global::<MailListNavigation>()
         .on_target(mail_navigation::target);
+    let sidebar = app.global::<SidebarNavigation>();
+    sidebar.on_target(sidebar_navigation::target);
+    sidebar.on_index(sidebar_navigation::index);
     app.global::<KeyboardKeys>().on_chord(keyboard_keys::chord);
+    #[cfg(desktop)]
+    label_keys::find_number_keys(&app.global::<NumberKeys>());
     app.global::<PopupMenuSpace>()
         .on_popup_place(popup_place::on_top(&app));
     if let Some(width) = startup_presentation.workspace_list_pane_width {
@@ -2919,7 +2817,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // Otherwise a notification can still start directly in the reader. The
     // click itself arrives through the platform later.
     #[cfg(desktop)]
-    let (start_in_background, start_for_reader) = {
+    let (start_in_background, start_for_reader, notification_launch) = {
         let settings = startup_presentation.background;
         let notification = launch_links.is_none() && notifications::launched_for_click();
         let launched_hidden = match background_launch {
@@ -2930,7 +2828,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let background = (launched_hidden || (notification && settings.keep_running_on_close))
             && window_controller::can_reopen(instance.as_deref());
         let reader = !background && notification && app.get_notification_open_in_window();
-        (background, reader)
+        (background, reader, notification)
     };
     #[cfg(mobile)]
     let (start_in_background, start_for_reader) = (false, false);
@@ -3044,6 +2942,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         #[cfg(desktop)]
         instance.clone(),
     )?;
+    // Before the links, which the page gives way to.
+    #[cfg(desktop)]
+    let opens_something = notification_launch;
+    #[cfg(mobile)]
+    let opens_something = false;
+    if !benchmark_disable_background {
+        whats_new::install(&app, &platform.paths.data_dir, opens_something);
+    }
     // They open once the mail store is ready and the composer connected.
     #[cfg(desktop)]
     mailto_links::open_noted(&app, "launch", launch_links.unwrap_or_default());
@@ -3095,6 +3001,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         window_chrome::launch_shown();
                         if let Some(app) = app.upgrade() {
                             mailto_links::open_pending_soon(&app);
+                            whats_new::try_soon(&app);
                         }
                     });
                 }
@@ -3189,10 +3096,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             );
                         }
                         Err(cpu_error) => {
-                            app.global::<EmailReader>()
-                                .set_notice(cpu_error.clone().into());
                             clear_reader_projection(&ReaderRef::main(&app));
-                            app.global::<ReaderUi>().set_text_mode(true);
+                            show_as_text(
+                                &ReaderRef::main(&app),
+                                &email_renderer_for_notifier,
+                                cpu_error.clone(),
+                            );
                             app.set_render_status(UiMessage::detail(
                                 "Software email render failed: {}",
                                 cpu_error,
@@ -3246,10 +3155,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                                 );
                             }
                             Err(cpu_error) => {
-                                app.global::<EmailReader>()
-                                    .set_notice(cpu_error.clone().into());
                                 clear_reader_projection(&ReaderRef::main(&app));
-                                app.global::<ReaderUi>().set_text_mode(true);
+                                show_as_text(
+                                    &ReaderRef::main(&app),
+                                    &email_renderer_for_notifier,
+                                    cpu_error.clone(),
+                                );
                                 app.set_render_status(UiMessage::arguments(
                                     "Blitz render failed (GPU: {}; software: {})",
                                     gpu_error,
@@ -5117,8 +5028,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 return;
             };
             if !use_wgpu && let Err(error) = paint_reader(&ReaderRef::main(&app), &renderer) {
-                app.global::<EmailReader>().set_notice(error.clone().into());
-                app.global::<ReaderUi>().set_text_mode(true);
+                show_as_text(&ReaderRef::main(&app), &renderer, error.clone());
                 app.set_render_status(UiMessage::detail("Email resource render failed: {}", error));
             }
             sync_reader_metadata(&ReaderRef::main(&app), &renderer);
@@ -5462,6 +5372,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let failed = result.is_err();
             let message = match result {
                 Ok(()) => UiMessage::plain("Folder deleted."),
+                Err(flectar_mail_core::error::CoreError::MailIsLeaving) => UiMessage::plain(
+                    "Mail is still being moved out of this folder. Try again later.",
+                ),
                 Err(error) => UiMessage::detail("Could not delete folder: {}", error),
             };
             let _ = updates
@@ -6028,8 +5941,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         let (selected_thread, selected_body_changed) =
             reader_host::mail_changed(&mail_update_state, &changed);
-        // A change behind another view waits for mail to show.
-        if !open_changed_unseen.read_again(selected_thread, selected_body_changed, mail_active) {
+        // A change behind another view, or while the window is hidden, waits
+        // for mail to show.
+        let mail_shown = mail_update_app
+            .upgrade()
+            .is_some_and(|app| mail_view_model::mail_shows(&app));
+        if !open_changed_unseen.read_again(selected_thread, selected_body_changed, mail_shown) {
             return;
         }
 
@@ -6533,6 +6450,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     app.set_startup_hydrated(true);
                     app.set_startup_ready(true);
                     mailto_links::open_pending_soon(&app);
+                    whats_new::store_opened(&app, app.get_has_mail());
                     block_sender::refresh();
                     mail_rules::refresh();
                     app.invoke_product_changed(app.get_active_view());
@@ -6572,7 +6490,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     if !startup_benchmark_disable_background {
                         core.notify_ui_ready();
                     }
-                    app.set_sync_status(UiMessage::plain("Local data ready."));
+                    oauth_browser::data_ready(&app);
                     startup_metrics_for_ui.emit_once(
                         "core_ready",
                         serde_json::json!({
@@ -6708,7 +6626,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         if previous != view.as_str() {
             if previous == "mail" {
                 // Tabs keep where mail was before its reader goes.
-                app.global::<TabsUi>().invoke_mail_hidden();
+                if app.get_view_released() {
+                    app.global::<TabsUi>().invoke_mail_released();
+                } else {
+                    app.global::<TabsUi>().invoke_mail_hidden();
+                }
                 product_body_generation.set(product_body_generation.get().wrapping_add(1));
                 // A read this stops is asked again when mail shows.
                 let read_stopped = product_body_pending.take().is_some();
@@ -7706,6 +7628,48 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     let app_weak = app.as_weak();
+    let state_for_account_notifications = Rc::clone(&state);
+    let runtime_for_account_notifications = runtime.clone();
+    let ui_task_tx_for_account_notifications = ui_task_tx.clone();
+    app.on_save_account_notifications(move |account_id, enabled| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(core) = state_for_account_notifications.borrow().core.clone() else {
+            app.set_sync_status(UiMessage::plain(
+                "Notification preferences are active for this session.",
+            ));
+            return;
+        };
+        let account_id = i64::from(account_id);
+        let updates = ui_task_tx_for_account_notifications.clone();
+        runtime_for_account_notifications.spawn(async move {
+            let message = match core.set_account_notifications(account_id, enabled).await {
+                Ok(()) => {
+                    crate::notifications::preferences_changed();
+                    UiMessage::plain("Notification preferences saved.")
+                }
+                Err(error) => UiMessage::detail("Could not save notifications: {}", error),
+            };
+            // Reload either way so the switch shows the saved choice.
+            let accounts = core.load_account_snapshot().await.ok();
+            let _ = updates
+                .send(UiTaskUpdate {
+                    message,
+                    accounts,
+                    calendar_connections: None,
+                    carddav_connections: None,
+                    calendar_error: None,
+                    account_removal: None,
+                    clear_account_form: false,
+                    finishes_account_setup: false,
+                    finishes_oauth: false,
+                })
+                .await;
+        });
+    });
+
+    let app_weak = app.as_weak();
     let state_for_server_timeout = Rc::clone(&state);
     let runtime_for_server_timeout = runtime.clone();
     let ui_task_tx_for_server_timeout = ui_task_tx.clone();
@@ -7951,6 +7915,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 "Could not load message images: {}",
                 error,
             ));
+        }
+    });
+
+    let shown_app = app.as_weak();
+    let shown_state = Rc::clone(&state);
+    let shown_runtime = runtime.clone();
+    app.global::<EmailReader>().on_show_again(move || {
+        if let Some(app) = shown_app.upgrade() {
+            reader_host::show_again(&ReaderRef::main(&app), &shown_state, &shown_runtime);
         }
     });
 
@@ -8561,15 +8534,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        match open_shown_message_in_browser(&state_for_browser, ReaderKey::Main) {
-            Ok(()) => {
-                app.set_render_status(UiMessage::plain("Opened the message in your browser."))
-            }
-            Err(error) => app.set_render_status(UiMessage::detail(
-                "Could not open message in browser: {}",
-                error,
-            )),
-        }
+        open_in_browser(&app, &state_for_browser, ReaderKey::Main);
     });
 
     register_settings_preference_callbacks(&app, &state, &runtime);
@@ -8912,7 +8877,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 },
                 smtp_port,
                 // Empty keeps the saved one, or the account's password.
-                smtp_password: Some(app.get_smtp_password().to_string())
+                smtp_password: Some(smtp_password_to_send(&smtp_host, &app.get_smtp_password()))
                     .filter(|password| !password.is_empty()),
                 connection: MailConnectionSettings {
                     trusted_certificate_pem: app.get_trusted_certificate_pem().to_string(),
@@ -8962,7 +8927,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                                     older_encryption::show(&app, server);
                                 });
                             }
-                            break Err(exchange_setup::setup_failed(error));
+                            break Err(exchange_setup::mail_setup_failed(error));
                         };
                         let mismatch = (**mismatch).clone();
                         if let Some(exceptions) = certificate_trust::trusted_elsewhere(
@@ -10376,13 +10341,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             follow_clock();
         }
         composer::main_window_suspended(suspended);
-        if suspended {
-            release_email_tiles(&ReaderRef::main(&app));
-        } else if !use_wgpu
-            && let Err(error) = paint_reader(&ReaderRef::main(&app), &visibility_renderer)
-        {
-            app.set_render_status(UiMessage::detail("Email resource render failed: {}", error));
-        }
+        reader_suspended(
+            &ReaderRef::main(&app),
+            &visibility_renderer,
+            suspended,
+            use_wgpu,
+        );
     });
 
     // Memory pressure from the system: free what the screen doesn't need and
@@ -10393,7 +10357,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let pressure_renderer = Rc::downgrade(&email_renderer);
     let pressure_state = Rc::downgrade(&state);
     let pressure_runtime = runtime.clone();
-    memory::on_memory_pressure(move |level| {
+    memory::on_memory_pressure(move |level, overscan_off| {
         let (Some(app), Some(renderer), Some(state)) = (
             pressure_app.upgrade(),
             pressure_renderer.upgrade(),
@@ -10401,7 +10365,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         ) else {
             return;
         };
-        let until = std::time::Instant::now() + memory::PRESSURE_WINDOW;
+        let until = std::time::Instant::now() + overscan_off;
         if renderer.borrow_mut().release_caches(until) {
             let tiles = renderer.borrow().retained_tiles();
             let host = ReaderRef::main(&app);
@@ -10695,123 +10659,6 @@ mod tests {
         assert_eq!(favicon_retry_delay(2), Duration::from_secs(120));
         assert_eq!(favicon_retry_delay(7), Duration::from_secs(3600));
         assert_eq!(favicon_retry_delay(u8::MAX), Duration::from_secs(3600));
-    }
-
-    fn model_values(model: &VecModel<i32>) -> Vec<i32> {
-        model.iter().collect()
-    }
-
-    #[test]
-    fn retained_list_model_reconciles_pages_and_live_head_changes() {
-        let model = VecModel::from(vec![1, 2, 3]);
-
-        reconcile_model_rows(&model, vec![1, 2, 3, 4, 5], |value| *value);
-        assert_eq!(model_values(&model), [1, 2, 3, 4, 5]);
-
-        // A new first row and a bounded refresh that drops the old tail are
-        // the combination that used to make a scrolled ListView jump.
-        reconcile_model_rows(&model, vec![0, 1, 2, 3, 4], |value| *value);
-        assert_eq!(model_values(&model), [0, 1, 2, 3, 4]);
-
-        reconcile_model_rows(&model, vec![0, 2, 3, 4], |value| *value);
-        assert_eq!(model_values(&model), [0, 2, 3, 4]);
-    }
-
-    #[test]
-    fn unchanged_and_reordered_refreshes_do_not_clone_all_retained_rows() {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        };
-
-        #[derive(Default)]
-        struct CloneCounts {
-            live: AtomicUsize,
-            peak: AtomicUsize,
-        }
-
-        impl CloneCounts {
-            fn add(&self) {
-                let live = self.live.fetch_add(1, Ordering::Relaxed) + 1;
-                self.peak.fetch_max(live, Ordering::Relaxed);
-            }
-        }
-
-        struct Row {
-            id: usize,
-            payload: String,
-            counts: Arc<CloneCounts>,
-        }
-
-        impl Row {
-            fn new(id: usize, counts: &Arc<CloneCounts>) -> Self {
-                counts.add();
-                Self {
-                    id,
-                    payload: "x".repeat(1024),
-                    counts: counts.clone(),
-                }
-            }
-        }
-
-        impl Clone for Row {
-            fn clone(&self) -> Self {
-                self.counts.add();
-                Self {
-                    id: self.id,
-                    payload: self.payload.clone(),
-                    counts: self.counts.clone(),
-                }
-            }
-        }
-
-        impl Drop for Row {
-            fn drop(&mut self) {
-                self.counts.live.fetch_sub(1, Ordering::Relaxed);
-            }
-        }
-
-        let counts = Arc::new(CloneCounts::default());
-        let model = VecModel::from(
-            (0..1_000)
-                .map(|id| Row::new(id, &counts))
-                .collect::<Vec<_>>(),
-        );
-        let rows = (0..1_000)
-            .map(|id| Row::new(id, &counts))
-            .collect::<Vec<_>>();
-        let initial_live = counts.live.load(Ordering::Relaxed);
-        counts.peak.store(initial_live, Ordering::Relaxed);
-
-        reconcile_model_rows_by(&model, rows, |row| row.id, |a, b| a.payload == b.payload);
-
-        assert_eq!(model.row_count(), 1_000);
-        assert!(
-            counts.peak.load(Ordering::Relaxed) <= initial_live + 2,
-            "refresh should hold only one temporary row clone at a time"
-        );
-
-        let mut reordered = (0..1_000)
-            .map(|id| Row::new(id, &counts))
-            .collect::<Vec<_>>();
-        reordered.swap(0, 1);
-        let initial_live = counts.live.load(Ordering::Relaxed);
-        counts.peak.store(initial_live, Ordering::Relaxed);
-
-        reconcile_model_rows_by(
-            &model,
-            reordered,
-            |row| row.id,
-            |a, b| a.payload == b.payload,
-        );
-
-        assert_eq!(model.row_count(), 1_000);
-        assert_eq!(model.row_data(0).unwrap().id, 1);
-        assert_eq!(model.row_data(1).unwrap().id, 0);
-        assert!(
-            counts.peak.load(Ordering::Relaxed) <= initial_live + 2,
-            "reorder should not clone every retained row payload"
-        );
     }
 
     #[test]

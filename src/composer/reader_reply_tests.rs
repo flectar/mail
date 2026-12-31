@@ -11,6 +11,7 @@ use crate::reader_window_tests::{
 use crate::{QuickReply, ReaderWindows, reader_window};
 use flectar_mail_core::models::MessageFormat;
 use i_slint_core::{
+    accessibility::AccessibleStringProperty,
     input::{FocusReason, InternalKeyEvent, KeyEventType},
     items::TextInput,
     window::WindowInner,
@@ -19,13 +20,13 @@ use slint::platform::{Key, WindowEvent};
 use std::sync::mpsc::Receiver;
 
 /// Conversation 1's message is open in the main window, with the field.
-struct Reading {
-    inbox: Inbox,
+pub(super) struct Reading {
+    pub(super) inbox: Inbox,
     events: Receiver<Event>,
-    composers: Rc<Composers>,
+    pub(super) composers: Rc<Composers>,
 }
 
-fn reading() -> Reading {
+pub(super) fn reading() -> Reading {
     let (inbox, events) = inbox_with_events();
     windows::write(
         &inbox,
@@ -79,13 +80,13 @@ fn reading() -> Reading {
 
 impl Reading {
     /// Opens message `id`, which is alone in its conversation, in the main window.
-    fn show(&self, id: i64) {
+    pub(super) fn show(&self, id: i64) {
         let row = list_conversation(&self.inbox, Scope::UNIFIED_INBOX, id);
         show_in_main(&self.inbox, &row, id);
         self.turn();
     }
 
-    fn until(&self, done: impl Fn() -> bool) {
+    pub(super) fn until(&self, done: impl Fn() -> bool) {
         windows::until(&self.inbox, &self.events, || {
             slint::platform::update_timers_and_animations();
             done()
@@ -93,27 +94,27 @@ impl Reading {
     }
 
     /// Lets what waits for the next turn of the event loop happen.
-    fn turn(&self) {
+    pub(super) fn turn(&self) {
         let turns = Cell::new(0);
         self.until(|| turns.replace(turns.get() + 1) > 3);
     }
 
-    fn field(&self) -> QuickReply<'_> {
+    pub(super) fn field(&self) -> QuickReply<'_> {
         self.inbox.app.global()
     }
 
-    fn type_in(&self, text: &str) {
+    pub(super) fn type_in(&self, text: &str) {
         type_in(&self.field(), text);
     }
 
-    fn sessions(&self) -> Vec<Rc<ComposeSession>> {
+    pub(super) fn sessions(&self) -> Vec<Rc<ComposeSession>> {
         let sessions = self.composers.sessions.borrow();
         let open = sessions.iter().filter(|session| !session.disposed.get());
         open.cloned().collect()
     }
 
     /// The composer behind the field, once its account's settings are here.
-    fn session(&self) -> Rc<ComposeSession> {
+    pub(super) fn session(&self) -> Rc<ComposeSession> {
         let sessions = self.sessions();
         assert_eq!(sessions.len(), 1);
         let host = sessions[0].host().unwrap();
@@ -121,7 +122,7 @@ impl Reading {
         sessions[0].clone()
     }
 
-    fn rows(&self, sql: &'static str) -> Vec<String> {
+    pub(super) fn rows(&self, sql: &'static str) -> Vec<String> {
         let core = self.inbox.core.file_core();
         let read = core.db.read(move |conn| {
             let mut rows = conn.prepare(sql)?;
@@ -522,7 +523,7 @@ fn a_reply_comes_from_the_account_of_its_message() {
 }
 
 /// The window that shows the field, for the keyboard and a screen reader.
-struct Keys<'a> {
+pub(super) struct Keys<'a> {
     window: &'a slint::Window,
 }
 
@@ -533,7 +534,7 @@ impl<'a> Keys<'a> {
         Self { window }
     }
 
-    fn main(app: &'a AppWindow) -> Self {
+    pub(super) fn main(app: &'a AppWindow) -> Self {
         app.global::<crate::MotionSettings>().set_enabled(false);
         app.set_startup_hydrated(true);
         app.show().unwrap();
@@ -554,7 +555,7 @@ impl<'a> Keys<'a> {
         .expect("the field")
     }
 
-    fn focus(&self) {
+    pub(super) fn focus(&self) {
         WindowInner::from_pub(self.window).set_focus_item(
             &self.field(),
             true,
@@ -575,7 +576,7 @@ impl<'a> Keys<'a> {
         press_key(self.window, key);
     }
 
-    fn control(&self, key: Key) {
+    pub(super) fn control(&self, key: Key) {
         let text: SharedString = Key::Control.into();
         self.window
             .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
@@ -1459,4 +1460,145 @@ fn the_page_has_its_place_back_once_a_message_closes() {
     }
     assert!(around.is_some(), "the button has it again");
     app.hide().unwrap();
+}
+
+/// Clicks what is called `label` in the message, or in a question over it. The page behind
+/// can have a button of the same name, and so does the bar of a minimized message.
+fn click_in_message(window: &slint::Window, label: &str) {
+    let found = RefCell::new(None);
+    let height = window.size().height as f32 / window.scale_factor();
+    find_item(window, |item| {
+        let name = item.accessible_string_property(AccessibleStringProperty::Label);
+        let named = name.is_some_and(|name| name.split(" · ").next() == Some(label));
+        if named && item.is_visible() {
+            let middle = item.map_to_window(item.geometry().center());
+            if middle.y < height {
+                found.replace(Some(slint::LogicalPosition::new(middle.x, middle.y)));
+            }
+        }
+        false
+    });
+    let position = found
+        .into_inner()
+        .unwrap_or_else(|| panic!("no {label} button"));
+    let button = slint::platform::PointerEventButton::Left;
+    for event in [
+        WindowEvent::PointerMoved { position },
+        WindowEvent::PointerPressed { position, button },
+        WindowEvent::PointerReleased { position, button },
+    ] {
+        window.dispatch_event(event);
+    }
+    slint::platform::update_timers_and_animations();
+}
+
+/// Opens a message with a key for each case, closes it with clicks on these buttons, and looks
+/// where the keyboard is. A message with a subject, which can be empty, has an address too.
+fn a_click_gives_the_page_its_place_back(own_window: bool, cases: &[(Option<&str>, &[&str])]) {
+    let reading = reading();
+    let app = &reading.inbox.app;
+    crate::form_focus::connect(app);
+    on_screen(app);
+    app.set_compose_in_window(own_window);
+    let window = app.window();
+    let focused = || WindowInner::from_pub(window).focus_item.borrow().upgrade();
+    let notice = app.global::<Notice>();
+    notice.set_keys_back(notice.get_keys_back() + 1);
+    settle(window);
+    let list = focused();
+    press_key(window, Key::F6);
+    settle(window);
+    let reader = focused();
+    assert!(
+        reader.is_some() && reader != list,
+        "the open message has it"
+    );
+    for (subject, clicks) in cases {
+        let at = format!("{clicks:?}, subject {subject:?}");
+        // The key comes to the page, so it has the keyboard.
+        let control: slint::SharedString = Key::Control.into();
+        window.dispatch_event(WindowEvent::KeyPressed {
+            text: control.clone(),
+        });
+        press_key(window, "n");
+        window.dispatch_event(WindowEvent::KeyReleased { text: control });
+        let session = reading.session();
+        assert_eq!(session.is_in_app(), !own_window, "{at}");
+        let host = session.host().unwrap();
+        if own_window {
+            host.window().set_size(slint::PhysicalSize::new(900, 700));
+        }
+        if let Some(subject) = *subject {
+            host.ui().set_to("ben@example.test".into());
+            host.ui().set_subject(subject.into());
+        }
+        settle(host.window());
+        assert_eq!(focused() == reader, own_window, "{at}");
+        for label in *clicks {
+            if own_window && *label == "Close" {
+                // Its X is the system's.
+                host.window().dispatch_event(WindowEvent::CloseRequested);
+            } else {
+                click_in_message(host.window(), label);
+            }
+            if !session.disposed.get() {
+                settle(host.window());
+            }
+        }
+        assert!(session.disposed.get(), "{at}: the message is closed");
+        drop((host, session));
+        reading.until(|| reading.sessions().is_empty());
+        settle(window);
+        assert!(focused().is_some(), "{at}: nothing has the keyboard");
+        assert!(focused() == reader, "{at}: the page has it elsewhere");
+    }
+    app.hide().unwrap();
+}
+
+#[test]
+fn the_page_has_its_place_back_after_a_click_on_send() {
+    a_click_gives_the_page_its_place_back(false, &[(Some("Plan"), &["Send"])]);
+}
+
+#[test]
+fn the_page_has_its_place_back_after_a_click_on_discard() {
+    a_click_gives_the_page_its_place_back(false, &[(None, &["Discard"])]);
+}
+
+#[test]
+fn the_page_has_its_place_back_after_a_click_on_the_x() {
+    a_click_gives_the_page_its_place_back(false, &[(None, &["Close"])]);
+}
+
+/// The button that was clicked lives on until the click is over, and doesn't count as
+/// something on the page that has the focus.
+#[test]
+fn the_page_has_its_place_back_after_the_question_about_a_draft() {
+    a_click_gives_the_page_its_place_back(
+        false,
+        &[
+            (Some("Plan"), &["Discard", "Discard"]),
+            (Some("Plan"), &["Close", "Discard"]),
+        ],
+    );
+}
+
+/// With a time for undo the message closes in the same click.
+#[test]
+fn the_page_has_its_place_back_after_the_question_about_the_subject() {
+    a_click_gives_the_page_its_place_back(false, &[(Some(""), &["Send", "Send without subject"])]);
+}
+
+#[test]
+fn the_page_keeps_its_place_beside_a_message_in_a_window_of_its_own() {
+    a_click_gives_the_page_its_place_back(
+        true,
+        &[
+            (Some("Plan"), &["Send"]),
+            (None, &["Discard"]),
+            (Some("Plan"), &["Discard", "Discard"]),
+            (None, &["Close"]),
+            (Some("Plan"), &["Close", "Discard"]),
+        ],
+    );
 }

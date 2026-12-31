@@ -3758,7 +3758,7 @@ pub(crate) async fn discover_folders(
             .await?;
         remote = crate::sync::folder_map::subscribed_only(remote, &subscribed, &kept);
     }
-    let unlisted = ctx
+    let (unlisted, thread_ids) = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
@@ -3842,8 +3842,9 @@ pub(crate) async fn discover_folders(
                 on_server.extend(known_names);
                 known_names = on_server;
             }
+            let mut put_back = Vec::new();
             if listed_any {
-                repo::folders::mark_missing_on_server(&tx, account_id, &known_names)?;
+                put_back = repo::folders::mark_missing_on_server(&tx, account_id, &known_names)?;
             }
             // Folders chosen by hand for a role keep it over the server's
             // suggestions (#252).
@@ -3852,9 +3853,12 @@ pub(crate) async fn discover_folders(
                 .unwrap_or_default();
             repo::folders::apply_chosen_roles(&tx, account_id, &chosen)?;
             tx.commit()?;
-            Ok(unlisted)
+            Ok((unlisted, put_back))
         })
         .await?;
+    if !thread_ids.is_empty() {
+        ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
+    }
     if !unlisted.is_empty() {
         crate::sync::forget_unlisted_folders(ctx, account_id, unlisted).await?;
     }
@@ -7557,12 +7561,17 @@ fn decode_selective_content(
     let mut sections = Vec::new();
     let mut calendars = crate::mime::Calendars::default();
     for planned in &item.plan.text_sections {
-        let section = fetched_by_section.get(&planned.section).ok_or_else(|| {
-            CoreError::Mime(format!(
+        let Some(section) = fetched_by_section.get(&planned.section) else {
+            // Outlook sends nothing for an empty part, so no text is missing.
+            if planned.size == 0 {
+                tracing::debug!(section = %planned.section, "empty text not sent");
+                continue;
+            }
+            return Err(CoreError::Mime(format!(
                 "server omitted planned MIME section {}",
                 planned.section
-            ))
-        })?;
+            )));
+        };
         // A calendar of another type than text/calendar is a file.
         let calendar = (planned.kind == crate::mime::TextSectionKind::Calendar).then(|| {
             crate::mime::calendar_part(&planned.mime_type, None)

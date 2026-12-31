@@ -6,6 +6,7 @@ Helper.app lies beside it (iphone-app.sh).
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -15,8 +16,13 @@ from pathlib import Path
 from PIL import Image
 
 import demo_mailbox as demo
+import demo_more
+from mac import clock  # noqa: F401  The simulator has the Mac's.
 
-PICTURES = {"apple": ["looks/apple-mobile"]}
+# The app starts in its own look. The Apple-style one is there to choose.
+PICTURES = {"flectar": ["iphone", "iphone-agenda"], "apple": ["looks/apple-mobile"]}
+# What the device is called, with its number. The plain one has no word such as Pro.
+KIND = r"iPhone (\d+)"
 ID = "com.flectar.mail"
 # The Apple-style look. Without it the app starts in its own look instead.
 LIBRARY = "FlectarMailLook.framework"
@@ -24,9 +30,7 @@ LIBRARY = "FlectarMailLook.framework"
 
 class State:
     """What this module keeps from one call to the next."""
-    device = number = None
-    # The right time and the monotonic clock's, from before the clock was set.
-    moved = None
+    device = number = look = None
 
 
 def run(*command, must=True, **environment):
@@ -42,8 +46,7 @@ def phone(command, *words, **how):
 
 
 def newest():
-    """The newest iOS here with an iPhone that has no word such as Pro in its
-    name, and the newest of these."""
+    """The newest iOS here that knows such a device, and the newest of these."""
     # A Mac that has just started may not know them all yet.
     for _ in range(30):
         known = json.loads(run("xcrun", "simctl", "list", "--json"))["runtimes"]
@@ -52,14 +55,13 @@ def newest():
             if not system["isAvailable"] or not system["name"].startswith("iOS"):
                 continue
             for kind in system["supportedDeviceTypes"]:
-                words = kind["name"].split()
-                if len(words) == 2 and words[0] == "iPhone" and words[1].isdigit():
-                    found.append(([int(part) for part in system["version"].split(".")], int(words[1]), system, kind))
+                if named := re.fullmatch(KIND, kind["name"]):
+                    found.append(([int(part) for part in system["version"].split(".")], int(named[1]), system, kind))
         if found:
             return max(found, key=lambda one: one[:2])[2:]
         time.sleep(10)
     listed = {one["name"]: [kind["name"] for kind in one["supportedDeviceTypes"]] for one in known}
-    sys.exit(f"this Mac has no such iPhone for the simulator: {listed}")
+    sys.exit(f"this Mac has no {KIND} for the simulator: {listed}")
 
 
 def home():
@@ -81,15 +83,17 @@ def prepare(app):
 
 
 def help_out(helper):
-    """Put the password where the app looks for it, and give it the permission
+    """Put the passwords where the app looks for them, and give it the permission
     for notifications (iphone-helper.swift)."""
     phone("install", helper)
     said = home() / "Documents/said.txt"
-    wanted = [f"password {number}: 0" for number in range(1, len(demo.ACCOUNTS) + 1)] + ["notifications: true"]
+    entries = [(number, "password") for number in range(1, len(demo.ACCOUNTS) + 1)] + demo_more.PASSWORDS
+    wanted = [f"{number} {kind}: 0" for number, kind in entries] + ["notifications: true"]
     # Parts of iOS answer only some minutes after it has started.
     for _ in range(20):
         said.unlink(missing_ok=True)
-        phone("launch", ID, SIMCTL_CHILD_ACCOUNTS=str(len(demo.ACCOUNTS)), SIMCTL_CHILD_PASSWORD=demo.PASSWORD)
+        phone("launch", ID, SIMCTL_CHILD_PASSWORD=demo.PASSWORD,
+              SIMCTL_CHILD_ENTRIES="\n".join(f"{number} {kind}" for number, kind in entries))
         end = time.monotonic() + 45
         while not said.exists() and time.monotonic() < end:
             time.sleep(0.5)
@@ -114,24 +118,12 @@ def theme(name):
         sys.exit(f"iOS isn't {name}: {now}")
 
 
-def clock(moment):
-    """The simulator has the Mac's."""
-    if moment is None:
-        if State.moved:
-            right = time.localtime(State.moved[0] + time.monotonic() - State.moved[1])
-            run("sudo", "date", time.strftime("%m%d%H%M%Y.%S", right))
-        return
-    if not State.moved:
-        State.moved = time.time(), time.monotonic()
-        run("sudo", "systemsetup", "-setusingnetworktime", "off", must=False)
-    run("sudo", "date", f"{moment:%m%d%H%M%Y.%S}")
-
-
 def password(number, secret, kind):
     """The simulator has them all since `prepare`."""
 
 
 def start(look):
+    State.look = look
     # It answers with the name and the process's number.
     State.number = int(phone("launch", ID, SIMCTL_CHILD_FLECTAR_LOOK=look).rsplit(":", 1)[1])
 
@@ -149,8 +141,8 @@ def tabs(kept):
 
 
 def focus():
-    if active() and LIBRARY not in run("lsof", "-p", State.number, must=False):
-        sys.exit("the app started without the Apple-style look")
+    if active() and (LIBRARY in run("lsof", "-p", State.number, must=False)) != (State.look == "apple"):
+        sys.exit(f"the app isn't in the look {State.look}")
     return active()
 
 

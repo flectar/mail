@@ -254,6 +254,10 @@ fn a_change_that_was_not_made_is_told_in_plain_words() {
             "Could not undo. The mail was moved or deleted in the meantime.",
         ),
         (
+            ChangeFailure::FolderGone,
+            "The mail wasn't moved, because the folder was deleted.",
+        ),
+        (
             ChangeFailure::TrashGrew,
             "Trash wasn't emptied, because mail was moved there in the meantime. Empty Trash again to delete everything in it.",
         ),
@@ -558,6 +562,32 @@ fn refused_recipients_are_told_of_until_closed() {
     sends_changed();
     assert_eq!(said(), None);
     recipients_refused(app);
+    assert_eq!(said(), None);
+}
+
+/// Work that ends shows why a conversation stayed, and what the work did takes
+/// its place before anybody can read it.
+#[test]
+fn a_reason_that_another_notice_covers_comes_back() {
+    let inbox = open_app();
+    let app = &inbox.app;
+    let notice = app.global::<Notice>();
+    let said = || {
+        let shown = notice.get_shown();
+        shown.then(|| notice.get_note_message().key.to_string())
+    };
+    with_undo(|undo| undo.show(app, Shown::Working, UiMessage::plain("Working…"), "", None));
+    stayed(app, mail::Acted::NoArchive("me@example.test".into()));
+    assert_eq!(said().as_deref(), Some(""));
+    worked();
+    let reason = said().unwrap();
+    assert!(reason.contains("has no archive folder"), "{reason}");
+
+    tell(app, UiMessage::plain("Add an event title."));
+    assert_eq!(said().as_deref(), Some(""));
+    notice.invoke_dismiss();
+    assert_eq!(said(), Some(reason));
+    notice.invoke_dismiss();
     assert_eq!(said(), None);
 }
 

@@ -69,6 +69,32 @@ fn every_item_has_one_command_and_every_menu_closes() {
     }
 }
 
+/// Settings that open from the menu while the window is closed have it for
+/// themselves, and the next opening tells what is new.
+#[test]
+fn what_is_new_leaves_the_window_to_settings() {
+    let (inbox, menus, _front) = open_app();
+    let app = &inbox.app;
+    for id in ["settings", "shortcuts"] {
+        let file = inbox._dir.path().join(format!("{id}.json"));
+        crate::whats_new::install_as(app, "99.0.0", file.clone(), false);
+        app.hide().unwrap();
+        crate::whats_new::store_opened(app, true);
+        (menus.command(None, id).unwrap().run)();
+        assert!(app.window().is_visible());
+        crate::whats_new::try_in(app, true);
+        assert!(!app.global::<WhatsNew>().get_open(), "{id}");
+        assert!(!file.exists(), "{id}");
+        app.invoke_close_settings();
+        app.hide().unwrap();
+        window_controller::activate(app, None);
+        crate::whats_new::try_in(app, true);
+        assert!(app.global::<WhatsNew>().get_open(), "after {id}");
+        app.global::<WhatsNew>().set_open(false);
+    }
+    app.hide().unwrap();
+}
+
 #[test]
 fn a_key_is_one_items() {
     let inbox = inbox();
@@ -98,6 +124,8 @@ fn a_key_is_one_items() {
     assert_eq!(holder(true, true, "Control u"), Some("format:underline"));
     assert_eq!(holder(false, true, "Control k"), Some("search"));
     assert_eq!(holder(true, true, "Control k"), Some("format:link"));
+    assert_eq!(holder(true, true, "Control 8"), None);
+    assert_eq!(holder(true, true, "Control Shift 8"), Some("format:bullet"));
 
     // Without tabs their key closes the window, as in Safari with one tab.
     assert_eq!(holder(false, true, "Control w"), Some("close-tab"));
@@ -162,6 +190,45 @@ fn named_keys_have_the_text_of_the_side_they_go_to() {
     // A menu item has Slint's own codes for the two delete keys.
     assert_eq!(item_key("\u{8}"), "\u{8}");
     assert_eq!(shown_key("\u{7f}"), "\u{7f}");
+}
+
+/// A key does nothing to the open message while a folder has the ring, and a
+/// click in the menu still does (#1902).
+#[test]
+fn keys_leave_mail_alone_while_the_folders_have_the_keyboard() {
+    let (inbox, menus, front) = open_app();
+    let app = &inbox.app;
+    app.set_has_selected(true);
+    let commands = app.global::<MenuCommands>();
+    let left_alone = |id| folders_have_keys(&front, id);
+    assert!(!left_alone("trash"));
+    commands.set_folders_have_keys(true);
+    for id in [
+        "trash",
+        "archive",
+        "spam",
+        "toggle-read",
+        "move-to",
+        "reply",
+        "select-all",
+    ] {
+        assert!(left_alone(id), "{id}");
+        assert!(menus.command(Some(&front), id).is_some(), "{id}");
+    }
+    for id in [
+        "compose",
+        "search",
+        "check-all-mail",
+        "next-tab",
+        "undo",
+        "sidebar",
+        "quit",
+    ] {
+        assert!(!left_alone(id), "{id}");
+    }
+    // Another view has no such folders.
+    app.set_active_view("calendar".into());
+    assert!(!left_alone("trash"));
 }
 
 #[test]

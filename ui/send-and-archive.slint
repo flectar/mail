@@ -1,0 +1,14 @@
+// Send and archive (src/composer/answered.rs): sending an answer also archives
+// the conversation it answers.
+export global SendAndArchive {
+    // Settings turn the button on. The key works without it.
+    in-out property <bool> offered;
+    callback set-offered(enabled: bool);
+
+    pure callback has-key(text: string, control: bool, alt: bool, shift: bool, meta: bool) -> bool;
+
+    // Whether `event` is a key Settings give the action, before Send looks at it.
+    public pure function is-asked-by(event: KeyEvent) -> bool {
+        return has-key(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, event.modifiers.meta);
+    }
+}

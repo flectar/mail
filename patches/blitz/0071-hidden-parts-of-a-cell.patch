@@ -1,0 +1,26 @@
+diff --git a/crates/blitz-dom/src/layout/table.rs b/crates/blitz-dom/src/layout/table.rs
+index c4d79f10c5..ad76a7c17b 100644
+--- a/crates/blitz-dom/src/layout/table.rs
++++ b/crates/blitz-dom/src/layout/table.rs
+@@ -1889,6 +1889,8 @@ impl taffy::LayoutPartialTree for TableTreeWrapper<'_, '_> {
+ /// unwrappable text keep their min-content width, so they still widen the
+ /// table rather than paint over neighbouring cells. Nested tables qualify
+ /// when their own cells do: they relax the same way once given a width.
++/// `display: none` leaves no box to keep a width, and nothing below it has
++/// styles to ask (CSS Display 3 §2.5).
+ fn wraps_text_only(doc: &BaseDocument, node_id: NodeId) -> bool {
+     use style::computed_values::text_wrap_mode::T as TextWrapMode;
+     use style::values::computed::OverflowWrap;
+@@ -1898,6 +1900,12 @@ fn wraps_text_only(doc: &BaseDocument, node_id: NodeId) -> bool {
+         return true;
+     }
+     if let Some(element) = node.element_data() {
++        if node
++            .display_style()
++            .is_some_and(|display| display.inside() == DisplayInside::None)
++        {
++            return true;
++        }
+         // An image that CSS puts in place of the element, before it or after it.
+         if element.has_loaded_content_image()
+             || [node.before(), node.after()]

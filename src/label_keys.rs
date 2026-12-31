@@ -29,6 +29,8 @@ use crate::{
 thread_local! {
     /// The digit printed on the key pressed last, if it was pressed alone.
     static DIGIT: Cell<Option<char>> = const { Cell::new(None) };
+    /// The digit printed on the key pressed last, whatever was held with it.
+    static PRINTED: Cell<Option<char>> = const { Cell::new(None) };
 }
 
 thread_local! {
@@ -42,8 +44,43 @@ thread_local! {
 #[cfg(desktop)]
 pub(crate) fn note_key(event: &KeyEvent, modifiers: ModifiersState) {
     let alone = event.state.is_pressed() && modifiers.is_empty();
-    DIGIT.set(alone.then(|| printed_digit(event.physical_key)).flatten());
+    note_digit(event);
+    DIGIT.set(PRINTED.get().filter(|_| alone));
     HELD.set(event.repeat);
+}
+
+/// Takes note of the digit alone, for a window without labels.
+#[cfg(desktop)]
+pub(crate) fn note_digit(event: &KeyEvent) {
+    PRINTED.set(printed_digit(event.physical_key));
+}
+
+/// The digit printed on the key pressed last.
+#[cfg(desktop)]
+pub(crate) fn digit_on_key() -> Option<char> {
+    PRINTED.get()
+}
+
+/// Forgets the digit of the last key, before keys that no keyboard typed.
+#[cfg(any(target_os = "macos", all(test, desktop)))]
+pub(crate) fn forget_digit() {
+    PRINTED.set(None);
+}
+
+/// As if the key with this digit on it was pressed last.
+#[cfg(all(test, desktop))]
+pub(crate) fn note_printed(digit: char) {
+    PRINTED.set(Some(digit));
+}
+
+/// Tells the keys for lists and quotes in a text the digit printed on them.
+#[cfg(desktop)]
+pub(crate) fn find_number_keys(keys: &crate::NumberKeys<'_>) {
+    keys.on_printed_digit(|| {
+        digit_on_key()
+            .and_then(|digit| digit.to_digit(10))
+            .map_or(-1, |digit| digit as i32)
+    });
 }
 
 /// The digit of a key in the row above the letters.

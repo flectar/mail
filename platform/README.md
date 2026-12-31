@@ -5,7 +5,8 @@ Flectar Mail is one shared application with thin, per-platform hosts.
 | Layer | Location | Contains |
 | --- | --- | --- |
 | Core | `crates/flectar-mail-core` | Protocols, sync, storage, search. No UI and no host APIs. |
-| Application | `src/`, `ui/` | Slint UI, controllers, rendering. Shared by every platform. |
+| Interface | `ui/`, `crates/flectar-mail-ui` | Slint UI, compiled in a crate of its own. Shared by every platform. |
+| Application | `src/` | Controllers, rendering. Shared by every platform. |
 | Platform layer | `src/platform/` | The application's only code that names a mobile operating system. |
 | Hosts | `platform/<name>/` | Native entry points, packaging and native services (JNI, Objective-C). |
 

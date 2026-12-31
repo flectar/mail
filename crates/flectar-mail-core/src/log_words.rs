@@ -61,6 +61,10 @@ const KINDS: &[(&str, &str)] = &[
     ("not found: ", "not_found"),
     ("the folder does not allow ", "not_allowed"),
     ("the folders do not allow ", "not_allowed"),
+    (
+        "Mail is still being moved out of this folder. Try again later.",
+        "mail_is_leaving",
+    ),
     ("offline", "offline"),
     ("AI is not configured", "ai_not_configured"),
     ("no translation service is set up", "translation"),
@@ -94,6 +98,7 @@ const PHRASES: &[&str] = &[
     "closed the connection",
     "connection closed before message completed",
     "closed before the IMAP greeting",
+    "didn't answer as an IMAP server does",
     "connection lost",
     "broken pipe",
     "not connected",
@@ -184,6 +189,7 @@ const PHRASES: &[&str] = &[
     "date or time is wrong",
     "came back without an answer",
     "the sign-in page returned an error",
+    "came back to an unexpected address",
     // Limits and refusals.
     "too many simultaneous connections",
     "too many connections",
@@ -363,6 +369,11 @@ const PHRASES: &[&str] = &[
     // Keys of OpenPGP.
     "Install GnuPG",
     "GnuPG could not complete the operation",
+    "GnuPG could not show its window for the passphrase",
+    "GnuPG's question was cancelled or timed out",
+    "GnuPG has no folder for its keys",
+    "Flatpak can't reach your GnuPG keys",
+    "passphrase or PIN is wrong",
     "GnuPG timed out",
     "Key files must be smaller",
     "File exceeds the size limit",
@@ -679,6 +690,10 @@ mod tests {
                 "imap error: Server closed before the IMAP greeting.",
                 "imap, closed before the IMAP greeting",
             ),
+            (
+                "imap error: The server didn't answer as an IMAP server does. If this account worked before, the server may have a problem. Otherwise check the server port and security mode.",
+                "imap, didn't answer as an IMAP server does",
+            ),
             ("auth failed: sign-in cancelled", "auth, sign-in cancelled"),
             (
                 "auth failed: sign-in was cancelled",
@@ -699,6 +714,10 @@ mod tests {
             (
                 "auth failed: the sign-in page returned an error",
                 "auth, the sign-in page returned an error",
+            ),
+            (
+                "auth failed: the sign-in page came back to an unexpected address; try again",
+                "auth, came back to an unexpected address",
             ),
             (
                 "auth failed: oauth error: org_internal",
@@ -982,6 +1001,10 @@ mod tests {
                 asked: false,
             })),
             CoreError::Auth(text()),
+            CoreError::AppPasswordNeeded {
+                answer: text(),
+                for_smtp: false,
+            },
             CoreError::NeedsReauth,
             CoreError::CredentialStoreUnavailable(text()),
             CoreError::Keyring(text()),
@@ -1003,6 +1026,7 @@ mod tests {
             CoreError::NoArchive(text()),
             CoreError::NotAllowed(crate::models::ActionKind::MarkRead),
             CoreError::NotAllowed(crate::models::ActionKind::Move),
+            CoreError::MailIsLeaving,
             CoreError::Offline,
             CoreError::NotConnected(Box::new(CoreError::Network(text()))),
             CoreError::RateLimited {
@@ -1055,6 +1079,7 @@ mod tests {
             | CoreError::CertificateNameMismatch(_)
             | CoreError::KeyExchange(_)
             | CoreError::Auth(_)
+            | CoreError::AppPasswordNeeded { .. }
             | CoreError::NeedsReauth
             | CoreError::CredentialStoreUnavailable(_)
             | CoreError::Keyring(_)
@@ -1072,6 +1097,7 @@ mod tests {
             | CoreError::NotFound(_)
             | CoreError::NoArchive(_)
             | CoreError::NotAllowed(_)
+            | CoreError::MailIsLeaving
             | CoreError::Offline
             | CoreError::NotConnected(_)
             | CoreError::RateLimited { .. }

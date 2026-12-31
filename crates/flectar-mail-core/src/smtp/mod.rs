@@ -10,7 +10,7 @@ use lettre::address::Envelope;
 use lettre::transport::smtp::{
     authentication::{Credentials, Mechanism},
     client::{AsyncSmtpConnection, AsyncTokioStream},
-    commands::{Data, Mail, Noop, Rcpt},
+    commands::{Data, Mail, Rcpt},
     extension::{ClientId, Extension, MailBodyParameter, MailParameter},
     response::Severity,
 };
@@ -438,6 +438,11 @@ fn map_smtp_sign_in_error(
                 )
             }
         }),
+        // Google asks for an app password with it, for which no other sign-in
+        // method helps. As with any 534, the send fails for good.
+        Some(534) if crate::names_app_password(&error.to_string()) => CoreError::Smtp(format!(
+            "{host} rejected the username {user} or its password ({error})"
+        )),
         Some(534) => CoreError::Smtp(format!(
             "{host}:{port} requires a stronger sign-in method than this account uses ({error})"
         )),
@@ -860,14 +865,12 @@ async fn submit(
     }
 }
 
-/// Cheap connectivity/auth probe used by test_connection.
+/// Connects and signs in as sending does, for test_connection. Every reply up
+/// to there has been read, so nothing is asked after it: NOOP would only say
+/// again that the server answers, and some servers don't know it.
 pub async fn test_connection(cfg: &AccountConfig, auth: &SmtpAuth) -> Result<()> {
     let gate = Gate::until(None, cfg.settings.connection.server_timeout(), None);
     let mut connection = connect(cfg, auth, gate).await?;
-    connection
-        .command(Noop)
-        .await
-        .map_err(|error| map_smtp_error(cfg, error))?;
     connection.quit().await.ok();
     Ok(())
 }

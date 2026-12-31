@@ -1514,7 +1514,9 @@ pub(crate) fn apply_settings(
     app.set_undo_send_seconds(i32::try_from(settings.undo_send_seconds.clamp(0, 30)).unwrap_or(10));
     app.set_compose_font(settings.compose_font.as_str().into());
     app.set_compose_in_window(settings.compose_in_window);
+    app.set_compose_markdown(settings.compose_markdown);
     crate::quick_reply::offer(app, settings.reply_under_message);
+    crate::composer::offer_archive(app, settings.send_and_archive);
     app.set_compose_text_size(settings.compose_text_size.as_str().into());
     app.set_mark_read(settings.mark_read.as_str().into());
     app.global::<crate::ReadReceipts>()
@@ -2112,12 +2114,18 @@ mod warm_start_tests {
             }],
             "preferences": {"notificationsEnabled": false}
         });
-        crate::data_controller::restore_account_backup(
+        let source =
+            crate::mail::backup::AccountBackup::parse(backup.to_string().as_bytes()).unwrap();
+        let restored = core_runtime
+            .block_on(crate::data_controller::restore_account_backup(
+                source, &core,
+            ))
+            .unwrap();
+        crate::data_controller::show_restored_backup(
             app,
-            backup.to_string().as_bytes(),
-            &core,
             &harness.state,
             core_runtime.handle(),
+            restored,
         )
         .unwrap();
         assert_eq!(app.get_connected_accounts().row_count(), 1);

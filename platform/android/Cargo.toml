@@ -74,6 +74,13 @@ tracing = "0.1"
 tokio = { version = "1", features = ["sync", "time"] }
 url = "2"
 
+[build-dependencies]
+cc = "1"
+
+# Used by build.rs through platform/thread-keys/link.rs, which cargo-machete doesn't scan.
+[package.metadata.cargo-machete]
+ignored = ["cc"]
+
 [package.metadata.android]
 package = "com.flectar.mail"
 apk_name = "flectar-mail"
