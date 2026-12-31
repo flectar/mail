@@ -1,6 +1,7 @@
 //! Sign-ins over a stand-in for the browser, which speaks its protocol, and
 //! one over a real browser on this computer.
 
+use super::installed::Computer;
 use super::*;
 use crate::graph::test_server;
 use crate::models::{
@@ -65,13 +66,18 @@ struct StandIn {
     limits: WaitLimits,
 }
 
+fn browser(kind: Kind) -> FoundBrowser {
+    FoundBrowser {
+        kind,
+        program: kind.name().into(),
+    }
+}
+
 fn stand_in(does: Vec<Does>) -> Arc<StandIn> {
     Arc::new(StandIn {
         does: Mutex::new(does.into()),
         reachable: Mutex::default(),
-        usable: Mutex::new(Ok(vec![FoundBrowser {
-            program: "edge".into(),
-        }])),
+        usable: Mutex::new(Ok(vec![browser(Kind::Edge)])),
         starts: Mutex::default(),
         running: Arc::default(),
         failed: Arc::default(),
@@ -282,12 +288,12 @@ fn config(id: i64, user: &str) -> AccountConfig {
     }
 }
 
-/// An account of Ana.
+/// An account of Ana, whose profile Edge made.
 fn fixture(does: Vec<Does>) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let browsers = stand_in(does);
     let sign_ins = SignIns::new(browsers.clone(), &Paths::for_tests(dir.path()));
-    sign_ins.shared.home("1").make().unwrap();
+    sign_ins.shared.home("1").make(Kind::Edge).unwrap();
     Fixture {
         dir,
         browsers,
@@ -521,6 +527,30 @@ async fn another_persons_sign_in_is_turned_down_and_not_kept() {
     assert!(matches!(hidden, Err(CoreError::NeedsReauth)), "{hidden:?}");
 }
 
+#[tokio::test(start_paused = true)]
+async fn the_account_keeps_the_browser_that_made_its_profile() {
+    let chrome = || Ok(vec![browser(Kind::Chrome)]);
+    let f = fixture(vec![asks("ana", "1"), Does::IsClosed]);
+    *lock(&f.browsers.usable) = Ok(vec![browser(Kind::Chrome), browser(Kind::Edge)]);
+    let account = f.account();
+    account.session(None).await.unwrap();
+    assert_eq!(account.home.browser(), Some(Kind::Edge));
+
+    // Without it the user signs in once more, in a new profile.
+    *lock(&f.browsers.usable) = chrome();
+    lock(&account.state).held = None;
+    let old = f.sign_ins.profile(1).join("Cookies");
+    std::fs::write(&old, "").unwrap();
+    assert!(matches!(
+        account.session(None).await,
+        Err(CoreError::NeedsReauth)
+    ));
+    assert_eq!(f.starts(), 1);
+    assert!(account.sign_in().await.is_err());
+    assert_eq!(account.home.browser(), Some(Kind::Chrome));
+    assert!(!old.exists());
+}
+
 #[tokio::test]
 async fn an_added_mailbox_takes_its_profile_along_or_leaves_nothing() {
     let new = token("ana", 60, "added");
@@ -581,6 +611,52 @@ async fn only_the_user_reads_a_profile() {
 }
 
 #[test]
+fn a_browser_starts_with_its_own_folders_and_a_window_only_for_the_user() {
+    let arguments = |window: bool| {
+        let edge = browser(Kind::Edge);
+        let start = BrowserStart {
+            browser: &edge,
+            profile: Path::new("/data/profile"),
+            cache: Path::new("/cache"),
+            window,
+            proxy: Some("--no-proxy-server".into()),
+        };
+        let all = super::arguments(&start);
+        let text = all
+            .into_iter()
+            .map(|argument| argument.into_string().unwrap());
+        text.collect::<Vec<_>>()
+    };
+    let hidden = arguments(false);
+    for wanted in [
+        "--remote-debugging-pipe",
+        "--user-data-dir=/data/profile",
+        "--disk-cache-dir=/cache",
+        "--disk-cache-size=52428800",
+        "--no-proxy-server",
+        "--headless",
+    ] {
+        assert!(hidden.iter().any(|argument| argument == wanted), "{wanted}");
+    }
+    // These would hide what the browser is, or turn off its protection.
+    for never in [
+        "--user-agent",
+        "--no-sandbox",
+        "--disable-background-networking",
+    ] {
+        assert!(
+            !hidden.iter().any(|argument| argument.starts_with(never)),
+            "{never}"
+        );
+    }
+    assert!(
+        !arguments(true)
+            .iter()
+            .any(|argument| argument == "--headless")
+    );
+}
+
+#[test]
 fn identities_are_the_two_numbers_of_a_token() {
     let text = format!("{}@{ORGANIZATION}", number("ana"));
     let identity = Identity::parse(&text).unwrap();
@@ -588,6 +664,107 @@ fn identities_are_the_two_numbers_of_a_token() {
     assert_eq!(Identity::parse(&text.to_uppercase()), Some(identity));
     for other in ["", "ana@example.com", ORGANIZATION, &format!("{text}0")] {
         assert_eq!(Identity::parse(other), None, "{other}");
+    }
+}
+
+/// A made-up computer in a folder.
+struct Made(tempfile::TempDir);
+
+impl Made {
+    fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+
+    fn file(&self, path: &str, text: &str) -> &Self {
+        let path = self.0.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+        self
+    }
+
+    fn computer(&self) -> Computer {
+        Computer {
+            root: self.0.path().into(),
+            home: Some(self.0.path().join("home/ana")),
+            path: Some(self.0.path().join("opt/bin").into()),
+            mac: false,
+            sandboxed: false,
+        }
+    }
+
+    fn kinds(&self) -> std::result::Result<Vec<Kind>, BrowserMissing> {
+        let browsers = self.computer().browsers()?;
+        Ok(browsers.into_iter().map(|browser| browser.kind).collect())
+    }
+}
+
+#[test]
+fn finds_the_browsers_of_a_computer() {
+    let made = Made::new();
+    assert_eq!(made.kinds(), Err(BrowserMissing::NotInstalled));
+    // Ubuntu's package is a script that starts the Snap.
+    made.file(
+        "usr/bin/chromium-browser",
+        "#!/bin/sh\nexec /snap/bin/chromium \"$@\"\n",
+    );
+    assert_eq!(made.kinds(), Err(BrowserMissing::OnlySnap));
+    made.file("opt/bin/google-chrome", "");
+    assert_eq!(made.kinds(), Ok(vec![Kind::Chrome]));
+    made.file("usr/bin/microsoft-edge", "")
+        .file("usr/bin/chromium", "");
+    let found = [Kind::Edge, Kind::Chrome, Kind::Chromium];
+    assert_eq!(made.kinds(), Ok(found.into()));
+    // The system's own folders come before those of the user.
+    made.file("usr/bin/google-chrome", "");
+    let chrome = made.computer().browsers().unwrap().remove(1).program;
+    assert_eq!(chrome, made.0.path().join("usr/bin/google-chrome"));
+    let sandboxed = Computer {
+        sandboxed: true,
+        ..made.computer()
+    };
+    assert_eq!(sandboxed.browsers(), Err(BrowserMissing::Sandboxed));
+
+    let made = Made::new();
+    let program = "home/ana/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+    made.file(program, "");
+    let mac = Computer {
+        mac: true,
+        ..made.computer()
+    };
+    assert_eq!(mac.browsers().unwrap()[0].kind, Kind::Chrome);
+}
+
+#[test]
+fn an_organizations_policy_is_followed() {
+    let chrome = "etc/opt/chrome/policies/managed/it.json";
+    let edge = "etc/opt/edge/policies/managed/it.json";
+    for (file, policy, allowed) in [
+        (chrome, r#"{ "RemoteDebuggingAllowed": false }"#, false),
+        (chrome, r#"{ "HeadlessMode": 2 }"#, false),
+        (chrome, r#"{ "UserDataDir": "/srv/chrome" }"#, false),
+        // One for a browser that isn't installed counts too.
+        (edge, r#"{ "HeadlessModeEnabled": false }"#, false),
+        (edge, r#"{ "RemoteDebuggingAllowed": false }"#, false),
+        (
+            chrome,
+            r#"{ "RemoteDebuggingAllowed": true, "HeadlessMode": 1, "ShowHomeButton": false }"#,
+            true,
+        ),
+        (chrome, "no policy", true),
+        // Recommended ones bind nobody.
+        (
+            "etc/opt/chrome/policies/recommended/it.json",
+            r#"{ "RemoteDebuggingAllowed": false }"#,
+            true,
+        ),
+    ] {
+        let made = Made::new();
+        made.file("usr/bin/google-chrome", "").file(file, policy);
+        let expected = match allowed {
+            true => Ok(vec![Kind::Chrome]),
+            false => Err(BrowserMissing::Policy),
+        };
+        assert_eq!(made.kinds(), expected, "{file}: {policy}");
     }
 }
 
@@ -601,7 +778,10 @@ struct Real {
 impl Browsers for Real {
     fn usable(&self) -> std::result::Result<Vec<FoundBrowser>, BrowserMissing> {
         let program = self.program.clone();
-        Ok(vec![FoundBrowser { program }])
+        Ok(vec![FoundBrowser {
+            kind: Kind::Chromium,
+            program,
+        }])
     }
 
     fn start(&self, start: BrowserStart<'_>) -> Result<Started> {
@@ -696,7 +876,7 @@ async fn a_real_browser_brings_the_tokens_of_a_page_and_its_worker() {
     let dir = tempfile::tempdir().unwrap();
     let browsers = Arc::new(Real { program, page });
     let sign_ins = SignIns::new(browsers, &Paths::for_tests(dir.path()));
-    sign_ins.shared.home("1").make().unwrap();
+    sign_ins.shared.home("1").make(Kind::Chromium).unwrap();
     let account = sign_ins.of(&config(1, "ana")).unwrap();
     let mut last: Option<Session> = None;
     for _ in 0..3 {

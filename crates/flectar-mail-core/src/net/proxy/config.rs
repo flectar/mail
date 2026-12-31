@@ -255,6 +255,15 @@ pub fn http_route(owner: Owner, url: &url::Url) -> Option<Route> {
     current().http_route(owner, url)
 }
 
+/// The route to `host` that the settings of the app or of the account choose
+/// for `owner`, or `None` where they leave it to the system.
+pub(crate) fn chosen_route(owner: Owner, host: &str) -> Option<Route> {
+    match current().choice(owner, host) {
+        Choice::Route(route) => Some(route),
+        Choice::System => None,
+    }
+}
+
 fn system_slot() -> &'static RwLock<Option<Arc<dyn SystemProxies>>> {
     static SYSTEM: OnceLock<RwLock<Option<Arc<dyn SystemProxies>>>> = OnceLock::new();
     SYSTEM.get_or_init(Default::default)

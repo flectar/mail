@@ -44,9 +44,9 @@ pub(super) fn install(
 ) {
     let setup = app.global::<ExchangeSetup>();
     setup.set_available(std::env::var("FLECTAR_EXCHANGE").as_deref() == Ok("1"));
-    let own_browser = cfg!(all(unix, desktop));
     setup.set_web_available(
-        own_browser && std::env::var("FLECTAR_OUTLOOK_WEB").as_deref() == Ok("1"),
+        std::env::var("FLECTAR_OUTLOOK_WEB").as_deref() == Ok("1")
+            && flectar_mail_core::browser_usable().is_ok(),
     );
     setup.on_answer(|send| {
         if let Some(answer) = ANSWER.take() {

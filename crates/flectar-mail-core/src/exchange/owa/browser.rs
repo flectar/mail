@@ -14,14 +14,16 @@ mod page;
 #[cfg(test)]
 pub(crate) mod tests;
 
+pub use installed::BrowserMissing;
+
 use super::{Client, SERVICE, Session, SignIn};
 use crate::config::Paths;
 use crate::error::{CoreError, Result};
 use crate::models::AccountConfig;
-use crate::net::proxy::Owner;
+use crate::net::proxy::{self, Owner, ProxyKind, Route};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use installed::{BrowserMissing, FoundBrowser};
+use installed::{FoundBrowser, Kind};
 use page::{Event, Page, Place, Site, Stream};
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -32,6 +34,8 @@ use std::time::Duration;
 use tokio::sync::{Notify, OwnedMutexGuard};
 use tokio::time::Instant;
 
+/// The most a browser keeps of the pages it opened, in bytes.
+const CACHE_LIMIT: u64 = 50 * 1024 * 1024;
 /// A token that ends sooner than this is as good as ended. The page asks for
 /// a new one before that.
 const TOKEN_LEFT: i64 = 2 * 60;
@@ -82,6 +86,8 @@ pub(crate) struct BrowserStart<'a> {
     profile: &'a Path,
     cache: &'a Path,
     window: bool,
+    /// The proxy of the app's settings, as an argument.
+    proxy: Option<String>,
 }
 
 /// A started browser: what it speaks over, and its process.
@@ -184,15 +190,48 @@ fn arguments(start: &BrowserStart<'_>) -> Vec<OsString> {
         "--remote-debugging-pipe".into(),
         folder("--user-data-dir=", start.profile),
         folder("--disk-cache-dir=", start.cache),
+        format!("--disk-cache-size={CACHE_LIMIT}").into(),
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
         // The tab comes over the pipe.
         "--no-startup-window".into(),
+        "--disable-sync".into(),
+        "--disable-default-apps".into(),
+        // A new profile would load parts of the browser this page never uses.
+        "--disable-component-update".into(),
     ];
+    arguments.extend(start.proxy.iter().map(OsString::from));
     if !start.window {
         arguments.push("--headless".into());
     }
     arguments
+}
+
+/// The proxy that the app's settings name for Outlook, as the browser's
+/// switch. Without one there the browser follows the system by itself.
+fn proxy_argument(owner: Owner, site: &Site) -> Result<Option<String>> {
+    let start = url::Url::parse(&site.start).ok();
+    let host = start.as_ref().and_then(url::Url::host_str);
+    Ok(
+        match host.and_then(|host| proxy::chosen_route(owner, host)) {
+            None => None,
+            Some(Route::Direct) => Some("--no-proxy-server".into()),
+            Some(Route::Proxy(server)) if server.credentials.is_some() => {
+                return Err(CoreError::Auth(
+                    "Outlook on the web can't be opened through a proxy that asks for a password."
+                        .into(),
+                ));
+            }
+            Some(Route::Proxy(server)) => {
+                let scheme = match server.kind {
+                    ProxyKind::Socks5 => "socks5",
+                    ProxyKind::Socks4a => "socks4",
+                    ProxyKind::Http => "http",
+                };
+                Some(format!("--proxy-server={scheme}://{}", server.label()))
+            }
+        },
+    )
 }
 
 /// Who a mailbox belongs to: the user's object in their organization, which
@@ -352,8 +391,13 @@ impl Home {
         self.data.join("profile")
     }
 
+    /// The browser whose profile this is. Another one can't read it.
+    fn browser(&self) -> Option<Kind> {
+        Kind::named(&std::fs::read_to_string(self.data.join("browser")).ok()?)
+    }
+
     /// Makes the folders, which only the user may read.
-    fn make(&self) -> Result<()> {
+    fn make(&self, browser: Kind) -> Result<()> {
         for folder in [&self.data, &self.profile(), &self.cache] {
             let mut builder = std::fs::DirBuilder::new();
             builder.recursive(true);
@@ -361,6 +405,7 @@ impl Home {
             std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
             builder.create(folder)?;
         }
+        std::fs::write(self.data.join("browser"), browser.name())?;
         Ok(())
     }
 
@@ -455,9 +500,12 @@ impl Account {
             return ready;
         }
         let usable = self.browsers.usable().map_err(missing)?;
-        let browser = usable
-            .first()
-            .ok_or_else(|| missing(BrowserMissing::NotInstalled))?;
+        let kept = self.home.browser();
+        let Some(browser) = usable.iter().find(|browser| Some(browser.kind) == kept) else {
+            // Its profile is another browser's, or there is none.
+            lock(&self.state).needs_user = true;
+            return Err(CoreError::NeedsReauth);
+        };
         let mut running = self.start(browser, false, turn)?;
         let outcome = tokio::select! {
             outcome = self.watch_hidden(&mut running, rejected) => outcome,
@@ -501,7 +549,14 @@ impl Account {
         window: bool,
         turn: OwnedMutexGuard<()>,
     ) -> Result<Running> {
-        start(&*self.browsers, &self.home, browser, window, turn)
+        start(
+            &*self.browsers,
+            &self.home,
+            self.owner,
+            browser,
+            window,
+            turn,
+        )
     }
 
     async fn watch_hidden(
@@ -559,9 +614,16 @@ impl Account {
         // The user doesn't wait for a hidden browser, which can't do it.
         let turn = self.take_turn().await;
         let usable = self.browsers.usable().map_err(missing)?;
-        let browser = usable
-            .first()
-            .ok_or_else(|| missing(BrowserMissing::NotInstalled))?;
+        let kept = self.home.browser();
+        let same = usable.iter().find(|browser| Some(browser.kind) == kept);
+        let browser = match same.or(usable.first()) {
+            Some(browser) => browser,
+            None => return Err(missing(BrowserMissing::NotInstalled)),
+        };
+        if same.is_none() {
+            // A profile is of no use to another browser.
+            self.home.delete()?;
+        }
         let mut running = self.start(browser, true, turn)?;
         let outcome = tokio::select! {
             outcome = watch_window(&mut running, self.owner, self.browsers.limits()) => outcome,
@@ -608,17 +670,20 @@ impl SignIn for Account {
 fn start(
     browsers: &dyn Browsers,
     home: &Home,
+    owner: Owner,
     browser: &FoundBrowser,
     window: bool,
     turn: OwnedMutexGuard<()>,
 ) -> Result<Running> {
     let site = browsers.site();
-    home.make()?;
+    let proxy = proxy_argument(owner, &site)?;
+    home.make(browser.kind)?;
     let started = browsers.start(BrowserStart {
         browser,
         profile: &home.profile(),
         cache: &home.cache,
         window,
+        proxy,
     })?;
     Ok(Running {
         page: Some(Page::new(started.stream, site)),
@@ -808,7 +873,7 @@ impl SignIns {
             .ok_or_else(|| missing(BrowserMissing::NotInstalled))?;
         let home = self.shared.home(NEW);
         home.delete()?;
-        let mut running = start(browsers, &home, browser, true, turn)?;
+        let mut running = start(browsers, &home, Owner::App, browser, true, turn)?;
         let outcome = watch_window(&mut running, Owner::App, browsers.limits()).await;
         let Some(turn) = running.end().await else {
             return Err(browser_ended());
@@ -837,4 +902,10 @@ impl SignIns {
     pub(crate) fn profile(&self, id: i64) -> PathBuf {
         self.shared.home(&id.to_string()).profile()
     }
+}
+
+/// Whether this computer has a browser that can open Outlook on the web for
+/// this app, or why not.
+pub fn browser_usable() -> std::result::Result<(), BrowserMissing> {
+    installed::browsers().map(|_| ())
 }
