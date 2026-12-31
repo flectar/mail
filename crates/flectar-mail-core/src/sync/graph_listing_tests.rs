@@ -1846,6 +1846,51 @@ async fn twenty_folders_take_few_requests() {
     }
 }
 
+/// Where the changes of each folder go on from.
+async fn states(f: &Fixture<MockGraph>) -> HashMap<String, Option<String>> {
+    let (folders, _) = stored_folders(&f.ctx, f.config.id).await.unwrap();
+    let states = folders.into_iter().map(|it| (it.ews_id, it.item_state));
+    states.collect()
+}
+
+/// The server's links are never the same, so each check keeps those of every
+/// folder, also without news.
+#[tokio::test]
+async fn folders_without_news_go_on_from_their_last_answers() {
+    let (server, mut f) = with_twenty_folders().await;
+    let before = states(&f).await;
+    let pass = f.pass().await;
+    assert!(!pass.more && pass.inbox_complete, "{pass:?}");
+    let after = states(&f).await;
+    assert_eq!(after.len(), before.len());
+    for (id, state) in &after {
+        assert_ne!(before[id], *state, "{id}");
+    }
+    server.put("late", "f-18", now_ms());
+    f.pass().await;
+    assert!(f.has("late").await);
+}
+
+/// A listing that started over while the server was asked keeps its place.
+#[tokio::test]
+async fn a_folder_listed_anew_meanwhile_keeps_no_old_state() {
+    let (_server, f) = with_twenty_folders().await;
+    let (folders, _) = stored_folders(&f.ctx, f.config.id).await.unwrap();
+    let (quiet, listed) = (folders[2].clone(), folders[3].clone());
+    begin_listing(&f.ctx, &mut listed.clone(), None)
+        .await
+        .unwrap();
+    let state = "the next".to_owned();
+    let answers = vec![
+        (quiet.clone(), state.clone()),
+        (listed.clone(), state.clone()),
+    ];
+    assert_eq!(keep_states(&f.ctx, answers).await.unwrap(), [quiet.id]);
+    let after = states(&f).await;
+    assert_eq!(after[&quiet.ews_id], Some(state));
+    assert_eq!(after[&listed.ews_id], None);
+}
+
 /// A folder that is refused, gone, or meets a limit keeps no other from its
 /// mail. The check fails over a refusal and a limit as it does over a folder
 /// that is asked about alone.
