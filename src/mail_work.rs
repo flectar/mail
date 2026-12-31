@@ -1659,6 +1659,7 @@ mod tests {
                 mime_type: "image/jpeg".into(),
                 len: 3_000_000,
                 path: "photo".into(),
+                coming: None,
             };
             let page = format!("<p>{text}</p><img src=\"{address}\">");
             let page = MessagePage::new(page.into(), Arc::new([(address.into(), file)].into()));

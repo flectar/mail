@@ -4607,6 +4607,11 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Ask again for pictures of a conversation that couldn't be downloaded.
+    pub fn ask_for_pictures_again(&self, thread_id: i64) {
+        self.core.ask_for_pictures_again(thread_id);
+    }
+
     /// Ask again for a body that couldn't be downloaded (#1116).
     pub async fn retry_body(&self, message_id: i64) {
         if let Err(error) = self.core.retry_body(message_id).await {

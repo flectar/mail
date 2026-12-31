@@ -35,6 +35,26 @@ enum Behavior {
     /// The server answers NIL for every part. UID 1 is an empty text, and
     /// the others an empty text beside an empty HTML.
     NilParts,
+    /// Every message shows four pictures. The first is answered at once, and
+    /// the others once all three were asked for. With `lost`, the first
+    /// connection after the fixture's closes after the second.
+    Pictures {
+        lost: bool,
+    },
+}
+
+/// The BODYSTRUCTURE of a message for [`Behavior::Pictures`].
+fn pictures_plan() -> String {
+    let pictures: String = (0..4)
+        .map(|n| {
+            format!(
+                "(\"IMAGE\" \"PNG\" (\"NAME\" \"{n}.png\") \"<p{n}@test.dev>\" NIL \"BASE64\" 8)"
+            )
+        })
+        .collect();
+    format!(
+        "((\"TEXT\" \"HTML\" (\"CHARSET\" \"UTF-8\") NIL NIL \"7BIT\" 6 1){pictures} \"RELATED\" (\"BOUNDARY\" \"b\") NIL NIL)"
+    )
 }
 
 /// The quoted-printable HTML a message of one part is. A header read from
@@ -177,6 +197,9 @@ async fn fixture_in(ctx: SyncCtx, behavior: Behavior) -> (Fixture, Option<Sessio
             let (tcp, _) = listener.accept().await.unwrap();
             let mut stream = BufReader::new(acceptor.accept(tcp).await.unwrap());
             stream.write_all(b"* OK fixture ready\r\n").await.unwrap();
+            let mut held = Vec::new();
+            let mut ends = Vec::new();
+            let mut pictures = 0;
             loop {
                 let mut line = String::new();
                 if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
@@ -221,6 +244,32 @@ async fn fixture_in(ctx: SyncCtx, behavior: Behavior) -> (Fixture, Option<Sessio
                                 .write_all(format!("{tag} NO [NOPERM] denied\r\n").as_bytes())
                                 .await
                                 .unwrap();
+                            continue;
+                        }
+                        let picture = (2..=5u8).find(|n| line.contains(&format!("BODY.PEEK[{n}]")));
+                        if let (Behavior::Pictures { lost }, Some(n)) = (behavior, picture) {
+                            use base64::Engine;
+                            let mime = "Content-Type: image/png\r\nContent-Transfer-Encoding: base64\r\n\r\n";
+                            let body = base64::engine::general_purpose::STANDARD.encode([n; 3000]);
+                            let uid = requested[0];
+                            pictures += 1;
+                            held.push(format!("* {uid} FETCH (UID {uid} BODY[{n}.MIME] {{{}}}\r\n{mime} BODY[{n}] {{{}}}\r\n{body})\r\n", mime.len(), body.len()));
+                            ends.push(format!("{tag} OK complete\r\n"));
+                            if connection > 1 || pictures == 1 || held.len() == 3 {
+                                let closes = lost && connection == 1 && pictures > 1;
+                                if closes {
+                                    held.truncate(1);
+                                    ends.truncate(1);
+                                }
+                                // Like Dovecot, which completes what it's asked
+                                // in one packet after all of its content.
+                                for answer in held.drain(..).chain(ends.drain(..)) {
+                                    stream.write_all(answer.as_bytes()).await.unwrap();
+                                }
+                                if closes {
+                                    break;
+                                }
+                            }
                             continue;
                         }
                         for uid in requested {
@@ -280,6 +329,13 @@ async fn fixture_in(ctx: SyncCtx, behavior: Behavior) -> (Fixture, Option<Sessio
                                     response.push_str(&format!(
                                         "* {uid} FETCH (UID {uid} BODYSTRUCTURE {})\r\n",
                                         nil_parts_plan(uid)
+                                    ));
+                                    continue;
+                                }
+                                if matches!(behavior, Behavior::Pictures { .. }) {
+                                    response.push_str(&format!(
+                                        "* {uid} FETCH (UID {uid} BODYSTRUCTURE {})\r\n",
+                                        pictures_plan()
                                     ));
                                     continue;
                                 }
@@ -1631,4 +1687,102 @@ async fn a_message_whose_every_text_is_empty_is_kept_as_empty() {
             .all(|(_, line)| !line.contains("BODY.PEEK[]")),
         "{commands:?}"
     );
+}
+
+/// [`fetch_attachments`] for one.
+async fn fetch_attachment(
+    ctx: &SyncCtx,
+    session: &mut Session,
+    attachment_id: i64,
+) -> Result<FetchedAttachment> {
+    let asked = ask_attachment(ctx, session, &mut None, None, attachment_id).await?;
+    let mut asked = asked.unwrap();
+    let (_, ended) = read_attachment(session, vec![&mut asked]).await;
+    ended?;
+    Ok(asked.came()?.0)
+}
+
+#[test]
+fn only_what_comes_within_half_a_second_is_asked_for_ahead() {
+    const PHOTO: u64 = 3_000_000;
+    // Nobody knows yet, 10 Mbit/s and 100 Mbit/s.
+    assert!(!fits_ahead(0, 1, None));
+    assert!(!fits_ahead(PHOTO, PHOTO, Some(1_250_000.0)));
+    assert!(fits_ahead(200_000, 200_000, Some(1_250_000.0)));
+    assert!(fits_ahead(PHOTO, PHOTO, Some(12_500_000.0)));
+    assert!(!fits_ahead(2 * PHOTO, PHOTO, Some(12_500_000.0)));
+}
+
+/// The pictures of a message are asked for without waiting for each other,
+/// after choosing the folder once, and a mail that is opened comes before them.
+/// A connection that is lost meanwhile costs none of them, and a server that
+/// sends the content of several before it completes the first loses none.
+#[tokio::test]
+async fn pictures_asked_for_together_wait_for_the_server_once() {
+    for lost in [false, true] {
+        let (f, session) = fixture(Behavior::Pictures { lost }).await;
+        let message_id = f.ids[0];
+        let mut session = Some(session.unwrap());
+        fetch_bodies_batch(&f.ctx, &f.config, &mut session, &[message_id])
+            .await
+            .unwrap();
+        drop(session);
+        let pictures = f.ctx.db.read(move |conn| {
+            let mut pictures = conn.prepare(
+                "SELECT id, imap_section FROM attachments WHERE message_id = ?1 ORDER BY id",
+            )?;
+            let pictures = pictures
+                .query_map([message_id], |row| {
+                    Ok((row.get(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<(i64, String)>>>()?;
+            Ok(pictures)
+        });
+        let pictures = pictures.await.unwrap();
+        assert_eq!(pictures.len(), 4);
+        let before = f.commands.lock().unwrap().len();
+
+        let (tx, rx) = mpsc::channel(8);
+        let mut answers = Vec::new();
+        let left = pictures[0].0;
+        for (attachment_id, section) in pictures {
+            let (complete, answer) = oneshot::channel();
+            tx.send(PriorityFetchCmd::Attachment {
+                attachment_id,
+                complete,
+            })
+            .await
+            .unwrap();
+            answers.push((section.parse::<u8>().unwrap(), answer));
+        }
+        // Nobody waits for this one any more.
+        let (complete, _) = oneshot::channel();
+        tx.send(PriorityFetchCmd::Attachment {
+            attachment_id: left,
+            complete,
+        })
+        .await
+        .unwrap();
+        tx.send(PriorityFetchCmd::Body(f.ids[1])).await.unwrap();
+        drop(tx);
+        let reader = run_body_fetcher(f.ctx.clone(), f.config.clone(), rx);
+        let reader = tokio::time::timeout(std::time::Duration::from_secs(20), reader);
+        reader.await.expect("they wait for each other");
+        for (n, answer) in answers {
+            let fetched = answer.await.unwrap().unwrap();
+            assert_eq!(fetched.into_bytes(), [n; 3000], "lost {lost}");
+        }
+        let commands = f.commands.lock().unwrap()[before..].to_vec();
+        let first = |what| commands.iter().position(|(_, line)| line.contains(what));
+        assert!(
+            first("UID FETCH 2 ") < first("BODY.PEEK[2]"),
+            "{commands:?}"
+        );
+        let selects = commands.iter().filter(|(_, line)| line.contains("SELECT"));
+        assert_eq!(selects.count(), 2 + usize::from(lost), "{commands:?}");
+        let pictures = commands
+            .iter()
+            .filter(|(_, line)| line.contains("UID FETCH 1 ") && line.contains(".MIME]"));
+        assert!(lost || pictures.count() == 4, "{commands:?}");
+    }
 }

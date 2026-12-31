@@ -1632,20 +1632,21 @@ where
         .await
         .map_err(read_error)?;
     loop {
-        if let Some(end) = read_fetch_reply(session, &tag, read_error, &mut consume).await? {
+        let tags = std::slice::from_ref(&tag);
+        if let Some((_, end)) = read_fetch_reply(session, tags, read_error, &mut consume).await? {
             return Ok(end);
         }
     }
 }
 
-/// Reads one reply to the FETCH `tag`, and returns how that ended once it
-/// did.
+/// Reads one reply to the FETCHes `tags`, and returns which of them ended and
+/// how once one did.
 async fn read_fetch_reply<T>(
     session: &mut async_imap::Session<T>,
-    tag: &async_imap::imap_proto::RequestId,
+    tags: &[async_imap::imap_proto::RequestId],
     read_error: fn(async_imap::error::Error) -> CoreError,
     consume: &mut impl FnMut(u32, &[AttributeValue<'_>]),
-) -> Result<Option<FetchEnd>>
+) -> Result<Option<(usize, FetchEnd)>>
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
 {
@@ -1660,26 +1661,27 @@ where
             tag: received,
             status,
             outcome,
-        } if received == tag => {
+        } => {
+            let Some(at) = tags.iter().position(|tag| tag == received) else {
+                return Err(CoreError::ImapParse(
+                    "unexpected FETCH completion tag".into(),
+                ));
+            };
             if *status == Status::Ok {
-                return Ok(Some(FetchEnd::Done));
+                return Ok(Some((at, FetchEnd::Done)));
             }
             match refusal(ServerReply::from_outcome(*status == Status::Bad, outcome)) {
-                CoreError::ImapRefused(reply) => Ok(Some(FetchEnd::Refused(reply))),
+                CoreError::ImapRefused(reply) => Ok(Some((at, FetchEnd::Refused(reply)))),
                 wait => Err(wait),
             }
         }
-        Response::Done { .. } => Err(CoreError::ImapParse(
-            "unexpected FETCH completion tag".into(),
-        )),
         Response::Data {
             status: Status::Bye,
             outcome,
         } => {
             let text = outcome.information.as_deref().unwrap_or_default().trim();
-            Ok(Some(FetchEnd::Closed(
-                format!("BYE {text}").trim_end().to_owned(),
-            )))
+            let reply = format!("BYE {text}").trim_end().to_owned();
+            Ok(Some((0, FetchEnd::Closed(reply))))
         }
         Response::Fetch(_, attributes) => {
             if let Some(uid) = attributes.iter().find_map(|attr| match attr {
@@ -1973,35 +1975,84 @@ pub async fn fetch_content_sections(
         .unwrap_or_default())
 }
 
-/// Fetch one attachment/inline section on demand. The section is validated as
-/// a numeric BODY path before being interpolated into the IMAP command.
-/// `read` gets its MIME header and its still-transfer-encoded content where
-/// they are in the server's answer, so that a large one isn't in memory twice.
-pub async fn fetch_attachment_section<T>(
-    session: &mut Session,
+/// One attachment or inline section that a FETCH was sent for, whose answer is
+/// still to be read with [`read_asked_sections`]. Several can be asked for
+/// ahead. Until all are read, the session can't be asked anything else.
+pub struct AskedSection<R> {
     uid: u32,
-    part: &PartLocation,
-    mut read: impl FnMut(&[u8], &[u8]) -> T,
-) -> Result<Option<T>> {
-    let request = PartRequest::new(part)?;
-    let uid_set = normalized_uid_set(&[uid])?;
-    let query = section_fetch_query(std::slice::from_ref(&request));
-    let mut found = None;
-    with_deadline(
-        "UID FETCH attachment section",
-        ATTACHMENT_TIMEOUT,
-        selective_fetch(session, &uid_set, &query, |answered, attributes| {
-            if answered != uid || found.is_some() {
-                return;
+    request: PartRequest,
+    tag: async_imap::imap_proto::RequestId,
+    /// What was made of its content, once that came.
+    pub found: Option<R>,
+}
+
+impl<R> AskedSection<R> {
+    /// The section is validated as a numeric BODY path before being
+    /// interpolated into the IMAP command.
+    pub async fn ask<T>(
+        session: &mut async_imap::Session<T>,
+        uid: u32,
+        part: &PartLocation,
+    ) -> Result<Self>
+    where
+        T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+    {
+        let request = PartRequest::new(part)?;
+        let uid_set = normalized_uid_set(&[uid])?;
+        let query = section_fetch_query(std::slice::from_ref(&request));
+        let tag = with_deadline("UID FETCH attachment section", METADATA_TIMEOUT, async {
+            let command = format!("UID FETCH {uid_set} {query}");
+            let sent = session.run_command(command).await;
+            sent.map_err(selective_fetch_error)
+        })
+        .await?;
+        Ok(Self {
+            uid,
+            request,
+            tag,
+            found: None,
+        })
+    }
+}
+
+/// Reads answers until one of `asked` is complete, and returns which one that
+/// is and how it ended. A server that has several of them at hand may send the
+/// content of the next before it completes the first, as Dovecot does.
+/// `read` gets the number of the one that content came for, its MIME header
+/// and its still-transfer-encoded content where they are in the server's
+/// answer, so that a large one isn't in memory twice.
+pub async fn read_asked_sections<T, R>(
+    session: &mut async_imap::Session<T>,
+    asked: &mut [&mut AskedSection<R>],
+    mut read: impl FnMut(usize, &[u8], &[u8]) -> R,
+) -> (usize, Result<()>)
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    let tags: Vec<_> = asked.iter().map(|section| section.tag.clone()).collect();
+    let mut consume = |answered: u32, attributes: &[AttributeValue<'_>]| {
+        for (at, section) in asked.iter_mut().enumerate() {
+            if answered == section.uid
+                && section.found.is_none()
+                && let Some(body) = section_data(attributes, &section.request.body)
+            {
+                let header = section_data(attributes, &section.request.header).unwrap_or_default();
+                section.found = Some(read(at, header, body));
             }
-            if let Some(body) = section_data(attributes, &request.body) {
-                let header = section_data(attributes, &request.header).unwrap_or_default();
-                found = Some(read(header, body));
+        }
+    };
+    let ended = with_deadline("UID FETCH attachment section", ATTACHMENT_TIMEOUT, async {
+        loop {
+            let end = read_fetch_reply(session, &tags, selective_fetch_error, &mut consume);
+            if let Some(end) = end.await? {
+                return Ok(end);
             }
-        }),
-    )
-    .await?;
-    Ok(found)
+        }
+    });
+    match ended.await {
+        Ok((at, end)) => (at, end.into_result()),
+        Err(error) => (0, Err(error)),
+    }
 }
 
 /// Fetch flags only, for a UID window (change detection without CONDSTORE).
@@ -2074,7 +2125,7 @@ impl ChangedFlags {
                 METADATA_TIMEOUT,
                 read_fetch_reply(
                     session,
-                    tag,
+                    std::slice::from_ref(tag),
                     command_error,
                     &mut |uid: u32, attributes: &[AttributeValue<'_>]| {
                         // A report of something else has no flags to go by.
@@ -2088,7 +2139,7 @@ impl ChangedFlags {
                 ),
             )
             .await?;
-            if let Some(end) = end {
+            if let Some((_, end)) = end {
                 self.reading = None;
                 end.into_result()?;
             }
