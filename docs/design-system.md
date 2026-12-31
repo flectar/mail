@@ -452,7 +452,8 @@ what stands beside the sidebar reads that.
 
 - Controls are 44 px tall, and so are the rows of every menu and every select's
   list, which take that by themselves. A row of buttons stacks into full-width
-  buttons whose labels wrap rather than get cut.
+  buttons whose labels wrap rather than get cut. Two buttons that may stay
+  beside each other while both labels fit are a `ButtonPair`.
 - The size of text follows the system's, which is larger than a desktop's: 14 px
   on Android and 17 px on an iPhone where a desktop has 12 px. The default look
   scales all of its text with it. The looks of those two systems have the

@@ -487,6 +487,14 @@ fn mail_is_chosen_imported_and_reported(ui: &ImportHarness, window: &MinimalSoft
     state.set_mail_progress_total("3.13 GB".into());
     state.set_stage("importing".into());
     render(window, 800, 700, "importing-mail-desktop");
+    // Stop, which starts the footer, takes no press at first, such as the
+    // second of a double click.
+    click(ui, card_x + 52.0, card_y + 640.0 - 22.0 - 12.0);
+    assert!(!events.borrow().iter().any(|event| event == "stop"));
+    for _ in 0..12 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        slint::platform::update_timers_and_animations();
+    }
     click_footer(ui, false, || {
         events.borrow().iter().any(|event| event == "stop")
     });
