@@ -4803,6 +4803,10 @@ pub fn default_plain_text_fixed_width() -> bool {
     cfg!(desktop)
 }
 
+pub fn default_display_zoom_percent() -> u16 {
+    100
+}
+
 /// When an unread message the user opens counts as read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -5081,6 +5085,16 @@ pub struct Settings {
     /// Plain-text mail shows in a fixed-width font. Each device keeps its own.
     #[serde(default = "default_plain_text_fixed_width")]
     pub plain_text_fixed_width: bool,
+    /// Default zoom percentage for viewing messages (`0` = fit to width,
+    /// `50`–`300` = fixed percentage). Applied when each message opens and on
+    /// Reset zoom. Each device keeps its own.
+    #[serde(default)]
+    pub message_zoom_percent: u16,
+    /// Display scale percentage for the composer editor and plain-text replies
+    /// (50–300, default 100). Scales only on-screen text without altering
+    /// outgoing HTML font sizes. Each device keeps its own.
+    #[serde(default = "default_display_zoom_percent")]
+    pub compose_display_zoom_percent: u16,
     /// Directory desktop save dialogs open in. An empty value follows the
     /// platform default. The path is deliberately not validated when stored:
     /// a saved location can be unavailable later, such as an unmounted network
@@ -5619,6 +5633,8 @@ impl Default for Settings {
             mark_read: MarkRead::Immediately,
             message_view: MessageView::Original,
             plain_text_fixed_width: default_plain_text_fixed_width(),
+            message_zoom_percent: 0,
+            compose_display_zoom_percent: default_display_zoom_percent(),
             download_directory: String::new(),
             google_client_id: String::new(),
             google_client_secret: String::new(),

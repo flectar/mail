@@ -3742,6 +3742,22 @@ impl CoreMailSource {
             .await
     }
 
+    pub async fn set_message_zoom_percent(&self, percent: u16) -> Result<(), String> {
+        let percent = if percent == 0 {
+            0
+        } else {
+            percent.clamp(50, 300)
+        };
+        self.update_settings(move |settings| settings.message_zoom_percent = percent)
+            .await
+    }
+
+    pub async fn set_compose_display_zoom_percent(&self, percent: u16) -> Result<(), String> {
+        let percent = percent.clamp(50, 300);
+        self.update_settings(move |settings| settings.compose_display_zoom_percent = percent)
+            .await
+    }
+
     pub async fn set_corners(&self, corners: &str) -> Result<(), String> {
         let corners =
             flectar_mail_core::models::Corners::parse(corners).ok_or("Unknown corners")?;
