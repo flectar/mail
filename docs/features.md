@@ -343,7 +343,12 @@ sidebar opens Settings on that card.
 Each account can check at its own pace. In its card in Settings → Accounts,
 **Check for new mail** keeps the interval from Settings → General → System, or
 checks every minute, 5, 15 or 30 minutes, or every hour, or only when the app
-starts and when you ask. **Instant updates** lets an IMAP or JMAP server tell
+starts and when you ask. An account that uses
+[Microsoft Graph](#microsoft-graph-mail) also looks for new mail in its Inbox
+about every 30 seconds between those checks. On Android and iOS it does so only
+while the app is open in front of you, and an account that checks only when you
+ask doesn't do it. Mail that a rule on the server moves past the Inbox comes in
+with the next check at the interval. **Instant updates** lets an IMAP or JMAP server tell
 Flectar Mail of new mail as soon as it arrives. A Gmail account then keeps one
 IMAP connection to Gmail that only waits for news of its Inbox, and checks
 through Gmail's API within seconds of it; when Gmail's IMAP can't be reached, as

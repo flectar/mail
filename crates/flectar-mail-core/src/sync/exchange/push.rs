@@ -89,7 +89,8 @@ pub(super) enum Scope {
     /// The folder tree and every folder the account syncs.
     Everything,
     /// The folders events named, by id, and the tree when they said it
-    /// changed.
+    /// changed. A look at a Graph account's Inbox is one too, though no event
+    /// named that.
     Pushed(Changes),
 }
 

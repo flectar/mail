@@ -4,6 +4,9 @@ use super::*;
 use std::sync::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[path = "graph_inbox_tests.rs"]
+mod inbox_tests;
+
 const GRAPH_ORIGIN: &str = "https://graph.microsoft.com";
 /// The messages in a page, of which a pass reads four.
 const PAGE: usize = 5;
@@ -71,6 +74,12 @@ struct State {
     stuck: bool,
     /// More folders than the Inbox and the Archive.
     folders: Vec<&'static str>,
+    /// Folders made since the last answer about the folders.
+    made: Vec<&'static str>,
+    /// Folders that nobody sees.
+    hidden: Vec<&'static str>,
+    /// The server asks to wait.
+    busy: bool,
     /// The folder of each page of changes or of a listing, in turn.
     pages: Vec<String>,
     /// How far the paused clock moves for each of them.
@@ -238,6 +247,9 @@ impl State {
 
     fn answer(&mut self, path: &str, size: usize) -> (u16, Value) {
         self.requests.push(path.into());
+        if self.busy {
+            return (429, json!({}));
+        }
         let url = reqwest::Url::parse(&format!("{GRAPH_ORIGIN}{path}")).unwrap();
         let query = url
             .query_pairs()
@@ -247,8 +259,13 @@ impl State {
         match path.split('/').collect::<Vec<_>>().as_slice() {
             ["mailFolders", "delta"] => {
                 let folders: Vec<_> = if query.contains_key("$deltatoken") {
+                    let made = self.made.drain(..).map(|name| {
+                        let mut made = folder(name, name);
+                        made["isHidden"] = json!(self.hidden.contains(&name));
+                        made
+                    });
                     let new = self.new_folder.take().into_iter();
-                    new.map(|name| folder(name, name)).collect()
+                    made.chain(new.map(|name| folder(name, name))).collect()
                 } else {
                     let more = self.folders.iter().map(|name| folder(name, name));
                     [folder("inbox", "Inbox"), folder("archive", "Archive")]
@@ -1763,7 +1780,11 @@ async fn a_listing_that_starts_over_goes_before_the_questions() {
         .write(move |conn| repo::ews::list_again(conn, folder_id));
     list_again.await.unwrap();
     server.take("old-3", None);
-    let places = HashMap::from([(before.ews_id.clone(), (before.id, before.role.clone()))]);
+    let place = (before.id, before.role.clone());
+    let places = super::super::super::Places {
+        folders: HashMap::from([(before.ews_id.clone(), place)]),
+        partial: false,
+    };
     let client = &f.session.client;
     let super::super::super::Mailbox::Graph(graph) = client else {
         panic!("a Graph account");

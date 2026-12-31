@@ -483,7 +483,10 @@ impl Fixture {
     /// A sync that read `folder` a while ago gets to it, with no time left.
     async fn goes_on_with(&self, folder: SyncedFolder) -> FolderRead {
         let place = (folder.id, folder.role.clone());
-        let places = HashMap::from([(folder.ews_id.clone(), place)]);
+        let places = Places {
+            folders: HashMap::from([(folder.ews_id.clone(), place)]),
+            partial: false,
+        };
         let client = &self.session.client;
         let (ctx, config) = (&self.ctx, &self.config);
         let mut round = Round::default();

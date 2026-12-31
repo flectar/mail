@@ -23,8 +23,10 @@
 //!
 //! With EWS, the server's streaming notifications start a pass of the
 //! folders they name while the account's push setting is on (see
-//! [`push`]).
+//! [`push`]). With Graph, passes of the Inbox alone come between those of
+//! everything (see [`inbox`]).
 
+mod inbox;
 mod push;
 mod search;
 
@@ -358,9 +360,24 @@ struct Round {
     asked: i64,
     /// A large page of the listing didn't come, so all are small from then on.
     small: bool,
+    /// The state stored for the folder, and the newer one that the server gave
+    /// for it with no change (see [`Round::state`]).
+    newest: Option<(String, String)>,
 }
 
 impl Round {
+    /// What the server is asked with when `stored` is kept for the folder: the
+    /// state of its last answer, as Microsoft keeps only so many of them
+    /// (https://learn.microsoft.com/graph/delta-query-overview). Only answers
+    /// without a change lie between the two, so a new session can go on from
+    /// the stored one.
+    fn state<'a>(&'a self, stored: Option<&'a str>) -> Option<&'a str> {
+        match &self.newest {
+            Some((of, newest)) if stored == Some(of) => Some(newest),
+            _ => stored,
+        }
+    }
+
     /// Whether the server goes round in a circle: it sent a page that it sent
     /// before, or many without a change. Each comes with a new link to the
     /// next, so only what is in them tells.
@@ -414,6 +431,23 @@ struct WellKnown {
     sync_issues: Option<String>,
 }
 
+impl WellKnown {
+    fn inbox(&self) -> Option<String> {
+        let mut roles = self.roles.iter();
+        let inbox = roles.find(|(_, role)| **role == roles::INBOX);
+        inbox.map(|(id, _)| id.clone())
+    }
+}
+
+/// The account's folders by their ids on the server, each with its own id here
+/// and its purpose.
+struct Places {
+    folders: HashMap<String, (i64, Option<String>)>,
+    /// The pass may not know all of them, as it didn't read the folder tree.
+    /// Mail in one that isn't here is then left for a pass that did.
+    partial: bool,
+}
+
 fn role_of(name: &str) -> Option<&'static str> {
     match name {
         "inbox" => Some(roles::INBOX),
@@ -455,6 +489,11 @@ async fn actor(
     let mut older = false;
     // When the last complete sync of the Inbox started.
     let mut inbox_synced = i64::MIN;
+    // When a Graph account's Inbox is asked for between two passes of
+    // everything.
+    let mut look = inbox::Look::new(crate::foreground::watch());
+    // Whether bodies wait to come ahead of time.
+    let mut downloading = false;
     // Accounts that start together take turns.
     if !wait_for_turn(&ctx, config.id, &mut rx, &mut waiters).await {
         return;
@@ -547,11 +586,7 @@ async fn actor(
             {
                 let known = known_folders(&mut session);
                 let known = progress::watched(config.id, known).await?;
-                let inbox = known
-                    .roles
-                    .into_iter()
-                    .find(|(_, role)| *role == roles::INBOX);
-                changes.folders.extend(inbox.map(|(id, _)| id));
+                changes.folders.extend(known.inbox());
             }
             let read = sync_mail(
                 &ctx,
@@ -563,9 +598,17 @@ async fn actor(
                 &mut counted,
             );
             let mut pass = progress::watched(config.id, read).await?;
+            // A look at the Inbox that finds nothing writes nothing and tells
+            // the app nothing, unless agents wait to hear of it.
+            pass.idle = config.mail_protocol == MailProtocol::Graph
+                && this != Scope::Everything
+                && !pass.changed
+                && inbox_synced >= ctx.sync_baseline.of(config.id);
             if pass.inbox_complete {
                 inbox_synced = started;
-                caught_up(&ctx, config.id, started).await;
+                if !pass.idle {
+                    caught_up(&ctx, config.id, started).await;
+                }
             }
             crate::sync::engine::settle_waiting_rules(&ctx, config.id).await;
             // Those that rules queued on mail the pass brought, and those
@@ -581,6 +624,9 @@ async fn actor(
         // What is left to read is older than the mail that is here.
         let only_older = config.mail_protocol == MailProtocol::Graph
             && matches!(&outcome, Ok((_, pass)) if pass.inbox_current && !pass.misplaced);
+        // It leaves the downloads as they were, so that one that failed isn't
+        // tried again each time.
+        let idle = matches!(&outcome, Ok((_, pass)) if pass.idle);
         let (mut connected, delay) = match outcome {
             Ok((session, pass)) => {
                 retry.reset();
@@ -589,7 +635,9 @@ async fn actor(
                     .signed_in
                     .send_if_modified(|signed_in| !std::mem::replace(signed_in, true));
                 set_state(&ctx, config.id, "idle").await;
-                ctx.bus.emit(CoreEvent::NetworkState { online: true });
+                if !idle {
+                    ctx.bus.emit(CoreEvent::NetworkState { online: true });
+                }
                 finish_waiters(&mut waiters, Ok(()));
                 // The mailbox's calendars sync in the account's calendar
                 // task, which signs in as mail just did.
@@ -615,15 +663,23 @@ async fn actor(
                         None => pacing::SOONEST,
                     })
                 } else if pass.more {
-                    // The tree was read.
+                    // The tree was read. Not in a look at a Graph account's
+                    // Inbox, which leaves what takes longer, and mail in
+                    // folders it doesn't know, to a pass of everything.
                     unfinished = Some(match this {
-                        Scope::Everything => Scope::Everything,
-                        Scope::Pushed(mut changes) => {
+                        Scope::Pushed(mut changes)
+                            if config.mail_protocol == MailProtocol::Exchange =>
+                        {
                             changes.tree = false;
                             Scope::Pushed(changes)
                         }
+                        _ => Scope::Everything,
                     });
-                    Some(if only_older && !pass.at_once {
+                    Some(if pass.unplaced {
+                        // The server's list of folders may be a moment behind
+                        // its list of messages.
+                        pacing::SOONEST
+                    } else if only_older && !pass.at_once {
                         OLDER_MAIL_PAUSE
                     } else {
                         std::time::Duration::ZERO
@@ -676,9 +732,15 @@ async fn actor(
         };
         let deadline = tokio::time::sleep(delay.unwrap_or(std::time::Duration::MAX));
         tokio::pin!(deadline);
+        // An account that couldn't be reached, or has more to read, has its
+        // next pass set already.
+        let looks = config.mail_protocol == MailProtocol::Graph
+            && connected.is_some()
+            && unfinished.is_none();
+        look.plan(due.filter(|_| looks));
         // Bodies download in idle time, one at a time, and give way as soon
         // as anything else needs the worker.
-        let mut downloading = connected.is_some();
+        downloading = connected.is_some() && (downloading || !idle);
         // The network came back, so the connection may be dead.
         let mut fresh = false;
         loop {
@@ -688,6 +750,7 @@ async fn actor(
                 &mut waiters,
                 deadline.as_mut(),
                 &mut signal.woken,
+                &mut look,
             );
             let wake = match &connected {
                 Some(session) if downloading => match wake.now_or_never() {
@@ -742,6 +805,14 @@ async fn actor(
                     scope = unfinished.take().unwrap_or(Scope::Everything);
                     break;
                 }
+                // The account shows no check then.
+                Wake::Inbox => {
+                    let known = connected.as_ref().and_then(|on| on.folders.as_ref());
+                    let inbox = known.and_then(WellKnown::inbox);
+                    older = inbox.is_some();
+                    scope = inbox.map_or(Scope::Everything, inbox::only);
+                    break;
+                }
                 Wake::Pushed => {
                     let pushed = push::take(&signal.pushed);
                     // A pass of everything since covered them.
@@ -790,6 +861,8 @@ enum Wake {
     Returned,
     /// The time the last pass set for the next one came.
     Due,
+    /// The Inbox has its turn between two passes of everything.
+    Inbox,
     /// The server's events named folders that changed.
     Pushed,
     /// Changes were queued here.
@@ -851,13 +924,14 @@ async fn run_actions(
 }
 
 /// Waits for the next reason to sync: a command, a settings change, the
-/// time the last pass set, or the push signal.
+/// time the last pass set, the push signal, or a look at the Inbox.
 async fn next_wake(
     rx: &mut mpsc::Receiver<SyncCmd>,
     settings: &mut watch::Receiver<crate::models::AccountSettings>,
     waiters: &mut Vec<oneshot::Sender<std::result::Result<(), String>>>,
     deadline: Pin<&mut tokio::time::Sleep>,
     woken: &mut mpsc::Receiver<()>,
+    look: &mut inbox::Look,
 ) -> Wake {
     tokio::select! {
         command = rx.recv() => match command {
@@ -874,6 +948,7 @@ async fn next_wake(
         _ = deadline => Wake::Due,
         // Without a signal, as for Graph, its sender is gone.
         Some(()) = woken.recv() => Wake::Pushed,
+        () = look.due() => Wake::Inbox,
     }
 }
 
@@ -893,6 +968,8 @@ struct Pass {
     more: bool,
     /// In one of them that isn't only mail older than what is here.
     at_once: bool,
+    /// One has mail in a folder that the pass doesn't know.
+    unplaced: bool,
     /// The Inbox has all the mail the server had when the pass started, but
     /// for older mail that a listing still brings.
     inbox_current: bool,
@@ -905,6 +982,10 @@ struct Pass {
     /// Changes made after it left mail that only another pass, of every
     /// folder, shows where it is.
     misplaced: bool,
+    /// Something changed in the folders it read.
+    changed: bool,
+    /// It was a look at the Inbox alone, and nobody has to hear of it.
+    idle: bool,
 }
 
 /// One pass: the folder tree, then each folder this device syncs, the Inbox
@@ -930,17 +1011,21 @@ async fn sync_mail(
     let cutoff = config.settings.mail_history.cutoff_ms_at(now_ms());
     // The Inbox's round, which may begin next, isn't one of an earlier pass.
     let starts = session.rounds.is_empty();
-    let mut early = inbox_first(ctx, config, session, cutoff, live_since).await?;
+    let partial = matches!(session.client, Mailbox::Graph(_)) && !scope.tree();
+    let mut early = inbox_first(ctx, config, session, cutoff, live_since, partial).await?;
     progress::at("reading the folders", None);
     let known = known_folders(session).await?;
     let client = &session.client;
     match client {
         Mailbox::Ews(client) if scope.tree() => sync_folders(ctx, config, client, &known).await?,
         Mailbox::Ews(_) => {}
-        Mailbox::Graph(client) => graph_folders(ctx, config.id, client, &known).await?,
+        Mailbox::Graph(client) if scope.tree() => {
+            graph_folders(ctx, config.id, client, &known).await?;
+        }
+        Mailbox::Graph(_) => {}
     }
     let account_id = config.id;
-    let (mut folders, places) = stored_folders(ctx, account_id).await?;
+    let (mut folders, places) = stored_folders(ctx, account_id, partial).await?;
     let synced = |folder: &SyncedFolder| {
         repo::folders::always_synced(&folder.path, folder.role.as_deref())
             || !config.settings.unsynced_folders.contains(&folder.path)
@@ -1129,9 +1214,11 @@ async fn sync_mail(
                 waits = waits.or(Some(folder.id));
             }
         }
+        pass.changed |= read.changed || read.more;
         if read.more {
             pass.more = true;
             pass.at_once |= !read.older;
+            pass.unplaced |= read.unplaced;
             if !synced {
                 pass.unfinished_checks.push(folder.id);
             }
@@ -1140,7 +1227,10 @@ async fn sync_mail(
             pass.inbox_current = read.current || read.newest;
             pass.inbox_complete = (read.current && !read.more) || read.older;
         }
-        if read.current && (read.changed || !counted.contains(&folder.id)) {
+        // A look at the Inbox without news leaves a count that failed to the
+        // next pass of everything.
+        let uncounted = !places.partial && !counted.contains(&folder.id);
+        if read.current && (read.changed || uncounted) {
             to_count.push(folder.clone());
         }
     }
@@ -1175,11 +1265,13 @@ fn first_to_list(unbegun: &[usize], listed: &[usize], random: u32) -> Option<usi
     (!from.is_empty()).then(|| from[(random / 2) as usize % from.len()])
 }
 
-/// Where the folders are by their ids on the server, with their roles.
-type Places = HashMap<String, (i64, Option<String>)>;
-
-/// The account's folders on the server as they are stored.
-async fn stored_folders(ctx: &SyncCtx, account_id: i64) -> Result<(Vec<SyncedFolder>, Places)> {
+/// The account's folders on the server as they are stored. A `partial` pass
+/// doesn't read the folder tree.
+async fn stored_folders(
+    ctx: &SyncCtx,
+    account_id: i64,
+    partial: bool,
+) -> Result<(Vec<SyncedFolder>, Places)> {
     let folders = ctx
         .db
         .read(move |conn| repo::ews::synced_folders(conn, account_id))
@@ -1188,6 +1280,10 @@ async fn stored_folders(ctx: &SyncCtx, account_id: i64) -> Result<(Vec<SyncedFol
         .iter()
         .map(|folder| (folder.ews_id.clone(), (folder.id, folder.role.clone())))
         .collect();
+    let places = Places {
+        folders: places,
+        partial,
+    };
     Ok((folders, places))
 }
 
@@ -1225,11 +1321,12 @@ async fn inbox_first(
     session: &mut Session,
     cutoff: Option<i64>,
     live_since: i64,
+    partial: bool,
 ) -> Result<Option<(i64, FolderRead)>> {
     if !matches!(session.client, Mailbox::Graph(_)) {
         return Ok(None);
     }
-    let (folders, places) = stored_folders(ctx, config.id).await?;
+    let (folders, places) = stored_folders(ctx, config.id, partial).await?;
     let inbox = folders
         .into_iter()
         .find(|folder| folder.role.as_deref() == Some(roles::INBOX));
@@ -1677,6 +1774,8 @@ struct FolderRead {
     listed: bool,
     /// Its listing waits for another pass, without a turn in this one.
     waits: bool,
+    /// It has mail in a folder that the pass doesn't know.
+    unplaced: bool,
 }
 
 /// How the changes of a folder begin.
@@ -1774,10 +1873,13 @@ async fn sync_items(
     }
     let mut relisted = false;
     let mut visited = HashSet::new();
+    let mut kept_a_page = false;
     for _ in 0..PAGES_PER_PASS {
         let next = match client {
             Mailbox::Graph(graph) => {
-                let state = folder.item_state.as_deref();
+                let state = round.state(folder.item_state.as_deref());
+                let state = state.map(str::to_owned);
+                let state = state.as_deref();
                 let large = folder.listing && !round.small && !placeless;
                 let came = match state {
                     Some(state) => answer.take().map(|answer| (*answer, state)),
@@ -1854,12 +1956,29 @@ async fn sync_items(
             resolve_graph_moves(ctx, config.id, graph, folder.id, &mut page).await?;
             // Mail in a folder that isn't known goes, unless the tree has it.
             let mut parents = page.items.values().filter_map(|it| it.folder_id.as_ref());
-            if before_tree && parents.any(|parent| !places.contains_key(parent)) {
+            if before_tree && parents.any(|parent| !places.folders.contains_key(parent)) {
                 return Ok(FolderRead {
                     changed: read.changed,
                     ..FolderRead::default()
                 });
             }
+        }
+        // A look at the Inbox without news writes nothing. The next one asks
+        // with the new state, and a pass of everything stores it.
+        if places.partial
+            && !goes_on
+            && !lists
+            && round.settled
+            && visited.is_empty()
+            && page.page.last
+            && page.page.changes.is_empty()
+            && page.left_out.is_empty()
+        {
+            progress::moved();
+            let stored = folder.item_state.take();
+            round.newest = stored.map(|stored| (stored, page.page.state));
+            read.current = true;
+            return Ok(read);
         }
         let applied = apply_page(
             ctx,
@@ -1873,9 +1992,12 @@ async fn sync_items(
             live_since,
         );
         if !applied.await? {
+            round.open |= kept_a_page;
             read.more = true;
+            read.unplaced = places.partial;
             return Ok(read);
         }
+        kept_a_page = true;
         progress::moved();
         if !page.left_out.is_empty() {
             (round.settled, round.asked) = (false, 0);
@@ -2434,7 +2556,8 @@ enum Feed {
 /// Applies a page of changes to `folder`'s mail and keeps the page's state
 /// with them, if it has one. False, with nothing kept, if the folder's listing
 /// started over since `folder` was read: another worker does that while a sync
-/// runs.
+/// runs. Also if the page has mail in a folder that `places` may only be
+/// missing.
 #[allow(clippy::too_many_arguments)]
 async fn apply_page(
     ctx: &SyncCtx,
@@ -2448,6 +2571,13 @@ async fn apply_page(
     live_since: i64,
 ) -> Result<bool> {
     let account_id = config.id;
+    let elsewhere = |item: &Item| {
+        let parent = item.folder_id.as_ref();
+        parent.is_some_and(|id| !places.folders.contains_key(id))
+    };
+    if places.partial && data.items.values().any(elsewhere) {
+        return Ok(false);
+    }
     let page = &data.page;
     let ids = page
         .changes
@@ -2507,7 +2637,7 @@ async fn apply_page(
     let left_out = data.left_out.clone();
     let state = page.state.clone();
     let folder = folder.clone();
-    let places = places.clone();
+    let places = places.folders.clone();
     let live = !folder.listing || feed == Feed::Newest;
     let proves = places
         .get(&folder.ews_id)

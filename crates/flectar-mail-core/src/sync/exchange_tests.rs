@@ -1595,7 +1595,7 @@ async fn an_exchange_account_tries_once_the_network_is_back() {
     }
 }
 
-/// The account's worker until it is dropped, which checks only when asked.
+/// The account's worker until it is dropped.
 struct Worker {
     commands: mpsc::Sender<SyncCmd>,
     /// Hears when the submission worker is to look for sends.
@@ -1607,10 +1607,15 @@ struct Worker {
 }
 
 impl Worker {
+    /// One that checks only when asked.
     async fn start<T>(fixture: &Fixture<T>) -> Self {
+        Self::checking(fixture, CheckInterval::Manual).await
+    }
+
+    async fn checking<T>(fixture: &Fixture<T>, interval: CheckInterval) -> Self {
         let mut config = fixture.config.clone();
         config.settings.push = false;
-        config.settings.check_interval = CheckInterval::Manual;
+        config.settings.check_interval = interval;
         crate::db::testutil::store_settings(&fixture.ctx.db, &config).await;
         let (commands, rx) = mpsc::channel(32);
         let (_bodies, body_rx) = mpsc::channel(8);
