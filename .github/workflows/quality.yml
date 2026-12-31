@@ -163,6 +163,7 @@ jobs:
           python3 scripts/test-app-store-signing-setup.py
           python3 scripts/test-ios-app-store.py
           python3 scripts/test-check-required-checks.py
+          python3 scripts/test-contribution-terms.py
           python3 scripts/test-store-listing.py
           python3 scripts/test-google-play.py
           python3 scripts/test-earlier-play-bundle.py
