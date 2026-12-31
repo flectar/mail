@@ -8071,8 +8071,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         })
     };
     {
+        let state = Rc::clone(&state);
+        let runtime = runtime.clone();
         let start_sync = Rc::clone(&start_sync);
-        app.on_sync_mail(move || start_sync(None));
+        app.on_sync_mail(move || {
+            // The mailbox that is open too, which can be one that doesn't sync.
+            let scope = state.borrow().scope;
+            check_opened(&state, &runtime, scope, true);
+            start_sync(None);
+        });
     }
     {
         let start_sync = Rc::clone(&start_sync);
@@ -8097,8 +8104,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     }
     {
         let state = Rc::clone(&state);
+        let runtime = runtime.clone();
         app.on_check_mail_in_view(move || {
-            let accounts = state.borrow().accounts_in_view();
+            let (scope, accounts) = {
+                let state = state.borrow();
+                (state.scope, state.accounts_in_view())
+            };
+            check_opened(&state, &runtime, scope, true);
             start_sync(accounts);
         });
     }
@@ -9970,6 +9982,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             .set(mail_pagination_generation_for_profile.get().wrapping_add(1));
         mail_pagination_in_progress_for_profile.set(false);
         app.set_mail_loading_more(false);
+        let scope = state_for_profile.borrow().scope;
+        check_opened(&state_for_profile, &runtime_for_profile, scope, false);
         if let Err(error) =
             refresh_from_source(&app, &state_for_profile, &runtime_for_profile, false, &[])
         {
