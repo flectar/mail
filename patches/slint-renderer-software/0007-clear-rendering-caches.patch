@@ -1,0 +1,71 @@
+diff --git a/crates/i-slint-renderer-software/api.rs b/crates/i-slint-renderer-software/api.rs
+index a58417fd4..ab1ec506c 100644
+--- a/crates/i-slint-renderer-software/api.rs
++++ b/crates/i-slint-renderer-software/api.rs
+@@ -28,6 +28,17 @@ use i_slint_core::partial_renderer::{DirtyRegion, PartialRenderingState};
+ use i_slint_core::textlayout::sharedparley;
+ use i_slint_core::window::WindowInner;
+ 
++/// Frees the glyphs and SVG renderings that the renderer keeps for the frames
++/// that follow. The next frame renders those it shows again.
++///
++/// Call it on the thread that draws, while its windows stay hidden.
++pub fn clear_rendering_caches() {
++    #[cfg(feature = "systemfonts")]
++    crate::fonts::vectorfont::clear_glyph_cache();
++    #[cfg(feature = "std")]
++    crate::svg_cache::clear();
++}
++
+ /// This enum describes the rotation that should be applied to the contents rendered by the software renderer.
+ ///
+ /// Argument to be passed in [`SoftwareRenderer::set_rendering_rotation`].
+diff --git a/crates/i-slint-renderer-software/fonts/vectorfont.rs b/crates/i-slint-renderer-software/fonts/vectorfont.rs
+index c09f835a1..3a41512b5 100644
+--- a/crates/i-slint-renderer-software/fonts/vectorfont.rs
++++ b/crates/i-slint-renderer-software/fonts/vectorfont.rs
+@@ -90,15 +90,22 @@ type GlyphCache = clru::CLruCache<
+     RenderableGlyphWeightScale,
+ >;
+ 
+-i_slint_core::thread_local!(static GLYPH_CACHE: core::cell::RefCell<GlyphCache>  =
+-    core::cell::RefCell::new(
+-        clru::CLruCache::with_config(
+-            clru::CLruCacheConfig::new(core::num::NonZeroUsize::new(1024 * 1024).unwrap())
+-                .with_scale(RenderableGlyphWeightScale)
+-        )
++fn empty_glyph_cache() -> GlyphCache {
++    clru::CLruCache::with_config(
++        clru::CLruCacheConfig::new(core::num::NonZeroUsize::new(1024 * 1024).unwrap())
++            .with_scale(RenderableGlyphWeightScale),
+     )
++}
++
++i_slint_core::thread_local!(static GLYPH_CACHE: core::cell::RefCell<GlyphCache>  =
++    core::cell::RefCell::new(empty_glyph_cache())
+ );
+ 
++/// Drops the rendered glyphs of this thread, and the cache's own storage with them.
++pub(crate) fn clear_glyph_cache() {
++    GLYPH_CACHE.with(|cache| *cache.borrow_mut() = empty_glyph_cache());
++}
++
+ pub struct VectorFont {
+     font_index: u32,
+     font_blob: fontique::Blob<u8>,
+diff --git a/crates/i-slint-renderer-software/lib.rs b/crates/i-slint-renderer-software/lib.rs
+index f3eed7191..b04fdc641 100644
+--- a/crates/i-slint-renderer-software/lib.rs
++++ b/crates/i-slint-renderer-software/lib.rs
+@@ -4109,6 +4109,11 @@ mod svg_cache {
+ 
+     std::thread_local!(static CACHE: RefCell<Cache> = RefCell::default());
+ 
++    /// Drops the renderings of this thread.
++    pub(crate) fn clear() {
++        CACHE.with(|cache| *cache.borrow_mut() = Cache::default());
++    }
++
+     pub(super) fn render(
+         image: &ImageInner,
+         size: euclid::Size2D<u32, PhysicalPx>,

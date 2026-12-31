@@ -82,6 +82,13 @@ run only in such a build.
 | 0056 pseudo-elements of nested inline elements | Make the `::before` and `::after` of an inline element inside another inline element, such as a `<span>` in the `<b>` of a paragraph. Look for them on the same way as for the boxes of the line, so each part of an element split by blocks (0026) looks only at its own content, and nothing is made behind a `content` image. Drop when the tests in `nested_pseudo_element_tests` pass without it. |
 | 0057 tall images in strips | Read the PNGs that aren't interlaced row by row and average them to the size that is kept on the way, so a tall one is never held whole, and stop when the document is closed. Keep an image taller than `strip_rows` in strips that hold one row of each neighbour, and paint those in view, which meet on whole device pixels. The GPU renderer keeps an image in one texture, whose size has a limit, and both renderers cache whole images. Local, tied to 0002's bounded decoder. Drop when Blitz itself reads and paints large images in parts. |
 | 0058 marks to the end of a cluster | A selection or a search match that ends inside a cluster is marked to the cluster's end. Parley's cursor goes back to its start, so a Thai or Hindi letter found without its vowel sign had no mark, or one that was too short. Drop when `a_match_that_ends_inside_a_cluster_is_marked_whole` passes without it. |
+| 0059 decorations without an ascent for Windows | A line through text and one over it are placed by the font's `usWinAscent`. Apple Color Emoji has 0 there, and a box's lines take the font of its last text, so struck out text that ends in an emoji had its line at the foot of the letters on a Mac, like an underline. Such a font's own ascent is used instead, as for one without an OS/2 table. Drop when `struck_text_has_its_line_through_the_middle` passes without it. |
+| 0060 text without spare room | Keep the layout of a text, and of a list marker outside its item, in exactly the room it takes. Parley's lists grow by doubling while a text is shaped and its lines are broken. Only a text whose number of lines changed is copied. Drop when `text_and_markers_keep_no_spare_room` passes without it. |
+| 0067 boxes on device pixels | Layout is rounded to device pixels instead of CSS pixels, and a border that shows takes a whole number of them, at least one (css-values-4, "snap a length as a border width"). At 125% or 150% a `1px` border could round to nothing on any side, so cards and rules lost their lines. |
+| 0070 borders that touch and collapse | On top of 0067. A box that touches the inside of a border stays on that edge, or an error in the last digits puts it on the border. Collapsed borders are split and drawn in device pixels on the edges of their cells. A page isn't styled again when only the scale changes, so the widths and halves computed before are the ones drawn. Drop when `thin_borders_keep_all_four_edges_at_every_scale` and `collapsed_lines_touch_their_cells_at_every_scale` pass without it. |
+| 0071 hidden parts of a cell | An element with `display: none` counts as nothing when a table that is too wide asks whether a cell holds only text it may break. What is below such an element has no styles, so asking it for its width stopped the layout. Drop when `hidden_parts_of_a_cell_do_not_keep_it_wide` passes without it. |
+| 0072 boxes a table is missing | A child of a table, a row group or a row that has another display gets the anonymous row or cell around it that CSS 2.2 17.2.1 and CSS Tables 3 ask for. Such rows and cells were left out before, with all their text. A part that is laid out anew lets go of the boxes it had. Drop when `table_parts_with_another_display_keep_their_place`, `missing_table_rows_and_cells_are_generated` and `table_parts_follow_a_display_that_changes` pass without it. |
+| 0074 unhinted text on Apple | Glyphs aren't hinted on Apple's systems, which draw outlines as designed. The bytecode of Arial and Comic Sans left steps in their curves, and automatic hinting stretched Helvetica. Renderers put only hinted glyphs on whole pixel rows, so the painter does it for these. |
 | 0090 SVG images load nothing | An `<image>` inside an SVG loads nothing. usvg's default resolver reads any `href` as a file path, which reached local files, devices and network shares outside the reader's resource loader. |
 
 0002–0006 are not upstream yet, except 0004's float slot clamp and shrink-to-fit
@@ -90,7 +97,7 @@ which backports #1276's `table_needs_rebuild`, and 0005's clamped `<img>` edges,
 backport open upstream #1201. Upstream main adds `cellspacing` and
 `cellpadding` hints (#1366), which overlap 0003. 0007 backports upstream #1374
 and the `<link>` part of #1318; its `@import` change is local. 0008 backports
-upstream #1342, keeping beta.4's element transform, and open upstream #1372. 0009 to 0033, 0035 to 0044, 0047 to 0050, 0052 to 0058 and 0090 are local, and upstream main collects selection ranges as beta.4 does. 0034 backports upstream #1375 and #1449, 0045 backports #850, 0046 backports open upstream #1668 and 0051 backports #1939. Upstream main paints text shadows too (#984), which overlaps 0019. Drop the backported parts
+upstream #1342, keeping beta.4's element transform, and open upstream #1372. 0009 to 0033, 0035 to 0044, 0047 to 0050, 0052 to 0060, 0070 to 0072, 0074 and 0090 are local, and upstream main collects selection ranges as beta.4 does. 0034 backports upstream #1375 and #1449, 0045 backports #850, 0046 backports open upstream #1668, 0051 backports #1939 and 0067 backports #1975, whose offset for text inside a pixel is left out, as beta.4 has no field for it. Upstream main paints text shadows too (#984), which overlaps 0019. Drop the backported parts
 when a release contains them.
 
 Copied text, find in the reader and accessible names leave out generated
@@ -174,8 +181,10 @@ boxes in padded lines, 0046's and 0047's layout parents of freed boxes,
 0049's line breaks in copied text, 0050's automatic paragraph direction,
 0051's marker positions and numbers, 0052's punctuation, line breaks and
 copied text, 0053's link hit areas, split highlights and RTL paragraph
-breaks, 0057's tall images read by rows and painted in strips, and 0058's
-marks that end inside a cluster.
+breaks, 0057's tall images read by rows and painted in strips, 0058's
+marks that end inside a cluster, 0060's layouts without spare room, 0067's
+and 0070's borders and collapsed borders at fractional scales and after a zoom,
+0071's hidden parts of a cell, and 0072's rows and cells with another display.
 Application renderer tests cover float
 wrapping, selection, image invalidation, caching, backgrounds, emoji, and
 0048's body overflow.

@@ -194,7 +194,8 @@ fn plan(conn: &rusqlite::Connection, account_id: i64) -> Result<Plan> {
             let change = match action.payload["targetFolderId"].as_i64() {
                 _ if action.kind == "remove_transferred" => Some(Change::Delete),
                 _ if action.kind == "delete_permanently" => {
-                    (folder.role.as_deref() == Some(roles::TRASH)).then_some(Change::Delete)
+                    still_deletes(&action, folder.id, folder.role.as_deref())
+                        .then_some(Change::Delete)
                 }
                 target => target
                     .and_then(|target| folders.get(&target))
@@ -324,6 +325,16 @@ impl OnImap<'_> {
             }
             if numbered && self.takes_many(&change).await? {
                 self.change(&folder, &change, tries, mail).await?;
+            } else if numbered && change == Change::Delete {
+                // Without UIDPLUS each of them would be turned down by itself.
+                // What went to another account goes to Trash there.
+                let (refused, transferred) = mail.into_iter().partition::<Vec<_>, _>(|mail| {
+                    let mut actions = mail.actions.iter();
+                    actions.all(|action| action.kind == "delete_permanently")
+                });
+                let refused = actions_of(self.turn.claim(refused).await?);
+                self.turn.failed(refused, imap::no_safe_deletion()).await?;
+                alone.extend(actions_of(transferred));
             } else {
                 alone.extend(actions_of(mail));
             }
@@ -768,13 +779,14 @@ impl OnImap<'_> {
                 .db
                 .write(move |conn| {
                     let tx = conn.transaction()?;
-                    let folder = repo::folders::get(&tx, to)?;
+                    // Gone here since, if there is none.
+                    let there = repo::folders::get(&tx, to)?.is_some();
+                    let known = there
+                        && new.iter().any(Option::is_some)
+                        && repo::folders::takes_uids_of(&tx, to, uid_validity)?;
                     for (action, uid) in actions_of(some).iter().zip(new) {
                         repo::actions::set_state(&tx, action.id, "done", None)?;
-                        // Gone here since, if there is none.
-                        if let Some(folder) = &folder {
-                            let known =
-                                uid_validity.is_some() && folder.uidvalidity == uid_validity;
+                        if there {
                             let uid = uid.filter(|_| known).map(i64::from);
                             repo::actions::note_moved(&tx, action, to, uid)?;
                         }

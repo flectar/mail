@@ -18,6 +18,7 @@ use flectar_mail::flectar_mail_core::{
         loopback::AuthCode,
         redirect::{
             OAUTH_REDIRECT_TIMEOUT, OAuthRedirectBroker, OAuthRedirectGuard, OAuthRedirectSession,
+            is_redirect_to, unexpected_redirect,
         },
     },
 };
@@ -139,10 +140,8 @@ impl OhosOAuthBroker {
     /// sign-in accepts it, and only after its redirect and state match. A
     /// refusal, such as Cancel on the page, ends the sign-in as well.
     pub(super) fn deliver_redirect(&self, uri: &str) -> Result<()> {
-        if !microsoft_callback(uri) {
-            return Err(CoreError::Auth(
-                "the callback is not for this application".into(),
-            ));
+        if !is_redirect_to(uri, MICROSOFT_REDIRECT) {
+            return Err(unexpected_redirect(uri, MICROSOFT_REDIRECT));
         }
         let mut pending = self
             .state
@@ -161,10 +160,6 @@ impl OhosOAuthBroker {
             .send(answer)
             .map_err(|_| CoreError::Auth("OAuth request is no longer active".into()))
     }
-}
-
-fn microsoft_callback(uri: &str) -> bool {
-    uri.split(['?', '#']).next() == Some(MICROSOFT_REDIRECT)
 }
 
 #[async_trait]
@@ -187,7 +182,7 @@ impl OAuthRedirectBroker for OhosOAuthBroker {
     /// A callback that arrived outside the custom scheme, such as one pasted
     /// from the browser's error page.
     fn submit_redirect(&self, uri: &str) -> Result<()> {
-        if microsoft_callback(uri) {
+        if is_redirect_to(uri, MICROSOFT_REDIRECT) {
             self.deliver_redirect(uri)
         } else {
             self.loopback.submit_redirect(uri)
@@ -264,6 +259,26 @@ mod tests {
         let code = session.wait(Duration::from_secs(1)).await.unwrap();
         assert_eq!(code.code, "right");
         assert_eq!(code.state.as_deref(), Some("right"));
+    }
+
+    #[tokio::test]
+    async fn microsofts_slash_behind_the_redirect_is_accepted() {
+        let broker = OhosOAuthBroker::new();
+        let session = broker.begin(Provider::Microsoft, "right").await.unwrap();
+        // The code is redeemed with the address as it is registered.
+        assert_eq!(session.redirect_uri(), MICROSOFT_REDIRECT);
+        for refused in [
+            "msauth.com.flectar.mail://auth/?code=x&state=wrong",
+            "msauth.com.flectar.mail://auth//?code=x&state=right",
+            "msauth.com.flectar.mail://auth/other?code=x&state=right",
+        ] {
+            assert!(broker.deliver_redirect(refused).is_err(), "{refused}");
+        }
+        broker
+            .deliver_redirect("msauth.com.flectar.mail://auth/?code=right&state=right")
+            .unwrap();
+        let code = session.wait(Duration::from_secs(1)).await.unwrap();
+        assert_eq!(code.code, "right");
     }
 
     #[tokio::test]

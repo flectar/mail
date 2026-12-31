@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Draws the app's own look, to see a change before it is released. The README's
+# pictures are photographs of the released app instead (scripts/photographs), so
+# don't commit those this puts in resources/screenshots.
 set -euo pipefail
 
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -77,7 +80,7 @@ render() {
       + "), y: " + (.y | tostring) + ", height: " + (.height | tostring) + "}"]
     | "[" + join(", ") + "]"
   ' "$data_file")"
-  # Phone and tablet screenshots show the mobile app, which checks mail by
+  # Phone screenshots show the mobile app, which checks mail by
   # pulling the list down rather than with a toolbar button.
   local platform=""
   [[ "$output_name" == desktop-* ]] || platform="android"
@@ -124,8 +127,7 @@ render_selected() {
   fi
 }
 
-# desktop-light and desktop-dark are photographs of the released app, as are
-# frameless/macos-* and frameless/windows-* (scripts/photographs).
+# desktop-light, desktop-dark, frameless/macos-* and frameless/windows-* aren't drawn.
 render_selected desktop-profiles-light 1320 800 light default default mail false true
 render_selected desktop-profiles-dark 1320 800 dark default default mail false true
 render_selected desktop-thread-light 1320 800 light default default mail true
@@ -150,13 +152,6 @@ render_selected desktop-storage-light 1320 800 light default default mail false 
 render_selected desktop-storage-dark 1320 800 dark default default mail false false Data
 render_selected mobile-light 390 844 light
 render_selected mobile-dark 390 844 dark
-
-render_selected desktop-agenda-light 1320 800 light default default calendar false false "" agenda
-render_selected desktop-agenda-dark 1320 800 dark default default calendar false false "" agenda
-render_selected tablet-agenda-light 768 1024 light default default calendar false false "" agenda
-render_selected tablet-agenda-dark 768 1024 dark default default calendar false false "" agenda
-render_selected mobile-agenda-light 390 844 light default default calendar false false "" agenda
-render_selected mobile-agenda-dark 390 844 dark default default calendar false false "" agenda
 
 if (( ${#macos_screenshots[@]} > 0 )); then
   cargo run --quiet --example paint-screenshot-traffic-lights -- "${macos_screenshots[@]}"

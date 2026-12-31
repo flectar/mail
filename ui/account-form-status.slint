@@ -6,6 +6,10 @@ import { Icons } from "look.slint";
 export global AccountFormStatus {
     // It tells of something that worked, not of an error.
     in property <bool> good;
+    // Google's mail server asks for an app password, in these words of its own.
+    in property <string> app-password-answer;
+    // It asks for one in place of the SMTP password, not of the account's own.
+    in property <bool> app-password-for-smtp;
     // Counts the certificates imported or refused. Their result shows even
     // before the first try to connect.
     in property <int> imports;

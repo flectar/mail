@@ -30,6 +30,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(code) = flectar_mail::agents::run_bridge_if_requested() {
         std::process::exit(code);
     }
+    #[cfg(target_os = "macos")]
+    if let Some(code) = flectar_mail::run_sign_in_agent_if_requested() {
+        std::process::exit(code);
+    }
     #[cfg(linux_desktop)]
     if let Some(code) = flectar_mail::spelling::run_index_worker_if_requested() {
         std::process::exit(code);

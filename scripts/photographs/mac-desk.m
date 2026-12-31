@@ -11,6 +11,10 @@
 //                             and whether photographs of the screen are allowed
 //   desk front                the process whose app is the active one
 //   desk pointer X Y          moves the pointer
+//   desk click X Y            clicks there
+//   desk up X Y               turns the wheel up there
+//   desk choose FILE          names it in the dialog that asks for a file
+//   desk escape               presses Escape
 #import <Cocoa/Cocoa.h>
 #import <ImageIO/ImageIO.h>
 #import <QuartzCore/QuartzCore.h>
@@ -37,6 +41,16 @@
 @end
 static void settle(double seconds) { [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]]; }
 static int fail(NSString *words) { fprintf(stderr, "%s\n", words.UTF8String); return 1; }
+
+static void press(CGKeyCode key, CGEventFlags with) {
+    for (int down = 1; down >= 0; down--) {
+        CGEventRef one = CGEventCreateKeyboardEvent(NULL, key, down);
+        CGEventSetFlags(one, with);
+        CGEventPost(kCGHIDEventTap, one);
+        CFRelease(one);
+        settle(0.1);
+    }
+}
 
 // Makes the added screen the main one, at 2x. This runs in a process of its own:
 // on macOS 27 the one that added a screen gets no modes for it.
@@ -206,6 +220,48 @@ int main(int count, char **words) {
             settle(0.3);
             return 0;
         }
+        if (count == 4 && !strcmp(words[1], "click")) {
+            CGPoint spot = CGPointMake(atof(words[2]), atof(words[3]));
+            for (NSNumber *kind in @[ @(kCGEventMouseMoved), @(kCGEventLeftMouseDown), @(kCGEventLeftMouseUp) ]) {
+                CGEventRef one = CGEventCreateMouseEvent(NULL, kind.unsignedIntValue, spot, kCGMouseButtonLeft);
+                CGEventPost(kCGHIDEventTap, one);
+                CFRelease(one);
+                settle(0.15);
+            }
+            return 0;
+        }
+        if (count == 4 && !strcmp(words[1], "up")) {
+            CGPoint spot = CGPointMake(atof(words[2]), atof(words[3]));
+            CGEventRef move = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, spot, kCGMouseButtonLeft);
+            CGEventPost(kCGHIDEventTap, move);
+            CFRelease(move);
+            settle(0.3);
+            for (int turn = 0; turn < 20; turn++) {
+                CGEventRef one = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 1, 40);
+                CGEventPost(kCGHIDEventTap, one);
+                CFRelease(one);
+                settle(0.05);
+            }
+            settle(1);
+            return 0;
+        }
+        if (count == 3 && !strcmp(words[1], "choose")) {
+            [NSPasteboard.generalPasteboard clearContents];
+            [NSPasteboard.generalPasteboard setString:@(words[2]) forType:NSPasteboardTypeString];
+            press(5, kCGEventFlagMaskCommand | kCGEventFlagMaskShift);
+            settle(5);
+            press(0, kCGEventFlagMaskCommand);
+            press(9, kCGEventFlagMaskCommand);
+            settle(3);
+            press(36, 0);
+            settle(2);
+            press(36, 0);
+            return 0;
+        }
+        if (count == 2 && !strcmp(words[1], "escape")) {
+            press(53, 0);
+            return 0;
+        }
         if (count == 3 && !strcmp(words[1], "windows")) return windows(atoi(words[2]));
         if (count == 3 && !strcmp(words[1], "above")) return above(atoi(words[2]));
         if (count == 2 && !strcmp(words[1], "settings")) {
@@ -218,6 +274,6 @@ int main(int count, char **words) {
             printf("%d\n", NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier);
             return 0;
         }
-        return fail(@"usage: desk screen WIDTH HEIGHT | backdrop FILE | windows PID | above NUMBER | settings | front | pointer X Y");
+        return fail(@"usage: desk screen WIDTH HEIGHT | backdrop FILE | windows PID | above NUMBER | settings | front | pointer X Y | click X Y | up X Y | choose FILE | escape");
     }
 }

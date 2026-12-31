@@ -30,7 +30,11 @@ impl Composers {
         if latest {
             messages.drain(..messages.len().saturating_sub(1));
         }
-        self.forward_messages(app, messages, reader);
+        let forwarded = messages.first().map(|message| message.message_id);
+        let session = self.forward_messages(app, messages, reader);
+        if let (Some(session), Some(message)) = (session, forwarded) {
+            session.answers_in(reader, message);
+        }
     }
 
     /// Forward the messages of `targets` as attachments of a new message.
@@ -77,40 +81,34 @@ impl Composers {
         app: &AppWindow,
         messages: Vec<ForwardedMessage>,
         reader: ReaderKey,
-    ) {
-        let Some(core) = self.core() else {
-            return;
-        };
+    ) -> Option<Rc<ComposeSession>> {
+        let core = self.core()?;
         let Some(first) = messages.first() else {
             app.set_render_status(UiMessage::plain("Choose a message first."));
-            return;
+            return None;
         };
         // Local mail is answered from an account.
         if self.state.borrow().connected_accounts.is_empty() {
             app.set_render_status(UiMessage::plain("Add an account to send mail."));
-            return;
+            return None;
         }
         // From the account and the address the first message reached, as its forward is.
         let (account, sender_email) = match self.runtime.block_on(core.forward_sender(first)) {
             Ok(sender) => sender,
             Err(error) => {
                 app.set_render_status(UiMessage::detail("Could not open composer: {}", error));
-                return;
+                return None;
             }
         };
         let Ok(account_id) = i32::try_from(account.id) else {
             app.set_render_status(UiMessage::plain(
                 "Could not open composer: invalid account identifier",
             ));
-            return;
+            return None;
         };
         let subject = crate::compose_controller::prefixed_subject(&first.subject, "Fwd");
-        let Some(session) = self.start_for(app, reader) else {
-            return;
-        };
-        let Some(host) = session.host() else {
-            return;
-        };
+        let session = self.start_for(app, reader)?;
+        let host = session.host()?;
         let ui = host.ui();
         ui.set_account_id(account_id);
         ui.set_from_label(
@@ -144,9 +142,11 @@ impl Composers {
                 attachment_id: None,
                 filename: Some(name),
                 size: None,
+                text_beside: None,
             })
             .collect();
         session.attach_originals(&core, files);
+        Some(session)
     }
 
     /// The message row `reader` shows, and the message of its conversation it shows when the

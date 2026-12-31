@@ -1,3 +1,6 @@
+mod server_tree;
+pub(crate) use server_tree::ServerTree;
+
 use crate::error::Result;
 use crate::models::{FolderInfo, MailProtocol, MailRights, now_ms, roles};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
@@ -195,21 +198,11 @@ pub fn list_info(conn: &Connection, account_id: Option<i64>) -> Result<Vec<Folde
         .collect())
 }
 
-fn subtree_pattern(prefix: &str, delimiter: &str) -> String {
-    let extra = prefix
-        .bytes()
-        .chain(delimiter.bytes())
-        .filter(|byte| matches!(byte, b'\\' | b'%' | b'_'))
-        .count();
-    let mut pattern = String::with_capacity(prefix.len() + delimiter.len() + extra + 1);
-    for character in prefix.chars().chain(delimiter.chars()) {
-        if matches!(character, '\\' | '%' | '_') {
-            pattern.push('\\');
-        }
-        pattern.push(character);
-    }
-    pattern.push('%');
-    pattern
+/// Compare the start of the path literally with SQLite's instr. LIKE folds
+/// ASCII case and treats wildcards in names as patterns. Without a hierarchy
+/// delimiter there are no descendants, so instr gets NULL.
+pub(crate) fn descendant_prefix(prefix: &str, delimiter: &str) -> Option<String> {
+    (!delimiter.is_empty()).then(|| format!("{prefix}{delimiter}"))
 }
 
 pub fn rename_tree(
@@ -221,22 +214,23 @@ pub fn rename_tree(
 ) -> Result<()> {
     let mut stmt = conn.prepare(
         "SELECT id, path FROM folders
-         WHERE account_id = ?1 AND (path = ?2 OR path LIKE ?3 ESCAPE '\\')
+         WHERE account_id = ?1 AND (path = ?2 OR instr(path, ?3) = 1)
          ORDER BY LENGTH(path)",
     )?;
-    let pattern = subtree_pattern(old_prefix, delimiter);
+    let children = descendant_prefix(old_prefix, delimiter);
     let rows = stmt
-        .query_map(params![account_id, old_prefix, pattern], |row| {
+        .query_map(params![account_id, old_prefix, children], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop(stmt);
     for (id, old_name) in rows {
-        let suffix = old_name.strip_prefix(old_prefix).unwrap_or_default();
-        conn.execute(
-            "UPDATE folders SET path = ?2 WHERE id = ?1",
-            params![id, format!("{new_prefix}{suffix}")],
-        )?;
+        if let Some(path) = renamed_path(&old_name, old_prefix, new_prefix, delimiter) {
+            conn.execute(
+                "UPDATE folders SET path = ?2 WHERE id = ?1",
+                params![id, path],
+            )?;
+        }
     }
     // A role chosen for a folder of the tree follows it (#252), and so does
     // hiding one (#253).
@@ -252,6 +246,13 @@ pub fn rename_tree(
             .into_iter()
             .map(|path| renamed_path(&path, old_prefix, new_prefix, delimiter).unwrap_or(path))
             .collect();
+    })?;
+    // So does a favorite.
+    super::favorite_folders::rename(conn, account_id, |path| {
+        Some(
+            renamed_path(path, old_prefix, new_prefix, delimiter)
+                .unwrap_or_else(|| path.to_owned()),
+        )
     })
 }
 
@@ -280,14 +281,17 @@ fn in_tree(path: &str, prefix: &str, delimiter: &str) -> bool {
 
 /// SQL for the ids and roles of the folders that `first` picks, as `tree`, and
 /// of those below them for as long as `below` holds. Both are conditions on a
-/// folder `f`.
+/// folder `f`. Each step looks up the folders in one, by the index: with the
+/// statistics of a store that was empty at the launch, as after a first sync,
+/// SQLite read all folders for each.
 fn tree_sql(first: &str, below: &str) -> String {
     format!(
         "WITH RECURSIVE tree(id, account_id, role) AS (
            SELECT f.id, f.account_id, f.role FROM folders f WHERE {first}
            UNION
            SELECT f.id, f.account_id, f.role FROM tree
-           JOIN folders f ON f.account_id = tree.account_id AND f.parent_id = tree.id
+           CROSS JOIN folders f INDEXED BY idx_folders_parent
+             ON f.account_id = tree.account_id AND f.parent_id = tree.id
            WHERE {below})
          SELECT id FROM tree"
     )
@@ -318,6 +322,55 @@ pub(super) fn ids_with_role(conn: &Connection, roles: &[&str]) -> Result<Vec<i64
 /// The ids of every Trash and Spam, and of the folders inside them.
 pub fn trash_and_spam(conn: &Connection) -> Result<Vec<i64>> {
     ids_with_role(conn, &[roles::TRASH, roles::SPAM])
+}
+
+/// The ids of the folders with archived mail (see [`ARCHIVED`]).
+fn archived_ids(conn: &Connection) -> Result<Vec<i64>> {
+    // Few divide their Archive by date, and preparing the query for that takes
+    // longer than all the rest of a list's page.
+    let by_date: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM accounts
+                            WHERE json_extract(settings_json, '$.archivedByDate') = 1)",
+        )?
+        .query_row([], |row| row.get(0))?;
+    let mut stmt = if by_date {
+        conn.prepare_cached(&format!(
+            "SELECT id FROM folders WHERE id IN {ARCHIVED} ORDER BY id"
+        ))?
+    } else {
+        conn.prepare_cached("SELECT id FROM folders WHERE role = 'archive' ORDER BY id")?
+    };
+    Ok(stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// `sql` with the ids of the folders in Trash and Spam, and of those with
+/// archived mail, in place of the queries for them. A condition names such
+/// folders up to three times, and SQLite prepares the query each time, which
+/// took longer than reading the page of a list.
+pub(super) fn with_ids(conn: &Connection, mut sql: String) -> Result<String> {
+    let away = ids_with_role_sql(&[roles::TRASH, roles::SPAM]);
+    if sql.contains(&away) {
+        sql = sql.replace(&away, &id_list(&trash_and_spam(conn)?));
+    }
+    if sql.contains(ARCHIVED) {
+        sql = sql.replace(ARCHIVED, &format!("({})", id_list(&archived_ids(conn)?)));
+    }
+    Ok(sql)
+}
+
+/// The account's folder for `role`, and the folders inside it, as
+/// [`ids_with_role_sql`] finds them.
+pub fn in_role(conn: &Connection, account_id: i64, role: &str) -> Result<HashSet<i64>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT id FROM folders WHERE account_id = ?1 AND id IN ({})",
+        ids_with_role_sql(&[role])
+    ))?;
+    Ok(stmt
+        .query_map(params![account_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 /// `ids` as SQL writes a list of them.
@@ -473,14 +526,14 @@ pub fn messages_in_tree(
     prefix: &str,
     delimiter: &str,
 ) -> Result<Vec<TreeMessage>> {
-    let pattern = subtree_pattern(prefix, delimiter);
+    let children = descendant_prefix(prefix, delimiter);
     let mut stmt = conn.prepare(
         "SELECT m.id, m.thread_id, m.raw_path
          FROM messages m JOIN folders f ON f.id = m.folder_id
-         WHERE f.account_id = ?1 AND (f.path = ?2 OR f.path LIKE ?3 ESCAPE '\\')",
+         WHERE f.account_id = ?1 AND (f.path = ?2 OR instr(f.path, ?3) = 1)",
     )?;
     Ok(stmt
-        .query_map(params![account_id, prefix, pattern], |row| {
+        .query_map(params![account_id, prefix, children], |row| {
             Ok(TreeMessage {
                 id: row.get(0)?,
                 thread_id: row.get(1)?,
@@ -567,20 +620,35 @@ pub fn delete_tree(
     prefix: &str,
     delimiter: &str,
 ) -> Result<()> {
-    let pattern = subtree_pattern(prefix, delimiter);
+    let children = descendant_prefix(prefix, delimiter);
     conn.execute(
         "DELETE FROM folders
-         WHERE account_id = ?1 AND (path = ?2 OR path LIKE ?3 ESCAPE '\\')",
-        params![account_id, prefix, pattern],
+         WHERE account_id = ?1 AND (path = ?2 OR instr(path, ?3) = 1)",
+        params![account_id, prefix, children],
     )?;
+    forget_paths(conn, account_id, |path| in_tree(path, prefix, delimiter))
+}
+
+fn forget_paths(conn: &Connection, account_id: i64, deleted: impl Fn(&str) -> bool) -> Result<()> {
     // A role chosen for a deleted folder goes back to the server's
     // suggestion (#252), and a hidden one is forgotten (#253).
     update_chosen_roles(conn, account_id, |chosen| {
-        chosen.retain(|_, path| !in_tree(path, prefix, delimiter));
+        chosen.retain(|_, path| !deleted(path));
     })?;
     update_folder_choices(conn, account_id, |paths| {
-        paths.retain(|path| !in_tree(path, prefix, delimiter));
+        paths.retain(|path| !deleted(path));
+    })?;
+    super::favorite_folders::rename(conn, account_id, |path| {
+        (!deleted(path)).then(|| path.to_owned())
     })
+}
+
+/// The id of the account's folder at `path`.
+pub(super) fn id_at(conn: &Connection, account_id: i64, path: &str) -> Result<Option<i64>> {
+    Ok(conn
+        .prepare_cached("SELECT id FROM folders WHERE account_id = ?1 AND path = ?2")?
+        .query_row(params![account_id, path], |row| row.get(0))
+        .optional()?)
 }
 
 pub fn path_exists(conn: &Connection, account_id: i64, path: &str) -> Result<bool> {
@@ -600,6 +668,15 @@ pub fn get(conn: &Connection, id: i64) -> Result<Option<Folder>> {
          FROM folders WHERE id = ?1",
     )?;
     Ok(stmt.query_row(params![id], from_row).optional()?)
+}
+
+/// Whether the folder is here and, as far as known, on the server too.
+pub fn is_listed(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM folders WHERE id = ?1 AND missing_on_server = 0)",
+        params![id],
+        |row| row.get(0),
+    )?)
 }
 
 /// Give an account's folders the roles its server suggests, and then the
@@ -644,6 +721,20 @@ pub fn apply_chosen_roles(
             params![account_id, role, path],
         )?;
     }
+    note_roles(conn)
+}
+
+/// Notes when folders got the roles they have now, for the cleaning of Trash
+/// and Junk (see [`crate::cleanup`]). A reading of the folder list gives the
+/// server's suggestions back first and then the chosen roles again, so call
+/// this once a transaction has given all of them.
+pub fn note_roles(conn: &Connection) -> Result<()> {
+    conn.prepare_cached(
+        "UPDATE folders SET role_since = CASE noted_role WHEN '' THEN NULL ELSE ?1 END,
+                            noted_role = role
+         WHERE noted_role IS NOT role",
+    )?
+    .execute([now_ms()])?;
     Ok(())
 }
 
@@ -883,6 +974,12 @@ pub fn upsert_jmap(
             )?;
         }
         let name = unique_jmap_name(conn, account_id, name, jmap_id, Some(folder.id))?;
+        // Renamed on the server, so a favorite takes the new name.
+        let favorites = if name == folder.path {
+            Vec::new()
+        } else {
+            super::favorite_folders::of_account(conn, account_id)?
+        };
         conn.execute(
             "UPDATE folders
              SET path=?2, role=?3, selectable=1,
@@ -890,6 +987,7 @@ pub fn upsert_jmap(
              WHERE id=?1",
             params![folder.id, name, role],
         )?;
+        super::favorite_folders::follow(conn, account_id, &favorites)?;
         return Ok(folder.id);
     }
     let name = unique_jmap_name(conn, account_id, name, jmap_id, None)?;
@@ -963,18 +1061,39 @@ fn unique_jmap_name(
     Ok(candidate)
 }
 
+/// Records what a folder's SELECT said; returns whether that changed.
 pub fn set_uid_state(
     conn: &Connection,
     id: i64,
     uidvalidity: Option<i64>,
     uidnext: Option<i64>,
     highestmodseq: Option<i64>,
-) -> Result<()> {
-    conn.execute(
-        "UPDATE folders SET uidvalidity = ?2, uidnext = ?3, highestmodseq = ?4 WHERE id = ?1",
+) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE folders SET uidvalidity = ?2, uidnext = ?3, highestmodseq = ?4
+         WHERE id = ?1
+           AND (uidvalidity IS NOT ?2 OR uidnext IS NOT ?3 OR highestmodseq IS NOT ?4)",
         params![id, uidvalidity, uidnext, highestmodseq],
+    )? != 0)
+}
+
+/// Whether UIDs that the server gave under `uid_validity` name mail of the
+/// folder. One that was never read has no UIDVALIDITY here yet and takes this
+/// one, but nothing else: its first sync still has all to do. A server that
+/// gives none has no UIDs that last (RFC 3501 section 6.3.1).
+pub fn takes_uids_of(conn: &Connection, id: i64, uid_validity: Option<i64>) -> Result<bool> {
+    if uid_validity.is_none() {
+        return Ok(false);
+    }
+    conn.execute(
+        "UPDATE folders SET uidvalidity = ?2 WHERE id = ?1 AND uidvalidity IS NULL",
+        params![id, uid_validity],
     )?;
-    Ok(())
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM folders WHERE id = ?1 AND uidvalidity = ?2)",
+        params![id, uid_validity],
+        |row| row.get(0),
+    )?)
 }
 
 /// Marks the folders of an IMAP account that the server no longer lists,
@@ -982,12 +1101,14 @@ pub fn set_uid_state(
 /// Message-ID with a copy elsewhere on the server, such as under the folder's
 /// new name. Actions queued for it can no longer run, except sending and
 /// filing what was sent, which don't need the folder, and headers that failed
-/// in it can't be fetched again.
+/// in it can't be fetched again. Mail that was still to go there is put back
+/// first (see [`crate::queue::take_back_moves_into`]), and its conversations
+/// are returned.
 pub fn mark_missing_on_server(
     conn: &Connection,
     account_id: i64,
     listed: &HashSet<String>,
-) -> Result<()> {
+) -> Result<Vec<i64>> {
     let mut stmt = conn.prepare(
         "SELECT id, path FROM folders
          WHERE account_id = ?1 AND jmap_id IS NULL AND missing_on_server = 0",
@@ -1002,8 +1123,9 @@ pub fn mark_missing_on_server(
         .map(|(id, _)| id)
         .collect::<Vec<_>>();
     drop(stmt);
+    let mut threads = Vec::new();
     for folder_id in missing {
-        super::actions::end_empty_trash_for_lost_folder(conn, folder_id)?;
+        threads.extend(crate::queue::take_back_moves_into(conn, folder_id)?);
         conn.execute(
             "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2,
                last_error = 'the folder is no longer on the server'
@@ -1025,7 +1147,7 @@ pub fn mark_missing_on_server(
             params![folder_id],
         )?;
     }
-    Ok(())
+    Ok(threads)
 }
 
 pub fn set_last_seen_uid(conn: &Connection, id: i64, uid: i64) -> Result<()> {
@@ -1248,14 +1370,15 @@ fn changes_server_only(
 }
 
 /// The folder's unread messages that are only on the server: the server's
-/// unread count `unseen` less those kept here, the folder's own and those
-/// also filed in it. Unknown until `history_complete`, as mail on its way
+/// unread count `unseen` less those kept here, the folder's own, those also
+/// filed in it and those read only here. Unknown until `history_complete`, as mail on its way
 /// here would count. While an action that changes counts is on its way to
 /// the server, the two sides disagree about it, so the last value stays:
 /// mail read here and there alike leaves the difference as it was.
 fn server_only_unseen_sql(unseen: &str, history_complete: &str) -> String {
-    // Two counts, each on an index of the folder's own mail: one over every
-    // unread message of the account would be read again for each folder.
+    // The first two are each on an index of the folder's own mail: one over
+    // every unread message of the account would be read again for each folder.
+    // CROSS JOIN has the last one begin with the few read only here.
     format!(
         "CASE WHEN NOT ({history_complete}) THEN NULL
               WHEN {} THEN server_only_unseen
@@ -1266,7 +1389,10 @@ fn server_only_unseen_sql(unseen: &str, history_complete: &str) -> String {
                 - (SELECT COUNT(*) FROM message_folders mf
                    JOIN messages m ON m.id = mf.message_id
                    WHERE mf.folder_id = folders.id AND m.folder_id <> folders.id
-                     AND m.is_read = 0 AND m.is_draft = 0)) END",
+                     AND m.is_read = 0 AND m.is_draft = 0)
+                - (SELECT COUNT(*) FROM read_only_here r
+                   CROSS JOIN messages m ON m.id = r.message_id
+                   WHERE m.folder_id = folders.id AND m.is_read = 1 AND m.is_draft = 0)) END",
         super::actions::counts_settling_sql("folders.account_id")
     )
 }
@@ -1326,6 +1452,70 @@ pub fn recently_moved_to(conn: &Connection, limit: usize) -> Result<Vec<i64>> {
 mod tests {
     use super::*;
     use crate::db::testutil;
+
+    /// A folder takes a UIDVALIDITY only while it has none, as one that was
+    /// never read or that the server didn't have for a while.
+    #[test]
+    fn a_folder_without_a_uidvalidity_takes_one() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute(
+            "INSERT INTO folders (id, account_id, path) VALUES (2, 1, 'Projects')",
+            [],
+        )
+        .unwrap();
+        let stored = || get(&conn, 2).unwrap().unwrap().uidvalidity;
+
+        assert!(!takes_uids_of(&conn, 2, None).unwrap());
+        assert_eq!(stored(), None);
+        assert!(takes_uids_of(&conn, 2, Some(7)).unwrap());
+        assert!(!takes_uids_of(&conn, 2, Some(8)).unwrap());
+        assert!(!takes_uids_of(&conn, 2, None).unwrap());
+        assert_eq!(stored(), Some(7));
+        assert_eq!(get(&conn, 1).unwrap().unwrap().uidvalidity, None);
+
+        mark_missing_on_server(&conn, 1, &HashSet::from(["INBOX".to_owned()])).unwrap();
+        assert!(takes_uids_of(&conn, 2, Some(8)).unwrap());
+        assert_eq!(stored(), Some(8));
+        assert!(!takes_uids_of(&conn, 3, Some(8)).unwrap());
+    }
+
+    #[test]
+    fn folders_are_walked_by_their_parent_after_a_first_sync() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let add = |count: i64| {
+            conn.execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                 INSERT INTO folders (account_id, path, parent_id, delimiter)
+                 SELECT 1, ?1 || '/' || i, (SELECT MIN(id) FROM folders), '/' FROM n",
+                [count],
+            )
+            .unwrap();
+        };
+        // The folders come first, and the statistics with them.
+        add(8);
+        conn.execute_batch("PRAGMA optimize=0x10002;").unwrap();
+        add(200);
+        for sql in [own_sql(), ids_with_role_sql(&[roles::TRASH, roles::SPAM])] {
+            let sql = sql.trim_start_matches('(').trim_end_matches(')').to_owned();
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let plan: Vec<String> = stmt
+                .query_map([], |row| row.get("detail"))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            let step = plan
+                .iter()
+                .position(|step| step == "RECURSIVE STEP")
+                .unwrap();
+            assert_eq!(
+                plan[step + 2],
+                "SEARCH f USING INDEX idx_folders_parent (account_id=? AND parent_id=?)",
+                "{plan:?}"
+            );
+        }
+    }
 
     #[test]
     fn folder_listing_exposes_only_the_active_transport_projection() {
@@ -1508,6 +1698,45 @@ mod tests {
         assert!(get(&conn, 1).unwrap().unwrap().jmap_id.is_none());
     }
 
+    /// Each kind of account separates the names in a path its own way, and a
+    /// name can hold what another kind separates them with.
+    #[test]
+    fn a_path_has_the_names_of_its_folders() {
+        let gmail = "mail_protocol = 'gmail', provider = 'gmail'";
+        let jmap = "mail_protocol = 'jmap'";
+        let exchange = "mail_protocol = 'exchange', ews_url = 'https://test.dev/ews'";
+        let graph = "mail_protocol = 'graph', provider = 'microsoft', auth_kind = 'oauth2'";
+        let imap = "mail_protocol = 'imap'";
+        for (account, delimiter, path, expected) in [
+            (imap, ".", "Projects.Clients", "Projects|Clients"),
+            (imap, ".", "Projects.In/Out", "Projects|In/Out"),
+            (imap, "/", "Projects/v1.2", "Projects|v1.2"),
+            (imap, ".", "INBOX.Projects", "INBOX|Projects"),
+            (imap, ".", "Projects.Entw&APw-rfe", "Projects|Entwürfe"),
+            // The server says that its folders hold no others.
+            (imap, "", "Projects.Clients", "Projects.Clients"),
+            (gmail, "/", "Projects/Clients", "Projects|Clients"),
+            (jmap, "", "Projects / In/Out", "Projects|In/Out"),
+            (exchange, " / ", "Projects / In/Out", "Projects|In/Out"),
+            (graph, " / ", "Projects / In/Out", "Projects|In/Out"),
+        ] {
+            let conn = testutil::conn();
+            testutil::seed_account(&conn);
+            conn.execute(&format!("UPDATE accounts SET {account}"), [])
+                .unwrap();
+            let id = if account == jmap {
+                upsert_jmap(&conn, 1, "m1", path, None)
+            } else {
+                let delimiter = Some(delimiter).filter(|delimiter| !delimiter.is_empty());
+                upsert(&conn, 1, path, delimiter, None)
+            }
+            .unwrap();
+            let listed = list_info(&conn, Some(1)).unwrap();
+            let folder = listed.iter().find(|folder| folder.id == id).unwrap();
+            assert_eq!(folder.names().join("|"), expected, "{account} {path}");
+        }
+    }
+
     #[test]
     fn hierarchy_containers_are_listed_but_not_role_destinations() {
         let conn = testutil::conn();
@@ -1620,6 +1849,52 @@ mod tests {
                 .display_name,
             "A&-B"
         );
+    }
+
+    #[test]
+    fn only_a_literal_folder_path_and_its_own_children_change() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let add = |path| upsert(&conn, 1, path, Some(" / "), None).unwrap();
+        let parent = add("Work");
+        let child = add("Work / Receipts");
+        let sibling = add("work / Receipts");
+        let note = add("Notes / Work / Receipts");
+
+        rename_tree(&conn, 1, "Work", "Travel_%", " / ").unwrap();
+        assert_eq!(get(&conn, parent).unwrap().unwrap().path, "Travel_%");
+        assert_eq!(
+            get(&conn, child).unwrap().unwrap().path,
+            "Travel_% / Receipts"
+        );
+        assert_eq!(
+            get(&conn, sibling).unwrap().unwrap().path,
+            "work / Receipts"
+        );
+
+        let similar = add("TravelXY / Receipts");
+        let other_case = add("travel_% / Receipts");
+        delete_tree(&conn, 1, "Travel_%", " / ").unwrap();
+        for gone in [parent, child] {
+            assert!(get(&conn, gone).unwrap().is_none());
+        }
+        for kept in [sibling, note, similar, other_case] {
+            assert!(get(&conn, kept).unwrap().is_some());
+        }
+    }
+
+    #[test]
+    fn without_a_delimiter_a_folder_has_no_children() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let parent = upsert(&conn, 1, "Trips", None, None).unwrap();
+        let other = upsert(&conn, 1, "Trips/2026", None, None).unwrap();
+        let folder = get(&conn, parent).unwrap().unwrap();
+        let delimiter = crate::folder_path_delimiter(MailProtocol::Imap, &folder);
+        assert!(descendant_prefix(&folder.path, &delimiter).is_none());
+        delete_tree(&conn, 1, &folder.path, &delimiter).unwrap();
+        assert!(get(&conn, parent).unwrap().is_none());
+        assert!(get(&conn, other).unwrap().is_some());
     }
 
     #[test]

@@ -44,6 +44,10 @@ const FONT_EMBOLDEN_ENABLED: bool = cfg!(any(
     all(feature = "apple-font-embolden", target_os = "ios"),
 ));
 
+/// Apple's systems draw outlines as designed. The bytecode in fonts such as
+/// Arial is meant for ClearType and leaves steps in their curves.
+const FONT_HINTING_ENABLED: bool = !FONT_EMBOLDEN_ENABLED && !cfg!(target_vendor = "apple");
+
 /// The default color for text selection highlights
 const SELECTION_COLOR: Color = Color::from_rgb8(180, 213, 255);
 /// Blink's colours for find-in-page matches, and for the current one

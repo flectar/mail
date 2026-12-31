@@ -16,7 +16,8 @@ export component TextLinkFace inherits Rectangle {
     in property <length> press-y;
     in property <bool> focus-visible;
 
-    // The size that shows the whole link.
+    // The width that shows the whole link on one line, and the height it needs
+    // at the width it has.
     public pure function content-width() -> length { content.preferred-width }
     public pure function content-height() -> length { content.preferred-height }
     // How far in the link the words start.
@@ -35,6 +36,7 @@ export component TextLinkFace inherits Rectangle {
             color: root.pressed ? AppTheme.accent-pressed : AppTheme.accent;
             font-size: TypeScale.caption;
             font-weight: 400;
+            wrap: word-wrap;
             vertical-alignment: center;
             accessible-role: none;
         }

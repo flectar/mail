@@ -40,6 +40,9 @@ pub(super) struct Ways {
     pub(super) uid_validity: u32,
     /// It says which UIDs moved and copied messages got (COPYUID).
     pub(super) tells_uids: bool,
+    /// Its search looks at the headers of its mail. Without, it finds nothing
+    /// there.
+    pub(super) searches_headers: bool,
     /// The characters it takes in a command.
     pub(super) longest_command: usize,
     /// Its answer to commands that start this way.
@@ -69,6 +72,7 @@ impl Default for Ways {
             permanent: None,
             uid_validity: 7,
             tells_uids: false,
+            searches_headers: true,
             longest_command: usize::MAX,
             answers: Vec::new(),
             moves_at_once: usize::MAX,
@@ -122,6 +126,10 @@ impl Server {
         Self { port, state, task }
     }
 
+    pub(super) fn port(&self) -> u16 {
+        self.port
+    }
+
     pub(super) async fn connect(&self) -> Session {
         imap::connect_with_settings(
             "127.0.0.1",
@@ -156,6 +164,14 @@ impl Server {
     /// Changes how the server does things from now on.
     pub(super) fn now(&self, change: impl FnOnce(&mut Ways)) {
         change(&mut self.state().ways);
+    }
+
+    /// Returns once a command that starts this way came.
+    pub(super) async fn got(&self, start: &str) {
+        let came = |command: &String| command.starts_with(start);
+        while !self.state().commands.iter().any(came) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
     }
 
     /// The commands on mail since the last call: all but those that only look
@@ -275,7 +291,16 @@ fn respond(
         }
         mailboxes.insert(name.into(), (1, Vec::new()));
         String::new()
-    } else if command.starts_with("SUBSCRIBE ") {
+    } else if let Some(name) = command.strip_prefix("DELETE ") {
+        // Its mail goes with it (RFC 9051 section 6.3.5).
+        if mailboxes.remove(name.trim_matches('"')).is_none() {
+            return refuse("[NONEXISTENT] Unknown Mailbox");
+        }
+        String::new()
+    } else if ["SUBSCRIBE ", "UNSUBSCRIBE ", "LOGOUT"]
+        .iter()
+        .any(|start| command.starts_with(start))
+    {
         String::new()
     } else if let Some(name) = command.strip_prefix("SELECT ") {
         let name = name.trim_matches('"');
@@ -306,8 +331,16 @@ fn respond(
     } else if let Some(criteria) = command.strip_prefix("UID SEARCH ") {
         let set = match criteria.split_once(' ') {
             Some(("UID", set)) => set,
+            Some(("HEADER", _)) if !ways.searches_headers => return Ok("* SEARCH\r\n".into()),
             Some(("HEADER", _)) => "1:*",
             _ if criteria == "ALL" => "1:*",
+            // The messages from this one on, by their numbers.
+            _ if criteria.ends_with(":*") => {
+                let first: usize = criteria.trim_end_matches(":*").parse().unwrap();
+                let from = mailboxes[selected.as_str()].1[first - 1..].iter();
+                let uids = from.map(|message| format!(" {}", message.uid));
+                return Ok(format!("* SEARCH{}\r\n", uids.collect::<String>()));
+            }
             _ => panic!("unexpected search: {criteria}"),
         };
         let uids = named(set, &mailboxes[selected.as_str()].1).into_iter();

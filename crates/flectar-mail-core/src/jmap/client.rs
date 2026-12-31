@@ -250,15 +250,32 @@ impl ConnectedClient {
     }
 
     pub async fn mailbox_destroy(&self, id: &str, delete_emails: bool) -> jmap_client::Result<()> {
+        self.mailbox_destroy_if(id, delete_emails, None)
+            .await
+            .map(|_| ())
+    }
+
+    pub(crate) async fn mailbox_destroy_if(
+        &self,
+        id: &str,
+        delete_emails: bool,
+        state: Option<&str>,
+    ) -> jmap_client::Result<String> {
         let mut request = self.request();
-        request
-            .set_mailbox()
-            .destroy([id])
+        let set = request.set_mailbox();
+        if let Some(state) = state {
+            set.if_in_state(state);
+        }
+        set.destroy([id])
             .arguments()
             .on_destroy_remove_emails(delete_emails);
-        self.send_single::<MailboxSetResponse>(request)
-            .await?
-            .destroyed(id)
+        let mut response = self.send_single::<MailboxSetResponse>(request).await?;
+        response.destroyed(id)?;
+        let next = response.take_new_state();
+        if state.is_some() && next.is_empty() {
+            return Err(jmap_client::Error::Internal("missing mailbox state".into()));
+        }
+        Ok(next)
     }
 
     /// Sends a request of one method call and returns its response, the
@@ -273,6 +290,16 @@ impl ConnectedClient {
         &self,
         request: Request<'_>,
     ) -> jmap_client::Result<T> {
+        Ok(self.send_with_more(request).await?.0)
+    }
+
+    /// [`Self::send_single`] for a request whose first call matters more than
+    /// those after it. Returns the later answers as they came: one that is an
+    /// error, or that can't be read, takes nothing from the first.
+    pub(super) async fn send_with_more<T: DeserializeOwned>(
+        &self,
+        request: Request<'_>,
+    ) -> jmap_client::Result<(T, Vec<Box<RawValue>>)> {
         let api_url = self.client.session().api_url().to_owned();
         let response = self
             .http
@@ -290,13 +317,14 @@ impl ConnectedClient {
         if response.session_state() != self.client.session().state() {
             self.session_changed.store(true, Ordering::Relaxed);
         }
-        let answer = response
-            .unwrap_method_responses()
-            .into_iter()
+        let mut answers = response.unwrap_method_responses().into_iter();
+        let answer = answers
             .next()
             .ok_or_else(|| jmap_client::Error::Internal("Server returned no results".into()))?;
         match serde_json::from_str::<SingleMethodResponse<T>>(answer.get())? {
-            SingleMethodResponse::Ok((_, response, _)) => Ok(response),
+            SingleMethodResponse::Ok((_, response, _)) => {
+                Ok((response, answers.map(ToOwned::to_owned).collect()))
+            }
             SingleMethodResponse::Error((_, error, _)) => Err(error.into()),
         }
     }
@@ -1219,6 +1247,13 @@ async fn resolve_session_url(
             let host = current.host_str().unwrap_or_default();
             CoreError::Network(discovery_failure(host, &transport_failure(error)))
         })?;
+        // jmap-client, which asks here next, doesn't pass on how long. A 429
+        // is for whoever asks without signing in, which servers count apart.
+        let response = if response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+            asked_to_wait(response).map_err(map_error)?
+        } else {
+            response
+        };
         if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
             return Ok(current);
         }
@@ -1474,6 +1509,22 @@ pub fn map_error(error: jmap_client::Error) -> CoreError {
         jmap_client::Error::Problem(_) => CoreError::Jmap(shown(&error)),
         _ if is_refusal(&error) => CoreError::JmapRefused(error.to_string()),
         _ => CoreError::Jmap(error.to_string()),
+    }
+}
+
+/// Whether the server couldn't be reached or dropped the connection, or the
+/// proxy in front of it said so (RFC 9110 sections 15.6.3 to 15.6.5). A 503
+/// that names how long to wait isn't here, see [`asked_to_wait`].
+pub(crate) fn is_unreached(error: &CoreError) -> bool {
+    match error {
+        CoreError::Network(_) => true,
+        CoreError::Jmap(message) => {
+            crate::queue::is_connection_failure(message)
+                || ["502", "503", "504"]
+                    .iter()
+                    .any(|status| message.starts_with(&format!("Server failed: {status} ")))
+        }
+        _ => error.never_connected(),
     }
 }
 
@@ -2291,6 +2342,42 @@ pub(crate) mod tests {
             "{error}"
         );
         assert!(!error.contains("/me"), "{error}");
+    }
+
+    /// A server counts requests without a sign-in apart from the others, so a
+    /// limit on those says nothing of the account's.
+    #[tokio::test]
+    async fn a_limit_on_the_discovery_leaves_the_sign_in_to_try() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let body = session_body(&origin, true);
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let request = read_request_head(&mut stream).await.to_lowercase();
+                let (status, body) = if request.contains("authorization: ") {
+                    ("200 OK", body.as_str())
+                } else {
+                    ("429 Too Many Requests\r\nRetry-After: 600", "")
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let connected = connect_with(
+            "me@example.test",
+            "me@example.test",
+            "app-password",
+            &origin,
+            None,
+        )
+        .await
+        .unwrap();
+        server.abort();
+        assert_eq!(connected.account_id, "mail-account");
     }
 
     /// The queue takes "connect", "closed" and "broken" in a text for a lost

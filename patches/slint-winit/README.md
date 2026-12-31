@@ -448,6 +448,14 @@ ends it, and that is no edit. The deletion isn't done once the field, its text
 or its selection changed. On Wayland winit 0.30 doesn't pass deletions on. Its
 tests are `tests/surrounding_deletion.rs`.
 
+`0030-scroll-as-far-as-other-apps-with-a-touchpad.patch` is for a touchpad under
+Wayland, which arrives in pixels and scrolled one to one. The content now goes
+2.5 pixels for each, as in
+[GTK 4](https://gitlab.gnome.org/GNOME/gtk/-/blob/main/gtk/gtkscrolledwindow.c).
+On KDE it goes as far as in Qt and Kirigami, where ten pixels are a step of the
+wheel with lines of 20 pixels, so 6 pixels with the usual three lines. The
+core's patch 0032 has the glide that follows.
+
 `0031-accessibility-tree-of-a-moving-window.patch` leaves at least 150 ms
 between two updates of the tree. The first change after a pause is sent at once.
 So are a change of focus, coming back to the window, and what changes in the
@@ -462,6 +470,18 @@ again there if Slint has no pace of its own by then.
 has yet. The number of a part that is gone, such as a row scrolled away, isn't
 given to the next new one, so a screen reader that still holds the old row
 doesn't reach another one.
+
+`0033-tell-when-a-touchpad-scrolled.patch` gives the core's glide after a swipe
+on a touchpad the times of the swipe, which winit's patch 0017 takes from
+Wayland, and tells it whether to glide as on KDE. Only events with a time are
+from a touchpad. The parts of a step that some compositors send for a wheel have
+none and go one to one, as before.
+
+`0034-no-raw-mouse-and-keyboard-reports.patch` tells winit that nobody reads raw
+reports of the mouse and the keyboard. Slint only passes them on to a custom
+application handler, which can still ask for them. They woke the application for
+every move of the mouse while its window had the focus, on Windows too, and on
+X11 also in the tray. winit's patch 0019 goes with it.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
@@ -543,8 +563,13 @@ Patch 0024 stays until a Slint release takes the space key's text, and its test,
 KDE's setting. Patch 0026 stays until one reads both settings. With winit 0.31
 the number of lines on Windows would count twice. Its tests are
 `tests/wheel_step.rs` and one in `tests/kde_settings.rs`. Patch 0029 stays until
-a Slint release replaces the text in one edit. Patch 0031 stays until
-a Slint release no longer builds the tree in every frame. Its tests in
-`tests/accesskit_pace.rs` use the patched module directly.
-Patch 0032 goes with the first Slint release that has #14852.
+a Slint release replaces the text in one edit. Patch 0030 stays
+until a Slint release scrolls as far as GTK and Qt with a touchpad. Its test is
+in `tests/wheel_step.rs` too. Patch 0031 stays until a Slint release no longer
+builds the tree in every frame. Its tests in `tests/accesskit_pace.rs` use the
+patched module directly. Patch 0032 goes with the first Slint release that has
+#14852. Of patch 0033 the times go once a release has
+[slint#15678](https://github.com/slint-ui/slint/pull/15678) and its winit
+backend passes them, and the kind of glide goes with the core's 0032.
+Patch 0034 stays until a Slint release turns these reports off.
 Remove the vendored crate when none is left.

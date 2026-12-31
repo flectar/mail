@@ -29,6 +29,8 @@ if [[ "${FLECTAR_SKIP_BUILD:-0}" == "1" ]]; then
     exit 1
   fi
 else
+  # Direct calls to the app's own functions, see scripts/build-appimage.sh.
+  export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C relro-level=partial -C link-arg=-Wl,-z,relro,-z,now"
   # Packed relative relocations, as in CI (.github/workflows/native-platforms.yml).
   cargo rustc "${build_args[@]}" -- -C link-arg=-Wl,-z,pack-relative-relocs -C linker="$project_dir/scripts/link-in-order.py"
 fi
@@ -64,8 +66,10 @@ sed \
   "$project_dir/resources/rpm/flectar-mail.spec.in" > "$top_dir/SPECS/flectar-mail.spec"
 
 # Label the package with the executable's architecture, not the build machine's.
+# xz makes a smaller package than Fedora's zstd.
 rpmbuild -bb \
   --target "$machine" \
+  --define "_binary_payload w9.xzdio" \
   --define "_topdir $top_dir" \
   "$top_dir/SPECS/flectar-mail.spec"
 

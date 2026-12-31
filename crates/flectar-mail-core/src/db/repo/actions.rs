@@ -1,4 +1,4 @@
-use crate::error::Result;
+use crate::error::{CoreError, Result};
 use crate::models::now_ms;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::collections::{HashMap, HashSet};
@@ -50,9 +50,15 @@ const JMAP_ACCOUNTS: &str = "(SELECT id FROM accounts WHERE mail_protocol = 'jma
 /// SQL for the accounts whose folders are labels.
 const GMAIL_ACCOUNTS: &str = "(SELECT id FROM accounts WHERE mail_protocol = 'gmail')";
 
+/// SQL for the accounts whose folders and their mail are on this device alone.
+const DEVICE_ACCOUNTS: &str = "(SELECT id FROM accounts WHERE mail_protocol IN ('pop3', 'local'))";
+
 /// What an Undo doesn't find when its message isn't where the change had put
 /// it any more.
 pub const MOVED_ON: &str = "the message to move back";
+
+/// What a move doesn't find when the folder it goes to was deleted.
+pub const FOLDER_GONE: &str = "the folder to move to";
 
 /// SQL for the accounts whose sends go out beside the changes to their mail,
 /// and whose server keeps a draft as a message of its own.
@@ -74,19 +80,85 @@ pub const TRASH_GREW: &str =
 /// message left Trash here before Trash was emptied. Only moves `mv` that
 /// meet the SQL condition `moves` count.
 ///
+/// A move out of Trash that failed while a later one of the same message
+/// waited isn't taken back here, so the message is still in Trash there until
+/// that one is settled (see [`failed_move_before`]).
+///
 /// JMAP deletes message by message, so there Empty Trash leaves such mail
 /// alone instead (see [`filed_since`]).
 fn leaving_trash_sql(account: &str, moves: &str) -> String {
     format!(
         "({account} NOT IN {JMAP_ACCOUNTS} AND (
           EXISTS (SELECT 1 FROM pending_actions mv
-                  JOIN folders f ON f.id = json_extract(mv.payload, '$.srcFolderId')
+                  JOIN pending_actions leaving ON leaving.id = mv.id
+                    OR (leaving.message_id = mv.message_id AND leaving.id < mv.id
+                        AND leaving.state = 'failed')
+                  JOIN folders f ON f.id = json_extract(leaving.payload, '$.srcFolderId')
                   WHERE mv.account_id = {account} AND {moves}
                     AND mv.kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')
+                    AND leaving.kind
+                      IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')
                     AND f.role = 'trash')
           OR EXISTS (SELECT 1 FROM mail_transfers t JOIN messages m ON m.id = t.source_message_id
                      WHERE t.source_account_id = {account} AND {COPYING_FROM_TRASH})))"
     )
+}
+
+/// Whether mail is still on its way out of the folders `tree` of an account, to
+/// another folder or another account. The server has it in there until then,
+/// and deletes it for good with the folder, though it left the folder here.
+/// Gmail only takes the label off, but the move names that label and would
+/// fail without it.
+///
+/// A move that failed while a later one of the same message waited isn't taken
+/// back here, so the server still has the mail where that move was to take it
+/// from. It counts until the later one is settled.
+///
+/// A move from one of the folders to another doesn't count, as that mail goes
+/// with them either way. Nor does one of mail that is only on this device,
+/// which is in its new folder already. A copy counts as the server makes it
+/// from the mail in the folder, and a transfer until its copy is in the other
+/// account.
+pub fn mail_is_leaving(conn: &Connection, account_id: i64, tree: &HashSet<i64>) -> Result<bool> {
+    let mut changes = conn.prepare(&format!(
+        "SELECT kind, message_id, payload FROM pending_actions
+         WHERE account_id = ?1 AND state IN ('pending', 'inflight', 'failed') AND {FILES_MAIL}
+           AND account_id NOT IN {DEVICE_ACCOUNTS}
+           AND (state != 'failed' OR (kind != 'copy' AND EXISTS (
+                 SELECT 1 FROM pending_actions later
+                 WHERE later.message_id = pending_actions.message_id
+                   AND later.id > pending_actions.id
+                   AND later.state IN ('pending', 'inflight')
+                   AND later.{FILES_MAIL} AND later.kind != 'copy')))"
+    ))?;
+    let mut changes = changes.query(params![account_id])?;
+    while let Some(change) = changes.next()? {
+        let payload = parse_json_column(&change.get::<_, String>(2)?, 2)?;
+        let [mut from, to] = move_sides(&payload);
+        // A copy names only where it goes.
+        if change.get::<_, String>(0)? == "copy"
+            && let Some(message_id) = change.get(1)?
+        {
+            let filed = super::messages::filed_in(conn, message_id)?;
+            from = filed.into_iter().map(|(id, _)| id).collect();
+        }
+        if from.iter().any(|id| tree.contains(id) && !to.contains(id)) && !to.is_subset(tree) {
+            return Ok(true);
+        }
+    }
+    let mut transfers = conn.prepare(
+        "SELECT t.source_message_id FROM mail_transfers t
+         WHERE t.source_account_id = ?1 AND t.stage IN ('fetch', 'upload')
+           AND t.source_message_id IS NOT NULL",
+    )?;
+    let mut transfers = transfers.query(params![account_id])?;
+    while let Some(transfer) = transfers.next()? {
+        let filed = super::messages::filed_in(conn, transfer.get(0)?)?;
+        if filed.iter().any(|(id, _)| tree.contains(id)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// SQL over `pending_actions` of `account` (an SQL expression): the action
@@ -668,7 +740,8 @@ pub fn last_scheduled_went_out(conn: &Connection, thread_id: i64) -> Result<bool
     })
 }
 
-/// Stop the draft's waiting or failed send. Returns the action it stopped.
+/// Stop the draft's waiting or failed send, and save the draft on the server
+/// ([`save_again`]). Returns the action it stopped.
 /// One its mail server took went out, and stays (see [`SEND_TAKEN`]).
 pub fn cancel_draft_send(conn: &Connection, draft_id: i64, now_ms: i64) -> Result<Option<i64>> {
     let action: Option<i64> = conn
@@ -688,6 +761,7 @@ pub fn cancel_draft_send(conn: &Connection, draft_id: i64, now_ms: i64) -> Resul
             "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2 WHERE id = ?1",
             params![action, now_ms],
         )?;
+        save_again(conn, draft_id)?;
     }
     Ok(action)
 }
@@ -839,26 +913,17 @@ pub fn get(conn: &Connection, id: i64) -> Result<Option<PendingAction>> {
 }
 
 /// End an action or put it in another state. When a move out of Trash fails
-/// for good, the Empty Trash waiting for it fails with it.
+/// for good, or the last of several in a row that began there, the Empty Trash
+/// waiting for it fails with it.
 pub fn set_state(conn: &Connection, id: i64, state: &str, error: Option<&str>) -> Result<()> {
     if state == "failed" {
-        // Asked in two steps, as the calendar store has no folders.
-        let moved: Option<(i64, Option<i64>)> = conn
-            .query_row(
-                "SELECT account_id, json_extract(payload, '$.srcFolderId') FROM pending_actions
-                 WHERE id = ?1
-                   AND kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')",
-                params![id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        if let Some((account_id, Some(source))) = moved
-            && super::folders::get(conn, source)?
-                .is_some_and(|folder| folder.role.as_deref() == Some(crate::models::roles::TRASH))
-            && super::accounts::protocol(conn, account_id)?
-                != Some(crate::models::MailProtocol::Jmap)
+        // Asked by kind first, as the calendar store has no folders.
+        if let Some(moved) = get(conn, id)?
+            && files_mail(&moved.kind)
+            && moved.kind != "copy"
+            && began_in_trash(conn, &moved)?
         {
-            fail_empty_trash(conn, account_id, error)?;
+            fail_empty_trash(conn, moved.account_id, error)?;
         }
     }
     conn.execute(
@@ -909,27 +974,100 @@ pub fn end_empty_trash_for_arrival(
     Ok(ids)
 }
 
-/// The folder `folder_id` is gone from the server, and the moves into it that
-/// wait are about to be cancelled. Mail they were to take out of Trash is still
-/// there on the server, so an Empty Trash that waited for them ends too.
-pub fn end_empty_trash_for_lost_folder(conn: &Connection, folder_id: i64) -> Result<()> {
-    let account_id: Option<i64> = conn
-        .query_row(
-            "SELECT pa.account_id FROM pending_actions pa
-             JOIN messages m ON m.id = pa.message_id
-             JOIN folders f ON f.id = json_extract(pa.payload, '$.srcFolderId')
-             WHERE m.folder_id = ?1 AND pa.state IN ('pending', 'inflight')
+/// The messages that waiting moves are to put into the folder `folder_id`.
+pub fn messages_moving_into(conn: &Connection, folder_id: i64) -> Result<Vec<i64>> {
+    Ok(conn
+        .prepare(
+            "SELECT DISTINCT pa.message_id FROM pending_actions pa
+             JOIN folders f ON f.id = ?1 AND f.account_id = pa.account_id
+             WHERE pa.message_id IS NOT NULL AND pa.state IN ('pending', 'inflight')
                AND pa.kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')
-               AND f.role = 'trash'
-             LIMIT 1",
-            params![folder_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if let Some(account_id) = account_id {
-        end_empty_trash_for_arrival(conn, account_id, None)?;
-    }
+               AND json_extract(pa.payload, '$.targetFolderId') = ?1",
+        )?
+        .query_map(params![folder_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Cancel what waits to file `message_id`, up to the move `last`, as the
+/// folder that one names is no longer on the server.
+pub fn cancel_for_lost_folder(conn: &Connection, message_id: i64, last: i64) -> Result<()> {
+    conn.execute(
+        &format!(
+            "UPDATE pending_actions SET state = 'cancelled', finished_at = ?3,
+               last_error = 'the folder is no longer on the server'
+             WHERE message_id = ?1 AND id <= ?2 AND state IN ('pending', 'inflight')
+               AND {FILES_MAIL}"
+        ),
+        params![message_id, last, now_ms()],
+    )?;
     Ok(())
+}
+
+/// The folder `gone` was deleted, so the moves that wait to put mail there end
+/// as soon as they can. They forget the folder, as a new one can get its id.
+pub fn forget_target(conn: &Connection, gone: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions
+         SET payload = json_remove(payload, '$.targetFolderId'), not_before = NULL
+         WHERE state IN ('pending', 'inflight')
+           AND kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')
+           AND json_extract(payload, '$.targetFolderId') = ?1",
+        params![gone],
+    )?;
+    Ok(())
+}
+
+/// Whether another move waits to take the message of `moved` on to a folder
+/// that is there.
+pub fn is_moved_on(conn: &Connection, moved: &PendingAction) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS(
+               SELECT 1 FROM pending_actions pa
+               JOIN folders f ON f.id = json_extract(pa.payload, '$.targetFolderId')
+               WHERE pa.message_id = ?1 AND pa.id > ?2 AND pa.state IN ('pending', 'inflight')
+                 AND pa.kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move'))",
+        )?
+        .query_row(params![moved.message_id, moved.id], |row| row.get(0))?)
+}
+
+/// Have the waiting move `id` take its message from `folder_id`, where it is
+/// `uid` if that is known.
+pub fn take_from(conn: &Connection, id: i64, folder_id: i64, uid: Option<i64>) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions
+         SET payload = json_set(payload, '$.srcFolderId', ?2, '$.srcUid', ?3) WHERE id = ?1",
+        params![id, folder_id, uid],
+    )?;
+    Ok(())
+}
+
+/// Whether `moved` takes its message out of Trash, or the first of the moves
+/// before it does that failed while the next one waited. Empty Trash leaves
+/// such mail alone on JMAP.
+pub fn began_in_trash(conn: &Connection, moved: &PendingAction) -> Result<bool> {
+    if super::accounts::protocol(conn, moved.account_id)? == Some(crate::models::MailProtocol::Jmap)
+    {
+        return Ok(false);
+    }
+    let mut later = moved.id;
+    let mut source = moved.payload["srcFolderId"].as_i64();
+    while let Some(folder_id) = source {
+        if super::folders::get(conn, folder_id)?
+            .is_some_and(|folder| folder.role.as_deref() == Some(crate::models::roles::TRASH))
+        {
+            return Ok(true);
+        }
+        let before = match moved.message_id {
+            Some(message_id) => failed_move_before(conn, message_id, later, folder_id)?,
+            None => None,
+        };
+        source = before.and_then(|(earlier, payload)| {
+            later = earlier;
+            payload["srcFolderId"].as_i64()
+        });
+    }
+    Ok(false)
 }
 
 /// The account in whose Trash the waiting action `id` puts mail, if it does.
@@ -984,6 +1122,27 @@ pub fn fail_uncertain(conn: &Connection, id: i64, error: &str) -> Result<()> {
         params![id],
     )?;
     set_state(conn, id, "failed", Some(error))
+}
+
+/// Note that the server refused everyone the send `id` goes to. No device sends
+/// it again by itself.
+pub fn note_refused_to_all(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions
+         SET payload = json_set(payload, '$.refusedToAll', json('true'))
+         WHERE id = ?1",
+        params![id],
+    )?;
+    Ok(())
+}
+
+/// Whether the server refused everyone the send `id` goes to.
+pub fn refused_to_all(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT json_extract(payload, '$.refusedToAll') IS 1 FROM pending_actions WHERE id = ?1",
+        params![id],
+        |row| row.get(0),
+    )?)
 }
 
 /// Note that a try of the send `id` ended without an answer, though the server
@@ -1077,9 +1236,17 @@ pub fn draft_may_be_out(conn: &Connection, draft_id: i64) -> Result<bool> {
         .unwrap_or_default())
 }
 
+/// Write the payload of an action, but for what it says of the conversation
+/// that its send archives. That changes while the send is under way (see
+/// [`crate::answered_archive`]).
 pub fn set_payload(conn: &Connection, id: i64, payload: &serde_json::Value) -> Result<()> {
     conn.execute(
-        "UPDATE pending_actions SET payload=?2 WHERE id=?1",
+        "UPDATE pending_actions
+         SET payload = CASE WHEN NOT json_valid(payload) THEN ?2
+                            WHEN json_extract(payload, '$.archive') IS NULL THEN ?2
+                            ELSE json_set(?2, '$.archive', json(json_extract(payload, '$.archive')))
+                       END
+         WHERE id=?1",
         params![id, serde_json::to_string(payload)?],
     )?;
     Ok(())
@@ -1184,7 +1351,8 @@ pub fn claim(conn: &Connection, id: i64) -> Result<Option<Vec<i64>>> {
 /// Have a send that waits or failed go out at `not_before`, as `payload` says
 /// now. A version of its draft that an earlier try may have left on a JMAP
 /// server stays noted (see [`super::draft_versions`]), and so does what an
-/// earlier try sent (see [`super::sent_drafts`]).
+/// earlier try sent (see [`super::sent_drafts`]) and that a save made the draft
+/// anew (see [`note_made_anew`]).
 pub fn queue_send_again(
     conn: &Connection,
     id: i64,
@@ -1195,6 +1363,23 @@ pub fn queue_send_again(
     if let Some(sent) = super::sent_drafts::kept(conn, id)? {
         payload["sent"] = sent;
     }
+    let made_anew: Option<String> = conn.query_row(
+        "SELECT json_extract(payload, '$.madeAnew') FROM pending_actions WHERE id = ?1",
+        params![id],
+        |row| row.get(0),
+    )?;
+    if let Some(made_anew) = made_anew {
+        payload["madeAnew"] = made_anew.into();
+    }
+    // One that failed before the server got the text: another app may have
+    // changed the draft there since (see [`sends_beside`]).
+    conn.execute(
+        "UPDATE pending_actions SET payload = json_set(payload, '$.beside', json('true'))
+         WHERE kind = 'save_draft' AND state = 'cancelled'
+           AND message_id = (SELECT message_id FROM pending_actions
+                             WHERE id = ?1 AND state = 'failed')",
+        params![id],
+    )?;
     conn.execute(
         "UPDATE pending_actions SET state = 'pending', not_before = ?2, attempts = 0,
                 last_error = NULL, finished_at = NULL,
@@ -1432,6 +1617,25 @@ pub fn hold_on_server(
          WHERE id = ?1",
         params![id, submission_id, email_id, HELD],
     )?;
+    let draft: Option<i64> = conn.query_row(
+        "SELECT message_id FROM pending_actions WHERE id = ?1",
+        params![id],
+        |row| row.get(0),
+    )?;
+    match draft {
+        Some(draft) => saves_are_up(conn, draft),
+        None => Ok(()),
+    }
+}
+
+/// The server got the draft's text with its send, so the saves that failed or
+/// made way for the send are done.
+pub fn saves_are_up(conn: &Connection, draft_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions SET state = 'done'
+         WHERE message_id = ?1 AND kind = 'save_draft' AND state IN ('cancelled', 'failed')",
+        params![draft_id],
+    )?;
     Ok(())
 }
 
@@ -1620,15 +1824,411 @@ pub fn try_cancel(conn: &Connection, id: i64) -> Result<bool> {
     Ok(n > 0)
 }
 
-/// Cancel a send that waits, as [`try_cancel`] does. One whose earlier try the
+/// Cancel a send that waits, as [`take_back`] does. One whose earlier try the
 /// server never answered ends as one that may have gone out.
 pub fn take_back_send(conn: &Connection, id: i64) -> Result<bool> {
     let cancelled = try_cancel(conn, id)?;
     if cancelled {
         let error = "the mail server never answered; check Sent before sending it again";
-        fail_if_unanswered(conn, id, error)?;
+        if !fail_if_unanswered(conn, id, error)? {
+            save_draft_of(conn, id)?;
+        }
     }
     Ok(cancelled)
+}
+
+/// Cancel an action as [`try_cancel`] does, and save the draft of a send taken
+/// back this way on the server ([`save_again`]).
+pub fn take_back(conn: &Connection, id: i64) -> Result<bool> {
+    let cancelled = try_cancel(conn, id)?;
+    if cancelled {
+        save_draft_of(conn, id)?;
+    }
+    Ok(cancelled)
+}
+
+/// Save the draft of the send `id`, now that it is taken back.
+fn save_draft_of(conn: &Connection, id: i64) -> Result<()> {
+    let draft: Option<i64> = conn
+        .query_row(
+            "SELECT message_id FROM pending_actions
+             WHERE id = ?1 AND kind = 'send' AND message_id IS NOT NULL",
+            params![id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(draft) = draft {
+        // Its Message-ID may be that of an older text that went out.
+        if made_anew(conn, draft)? {
+            save_with_new_id(conn, draft)?;
+        } else {
+            save_again(conn, draft)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether a save made the draft anew under the Message-ID that it still has,
+/// as its newest send or save notes (see [`note_made_anew`]).
+pub fn made_anew(conn: &Connection, draft_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (
+           SELECT 1 FROM pending_actions pa JOIN messages m ON m.id = pa.message_id
+           WHERE m.id = ?1
+             AND pa.id IN (SELECT MAX(id) FROM pending_actions
+                           WHERE message_id = ?1 AND kind IN ('send', 'save_draft')
+                           GROUP BY kind)
+             AND json_extract(pa.payload, '$.madeAnew') = trim(m.message_id, '<> '))",
+        params![draft_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Give a draft another Message-ID and save it, over the version of it that
+/// the server has.
+pub fn save_with_new_id(conn: &Connection, draft_id: i64) -> Result<()> {
+    super::messages::renew_message_id(conn, draft_id)?;
+    // A JMAP sync before that save must not bring the old one back.
+    conn.execute(
+        "UPDATE messages SET internal_date = NULL WHERE id = ?1 AND jmap_id IS NOT NULL",
+        params![draft_id],
+    )?;
+    queue_save_of(conn, draft_id)?;
+    Ok(())
+}
+
+/// Whether a message that went out with a draft's Message-ID may have an older
+/// text than the draft: the newest save of that waits, failed for good or made
+/// way for a send, or it made the draft anew (see [`note_made_anew`]).
+pub fn may_have_newer_text(conn: &Connection, draft_id: i64) -> Result<bool> {
+    Ok(made_anew(conn, draft_id)?
+        || conn
+            .query_row(
+                "SELECT state <> 'done' FROM pending_actions
+                 WHERE message_id = ?1 AND kind = 'save_draft' ORDER BY id DESC LIMIT 1",
+                params![draft_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+}
+
+/// Note for the send of a draft that waits, and for the saves that run or wait,
+/// that the draft was gone from the server, or may have been, and that save
+/// made it anew under the same Message-ID, which the note keeps. It may have
+/// gone out as it was before, which the server doesn't show at once. A send
+/// queued later finds the note with the newest save (see [`queue_save`]). When
+/// another of the user's devices sends the text here, the send still asks, once
+/// too often. Returns whether that is new.
+pub fn note_made_anew(conn: &Connection, draft_id: i64) -> Result<bool> {
+    let new = !made_anew(conn, draft_id)?;
+    let noted = conn.execute(
+        "UPDATE pending_actions
+         SET payload = json_set(payload, '$.madeAnew', trim(m.message_id, '<> '))
+         FROM messages m
+         WHERE m.id = ?1 AND m.message_id <> ''
+           AND pending_actions.message_id = m.id
+           AND pending_actions.kind IN ('send', 'save_draft')
+           AND pending_actions.state IN ('pending', 'inflight')
+           AND json_extract(payload, '$.madeAnew') IS NOT trim(m.message_id, '<> ')",
+        params![draft_id],
+    )?;
+    Ok(new && noted > 0)
+}
+
+/// Take back [`note_made_anew`]: the save itself removed the version before.
+pub fn forget_made_anew(conn: &Connection, draft_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions SET payload = json_remove(payload, '$.madeAnew')
+         WHERE message_id = ?1 AND kind IN ('send', 'save_draft')
+           AND state IN ('pending', 'inflight')",
+        params![draft_id],
+    )?;
+    Ok(())
+}
+
+/// End the sends of a draft that wait or are on their way with `error`, unless
+/// the mail server took them.
+pub fn end_sends(conn: &Connection, draft_id: i64, error: &CoreError) -> Result<()> {
+    let sends = conn
+        .prepare(&format!(
+            "SELECT id FROM pending_actions
+             WHERE message_id = ?1 AND kind = 'send' AND state IN ('pending', 'inflight')
+               AND NOT {SEND_TAKEN}"
+        ))?
+        .query_map(params![draft_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    let said = error.to_string();
+    for send in sends {
+        if matches!(error, CoreError::SendUncertain(_)) {
+            fail_uncertain(conn, send, &said)?;
+        } else {
+            set_state(conn, send, "failed", Some(&said))?;
+        }
+    }
+    Ok(())
+}
+
+/// Note that the server no longer has the text of the draft, as if its newest
+/// save had made way for a send: the text stays here (see
+/// [`text_is_only_here`]), and the next save or send leaves the server's.
+pub fn note_only_here(conn: &Connection, draft_id: i64) -> Result<()> {
+    let (account_id, thread_id): (i64, Option<i64>) = conn.query_row(
+        "SELECT account_id, thread_id FROM messages WHERE id = ?1",
+        params![draft_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let payload = serde_json::json!({ "draftId": draft_id, "beside": true });
+    let save = enqueue(
+        conn,
+        account_id,
+        "save_draft",
+        Some(draft_id),
+        thread_id,
+        &payload,
+        None,
+    )?;
+    set_state(conn, save, "cancelled", None)
+}
+
+/// Whether the text of a draft never reached the server and nothing that
+/// waits takes it there: its newest save failed for good, or made way for a
+/// send that failed or was taken back.
+pub fn text_is_only_here(conn: &Connection, message_id: i64) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS (
+               SELECT 1 FROM messages m
+               WHERE m.id = ?1 AND m.is_draft = 1 AND m.body_state = 'cached'
+                 AND (SELECT state FROM pending_actions
+                      WHERE message_id = m.id AND kind = 'save_draft'
+                      ORDER BY id DESC LIMIT 1) IN ('cancelled', 'failed'))",
+        )?
+        .query_row(params![message_id], |row| row.get::<_, bool>(0))?
+        && !has_pending_remote_creation(conn, message_id)?)
+}
+
+/// Queue the save of a draft again when its text is only here
+/// ([`text_is_only_here`]). Returns whether it did.
+pub fn save_again(conn: &Connection, draft_id: i64) -> Result<bool> {
+    if !text_is_only_here(conn, draft_id)? {
+        return Ok(false);
+    }
+    Ok(queue_save_of(conn, draft_id)?.is_some())
+}
+
+/// Queue a save of a draft that got another Message-ID while one runs. What that
+/// one takes to the server may still have the Message-ID from before.
+pub fn save_after_running(conn: &Connection, draft_id: i64) -> Result<()> {
+    let only_running: bool = conn.query_row(
+        "SELECT COUNT(*) > 0 AND MIN(state = 'inflight') FROM pending_actions
+         WHERE message_id = ?1 AND kind = 'save_draft' AND state IN ('pending', 'inflight')",
+        params![draft_id],
+        |row| row.get(0),
+    )?;
+    if only_running {
+        queue_save_of(conn, draft_id)?;
+    }
+    Ok(())
+}
+
+/// Queue a save of the draft if its account uploads drafts, and return it.
+fn queue_save_of(conn: &Connection, draft_id: i64) -> Result<Option<i64>> {
+    let (account_id, thread_id): (i64, Option<i64>) = conn.query_row(
+        "SELECT account_id, thread_id FROM messages WHERE id = ?1",
+        params![draft_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if !super::accounts::get_config(conn, account_id)?
+        .is_some_and(|account| account.uploads_drafts())
+    {
+        return Ok(None);
+    }
+    queue_save(conn, account_id, draft_id, thread_id, None).map(Some)
+}
+
+/// The server refused everyone on the draft's Email `email_id`, which is in
+/// Sent or Scheduled there still. A save of the draft takes its place, though
+/// the text is the same. Where drafts stay on this device, the Email only goes.
+/// Either notes that it never went out, as the server may forget that (RFC 8621
+/// section 7).
+pub fn replace_refused(conn: &Connection, draft_id: i64, email_id: &str) -> Result<()> {
+    let action = match queue_save_of(conn, draft_id)? {
+        Some(save) => save,
+        None => {
+            let (account_id, thread_id) = conn.query_row(
+                "SELECT account_id, thread_id FROM messages WHERE id = ?1",
+                params![draft_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            super::messages::forget_jmap_remote(conn, draft_id)?;
+            super::draft_versions::remove(conn, account_id, thread_id, Some(email_id), None)?
+        }
+    };
+    conn.execute(
+        "UPDATE pending_actions SET payload = json_set(payload, '$.neverSent', ?2)
+         WHERE id = ?1",
+        params![action, email_id],
+    )?;
+    Ok(())
+}
+
+/// Whether [`replace_refused`] noted Email `email_id`.
+pub fn is_noted_refused(conn: &Connection, account_id: i64, email_id: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pending_actions
+           WHERE account_id = ?1 AND kind IN ('save_draft', 'delete_draft')
+             AND json_extract(payload, '$.neverSent') = ?2)",
+        params![account_id, email_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Whether a send of the draft waits or is on its way.
+pub fn send_waits(conn: &Connection, draft_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pending_actions
+           WHERE message_id = ?1 AND kind = 'send' AND state IN ('pending', 'inflight'))",
+        params![draft_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Whether the send of a draft leaves another app's version of it beside: the
+/// save that made way for it would have, or failed (see [`queue_save`]).
+pub fn sends_beside(conn: &Connection, draft_id: i64) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT state = 'failed'
+                    OR (state = 'cancelled' AND json_extract(payload, '$.beside') IS 1)
+             FROM pending_actions WHERE message_id = ?1 AND kind = 'save_draft'
+             ORDER BY id DESC LIMIT 1",
+            params![draft_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
+/// The message on the server that a waiting send of the draft put aside: the
+/// one that another app wrote in the draft.
+pub fn put_aside(conn: &Connection, draft_id: i64) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT json_extract(payload, '$.putAside') FROM pending_actions
+             WHERE message_id = ?1 AND kind = 'send' AND state IN ('pending', 'inflight')
+             ORDER BY id DESC LIMIT 1",
+            params![draft_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+/// Note `message` for [`put_aside`].
+pub fn note_put_aside(conn: &Connection, draft_id: i64, message: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions SET payload = json_set(payload, '$.putAside', ?2)
+         WHERE message_id = ?1 AND kind = 'send' AND state IN ('pending', 'inflight')",
+        params![draft_id, message],
+    )?;
+    Ok(())
+}
+
+/// Queue the save of a draft, not before `not_before`. Its earlier ones that
+/// wait make way, and so do those that failed, as the text goes up now. After a
+/// send that was taken back, or a save or send that failed, it is marked
+/// `beside`: the server may have another app's version by now, and that one
+/// stays. What [`note_made_anew`] and [`replace_refused`] say of the save before
+/// goes on with this one.
+pub fn queue_save(
+    conn: &Connection,
+    account_id: i64,
+    draft_id: i64,
+    thread_id: Option<i64>,
+    not_before: Option<i64>,
+) -> Result<i64> {
+    let beside = text_is_only_here(conn, draft_id)?
+        || conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pending_actions
+               WHERE message_id = ?1 AND kind = 'save_draft'
+                 AND state IN ('pending', 'inflight')
+                 AND json_extract(payload, '$.beside') = 1)",
+            params![draft_id],
+            |row| row.get(0),
+        )?;
+    let made_anew: Option<String> = conn
+        .query_row(
+            "SELECT json_extract(payload, '$.madeAnew') FROM pending_actions
+             WHERE message_id = ?1 AND kind = 'save_draft' ORDER BY id DESC LIMIT 1",
+            params![draft_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let mut payload = serde_json::json!({ "draftId": draft_id });
+    if beside {
+        payload["beside"] = serde_json::Value::Bool(true);
+    }
+    if let Some(made_anew) = made_anew {
+        payload["madeAnew"] = made_anew.into();
+    }
+    let never_sent: Option<String> = conn
+        .query_row(
+            "SELECT IIF(state = 'done', NULL, json_extract(payload, '$.neverSent'))
+             FROM pending_actions WHERE message_id = ?1 AND kind = 'save_draft'
+             ORDER BY id DESC LIMIT 1",
+            params![draft_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    if let Some(never_sent) = never_sent {
+        payload["neverSent"] = never_sent.into();
+    }
+    conn.execute(
+        "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2
+         WHERE message_id = ?1 AND kind = 'save_draft' AND state IN ('pending', 'failed')",
+        params![draft_id, now_ms()],
+    )?;
+    enqueue(
+        conn,
+        account_id,
+        "save_draft",
+        Some(draft_id),
+        thread_id,
+        &payload,
+        not_before,
+    )
+}
+
+/// The Emails of the account that [`replace_refused`] noted and whose removal
+/// waits.
+pub fn refused_and_leaving(conn: &Connection, account_id: i64) -> Result<HashSet<String>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT json_extract(leaving.payload, '$.jmapEmailId') FROM pending_actions leaving
+             WHERE leaving.account_id = ?1 AND leaving.state IN ('pending', 'inflight')
+               AND leaving.kind = 'delete_draft'
+               AND EXISTS (SELECT 1 FROM pending_actions noted
+                           WHERE noted.account_id = ?1
+                             AND noted.kind IN ('save_draft', 'delete_draft')
+                             AND json_extract(noted.payload, '$.neverSent')
+                                 = json_extract(leaving.payload, '$.jmapEmailId'))",
+        )?
+        .query_map(params![account_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Email `email_id` is handed over once more, so what [`replace_refused`] noted
+/// of it counts no longer.
+pub fn forget_refused(conn: &Connection, account_id: i64, email_id: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions SET payload = json_remove(payload, '$.neverSent')
+         WHERE account_id = ?1 AND json_extract(payload, '$.neverSent') = ?2",
+        params![account_id, email_id],
+    )?;
+    Ok(())
 }
 
 pub fn bump_attempt(conn: &Connection, id: i64, retry_at: i64, error: &str) -> Result<()> {
@@ -1755,6 +2355,38 @@ pub fn next_move_source(
         .map(|folder_id| (folder_id, payload["srcUid"].as_i64())))
 }
 
+/// The move that was to bring `message_id` into `folder_id` for the move
+/// `later` to take it on from there, if it failed while that one waited: its
+/// id and payload. It wasn't taken back then, so the mail is still where it
+/// was to take it from.
+pub fn failed_move_before(
+    conn: &Connection,
+    message_id: i64,
+    later: i64,
+    folder_id: i64,
+) -> Result<Option<(i64, serde_json::Value)>> {
+    let earlier = conn
+        .query_row(
+            "SELECT earlier.id, earlier.payload,
+                    earlier.state = 'failed' AND earlier.finished_at >= later.created_at
+             FROM pending_actions earlier JOIN pending_actions later ON later.id = ?2
+             WHERE earlier.message_id = ?1 AND earlier.id < ?2 AND earlier.state != 'cancelled'
+               AND earlier.kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')
+             ORDER BY earlier.id DESC LIMIT 1",
+            params![message_id, later],
+            |row| {
+                let payload: serde_json::Value = parse_json_column(&row.get::<_, String>(1)?, 1)?;
+                Ok((row.get(0)?, payload, row.get::<_, bool>(2)?))
+            },
+        )
+        .optional()?;
+    Ok(earlier
+        .filter(|(_, payload, failed)| {
+            *failed && payload["targetFolderId"].as_i64() == Some(folder_id)
+        })
+        .map(|(id, payload, _)| (id, payload)))
+}
+
 /// Note that the server put the message of the move `done` into the folder
 /// `folder_id`, as `uid` there if it is known. The next move of the message
 /// takes it from there, if one waits, such as one that Undo queued meanwhile,
@@ -1792,11 +2424,7 @@ pub fn note_moved(
     if waits == 0 {
         // A search on the server can have listed it by that UID already. The
         // next sync tells whether the two are the same.
-        let listed = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM messages WHERE folder_id = ?1 AND uid = ?2 AND id <> ?3)",
-            params![folder_id, uid, message_id],
-            |row| row.get::<_, bool>(0),
-        )?;
+        let listed = super::messages::uid_is_anothers(conn, message_id, folder_id, uid)?;
         let uid = uid.filter(|_| !listed);
         super::messages::set_uid_and_folder(conn, message_id, folder_id, uid)?;
     }
@@ -1844,13 +2472,14 @@ pub fn note_source_uid(
 }
 
 /// Forget the UIDs that mail had in the folder `folder_id` when it was moved
-/// out of there, for the moves that wait. They name other mail there now, so
-/// each finds its message by Message-ID, and one that is taken back leaves
+/// out of there, for the moves that wait, and those that failed, as the mail
+/// may yet go back to where one took it from. They name other mail there now,
+/// so each finds its message by Message-ID, and one that is taken back leaves
 /// that to the next sync.
 pub fn forget_source_uids(conn: &Connection, account_id: i64, folder_id: i64) -> Result<()> {
     conn.execute(
         "UPDATE pending_actions SET payload = json_remove(payload, '$.srcUid')
-         WHERE account_id = ?1 AND state IN ('pending', 'inflight')
+         WHERE account_id = ?1 AND state IN ('pending', 'inflight', 'failed')
            AND kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')
            AND json_extract(payload, '$.srcFolderId') = ?2",
         params![account_id, folder_id],
@@ -2018,6 +2647,19 @@ pub fn marks_mail(kind: &str) -> bool {
             | "set_keyword"
             | "clear_keyword"
     )
+}
+
+/// When the last of the moves and copies of `message_id` that wait for a time
+/// is due.
+pub fn moves_due(conn: &Connection, message_id: i64) -> Result<Option<i64>> {
+    Ok(conn.query_row(
+        &format!(
+            "SELECT MAX(not_before) FROM pending_actions
+             WHERE message_id = ?1 AND state = 'pending' AND {FILES_MAIL}"
+        ),
+        [message_id],
+        |row| row.get(0),
+    )?)
 }
 
 /// Put `deletion` off while a move or copy queued before it is yet to go
@@ -2236,15 +2878,26 @@ pub const KEEP_FINISHED_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 const GC_AT_ONCE: usize = 2000;
 
 /// Forget actions done or cancelled before `older_than_ms`, up to
-/// [`GC_AT_ONCE`] of them, and tell whether more may be left. A calendar's
+/// [`GC_AT_ONCE`] of them, and tell whether more may be left. So go deletions
+/// for good that failed: the clean-up of Trash and Junk asks a server that
+/// turned them down again then (`cleanup::keeps_old_mail`). A calendar's
 /// change that gave way to a newer one notes no time, so it counts from when
-/// it was queued.
+/// it was queued. The save that a send stopped stays with the send, which can
+/// still be taken back ([`save_again`]).
 pub fn gc(conn: &Connection, older_than_ms: i64) -> Result<bool> {
     let forgotten = conn.execute(
         "DELETE FROM pending_actions
-         WHERE id IN (SELECT id FROM pending_actions
-                      WHERE state IN ('done','cancelled')
+         WHERE id IN (SELECT id FROM pending_actions a
+                      WHERE (state IN ('done','cancelled')
+                             OR (state = 'failed' AND kind = 'delete_permanently'))
                         AND COALESCE(finished_at, created_at) < ?1
+                        AND NOT (kind = 'save_draft' AND state = 'cancelled'
+                                 AND EXISTS (SELECT 1 FROM pending_actions s
+                                             WHERE s.message_id = a.message_id AND s.kind = 'send'
+                                               AND s.state IN ('pending','inflight','failed'))
+                                 AND NOT EXISTS (SELECT 1 FROM pending_actions s
+                                                 WHERE s.message_id = a.message_id
+                                                   AND s.kind = 'save_draft' AND s.id > a.id))
                       LIMIT ?2)",
         params![older_than_ms, GC_AT_ONCE as i64],
     )?;
@@ -2469,6 +3122,274 @@ mod tests {
         assert_eq!(left(), 5 + 1);
         assert!(!gc(&conn, cutoff).unwrap());
         assert_eq!(left(), 5);
+    }
+
+    /// A draft in an account of the kind `protocol`, and its saves in
+    /// `states`, oldest first.
+    fn draft_with_saves(conn: &Connection, protocol: &str, states: &[&str]) -> i64 {
+        testutil::seed_account(conn);
+        conn.execute(
+            "UPDATE accounts SET mail_protocol = ?1,
+                    provider = CASE ?1 WHEN 'gmail' THEN 'gmail' ELSE provider END",
+            [protocol],
+        )
+        .unwrap();
+        let (_, draft) = testutil::seed_message(conn, "me@test.dev", "Plans", false);
+        conn.execute(
+            "UPDATE messages SET is_draft = 1, body_state = 'cached'",
+            [],
+        )
+        .unwrap();
+        for state in states {
+            conn.execute(
+                "INSERT INTO pending_actions
+                   (account_id, kind, message_id, state, created_at, finished_at)
+                 VALUES (1, 'save_draft', ?1, ?2, 1, 1)",
+                params![draft, state],
+            )
+            .unwrap();
+        }
+        draft
+    }
+
+    fn waiting_saves(conn: &Connection) -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM pending_actions
+             WHERE kind = 'save_draft' AND state = 'pending'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_send_taken_back_saves_its_draft_unless_the_server_has_the_text() {
+        for (protocol, saves, protects, waiting) in [
+            ("gmail", &["cancelled"][..], false, 1),
+            ("jmap", &["done", "cancelled"], false, 1),
+            ("gmail", &["failed"], false, 1),
+            ("gmail", &["cancelled", "done"], false, 0),
+            ("gmail", &["cancelled", "pending"], false, 1),
+            ("gmail", &[], false, 0),
+            ("gmail", &["cancelled"], true, 0),
+            ("imap", &["cancelled"], false, 0),
+        ] {
+            let conn = testutil::conn();
+            let draft = draft_with_saves(&conn, protocol, saves);
+            if protects {
+                let account = super::super::accounts::get_config(&conn, 1).unwrap();
+                let mut settings = account.unwrap().settings;
+                settings.security.sign_by_default = true;
+                super::super::accounts::set_settings(&conn, 1, &settings).unwrap();
+            }
+            let payload = serde_json::json!({ "draftId": draft });
+            let send = || enqueue(&conn, 1, "send", Some(draft), None, &payload, None).unwrap();
+            let case = format!("{protocol} {saves:?} {protects}");
+
+            assert!(take_back(&conn, send()).unwrap());
+            assert_eq!(waiting_saves(&conn), waiting, "{case}");
+            conn.execute("DELETE FROM pending_actions WHERE state = 'pending'", [])
+                .unwrap();
+            send();
+            assert!(cancel_draft_send(&conn, draft, 5).unwrap().is_some());
+            assert_eq!(waiting_saves(&conn), waiting, "{case}");
+        }
+    }
+
+    /// A save made the draft anew while its send waits. That stays known when
+    /// the send gets another time. Taken back, the draft gets a Message-ID of
+    /// its own and is saved with it.
+    #[test]
+    fn a_draft_made_anew_stays_in_doubt_until_its_message_id_changes() {
+        let conn = testutil::conn();
+        let draft = draft_with_saves(&conn, "jmap", &["done"]);
+        let id = || -> String {
+            let sql = "SELECT message_id FROM messages WHERE id = ?1";
+            conn.query_row(sql, [draft], |row| row.get(0)).unwrap()
+        };
+        conn.execute(
+            "UPDATE messages SET message_id = 'plans@test.dev', jmap_id = 'E1',
+                                 internal_date = date
+             WHERE id = ?1",
+            [draft],
+        )
+        .unwrap();
+        let payload = serde_json::json!({ "draftId": draft });
+        let send = enqueue(&conn, 1, "send", Some(draft), None, &payload, None).unwrap();
+        assert!(!may_have_newer_text(&conn, draft).unwrap());
+        assert!(note_made_anew(&conn, draft).unwrap());
+        assert!(!note_made_anew(&conn, draft).unwrap(), "noted already");
+        assert!(may_have_newer_text(&conn, draft).unwrap());
+        for state in ["pending", "failed"] {
+            set_state(&conn, send, state, None).unwrap();
+            queue_send_again(&conn, send, 2_000, &payload).unwrap();
+            assert!(may_have_newer_text(&conn, draft).unwrap(), "{state}");
+        }
+
+        assert!(take_back(&conn, send).unwrap());
+        assert_ne!(id(), "plans@test.dev");
+        assert_eq!(waiting_saves(&conn), 1);
+        let kept: (String, Option<i64>) = conn
+            .query_row(
+                "SELECT jmap_id, internal_date FROM messages WHERE id = ?1",
+                [draft],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(kept, ("E1".to_owned(), None));
+        conn.execute("UPDATE pending_actions SET state = 'done'", [])
+            .unwrap();
+        queue_send_again(&conn, send, 0, &payload).unwrap();
+        assert!(!may_have_newer_text(&conn, draft).unwrap());
+    }
+
+    /// Without a send that waits, the save itself keeps the doubt, for the saves
+    /// after it and for a send that is queued later. What a later save removes
+    /// itself says nothing about it.
+    #[test]
+    fn a_draft_scheduled_after_it_was_made_anew_is_in_doubt() {
+        let conn = testutil::conn();
+        let draft = draft_with_saves(&conn, "jmap", &["done"]);
+        conn.execute(
+            "UPDATE messages SET message_id = 'plans@test.dev', jmap_id = 'E1' WHERE id = ?1",
+            [draft],
+        )
+        .unwrap();
+        assert!(!note_made_anew(&conn, draft).unwrap(), "no save runs");
+        let first = queue_save(&conn, 1, draft, None, None).unwrap();
+        set_state(&conn, first, "inflight", None).unwrap();
+        assert!(note_made_anew(&conn, draft).unwrap());
+        set_state(&conn, first, "done", None).unwrap();
+        let payload = serde_json::json!({ "draftId": draft });
+        let send = enqueue(&conn, 1, "send", Some(draft), None, &payload, None).unwrap();
+        assert!(may_have_newer_text(&conn, draft).unwrap());
+
+        let second = queue_save(&conn, 1, draft, None, None).unwrap();
+        set_state(&conn, second, "inflight", None).unwrap();
+        assert!(!note_made_anew(&conn, draft).unwrap(), "noted already");
+        set_state(&conn, second, "done", None).unwrap();
+        assert!(may_have_newer_text(&conn, draft).unwrap());
+
+        // The server has the draft under that Message-ID, so it is saved over it.
+        assert_eq!(
+            crate::db::repo::sent_drafts::end_waiting(&conn, draft).unwrap(),
+            Some(send)
+        );
+        assert_eq!(waiting_saves(&conn), 1);
+        conn.execute("UPDATE pending_actions SET state = 'done'", [])
+            .unwrap();
+        assert!(!may_have_newer_text(&conn, draft).unwrap());
+    }
+
+    /// The person typed on, so the next save waits already when the one that runs
+    /// notes its doubt. A send that is queued after both finds it.
+    #[test]
+    fn a_save_that_waits_keeps_the_doubt_of_the_one_that_runs() {
+        for forgotten in [false, true] {
+            let conn = testutil::conn();
+            let draft = draft_with_saves(&conn, "jmap", &["inflight", "pending"]);
+            conn.execute(
+                "UPDATE messages SET message_id = 'plans@test.dev', jmap_id = 'E1' WHERE id = ?1",
+                [draft],
+            )
+            .unwrap();
+            assert!(note_made_anew(&conn, draft).unwrap());
+            if forgotten {
+                forget_made_anew(&conn, draft).unwrap();
+            }
+            conn.execute("UPDATE pending_actions SET state = 'done'", [])
+                .unwrap();
+            let payload = serde_json::json!({ "draftId": draft });
+            enqueue(&conn, 1, "send", Some(draft), None, &payload, None).unwrap();
+            assert_eq!(may_have_newer_text(&conn, draft).unwrap(), !forgotten);
+        }
+    }
+
+    #[test]
+    fn a_save_after_one_that_never_got_there_stays_beside_the_servers() {
+        for (saves, beside) in [
+            (&["cancelled"][..], true),
+            (&["failed"], true),
+            (&["done"], false),
+            (&["pending"], false),
+            (&[], false),
+        ] {
+            let conn = testutil::conn();
+            let draft = draft_with_saves(&conn, "gmail", saves);
+            // The next edit's save takes that over from one that waits.
+            for _ in 0..2 {
+                let save = queue_save(&conn, 1, draft, None, None).unwrap();
+                let payload = get(&conn, save).unwrap().unwrap().payload;
+                assert_eq!(
+                    payload["beside"].as_bool() == Some(true),
+                    beside,
+                    "{saves:?}"
+                );
+            }
+        }
+    }
+
+    /// A send leaves the other version after a save that failed or that was to
+    /// leave it, and after a send that failed before the server got the text.
+    #[test]
+    fn a_send_after_one_that_never_got_there_stays_beside_the_servers() {
+        let conn = testutil::conn();
+        let draft = draft_with_saves(&conn, "gmail", &["done"]);
+        let payload = serde_json::json!({ "draftId": draft });
+        let stopped = || {
+            let save = queue_save(&conn, 1, draft, None, None).unwrap();
+            set_state(&conn, save, "cancelled", None).unwrap();
+        };
+        assert!(!sends_beside(&conn, draft).unwrap());
+        stopped();
+        assert!(!sends_beside(&conn, draft).unwrap());
+        let send = enqueue(&conn, 1, "send", Some(draft), None, &payload, None).unwrap();
+        queue_send_again(&conn, send, 0, &payload).unwrap();
+        assert!(!sends_beside(&conn, draft).unwrap(), "only moved");
+        set_state(&conn, send, "failed", None).unwrap();
+        queue_send_again(&conn, send, 0, &payload).unwrap();
+        assert!(sends_beside(&conn, draft).unwrap());
+        saves_are_up(&conn, draft).unwrap();
+        assert!(!sends_beside(&conn, draft).unwrap());
+        set_state(&conn, send, "done", None).unwrap();
+
+        let save = queue_save(&conn, 1, draft, None, None).unwrap();
+        set_state(&conn, save, "failed", None).unwrap();
+        assert!(sends_beside(&conn, draft).unwrap());
+        stopped();
+        assert!(sends_beside(&conn, draft).unwrap());
+    }
+
+    #[test]
+    fn a_save_that_a_send_stopped_is_kept_while_that_send_waits() {
+        let conn = testutil::conn();
+        let draft = draft_with_saves(&conn, "gmail", &["cancelled", "cancelled"]);
+        let payload = serde_json::json!({ "draftId": draft });
+        let send = enqueue(&conn, 1, "send", Some(draft), None, &payload, Some(9)).unwrap();
+        gc(&conn, 1_000).unwrap();
+        assert!(!text_is_only_here(&conn, draft).unwrap());
+        assert!(take_back(&conn, send).unwrap());
+        assert_eq!(waiting_saves(&conn), 1);
+
+        // The server has the text by the newest save, whose earlier ones go
+        // no later than it does.
+        let conn = testutil::conn();
+        let draft = draft_with_saves(&conn, "gmail", &["cancelled", "done"]);
+        let send = enqueue(&conn, 1, "send", Some(draft), None, &payload, Some(9)).unwrap();
+        gc(&conn, 1_000).unwrap();
+        assert!(take_back(&conn, send).unwrap());
+        assert_eq!(waiting_saves(&conn), 0);
+    }
+
+    #[test]
+    fn a_draft_its_server_holds_for_a_send_is_saved_there() {
+        let conn = testutil::conn();
+        let draft = draft_with_saves(&conn, "jmap", &["cancelled"]);
+        let payload = serde_json::json!({ "draftId": draft });
+        let send = enqueue(&conn, 1, "send", Some(draft), None, &payload, None).unwrap();
+        hold_on_server(&conn, send, "S1", "E1").unwrap();
+        set_state(&conn, send, "cancelled", None).unwrap();
+        assert!(!text_is_only_here(&conn, draft).unwrap());
     }
 
     #[test]
@@ -2739,6 +3660,129 @@ mod tests {
         assert!(!busy());
     }
 
+    /// Mail is leaving a folder tree from the time it is moved, copied or sent
+    /// to another account until that is done or has failed.
+    #[test]
+    fn mail_leaves_a_folder_until_its_move_is_settled() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute_batch(
+            "INSERT INTO folders (id, account_id, path)
+               VALUES (2, 1, 'Trips'), (3, 1, 'Trips/2026'), (4, 1, 'Projects');",
+        )
+        .unwrap();
+        let (_, plans) = testutil::seed_message(&conn, "alice@test.dev", "Plans", false);
+        conn.execute("UPDATE messages SET folder_id = 3 WHERE id = ?1", [plans])
+            .unwrap();
+        let leaving = || mail_is_leaving(&conn, 1, &HashSet::from([2, 3])).unwrap();
+        let queue = |kind: &str, payload: serde_json::Value| {
+            enqueue(&conn, 1, kind, Some(plans), None, &payload, None).unwrap()
+        };
+        let sides =
+            |from: i64, to: i64| serde_json::json!({ "srcFolderId": from, "targetFolderId": to });
+        assert!(!leaving());
+        // Into the tree, within it, elsewhere, or no move at all.
+        for (kind, from, to) in [
+            ("move", 1, 3),
+            ("move", 2, 3),
+            ("archive", 1, 4),
+            ("mark_read", 3, 4),
+        ] {
+            let id = queue(kind, sides(from, to));
+            assert!(!leaving(), "{kind} from {from} to {to}");
+            set_state(&conn, id, "done", None).unwrap();
+        }
+        for kind in ["archive", "unarchive", "trash", "spam", "not_spam", "move"] {
+            for ended in ["done", "failed", "cancelled"] {
+                let id = queue(kind, sides(3, 4));
+                assert!(leaving(), "{kind}");
+                bump_attempt(&conn, id, now_ms() + 60_000, "busy").unwrap();
+                assert!(leaving(), "{kind} waiting");
+                set_state(&conn, id, "inflight", None).unwrap();
+                assert!(leaving(), "{kind} in flight");
+                assert!(!mail_is_leaving(&conn, 1, &HashSet::from([2])).unwrap());
+                assert!(!mail_is_leaving(&conn, 2, &HashSet::from([3])).unwrap());
+                set_state(&conn, id, ended, None).unwrap();
+                assert!(!leaving(), "{kind} {ended}");
+                set_state(&conn, id, "done", None).unwrap();
+            }
+        }
+
+        // JMAP names every mailbox of the message. One it stays in, it
+        // doesn't leave.
+        let in_both = serde_json::json!({ "srcFolderIds": [1, 3], "targetFolderIds": [3, 4] });
+        let id = queue("archive", in_both);
+        assert!(!leaving());
+        set_state(&conn, id, "done", None).unwrap();
+        let out = serde_json::json!({ "srcFolderIds": [1, 3], "targetFolderIds": [1, 4] });
+        let id = queue("move", out);
+        assert!(leaving());
+        set_state(&conn, id, "done", None).unwrap();
+        let copied = queue("copy", serde_json::json!({ "targetFolderId": 4 }));
+        assert!(leaving());
+        set_state(&conn, copied, "done", None).unwrap();
+
+        // One that failed is not taken back while a later one waits.
+        for ended in ["done", "failed", "cancelled"] {
+            let first = queue("move", sides(3, 4));
+            let copied = queue("copy", serde_json::json!({ "targetFolderId": 1 }));
+            conn.execute("UPDATE messages SET folder_id = 4 WHERE id = ?1", [plans])
+                .unwrap();
+            let second = queue("move", sides(4, 1));
+            set_state(&conn, first, "failed", Some("refused")).unwrap();
+            assert!(leaving());
+            set_state(&conn, second, "inflight", None).unwrap();
+            assert!(leaving());
+            set_state(&conn, second, ended, None).unwrap();
+            assert!(!leaving(), "{ended}");
+            set_state(&conn, copied, "done", None).unwrap();
+            conn.execute("UPDATE messages SET folder_id = 3 WHERE id = ?1", [plans])
+                .unwrap();
+        }
+
+        for is_move in [true, false] {
+            let transfer = super::super::transfers::NewTransfer {
+                source_message_id: plans,
+                source_account_id: 1,
+                target_folder_id: 4,
+                is_move,
+                rfc_message_id: None,
+                seen: false,
+                flagged: false,
+                received_at: None,
+            };
+            let id = super::super::transfers::insert(&conn, &transfer, 0)
+                .unwrap()
+                .unwrap();
+            for (stage, waits) in [("fetch", true), ("upload", true), ("remove", false)] {
+                conn.execute("UPDATE mail_transfers SET stage = ?1", [stage])
+                    .unwrap();
+                assert_eq!(leaving(), waits, "{stage}");
+            }
+            super::super::transfers::finish(&conn, id).unwrap();
+        }
+        assert!(!leaving());
+
+        // Mail that is only on this device is in its new folder already.
+        queue("move", sides(3, 4));
+        for (protocol, provider, auth, ews_url, waits) in [
+            ("imap", "generic", "password", "", true),
+            ("jmap", "generic", "password", "", true),
+            ("gmail", "gmail", "oauth2", "", true),
+            ("exchange", "generic", "password", "https://ews.test", true),
+            ("graph", "microsoft", "oauth2", "", true),
+            ("pop3", "generic", "password", "", false),
+        ] {
+            conn.execute(
+                "UPDATE accounts SET mail_protocol = ?1, provider = ?2, auth_kind = ?3,
+                        ews_url = ?4",
+                [protocol, provider, auth, ews_url],
+            )
+            .unwrap();
+            assert_eq!(leaving(), waits, "{protocol}");
+        }
+    }
+
     /// Empty Trash waits for each kind of move out of Trash until it is
     /// settled, and the queries that wake its worker say the same (#1336).
     #[test]
@@ -2905,6 +3949,34 @@ mod tests {
         assert_eq!([state(moved), state(empty)], ["pending", "pending"]);
         listed(&["Trash"]);
         assert_eq!([state(moved), state(empty)], ["cancelled", "failed"]);
+    }
+
+    /// So it does when the first move out of Trash failed, and the folder of
+    /// the one after it is gone.
+    #[test]
+    fn empty_trash_ends_when_the_folder_of_a_later_move_is_gone() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute_batch(
+            "INSERT INTO folders (id, account_id, path, role)
+               VALUES (2, 1, 'Trash', 'trash'), (3, 1, 'Projects', NULL), (4, 1, 'Notes', NULL);",
+        )
+        .unwrap();
+        let (_, message) = testutil::seed_message(&conn, "a@test.dev", "plans", false);
+        let [first, _] = [(2, 3), (3, 4)].map(|(from, to)| {
+            let payload = serde_json::json!({ "srcFolderId": from, "targetFolderId": to });
+            enqueue(&conn, 1, "move", Some(message), None, &payload, None).unwrap()
+        });
+        conn.execute("UPDATE messages SET folder_id = 4 WHERE id = ?1", [message])
+            .unwrap();
+        set_state(&conn, first, "failed", Some("refused")).unwrap();
+        let empty = enqueue_empty_trash(&conn, 1, 2).unwrap();
+        assert!(!try_claim(&conn, empty).unwrap());
+        let listed = ["Trash", "Projects"].map(str::to_owned).into();
+        crate::db::repo::folders::mark_missing_on_server(&conn, 1, &listed).unwrap();
+        assert_eq!(get(&conn, empty).unwrap().unwrap().state, "failed");
+        let row = crate::db::repo::messages::get_row(&conn, message).unwrap();
+        assert_eq!(row.unwrap().folder_id, Some(2));
     }
 
     #[test]
@@ -3285,5 +4357,47 @@ mod tests {
         queue_send_again(&conn, send, 3_000, &payload).unwrap();
         set_state(&conn, send, "failed", Some("refused")).unwrap();
         assert!(untold().is_empty() && !draft_may_be_out(&conn, 9).unwrap());
+    }
+
+    /// The save that takes the place of an Email that nobody got gives way to
+    /// newer ones, which know as much.
+    #[test]
+    fn an_email_that_never_went_out_stays_noted_until_its_draft_is_saved() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute_batch(
+            "UPDATE accounts SET mail_protocol = 'jmap' WHERE id = 1;
+             INSERT INTO messages (id, account_id, subject, from_addr, date, is_draft, jmap_id)
+             VALUES (9, 1, 'Plans', 'me@example.test', 1, 1, 'E1');",
+        )
+        .unwrap();
+        let noted = || is_noted_refused(&conn, 1, "E1").unwrap();
+        let only = |save: i64| {
+            conn.execute("DELETE FROM pending_actions WHERE id <> ?1", [save])
+                .unwrap();
+        };
+        assert!(!noted());
+        replace_refused(&conn, 9, "E1").unwrap();
+        assert!(noted() && !is_noted_refused(&conn, 1, "E2").unwrap());
+        assert!(draft_upload_queued(&conn, 9).unwrap());
+        only(queue_save(&conn, 1, 9, None, None).unwrap());
+        assert!(noted());
+
+        // It made way for a send, and the draft is changed after that.
+        conn.execute("UPDATE pending_actions SET state = 'cancelled'", [])
+            .unwrap();
+        let save = queue_save(&conn, 1, 9, None, None).unwrap();
+        only(save);
+        assert!(noted());
+
+        // Saved, the draft has another Email.
+        set_state(&conn, save, "done", None).unwrap();
+        only(queue_save(&conn, 1, 9, None, None).unwrap());
+        assert!(!noted());
+
+        // Handed over once more, it may go out.
+        replace_refused(&conn, 9, "E1").unwrap();
+        forget_refused(&conn, 1, "E1").unwrap();
+        assert!(!noted());
     }
 }

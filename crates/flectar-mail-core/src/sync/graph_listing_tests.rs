@@ -59,6 +59,12 @@ struct State {
     /// The Inbox's pages of changes that get an answer. The next gets none.
     answered_pages: Option<usize>,
     stuck: bool,
+    /// More folders than the Inbox and the Archive.
+    folders: Vec<&'static str>,
+    /// The folder of each page of changes or of a listing, in turn.
+    pages: Vec<String>,
+    /// How far the paused clock moves for each of them.
+    page_takes: Duration,
     links: usize,
     requests: Vec<String>,
 }
@@ -109,6 +115,9 @@ impl State {
         };
         let (round, from, empty) = if let Some(token) = query.get("$skiptoken") {
             let numbers = numbers(token);
+            if numbers[0] < self.expired {
+                return (410, json!({}));
+            }
             (numbers[0], numbers[1], numbers[2])
         } else {
             let since = match query.get("$deltatoken") {
@@ -224,7 +233,11 @@ impl State {
                 let folders = if query.contains_key("$deltatoken") {
                     vec![]
                 } else {
-                    vec![folder("inbox", "Inbox"), folder("archive", "Archive")]
+                    let more = self.folders.iter().map(|name| folder(name, name));
+                    [folder("inbox", "Inbox"), folder("archive", "Archive")]
+                        .into_iter()
+                        .chain(more)
+                        .collect()
                 };
                 (
                     200,
@@ -233,6 +246,7 @@ impl State {
             }
             ["mailFolders", id] => (200, json!({"id":id, "unreadItemCount":0})),
             ["mailFolders", id, "messages", "delta"] => {
+                self.pages.push((*id).into());
                 if *id == "inbox" {
                     self.sizes.push(size);
                     if let Some(answer) = self.large_page.as_ref().filter(|_| size > 50) {
@@ -350,15 +364,21 @@ impl Server {
                 let Some((method, path, size, body)) = request(&mut stream).await else {
                     continue;
                 };
-                let (status, body) = {
+                let ((status, body), takes) = {
                     let mut state = answers.lock().unwrap();
-                    match method.as_str() {
+                    let pages = state.pages.len();
+                    let answer = match method.as_str() {
                         "GET" => state.answer(&path, size),
                         "POST" if path == "/v1.0/$batch" => state.batch(&body),
                         "PATCH" => state.change(&path, &body),
                         _ => panic!("{method} {path}"),
-                    }
+                    };
+                    let page = state.pages.len() > pages;
+                    (answer, state.page_takes * u32::from(page))
                 };
+                if !takes.is_zero() {
+                    tokio::time::advance(takes).await;
+                }
                 if status == 0 {
                     without_an_answer.push(stream);
                     continue;
@@ -479,6 +499,7 @@ impl Fixture<MockGraph> {
     /// The app starts again, after all the mail so far came in.
     fn restart(&mut self) {
         self.session.rounds.clear();
+        self.session.waited = None;
         self.live_since = now_ms() + HOUR;
     }
 
@@ -875,6 +896,10 @@ async fn an_account_has_caught_up_once_all_its_changes_are_here() {
 /// The clock stands still but for the one step.
 #[tokio::test]
 async fn between_passes_of_older_mail_texts_and_changes_have_their_turn() {
+    fn texts(state: &State) -> usize {
+        let paths = state.requests.iter();
+        paths.filter(|path| path.contains("/$value")).count()
+    }
     let (server, f) = Server::start(100 * PAGE).await;
     let mut events = f.ctx.bus.subscribe();
     tokio::time::pause();
@@ -885,14 +910,11 @@ async fn between_passes_of_older_mail_texts_and_changes_have_their_turn() {
             tokio::task::yield_now().await;
         }
     };
-    let texts = |state: &State| {
-        let texts = state
-            .requests
-            .iter()
-            .filter(|path| path.contains("/$value"));
-        texts.count() >= PAGES_PER_PASS * PAGE
-    };
-    at_this_moment(until(texts)).await;
+    // Texts come once the pause has begun. Without one the next pass would
+    // still wait for the clock's next millisecond.
+    at_this_moment(until(|state| texts(state) > 0)).await;
+    tokio::time::advance(Duration::from_millis(1)).await;
+    at_this_moment(until(|state| texts(state) >= PAGES_PER_PASS * PAGE)).await;
     let pages = || server.with(|state| state.sizes.len());
     assert_eq!(pages(), PAGES_PER_PASS, "the next pass waits");
     let id = at_this_moment(f.message_id("old-0")).await.unwrap();
@@ -925,10 +947,6 @@ async fn a_message_moved_in_hides_no_new_mail() {
         server.take("moved", Some("inbox"));
         if restarted {
             f.restart();
-            // How far the listing got shows with its next page.
-            let pass = f.pass().await;
-            assert!(pass.more && !pass.inbox_current, "{pass:?}");
-            assert!(!f.has("new").await);
         }
         let pass = f.pass().await;
         assert!(pass.more && f.has("new").await, "{pass:?}");
@@ -1001,12 +1019,314 @@ async fn a_message_dated_ahead_hides_no_new_mail() {
         server.arrive("new");
         if restarted {
             f.restart();
-            f.pass().await;
         }
         let pass = f.pass().await;
         assert!(pass.more && pass.inbox_current, "{pass:?}");
         assert!(f.has("new").await);
     }
+}
+
+/// What came in before the app started shows ahead of the large pages of older
+/// mail.
+#[tokio::test]
+async fn after_a_start_new_mail_comes_before_the_older_mail() {
+    let (server, mut f) = Server::start(70).await;
+    let now = now_ms();
+    server.put("moved-high", "archive", now - 1_000);
+    server.put("moved-low", "archive", now - 60 * HOUR - HOUR / 2);
+    f.pass().await;
+    f.add_rule(crate::models::RuleField::Subject, "old-").await;
+    let names = (0..22).map(|n| format!("new-{n}")).collect::<Vec<_>>();
+    for (n, name) in names.iter().enumerate() {
+        server.arrive_at(name, now - 60_000 + n as i64);
+    }
+    server.take("moved-high", Some("inbox"));
+    server.take("moved-low", Some("inbox"));
+    f.restart();
+    // The first large page gets no answer.
+    server.with(|state| {
+        state.sizes.clear();
+        state.answered_pages = Some(1);
+    });
+    tokio::select! {
+        pass = f.try_pass() => panic!("{pass:?}"),
+        () = server.stuck() => {}
+    }
+    for name in &names {
+        assert!(f.has(name).await, "{name} isn't here yet");
+    }
+    assert_eq!(server.with(|state| state.sizes.clone()), [50, 200]);
+    let moved = kept("Inbox", "moved-high", false, false);
+    assert!(f.messages().await.contains(&moved));
+
+    server.with(|state| state.answered_pages = None);
+    f.session.rounds.clear();
+    f.until_the_end().await;
+    f.until_the_end().await;
+    let mail = f.messages().await;
+    assert_eq!(mail.len(), 70 + 22 + 2);
+    // No old mail went through the rules, and none is told as new.
+    assert!(
+        mail.iter()
+            .all(|(path, _, read, _)| path == "Inbox" && !read)
+    );
+    assert!(f.announced().is_empty());
+}
+
+/// The same when the listing had brought no mail before the start.
+#[tokio::test]
+async fn after_a_start_new_mail_comes_with_the_first_older_mail() {
+    let (server, mut f) = Server::start(30).await;
+    server.with(|state| state.empty = 2 * PAGES_PER_PASS);
+    f.pass().await;
+    server.arrive("new");
+    f.restart();
+    let pass = f.pass().await;
+    assert!(pass.more && !pass.inbox_current, "{pass:?}");
+    assert!(f.messages().await.is_empty(), "nothing tells what is new");
+    let pass = f.pass().await;
+    assert!(f.has("new").await, "it isn't here yet");
+    assert!(pass.more && pass.inbox_current, "{pass:?}");
+    let sizes = server.with(|state| state.sizes.clone());
+    assert_eq!(sizes, [[200; 4], [50; 4], [50, 200, 200, 200]].concat());
+    f.until_the_end().await;
+    f.until_the_end().await;
+    assert_eq!(f.messages().await.len(), 31);
+    assert!(f.announced().is_empty());
+}
+
+/// The same with pages that take longer than a pass has time for.
+#[tokio::test]
+async fn after_a_start_new_mail_comes_with_the_first_slow_page() {
+    let (server, mut f) = Server::start(70).await;
+    f.pass().await;
+    server.arrive("new");
+    f.restart();
+    server.with(|state| {
+        state.sizes.clear();
+        state.page_takes = Duration::from_secs(12);
+    });
+    tokio::time::pause();
+    let pass = at_this_moment(f.pass()).await;
+    assert!(at_this_moment(f.has("new")).await, "it isn't here yet");
+    assert!(pass.more && pass.inbox_current, "{pass:?}");
+    assert_eq!(server.with(|state| state.sizes.clone()), [50]);
+}
+
+/// The server dropped the state of a listing, which begins with the newest
+/// mail again. So there is nothing to read ahead of it.
+#[tokio::test]
+async fn after_a_start_a_listing_that_begins_again_has_large_pages() {
+    let (server, mut f) = Server::start(70).await;
+    f.pass().await;
+    server.arrive("new");
+    f.restart();
+    let before = server.with(|state| {
+        state.sizes.clear();
+        state.expired = state.rounds.len();
+        state.requests.len()
+    });
+    let pass = f.pass().await;
+    assert!(pass.more && pass.inbox_current, "{pass:?}");
+    assert!(f.has("new").await);
+    let sizes = server.with(|state| state.sizes.clone());
+    assert_eq!(sizes, [50, 200, 200, 200], "the sizes of the pages");
+    let newest = server.with(|state| {
+        let asked = state.requests[before..].iter();
+        asked.filter(|path| path.contains("/messages?")).count()
+    });
+    assert_eq!(newest, 1);
+    f.until_the_end().await;
+    f.until_the_end().await;
+    assert_eq!(f.messages().await.len(), 71);
+}
+
+/// The clock moves only with the pages.
+#[tokio::test]
+async fn slow_pages_of_older_mail_end_a_pass_sooner() {
+    for (seconds, of_inbox, of_archive) in [(0, 4, 3), (2, 4, 1), (6, 2, 0), (12, 1, 0)] {
+        let (server, mut f) = Server::start(100).await;
+        for n in 0..3 * PAGE {
+            server.put(&format!("filed-{n}"), "archive", now_ms() - HOUR);
+        }
+        server.with(|state| state.page_takes = Duration::from_secs(seconds));
+        tokio::time::pause();
+        let pass = at_this_moment(f.pass()).await;
+        assert!(pass.more && pass.inbox_current, "{pass:?}");
+        let pages = server.with(|state| std::mem::take(&mut state.pages));
+        let mut expected = vec!["inbox"; of_inbox];
+        expected.extend(vec!["archive"; of_archive]);
+        assert_eq!(pages, expected, "pages of {seconds} s");
+
+        server.arrive("new");
+        let pass = at_this_moment(f.pass()).await;
+        assert!(pass.more && pass.inbox_current, "{pass:?}");
+        assert!(at_this_moment(f.has("new")).await);
+        // Older mail goes on with the folder that waited.
+        let next = if of_archive == 0 { "archive" } else { "inbox" };
+        let pages = server.with(|state| state.pages[0].clone());
+        assert_eq!(pages, next, "after pages of {seconds} s");
+        tokio::time::resume();
+    }
+}
+
+#[tokio::test]
+async fn folders_with_slow_pages_take_turns() {
+    let (server, mut f) = Server::start(100).await;
+    server.with(|state| {
+        state.folders = vec!["bills", "trips"];
+        state.page_takes = Duration::from_secs(12);
+    });
+    for folder in ["archive", "bills", "trips"] {
+        for n in 0..5 * PAGE {
+            server.put(&format!("{folder}-{n}"), folder, now_ms() - HOUR);
+        }
+    }
+    tokio::time::pause();
+    for n in 0..8 {
+        let name = format!("new-{n}");
+        server.arrive(&name);
+        let pass = at_this_moment(f.pass()).await;
+        assert!(pass.more && pass.inbox_current, "{pass:?}");
+        assert!(at_this_moment(f.has(&name)).await, "{name} isn't here yet");
+    }
+    let round = ["inbox", "archive", "bills", "trips"];
+    let pages = server.with(|state| state.pages.clone());
+    assert_eq!(pages, [round, round].concat(), "one page for each pass");
+}
+
+/// One that is left out of the sync is read while somebody looks at it.
+#[tokio::test]
+async fn an_opened_folder_waits_for_no_turn() {
+    let (server, mut f) = Server::start(100).await;
+    server.with(|state| {
+        state.folders = vec!["bills", "trips"];
+        state.page_takes = Duration::from_secs(12);
+    });
+    for folder in ["archive", "bills", "trips"] {
+        for n in 0..5 * PAGE {
+            server.put(&format!("{folder}-{n}"), folder, now_ms() - HOUR);
+        }
+    }
+    f.config.settings.unsynced_folders.insert("trips".into());
+    tokio::time::pause();
+    at_this_moment(f.pass()).await;
+    let account_id = f.config.id;
+    let folders = f
+        .ctx
+        .db
+        .read(move |conn| repo::ews::synced_folders(conn, account_id));
+    let folders = at_this_moment(folders).await.unwrap();
+    let trips = folders.iter().find(|folder| folder.path == "trips");
+    let trips = trips.unwrap().id;
+    let checks = HashSet::from([trips]);
+    // In the last case the turn that is sure would be the opened folder's own.
+    // Another one has it then.
+    for (waited, expected) in [
+        (None, ["archive", "trips"]),
+        (None, ["bills", "trips"]),
+        (Some(trips), ["trips", "archive"]),
+    ] {
+        server.with(|state| state.pages.clear());
+        f.session.waited = waited.or(f.session.waited);
+        let pass = at_this_moment(f.pass_checking(&checks)).await;
+        let pages = server.with(|state| state.pages.clone());
+        assert_eq!(pages, expected, "the opened folder and one more");
+        assert_eq!(pass.unfinished_checks, [trips]);
+    }
+}
+
+#[test]
+fn a_session_begins_more_often_with_a_folder_without_mail() {
+    let picked = |unbegun: &[usize]| {
+        (0..8)
+            .map(|random| first_to_list(unbegun, &[1, 2, 3, 4], random).unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(picked(&[3]), [3, 1, 3, 2, 3, 3, 3, 4], "3 has no mail");
+    assert_eq!(picked(&[]), [1, 1, 2, 2, 3, 3, 4, 4]);
+    assert_eq!(first_to_list(&[], &[], 5), None);
+}
+
+/// Nothing keeps whose turn it was, so sessions of a single pass still bring
+/// all the mail.
+#[tokio::test]
+async fn a_restart_leaves_no_folder_with_slow_pages_out() {
+    let (server, mut f) = Server::start(3 * PAGE).await;
+    server.with(|state| {
+        state.folders = vec!["bills", "trips"];
+        state.page_takes = Duration::from_secs(12);
+    });
+    for folder in ["archive", "bills", "trips"] {
+        for n in 0..3 * PAGE {
+            server.put(&format!("{folder}-{n}"), folder, now_ms() - HOUR);
+        }
+    }
+    tokio::time::pause();
+    at_this_moment(f.pass()).await;
+    f.restart();
+    server.with(|state| state.pages.clear());
+    at_this_moment(f.pass()).await;
+    let pages = server.with(|state| state.pages.clone());
+    assert_eq!(pages.len(), 2, "one page for each of two folders");
+    assert!(pages[0] == "inbox" && pages[1] != "inbox", "{pages:?}");
+    let mut starts = 0;
+    while at_this_moment(f.messages()).await.len() < 12 * PAGE {
+        starts += 1;
+        assert!(starts < 200, "a folder was left out");
+        f.restart();
+        at_this_moment(f.pass()).await;
+    }
+}
+
+/// Changes after the listing can be about new mail, so they aren't cut short.
+#[tokio::test]
+async fn slow_pages_of_changes_end_no_pass_sooner() {
+    let mail = (PAGES_PER_PASS + 1) * PAGE;
+    let (server, mut f) = Server::start(mail).await;
+    f.until_the_end().await;
+    f.until_the_end().await;
+    for n in 0..mail {
+        server.read(&format!("old-{n}"));
+    }
+    server.with(|state| {
+        state.sizes.clear();
+        state.page_takes = Duration::from_secs(12);
+    });
+    tokio::time::pause();
+    assert!(at_this_moment(f.pass()).await.more);
+    let asked = server.with(|state| state.sizes.len());
+    assert_eq!(asked, PAGES_PER_PASS, "the changes were cut short");
+}
+
+#[tokio::test]
+async fn a_change_made_here_goes_out_between_passes_of_slow_pages() {
+    let (server, f) = Server::start(100 * PAGE).await;
+    server.with(|state| state.page_takes = Duration::from_secs(6));
+    let mut events = f.ctx.bus.subscribe();
+    tokio::time::pause();
+    let worker = at_this_moment(Worker::start(&f)).await;
+    at_this_moment(a_pass(&mut events, true)).await;
+    let until = async |done: fn(&State) -> bool| {
+        while !server.with(|state| done(state)) {
+            tokio::task::yield_now().await;
+        }
+    };
+    let pages = || server.with(|state| state.sizes.len());
+    assert_eq!(pages(), 2, "the first pass goes by time");
+    let id = at_this_moment(f.message_id("old-0")).await.unwrap();
+    let pause = OLDER_MAIL_PAUSE + Duration::from_millis(1);
+    // The Archive, which is empty, has the second pass.
+    tokio::time::advance(pause).await;
+    at_this_moment(a_pass(&mut events, true)).await;
+    assert_eq!(pages(), 2);
+    tokio::time::advance(pause).await;
+    // The next pass has begun when the change is made.
+    at_this_moment(until(|state| state.sizes.len() > 2)).await;
+    at_this_moment(f.act(id, ActionKind::MarkRead, None)).await;
+    worker.run_actions();
+    at_this_moment(until(|state| state.mail[0].read)).await;
+    assert_eq!(pages(), 4, "the change waited for more pages");
 }
 
 /// The user had it repaired, so its subject here isn't the server's.

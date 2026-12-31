@@ -22,7 +22,8 @@ use tokio_rustls::TlsConnector;
 mod bulk;
 pub use bulk::{
     CommandLimits, Moved, Named, store_flag_of_many, uid_copy_many, uid_expunge_many,
-    uid_fetch_kept, uid_fetch_message_ids, uid_fetch_sizes, uid_move_many, uid_search_among,
+    uid_fetch_kept, uid_fetch_message_ids, uid_fetch_newest_message_ids, uid_fetch_sizes,
+    uid_move_many, uid_search_among,
 };
 
 // async-imap with runtime-tokio speaks tokio's AsyncRead/AsyncWrite natively.
@@ -830,8 +831,12 @@ where
     }
 }
 
-/// Read the greeting, and the capabilities it announces if it does (RFC 9051
-/// 7.1 lets a greeting carry a CAPABILITY response code).
+/// What to tell when the first line isn't an IMAP greeting, as on the port of
+/// an SMTP or POP3 server (#1812). It shows for a new account, and for one
+/// whose server has a problem after years with the right port.
+const NOT_IMAP: &str = "The server didn't answer as an IMAP server does. If this account worked \
+     before, the server may have a problem. Otherwise check the server port and security mode.";
+
 /// The longest line read before TLS: the greeting and the answer to
 /// STARTTLS.
 const MAX_PRE_TLS_LINE: u64 = 8 * 1024;
@@ -867,6 +872,9 @@ async fn start_tls(tcp: TcpStream) -> Result<TcpStream> {
     // A PREAUTH greeting is refused too: STARTTLS isn't allowed once signed
     // in, and nothing should go unencrypted.
     let greeting = line(&mut reader).await?;
+    if !greeting.starts_with("* ") {
+        return Err(CoreError::Imap(NOT_IMAP.into()));
+    }
     if !starts_with(&greeting, "* OK") {
         return Err(CoreError::Imap(format!(
             "The server didn't greet as IMAP expects: {}",
@@ -905,6 +913,8 @@ async fn start_tls(tcp: TcpStream) -> Result<TcpStream> {
     Ok(reader.into_inner())
 }
 
+/// Read the greeting, and the capabilities it announces if it does (RFC 9051
+/// 7.1 lets a greeting carry a CAPABILITY response code).
 async fn read_greeting<T>(client: &mut async_imap::Client<T>) -> Result<Option<SignInCapabilities>>
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
@@ -913,19 +923,25 @@ where
     let greeting = client
         .read_response()
         .await
-        .map_err(|e| CoreError::Imap(e.to_string()))?
+        .map_err(|error| match error.kind() {
+            // async-imap reports a line it can't parse this way, with the
+            // bytes of the line in the text.
+            std::io::ErrorKind::Other => CoreError::Imap(NOT_IMAP.into()),
+            _ => CoreError::Imap(error.to_string()),
+        })?
         .ok_or_else(|| CoreError::Imap("Server closed before the IMAP greeting.".into()))?;
-    Ok(match greeting.parsed() {
-        Response::Data { outcome, .. } => match &outcome.code {
+    match greeting.parsed() {
+        Response::Data { outcome, .. } => Ok(match &outcome.code {
             Some(ResponseCode::Capabilities(capabilities)) => {
                 let mut announced = SignInCapabilities::default();
                 announced.add(capabilities);
                 Some(announced)
             }
             _ => None,
-        },
-        _ => None,
-    })
+        }),
+        // A POP3 server's "+OK" parses as IMAP, but doesn't greet.
+        _ => Err(CoreError::Imap(NOT_IMAP.into())),
+    }
 }
 
 /// Identify Flectar Mail to servers that implement RFC 2971. Some services
@@ -1056,6 +1072,41 @@ pub fn encode_mailbox_name(name: &str) -> String {
 
 pub async fn list_folders(session: &mut Session) -> Result<Vec<RemoteFolder>> {
     with_deadline("LIST", METADATA_TIMEOUT, list_folders_inner(session)).await
+}
+
+pub(crate) enum RootDelimiter {
+    Flat,
+    Separator(String),
+    Unknown,
+}
+
+/// LIST "" "" asks about the root even when it has no mailboxes yet
+/// (RFC 9051, 6.3.9). Only an explicit NIL establishes flat names.
+pub(crate) async fn root_delimiter(session: &mut Session) -> Result<RootDelimiter> {
+    with_deadline("LIST", METADATA_TIMEOUT, async {
+        let mut names = session.list(None, None).await.map_err(command_error)?;
+        let mut root = None;
+        while let Some(item) = names.next().await {
+            let name = item.map_err(command_error)?;
+            let delimiter = name.delimiter().map(str::to_owned);
+            if root.as_ref().is_some_and(|known| known != &delimiter) {
+                return Err(CoreError::Imap(
+                    "LIST returned conflicting root delimiters".into(),
+                ));
+            }
+            root = Some(delimiter);
+        }
+        // async-imap ends the stream on a tagged NO or BAD too. A quoted
+        // backslash can arrive still escaped. Neither establishes flat names.
+        Ok(match root {
+            Some(None) => RootDelimiter::Flat,
+            Some(Some(value)) if value != "\\" && value.chars().count() == 1 => {
+                RootDelimiter::Separator(value)
+            }
+            _ => RootDelimiter::Unknown,
+        })
+    })
+    .await
 }
 
 async fn list_folders_inner(session: &mut Session) -> Result<Vec<RemoteFolder>> {
@@ -2128,7 +2179,20 @@ async fn uid_search_checked<T>(
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
 {
-    let mut uids = uid_search_with_literals(session, criteria, Literals::Synchronizing).await?;
+    uid_search_noting(session, criteria, &mut Unasked::default()).await
+}
+
+/// As [`uid_search_checked`], with what the server said unasked meanwhile
+/// added to `unasked`.
+async fn uid_search_noting<T>(
+    session: &mut async_imap::Session<T>,
+    criteria: &str,
+    unasked: &mut Unasked,
+) -> Result<Vec<u32>>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    let mut uids = uid_search_reading(session, criteria, Literals::Synchronizing, unasked).await?;
     uids.sort_unstable();
     uids.dedup();
     Ok(uids)
@@ -2142,6 +2206,20 @@ async fn uid_search_with_literals<T>(
     session: &mut async_imap::Session<T>,
     criteria: &str,
     literals: Literals,
+) -> Result<Vec<u32>>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    uid_search_reading(session, criteria, literals, &mut Unasked::default()).await
+}
+
+/// As [`uid_search_with_literals`], with what the server said unasked
+/// meanwhile added to `unasked`.
+async fn uid_search_reading<T>(
+    session: &mut async_imap::Session<T>,
+    criteria: &str,
+    literals: Literals,
+    unasked: &mut Unasked,
 ) -> Result<Vec<u32>>
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
@@ -2216,7 +2294,7 @@ where
                 return Err(CoreError::Imap("server closed UID SEARCH session".into()));
             }
             // Flags and expunges are reconciled by the sync actor.
-            _ => {}
+            other => unasked.note(other),
         }
     }
 }
@@ -2264,20 +2342,34 @@ pub async fn uid_search_header(
 /// `n` is above the mailbox's highest UID and can therefore return that older
 /// highest UID.
 pub async fn uid_search_after(session: &mut Session, last_seen: u32) -> Result<Vec<u32>> {
+    uid_search_after_noting(session, last_seen, &mut Unasked::default()).await
+}
+
+/// As [`uid_search_after`], with what the server said unasked meanwhile
+/// added to `unasked`.
+pub async fn uid_search_after_noting(
+    session: &mut Session,
+    last_seen: u32,
+    unasked: &mut Unasked,
+) -> Result<Vec<u32>> {
     if last_seen == u32::MAX {
         return Ok(Vec::new());
     }
     with_deadline(
         "UID SEARCH newer messages",
         METADATA_TIMEOUT,
-        uid_search_after_inner(session, last_seen),
+        uid_search_after_inner(session, last_seen, unasked),
     )
     .await
 }
 
-async fn uid_search_after_inner(session: &mut Session, last_seen: u32) -> Result<Vec<u32>> {
+async fn uid_search_after_inner(
+    session: &mut Session,
+    last_seen: u32,
+    unasked: &mut Unasked,
+) -> Result<Vec<u32>> {
     let query = format!("UID {}:* UNDELETED", last_seen + 1);
-    let mut uids = uid_search_checked(session, &query).await?;
+    let mut uids = uid_search_noting(session, &query, unasked).await?;
     uids.retain(|uid| *uid > last_seen);
     Ok(uids)
 }
@@ -2656,6 +2748,17 @@ pub async fn expunge_all(session: &mut Session) -> Result<()> {
     with_deadline("EXPUNGE", METADATA_TIMEOUT, expunge_all_inner(session)).await
 }
 
+/// How the refusal to delete one message for good starts, on a server without
+/// UIDPLUS.
+pub(crate) const NO_SAFE_DELETION: &str =
+    "this IMAP server does not support safe permanent deletion";
+
+pub(crate) fn no_safe_deletion() -> CoreError {
+    CoreError::Imap(format!(
+        "{NO_SAFE_DELETION} of individual messages (UIDPLUS)"
+    ))
+}
+
 /// Expunge only the selected UID. A mailbox-wide EXPUNGE could also erase
 /// messages another client has marked deleted, so UIDPLUS is required.
 pub async fn uid_delete_permanently(session: &mut Session, uid: u32) -> Result<()> {
@@ -2663,16 +2766,14 @@ pub async fn uid_delete_permanently(session: &mut Session, uid: u32) -> Result<(
         if uid == 0 {
             return Err(CoreError::Imap("IMAP UID must be greater than zero".into()));
         }
-        let capabilities = session.capabilities().await
-            .map_err(command_error)?;
+        let capabilities = session.capabilities().await.map_err(command_error)?;
         if !capabilities.has_str("UIDPLUS") {
-            return Err(CoreError::Imap(
-                "this IMAP server does not support safe permanent deletion of individual messages (UIDPLUS)".into(),
-            ));
+            return Err(no_safe_deletion());
         }
         store_flag_inner(session, uid, "\\Deleted", true).await?;
         uid_expunge_checked(session, uid).await
-    }).await
+    })
+    .await
 }
 
 /// Expunges the UID set `uids` from the selected folder. async-imap's expunge
@@ -2935,6 +3036,105 @@ impl MailboxChange {
     }
 }
 
+/// What a server said of the selected mailbox without being asked, from its
+/// SELECT on. It may do so with the answer to any command (RFC 9051 section
+/// 5.2), so before a wait in IDLE has begun and with the answer to DONE too.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Unasked {
+    /// How many messages the mailbox has by now (RFC 9051 sections 7.4.1 and
+    /// 7.5.1).
+    pub messages: u32,
+    pub arrivals: bool,
+    pub flags: bool,
+    pub removals: bool,
+    /// How many messages the mailbox had when the last sync was made for
+    /// what the server said before a wait. The same again is nothing new.
+    pub synced_for: Option<u32>,
+    /// The wait ended before it began, for what the server had said by then.
+    pub before_wait: bool,
+}
+
+impl Unasked {
+    /// From the SELECT on that `selected` answers. What the session kept
+    /// from before it is of no use any more.
+    pub fn since(session: &Session, selected: &SelectedFolder) -> Self {
+        while session.unsolicited_responses.try_recv().is_ok() {}
+        Self {
+            messages: selected.exists,
+            ..Self::default()
+        }
+    }
+
+    fn note(&mut self, response: &async_imap::imap_proto::Response<'_>) {
+        use async_imap::imap_proto::{MailboxDatum, Response};
+        match response {
+            Response::MailboxData(MailboxDatum::Exists(messages)) => self.exists(*messages),
+            Response::Expunge(_) => self.expunged(),
+            Response::Vanished { .. } => self.removals = true,
+            Response::Fetch(..) => self.flags = true,
+            _ => {}
+        }
+    }
+
+    /// The number alone tells of nothing: a server may repeat it. It doesn't
+    /// go down this way, only with EXPUNGE.
+    fn exists(&mut self, messages: u32) {
+        self.arrivals |= messages > self.messages;
+        self.messages = messages;
+    }
+
+    fn expunged(&mut self) {
+        self.removals = true;
+        self.messages = self.messages.saturating_sub(1);
+    }
+
+    /// Take what async-imap put aside while it read the answer to a command,
+    /// each from `kept`.
+    fn take(&mut self, kept: impl Fn() -> Option<async_imap::types::UnsolicitedResponse>) {
+        use async_imap::types::UnsolicitedResponse;
+        while let Some(response) = kept() {
+            match response {
+                UnsolicitedResponse::Exists(messages) => self.exists(messages),
+                UnsolicitedResponse::Expunge(_) => self.expunged(),
+                UnsolicitedResponse::Other(response) => self.note(response.parsed()),
+                _ => {}
+            }
+        }
+    }
+
+    /// What changed, or `None`.
+    pub fn change(&self) -> Option<MailboxChange> {
+        if self.arrivals {
+            Some(MailboxChange::Arrival)
+        } else if self.removals {
+            Some(MailboxChange::Removal)
+        } else {
+            self.flags.then_some(MailboxChange::Flags)
+        }
+    }
+
+    /// Whether `response` only repeats the number of messages. RECENT comes
+    /// along with it, and new mail always shows in EXISTS (RFC 3501 section
+    /// 7.3.1).
+    fn repeated_by(&self, response: &async_imap::imap_proto::Response<'_>) -> bool {
+        use async_imap::imap_proto::{MailboxDatum, Response};
+        match response {
+            Response::MailboxData(MailboxDatum::Exists(messages)) => *messages == self.messages,
+            Response::MailboxData(MailboxDatum::Recent(_)) => true,
+            _ => false,
+        }
+    }
+
+    /// What changed that no sync was made for yet. Told by the number of
+    /// messages alone: a second change right after such a sync that leaves
+    /// the number as it was shows with the next check, as otherwise a server
+    /// that tells the same flags before each wait would never get to one.
+    pub fn news(&self) -> Option<MailboxChange> {
+        self.change()
+            .filter(|_| self.synced_for != Some(self.messages))
+    }
+}
+
 /// Why an `idle_wait` returned. Generic over the actor's command type `C` so
 /// this module stays free of any `sync::engine` dependency.
 pub enum IdleOutcome<C> {
@@ -2950,19 +3150,26 @@ pub enum IdleOutcome<C> {
 
 /// Enter IDLE on the currently-selected mailbox and wait until the server
 /// reports activity, `max` elapses, or a command arrives on `rx` - whichever
-/// comes first. Always leaves IDLE (`DONE`) on the happy path so the returned
-/// session is reusable. On any IMAP/IO error the session is consumed and `Err`
-/// is returned; the caller must reconnect. After a command that `returns`
-/// names, which says that the network came back, a dead connection shows it
-/// within [`ANSWER_TIMEOUT`].
+/// comes first. The lines a server sends to keep the connection alive don't
+/// make `max` start again. Always leaves IDLE (`DONE`) on the happy path so
+/// the returned session is reusable. On any IMAP/IO error the session is
+/// consumed and `Err` is returned; the caller must reconnect. After a command
+/// that `returns` names, which says that the network came back, a dead
+/// connection shows it within [`ANSWER_TIMEOUT`]. With `unasked`, what the
+/// server said before the wait began ends it at once, and what it says with
+/// the answer to DONE is added there. Then the number of messages it had
+/// already doesn't end the wait either.
 pub async fn idle_wait<C>(
     session: Session,
     rx: &mut tokio::sync::mpsc::Receiver<C>,
     max: std::time::Duration,
     returns: impl Fn(&C) -> bool,
+    mut unasked: Option<&mut Unasked>,
 ) -> Result<(Session, IdleOutcome<C>)> {
     use async_imap::extensions::idle::IdleResponse;
 
+    let kept = session.unsolicited_responses.clone();
+    let kept = || kept.try_recv().ok();
     let mut idle = session.idle();
     with_deadline("IDLE", METADATA_TIMEOUT, async {
         idle.init()
@@ -2971,16 +3178,38 @@ pub async fn idle_wait<C>(
     })
     .await?;
 
+    let early = unasked.as_deref_mut().and_then(|unasked| {
+        unasked.take(kept);
+        let news = unasked.news();
+        unasked.before_wait = news.is_some();
+        news
+    });
+
+    // `wait_with_timeout` starts its own time again with every line, so on a
+    // server that sends "* OK Still here" more often it never ends.
+    let ends = tokio::time::Instant::now() + max;
     // The wait future borrows `idle` mutably and `done()` consumes it, so the
     // future and its StopSource must live only inside this block and be dropped
     // before we call `done()`. `_stop` is named (not a bare `_`) so it is NOT
     // dropped early - dropping it would interrupt the wait immediately.
-    let outcome = {
+    let outcome = loop {
+        if let Some(change) = early {
+            break IdleOutcome::Activity(change);
+        }
         let (wait_fut, _stop) = idle.wait_with_timeout(max);
         tokio::pin!(wait_fut);
-        tokio::select! {
+        break tokio::select! {
+            // A push that came by then goes first, as it says what changed.
+            biased;
             res = &mut wait_fut => match res {
                 Ok(IdleResponse::NewData(data)) => {
+                    let known = unasked.as_deref();
+                    if known.is_some_and(|known| known.repeated_by(data.parsed())) {
+                        continue;
+                    }
+                    if let Some(unasked) = unasked.as_deref_mut() {
+                        unasked.note(data.parsed());
+                    }
                     IdleOutcome::Activity(MailboxChange::of(data.parsed()))
                 }
                 // We interrupt via `rx.recv()`, not the StopSource, so a
@@ -2994,7 +3223,8 @@ pub async fn idle_wait<C>(
                 Some(c) => IdleOutcome::Command(c),
                 None => IdleOutcome::ChannelClosed,
             },
-        }
+            () = tokio::time::sleep_until(ends) => IdleOutcome::Timeout,
+        };
     };
 
     // Leave IDLE. Bound DONE so a server that never acks can't wedge the actor.
@@ -3006,6 +3236,9 @@ pub async fn idle_wait<C>(
         Ok(r) => r.map_err(|e| CoreError::Imap(e.to_string()))?,
         Err(_) => return Err(CoreError::Imap("IDLE DONE timed out".into())),
     };
+    if let Some(unasked) = unasked {
+        unasked.take(kept);
+    }
     Ok((session, outcome))
 }
 
@@ -3028,6 +3261,155 @@ pub fn uid_set(uids: &[u32]) -> String {
         i += 1;
     }
     parts.join(",")
+}
+
+#[cfg(test)]
+mod idle_tests {
+    use super::{IdleOutcome, Session, idle_wait};
+    use crate::net::MailStream;
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::mpsc;
+
+    /// A server that says it is still there every 20 ms of IDLE, and passes
+    /// on what it is asked.
+    async fn talkative() -> (Session, mpsc::UnboundedReceiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (tell, asked) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let (read, mut write) = tcp.into_split();
+            let mut lines = BufReader::new(read).lines();
+            let mut idle = None;
+            loop {
+                let line = tokio::select! {
+                    line = lines.next_line() => line,
+                    () = tokio::time::sleep(Duration::from_millis(20)), if idle.is_some() => {
+                        if write.write_all(b"* OK Still here\r\n").await.is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                };
+                let Ok(Some(line)) = line else { return };
+                let (tag, verb) = line.split_once(' ').unwrap_or(("", &line));
+                let reply = match verb {
+                    "IDLE" => {
+                        idle = Some(tag.to_owned());
+                        "+ idling\r\n".to_owned()
+                    }
+                    "DONE" => format!("{} OK done\r\n", idle.take().unwrap()),
+                    _ => format!("{tag} OK done\r\n"),
+                };
+                let _ = tell.send(verb.split(' ').next().unwrap().to_owned());
+                if write.write_all(reply.as_bytes()).await.is_err() {
+                    return;
+                }
+            }
+        });
+        let stream = MailStream::Plain(TcpStream::connect(address).await.unwrap());
+        let login = async_imap::Client::new(stream).login("user", "pass").await;
+        let Ok(session) = login else {
+            panic!("no login");
+        };
+        (session, asked)
+    }
+
+    #[tokio::test]
+    async fn lines_that_keep_the_connection_alive_dont_put_off_the_end_of_the_wait() {
+        let (session, mut asked) = talkative().await;
+        let (_commands, mut rx) = mpsc::channel::<()>(1);
+        let wait = idle_wait(
+            session,
+            &mut rx,
+            Duration::from_millis(300),
+            |()| false,
+            None,
+        );
+        let (mut session, outcome) = tokio::time::timeout(Duration::from_secs(20), wait)
+            .await
+            .expect("the wait never ended")
+            .unwrap();
+        assert!(matches!(outcome, IdleOutcome::Timeout));
+        session.noop().await.unwrap();
+        for verb in ["LOGIN", "IDLE", "DONE", "NOOP"] {
+            assert_eq!(asked.recv().await.as_deref(), Some(verb));
+        }
+    }
+}
+
+#[cfg(test)]
+mod greeting_tests {
+    use super::{ImapCredentials, connect_as};
+    use crate::models::{ConnectionSecurity, MailConnectionSettings};
+    use crate::net::proxy::Owner;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// The error of signing in to a server that says only `greeting`, and
+    /// what it was sent.
+    async fn sign_in(security: ConnectionSecurity, greeting: &'static str) -> (String, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            tcp.write_all(greeting.as_bytes()).await.unwrap();
+            tcp.shutdown().await.unwrap();
+            let mut sent = String::new();
+            tcp.read_to_string(&mut sent).await.unwrap();
+            sent
+        });
+        let credentials = ImapCredentials::Password {
+            user: "ana@example.com".into(),
+            password: "secret".into(),
+        };
+        let settings = MailConnectionSettings::new(security, security);
+        let Err(error) = connect_as(Owner::App, "127.0.0.1", port, credentials, &settings).await
+        else {
+            panic!("signed in after {greeting:?}");
+        };
+        (error.to_string(), server.await.unwrap())
+    }
+
+    /// A port that another protocol answers on is told in words, not as the
+    /// bytes that couldn't be parsed (#1812), and is sent nothing.
+    #[tokio::test]
+    async fn another_protocols_greeting_asks_to_check_the_port() {
+        for greeting in [
+            "220 mail.example.com ESMTP\r\n",
+            "220-mail.example.com ESMTP\r\n220 Welcome\r\n",
+            "220 OK\r\n",
+            "+OK POP3 ready\r\n",
+            "\"IMPLEMENTATION\" \"Example\"\r\nOK\r\n",
+            "SSH-2.0-Example\r\n",
+        ] {
+            for security in [ConnectionSecurity::None, ConnectionSecurity::Starttls] {
+                let (error, sent) = sign_in(security, greeting).await;
+                assert!(
+                    error.contains("didn't answer as an IMAP server does"),
+                    "{security:?} {greeting:?}: {error}"
+                );
+                assert!(error.contains("check the server port"), "{error}");
+                assert!(!error.contains("input: ["), "{error}");
+                assert!(!error.contains(greeting.trim_end()), "{error}");
+                assert_eq!(sent, "", "{security:?} {greeting:?}");
+            }
+        }
+    }
+
+    /// An IMAP server that turns the connection away is still an IMAP server.
+    #[tokio::test]
+    async fn an_imap_server_that_says_bye_isnt_blamed_on_the_port() {
+        for security in [ConnectionSecurity::None, ConnectionSecurity::Starttls] {
+            let (error, _) = sign_in(security, "* BYE Too busy\r\n").await;
+            assert!(
+                !error.contains("didn't answer as an IMAP server does"),
+                "{security:?}: {error}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3934,6 +4316,23 @@ mod tests {
             no("[UNAVAILABLE] Temporary System Problem. Try again later"),
         );
         assert!(matches!(error, CoreError::Imap(_)));
+    }
+
+    /// Google's words get through with either way it can mark them.
+    #[tokio::test]
+    async fn googles_request_for_an_app_password_is_kept() {
+        for reply in [
+            "NO [ALERT] Application-specific password required: https://support.google.com/accounts/answer/185833 (Failure)",
+            "NO Application-specific password required: https://support.google.com/accounts/answer/185833 (Failure)",
+        ] {
+            let error = super::SignInFailure::from_imap(refused_login(reply).await)
+                .into_error(TARGET, "jane@gmail.com");
+            assert!(
+                matches!(&error, CoreError::Auth(answer)
+                    if answer.contains("Application-specific password required: https://support.google.com/accounts/answer/185833")),
+                "{error:?}"
+            );
+        }
     }
 
     #[test]

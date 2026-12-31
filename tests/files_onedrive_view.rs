@@ -265,7 +265,7 @@ fn onedrive_is_connected_opened_and_changed() {
     let log = sent.clone();
     let files = app.global::<FilesUi>();
     files.on_command(move |action, a, b| {
-        if !matches!(action.as_str(), "worker" | "progress") {
+        if action != "progress" {
             log.borrow_mut().push(format!("{action} {a} {b}"));
         }
     });

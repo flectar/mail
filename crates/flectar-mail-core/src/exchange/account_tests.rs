@@ -528,6 +528,40 @@ async fn a_folder_made_for_the_archive_takes_mail_at_once() {
 }
 
 #[tokio::test]
+async fn deleting_an_exchange_folder_keeps_an_unrelated_folder_with_the_same_path_prefix() {
+    let mailbox = Mailbox::new();
+    mailbox.add_folder("work", super::test_mailbox::ROOT, "Work");
+    mailbox.add_folder("child", "work", "Receipts");
+    mailbox.add_folder("other", super::test_mailbox::ROOT, "Work / Notes");
+    mailbox.add_item(Mail::message("note", "other", "Keep", &ago(2)));
+    let account = started(&mailbox).await;
+    let (core, id) = (&account.core, account.account_id);
+    let root = core
+        .db
+        .read(move |conn| Ok(repo::ews::by_ews_id(conn, id, "work")?.unwrap()))
+        .await
+        .unwrap();
+    core.delete_folder(root).await.unwrap();
+    assert!(mailbox.folder("work").is_none());
+    assert!(mailbox.folder("other").is_some());
+    core.db
+        .read(move |conn| {
+            assert!(repo::ews::by_ews_id(conn, id, "work")?.is_none());
+            assert!(repo::ews::by_ews_id(conn, id, "child")?.is_none());
+            let other = repo::ews::by_ews_id(conn, id, "other")?.unwrap();
+            assert_eq!(repo::folders::messages_in(conn, other)?.len(), 1);
+            assert!(
+                repo::ews::tree(conn, id)?
+                    .iter()
+                    .any(|f| f.ews_id == "other")
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn its_folders_are_made_renamed_and_deleted_on_the_server() {
     let mailbox = Mailbox::new();
     let account = started(&mailbox).await;
@@ -585,6 +619,63 @@ async fn its_folders_are_made_renamed_and_deleted_on_the_server() {
     assert_eq!(folder("Work / 2026").await, None);
     account.sync().await;
     assert_eq!(folder("Work").await, None);
+}
+
+/// A folder isn't deleted while the server still has mail in it that was moved
+/// out of it here.
+#[tokio::test]
+async fn a_folder_is_not_deleted_while_mail_is_leaving_it() {
+    let mailbox = Mailbox::new();
+    let account = started(&mailbox).await;
+    let (core, account_id) = (&account.core, account.account_id);
+    core.create_folder(account_id, None, "Projects".into())
+        .await
+        .unwrap();
+    let [made] = <[_; 1]>::try_from(mailbox.folders_named("Projects")).unwrap();
+    mailbox.add_item(Mail::message("p-1", &made.id, "Kept", &ago(2)));
+    account.sync().await;
+    let (kept, _) = ids(core, account_id, "Kept").await;
+    let [projects, inbox] = core
+        .db
+        .read(move |conn| {
+            let folders = repo::folders::list(conn, Some(account_id))?;
+            let id = |path: &str| {
+                folders
+                    .iter()
+                    .find(|folder| folder.path == path)
+                    .unwrap()
+                    .id
+            };
+            let inbox = repo::folders::by_role(conn, account_id, "inbox")?.unwrap();
+            Ok([id("Projects"), inbox.id])
+        })
+        .await
+        .unwrap();
+
+    mailbox.refuse("MoveItem", "ErrorInsufficientResources");
+    core.perform_action(PerformActionArgs {
+        kind: ActionKind::Move,
+        target: ActionTarget::Messages(vec![kept]),
+        params: Some(crate::models::ActionParams {
+            target_folder_id: Some(inbox),
+            ..Default::default()
+        }),
+    })
+    .await
+    .unwrap();
+    let refused = core.delete_folder(projects).await;
+    assert!(
+        matches!(refused, Err(CoreError::MailIsLeaving)),
+        "{refused:?}"
+    );
+    assert!(mailbox.folder(&made.id).is_some());
+    let deadline = now_ms() + 30_000;
+    while !account.unfinished().await.is_empty() && now_ms() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    core.delete_folder(projects).await.unwrap();
+    assert!(mailbox.folder(&made.id).is_none());
+    assert_eq!(subjects(mailbox.items_in("f-inbox")), ["Kept"]);
 }
 
 /// A message taken out of Deleted Items stays there on the server while its

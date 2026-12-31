@@ -81,21 +81,30 @@ pub(super) fn paint_margin_later(host: &ReaderRef, renderer: &Rc<RefCell<GpuEmai
             if let (Some(host), Some(renderer)) = (reader.upgrade(), weak.upgrade())
                 && let Err(error) = paint_reader_extent(&host, &renderer, PaintExtent::Everything)
             {
-                show_as_text(&host, error);
+                show_as_text(&host, &renderer, error);
             }
         });
 }
 
-/// Show a message that couldn't be painted as text.
-fn show_as_text(host: &ReaderRef, error: String) {
-    host.email().set_notice(error.into());
-    host.email().set_reader_mode(false);
-    host.ui().set_text_mode(true);
+/// The window of a reader was hidden, or shows again. A message can have been
+/// loaded meanwhile. It is fitted to the reader when it is painted, and only
+/// then are its zoom, its buttons and the frames of its pictures known.
+pub(super) fn reader_suspended(
+    host: &ReaderRef,
+    renderer: &Rc<RefCell<GpuEmailRenderer>>,
+    suspended: bool,
+    gpu: bool,
+) {
+    if suspended {
+        release_email_tiles(host);
+    } else if !gpu {
+        repaint_reader(host, renderer, gpu);
+    }
 }
 
 fn repaint_reader(host: &ReaderRef, renderer: &Rc<RefCell<GpuEmailRenderer>>, gpu: bool) {
     if !gpu && let Err(error) = paint_reader(host, renderer) {
-        show_as_text(host, error);
+        show_as_text(host, renderer, error);
     }
     finish_repaint(host, renderer);
 }
@@ -104,7 +113,7 @@ fn repaint_reader(host: &ReaderRef, renderer: &Rc<RefCell<GpuEmailRenderer>>, gp
 fn repaint_scrolled(host: &ReaderRef, renderer: &Rc<RefCell<GpuEmailRenderer>>, gpu: bool) -> bool {
     let painted = gpu
         || paint_reader_extent(host, renderer, PaintExtent::ScrollStep)
-            .map_err(|error| show_as_text(host, error))
+            .map_err(|error| show_as_text(host, renderer, error))
             .is_ok();
     finish_repaint(host, renderer);
     !gpu && painted && needs_scroll_step(renderer)
@@ -178,15 +187,21 @@ pub(super) fn register_renderer_input_callbacks(
         });
     });
     let open_web = move |host: &ReaderRef, url: &str| {
-        if let Err(error) = open_email_link(&opener, url) {
-            host.app()
-                .set_render_status(UiMessage::detail("Could not open link: {}", error));
+        let failed = |error| UiMessage::detail("Could not open link: {}", error);
+        if crate::browser::is_number(url) {
+            let later = crate::account_controller::tell_later(host.app(), failed);
+            if let Err(error) = opener.open_number(url, later) {
+                crate::undo::tell(host.app(), failed(error));
+            }
+        } else if let Err(error) = open_email_link(&opener, url) {
+            host.app().set_render_status(failed(error));
         }
     };
     let question = crate::link_warning::LinkQuestion::new(host, open_web.clone());
     // A link of the message, `text` being what it shows: a fragment scrolls
-    // to its place, a mailto: link starts a message, and a web link opens,
-    // after a question when it may not lead where it seems to (#257).
+    // to its place, a mailto: link starts a message, a webcal: link asks
+    // whether to subscribe to its calendar, and a web link opens, after a
+    // question when it may not lead where it seems to (#257).
     let r = renderer.clone();
     let open_message_link = Rc::new(move |host: &ReaderRef, url: &str, text: &str| {
         if url.starts_with('#') {
@@ -203,6 +218,14 @@ pub(super) fn register_renderer_input_callbacks(
                 #[cfg(desktop)]
                 ReaderKey::Window(_) => crate::mailto_links::open_from_window(host.app(), &url),
             }
+            return;
+        }
+        // It asks before it opens anything, with the whole address in sight.
+        if flectar_mail_core::calendar_subscriptions::is_link(&url) {
+            host.raise_main();
+            host.app()
+                .global::<crate::CalendarSubscriptions>()
+                .invoke_ask_for(url.as_ref().into());
             return;
         }
         match flectar_mail_core::link_safety::warning(&url, text) {

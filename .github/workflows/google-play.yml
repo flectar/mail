@@ -118,8 +118,8 @@ jobs:
 
       - name: Make room for the release build
         if: inputs.bundle_run == ''
-        # The app crate's release build peaks near all the memory a hosted
-        # runner has; see scripts/ci-swap.sh.
+        # The app crate's release build needs more memory than a hosted runner
+        # has; see scripts/ci-swap.sh.
         run: ./scripts/ci-swap.sh on
       - name: Build and validate the bundle
         if: inputs.bundle_run == ''

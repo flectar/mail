@@ -1,6 +1,6 @@
 import { HorizontalBox } from "std-widgets.slint";
 import { ScrollView } from "../scroll-view.slint";
-import { ComposeAttachment, ComposeLink } from "../models.slint";
+import { ComposeAttachment, ComposeLink, ComposeMissing } from "../models.slint";
 import { Button } from "button.slint";
 import { IconButton, LineEdit, Switch, TextEdit } from "controls.slint";
 import { TypeScale } from "../typography.slint";
@@ -10,10 +10,12 @@ import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { FindInText } from "composer-find.slint";
 import { InputShield } from "input-shield.slint";
 import { SettingsSelect } from "settings-components.slint";
-import { TranslationWords } from "../translation.slint";
+import { GoogleTranslateBadge, TranslationWords } from "../translation.slint";
 import { PopupMenu, PopupMenuEntry, PopupMenuSpace } from "popup-menu.slint";
 import { KeyboardKeys } from "kbd.slint";
+import { NumberKeys } from "number-keys.slint";
 import { FormCard } from "form-card.slint";
+import { FormFocus } from "../form-focus.slint";
 import { FormTitle, Icons, PopoverSurface } from "../look.slint";
 import { FormAnswers, ThreeAnswers } from "../look-parts.slint";
 
@@ -416,7 +418,9 @@ component BarButton inherits Rectangle {
     }
 }
 
-export component ComposerToolbar inherits Rectangle {
+// One stop for Tab, with the arrow keys going from tool to tool inside and
+// round at its ends (WAI-ARIA's toolbar pattern).
+export component ComposerToolbar inherits FocusScope {
     in property <bool> compact: false;
     in property <color> accent-background;
     in property <color> accent-color;
@@ -551,9 +555,70 @@ export component ComposerToolbar inherits Rectangle {
     }
 
     height: 44px;
-    background: root.raised-color;
-    border-width: 1px;
-    border-color: root.subtle-border-color;
+    // Its tools take the focus, and it hears the keys they leave.
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+
+    // An arrow key is moving the focus.
+    private property <bool> on-arrow;
+    // Past the first tool, or the last one.
+    function leave(back: bool) {
+        if back {
+            before.focus();
+            FormFocus.step-back();
+        } else {
+            after.focus();
+            FormFocus.step-on();
+        }
+    }
+    function go-to-first() {
+        before.focus();
+        FormFocus.step-on();
+    }
+
+    key-pressed(event) => {
+        if event.modifiers.control || event.modifiers.alt || event.modifiers.meta {
+            return reject;
+        }
+        if event.text == Key.Tab || event.text == Key.Backtab {
+            root.leave(event.text == Key.Backtab || event.modifiers.shift);
+            return accept;
+        }
+        // Round the ends only once the step is over, as a step within another does nothing.
+        if event.text == Key.RightArrow {
+            root.on-arrow = true;
+            FormFocus.step-on();
+            root.on-arrow = false;
+            if after.has-focus { root.go-to-first(); }
+            return accept;
+        }
+        if event.text == Key.LeftArrow {
+            root.on-arrow = true;
+            FormFocus.step-back();
+            root.on-arrow = false;
+            if before.has-focus {
+                after.focus();
+                FormFocus.step-back();
+            }
+            return accept;
+        }
+        reject
+    }
+
+    Rectangle {
+        background: root.raised-color;
+        border-width: 1px;
+        border-color: root.subtle-border-color;
+    }
+
+    // Tab from above comes in here, and Left on the first tool passes through.
+    before := FocusScope {
+        width: 0px;
+        height: 0px;
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation && !root.on-arrow { FormFocus.step-on(); }
+        }
+    }
 
     toolbar-scroll := ScrollView {
         x: 8px;
@@ -782,11 +847,11 @@ export component ComposerToolbar inherits Rectangle {
                 }
             }
 
-            if root.formatted && root.in-row(root.bullets-end) : ToolbarButton { icon: Icons.list-unordered; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Bulleted list"); clicked => { root.apply-format("bullet"); } }
-            if root.formatted && root.in-row(root.numbers-end) : ToolbarButton { icon: Icons.list-ordered; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Numbered list"); clicked => { root.apply-format("number"); } }
-            if root.formatted && root.in-row(root.quote-end) : ToolbarButton { icon: Icons.quote; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Quote"); clicked => { root.apply-format("quote"); } }
+            if root.formatted && root.in-row(root.bullets-end) : ToolbarButton { icon: Icons.list-unordered; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Bulleted list") + " · " + NumberKeys.bullet; clicked => { root.apply-format("bullet"); } }
+            if root.formatted && root.in-row(root.numbers-end) : ToolbarButton { icon: Icons.list-ordered; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Numbered list") + " · " + NumberKeys.number; clicked => { root.apply-format("number"); } }
+            if root.formatted && root.in-row(root.quote-end) : ToolbarButton { icon: Icons.quote; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Quote") + " · " + NumberKeys.quote; clicked => { root.apply-format("quote"); } }
             if root.code-tool && root.in-row(root.code-end) : ToolbarButton { icon: root.code-active ? Icons.code-filled : Icons.code; icon-color: root.code-active ? root.accent-color : root.secondary-color; active: root.code-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Inline code"); clicked => { root.apply-format("code"); } }
-            if root.formatted && root.in-row(root.link-end) : ToolbarButton { icon: root.link-active ? Icons.link-filled : Icons.link; icon-color: root.link-active ? root.accent-color : root.secondary-color; active: root.link-active; active-background: root.accent-background; interactive: root.can-link; hover-background: root.control-hover-color; tooltip-text: root.can-link ? @tr("Add or edit link") : @tr("Select text to add a link"); clicked => { root.apply-format("link"); } }
+            if root.formatted && root.in-row(root.link-end) : ToolbarButton { icon: root.link-active ? Icons.link-filled : Icons.link; icon-color: root.link-active ? root.accent-color : root.secondary-color; active: root.link-active; active-background: root.accent-background; interactive: root.can-link; hover-background: root.control-hover-color; tooltip-text: root.can-link ? @tr("Add or edit link") + " · " + KeyboardKeys.text(@keys(Control + K)) : @tr("Select text to add a link"); clicked => { root.apply-format("link"); } }
 
             if root.formatted && root.insert-tool && root.in-row(root.insert-end) : Rectangle { width: 1px; height: 18px; background: root.subtle-border-color; }
 
@@ -868,11 +933,11 @@ export component ComposerToolbar inherits Rectangle {
                         { id: "clear", title: @tr("Remove formatting"), icon: Icons.remove-formatting, shortcut: KeyboardKeys.text(@keys(Control + BackSlash)), group: 1, hidden: !root.formatted || root.in-row(root.clear-end) },
                         { id: "align", title: root.paragraph-label, icon: root.alignment-icon, submenu: "align", group: 2, hidden: !root.formatted || root.in-row(root.alignment-end) },
                         { id: "paragraph", title: @tr("Paragraph style"), icon: Icons.heading, submenu: "paragraph", group: 2, hidden: !root.paragraph-tool || root.in-row(root.paragraph-end) },
-                        { id: "bullet", title: @tr("Bulleted list"), icon: Icons.list-unordered, group: 2, hidden: !root.formatted || root.in-row(root.bullets-end) },
-                        { id: "number", title: @tr("Numbered list"), icon: Icons.list-ordered, group: 2, hidden: !root.formatted || root.in-row(root.numbers-end) },
-                        { id: "quote", title: @tr("Quote"), icon: Icons.quote, group: 2, hidden: !root.formatted || root.in-row(root.quote-end) },
+                        { id: "bullet", title: @tr("Bulleted list"), icon: Icons.list-unordered, shortcut: NumberKeys.bullet, group: 2, hidden: !root.formatted || root.in-row(root.bullets-end) },
+                        { id: "number", title: @tr("Numbered list"), icon: Icons.list-ordered, shortcut: NumberKeys.number, group: 2, hidden: !root.formatted || root.in-row(root.numbers-end) },
+                        { id: "quote", title: @tr("Quote"), icon: Icons.quote, shortcut: NumberKeys.quote, group: 2, hidden: !root.formatted || root.in-row(root.quote-end) },
                         { id: "code", title: @tr("Inline code"), checkable: true, checked: root.code-active, group: 2, hidden: !root.code-tool || root.in-row(root.code-end) },
-                        { id: "link", title: @tr("Add or edit link"), icon: root.link-active ? Icons.link-filled : Icons.link, group: 2, hidden: !root.formatted || root.in-row(root.link-end), disabled: !root.can-link },
+                        { id: "link", title: @tr("Add or edit link"), icon: root.link-active ? Icons.link-filled : Icons.link, shortcut: KeyboardKeys.text(@keys(Control + K)), group: 2, hidden: !root.formatted || root.in-row(root.link-end), disabled: !root.can-link },
                         { id: "insert", title: @tr("Insert"), icon: Icons.plus, submenu: "insert", group: 3, hidden: !root.insert-tool || root.in-row(root.insert-end) },
                         { id: "templates", title: @tr("Email templates"), icon: Icons.book, group: 3, hidden: !root.templates-tool || root.in-row(root.templates-end) },
                         { id: "translate", title: @tr("Translate…"), icon: Icons.languages, group: 3, hidden: !root.translate-tool || root.in-row(root.translate-end) },
@@ -984,6 +1049,15 @@ export component ComposerToolbar inherits Rectangle {
         ToolbarButton { icon: Icons.undo; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Undo") + " · " + KeyboardKeys.text(@keys(Control + Z)); clicked => { root.undo(); } }
         ToolbarButton { icon: Icons.redo; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Redo") + " · " + KeyboardKeys.text(@keys(Control + Shift + Z)); clicked => { root.redo(); } }
     }
+
+    // Shift+Tab from below comes in here, and Right on the last tool passes through.
+    after := FocusScope {
+        width: 0px;
+        height: 0px;
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation && !root.on-arrow { root.go-to-first(); }
+        }
+    }
 }
 
 export component ComposerAttachments inherits Rectangle {
@@ -1093,7 +1167,8 @@ export component ComposerAttachments inherits Rectangle {
                     }
 
                     for link[index] in root.links : Rectangle {
-                        width: 194px;
+                        // A file that's missing shows its whole reason, also in large text.
+                        width: link.why == "" ? 194px : max(194px, min(link-detail.preferred-width + 64px, 300px));
                         height: 36px + root.chip-growth;
                         border-radius: LayoutMetrics.corner-base * 0.7;
                         border-width: 1px;
@@ -1123,12 +1198,15 @@ export component ComposerAttachments inherits Rectangle {
                             overflow: elide;
                         }
 
-                        Text {
+                        link-detail := Text {
                             x: 32px;
                             y: link-name.y + link-name.height - 1px;
                             width: parent.width - 64px;
                             height: max(13px, self.preferred-height);
-                            text: link.detail;
+                            text: link.why == "" ? link.detail
+                                : link.why == "gone" ? @tr("No longer available")
+                                : link.why == "sign-in" ? @tr("Sign in again")
+                                : @tr("Not downloaded");
                             color: link.failed ? AppTheme.destructive-text : root.muted-color;
                             font-size: TypeScale.caption;
                             overflow: elide;
@@ -1148,6 +1226,71 @@ export component ComposerAttachments inherits Rectangle {
                     }
                 }
             }
+}
+
+// What became of the original's text, or else of a forwarded message's files that
+// couldn't be fetched, for all of them, with the way to ask again.
+export component ComposerMissing inherits Rectangle {
+    in property <bool> compact: false;
+    in property <ComposeMissing> missing;
+    callback retry;
+
+    private property <bool> shown: root.missing.why != "";
+    private property <bool> offers: root.missing.retry && !root.missing.trying;
+    private property <string> words: !root.shown ? ""
+        : root.missing.original ? (root.missing.trying ? @tr("Loading the original message…")
+            : root.missing.why == "sign-in" ? @tr("Sign in again on this device to keep getting mail.")
+            : root.missing.why == "unreachable" ? @tr("The original message couldn't be downloaded. Check the connection and try again.")
+            : root.missing.why == "failed" ? @tr("The original message couldn't be downloaded. Try again later.")
+            : @tr("The original message is no longer available."))
+        : root.missing.trying ? @tr("Attaching the original's files…")
+        : root.missing.why == "sign-in" ? @tr("Sign in again on this device to keep getting mail.")
+        : root.missing.why == "unreachable" ? @tr("One file couldn't be downloaded. Check the connection and try again." | "{n} files couldn't be downloaded. Check the connection and try again." % root.missing.count)
+        : root.missing.why == "failed" ? @tr("One file couldn't be downloaded. Try again later." | "{n} files couldn't be downloaded. Try again later." % root.missing.count)
+        : @tr("One file is no longer available and can't be added." | "{n} files are no longer available and can't be added." % root.missing.count);
+
+    height: root.shown ? max(root.compact ? 52px : 40px, words-text.preferred-height + 12px) : 0px;
+
+    Rectangle {
+        background: root.missing.trying ? AppTheme.accent.with-alpha(0.125) : AppTheme.destructive-text.with-alpha(0.125);
+        clip: true;
+
+        words-text := Text {
+            x: 14px;
+            width: parent.width - 28px - (root.offers ? again.width + 10px : 0px);
+            height: parent.height;
+            text: root.words;
+            color: root.missing.trying ? AppTheme.accent-text : AppTheme.destructive-text;
+            font-size: TypeScale.caption;
+            font-weight: 600;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            accessible-live-region: polite;
+        }
+
+        again := Button {
+            visible: root.offers;
+            x: parent.width - self.width - 10px;
+            y: (parent.height - self.height) / 2;
+            width: self.min-width;
+            height: root.compact ? 44px : 28px;
+            text: @tr("Try again");
+            clicked => { root.retry(); }
+        }
+    }
+}
+
+// Says to a screen reader alone that files came, as they show. It has to stay
+// while the composer does: a new one would say it again.
+export component ComposerFilesAdded inherits Rectangle {
+    // How many files the last download brought, 0 while one is on its way.
+    in property <int> count: 0;
+
+    width: 1px;
+    height: 1px;
+    accessible-role: text;
+    accessible-label: root.count == 0 ? "" : @tr("One file was added." | "{n} files were added." % root.count);
+    accessible-live-region: polite;
 }
 
 export component ComposerNotice inherits Rectangle {
@@ -1172,6 +1315,7 @@ export component ComposerNotice inherits Rectangle {
                 width: parent.width - 28px;
                 height: parent.height;
                 text: root.notice;
+                accessible-live-region: polite;
                 color: root.notice-is-error ? AppTheme.destructive-text : AppTheme.accent-text;
                 font-size: TypeScale.caption;
                 font-weight: 600;
@@ -1272,6 +1416,10 @@ export component ComposerFooter inherits Rectangle {
     in property <color> secondary-color;
     in property <color> subtle-border-color;
     callback submit(bool);
+    // The message answers a conversation that can be archived with it, and Settings
+    // show the button for that.
+    in property <bool> offers-archive: false;
+    callback send-and-archive();
     // Pick when the message goes out.
     callback schedule-send();
     // When the message reminds the user unless someone replies, as shown,
@@ -1290,16 +1438,20 @@ export component ComposerFooter inherits Rectangle {
 
     // Where Send, Schedule send, Attach and Share by link end, before the
     // reminder.
-    private property <length> start-group-end: schedule-button.x + schedule-button.width
-        + (attach-button.visible ? (root.compact ? 4px : 8px) + attach-button.width : 0px)
+    private property <length> attach-group: (attach-button.visible ? (root.compact ? 4px : 8px) + attach-button.width : 0px)
         + (link-button.visible ? 2px + link-button.width : 0px);
+    private property <length> start-group-end: schedule-button.x + schedule-button.width + root.attach-group;
     // When the bar is too narrow for them all, More options takes "Remind me
-    // if no reply" first and then Save draft. Phones always have the reminder
-    // there. The reminder is 32 px, 2 px after Schedule send, and 8 px keep
+    // if no reply" first, then Save draft and then Send and archive. Phones always
+    // have the reminder and Send and archive there. The reminder is 32 px, 2 px after Schedule send, and 8 px keep
     // the groups apart.
     private property <bool> save-draft-in-bar: root.start-group-end + 8px <= save-draft.x;
     private property <bool> reminder-in-bar: !root.compact && root.save-draft-in-bar
         && root.start-group-end + 2px + 32px + 8px <= save-draft.x;
+    private property <bool> can-archive: root.offers-archive && !root.signature;
+    private property <bool> archive-in-bar: root.can-archive && !root.compact
+        && send-button.x + send-button.width + 8px + archive-button.content-width + 6px + schedule-button.width
+            + root.attach-group + 8px <= more-area.x;
     private property <bool> can-save-draft: root.has-content && !root.shrinking-photos && !root.attaching-files;
     // "Attach files", or what's attached, shows whole beside Attach or not at
     // all, as the paperclip says it too, 12 px before what follows it.
@@ -1351,10 +1503,22 @@ export component ComposerFooter inherits Rectangle {
                 clicked => { root.submit(true); }
             }
 
+            archive-button := Button {
+                visible: root.archive-in-bar;
+                x: send-button.x + send-button.width + 8px;
+                y: send-button.y;
+                width: self.content-width;
+                height: send-button.height;
+                text: @tr("Send and archive");
+                enabled: send-button.enabled;
+                clicked => { root.send-and-archive(); }
+            }
+
             // Send later: pick when the message goes out.
             schedule-button := IconButton {
                 visible: !root.signature;
-                x: send-button.x + send-button.width + (root.compact ? 4px : 6px);
+                x: (root.archive-in-bar ? archive-button.x + archive-button.width : send-button.x + send-button.width)
+                    + (root.compact ? 4px : 6px);
                 y: (parent.height - self.height) / 2;
                 width: root.compact ? 44px : 32px;
                 height: root.compact ? 44px : 32px;
@@ -1465,6 +1629,13 @@ export component ComposerFooter inherits Rectangle {
                     compact: root.compact;
                     label: @tr("More options");
                     entries: [
+                        {
+                            id: "send-and-archive",
+                            title: @tr("Send and archive"),
+                            icon: Icons.archive,
+                            hidden: !root.can-archive || root.archive-in-bar,
+                            disabled: !send-button.enabled,
+                        },
                         { id: "save-draft", title: @tr("Save draft"), hidden: root.save-draft-in-bar, disabled: !root.can-save-draft },
                         {
                             id: "remind",
@@ -1480,7 +1651,9 @@ export component ComposerFooter inherits Rectangle {
                         { id: "discard", title: @tr("Discard"), group: 2, hidden: !root.compact },
                     ];
                     activated(id, index) => {
-                        if id == "save-draft" {
+                        if id == "send-and-archive" {
+                            root.send-and-archive();
+                        } else if id == "save-draft" {
                             root.submit(false);
                         } else if id == "remind" {
                             root.remind();
@@ -2041,6 +2214,8 @@ export component TranslateEditor inherits Rectangle {
     in property <[string]> choices: [];
     in-out property <int> choice-index: 0;
     in property <bool> busy: false;
+    // Google Translate is the service.
+    in property <bool> with-google: false;
     // Why the last try failed, as Translation.failure names it, and what the
     // service said.
     in property <string> failure: "";
@@ -2109,9 +2284,16 @@ export component TranslateEditor inherits Rectangle {
             accessible-label: @tr("Translate into");
         }
 
+        translate-badge := GoogleTranslateBadge {
+            visible: root.with-google;
+            x: 20px;
+            y: translate-into.y + translate-into.height + self.clear-space;
+        }
+
         translate-error := Text {
             x: 20px;
-            y: translate-into.y + translate-into.height + 8px;
+            y: translate-badge.visible ? translate-badge.y + translate-badge.height + translate-badge.clear-space
+                : translate-into.y + translate-into.height + 8px;
             width: parent.width - 40px;
             height: root.error == "" ? 0px : max(18px, self.preferred-height);
             visible: root.error != "";
@@ -2130,7 +2312,7 @@ export component TranslateEditor inherits Rectangle {
             below: 20px;
             cancel-label: @tr("Cancel");
             cancel-room: 78px;
-            confirm-label: root.busy ? @tr("Translating…") : @tr("Translate");
+            confirm-label: root.busy ? @tr("Translating…") : root.with-google ? @tr("Translate with Google") : @tr("Translate");
             confirm-room: 96px;
             can-confirm: !root.busy && root.choices.length > 0;
             cancelled => { root.cancel(); }

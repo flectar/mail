@@ -1,24 +1,30 @@
 #!/usr/bin/env python3
-"""Build the Microsoft Store packages from the staged Windows release files.
+"""Build Windows packages for the Microsoft Store or for managed PCs.
 
 `pack` turns one architecture's portable layout (target/package/windows) into
 an unsigned .msix with the manifest and logos from platform/windows/msix.
 `bundle` combines the architectures' packages into one .msixbundle, the file
 uploaded to Partner Center. The Store signs both, so neither is signed here.
+`managed` builds a separate bundle from a published release for an
+organization to sign and deploy. See docs/windows-deployment.md.
 
 The tools come from the newest installed Windows SDK. The MAKEAPPX and
 MAKEPRI environment variables can name them explicitly.
 """
 
 import argparse
+import hashlib
 import os
 import platform
 import re
+import runpy
 import shutil
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
+from xml.dom import minidom
 
 PROJECT = Path(__file__).resolve().parent.parent
 MSIX = PROJECT / "platform/windows/msix"
@@ -27,6 +33,7 @@ MANIFEST = "{http://schemas.microsoft.com/appx/manifest/foundation/windows10}"
 # The manifest ships with this publisher until the Partner Center identity
 # replaces it; Partner Center rejects packages that still carry it.
 PLACEHOLDER_PUBLISHER = "CN=00000000-0000-0000-0000-000000000000"
+MANAGED_NAME = "Flectar.FlectarMail.Managed"
 
 
 def sdk_tool(name):
@@ -67,6 +74,18 @@ def manifest(version, arch):
     return text
 
 
+def managed_manifest(text, publisher, display_name):
+    # Keep the template's namespace prefixes. IgnorableNamespaces names
+    # them literally, and a certificate subject can itself contain quotes.
+    document = minidom.parseString(text)
+    identity, = document.getElementsByTagName("Identity")
+    identity.setAttribute("Name", MANAGED_NAME)
+    identity.setAttribute("Publisher", publisher)
+    label, = document.getElementsByTagName("PublisherDisplayName")
+    label.firstChild.data = display_name
+    return document.toxml()
+
+
 def warn_placeholder_identity(text):
     publisher = ET.fromstring(text).find(f"{MANIFEST}Identity").get("Publisher")
     if publisher == PLACEHOLDER_PUBLISHER:
@@ -88,17 +107,20 @@ def pri_config(makepri, directory):
     return config
 
 
-def pack(arch, version, layout_source, output):
-    for name in ("flectar-mail.exe", "flectar-mail-look.dll", "pdfium.dll", "dxcompiler.dll"):
-        if not (layout_source / name).is_file():
-            raise FileNotFoundError(f"{layout_source / name} is missing; stage the Windows package first")
-    text = manifest(version, arch)
+def pack(layout_source, text, output):
+    """Package a staged folder or a verified release ZIP with its manifest."""
     makeappx, makepri = sdk_tool("makeappx.exe"), sdk_tool("makepri.exe")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="flectar-msix-") as directory:
         directory = Path(directory)
         layout = directory / "layout"
-        shutil.copytree(layout_source, layout)
+        if isinstance(layout_source, zipfile.ZipFile):
+            layout_source.extractall(layout)
+        else:
+            shutil.copytree(layout_source, layout)
+        for name in ("flectar-mail.exe", "flectar-mail-look.dll", "pdfium.dll", "dxcompiler.dll"):
+            if not (layout / name).is_file():
+                raise FileNotFoundError(f"{name} is missing; stage the Windows package first")
         (layout / "AppxManifest.xml").write_text(text, encoding="utf-8")
         # Index only the logos: Windows resolves their scale-, targetsize- and
         # altform- variants through resources.pri.
@@ -125,6 +147,64 @@ def bundle(version, packages, output):
     print(f"Built {output}")
 
 
+def download_verified(version, directory, files):
+    """Bind the Windows files and their names to the same attested release."""
+    files = tuple(files)
+    if not shutil.which("gh"):
+        raise FileNotFoundError("Install the GitHub CLI (gh) and sign in with gh auth login")
+    tag = f"v{version}"
+    checksums = directory / "SHA256SUMS"
+    patterns = [arg for path in files for arg in ("--pattern", path.name)]
+    run("gh", "release", "download", tag, "--repo", "github.com/flectar/mail", "--dir", directory,
+        "--pattern", checksums.name, *patterns)
+    # prepare-release.py writes SHA256SUMS alongside the downloads. The
+    # release workflow attests it too. Verify it before trusting any entry.
+    run("gh", "attestation", "verify", checksums, "--hostname", "github.com", "--repo", "flectar/mail",
+        "--signer-workflow", "flectar/mail/.github/workflows/native-platforms.yml",
+        "--source-ref", f"refs/tags/{tag}", "--deny-self-hosted-runners")
+    lines = checksums.read_text(encoding="utf-8").splitlines()
+    for path in files:
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if f"{digest}  {path.name}" not in lines:
+            raise ValueError(f"{path.name} does not match the verified SHA256SUMS for {tag}")
+
+
+def release_archives(version, directory):
+    archives = {arch: directory / f"flectar-mail-{version}-windows-{arch}.zip" for arch in ARCHITECTURES}
+    download_verified(version, directory, archives.values())
+    return archives
+
+
+def managed(version, publisher, display_name, output):
+    if publisher.strip() in ("", PLACEHOLDER_PUBLISHER) or not display_name.strip():
+        raise ValueError("Supply the organization's certificate subject and display name")
+    if output.suffix.lower() != ".msixbundle" or output.exists():
+        raise ValueError("Choose a new .msixbundle file for the managed package")
+    # Use the same version ordering as the Store, including previews.
+    metadata = runpy.run_path(str(Path(__file__).with_name("release-metadata.py")))["metadata"]
+    package_version = metadata(version)["msix_version"]
+    # Check the SDK before downloading either architecture.
+    sdk_tool("makeappx.exe")
+    sdk_tool("makepri.exe")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="flectar-managed-", dir=output.parent) as directory:
+        work = Path(directory)
+        archives = release_archives(version, work)
+        packages = []
+        for arch, path in archives.items():
+            text = managed_manifest(manifest(package_version, arch), publisher, display_name)
+            package = work / f"flectar-mail-{arch}.msix"
+            with zipfile.ZipFile(path) as archive:
+                pack(archive, text, package)
+            packages.append(package)
+        # Leave no partial bundle for the organization to sign.
+        staged = work / output.name
+        bundle(package_version, packages, staged)
+        staged.rename(output)
+    return package_version
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -137,13 +217,21 @@ def main():
     combined.add_argument("--version", required=True, help="Store version, from release-metadata.py")
     combined.add_argument("output", type=Path, help=".msixbundle to write")
     combined.add_argument("packages", type=Path, nargs="+", help=".msix packages")
+    organization = commands.add_parser("managed", help="build a release bundle for an organization to sign")
+    organization.add_argument("--version", required=True, help="published app version, e.g. 0.1.0-beta.2")
+    organization.add_argument("--publisher", required=True, help="exact subject of the signing certificate")
+    organization.add_argument("--publisher-display-name", required=True, help="organization shown to users")
+    organization.add_argument("output", type=Path, help="new .msixbundle to write")
     args = parser.parse_args()
     try:
         if args.command == "pack":
-            pack(args.arch, args.version, args.layout, args.output)
-        else:
+            pack(args.layout, manifest(args.version, args.arch), args.output)
+        elif args.command == "bundle":
             bundle(args.version, args.packages, args.output)
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        else:
+            version = managed(args.version, args.publisher, args.publisher_display_name, args.output)
+            print(f"Built {args.output} ({MANAGED_NAME} {version}). Sign the bundle before deploying it.")
+    except (OSError, ValueError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:
         raise SystemExit(f"error: {error}") from error
 
 

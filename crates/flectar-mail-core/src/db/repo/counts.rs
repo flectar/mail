@@ -1,13 +1,13 @@
 //! Exact sidebar badges, sharing the predicate shapes of `threads::list`.
 //! Kept out of threads.rs so the two evolve independently.
 
-use super::folders::id_list;
+use super::folders::{id_list, with_ids};
 use super::threads::{SCHEDULED_SEND, in_any, in_drafts, not_in_trash_or_spam, outside};
 use crate::error::Result;
 use crate::models::{MailGrouping, MailboxBadgeCounts, NonEmptyMailboxes, Settings, roles};
 use rusqlite::Connection;
 use rusqlite::types::ValueRef;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Every unread conversation's messages, one conversation after another
 /// (`CROSS JOIN` keeps the conversations the outer loop), with the extra
@@ -61,7 +61,10 @@ const MESSAGE_ROWS_SQL: &str = "
 /// Unread conversations or messages per manual label. A conversation is
 /// listed when a message outside Trash and Spam has the label. Categories
 /// are inbox tabs and are counted with the inbox. The condition names the
-/// label so that only the folders of mail that has one are looked up.
+/// label so that only the folders of mail that has one are looked up. The
+/// order is fixed for conversations: with the statistics of a store that was
+/// empty at the launch, SQLite read all labelled mail for each unread one. For
+/// messages it may start from the labels, which is faster when few have one.
 fn labels_sql(messages: bool) -> String {
     let (unread, counted) = if messages {
         (
@@ -75,8 +78,8 @@ fn labels_sql(messages: bool) -> String {
         (
             "threads t
              CROSS JOIN messages m ON m.thread_id = t.id
-             JOIN message_labels ml ON ml.message_id = m.id
-             JOIN labels l ON l.id = ml.label_id AND l.is_auto = 0
+             CROSS JOIN message_labels ml ON ml.message_id = m.id
+             CROSS JOIN labels l ON l.id = ml.label_id AND l.is_auto = 0
              WHERE t.unread_count > 0",
             "DISTINCT t.id",
         )
@@ -251,11 +254,14 @@ impl<'db> Tally<'db> {
             .collect();
         let mut standard = HashSet::new();
         let roles = conn
-            .prepare(&format!(
-                "SELECT id, COALESCE(role, 'archive'), role IS NOT NULL FROM folders
-                 WHERE role IN ('inbox', 'sent', 'spam', 'trash') OR id IN {}",
-                super::folders::ARCHIVED
-            ))?
+            .prepare(&with_ids(
+                conn,
+                format!(
+                    "SELECT id, COALESCE(role, 'archive'), role IS NOT NULL FROM folders
+                     WHERE role IN ('inbox', 'sent', 'spam', 'trash') OR id IN {}",
+                    super::folders::ARCHIVED
+                ),
+            )?)?
             .query_map([], |row| {
                 let mailbox = match row.get_ref(1)?.as_str()? {
                     roles::INBOX => Mailbox::Inbox,
@@ -472,7 +478,7 @@ impl<'db> Tally<'db> {
 
 fn tally_conversations(conn: &Connection, tally: &mut Tally<'_>) -> Result<()> {
     let starred = conn
-        .prepare(&starred_conversations_sql())?
+        .prepare(&with_ids(conn, starred_conversations_sql())?)?
         .query_map([], |row| row.get::<_, i64>(0))?
         .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
     let mut stmt = conn.prepare(CONVERSATION_ROWS_SQL)?;
@@ -602,6 +608,9 @@ pub fn mailbox_badge_counts(
     grouping: MailGrouping,
 ) -> Result<Vec<MailboxBadgeCounts>> {
     let messages = grouping == MailGrouping::Messages;
+    // All badges are of the same moment, also while mail is stored or a folder
+    // moves: the statements have the ids of the folders written in.
+    let conn = &conn.unchecked_transaction()?;
     let mut tally = Tally::new(conn, messages)?;
     if messages {
         tally_messages(conn, &mut tally)?;
@@ -609,7 +618,7 @@ pub fn mailbox_badge_counts(
         tally_conversations(conn, &mut tally)?;
     }
     tally.add_unrouted(conn)?;
-    tally.add_labels(conn, &labels_sql(messages))?;
+    tally.add_labels(conn, &with_ids(conn, labels_sql(messages))?)?;
 
     let mut drafts = conn.prepare(&drafts_sql(messages))?;
     for row in drafts.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))? {
@@ -619,7 +628,7 @@ pub fn mailbox_badge_counts(
         }
     }
 
-    let mut non_empty = conn.prepare(&non_empty_sql())?;
+    let mut non_empty = conn.prepare(&with_ids(conn, non_empty_sql())?)?;
     let rows = non_empty.query_map([], |row| {
         Ok((
             row.get::<_, i64>(0)?,
@@ -645,15 +654,21 @@ pub fn mailbox_badge_counts(
 /// The unread mail in the Inboxes that new-mail notifications cover, as the
 /// sidebar counts it, for the badge on the app icon: all of it with the
 /// "all" scope, the chosen tabs' with "tabs", and otherwise the Important
-/// tab's, as notifications fall back to.
-pub fn notified_unread(badges: &[MailboxBadgeCounts], settings: &Settings) -> i64 {
+/// tab's, as notifications fall back to. The accounts in `quiet` show no
+/// notifications and don't count.
+pub fn notified_unread(
+    badges: &[MailboxBadgeCounts],
+    settings: &Settings,
+    quiet: &BTreeSet<i64>,
+) -> i64 {
     let tabs = settings
         .notification_tabs
         .iter()
         .map(String::as_str)
-        .collect::<std::collections::BTreeSet<_>>();
+        .collect::<BTreeSet<_>>();
     badges
         .iter()
+        .filter(|counts| !quiet.contains(&counts.account_id))
         .map(|counts| match settings.notification_scope.as_str() {
             "all" => counts.inbox,
             "tabs" => tabs.iter().map(|tab| tab_unread(counts, tab)).sum(),
@@ -686,6 +701,23 @@ pub(super) mod tests {
     use rusqlite::params;
 
     #[test]
+    fn labels_are_counted_from_the_unread_conversations_after_a_first_sync() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        conn.execute_batch("PRAGMA optimize=0x10002;").unwrap();
+        let sql = with_ids(&conn, labels_sql(false)).unwrap();
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let plan: Vec<String> = stmt
+            .query_map([], |row| row.get("detail"))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let look_up =
+            "SEARCH ml USING COVERING INDEX sqlite_autoindex_message_labels_1 (message_id=?)";
+        assert!(plan.iter().any(|step| step == look_up), "{plan:?}");
+    }
+
+    #[test]
     fn the_app_icon_counts_what_notifications_cover() {
         let counts = |account_id, inbox, important, other| MailboxBadgeCounts {
             account_id,
@@ -696,12 +728,15 @@ pub(super) mod tests {
             ..Default::default()
         };
         let badges = [counts(1, 10, 6, 1), counts(2, 20, 5, 2)];
+        let none = BTreeSet::new();
         let mut settings = Settings::default();
         assert_eq!(settings.notification_scope, "important");
-        assert_eq!(notified_unread(&badges, &settings), 11);
+        assert_eq!(notified_unread(&badges, &settings, &none), 11);
 
         settings.notification_scope = "all".into();
-        assert_eq!(notified_unread(&badges, &settings), 30);
+        assert_eq!(notified_unread(&badges, &settings, &none), 30);
+        // An account without notifications is left out.
+        assert_eq!(notified_unread(&badges, &settings, &[2].into()), 10);
 
         // A tab chosen twice counts once; unknown keys count nothing.
         settings.notification_scope = "tabs".into();
@@ -710,13 +745,13 @@ pub(super) mod tests {
         ]
         .map(String::from)
         .to_vec();
-        assert_eq!(notified_unread(&badges, &settings), 2 * 4 + 1 + 2);
+        assert_eq!(notified_unread(&badges, &settings, &none), 2 * 4 + 1 + 2);
 
         // A scope from a newer version falls back to Important, as
         // notifications do.
         settings.notification_scope = "starred".into();
-        assert_eq!(notified_unread(&badges, &settings), 11);
-        assert_eq!(notified_unread(&[], &settings), 0);
+        assert_eq!(notified_unread(&badges, &settings, &none), 11);
+        assert_eq!(notified_unread(&[], &settings, &none), 0);
     }
 
     fn test_db() -> Connection {

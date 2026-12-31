@@ -124,12 +124,24 @@ async fn snoozed_thread(ctx: &SyncCtx) -> (Option<i64>, Option<i64>) {
         .unwrap()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DuringDelete {
+    Quiet,
+    Stale,
+    Counts,
+    Moved,
+    Added,
+    Busy,
+}
+
 /// A JMAP server answering from fixed data. Every connection is served on its
 /// own task, and every method call is recorded.
 struct MockJmap {
     mailboxes: Vec<Value>,
     /// Those that Mailbox/set made since the start.
     made_mailboxes: Arc<std::sync::Mutex<Vec<Value>>>,
+    mailbox_revision: AtomicUsize,
+    during_delete: DuringDelete,
     /// Mailbox/set makes none.
     refuse_mailboxes: bool,
     /// How many more times it can't make one right now.
@@ -195,6 +207,8 @@ struct MockJmap {
     /// The server takes no second Email with a Message-ID (RFC 8621 section
     /// 4.8). It takes the last by its id for the one that is there.
     one_per_message: bool,
+    /// The uploads with a Message-ID that none of its Emails had at the start.
+    own_ids: std::sync::Mutex<HashSet<String>>,
     /// It doesn't say which one is there, though it must.
     hides_existing: bool,
     /// Its search doesn't know the Emails that it took since the start.
@@ -214,6 +228,9 @@ struct MockJmap {
     pages_overlap: bool,
     /// Another device sends this Email right before each Email/import.
     sent_meanwhile: Option<&'static str>,
+    /// Another app replaces `E1` with this Email and sends that, right before
+    /// each Email/import.
+    replaced_meanwhile: Option<&'static str>,
     /// Email/import takes no mail.
     refuse_imports: bool,
     /// EmailSubmission/set sends at once what it was asked to hold.
@@ -237,6 +254,16 @@ struct MockJmap {
     /// The server gets to the submission of an earlier request only right
     /// before the next EmailSubmission/set, which asks for the same.
     submitted_meanwhile: Arc<AtomicBool>,
+    /// The recipients it refuses once it took the submission, with its reply
+    /// to each. It then says of every submission whom it goes to and what
+    /// became of each (RFC 8621 section 7).
+    refuse_recipients: Arc<std::sync::Mutex<Vec<(&'static str, &'static str)>>>,
+    /// What EmailSubmission/get answers for a submission it has, in place of
+    /// that.
+    broken_look: Option<fn() -> std::result::Result<Value, Value>>,
+    /// The connection ends at the next request that calls this method, which
+    /// then changes nothing.
+    cut_at: Arc<std::sync::Mutex<Option<&'static str>>>,
     /// EmailSubmission/get fails, until a test ends it.
     submissions_down: Arc<AtomicBool>,
     /// What goes wrong with every Email/set, until a test ends it.
@@ -316,6 +343,8 @@ impl Default for MockJmap {
         Self {
             mailboxes: Vec::new(),
             made_mailboxes: Arc::default(),
+            mailbox_revision: AtomicUsize::new(0),
+            during_delete: DuringDelete::Quiet,
             refuse_mailboxes: false,
             busy_mailboxes: Arc::default(),
             emails: Vec::new(),
@@ -346,6 +375,7 @@ impl Default for MockJmap {
             imported: None,
             lose_import: Arc::default(),
             one_per_message: false,
+            own_ids: std::sync::Mutex::default(),
             hides_existing: false,
             search_behind: false,
             late_import: Arc::default(),
@@ -354,6 +384,7 @@ impl Default for MockJmap {
             never_rests: false,
             pages_overlap: false,
             sent_meanwhile: None,
+            replaced_meanwhile: None,
             refuse_imports: false,
             ignore_holds: false,
             gone: Vec::new(),
@@ -362,6 +393,9 @@ impl Default for MockJmap {
             mail_log: None,
             filed_meanwhile: None,
             submitted_meanwhile: Arc::default(),
+            refuse_recipients: Arc::default(),
+            broken_look: None,
+            cut_at: Arc::default(),
             submissions_down: Arc::default(),
             trouble: Arc::default(),
             guard_scheduled: false,
@@ -390,6 +424,7 @@ struct Mock {
     connections: Arc<std::sync::atomic::AtomicUsize>,
     /// The EmailSubmissions the server keeps.
     submissions: Arc<std::sync::Mutex<Vec<Value>>>,
+    refuse_recipients: Arc<std::sync::Mutex<Vec<(&'static str, &'static str)>>>,
     /// The blobs downloaded, in order.
     downloads: Arc<std::sync::Mutex<Vec<String>>>,
     /// Where the server keeps the Emails it tracks, and what changed there.
@@ -503,6 +538,7 @@ impl MockJmap {
         let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let downloads = Arc::new(std::sync::Mutex::new(Vec::new()));
         let submissions = self.submissions.clone();
+        let refuse_recipients = self.refuse_recipients.clone();
         let places = self.places.clone();
         let originals = self.originals.clone();
         let mail_log = self.mail_log.clone();
@@ -541,6 +577,7 @@ impl MockJmap {
             calls,
             connections,
             submissions,
+            refuse_recipients,
             downloads,
             places,
             originals,
@@ -648,6 +685,10 @@ impl MockJmap {
                 let mut calls = calls.lock().unwrap();
                 calls.push(("upload".to_owned(), json!(body.len())));
                 let uploads = calls.iter().filter(|(name, _)| name == "upload").count();
+                if !String::from_utf8_lossy(&body).contains("<plans@mail.example>") {
+                    let own = format!("uploaded-{uploads}");
+                    self.own_ids.lock().unwrap().insert(own);
+                }
                 json!({
                     "accountId": account, "type": "message/rfc822",
                     "blobId": format!("uploaded-{uploads}"), "size": body.len()
@@ -672,6 +713,19 @@ impl MockJmap {
                     })
                     .to_string()
                 } else {
+                    let cut = {
+                        let mut cut_at = self.cut_at.lock().unwrap();
+                        let calls = request["methodCalls"].as_array().unwrap();
+                        let cut = cut_at.is_some_and(|at| calls.iter().any(|call| call[0] == at));
+                        if cut {
+                            *cut_at = None;
+                        }
+                        cut
+                    };
+                    if cut {
+                        self.answering.fetch_sub(1, Ordering::SeqCst);
+                        return;
+                    }
                     // Requests are recorded as calls of "request".
                     calls
                         .lock()
@@ -930,6 +984,12 @@ impl MockJmap {
                     let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {}});
                     self.places.lock().unwrap().insert(id.to_owned(), sent);
                 }
+                if let Some(id) = self.replaced_meanwhile {
+                    let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {}});
+                    let mut places = self.places.lock().unwrap();
+                    places.insert("E1".to_owned(), Value::Null);
+                    places.insert(id.to_owned(), sent);
+                }
                 let state = self.mail_state();
                 if args["ifInState"]
                     .as_str()
@@ -948,6 +1008,7 @@ impl MockJmap {
                     if let Some(imported) = &self.imported {
                         let mut places = self.places.lock().unwrap();
                         if self.one_per_message
+                            && !self.own_ids.lock().unwrap().contains(blob)
                             && let Some((id, _)) = places
                                 .iter()
                                 .filter(|(_, place)| !place.is_null())
@@ -1023,7 +1084,42 @@ impl MockJmap {
                         .collect::<Vec<_>>(),
                     None => shown.take(self.max_objects_in_get).collect(),
                 };
-                json!({"accountId": "mail-account", "state": self.mailbox_state, "list": list, "notFound": []})
+                let revision = self.mailbox_revision.load(Ordering::SeqCst);
+                let state = if revision == 0 {
+                    self.mailbox_state.to_owned()
+                } else {
+                    format!("mailboxes-{revision}")
+                };
+                json!({"accountId": "mail-account", "state": state, "list": list, "notFound": []})
+            }
+            "Mailbox/set" if args["destroy"].is_array() => {
+                let n = self.mailbox_revision.load(Ordering::SeqCst);
+                let old = format!("mailboxes-{n}");
+                if args["ifInState"] != old {
+                    return Err(json!({"type": "stateMismatch"}));
+                }
+                self.mailbox_revision.fetch_add(1, Ordering::SeqCst);
+                let mut made = self.made_mailboxes.lock().unwrap();
+                match (self.during_delete, n) {
+                    (DuringDelete::Counts, 0 | 2) | (DuringDelete::Busy, _) => {
+                        return Err(json!({"type": "stateMismatch"}));
+                    }
+                    (DuringDelete::Moved, 0) => {
+                        made.iter_mut().find(|f| f["id"] == "child").unwrap()["parentId"] =
+                            json!("neighbor");
+                        return Err(json!({"type": "stateMismatch"}));
+                    }
+                    (DuringDelete::Added, 1) => {
+                        let mut added = mailbox("new", "New", None);
+                        added["parentId"] = json!("work");
+                        made.push(added);
+                        return Err(json!({"type": "stateMismatch"}));
+                    }
+                    _ => {}
+                }
+                made.retain(|f| f["id"] != args["destroy"][0]);
+                json!({"accountId": "mail-account", "oldState": old,
+                       "newState": format!("mailboxes-{}", n+1), "destroyed": args["destroy"]})
             }
             "Mailbox/set" => {
                 let busy = &self.busy_mailboxes;
@@ -1133,6 +1229,9 @@ impl MockJmap {
                     .iter()
                     .filter(|submission| ids.contains(&submission["id"]))
                     .collect::<Vec<_>>();
+                if let Some(broken) = self.broken_look.filter(|_| !list.is_empty()) {
+                    return broken();
+                }
                 let not_found = ids
                     .iter()
                     .filter(|id| !list.iter().any(|submission| &submission["id"] == *id))
@@ -1167,12 +1266,47 @@ impl MockJmap {
                         .unwrap_or(0);
                     let send_at = chrono::Utc::now() + chrono::Duration::seconds(hold_for);
                     let id = format!("S{}", submissions.len() + 1);
-                    let status = if hold_for > 0 { "pending" } else { "final" };
+                    let refused = self.refuse_recipients.lock().unwrap().clone();
+                    let mut envelope = submission["envelope"].clone();
+                    let mut delivery = Value::Null;
+                    let mut nobody = false;
+                    if !refused.is_empty() {
+                        if envelope.is_null() {
+                            envelope = json!({
+                                "mailFrom": {"email": "reader@mail.example"},
+                                "rcptTo": [{"email": "alice@mail.example"},
+                                           {"email": "boss@mail.example"}]
+                            });
+                        }
+                        let taken = if hold_for > 0 { "queued" } else { "yes" };
+                        let to = envelope["rcptTo"].as_array().unwrap().iter();
+                        delivery = to
+                            .map(|to| {
+                                let email = to["email"].as_str().unwrap();
+                                let refused = refused.iter().find(|(refused, _)| *refused == email);
+                                let (delivered, reply) =
+                                    refused.map_or((taken, "250 2.1.5 OK"), |(_, reply)| ("no", *reply));
+                                let status = json!({
+                                    "delivered": delivered, "smtpReply": reply, "displayed": "unknown"
+                                });
+                                (email.to_owned(), status)
+                            })
+                            .collect::<serde_json::Map<_, _>>()
+                            .into();
+                        let mut all = delivery.as_object().unwrap().values();
+                        nobody = all.all(|status| status["delivered"] == "no");
+                    }
+                    let status = if hold_for > 0 && !nobody {
+                        "pending"
+                    } else {
+                        "final"
+                    };
                     submissions.push(json!({
                         "id": id, "emailId": submission["emailId"],
                         "identityId": submission["identityId"],
-                        "envelope": submission["envelope"],
+                        "envelope": envelope,
                         "undoStatus": status,
+                        "deliveryStatus": delivery,
                         "sendAt": send_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
                     }));
                     created.insert(create_id.clone(), json!({"id": id}));
@@ -4004,6 +4138,246 @@ fn mailbox(id: &str, name: &str, role: Option<&str>) -> Value {
             "mayRename": true, "mayDelete": true, "maySubmit": true
         }
     })
+}
+
+#[tokio::test]
+async fn deleting_a_mailbox_only_destroys_its_children_and_their_mail() {
+    for (during_delete, requests, deleted) in [
+        (DuringDelete::Quiet, &["child", "work"][..], 2),
+        (DuringDelete::Stale, &[][..], 0),
+        (
+            DuringDelete::Counts,
+            &["child", "child", "work", "work"][..],
+            2,
+        ),
+        (DuringDelete::Moved, &["child"][..], 0),
+        (DuringDelete::Added, &["child", "work"][..], 1),
+        (DuringDelete::Busy, &["child"; 4][..], 0),
+    ] {
+        let mut child = mailbox("child", "Receipts", None);
+        child["parentId"] = json!("work");
+        let mock = MockJmap {
+            during_delete,
+            made_mailboxes: Arc::new(std::sync::Mutex::new(vec![
+                mailbox("work", "Work", None),
+                child,
+                mailbox("neighbor", "Work / Notes", None),
+            ])),
+            ..MockJmap::default()
+        };
+        let (dir, core, ctx, config, mock, _) = sends_tests::core_with_mail(mock).await;
+        credentials::store_async(
+            ctx.credentials.clone(),
+            config.id,
+            Slot::Password,
+            "example-password".into(),
+        )
+        .await
+        .unwrap();
+        let original = dir.path().join("neighbor.eml");
+        std::fs::write(&original, b"mail kept in the other folder").unwrap();
+        let kept = original.clone();
+        let (root, message) = ctx
+            .db
+            .write(move |conn| {
+                // Mail has arrived since the last sync.
+                conn.execute(
+                    "UPDATE jmap_sync_state SET mailbox_state='older' WHERE account_id=1",
+                    [],
+                )?;
+                if during_delete == DuringDelete::Stale {
+                    // The server already has a child missing from our tree.
+                    conn.execute(
+                        "UPDATE folders SET parent_id=NULL WHERE jmap_id='child'",
+                        [],
+                    )?;
+                }
+                let root = repo::folders::by_jmap_id(conn, 1, "work")?.unwrap();
+                let other = repo::folders::by_jmap_id(conn, 1, "neighbor")?.unwrap();
+                assert!(other.parent_id.is_none());
+                assert_eq!(other.path, "Work / Notes");
+                let (_, id) =
+                    crate::db::testutil::seed_message(conn, "sender@example.test", "Keep", false);
+                conn.execute(
+                    "UPDATE messages SET folder_id=?2, raw_path=?3 WHERE id=?1",
+                    params![id, other.id, kept.to_str().unwrap()],
+                )?;
+                Ok((root.id, id))
+            })
+            .await
+            .unwrap();
+        let result = core.delete_folder(root).await;
+        let calls = mock.calls("Mailbox/set");
+        assert_eq!(calls.len(), requests.len());
+        for (revision, (call, id)) in calls.iter().zip(requests).enumerate() {
+            assert_eq!(call["destroy"], json!([id]));
+            assert_eq!(call["ifInState"], format!("mailboxes-{revision}"));
+        }
+        if deleted == 2 {
+            result.unwrap();
+        } else {
+            assert!(result.is_err());
+        }
+        ctx.db
+            .read(move |conn| {
+                // A delete response is not a full sync of the account.
+                let state: String = conn.query_row(
+                    "SELECT mailbox_state FROM jmap_sync_state WHERE account_id=1",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(state, "older");
+                assert_eq!(
+                    repo::folders::by_jmap_id(conn, 1, "work")?.is_none(),
+                    deleted == 2
+                );
+                assert_eq!(
+                    repo::folders::by_jmap_id(conn, 1, "child")?.is_none(),
+                    deleted >= 1
+                );
+                let neighbor = repo::folders::by_jmap_id(conn, 1, "neighbor")?.unwrap();
+                assert!(
+                    repo::folders::messages_in(conn, neighbor.id)?
+                        .iter()
+                        .any(|m| m.id == message)
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(original).unwrap(),
+            b"mail kept in the other folder"
+        );
+        mock.task.abort();
+    }
+}
+
+/// Work with Receipts in it, which only its parent tells, as its path here is
+/// one of its own, and Work / Notes beside them.
+async fn work_and_receipts(
+    delay: Option<fn(&str, &Value) -> Option<Duration>>,
+) -> (tempfile::TempDir, crate::Core, SyncCtx, Mock) {
+    let mut child = mailbox("child", "Receipts", None);
+    child["parentId"] = json!("work");
+    let mock = MockJmap {
+        made_mailboxes: Arc::new(std::sync::Mutex::new(vec![
+            mailbox("work", "Work", None),
+            child,
+            mailbox("neighbor", "Work / Notes", None),
+        ])),
+        delay,
+        ..MockJmap::default()
+    };
+    let (dir, core, ctx, config, mock, _) = sends_tests::core_with_mail(mock).await;
+    let password = "example-password".into();
+    credentials::store_async(ctx.credentials.clone(), config.id, Slot::Password, password)
+        .await
+        .unwrap();
+    ctx.db
+        .write(|conn| {
+            conn.execute(
+                "UPDATE folders SET path = 'Receipts' WHERE jmap_id = 'child'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    (dir, core, ctx, mock)
+}
+
+/// Mail moved here from the mailbox `from` to `to`, which the server hears of
+/// in an hour. Returns the move.
+async fn moved_later(ctx: &SyncCtx, from: &'static str, to: &'static str) -> i64 {
+    ctx.db
+        .write(move |conn| {
+            let id = |jmap_id: &str| {
+                let folder = repo::folders::by_jmap_id(conn, 1, jmap_id);
+                folder.map(|folder| folder.unwrap().id)
+            };
+            let (from, to) = (id(from)?, id(to)?);
+            let (thread, message) =
+                crate::db::testutil::seed_message(conn, "sender@example.test", "Kept", false);
+            conn.execute(
+                "UPDATE messages SET folder_id = ?2 WHERE id = ?1",
+                [message, to],
+            )?;
+            let payload = json!({
+                "srcFolderId": from, "srcFolderIds": [from],
+                "targetFolderId": to, "targetFolderIds": [to],
+            });
+            let later = Some(now_ms() + 3_600_000);
+            let (message, thread) = (Some(message), Some(thread));
+            repo::actions::enqueue(conn, 1, "move", message, thread, &payload, later)
+        })
+        .await
+        .unwrap()
+}
+
+async fn by_mailbox(ctx: &SyncCtx, id: &'static str) -> Option<i64> {
+    let folder = ctx
+        .db
+        .read(move |conn| repo::folders::by_jmap_id(conn, 1, id));
+    folder.await.unwrap().map(|folder| folder.id)
+}
+
+/// A mailbox stays while mail is leaving one in it, which is found by its
+/// parent and not by its path. Mail that leaves a neighbor whose name only
+/// begins the same doesn't matter.
+#[tokio::test]
+async fn a_mailbox_stays_while_mail_is_leaving_one_in_it() {
+    let (_dir, core, ctx, mock) = work_and_receipts(None).await;
+    let work = by_mailbox(&ctx, "work").await.unwrap();
+    let moved = moved_later(&ctx, "child", "neighbor").await;
+    let refused = core.delete_folder(work).await;
+    assert!(
+        matches!(refused, Err(CoreError::MailIsLeaving)),
+        "{refused:?}"
+    );
+    assert!(mock.calls("Mailbox/set").is_empty());
+    assert!(by_mailbox(&ctx, "child").await.is_some());
+
+    ctx.db
+        .write(move |conn| repo::actions::set_state(conn, moved, "done", None))
+        .await
+        .unwrap();
+    moved_later(&ctx, "neighbor", "child").await;
+    core.delete_folder(work).await.unwrap();
+    assert_eq!(mock.calls("Mailbox/set").len(), 2);
+    assert_eq!(by_mailbox(&ctx, "work").await, None);
+    assert_eq!(by_mailbox(&ctx, "child").await, None);
+    assert!(by_mailbox(&ctx, "neighbor").await.is_some());
+    mock.task.abort();
+}
+
+/// Mail that starts to leave while the mailboxes go one after the other keeps
+/// those that are still there.
+#[tokio::test]
+async fn mail_that_leaves_during_a_deletion_keeps_the_rest() {
+    let (_dir, core, ctx, mock) = work_and_receipts(Some(|method, args| {
+        let first = method == "Mailbox/set" && args["destroy"] == json!(["child"]);
+        first.then_some(Duration::from_secs(1))
+    }))
+    .await;
+    let work = by_mailbox(&ctx, "work").await.unwrap();
+    let leave = async {
+        while mock.calls("Mailbox/set").is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        moved_later(&ctx, "work", "neighbor").await
+    };
+    let (refused, _) = tokio::join!(core.delete_folder(work), leave);
+    assert!(
+        matches!(refused, Err(CoreError::MailIsLeaving)),
+        "{refused:?}"
+    );
+    let asked = mock.calls("Mailbox/set");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["destroy"], json!(["child"]));
+    assert_eq!(by_mailbox(&ctx, "child").await, None);
+    assert_eq!(by_mailbox(&ctx, "work").await, Some(work));
+    mock.task.abort();
 }
 
 async fn synced_mailboxes(ctx: &SyncCtx) -> Vec<String> {
@@ -9423,6 +9797,7 @@ async fn a_jmap_account_is_back_soon_after_its_server() {
     config.jmap_url = format!("http://127.0.0.1:{}", server.port);
     config.settings.push = false;
     crate::db::testutil::store_settings(&ctx.db, &config).await;
+    let account_id = config.id;
     let (commands, rx) = mpsc::channel(8);
     let (_contacts, contacts_rx) = mpsc::channel(1);
     let (_settings, settings) = watch::channel(config.settings.clone());
@@ -9441,7 +9816,9 @@ async fn a_jmap_account_is_back_soon_after_its_server() {
         ),
     ));
     server
-        .passes(&ctx.db, || commands.try_send(SyncCmd::RunActions).unwrap())
+        .passes(&ctx, account_id, || {
+            commands.try_send(SyncCmd::RunActions).unwrap()
+        })
         .await;
     worker.abort();
 }
@@ -10081,8 +10458,10 @@ async fn calendars_switched_from_caldav_keep_their_events() {
                     shows,
                 )
             };
-            let work = calendar(&mine, "/dav/work/", "Work", Some("#112233"), true)?;
-            let home = calendar(&mine, "/dav/home/", "Home", None, false)?;
+            let work = calendar(&mine, "/dav/work/", "Work", None, true)?;
+            repo::caldav::set_calendar_color(conn, work, "#112233", true)?;
+            // What the CalDAV server says of a color isn't the user's.
+            let home = calendar(&mine, "/dav/home/", "Home", Some("#445566"), false)?;
             let shared = calendar(&team, "/dav/team/", "Team", None, true)?;
             repo::caldav::set_default_calendar(conn, 1, home)?;
             let standup = caldav_event(conn, work, "e1@calendar.example", "Standup");
@@ -12460,16 +12839,44 @@ async fn jmap_calendar_changes_go_to_the_server_and_events_follow() {
     // A change the server refuses says why, and changes nothing here.
     calendars.lock().unwrap().refuse_calendars =
         Some(json!({"type": "forbidden", "description": "Not yours to change"}));
-    let recolor = Recolor {
+    let rename = Rename {
         id: "personal".into(),
-        color: "#26a269".into(),
+        name: "Mine".into(),
     };
-    let error = change_calendars(&ctx, &mock, recolor).await.unwrap_err();
+    let error = change_calendars(&ctx, &mock, rename).await.unwrap_err();
     assert!(error.to_string().contains("Not yours to change"), "{error}");
     assert_eq!(
         calendars_here(&ctx, connection).await,
         [here("Clients", None, false), here("Personal", None, true)]
     );
+    // But a color stays on this device, and the server's no longer replaces
+    // it. One of a calendar that isn't here has nowhere to stay.
+    let recolor = |id: &str| Recolor {
+        id: id.into(),
+        color: "#26a269".into(),
+    };
+    let (changed, listed) = change_calendars(&ctx, &mock, recolor("personal"))
+        .await
+        .unwrap();
+    assert!(changed);
+    let kept = [
+        here("Clients", None, false),
+        here("Personal", Some("#26a269"), true),
+    ];
+    assert_eq!(calendars_here(&ctx, connection).await, kept);
+    assert_eq!(
+        calendar_named(&listed, "Personal").color.as_deref(),
+        Some("#26a269")
+    );
+    let mut personal = own_calendar("personal", "Personal", 1);
+    personal["color"] = json!("#e87924");
+    calendars.lock().unwrap().put_calendar(personal);
+    sync().await;
+    assert_eq!(calendars_here(&ctx, connection).await, kept);
+    let error = change_calendars(&ctx, &mock, recolor("elsewhere"))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("Not yours to change"), "{error}");
     calendars.lock().unwrap().refuse_calendars = Some(json!({"type": "forbidden"}));
     let create = Create {
         name: "More".into(),
@@ -12495,8 +12902,8 @@ async fn jmap_calendar_changes_go_to_the_server_and_events_follow() {
 }
 
 /// The color and the default the user chose for a calendar on another
-/// device show here too. A color of this device's own, such as one a
-/// switch from CalDAV kept, stays while the server's doesn't change.
+/// device show here too. A color that this device alone has, such as one a
+/// switch from CalDAV kept, stays.
 #[tokio::test]
 async fn jmap_calendar_colors_and_defaults_chosen_elsewhere_follow() {
     let (_dir, ctx, _config) = fixture().await;
@@ -12522,7 +12929,7 @@ async fn jmap_calendar_colors_and_defaults_chosen_elsewhere_follow() {
                 .into_iter()
                 .find(|calendar| calendar.url == "personal")
                 .unwrap();
-            repo::caldav::set_calendar_color(conn, personal.id, Some("#e87924"))
+            repo::caldav::set_calendar_color(conn, personal.id, "#e87924", true)
         })
         .await
         .unwrap();
@@ -12530,6 +12937,7 @@ async fn jmap_calendar_colors_and_defaults_chosen_elsewhere_follow() {
         let mut server = calendars.lock().unwrap();
         let mut personal = own_calendar("personal", "Mine", 1);
         personal["isDefault"] = json!(false);
+        personal["color"] = json!("#8b5cf6");
         server.put_calendar(personal);
         team["isDefault"] = json!(true);
         team["color"] = json!("#26A269");
@@ -12577,6 +12985,8 @@ mod filing_tests;
 mod mail_live_tests;
 #[path = "mute_tests.rs"]
 mod mute_tests;
+#[path = "refused_tests.rs"]
+mod refused_tests;
 #[path = "rights_tests.rs"]
 mod rights_tests;
 #[path = "sends_tests.rs"]

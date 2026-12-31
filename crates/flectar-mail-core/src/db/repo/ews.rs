@@ -152,6 +152,7 @@ pub fn place_folders(
     account_id: i64,
     placed: &[PlacedFolder],
 ) -> Result<(Removed, Vec<i64>)> {
+    let favorites = super::favorite_folders::of_account(conn, account_id)?;
     let wanted = placed
         .iter()
         .map(|folder| folder.ews_id.as_str())
@@ -230,6 +231,7 @@ pub fn place_folders(
     for thread_id in removed.thread_ids.iter().chain(&moved) {
         super::threads::recompute(conn, *thread_id)?;
     }
+    super::favorite_folders::follow(conn, account_id, &favorites)?;
     Ok((removed, moved))
 }
 
@@ -348,12 +350,17 @@ fn free_path(
 }
 
 /// Removes a folder that is no longer on the server, or no longer synced,
-/// with the mail the server had in it. Work queued for that mail can't be
-/// done anymore, but sends, whose messages are the account's own. Mail only
+/// with the mail the server had in it. Mail that was still to go there is put
+/// back first (see [`crate::queue::take_back_moves_into`]). Work queued for
+/// the rest can't be done anymore, but sends, whose messages are the account's
+/// own. Mail only
 /// this device has keeps the folder until it moves to the folder for its
 /// purpose.
 fn remove_folder(conn: &Connection, folder_id: i64) -> Result<Removed> {
-    super::actions::end_empty_trash_for_lost_folder(conn, folder_id)?;
+    let mut removed = Removed::default();
+    for thread_id in crate::queue::take_back_moves_into(conn, folder_id)? {
+        removed.thread(Some(thread_id));
+    }
     conn.execute(
         "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2,
            last_error = 'the folder is no longer on the server'
@@ -375,7 +382,6 @@ fn remove_folder(conn: &Connection, folder_id: i64) -> Result<Removed> {
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut removed = Removed::default();
     for (id, thread_id, path) in rows {
         if detach_edited_draft(conn, id)? {
             continue;
@@ -421,6 +427,37 @@ pub struct SyncedFolder {
     /// The receipt time from which its listing downloaded mail, `None` for
     /// all of it.
     pub history_from: Option<i64>,
+}
+
+impl SyncedFolder {
+    /// Whether mail received at `received_ms` that is in the folder on the
+    /// server but not here is still to come as new mail, to a sync that
+    /// started at `live_since`. A finished listing has met all that was there
+    /// from `history_from` on, so the folder's next changes bring it. While a
+    /// listing runs, only what came in since the sync started is sure to be
+    /// new. Other mail not here is history.
+    pub fn awaits(&self, received_ms: Option<i64>, live_since: i64) -> bool {
+        if self.item_state.is_none() {
+            return false;
+        }
+        if self.listing {
+            return received_ms.is_some_and(|received| received >= live_since);
+        }
+        self.history_from
+            .zip(received_ms)
+            .is_none_or(|(from, received)| received >= from)
+    }
+}
+
+/// When the newest message of a folder that its listing or its changes named
+/// was received.
+pub fn newest_named(conn: &Connection, folder_id: i64) -> Result<Option<i64>> {
+    Ok(conn.query_row(
+        "SELECT MAX(COALESCE(internal_date, date)) FROM messages
+         WHERE folder_id = ?1 AND ews_id IS NOT NULL AND ews_unlisted = 0",
+        params![folder_id],
+        |row| row.get(0),
+    )?)
 }
 
 /// The account's folders on the server: the Inbox first, then the folders
@@ -647,8 +684,8 @@ pub fn set_message_id(conn: &Connection, id: i64, ews_id: &str) -> Result<()> {
 
 /// The message is in `folder_id` on the server, read or not and flagged or
 /// not as it says, and its folder's listing met it. Work queued on it keeps
-/// what it changes, as that is still on its way to the server. Returns
-/// whether that changed what shows.
+/// what it changes, as that is still on its way to the server. A message read
+/// only here stays read. Returns whether that changed what shows.
 pub fn keep_message(
     conn: &Connection,
     message: &KeptMessage,
@@ -657,6 +694,12 @@ pub fn keep_message(
     is_starred: bool,
 ) -> Result<bool> {
     let pending = super::actions::has_pending_for_message(conn, message.id)?;
+    let mut is_read = is_read;
+    if is_read {
+        forget_read_only_here(conn, message.id)?;
+    } else if message.is_read {
+        is_read = is_read_only_here(conn, message.id)?;
+    }
     let (folder_id, is_read, is_starred) = if pending {
         (message.folder_id, message.is_read, message.is_starred)
     } else {
@@ -680,6 +723,31 @@ pub fn set_draft_version(conn: &Connection, id: i64, version: &str) -> Result<()
          WHERE id = ?1 AND is_draft = 1 AND ews_id IS NOT NULL",
         params![id, version],
     )?;
+    Ok(())
+}
+
+/// Notes that the message is read here and stays unread on the server, unless
+/// it was marked unread here since. Marking it unread later leaves the note
+/// until the server has that, as it can be taken back.
+pub fn note_read_only_here(conn: &Connection, id: i64) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT OR IGNORE INTO read_only_here (message_id)
+         SELECT id FROM messages WHERE id = ?1 AND is_read = 1",
+    )?
+    .execute([id])?;
+    Ok(())
+}
+
+fn is_read_only_here(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn
+        .prepare_cached("SELECT EXISTS (SELECT 1 FROM read_only_here WHERE message_id = ?1)")?
+        .query_row([id], |row| row.get(0))?)
+}
+
+/// The message is read or unread on the server as it is here.
+pub fn forget_read_only_here(conn: &Connection, id: i64) -> Result<()> {
+    conn.prepare_cached("DELETE FROM read_only_here WHERE message_id = ?1")?
+        .execute([id])?;
     Ok(())
 }
 

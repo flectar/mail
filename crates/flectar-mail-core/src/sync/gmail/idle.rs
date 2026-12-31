@@ -447,6 +447,7 @@ async fn listen(
                 &mut interrupts,
                 most,
                 |why| matches!(why, Interrupt::Returned),
+                None,
             ) => waited,
             never = interrupt => match never {},
         };

@@ -120,6 +120,7 @@ pub(super) fn install(
     ui.on_choose_cleanup(|trash, junk| {
         with_controller(|controller| controller.choose_cleanup(trash, junk));
     });
+    ui.on_page_shown(refresh);
     ui.on_choose_account(|index| with_controller(|controller| controller.choose_account(index)));
     ui.on_add_condition(|| with_controller(|controller| controller.add_condition()));
     ui.on_remove_condition(|index| {
@@ -196,7 +197,7 @@ pub(super) fn core_ready(runtime: &tokio::runtime::Handle, core: Arc<Core>) {
     runtime.spawn(async move {
         loop {
             match events.recv().await {
-                Ok(CoreEvent::ServerRulesChanged { .. })
+                Ok(CoreEvent::ServerRulesChanged { .. } | CoreEvent::OldMailKept { .. })
                 | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                     let _ = slint::invoke_from_event_loop(refresh);
                 }
@@ -232,12 +233,21 @@ impl Controller {
                     core.mail_rules().await?,
                     core.rule_choices().await?,
                     core.server_rules().await?,
+                    core.keeps_old_mail().await?,
                 ))
             },
-            |_app, result| {
-                let Ok((rules, (accounts, folders, labels), servers)) = result else {
+            |app, result| {
+                let Ok((rules, (accounts, folders, labels), servers, keeping)) = result else {
                     return;
                 };
+                let keeping = accounts
+                    .iter()
+                    .filter(|account| keeping.contains(&account.id))
+                    .map(|account| account.email.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                app.global::<MailRules>()
+                    .set_keeps_old_mail(keeping.into());
                 with_controller(|controller| {
                     let rows = rules
                         .iter()
@@ -663,7 +673,9 @@ impl Controller {
         let ui = app.global::<MailRules>();
         let mut editor = self.editor.borrow_mut();
         let account = editor.choices.account(index);
-        let folders = editor.choices.folders(account);
+        let words = app.global::<MailboxWords>();
+        let inbox = words.invoke_name(MailboxRole::Inbox);
+        let folders = editor.choices.folders(account, &inbox);
         let labels = editor.choices.labels(account);
         let copies = account.is_some_and(|account| account.mail_protocol == MailProtocol::Jmap);
         ui.set_folders(ModelRc::new(VecModel::from(
@@ -680,7 +692,6 @@ impl Controller {
         )));
         ui.set_can_copy(copies);
         let tabs = editor.choices.tabs();
-        let words = app.global::<MailboxWords>();
         ui.set_tabs(ModelRc::new(VecModel::from(
             tabs.iter()
                 .map(|(_, name)| match name {
@@ -862,12 +873,17 @@ impl Controller {
         let (trash, junk) = (days(trash), days(junk));
         self.spawn(
             async move { core.set_folder_cleanup(trash, junk).await },
-            |app, result| match result {
-                Ok(()) => app.set_sync_status(UiMessage::plain("Cleanup preference saved.")),
-                Err(error) => app.set_sync_status(UiMessage::detail(
-                    "Could not save the cleanup preference: {}",
-                    error,
-                )),
+            |app, result| {
+                match result {
+                    Ok(()) => app.set_sync_status(UiMessage::plain("Cleanup preference saved.")),
+                    Err(error) => app.set_sync_status(UiMessage::detail(
+                        "Could not save the cleanup preference: {}",
+                        error,
+                    )),
+                }
+                // The choices bring back the line on accounts that keep old
+                // mail, which may have changed since.
+                refresh();
             },
         );
     }

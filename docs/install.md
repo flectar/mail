@@ -10,7 +10,9 @@ out. Once a day, Flectar Mail asks GitHub for the list of releases, without any
 account or mail details, and a newer one shows up in the sidebar and in
 Settings → About, where you can also turn the check off. Copies that update
 another way, such as Google Play, the Microsoft Store package, Flathub or a
-distribution's package, don't ask.
+distribution's package, don't ask. A copy from Homebrew is the same file as on
+GitHub, so it tells you too. Update that one with
+`brew upgrade --cask flectar-mail` once Homebrew has the new version.
 
 ## Signing in to Gmail and Outlook
 
@@ -79,15 +81,16 @@ require 2-Step Verification and are unavailable on some accounts. Flectar
 only needs your email address and the app password. Keep your regular
 Google password private.
 
-Use the **Sign-in settings** cog on the welcome screen to save your own
-Google or Microsoft app registration. If Microsoft sign-in isn't configured,
-**Set up Outlook or Microsoft 365** opens the Microsoft settings directly. Custom
-keys are shared with Settings and take precedence over bundled keys. Clearing a
-custom client ID restores the defaults when available. Each provider enables
-separately once its configuration is saved. A Google app needs the Gmail API
-turned on in its Google Cloud project. Google Calendar also needs the CalDAV
-API and the Google Calendar API, Google Contacts the Google Contacts CardDAV
-API, and sending large files from Google Drive the Google Drive API.
+Use **Sign-in settings** to save your own Google or Microsoft app registration.
+They open from the cog on the welcome screen and are also in Settings →
+Accounts. If Microsoft sign-in isn't configured, **Set up Outlook or Microsoft
+365** opens the Microsoft settings directly. Custom keys take precedence over
+bundled keys. Clearing a custom client ID restores the defaults when available.
+Each provider enables separately once its configuration is saved. A Google app
+needs the Gmail API turned on in its Google Cloud project. Google Calendar also
+needs the CalDAV API and the Google Calendar API, Google Contacts the Google
+Contacts CardDAV API, and sending large files from Google Drive the Google Drive
+API.
 
 On Android, Google finds the Cloud project from the app's package name and
 signing certificate rather than from a client ID, and only one project can
@@ -107,14 +110,25 @@ macOS asks once for each password or sign-in that Flectar Mail saved in the
 keychain, so an account with its own calendar or contacts password can ask more
 than once. Enter your Mac's password and choose **Always Allow**.
 
-Install updates manually. On macOS, move Flectar Mail to the Applications
-folder and open it from there: macOS may not show notifications from a copy
-anywhere else, such as one in a temporary folder.
+Install updates yourself, or let Homebrew do it with the command below. On
+macOS, move Flectar Mail to the Applications folder and open it from there:
+macOS may not show notifications from a copy anywhere else, such as one in a
+temporary folder.
+
+[Homebrew](https://formulae.brew.sh/cask/flectar-mail) puts Flectar Mail into
+the Applications folder for you. The second command updates it:
+
+```bash
+brew install --cask flectar-mail
+brew upgrade --cask flectar-mail
+```
 
 Windows downloads come in x64 and arm64 builds. A Windows on Arm PC can run
 the x64 build through emulation, but the arm64 build runs natively. The
 [Microsoft Store package](microsoft-store.md) is built with every release and
-is not published in the Store yet.
+is not published in the Store yet. Administrators can
+[build and sign an MSIX bundle](windows-deployment.md) for Intune or a
+Group Policy logon script.
 
 On macOS, the PDF preview runs in a sandbox that can't read the installed
 fonts. PDFs that don't embed their fonts are drawn with built-in fonts
@@ -210,6 +224,17 @@ you allow it, so do that before you add an account:
 ```bash
 sudo snap install flectar-mail
 sudo snap connect flectar-mail:password-manager-service
+```
+
+### Homebrew
+
+[Homebrew](https://formulae.brew.sh/cask/flectar-mail) installs the AppImage
+into `~/Applications` and adds it to the application menu. The second command
+updates it:
+
+```bash
+brew install --cask flectar-mail
+brew upgrade --cask flectar-mail
 ```
 
 ### Keyring

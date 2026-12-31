@@ -637,9 +637,18 @@ fn a_table_counts_with_its_rows_and_columns() {
         assert!(!is_quote_of(&other, &earlier), "{other}");
         assert!(!is_quote_of(&earlier, &other), "{other}");
     }
+    // Text in a table without a cell of its own stands beside the cells.
+    let part =
+        |display: &str, content: &str| format!("<div style=\"display:{display}\">{content}</div>");
+    let cell = |words: &str| part("table-cell", words);
+    let beside = part("table", &format!("Bread{}", cell("2")));
+    let below = "<p>Bread</p><p>2</p>";
+    assert!(!is_quote_of(&beside, below));
+    assert!(!is_quote_of(below, &beside));
 }
 
-/// The engine builds a table only from its rows and cells.
+/// What a table's column holds isn't shown, and a word set as a part of a table
+/// leaves its sentence.
 #[test]
 fn text_that_gets_no_line_keeps_the_message_whole() {
     let message = |not: &str| format!("<p>Dear Ana,</p><p>We will {not} come.</p>");
@@ -662,12 +671,15 @@ fn text_that_gets_no_line_keeps_the_message_whole() {
              </tbody></table>"
         )
     };
-    let set = table("display:table");
+    let set = table("display:table-column");
     assert!(!is_quote_of(&set, plain));
     assert!(!is_quote_of(plain, &set));
     assert!(!is_quote_of(&set, &set));
-    assert!(is_quote_of(&table(""), plain));
-    assert!(is_quote_of(plain, &table("")));
+    // A table in a table shows its text, as a row group does.
+    for style in ["", "display:table"] {
+        assert!(is_quote_of(&table(style), plain), "{style}");
+        assert!(is_quote_of(plain, &table(style)), "{style}");
+    }
     // Text in every place where it gets a line.
     let columns = "<table><caption>Prices</caption><colgroup><col width=\"90\"><col></colgroup>\
         <thead><tr><th>What</th><th>How many</th></tr></thead><tbody><tr><td>Bread</td>\

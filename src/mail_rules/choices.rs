@@ -2,6 +2,7 @@
 //! in its order, and the folders and labels a rule's account can use.
 
 use crate::MailboxRole;
+use crate::folder_roles::folder_name;
 use crate::mail_scope::label_role;
 use flectar_mail_core::models::{
     Account, FolderInfo, Label, MailProtocol, MailRule, Provider, RuleAction, RuleField,
@@ -135,8 +136,9 @@ impl Choices {
     }
 
     /// The folders a rule for `account` moves mail into, by their place:
-    /// those of the account's own, as "Projects / Clients".
-    pub(super) fn folders(&self, account: Option<&Account>) -> Vec<(i64, String)> {
+    /// those of the account's own, as "Projects / Clients". The Inbox of
+    /// servers that keep every folder in it goes by its name in `inbox`.
+    pub(super) fn folders(&self, account: Option<&Account>, inbox: &str) -> Vec<(i64, String)> {
         let Some(account) = account else {
             return Vec::new();
         };
@@ -146,25 +148,10 @@ impl Choices {
             .filter(|folder| {
                 folder.account_id == account.id && folder.selectable && folder.role.is_none()
             })
-            .map(|folder| (folder.id, self.place(folder)))
+            .map(|folder| (folder.id, folder_name(&folder.names(), inbox)))
             .collect::<Vec<_>>();
         folders.sort_by_key(|(_, place)| place.to_lowercase());
         folders
-    }
-
-    fn place(&self, folder: &FolderInfo) -> String {
-        let mut names = vec![folder.display_name.as_str()];
-        let mut parent = folder.parent_id;
-        // Broken provider data can loop; no real chain is longer.
-        for _ in 0..self.folders.len() {
-            let Some(found) = parent.and_then(|id| self.folders.iter().find(|f| f.id == id)) else {
-                break;
-            };
-            names.push(found.display_name.as_str());
-            parent = found.parent_id;
-        }
-        names.reverse();
-        names.join(" / ")
     }
 
     /// The Inbox's categories a rule can show mail in, by key, with their
@@ -629,6 +616,67 @@ mod tests {
         );
     }
 
+    /// A folder's name is its whole path, whichever way its server separates
+    /// the names, and each of them shows once (#2075).
+    #[test]
+    fn a_folder_names_its_parents_once() {
+        let folder = |id, parent_id, path: &str, delimiter: Option<&str>| FolderInfo {
+            id,
+            account_id: 1,
+            parent_id,
+            display_name: path.into(),
+            is_jmap: false,
+            path: path.into(),
+            delimiter: delimiter.map(str::to_owned),
+            role: None,
+            selectable: true,
+            can_create_children: true,
+            can_rename: true,
+            can_delete: true,
+            mail_rights: Default::default(),
+        };
+        let places = |folders: Vec<FolderInfo>| {
+            let choices = Choices {
+                accounts: vec![account(1, MailProtocol::Imap)],
+                folders,
+                labels: vec![],
+            };
+            choices
+                .folders(choices.account(1), "Bandeja")
+                .into_iter()
+                .map(|(_, place)| place)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            places(vec![
+                folder(1, None, "Projects", Some(".")),
+                folder(2, Some(1), "Projects.Clients", Some(".")),
+                folder(3, Some(2), "Projects.Clients.In/Out", Some(".")),
+            ]),
+            [
+                "Projects",
+                "Projects / Clients",
+                "Projects / Clients / In/Out"
+            ]
+        );
+        // The Inbox by its name in the window, and a parent that isn't known.
+        assert_eq!(
+            places(vec![
+                folder(1, None, "INBOX.Projects", Some(".")),
+                folder(2, None, "Shared/v1.2", Some("/")),
+            ]),
+            ["Bandeja / Projects", "Shared / v1.2"]
+        );
+        // Names that are joined here, on JMAP and Exchange.
+        let jmap = FolderInfo {
+            is_jmap: true,
+            ..folder(2, Some(1), "Projects / In/Out", Some("/"))
+        };
+        assert_eq!(places(vec![jmap]), ["Projects / In/Out"]);
+        let exchange = folder(2, Some(1), "Projects / In/Out", Some(" / "));
+        assert_eq!(places(vec![exchange]), ["Projects / In/Out"]);
+    }
+
     #[test]
     fn folders_show_where_they_are_and_labels_whose_they_are() {
         let account = |id, mail_protocol| Account {
@@ -656,7 +704,7 @@ mod tests {
             display_name: name.into(),
             is_jmap: false,
             path: name.into(),
-            delimiter: Some("/".into()),
+            delimiter: Some(".".into()),
             role: role.map(str::to_owned),
             selectable: true,
             can_create_children: true,
@@ -687,7 +735,7 @@ mod tests {
             folders: vec![
                 folder(10, 1, None, "Inbox", Some("inbox")),
                 folder(11, 1, None, "Projects", None),
-                folder(12, 1, Some(11), "Clients", None),
+                folder(12, 1, Some(11), "Projects.Clients", None),
                 folder(13, 2, None, "Lists", None),
             ],
             labels: vec![
@@ -710,13 +758,13 @@ mod tests {
         assert!(choices.account(0).is_none());
         let first = choices.account(1);
         assert_eq!(
-            choices.folders(first),
+            choices.folders(first, "Inbox"),
             [
                 (11, "Projects".to_owned()),
                 (12, "Projects / Clients".to_owned())
             ]
         );
-        assert!(choices.folders(None).is_empty());
+        assert!(choices.folders(None, "Inbox").is_empty());
         assert_eq!(
             choices.labels(first),
             [

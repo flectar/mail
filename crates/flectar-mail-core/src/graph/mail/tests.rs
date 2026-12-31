@@ -415,7 +415,9 @@ async fn bulk_writes_stay_in_their_folder_and_recheck_the_shrinking_set() {
         empty(),
     ])
     .await;
-    mail.mark_folder_read("inbox", 1000).await.unwrap();
+    mail.mark_folder_read("inbox", 1000, &mut Vec::new())
+        .await
+        .unwrap();
     mail.empty_trash().await.unwrap();
     let requests = mock.finish().await;
     assert!(
@@ -465,7 +467,11 @@ async fn one_batch_marks_each_message_in_its_own_way() {
     let marked = mail.mark(&marks).await.unwrap();
     assert!(matches!(
         marked.as_slice(),
-        [Ok(()), Err(CoreError::NotFound(_)), Ok(())]
+        [
+            Ok(Marked::Done),
+            Err(CoreError::NotFound(_)),
+            Ok(Marked::Done)
+        ]
     ));
     let requests = mock.finish().await;
     assert_eq!(requests[0].method, "POST");
@@ -533,7 +539,7 @@ async fn a_sign_in_rejected_inside_a_batch_is_renewed_for_the_next() {
     let marked = mail.mark(&marks).await.unwrap();
     assert!(matches!(
         marked.as_slice(),
-        [Err(CoreError::Exchange(_)), Ok(())]
+        [Err(CoreError::Exchange(_)), Ok(Marked::Done)]
     ));
     mock.finish().await;
     assert_eq!(mail.token().await.unwrap(), "renewed");
@@ -557,7 +563,7 @@ async fn a_batch_must_answer_each_request() {
     let marked = mail.mark(&marks).await.unwrap();
     assert!(matches!(
         marked.as_slice(),
-        [Err(CoreError::Exchange(_)), Ok(())]
+        [Err(CoreError::Exchange(_)), Ok(Marked::Done)]
     ));
     for _ in 0..2 {
         assert!(mail.mark(&marks).await.is_err());
@@ -1016,4 +1022,432 @@ async fn issue_1701_a_graph_upload_gets_time_for_its_size() {
         .await
         .unwrap();
     assert_eq!(mock.finish().await.len(), 5);
+}
+
+/// The user can want a receipt for a draft, so a request for one stays.
+#[tokio::test]
+async fn a_draft_is_marked_without_a_change_to_its_receipt_request() {
+    let (_dir, mut mock, mail) =
+        mailbox(vec![Reply::json(json!({"id":"d","changeKey":"two"}))]).await;
+    let draft = mail.mark_draft("d", FLAGGED).await.unwrap();
+    assert_eq!(draft.change_key.as_deref(), Some("two"));
+    let requests = mock.finish().await;
+    assert_eq!(requests[0].path, "/v1.0/me/messages/d");
+    assert_eq!(
+        requests[0].body,
+        json!({"isRead":true,"flag":{"flagStatus":"flagged"}})
+    );
+}
+
+/// What Graph says of the message `id`, unread, when asked whether it asks
+/// for a read receipt.
+fn receipt(id: &str, asks: bool) -> Value {
+    json!({"id":id,"isRead":false,"isReadReceiptRequested":asks})
+}
+
+/// The bodies of the changes in a batch.
+fn changes(request: &crate::graph::test_server::Request) -> Vec<&Value> {
+    let sent = request.body["requests"].as_array().unwrap().iter();
+    sent.map(|part| &part["body"]).collect()
+}
+
+const FLAGGED: Marks = Marks {
+    read: Some(true),
+    flagged: Some(true),
+};
+
+#[tokio::test]
+async fn mark_read_retries_without_read_receipt_field_on_400() {
+    let (_dir, mut mock, mail) = mailbox(vec![
+        status(400),
+        Reply::json(receipt("m1", false)),
+        status(200),
+    ])
+    .await;
+    let results = mail.mark(&[("m1".into(), Marks::READ)]).await.unwrap();
+    only(results).unwrap();
+    let requests = mock.finish().await;
+    assert_eq!(requests.len(), 3);
+    assert_eq!(
+        requests[0].body,
+        json!({"isRead": true, "isReadReceiptRequested": false})
+    );
+    assert_eq!(
+        requests[1].path,
+        "/v1.0/me/messages/m1?$select=id,isRead,isReadReceiptRequested"
+    );
+    assert_eq!(requests[2].body, json!({"isRead": true}));
+}
+
+#[tokio::test]
+async fn a_mailbox_that_refused_the_request_gets_the_next_marks_without_it() {
+    let ok = || (200, Value::Null);
+    let batch = |of: Vec<(u16, Value)>| {
+        let of = of.into_iter().enumerate();
+        answers(
+            &of.map(|(id, (status, body))| (id, status, body))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let (_dir, mut mock, mail) = mailbox(vec![
+        status(400),
+        Reply::json(receipt("a", false)),
+        status(200),
+        // The second goes without the request at once.
+        Reply::json(receipt("b", false)),
+        status(200),
+        // Of several, one asks for a receipt. The unread one needs no look.
+        status(200),
+        batch(vec![
+            (200, receipt("c", false)),
+            (200, receipt("d", true)),
+            (200, receipt("e", false)),
+        ]),
+        batch(vec![ok(), ok()]),
+        status(400),
+        status(200),
+    ])
+    .await;
+    for id in ["a", "b"] {
+        let marked = mail.mark(&[(id.into(), Marks::READ)]).await.unwrap();
+        assert_eq!(only(marked).unwrap(), Marked::Done);
+    }
+    let unread = Marks {
+        read: Some(false),
+        flagged: None,
+    };
+    let marked = mail
+        .mark(&[
+            ("c".into(), FLAGGED),
+            ("d".into(), FLAGGED),
+            ("e".into(), Marks::READ),
+            ("f".into(), unread),
+        ])
+        .await
+        .unwrap();
+    let marked = marked.into_iter().map(Result::unwrap).collect::<Vec<_>>();
+    assert_eq!(
+        marked,
+        [Marked::Done, Marked::LeftUnread, Marked::Done, Marked::Done]
+    );
+    let requests = mock.finish().await;
+    let named = |request: &crate::graph::test_server::Request| {
+        request.body.to_string().contains("isReadReceiptRequested")
+    };
+    assert_eq!(
+        requests.iter().filter(|it| named(it)).count(),
+        3,
+        "the first change, the batch that asks, and the one that asks for a receipt"
+    );
+    assert_eq!(requests[4].body, json!({"isRead":true}));
+    assert_eq!(requests[5].body, json!({"isRead":false}));
+    assert_eq!(
+        changes(&requests[7]),
+        [
+            &json!({"isRead":true,"flag":{"flagStatus":"flagged"}}),
+            &json!({"isRead":true})
+        ]
+    );
+    // The flag goes to the one that stays unread, too.
+    assert_eq!(requests[9].path, "/v1.0/me/messages/d");
+    assert_eq!(requests[9].body, json!({"flag":{"flagStatus":"flagged"}}));
+}
+
+/// Marking it read could send the receipt, so nothing does.
+#[tokio::test]
+async fn a_message_that_asks_for_a_receipt_stays_unread_where_that_is_kept() {
+    let (_dir, mut mock, mail) = mailbox(vec![
+        status(400),
+        Reply::json(receipt("a", true)),
+        status(400),
+        // Nothing shows yet that the mailbox refuses this for every message.
+        status(400),
+        Reply::json(receipt("b", true)),
+        status(400),
+        status(200),
+    ])
+    .await;
+    let marked = mail.mark(&[("a".into(), Marks::READ)]).await.unwrap();
+    assert_eq!(only(marked).unwrap(), Marked::LeftUnread);
+    let marked = mail.mark(&[("b".into(), FLAGGED)]).await.unwrap();
+    assert_eq!(only(marked).unwrap(), Marked::LeftUnread);
+    let requests = mock.finish().await;
+    let sent = requests.iter().filter(|request| request.method == "PATCH");
+    let read = json!({"isRead":true,"isReadReceiptRequested":false});
+    let both = json!({
+        "isRead":true,"isReadReceiptRequested":false,"flag":{"flagStatus":"flagged"}
+    });
+    let dropped = json!({"isReadReceiptRequested":false});
+    let flag = json!({"flag":{"flagStatus":"flagged"}});
+    assert_eq!(
+        sent.map(|request| &request.body).collect::<Vec<_>>(),
+        [&read, &dropped, &both, &dropped, &flag]
+    );
+}
+
+#[tokio::test]
+async fn a_message_may_ask_for_a_receipt_when_graph_does_not_say() {
+    let unknown = json!({"id":"a","isRead":false,"isReadReceiptRequested":null});
+    let (_dir, mut mock, mail) =
+        mailbox(vec![status(400), Reply::json(unknown), status(400)]).await;
+    let marked = mail.mark(&[("a".into(), Marks::READ)]).await.unwrap();
+    assert_eq!(only(marked).unwrap(), Marked::LeftUnread);
+    mock.finish().await;
+}
+
+#[tokio::test]
+async fn a_message_is_marked_once_its_receipt_request_or_its_unread_state_is_gone() {
+    let mut read = receipt("b", true);
+    read["isRead"] = json!(true);
+    let (_dir, mut mock, mail) = mailbox(vec![
+        status(400),
+        Reply::json(receipt("a", true)),
+        // The server drops the request, so the first refusal was over
+        // something else.
+        status(200),
+        status(200),
+        // Another device has read this one.
+        status(400),
+        Reply::json(read),
+        status(200),
+    ])
+    .await;
+    for id in ["a", "b"] {
+        let marked = mail.mark(&[(id.into(), Marks::READ)]).await.unwrap();
+        assert_eq!(only(marked).unwrap(), Marked::Done);
+    }
+    let requests = mock.finish().await;
+    assert_eq!(requests[2].body, json!({"isReadReceiptRequested":false}));
+    assert_eq!(requests[3].body, json!({"isRead":true}));
+    assert_eq!(requests[6].body, json!({"isRead":true}));
+}
+
+/// One message proves nothing about the next, as on a work account.
+#[tokio::test]
+async fn a_receipt_request_is_taken_back_even_after_another_message_kept_its_own() {
+    let (_dir, mut mock, mail) = mailbox(vec![
+        status(400),
+        Reply::json(receipt("odd", false)),
+        status(200),
+        Reply::json(receipt("a", true)),
+        status(200),
+        status(200),
+        status(200),
+    ])
+    .await;
+    for id in ["odd", "a"] {
+        let marked = mail.mark(&[(id.into(), Marks::READ)]).await.unwrap();
+        assert_eq!(only(marked).unwrap(), Marked::Done);
+    }
+    mail.decline_receipt("b").await.unwrap();
+    let requests = mock.finish().await;
+    let dropped = json!({"isReadReceiptRequested":false});
+    assert_eq!(requests[4].body, dropped);
+    assert_eq!(requests[5].body, json!({"isRead":true}));
+    assert_eq!(requests[6].path, "/v1.0/me/messages/b");
+    assert_eq!(requests[6].body, dropped);
+}
+
+#[tokio::test]
+async fn a_refusal_for_another_reason_stays_one_and_changes_nothing_for_the_next() {
+    let (_dir, mut mock, mail) = mailbox(vec![
+        status(400),
+        Reply::json(receipt("a", false)),
+        status(400),
+        status(400),
+        status(400),
+        status(200),
+        status(403),
+    ])
+    .await;
+    // Refused without the request too, or already when asked for it.
+    for _ in 0..2 {
+        let marked = mail.mark(&[("a".into(), Marks::READ)]).await.unwrap();
+        assert!(matches!(only(marked), Err(CoreError::ExchangeRefused(_))));
+    }
+    let marked = mail.mark(&[("a".into(), Marks::READ)]).await.unwrap();
+    assert_eq!(only(marked).unwrap(), Marked::Done);
+    let marked = mail.mark(&[("a".into(), Marks::READ)]).await.unwrap();
+    assert!(matches!(only(marked), Err(CoreError::ExchangeRefused(_))));
+    let requests = mock.finish().await;
+    let both = json!({"isRead":true,"isReadReceiptRequested":false});
+    assert_eq!(requests[5].body, both);
+}
+
+#[tokio::test]
+async fn mail_left_unread_does_not_hold_up_the_rest_of_its_folder() {
+    let page = |ids: std::ops::Range<usize>| {
+        let ids = ids.map(|id| json!({"id":format!("m{id}")}));
+        Reply::json(json!({"value": ids.collect::<Vec<_>>()}))
+    };
+    let each = |ids: std::ops::Range<usize>, status: u16, body: &dyn Fn(usize) -> Value| {
+        let ids = ids.enumerate();
+        answers(
+            &ids.map(|(at, id)| (at, status, body(id)))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let asks = |ids| each(ids, 200, &|id| receipt(&format!("m{id}"), id < 60));
+    let refused = |ids| each(ids, 400, &|_| Value::Null);
+    // 60 ask for a receipt, and one behind them doesn't.
+    let mut replies = vec![page(0..50)];
+    for part in [0..20, 20..40, 40..50] {
+        replies.extend([refused(part.clone()), asks(part.clone()), refused(part)]);
+    }
+    replies.extend([page(0..50), page(50..61)]);
+    replies.extend([refused(50..61), asks(50..61), status(200), refused(50..60)]);
+    replies.extend([page(0..50), page(50..60), page(0..0)]);
+    let (_dir, mut mock, mail) = mailbox(replies).await;
+    let mut left = Vec::new();
+    let marked = mail.mark_folder_read("inbox", 1000, &mut left).await;
+    marked.unwrap();
+    assert_eq!(left, (0..60).map(|id| format!("m{id}")).collect::<Vec<_>>());
+    let requests = mock.finish().await;
+    let lists = requests
+        .iter()
+        .filter(|it| it.path.contains("$filter") || it.path.contains("%24filter"));
+    let skipped = lists.map(|it| {
+        let (_, skip) = it.path.split_once("skip=")?;
+        Some(skip.to_owned())
+    });
+    let skip = |n: &str| Some(n.to_owned());
+    assert_eq!(
+        skipped.collect::<Vec<_>>(),
+        [None, None, skip("50"), None, skip("50"), skip("60")]
+    );
+    let marked = requests.iter().rfind(|it| it.method == "PATCH").unwrap();
+    assert_eq!(marked.path, "/v1.0/me/mailFolders/inbox/messages/m60");
+    assert_eq!(marked.body, json!({"isRead":true}));
+}
+
+#[tokio::test]
+async fn marking_a_folder_read_names_what_it_left_even_if_it_breaks_off() {
+    let (_dir, mut mock, mail) = mailbox(vec![
+        Reply::json(json!({"value":[{"id":"a"},{"id":"b"}]})),
+        answers(&[(0, 403, Value::Null), (1, 400, Value::Null)]),
+        Reply::json(receipt("b", true)),
+        status(400),
+    ])
+    .await;
+    let mut left = Vec::new();
+    let marked = mail.mark_folder_read("inbox", 1000, &mut left).await;
+    assert!(matches!(marked, Err(CoreError::ExchangeRefused(_))));
+    assert_eq!(left, ["b"]);
+    mock.finish().await;
+}
+
+#[tokio::test]
+async fn a_folder_that_is_not_marked_ends_the_try() {
+    let list = || Reply::json(json!({"value":[{"id":"a"}]}));
+    let (_dir, mut mock, mail) = mailbox(vec![list(), status(200), list()]).await;
+    assert!(
+        mail.mark_folder_read("inbox", 1000, &mut Vec::new())
+            .await
+            .is_err()
+    );
+    mock.finish().await;
+}
+
+#[tokio::test]
+async fn declining_a_receipt_ends_well_where_the_request_is_kept() {
+    let (_dir, mut mock, mail) = mailbox(vec![status(400), status(403), status(404)]).await;
+    mail.decline_receipt("a").await.unwrap();
+    assert!(matches!(
+        mail.decline_receipt("a").await,
+        Err(CoreError::ExchangeRefused(_))
+    ));
+    assert!(matches!(
+        mail.decline_receipt("a").await,
+        Err(CoreError::NotFound(_))
+    ));
+    let requests = mock.finish().await;
+    assert_eq!(requests[0].body, json!({"isReadReceiptRequested":false}));
+}
+
+#[tokio::test]
+async fn a_search_escapes_its_text_and_stays_in_its_mailbox_and_folder() {
+    let next = "https://graph.microsoft.com/v1.0/me/mailFolders('a%2Fb')/messages?$skiptoken=2";
+    let (_dir, mut mock, mail) = mailbox(vec![
+        Reply::json(json!({"value":[], "@odata.nextLink":next})),
+        Reply::json(json!({"value":[], "@odata.nextLink":next})),
+        Reply::json(json!({"value":[], "@odata.nextLink":"https://example.com/v1.0/me/messages"})),
+    ])
+    .await;
+    let query = Query::Search(r#"subject:"a+b & c#\ é" AND from:ana*"#);
+    let found = mail.search(Some("a/b"), query, 25, None).await.unwrap();
+    assert_eq!(found.next.as_deref(), Some(next));
+    // The same page again would never end.
+    assert!(
+        mail.search(Some("a/b"), query, 25, Some(next))
+            .await
+            .is_err()
+    );
+    assert!(mail.search(None, query, 25, None).await.is_err());
+    // What a cursor names is checked before anything is asked.
+    for other in [
+        next,
+        "https://graph.microsoft.com/v1.0/me/mailFolders/a/messages",
+        "https://graph.microsoft.com/v1.0/me/messages/delta",
+        "https://graph.microsoft.com/v1.0/me/contacts",
+        "https://graph.microsoft.com/v1.0/users",
+        "https://example.com/v1.0/me/messages",
+    ] {
+        assert!(
+            mail.search(None, query, 25, Some(other)).await.is_err(),
+            "{other}"
+        );
+    }
+    let requests = mock.finish().await;
+    let (path, sent) = requests[0].path.split_once('?').unwrap();
+    assert_eq!(path, "/v1.0/me/mailFolders/a%2Fb/messages");
+    assert!(sent.ends_with(
+        "&%24top=25&%24search=%22subject%3A%5C%22a%2Bb%20%26%20c%23%5C%5C%20%C3%A9%5C%22%20AND%20from%3Aana*%22"
+    ), "{sent}");
+}
+
+#[tokio::test]
+async fn a_shared_mailbox_is_searched_with_the_delegates_grant() {
+    let (_dir, _personal, mail) = mailbox(Vec::new()).await;
+    let mut shared = MockGraph::start(vec![
+        Reply::json(json!({"value":[]})),
+        Reply::json(json!({"value":[]})),
+    ])
+    .await;
+    mail.tokens
+        .cache_test_shared_graph_token(1, &shared.token)
+        .await;
+    let delegated = Mail::shared(
+        1,
+        Owner::Account(2),
+        "team@example.com",
+        mail.tokens.clone(),
+    )
+    .unwrap();
+    let query = Query::Search("plan*");
+    for other in [
+        "https://graph.microsoft.com/v1.0/me/messages?$skiptoken=2",
+        "https://graph.microsoft.com/v1.0/users/other@example.com/messages?$skiptoken=2",
+    ] {
+        assert!(
+            delegated
+                .search(None, query, 25, Some(other))
+                .await
+                .is_err()
+        );
+    }
+    delegated.search(None, query, 25, None).await.unwrap();
+    let query = Query::Filter("receivedDateTime ge 1900-01-01T00:00:00Z");
+    delegated.search(None, query, 25, None).await.unwrap();
+    let requests = shared.finish().await;
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        assert!(
+            request
+                .path
+                .starts_with("/v1.0/users/team@example.com/messages?"),
+            "{}",
+            request.path
+        );
+    }
+    assert!(requests[0].path.ends_with("&%24search=%22plan*%22"));
 }

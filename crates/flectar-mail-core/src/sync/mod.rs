@@ -11,18 +11,20 @@ pub(crate) mod outage;
 pub mod pacing;
 pub(crate) mod pop3;
 pub(crate) mod progress;
+pub(crate) mod rest;
 pub(crate) mod server_wait;
 pub(crate) mod stored_body;
 pub mod threading;
 
 use crate::{
-    db::repo,
-    error::Result,
+    db::{Db, repo},
+    error::{CoreError, Result},
     events::CoreEvent,
     models::{MailProtocol, now_ms},
 };
 use engine::SyncCtx;
 use rusqlite::{OptionalExtension, params};
+use std::{collections::HashSet, sync::Arc};
 
 /// Complete every due action of an account whose mail exists only on this
 /// device.
@@ -135,9 +137,10 @@ pub(crate) async fn drop_agent_save(ctx: &SyncCtx, draft_id: i64) -> Result<bool
             if agents {
                 repo::agent_drafts::forget(&tx, draft_id)?;
                 // The upload that drops the save is one of them, so storing
-                // the draft as Gmail has it doesn't skip it.
+                // the draft as Gmail has it doesn't skip it. They count as
+                // done: the draft's text is the server's from now on.
                 tx.execute(
-                    "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2
+                    "UPDATE pending_actions SET state = 'done', finished_at = ?2
                      WHERE message_id = ?1 AND kind = 'save_draft'
                        AND state IN ('pending', 'inflight')",
                     params![draft_id, now_ms()],
@@ -174,10 +177,11 @@ pub(crate) async fn finish_permanent_deletes(ctx: &SyncCtx, message_ids: Vec<i64
 pub(crate) async fn remove_but(
     ctx: &SyncCtx,
     message_ids: Vec<i64>,
-    stays: fn(&rusqlite::Transaction<'_>, i64) -> Result<bool>,
+    stays: impl Fn(&rusqlite::Transaction<'_>, i64) -> Result<bool> + Clone + Send + 'static,
 ) -> Result<()> {
     for some in message_ids.chunks(crate::CHANGES_AT_ONCE) {
         let some = some.to_vec();
+        let stays = stays.clone();
         let (changed, raw_paths, staged_paths) = ctx
             .db
             .write(move |conn| {
@@ -375,20 +379,48 @@ pub(crate) async fn forget_unlisted_folders(
     Ok(())
 }
 
+pub(crate) enum FolderTree {
+    Path {
+        account_id: i64,
+        path: String,
+        delimiter: String,
+    },
+    Server(repo::folders::ServerTree),
+}
+
+/// Refuses while mail is still on its way out of `folders` of the account (see
+/// [`repo::actions::mail_is_leaving`]). It is asked right before each request
+/// that deletes one of them, as a move can start while the app signs in or
+/// waits for the server.
+pub(crate) async fn no_mail_is_leaving(
+    db: &Db,
+    account_id: i64,
+    folders: &Arc<HashSet<i64>>,
+) -> Result<()> {
+    let folders = folders.clone();
+    let leaving = db.read(move |conn| repo::actions::mail_is_leaving(conn, account_id, &folders));
+    if leaving.await? {
+        return Err(CoreError::MailIsLeaving);
+    }
+    Ok(())
+}
+
 /// Delete a folder and its subfolders from this device together with the
 /// messages they hold, including each message's search entry and files. For
 /// server folders this follows their deletion on the server.
-pub(crate) async fn delete_folder_tree(
-    ctx: &SyncCtx,
-    account_id: i64,
-    path: String,
-    delimiter: String,
-) -> Result<()> {
+pub(crate) async fn delete_folder_tree(ctx: &SyncCtx, mut tree: FolderTree) -> Result<()> {
     let (thread_ids, paths, staged_paths) = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
-            let rows = repo::folders::messages_in_tree(&tx, account_id, &path, &delimiter)?;
+            let rows = match &mut tree {
+                FolderTree::Path {
+                    account_id,
+                    path,
+                    delimiter,
+                } => repo::folders::messages_in_tree(&tx, *account_id, path, delimiter)?,
+                FolderTree::Server(tree) => tree.prepare_removal(&tx)?,
+            };
             let mut thread_ids = std::collections::HashSet::new();
             let mut paths = Vec::new();
             let mut staged_paths = Vec::new();
@@ -400,7 +432,14 @@ pub(crate) async fn delete_folder_tree(
                 thread_ids.extend(message.thread_id);
                 paths.extend(message.raw_path);
             }
-            repo::folders::delete_tree(&tx, account_id, &path, &delimiter)?;
+            match tree {
+                FolderTree::Path {
+                    account_id,
+                    path,
+                    delimiter,
+                } => repo::folders::delete_tree(&tx, account_id, &path, &delimiter)?,
+                FolderTree::Server(tree) => tree.remove(&tx)?,
+            }
             for &thread_id in &thread_ids {
                 repo::threads::recompute(&tx, thread_id)?;
             }

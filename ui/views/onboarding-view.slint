@@ -9,7 +9,7 @@ import { CopyableDiagnostic } from "../components/copyable-diagnostic.slint";
 import { AccountDiscovery, AccountDiscoveryNotice } from "../account-discovery.slint";
 import { NewSenderName, NewSenderNameField } from "../new-sender-name.slint";
 import { LineEdit, TextLink, ToolbarIconButton } from "../components/controls.slint";
-import { GmailAppPassword, GmailAppPasswordFields, GmailAppPasswordLink } from "../components/gmail-app-password.slint";
+import { GmailAppPassword, GmailAppPasswordFields, GmailAppPasswordLink, GmailAppPasswordNeeded } from "../components/gmail-app-password.slint";
 import { GmailProviderButton, MailProviders, OtherProviderButton, OutlookProviderButton } from "../components/provider-button.slint";
 import { OAuthSetupDialog } from "../dialogs/oauth-setup-dialog.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
@@ -213,6 +213,13 @@ export component OnboardingView inherits Rectangle {
             min(0px, setup-scroll.visible-height - setup-scroll.content-height), 0px);
     }
 
+    // As show-field, for something that isn't in view as a whole.
+    function show-whole(top: length, height: length) {
+        if top < setup-scroll.absolute-position.y || top + height > setup-scroll.absolute-position.y + setup-scroll.visible-height {
+            root.show-field(top);
+        }
+    }
+
     background: root.page-bg;
 
     // The page scrolls below integrated window controls, so nothing on it
@@ -389,9 +396,12 @@ export component OnboardingView inherits Rectangle {
                     font-size: TypeScale.secondary;
                     horizontal-alignment: center;
                 }
-                if root.gmail-app-password : HorizontalLayout {
-                    alignment: center;
-                    GmailAppPasswordLink { open-link(url) => { root.open-link(url); } }
+                if root.gmail-app-password : Rectangle {
+                    height: how.height;
+                    how := GmailAppPasswordLink {
+                        most-width: parent.width;
+                        open-link(url) => { root.open-link(url); }
+                    }
                 }
                 Rectangle { height: 8px; }
                 if root.gmail-app-password : GmailAppPasswordFields {
@@ -598,6 +608,10 @@ export component OnboardingView inherits Rectangle {
                     smtp-username <=> root.smtp-username;
                     smtp-password <=> root.smtp-password;
                     enabled: !root.account-setup-in-progress;
+                    app-password-answer: root.show-account-status && AccountFormStatus.app-password-for-smtp ? AccountFormStatus.app-password-answer : "";
+                    touch: root.compact;
+                    open-link(url) => { root.open-link(url); }
+                    app-password-shown(top, height) => { root.show-whole(top, height); }
                 }
                 Rectangle { height: 2px; }
                 // Gmail uses fixed endpoints. Only manual setup can accept
@@ -639,7 +653,13 @@ export component OnboardingView inherits Rectangle {
                 if root.show-account-status && root.status != "" && root.shows-success : AccountFormSuccess {
                     text: root.status;
                 }
-                if root.show-account-status && root.status != "" && !root.shows-success : Rectangle {
+                if root.show-account-status && AccountFormStatus.app-password-answer != "" && !AccountFormStatus.app-password-for-smtp : GmailAppPasswordNeeded {
+                    answer: AccountFormStatus.app-password-answer;
+                    touch: root.compact;
+                    has-link: root.gmail-app-password;
+                    open-link(url) => { root.open-link(url); }
+                }
+                if root.show-account-status && root.status != "" && !root.shows-success && AccountFormStatus.app-password-answer == "" : Rectangle {
                     height: max(36px, setup-status.preferred-height + 16px);
                     background: root.account-setup-in-progress ? root.hover-surface : AppTheme.destructive.transparentize(0.9);
                     border-radius: LayoutMetrics.corner-radius;

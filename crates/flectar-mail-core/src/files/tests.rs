@@ -332,6 +332,39 @@ async fn discovery_follows_only_same_origin_redirects() {
     requests.await.unwrap();
 }
 
+/// Servers behind a bot filter turn away requests that don't say what sends
+/// them.
+#[tokio::test]
+async fn requests_say_which_app_sends_them() {
+    let (base, requests) = server(vec![(
+        200,
+        "Content-Type: application/json\r\n".into(),
+        "{}".into(),
+    )])
+    .await;
+    let transport =
+        transport::Transport::new(crate::net::proxy::Owner::App, &base, "user", "secret").unwrap();
+    transport.discover(&base).await.unwrap();
+    let request = requests.await.unwrap()[0].to_lowercase();
+    assert!(
+        request.contains("\r\nuser-agent: flectar-mail/"),
+        "{request}"
+    );
+}
+
+/// Nothing was asked for yet, unlike when an answer takes too long.
+#[tokio::test(start_paused = true)]
+async fn a_server_that_never_lets_us_connect_cannot_be_reached() {
+    // It takes the connection, and says nothing to start the encryption.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("https://{}/dav/", silent.local_addr().unwrap());
+    let transport =
+        transport::Transport::new(crate::net::proxy::Owner::App, &base, "user", "secret").unwrap();
+    let request = transport.request("PROPFIND", &base).unwrap();
+    let error = transport.send(request).await.unwrap_err();
+    assert_eq!(error.to_string(), transport::UNREACHABLE);
+}
+
 #[tokio::test]
 async fn discovery_resolves_templates_from_final_redirect_location() {
     let (base, requests) = server(vec![

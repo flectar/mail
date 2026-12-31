@@ -1,6 +1,7 @@
 import { FormSurface } from "../components/form-surface.slint";
 import { VerticalBox } from "std-widgets.slint";
 import { ScrollView } from "../scroll-view.slint";
+import { ActionButtons } from "../components/action-buttons.slint";
 import { Button } from "../components/button.slint";
 import { AppTheme, DialogMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
@@ -9,6 +10,8 @@ import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { ReminderRow } from "../components/reminder-row.slint";
 import { EventReminderChoice } from "../event-reminders.slint";
+import { CalendarColorChoice } from "../calendar-colors.slint";
+import { CalendarColorPicker } from "../components/calendar-color-picker.slint";
 import { TextLinks } from "../text-links.slint";
 import { MessageEvent } from "../message-event.slint";
 import { FocusRing, FormTitle, Icons } from "../look.slint";
@@ -174,6 +177,41 @@ component JoinField inherits HorizontalLayout {
     }
 }
 
+// The color of a calendar, which goes to its server too where that keeps one.
+component ColorField inherits VerticalLayout {
+    in property <bool> compact;
+    in property <color> label-color;
+    spacing: 6px;
+    // As much as a detail's value leaves under its line.
+    padding-bottom: 9px;
+
+    field-label := Text {
+        text: @tr("COLOR");
+        color: root.label-color;
+        font-size: TypeScale.caption;
+        font-weight: 700;
+        letter-spacing: 0.4px;
+    }
+    CalendarColorPicker {
+        compact: root.compact;
+        label: field-label.text;
+        current: CalendarColorChoice.color;
+        enabled: !CalendarColorChoice.busy;
+        chosen(color) => { CalendarColorChoice.choose(color); }
+    }
+    // Back to the server's color, which this device's own one hides.
+    if CalendarColorChoice.here : HorizontalLayout {
+        alignment: start;
+        Button {
+            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+            width: max(64px, self.content-width);
+            text: @tr("Reset");
+            enabled: !CalendarColorChoice.busy;
+            clicked => { CalendarColorChoice.reset(); }
+        }
+    }
+}
+
 // The email the event was made from, which "Create event…" in its menu
 // links the event back to (src/event_from_message.rs).
 component EmailField inherits VerticalLayout {
@@ -301,6 +339,10 @@ component AnswerField inherits VerticalLayout {
     callback answer(string, bool);
     // A response waiting for that choice.
     private property <string> pending: "";
+    function answer-pending(all: bool) {
+        root.answer(root.pending, all);
+        root.pending = "";
+    }
     spacing: 6px;
 
     Text {
@@ -310,7 +352,8 @@ component AnswerField inherits VerticalLayout {
         font-weight: 700;
         letter-spacing: 0.4px;
     }
-    if root.pending == "" : HorizontalLayout {
+    // Buttons that don't fit side by side wrap onto the next line.
+    if root.pending == "" : FlexboxLayout {
         spacing: 8px;
         alignment: start;
         for choice in [
@@ -319,7 +362,7 @@ component AnswerField inherits VerticalLayout {
             { answer: "DECLINED", response: "declined", label: @tr("Decline") },
         ] : Button {
             height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
-            width: max(88px, self.content-width);
+            min-width: max(88px, self.content-width);
             text: choice.label;
             checkable: true;
             selected: root.my-answer == choice.answer;
@@ -340,30 +383,39 @@ component AnswerField inherits VerticalLayout {
             font-size: TypeScale.secondary;
             wrap: word-wrap;
         }
-        HorizontalLayout {
+        if root.compact : ActionButtons {
+            compact: true;
+            actions: [
+                { text: @tr("This event"), primary: true, enabled: true },
+                { text: @tr("All events"), enabled: true },
+                { text: @tr("Cancel"), enabled: true },
+            ];
+            clicked(index) => {
+                if index == 2 {
+                    root.pending = "";
+                } else {
+                    root.answer-pending(index == 1);
+                }
+            }
+        }
+        if !root.compact : HorizontalLayout {
             spacing: 8px;
             alignment: start;
             Button {
-                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
+                height: LayoutMetrics.small-control-height;
                 width: max(88px, self.content-width);
                 text: @tr("This event");
                 primary: true;
-                clicked => {
-                    root.answer(root.pending, false);
-                    root.pending = "";
-                }
+                clicked => { root.answer-pending(false); }
             }
             Button {
-                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
+                height: LayoutMetrics.small-control-height;
                 width: max(88px, self.content-width);
                 text: @tr("All events");
-                clicked => {
-                    root.answer(root.pending, true);
-                    root.pending = "";
-                }
+                clicked => { root.answer-pending(true); }
             }
             Button {
-                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
+                height: LayoutMetrics.small-control-height;
                 width: max(88px, self.content-width);
                 text: @tr("Cancel");
                 clicked => { root.pending = ""; }
@@ -462,7 +514,7 @@ export component CalendarDetailsDialog inherits Rectangle {
         flat: true;
         clip: true;
 
-        // Consume clicks so the backdrop never closes a dialog interaction.
+        // A click on a free part leaves the keyboard where it is.
         TouchArea { }
 
         details-header := Rectangle {
@@ -516,7 +568,9 @@ export component CalendarDetailsDialog inherits Rectangle {
                     : root.provider == "microsoft" ? @tr("Outlook")
                     : root.provider == "local" ? @tr("Local")
                     : root.provider == "jmap" ? @tr("JMAP")
-                    : root.provider == "exchange" ? @tr("Exchange") : @tr("CalDAV");
+                    : root.provider == "exchange" ? @tr("Exchange")
+                    : root.provider == "subscription" ? @tr("a calendar on the web" => "Subscription")
+                    : @tr("CalDAV");
                 tone: "solid";
             }
         }
@@ -556,6 +610,7 @@ export component CalendarDetailsDialog inherits Rectangle {
                     label-color: root.muted-text;
                     text-color: root.title-color;
                 }
+                if root.kind == "calendar" : ColorField { compact: root.compact; label-color: root.muted-text; }
                 DetailField { label: @tr("CALENDAR"); value: root.calendar; label-color: root.muted-text; value-color: root.title-color; }
                 DetailField { label: @tr("ACCOUNT"); value: root.account; label-color: root.muted-text; value-color: root.title-color; }
                 LinkedField { label: @tr("LOCATION"); value: root.location; label-color: root.muted-text; value-color: root.title-color; link-color: AppTheme.accent-text; open-link(url) => { root.open-link(url); } reached => { root.reveal(self.y, self.height); } }

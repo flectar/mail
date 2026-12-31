@@ -24,6 +24,8 @@ const KINDS: &[(&str, &str)] = &[
         "Another app has scheduled this message. Cancel it there to send it from here.",
         "scheduled_elsewhere",
     ),
+    (crate::error::CHANGED_ELSEWHERE, "not_sent"),
+    (crate::error::VERSION_NOT_KEPT, "not_sent"),
     ("smtp error: ", "smtp"),
     ("tls error: ", "tls"),
     ("auth failed: ", "auth"),
@@ -36,9 +38,33 @@ const KINDS: &[(&str, &str)] = &[
     ("mime error: ", "mime"),
     ("caldav error: ", "caldav"),
     ("carddav error: ", "carddav"),
+    ("the address doesn't lead to a calendar", "not_a_calendar"),
+    ("the calendar is too large", "calendar_too_large"),
+    ("the calendar breaks off", "calendar_breaks_off"),
+    (
+        "the calendar's server sent no calendar: ",
+        "calendar_not_sent",
+    ),
+    ("the address isn't on the public internet", "not_public"),
+    (
+        "the calendar can't be reached over a secure connection",
+        "no_secure_connection",
+    ),
+    (
+        "this device subscribes to the calendar already",
+        "already_subscribed",
+    ),
+    (
+        "the address of the calendar isn't on this device",
+        "no_stored_address",
+    ),
     ("not found: ", "not_found"),
     ("the folder does not allow ", "not_allowed"),
     ("the folders do not allow ", "not_allowed"),
+    (
+        "Mail is still being moved out of this folder. Try again later.",
+        "mail_is_leaving",
+    ),
     ("offline", "offline"),
     ("AI is not configured", "ai_not_configured"),
     ("no translation service is set up", "translation"),
@@ -72,6 +98,7 @@ const PHRASES: &[&str] = &[
     "closed the connection",
     "connection closed before message completed",
     "closed before the IMAP greeting",
+    "didn't answer as an IMAP server does",
     "connection lost",
     "broken pipe",
     "not connected",
@@ -162,6 +189,7 @@ const PHRASES: &[&str] = &[
     "date or time is wrong",
     "came back without an answer",
     "the sign-in page returned an error",
+    "came back to an unexpected address",
     // Limits and refusals.
     "too many simultaneous connections",
     "too many connections",
@@ -341,6 +369,11 @@ const PHRASES: &[&str] = &[
     // Keys of OpenPGP.
     "Install GnuPG",
     "GnuPG could not complete the operation",
+    "GnuPG could not show its window for the passphrase",
+    "GnuPG's question was cancelled or timed out",
+    "GnuPG has no folder for its keys",
+    "Flatpak can't reach your GnuPG keys",
+    "passphrase or PIN is wrong",
     "GnuPG timed out",
     "Key files must be smaller",
     "File exceeds the size limit",
@@ -657,6 +690,10 @@ mod tests {
                 "imap error: Server closed before the IMAP greeting.",
                 "imap, closed before the IMAP greeting",
             ),
+            (
+                "imap error: The server didn't answer as an IMAP server does. If this account worked before, the server may have a problem. Otherwise check the server port and security mode.",
+                "imap, didn't answer as an IMAP server does",
+            ),
             ("auth failed: sign-in cancelled", "auth, sign-in cancelled"),
             (
                 "auth failed: sign-in was cancelled",
@@ -677,6 +714,10 @@ mod tests {
             (
                 "auth failed: the sign-in page returned an error",
                 "auth, the sign-in page returned an error",
+            ),
+            (
+                "auth failed: the sign-in page came back to an unexpected address; try again",
+                "auth, came back to an unexpected address",
             ),
             (
                 "auth failed: oauth error: org_internal",
@@ -930,7 +971,10 @@ mod tests {
             CoreError::NeedsSendPermission(crate::SendPermission::Upload),
             CoreError::SendUncertain(text()),
             CoreError::ScheduledElsewhere,
+            CoreError::NotSent(crate::error::CHANGED_ELSEWHERE),
+            CoreError::NotSent(crate::error::VERSION_NOT_KEPT),
             CoreError::Smtp(text()),
+            CoreError::RecipientsRefused(text()),
             CoreError::Tls(text()),
             CoreError::CertificateNameMismatch(Box::new(CertificateMismatch {
                 protocol: "IMAP",
@@ -957,16 +1001,32 @@ mod tests {
                 asked: false,
             })),
             CoreError::Auth(text()),
+            CoreError::AppPasswordNeeded {
+                answer: text(),
+                for_smtp: false,
+            },
             CoreError::NeedsReauth,
             CoreError::CredentialStoreUnavailable(text()),
             CoreError::Keyring(text()),
             CoreError::Mime(text()),
             CoreError::CalDav(text()),
             CoreError::CardDav(text()),
+            CoreError::NotACalendar,
+            CoreError::CalendarTooLarge,
+            CoreError::CalendarBreaksOff,
+            CoreError::CalendarNotSent {
+                retry_after: None,
+                detail: text(),
+            },
+            CoreError::NotPublic,
+            CoreError::NoSecureConnection,
+            CoreError::AlreadySubscribed,
+            CoreError::NoStoredAddress,
             CoreError::NotFound(text()),
             CoreError::NoArchive(text()),
             CoreError::NotAllowed(crate::models::ActionKind::MarkRead),
             CoreError::NotAllowed(crate::models::ActionKind::Move),
+            CoreError::MailIsLeaving,
             CoreError::Offline,
             CoreError::NotConnected(Box::new(CoreError::Network(text()))),
             CoreError::RateLimited {
@@ -1012,20 +1072,32 @@ mod tests {
             | CoreError::NeedsSendPermission(_)
             | CoreError::SendUncertain(_)
             | CoreError::ScheduledElsewhere
+            | CoreError::NotSent(_)
             | CoreError::Smtp(_)
+            | CoreError::RecipientsRefused(_)
             | CoreError::Tls(_)
             | CoreError::CertificateNameMismatch(_)
             | CoreError::KeyExchange(_)
             | CoreError::Auth(_)
+            | CoreError::AppPasswordNeeded { .. }
             | CoreError::NeedsReauth
             | CoreError::CredentialStoreUnavailable(_)
             | CoreError::Keyring(_)
             | CoreError::Mime(_)
             | CoreError::CalDav(_)
             | CoreError::CardDav(_)
+            | CoreError::NotACalendar
+            | CoreError::CalendarTooLarge
+            | CoreError::CalendarBreaksOff
+            | CoreError::CalendarNotSent { .. }
+            | CoreError::NotPublic
+            | CoreError::NoSecureConnection
+            | CoreError::AlreadySubscribed
+            | CoreError::NoStoredAddress
             | CoreError::NotFound(_)
             | CoreError::NoArchive(_)
             | CoreError::NotAllowed(_)
+            | CoreError::MailIsLeaving
             | CoreError::Offline
             | CoreError::NotConnected(_)
             | CoreError::RateLimited { .. }

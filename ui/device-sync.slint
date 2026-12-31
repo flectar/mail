@@ -5,6 +5,7 @@ import { FormSurface } from "components/form-surface.slint";
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { ScrollView } from "scroll-view.slint";
 import { Button } from "components/button.slint";
+import { ButtonPair } from "components/button-pair.slint";
 import { LineEdit, Switch } from "components/controls.slint";
 import { FocusVisibleScope } from "components/focus-visible-scope.slint";
 import { SettingsCard } from "components/settings-components.slint";
@@ -1174,7 +1175,7 @@ export component RedeemCodeDialog inherits SyncModal {
     redeem-answers := FormAnswers {
         above: 14px;
         below: 22px;
-        button-height: LayoutMetrics.small-control-height;
+        button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
         cancel-label: root.redeemed ? "" : @tr("Cancel");
         cancel-room: 110px;
         confirm-label: root.redeemed ? @tr("Done") : @tr("Redeem");
@@ -1225,36 +1226,32 @@ export component RecoveryWordsDialog inherits SyncModal {
         secondary-text: root.secondary-text;
         fill: root.fill;
     }
-    // Ways to keep the words, below them, as GitHub and Element place theirs.
+    // Ways to keep the words, below them.
     Rectangle {
-        height: 32px;
-        HorizontalLayout {
-            spacing: 8px;
-            alignment: start;
-            Button {
-                width: max(110px, self.content-width);
-                height: LayoutMetrics.small-control-height;
-                text: root.copied ? @tr("Copied") : @tr("Copy");
-                icon: root.copied ? Icons.check : Icons.copy;
-                has-icon: true;
-                clicked => {
-                    if (!SyncUi.copy-secret(SyncUi.recovery-text)) {
-                        words-clipboard.text = SyncUi.recovery-text;
-                        words-clipboard.select-all();
-                        words-clipboard.copy();
-                        words-clipboard.text = "";
-                    }
-                    root.copied = true;
+        // Room for the labels before and after the words are copied and saved,
+        // so that the buttons keep their places.
+        property <length> copy-width: max(110px, copied-measure.width);
+        property <length> save-width: root.compact ? max(130px, save-measure.width) : 130px;
+        height: keep-words.height;
+        copied-measure := Button { visible: false; width: self.content-width; text: @tr("Copied"); has-icon: true; }
+        save-measure := Button { visible: false; width: self.content-width; text: @tr("Save as file"); has-icon: true; }
+        keep-words := ButtonPair {
+            x: 0px;
+            width: root.compact ? parent.width : self.preferred-width;
+            compact: root.compact;
+            button-height: LayoutMetrics.small-control-height;
+            first: { text: root.copied ? @tr("Copied") : @tr("Copy"), icon: root.copied ? Icons.check : Icons.copy, has-icon: true, enabled: true, least: parent.copy-width };
+            second: { text: SyncUi.recovery-saved ? @tr("Saved") : @tr("Save as file"), icon: SyncUi.recovery-saved ? Icons.check : Icons.download, has-icon: true, enabled: true, least: parent.save-width };
+            first-clicked => {
+                if (!SyncUi.copy-secret(SyncUi.recovery-text)) {
+                    words-clipboard.text = SyncUi.recovery-text;
+                    words-clipboard.select-all();
+                    words-clipboard.copy();
+                    words-clipboard.text = "";
                 }
+                root.copied = true;
             }
-            Button {
-                width: max(130px, self.content-width);
-                height: LayoutMetrics.small-control-height;
-                text: SyncUi.recovery-saved ? @tr("Saved") : @tr("Save as file");
-                icon: SyncUi.recovery-saved ? Icons.check : Icons.download;
-                has-icon: true;
-                clicked => { SyncUi.save-recovery-code(root.file-text); }
-            }
+            second-clicked => { SyncUi.save-recovery-code(root.file-text); }
         }
         words-clipboard := TextInput {
             x: -10000px;
@@ -1275,7 +1272,7 @@ export component RecoveryWordsDialog inherits SyncModal {
     saved-answers := FormAnswers {
         above: 14px;
         below: 22px;
-        button-height: LayoutMetrics.small-control-height;
+        button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
         confirm-label: @tr("I saved it");
         confirm-room: 130px;
         confirmed => { root.done(); }
@@ -1373,25 +1370,23 @@ export component InviteDeviceDialog inherits SyncModal {
     }
     // A phone's dialog is too narrow for every button in one row, so the
     // ways to pair get a row of their own.
-    if root.compact && SyncUi.pairing-stage == "code" && (SyncUi.can-scan || SyncUi.qr-pairing) : HorizontalLayout {
-        spacing: 8px;
-        if SyncUi.can-scan : Button {
-            horizontal-stretch: 1;
-            preferred-width: 160px;
-            height: LayoutMetrics.small-control-height;
-            text: @tr("Scan QR code");
-            enabled: !SyncUi.busy;
-            clicked => {
+    if root.compact && SyncUi.pairing-stage == "code" && (SyncUi.can-scan || SyncUi.qr-pairing) : Rectangle {
+        // Room for each label the button changes between, so that both buttons
+        // keep their places.
+        property <length> other-width: max(qr-measure.width, code-measure.width);
+        height: ways.height;
+        qr-measure := Button { visible: false; width: self.content-width; text: @tr("Show QR code"); }
+        code-measure := Button { visible: false; width: self.content-width; text: @tr("Use a code"); }
+        ways := ButtonPair {
+            compact: true;
+            button-height: LayoutMetrics.small-control-height;
+            first: { text: SyncUi.can-scan ? @tr("Scan QR code") : "", enabled: !SyncUi.busy };
+            second: { text: !SyncUi.qr-pairing ? "" : root.with-code ? @tr("Show QR code") : @tr("Use a code"), enabled: true, least: parent.other-width };
+            first-clicked => {
                 root.with-code = false;
                 SyncUi.scan();
             }
-        }
-        if SyncUi.qr-pairing : Button {
-            horizontal-stretch: 1;
-            preferred-width: 160px;
-            height: LayoutMetrics.small-control-height;
-            text: root.with-code ? @tr("Show QR code") : @tr("Use a code");
-            clicked => {
+            second-clicked => {
                 root.with-code = !root.with-code;
                 SyncUi.invite(root.with-code);
             }
@@ -1406,7 +1401,7 @@ export component InviteDeviceDialog inherits SyncModal {
         below: 22px;
         has-others: !root.compact && SyncUi.pairing-stage == "code" && (SyncUi.can-scan || SyncUi.qr-pairing);
         others-beside: true;
-        button-height: LayoutMetrics.small-control-height;
+        button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
         cancel-label: self.asked ? @tr("Decline") : self.added ? "" : root.ended ? @tr("Close") : @tr("Cancel");
         cancel-room: 110px;
         confirm-label: self.asked ? @tr("Add device") : self.added ? @tr("Close") : self.scans-again ? @tr("Scan QR code") : "";
@@ -1626,7 +1621,7 @@ export component JoinDeviceDialog inherits SyncModal {
 
         above: 14px;
         below: 22px;
-        button-height: LayoutMetrics.small-control-height;
+        button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
         cancel-label: self.joined ? "" : @tr("Cancel");
         cancel-room: 110px;
         confirm-label: self.joined ? @tr("Done") : self.asks-code || self.asks-words ? @tr("Connect") : root.scans-again ? @tr("Scan QR code") : "";

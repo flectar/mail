@@ -447,6 +447,56 @@ fn prepare_with_font(font: &parley::fontique::Blob<u8>, family: &str) -> Prepare
 }
 
 #[test]
+fn struck_text_has_its_line_through_the_middle() {
+    use parley::fontique::{Blob, FontInfoOverride};
+    // The first dark row of a text whose letters are transparent, with the ascent for Windows
+    // that its font gives.
+    let line = |win_ascent: u16, decoration: &str| {
+        let mut font = crate::compose_editor::UI_FONT_DATA.to_vec();
+        let tables = u16::from_be_bytes([font[4], font[5]]) as usize;
+        let os2 = (0..tables)
+            .map(|table| 12 + table * 16)
+            .find(|at| &font[*at..at + 4] == b"OS/2")
+            .map(|at| u32::from_be_bytes(font[at + 8..at + 12].try_into().unwrap()) as usize)
+            .unwrap();
+        font[os2 + 74..os2 + 76].copy_from_slice(&win_ascent.to_be_bytes());
+        let mut ctx = create_email_font_ctx_with_system_fonts(false);
+        ctx.collection.register_fonts(
+            Blob::new(Arc::new(font)),
+            Some(FontInfoOverride {
+                family_name: Some("Struck"),
+                ..FontInfoOverride::default()
+            }),
+        );
+        let mut prepared = prepare_email_html_with_font_ctx(
+            &format!(
+                "<body style='margin:0;background:#fff'><p style='margin:0;font:60px/100px Struck;\
+                 color:transparent;text-decoration:{decoration} #000'>nnnn</p></body>"
+            ),
+            ctx,
+        )
+        .unwrap();
+        let frame = render_prepared_cpu(&mut prepared, 100, 100, 1.0).unwrap();
+        let pixels = frame.picture();
+        pixels
+            .as_slice()
+            .chunks(pixels.width() as usize)
+            .position(|row| row[20].a > 0 && row[20].r < 80)
+            .unwrap()
+    };
+    // The font's own ascent.
+    let ascent = 1932;
+    for decoration in ["line-through", "overline"] {
+        let (said, unsaid) = (line(ascent, decoration), line(0, decoration));
+        assert_eq!(
+            said, unsaid,
+            "{decoration} of a font without one for Windows"
+        );
+        assert!(unsaid + 15 < line(0, "underline"), "{decoration}");
+    }
+}
+
+#[test]
 fn issue_342_bitmap_strikes_draw_from_outlines() {
     for (font, family) in bitmap_strike_fonts() {
         let mut prepared = prepare_with_font(&font, family);
@@ -484,6 +534,50 @@ fn issue_342_bitmap_strikes_draw_from_outlines() {
                 .map(|run| run.glyphs.len())
                 .sum();
             assert_eq!(outlines, 2, "{family}: F and E must be drawn from outlines");
+        }
+    }
+}
+
+// Core Text doesn't hint, and the bytecode of Arial and Comic Sans leaves steps in their curves.
+#[cfg(all(feature = "gpu-renderer", target_vendor = "apple"))]
+#[test]
+fn text_on_apple_is_unhinted_with_its_baseline_on_a_whole_row() {
+    for scale in [1.0, 1.25, 2.0] {
+        let mut prepared = prepare_email_html(
+            "<body style='margin:0;font:15.3px/21.7px Arial'>One<br>Two\
+             <p style='margin:0;transform:scale(1.3);transform-origin:0 0'>Three<br>Four</p></body>",
+        )
+        .unwrap();
+        prepared.document.set_viewport(Viewport::new(
+            300,
+            200,
+            scale,
+            blitz_traits::shell::ColorScheme::Light,
+        ));
+        prepared.document.resolve(0.0);
+        let mut scene = vello::Scene::new();
+        paint_scene(
+            &mut VelloScenePainter::new(&mut scene),
+            &mut prepared.document,
+            scale.into(),
+            300,
+            200,
+            0,
+            0,
+        );
+        let resources = &scene.encoding().resources;
+        assert_eq!(resources.glyph_runs.len(), 4);
+        let scaled = resources
+            .glyph_runs
+            .iter()
+            .filter(|run| run.transform.matrix[3] > 1.0);
+        assert_eq!(scaled.count(), 2);
+        for run in &resources.glyph_runs {
+            assert!(!run.hint, "hinted at {scale}");
+            for glyph in &resources.glyphs[run.glyphs.clone()] {
+                let y = run.transform.translation[1] + run.transform.matrix[3] * glyph.y;
+                assert!((y - y.round()).abs() < 1e-3, "baseline {y} at {scale}");
+            }
         }
     }
 }
@@ -3649,4 +3743,135 @@ fn a_tall_css_image_shows_all_of_it() {
     }
     assert_eq!(seen.len(), 4500);
     assert_eq!(size_of(&r, "logo"), (300.0, 4500.0));
+}
+
+#[test]
+fn links_and_marks_lie_where_the_text_is_painted_at_fractional_scales() {
+    // Boxes end on device pixels, which at these scales are between the CSS
+    // pixels a link's area and the marks of a selection are given in.
+    const HTML: &str = "<body style='margin:0;background:#fff;color:#fff'>\
+        <div style='margin:9px;border:1px solid #999;padding:7.3px'>\
+        <div style='border:1px solid #999;padding:3px'>\
+        <a href='https://example.com' style='display:block;width:120.4px;height:31.2px;\
+        background:#00f;color:#00f;border:1px solid #0f0;text-decoration:none'>harbor</a>\
+        </div></div></body>";
+    for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+        for zoom in [1.0_f32, 0.77, 1.1] {
+            let mut r = renderer(HTML);
+            r.set_overlay_selection(true);
+            r.set_zoom(zoom);
+            r.render_cpu_if_needed(520, 400, scale).unwrap();
+            // The link with its border, and what is inside the border.
+            let mut painted = [None::<(usize, usize, usize, usize)>; 2];
+            for tile in r.tiles.values() {
+                let rgba = tile.image.to_rgba8().unwrap();
+                let top = (tile.y * r.layout_width * scale).round() as usize;
+                for (y, row) in rgba
+                    .as_slice()
+                    .chunks_exact(rgba.width() as usize)
+                    .enumerate()
+                {
+                    for (x, pixel) in row.iter().enumerate() {
+                        let inside = pixel.b > 200 && pixel.r < 60;
+                        let border = pixel.g > 200 && pixel.r < 60;
+                        let y = top + y;
+                        for (area, found) in painted.iter_mut().zip([inside || border, inside]) {
+                            if found {
+                                let p = area.unwrap_or((x, y, 0, 0));
+                                *area =
+                                    Some((p.0.min(x), p.1.min(y), p.2.max(x + 1), p.3.max(y + 1)));
+                            }
+                        }
+                    }
+                }
+            }
+            let [outer, inner] = painted.map(Option::unwrap);
+            let link = r.email.as_ref().unwrap().links[0].clone();
+            let device = r.layout_width * scale;
+            for (edge, pixel) in [
+                (link.x, outer.0),
+                (link.y, outer.1),
+                (link.x + link.width, outer.2),
+                (link.y + link.height, outer.3),
+            ] {
+                assert!(
+                    (edge * device - pixel as f32).abs() < 0.6,
+                    "{edge} is {} and {pixel} is painted, {scale} {zoom}",
+                    edge * device
+                );
+            }
+            assert_eq!(r.find("harbor", 0).1, 1);
+            let rects = r.selection_rects();
+            assert_eq!(rects.len(), 1);
+            let (left, top) = (rects[0].x * scale, rects[0].y * scale);
+            assert!(
+                (left - inner.0 as f32).abs() < 0.6 && (top - inner.1 as f32).abs() < 0.6,
+                "marked at {left}, {top}, painted in {inner:?}, {scale} {zoom}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_message_fitted_to_the_reader_keeps_its_thin_borders() {
+    // A message wider than the reader is laid out at 100% and zoomed out after
+    // that. Each card is filled up to its border.
+    let cards: String = (0..24)
+        .map(|n| {
+            format!(
+                "<div style='margin:0 0 7px {}px;width:90px;height:21px;border:1px solid #00f'>\
+                 <div style='height:21px;background:#ff0'></div></div>",
+                10 + n * 5
+            )
+        })
+        .collect();
+    let html = format!(
+        "<body style='margin:0;background:#fff'><div style='width:700px'>{cards}</div></body>"
+    );
+    for (width, scale) in [(520.0, 1.0_f32), (540.0, 1.0), (520.0, 2.0)] {
+        let mut r = renderer(&html);
+        r.set_auto_fit(true);
+        r.set_visible_region(0.0, 1000.0);
+        r.render_cpu(width, 900.0, scale, PaintExtent::Everything)
+            .unwrap();
+        assert!((r.zoom - width / 700.0).abs() < 0.01, "{}", r.zoom);
+        let mut rows = std::collections::BTreeMap::new();
+        for tile in r.tiles.values() {
+            let rgba = tile.image.to_rgba8().unwrap();
+            let top = (tile.y * r.layout_width * scale).round() as usize;
+            for (y, row) in rgba
+                .as_slice()
+                .chunks_exact(rgba.width() as usize)
+                .enumerate()
+            {
+                rows.insert(
+                    top + y,
+                    row.iter()
+                        .map(|pixel| match (pixel.r > 128, pixel.b > 128) {
+                            (true, true) => ' ',
+                            (false, true) => '|',
+                            _ => 'x',
+                        })
+                        .collect::<Vec<_>>(),
+                );
+            }
+        }
+        for n in 0..24 {
+            let at = |css: f32| (css * r.zoom * scale) as usize;
+            let (x, y) = (at((10 + n * 5) as f32 + 46.0), at(n as f32 * 30.0 + 11.5));
+            let across: String = rows[&y].iter().collect();
+            let down: String = (y - at(15.0).min(y)..y + at(15.0))
+                .filter_map(|y| rows.get(&y))
+                .map(|row| row[x])
+                .collect();
+            for line in [across, down] {
+                let card = line.trim();
+                assert!(
+                    card.starts_with('|') && card.ends_with('|') && card.contains('x'),
+                    "card {n} at {scale}, {}: {card}",
+                    r.zoom
+                );
+            }
+        }
+    }
 }

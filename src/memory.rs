@@ -37,12 +37,13 @@ const REPEAT_INTERVAL: Duration = Duration::from_secs(15);
 
 /// How long overscan stays off after a signal. Linux, Android and iOS never
 /// report that pressure is over.
-pub(crate) const PRESSURE_WINDOW: Duration = Duration::from_secs(20);
+const PRESSURE_WINDOW: Duration = Duration::from_secs(20);
 
 static LAST_SIGNAL: Mutex<Option<(Instant, MemoryPressure)>> = Mutex::new(None);
 
-/// What the UI thread frees under pressure.
-type PressureRelease = Box<dyn Fn(MemoryPressure)>;
+/// What the UI thread frees under pressure, and how long overscan stays off
+/// afterwards.
+type PressureRelease = Box<dyn Fn(MemoryPressure, Duration)>;
 
 thread_local! {
     static RELEASE: RefCell<Option<PressureRelease>> = const { RefCell::new(None) };
@@ -60,8 +61,18 @@ fn should_handle(
 }
 
 /// Register, on the UI thread, how the app frees memory under pressure.
-pub(crate) fn on_memory_pressure(release: impl Fn(MemoryPressure) + 'static) {
+pub(crate) fn on_memory_pressure(release: impl Fn(MemoryPressure, Duration) + 'static) {
     RELEASE.with_borrow_mut(|current| *current = Some(Box::new(release)));
+}
+
+/// The window stays hidden: free, on the UI thread, what pressure would. The
+/// window paints as always once it shows again.
+pub(crate) fn release_while_hidden() {
+    RELEASE.with_borrow(|release| {
+        if let Some(release) = release {
+            release(MemoryPressure::Moderate, Duration::ZERO);
+        }
+    });
 }
 
 /// Report memory pressure from the operating system. Callable from any
@@ -79,7 +90,7 @@ pub(crate) fn memory_pressure(level: MemoryPressure) {
     let _ = slint::invoke_from_event_loop(move || {
         RELEASE.with_borrow(|release| {
             if let Some(release) = release {
-                release(level);
+                release(level, PRESSURE_WINDOW);
             }
         });
     });
@@ -137,6 +148,31 @@ thread_local! {
     /// Restarted by every call to [`release_free_heap_when_idle`].
     static UI_IDLE: slint::Timer = slint::Timer::default();
     static IDLE_RELEASE: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+}
+
+/// Whether a window was used since [`take_used`] last asked.
+#[cfg(desktop)]
+static USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A window's event, other than a repaint: what it freed is returned once the
+/// windows go still, and what was read for it can fill the page caches.
+#[cfg(desktop)]
+pub(crate) fn window_used() {
+    USED.store(true, std::sync::atomic::Ordering::Relaxed);
+    release_free_heap_when_idle();
+}
+
+/// Whether a window was used since the last call. On phones no window's event
+/// comes here, so there one always may have been.
+pub(crate) fn take_used() -> bool {
+    #[cfg(desktop)]
+    {
+        USED.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(not(desktop))]
+    {
+        true
+    }
 }
 
 /// Register, on the UI thread, the working memory the app frees once the
@@ -357,7 +393,7 @@ mod tests {
     use super::{
         DISPATCH_CRITICAL, DISPATCH_NORMAL, DISPATCH_WARN, MemoryPressure, REPEAT_INTERVAL,
         UI_IDLE, UI_IDLE_DELAY, dispatch_pressure, on_ui_idle, release_free_heap_when_idle,
-        should_handle,
+        should_handle, take_used, window_used,
     };
     use std::{
         cell::Cell,
@@ -445,15 +481,22 @@ mod tests {
             move || released.set(released.get() + 1)
         });
 
+        take_used();
         release_free_heap_when_idle();
         advance(UI_IDLE_DELAY / 2);
         release_free_heap_when_idle();
+        // Repaints call it too.
+        assert!(!take_used(), "only a window's events count as use");
         advance(UI_IDLE_DELAY / 2);
         assert!(pending(), "more activity restarts the countdown");
         assert_eq!(released.get(), 0);
         advance(UI_IDLE_DELAY / 2);
         assert!(!pending(), "the release runs once the window stays idle");
         assert_eq!(released.get(), 1, "the app's idle release runs with it");
+
+        window_used();
+        assert!(pending());
+        assert!(take_used() && !take_used());
     }
 
     /// Where the kernel keeps its huge page settings.

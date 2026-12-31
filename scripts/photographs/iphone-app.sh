@@ -4,7 +4,8 @@
 #   scripts/photographs/iphone-app.sh RELEASE BUILT OUT
 #
 # RELEASE is a checkout of the release's tag. BUILT holds what was compiled from
-# it for the simulator: the program `flectar-mail` and `FlectarMailLook.framework`.
+# it for the simulator of an Apple silicon or an Intel Mac: the program
+# `flectar-mail` and, for pictures of the Apple-style look, `FlectarMailLook.framework`.
 # OUT gets FlectarMail.app and Helper.app (iphone-helper.swift).
 #
 # Xcode builds the app as for anybody who runs it in the simulator. Only where
@@ -29,6 +30,16 @@ out="$(cd "$3" && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
+architecture="$(lipo -archs "$built/flectar-mail")"
+case "$architecture" in
+  arm64) target=aarch64-apple-ios-sim ;;
+  x86_64) target=x86_64-apple-ios ;;
+  *)
+    echo "The program is built for $architecture, not for a simulator" >&2
+    exit 1
+    ;;
+esac
+
 archive="$work/xcodegen.zip"
 curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip --output "$archive"
 echo "4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806  $archive" | shasum -a 256 --check
@@ -40,8 +51,8 @@ mkdir -p "$HOME/.cargo/bin"
 rm -f "$HOME/.cargo/bin/cargo"
 cat > "$HOME/.cargo/bin/cargo" <<STAND_IN
 #!/bin/bash
-mkdir -p "\$CARGO_TARGET_DIR/aarch64-apple-ios-sim/debug"
-exec cp "$built/flectar-mail" "\$CARGO_TARGET_DIR/aarch64-apple-ios-sim/debug/flectar-mail"
+mkdir -p "\$CARGO_TARGET_DIR/$target/debug"
+exec cp "$built/flectar-mail" "\$CARGO_TARGET_DIR/$target/debug/flectar-mail"
 STAND_IN
 chmod 755 "$HOME/.cargo/bin/cargo"
 
@@ -50,7 +61,7 @@ build() { # PROJECT SCHEME [SETTING...]
   shift 2
   xcodebuild build -quiet -project "$project" -scheme "$scheme" -configuration Debug \
     -destination 'generic/platform=iOS Simulator' -derivedDataPath "$work/built-$scheme" \
-    ARCHS=arm64 CODE_SIGN_IDENTITY=- "$@"
+    ARCHS="$architecture" CODE_SIGN_IDENTITY=- "$@"
   cp -R "$work/built-$scheme/Build/Products/Debug-iphonesimulator/$scheme.app" "$out/"
 }
 
@@ -63,8 +74,10 @@ build "$release/platform/ios/FlectarMail.xcodeproj" FlectarMail ENABLE_DEBUG_DYL
   CURRENT_PROJECT_VERSION="$(python3 "$release/scripts/android-version-code.py" "$version")"
 app="$out/FlectarMail.app"
 rm -rf "$app/Frameworks/FlectarMailLook.framework"
-cp -R "$built/FlectarMailLook.framework" "$app/Frameworks/"
-codesign --force --sign - "$app/Frameworks/FlectarMailLook.framework"
+if [[ -d "$built/FlectarMailLook.framework" ]]; then
+  cp -R "$built/FlectarMailLook.framework" "$app/Frameworks/"
+  codesign --force --sign - "$app/Frameworks/FlectarMailLook.framework"
+fi
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 

@@ -514,6 +514,53 @@ async fn a_copy_leaves_the_original_and_is_made_once() {
     );
 }
 
+/// An archive that waits for its message to be sent has yet to reach the
+/// server, which has the original where it was until then.
+#[tokio::test]
+async fn the_original_goes_no_sooner_than_a_move_that_waits() {
+    let mut accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let account = accounts.pop3;
+    let receipt = accounts.message(account, "Receipt").await.unwrap();
+    let trips = accounts.folder(accounts.local, "Trips").await;
+    let due = now_ms() + 3_600_000;
+    accounts
+        .core
+        .db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE accounts SET mail_protocol = 'imap' WHERE id = ?1",
+                [account],
+            )?;
+            let none = serde_json::json!({});
+            for (kind, at) in [("archive", due), ("star", due + 1)] {
+                repo::actions::enqueue(conn, account, kind, Some(receipt), None, &none, Some(at))?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    accounts
+        .core
+        .transfer_mail(ActionTarget::Messages(vec![receipt]), trips, true)
+        .await
+        .unwrap();
+    assert_eq!(accounts.report().await.moved, 1);
+    let removal: Option<i64> = accounts
+        .core
+        .db
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT not_before FROM pending_actions WHERE kind = 'remove_transferred'",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(removal, Some(due));
+}
+
 #[tokio::test]
 async fn a_transfer_a_restart_interrupted_carries_on_from_its_stage() {
     let directory = tempfile::tempdir().unwrap();
@@ -949,8 +996,9 @@ async fn on_an_imap_server(accounts: &Accounts, port: u16, messages: Vec<i64>) {
         .unwrap();
 }
 
-/// An IMAP server that has the folder Inbox alone, and that ends the
-/// connection when it is asked for a message in `breaks`. Returns its port
+/// An IMAP server that has the folder Inbox alone, with the messages
+/// `1@there.test` and `2@there.test`, and that ends the connection when it is
+/// asked for a message in `breaks`. Its search finds nothing. Returns its port
 /// and how many times it was asked for a message.
 async fn imap_server(breaks: &'static [u32]) -> (u16, Arc<AtomicUsize>) {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -980,12 +1028,27 @@ async fn imap_server(breaks: &'static [u32]) -> (u16, Arc<AtomicUsize>) {
                             open = line.contains("Inbox");
                             match open {
                                 true => format!(
-                                    "* 2 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n{tag} OK open\r\n"
+                                    "* 2 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n\
+                                     * OK [UIDNEXT 3] next\r\n{tag} OK open\r\n"
                                 ),
                                 false => format!("{tag} NO [NONEXISTENT] no such folder\r\n"),
                             }
                         }
                         "UID" if !open => format!("{tag} BAD no folder is open\r\n"),
+                        "UID" if parts[2] == "SEARCH" => {
+                            format!("* SEARCH\r\n{tag} OK done\r\n")
+                        }
+                        "UID" if line.contains("MESSAGE-ID") => {
+                            let mail = [1, 2].map(|uid| {
+                                let header = format!("Message-ID: <{uid}@there.test>\r\n\r\n");
+                                format!(
+                                    "* {uid} FETCH (UID {uid} FLAGS () RFC822.SIZE 100 \
+                                     BODY[HEADER.FIELDS (MESSAGE-ID)] {{{}}}\r\n{header})\r\n",
+                                    header.len()
+                                )
+                            });
+                            format!("{}{tag} OK done\r\n", mail.concat())
+                        }
                         "UID" => {
                             let uid: u32 = parts[3].parse().unwrap();
                             counted.fetch_add(1, Ordering::SeqCst);
@@ -1051,6 +1114,29 @@ async fn a_message_whose_file_is_gone_comes_from_its_server() {
         accounts.core.message_original(receipt).await.unwrap(),
         there
     );
+}
+
+/// A message whose UID isn't known comes from its server too, also from one
+/// whose search doesn't look at Message-IDs.
+#[tokio::test]
+async fn a_message_comes_from_a_server_that_does_not_search_by_id() {
+    let accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let receipt = accounts.message(accounts.pop3, "Receipt").await.unwrap();
+    let (port, fetches) = imap_server(&[]).await;
+    on_an_imap_server(&accounts, port, vec![receipt]).await;
+    let unknown = accounts.core.db.write(move |conn| {
+        conn.execute(
+            "UPDATE messages SET uid = NULL, message_id = '2@there.test' WHERE id = ?1",
+            [receipt],
+        )?;
+        Ok(())
+    });
+    unknown.await.unwrap();
+    assert_eq!(
+        accounts.core.message_original(receipt).await.unwrap(),
+        b"Subject: 2\r\n\r\nHello.\r\n"
+    );
+    assert_eq!(fetches.load(Ordering::SeqCst), 1);
 }
 
 /// A folder that is gone from the server keeps its own messages from being
@@ -1346,6 +1432,65 @@ async fn empty_trash_waits_for_a_transfer_out_of_trash() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(outcome(&accounts.core, emptied).await.0, "done");
+}
+
+/// The same goes for a folder that is deleted while mail in it is on its way to
+/// another account.
+#[tokio::test]
+async fn a_folder_stays_until_its_mail_is_in_the_other_account() {
+    let mut accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let message = accounts
+        .message(accounts.local, "Older trip")
+        .await
+        .unwrap();
+    let inbox = accounts.folder(accounts.pop3, "Inbox").await;
+    let trips = accounts.folder(accounts.local, "Trips").await;
+    let transfer = NewTransfer {
+        source_message_id: message,
+        source_account_id: accounts.local,
+        target_folder_id: inbox,
+        is_move: false,
+        rfc_message_id: Some("z@example.org".into()),
+        seen: true,
+        flagged: false,
+        received_at: Some(DATE),
+    };
+    accounts
+        .core
+        .db
+        .write(move |conn| {
+            let id = repo::transfers::insert(conn, &transfer, now_ms())?.unwrap();
+            repo::transfers::retry_at(conn, id, now_ms() + 3_600_000, "offline")
+        })
+        .await
+        .unwrap();
+    let refused = accounts.core.delete_folder(trips).await;
+    assert!(
+        matches!(refused, Err(CoreError::MailIsLeaving)),
+        "{refused:?}"
+    );
+    assert!(
+        accounts
+            .message(accounts.local, "Older trip")
+            .await
+            .is_some()
+    );
+
+    retry_transfers(&accounts.core).await;
+    assert_eq!(accounts.report().await.copied, 1);
+    accounts.core.delete_folder(trips).await.unwrap();
+    assert!(
+        accounts
+            .message(accounts.local, "Older trip")
+            .await
+            .is_none()
+    );
+    assert!(
+        accounts
+            .message(accounts.pop3, "Older trip")
+            .await
+            .is_some()
+    );
 }
 
 /// A transfer out of Trash that fails for good leaves the message in Trash,

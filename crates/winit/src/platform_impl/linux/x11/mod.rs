@@ -299,8 +299,9 @@ impl<T: 'static> EventLoop<T> {
             device_events: Default::default(),
         };
 
-        // Set initial device event filter.
-        window_target.update_listen_device_events(true);
+        // Set initial device event filter. No window has the focus yet, and the
+        // first that gets it asks again.
+        window_target.update_listen_device_events(false);
 
         let root_window_target =
             RootAEL { p: PlatformActiveEventLoop::X(window_target), _marker: PhantomData };

@@ -93,13 +93,14 @@ square, as tall as a control (`LayoutMetrics.desktop-icon-button-size`, shadcn's
 phone. In a dense row, such as a mail row's quick actions, it is a 32 px square
 with a 16 px icon (`LayoutMetrics.small-icon-size`).
 
-**Tabs** (`tabs.slint`) switch between views or sections, such as Week, Month
-and Agenda, or the sections of an account's settings. The chosen tab is raised
-on a muted track. When the labels don't fit side by side, the tabs stack, unless
-`stack-when-narrow` is off for a short set that always fits. Actions stay
-outside the tabs. Today moves whichever view is shown to today, so it's a button
-beside them. The arrow keys move to the next or previous tab and choose it, and
-Home and End go to the first and last, as the
+**Tabs** (`tabs.slint`) switch between views or sections, such as Day, Week,
+Month and Agenda, or the sections of an account's settings. The chosen tab is
+raised on a muted track. When the labels don't fit side by side, the tabs stack,
+unless `stack-when-narrow` is off for a short set that always fits. In a
+toolbar whose title they would cut, a menu button takes their place, as in the
+calendar. Actions stay outside the tabs. Today moves whichever view is shown to
+today, so it's a button beside them. The arrow keys move to the next or previous
+tab and choose it, and Home and End go to the first and last, as the
 [WAI-ARIA tabs pattern](https://www.w3.org/WAI/ARIA/apg/patterns/tabs/) has it.
 
 **Select** (`select.slint`) chooses one value from a list. It looks like a text
@@ -118,8 +119,9 @@ anything. Finding a value by typing its first letters isn't there yet.
 menu: the choice's name, its dot where it has one, and a chevron. The menu is
 the app's own and takes its entries as that one does. `on-bar` is for a button
 on a bar, such as the one at the window's top, where a look draws it as that
-bar's own buttons, and `selected` is for a choice that narrows what the view
-shows, which a look may mark. The keys follow the
+bar's own buttons, `toolbar` is for one beside a toolbar's icon buttons, as a
+button's is, and `selected` is for a choice that narrows what the view shows,
+which a look may mark. The keys follow the
 [WAI-ARIA menu button](https://www.w3.org/WAI/ARIA/apg/patterns/menu-button/).
 Return, Space and Down open the menu on its first entry, and a press on the
 button of an open menu closes it. The profile switcher is one
@@ -129,7 +131,9 @@ button of an open menu closes it. The profile switcher is one
 **Text field** (`LineEdit` in `controls.slint`) and **text area** (`TextEdit`
 in `controls.slint`) take typed text. A text area is at least 80 px tall.
 Screen readers call them by their `input-label`, or else by their placeholder,
-so each one has at least one of the two.
+so each one has at least one of the two. Longer text scrolls with the caret,
+sideways in a text field (`line-input.slint`), which shows the start of its
+text while another part of the window has the keyboard.
 
 **Address field** (`AddressField` in `controls.slint`) takes email addresses
 separated by commas, such as an event's attendees. It looks like a text field
@@ -252,8 +256,9 @@ types text elsewhere. Give a new command an item there.
 **Badge** (`badge.slint`) shows a short status or count beside what it
 describes, such as a folder's unread count, This device or Paid. As
 shadcn's Badge, it has the control corners and 12 px medium text, and it's
-20 px tall. `neutral` is a count or a plain fact, `accent` what's current or
-new, `solid` a strong label such as a calendar's provider, and `destructive` a
+20 px tall. `neutral` is a count or a plain fact, `word` a fact that has to be
+read, such as Draft, in the color of the text, `accent` what's current or new,
+`solid` a strong label such as a calendar's provider, and `destructive` a
 problem. The accent tint is see-through, so a selected row's count still
 shows.
 
@@ -314,6 +319,16 @@ does a window's close button on a computer. For the last three `ui/app.slint`
 counts up `DialogBack.presses`, or `DialogBack.view-presses` for a dialog that
 Mail or the calendar opens over itself, and the dialog closes when its count
 changes.
+
+**What's new** (`ui/dialogs/whats-new-dialog.slint`) tells once after an update
+what the release brought, and About shows it at any time. Its version and its
+points are in `ui/whats-new.slint`. A release with a page of its own changes the
+version there and puts its points in place of the last ones, so that their texts
+leave the catalog too. A release without one leaves the file as it is. Until the
+app has the page's version, the page stays hidden. A point is a short title and
+one sentence that is true on every system it shows on. Run
+`scripts/check-whats-new.py` before the tag, which names the languages that miss
+a text. `src/whats_new.rs` says when the page opens.
 
 **A question** (`ConfirmationDialog` in `confirmation-dialog.slint`) asks before
 something is done that can't be taken back, or that covers more than the user
@@ -437,7 +452,8 @@ what stands beside the sidebar reads that.
 
 - Controls are 44 px tall, and so are the rows of every menu and every select's
   list, which take that by themselves. A row of buttons stacks into full-width
-  buttons whose labels wrap rather than get cut.
+  buttons whose labels wrap rather than get cut. Two buttons that may stay
+  beside each other while both labels fit are a `ButtonPair`.
 - The size of text follows the system's, which is larger than a desktop's: 14 px
   on Android and 17 px on an iPhone where a desktop has 12 px. The default look
   scales all of its text with it. The looks of those two systems have the
@@ -524,9 +540,9 @@ them, never from a look's folder.
 
 The app reaches its look as the Slint library `look`, and a build has exactly
 one. `slint-project.json`, beside `Cargo.toml`, names Flectar Mail's own, and
-`build.rs` compiles that project. Building with the Cargo feature of another
-look, such as `look-windows`, names that look's folder instead, and asking for
-two looks fails the build.
+`crates/flectar-mail-ui/build.rs` compiles that project. Building with the Cargo
+feature of another look, such as `look-windows`, names that look's folder
+instead, and asking for two looks fails the build.
 
 A build with two looks to switch between was measured and turned down. A
 second face that waits behind a condition costs every button about 650 bytes
@@ -1264,20 +1280,56 @@ The App Store allows an iOS app 4 GB uncompressed, and each of its binaries
 ([App Store Connect Help](https://developer.apple.com/help/app-store-connect/reference/maximum-build-file-sizes/)).
 The program has 121,896,960 bytes of them and the look's library 121,782,272.
 
-### A look's pictures
+### The pictures of the app
 
-The README shows each look on the system it is made for, since a look's font,
-its icons and the ground of its window may be that system's own.
+The README, the feature pages and the website show the released app as people see
+it. Every picture is a photograph, which the system takes from its own screen, and
+all of them are made in the same way:
 
-Twelve pictures are made as photographs of the released app, which the system
-takes from its own screen. Windows 11 takes the Windows-style look's and
-`frameless/windows-*`, macOS takes the Apple-style look's, `frameless/macos-*`,
-`desktop-light` and `desktop-dark`, and an iPhone takes
-`looks/apple-mobile-*`. On a computer the system's own wallpaper is behind the
-window. Only the desktop around the window is cut away, and on Windows the thin
-border the system draws around it. No color is changed and nothing is scaled.
-Remote images are switched on for the pictures, which the app leaves off at
-first. `FLECTAR_LOOK` names the look, which people choose in Settings.
+- On a computer the picture is the window alone, cut at its edge without its shadow.
+  A window with round corners keeps them, clear outside, and one with square corners
+  stays square. How clear the corners are comes from the system's own
+  photograph of the window or, on Windows, from two photographs, on black and on
+  white. On Windows the thin border
+  around the window is cut away too.
+- Every such picture is 1320 x 800 points at two pixels each, which is 2640 x 1600
+  pixels. Omarchy draws a colored line around the window, which counts as a part
+  of it.
+- On a phone and on a tablet the picture is the whole screen with the system's own
+  bar, clear outside its round corners. Android's emulator has a square display. Its
+  round corners are cut after the shapes Google publishes for a Pixel 9 Pro and a Pixel
+  Tablet, and its battery and signal are full.
+- No color is changed, nothing is scaled and nothing is painted.
+
+Each look is shown on the system it is made for, since its font, its icons and
+the ground of its window may be that system's own:
+
+| Pictures | System |
+|---|---|
+| `looks/windows`, `frameless/windows` | Windows 11 |
+| `desktop*`, `frameless/macos`, `looks/apple` | macOS 27, whose design the Apple-style look follows |
+| `frameless/linux-gnome*` | GNOME on Fedora |
+| `frameless/linux-kde` | KDE Plasma on Fedora |
+| `looks/omarchy` | Omarchy's newest release, with two of its themes |
+| `looks/material` | An Android tablet |
+| `mobile`, `looks/material-mobile` | An Android phone |
+| `iphone*`, `looks/apple-mobile` | An iPhone |
+| `ipad*` | A 13-inch iPad |
+
+The Linux app stores show the ones of GNOME (`resources/com.flectar.mail.metainfo.xml`).
+AltStore and SideStore show those of the iPhone and the iPad (`scripts/ios-release.py`),
+in the app's own look first, since the app starts in it. `iphone*` and `ipad*` are from
+an iPhone 17 and an iPad Air 13-inch (M4), both with iOS 26.5. This sentence goes with
+the pictures, so change it when new ones are put in.
+
+`looks/apple-light.png` and `looks/apple-dark.png` show the app as built after
+0.1.0-beta.2, until the next release's photographs take their place.
+
+A desktop is set up as on a new computer: its own wallpaper, its own window buttons
+and, for Omarchy, exactly the fonts Omarchy installs. GNOME has the fonts that stand in
+for Arial, Times and Courier, which Fedora Workstation installs with its office programs.
+Remote images are switched on
+for the pictures, which the app leaves off at first.
 
 GitHub's machines have no screen of high resolution, so the script adds one. On a
 Mac it also shows macOS's own wallpaper file in a window under all others where
@@ -1285,39 +1337,41 @@ macOS leaves it off, and sets transparency, motion and scroll bars as on a new
 Mac. On Windows it has Mica drawn without a graphics card. The clock stands at the
 demo mail's day.
 
-The iPhone is Apple's simulator. The released iPhone package runs on a real
-iPhone only, so the simulator gets the same version built for it from the
-release's tag, with nothing changed in it. It is built without the app's Google
+The Android phone and tablet are Google's emulator, which runs the released
+package. The iPhone and the iPad are Apple's simulator. The released iPhone package
+runs on a real iPhone only, so the simulator gets the same version built for it from
+the release's tag, with nothing changed in it. It is built without the app's Google
 and Microsoft registrations, which only a release gets. It is optimized less,
 which no picture shows. The app has the permission for notifications beforehand,
-since iOS would otherwise ask for it in front of the list. simctl takes the
-photograph with the round corners and the black island of the iPhone's display.
+since iOS would otherwise ask for it in front of the list.
 
-`scripts/photographs/photograph.py` takes them. It starts a small mail
-server with the demo mailbox on the same machine, and the app fetches its mail
-from there. It deletes the app's data on the machine first, so it runs only on
-GitHub's. The Photographs workflow starts it for a release when asked to, with
-the release's tag:
+`scripts/photographs/photograph.py` takes them. It starts a small server with the
+demo mailbox, its calendars, contacts and files on the same machine, and the app
+fetches them from there. It deletes the app's data on the machine first, so it runs
+only on GitHub's. The Photographs workflow starts it for a release when asked to,
+with the release's tag:
 
 1. Run it once the release is out:
-   `gh workflow run photographs.yml -f tag=v0.1.0-beta.2`. Windows and macOS
-   take minutes. The iPhone's app is compiled first, which takes about two
-   hours.
-2. Look at every picture closely, and at the uncut photographs in `screens`.
-3. Make the files smaller without loss, with `oxipng -o 4`, and copy what is in
-   `pictures` over `resources/screenshots`.
+   `gh workflow run photographs.yml -f tag=v0.1.0-beta.2`. The iPhone's app is
+   compiled first, which takes about two hours. The others take less than one.
+2. Put its pictures in: `scripts/photographs/put-in.py RUN`, with the run's number.
+   It needs `gh`, `oxipng` and Pillow, says which system and which version of the app
+   each part of the run photographed, and stops when a photograph that a page or a
+   store shows is missing or has another size. It makes the files smaller without loss
+   and copies them to `resources/screenshots`.
+3. Look at the sheet it draws, `target/photographs.png`. It has every picture, with
+   its corners enlarged on white and on GitHub's dark ground. Then open each picture in
+   full size before you commit it, since the sheet is too small for a wrong letter or a
+   cut label. The run's artifacts also have the uncut photographs, in `screens`, and
+   `image.txt` names the image a Linux desktop came from.
 
 What a system needs for this is in a module of its own beside the script, such
-as `windows.py`, `mac.py` and `iphone.py`. The script's first lines say what
+as `windows.py`, `mac.py` and `android.py`. The script's first lines say what
 each of its functions does.
 
-`scripts/generate-look-screenshots.sh` draws the pictures of the other looks
-offscreen, from the app's real window and the fixture of the other screenshots
-(`src/screenshot_looks.rs`): Omarchy's and the Material-style look's, both on
-Linux. The Look screenshots workflow runs it when asked to, and the pictures in
-its artifacts go in `resources/screenshots/looks`. `apple-light.png` and
-`apple-dark.png` there are still drawn ones, until a release's photographs take
-their place.
+`scripts/generate-look-screenshots.sh` draws a look offscreen, from the app's real
+window and the fixture of the other screenshots (`src/screenshot_looks.rs`). That
+shows a change before it is released. Its pictures don't go in the README.
 
 ### Keeping a face free
 

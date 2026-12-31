@@ -102,12 +102,51 @@ fn go_before_undrawn_emoji(fonts: &mut Collection, drawn: FamilyId) {
 
 /// The system's font for characters that are text unless they ask to be emoji, such as a heart
 /// (<https://www.unicode.org/reports/tr51/#Presentation_Style>). The fonts for text on Windows
-/// lack most of them.
+/// lack most of them. A Mac has several, which are only asked last ([`last_symbols`]).
 pub(crate) fn symbols(fonts: &mut Collection) -> Option<FamilyId> {
-    if cfg!(windows) {
+    symbols_on(std::env::consts::OS, fonts)
+}
+
+/// The font of [`symbols`] on `system`, if `fonts` has it.
+pub(crate) fn symbols_on(system: &str, fonts: &mut Collection) -> Option<FamilyId> {
+    if system == "windows" {
         fonts.family_id("Segoe UI Symbol")
     } else {
         None
+    }
+}
+
+/// The fonts of [`last_symbols`] on a Mac. `CTFontCreateForString` names them for symbols that
+/// Helvetica Neue and the fonts for Chinese and Japanese lack: the option key is in Lucida Grande,
+/// hearts and check marks in Zapf Dingbats, the gear in Menlo, the information sign in Apple
+/// Symbols and the stopwatch in STIX Two Math. In this order most come from the font it names.
+///
+/// A symbol no font for text has, such as a wastebasket, is in color even where it doesn't ask to
+/// be emoji.
+pub(crate) const SYMBOLS_ON_MACOS: [&str; 6] = [
+    "Lucida Grande",
+    "Zapf Dingbats",
+    "Menlo",
+    "Apple Symbols",
+    "STIX Two Math",
+    "Apple Color Emoji",
+];
+
+/// The system's fonts for [`ask_last`], in the order they are asked. The fonts for Chinese and
+/// Japanese come before them, so what those have, such as a star or a circled 祝, keeps its look.
+pub(crate) fn last_symbols(fonts: &mut Collection) -> Vec<FamilyId> {
+    last_symbols_on(std::env::consts::OS, fonts)
+}
+
+/// The [`last_symbols`] of `system` that `fonts` has.
+pub(crate) fn last_symbols_on(system: &str, fonts: &mut Collection) -> Vec<FamilyId> {
+    if system == "macos" {
+        SYMBOLS_ON_MACOS
+            .iter()
+            .filter_map(|name| fonts.family_id(name))
+            .collect()
+    } else {
+        symbols_on(system, fonts).into_iter().collect()
     }
 }
 

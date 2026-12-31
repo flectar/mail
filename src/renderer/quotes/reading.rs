@@ -453,9 +453,15 @@ impl<'a> Reading<'a> {
         let mut left = vec![table];
         while let Some(node) = left.pop().and_then(|id| self.document.get_node(id)) {
             for &child in &node.children {
-                let display = self
-                    .document
-                    .get_node(child)
+                let child_node = self.document.get_node(child);
+                // Text of its own gets a cell around it.
+                if child_node
+                    .and_then(Node::text_data)
+                    .is_some_and(|text| !text.content.trim().is_empty())
+                {
+                    cells += 1;
+                }
+                let display = child_node
                     .and_then(Node::primary_styles)
                     .map(|style| style.clone_display().to_css_string());
                 match display.as_deref() {
@@ -572,22 +578,26 @@ impl Visit for Reading<'_> {
         if inline && style.clone_unicode_bidi() != UnicodeBidi::Normal {
             add(&mut does, "direction", &direction());
         }
+        // The words are read by the element's name.
+        let renamed = inline != is_inline(name) && name != "br";
         let mut sign = None;
         match shown_as.as_str() {
-            "block" | "inline" => {
-                // The words are read by the element's name.
-                if inline != is_inline(name) && name != "br" {
+            "table-row" | "table-cell" if !in_one_cell => add(&mut does, "display", &shown_as),
+            "block" | "inline" | "table-row" | "table-cell" | "table-row-group"
+            | "table-column" | "table-column-group" => {
+                if renamed {
                     add(&mut does, "display", &shown_as);
                 }
             }
-            "table-row-group" | "table-column" | "table-column-group" => {}
             "table" => {
+                if renamed {
+                    add(&mut does, "display", &shown_as);
+                }
                 around.one_cell = self.cells(id) <= 1;
                 if !around.one_cell {
                     add(&mut does, "columns", &direction());
                 }
             }
-            "table-row" | "table-cell" if in_one_cell => {}
             "list-item" if is_item(node, &style) => {
                 let kind = marker(&style.clone_list_style_type().to_css_string());
                 add(&mut does, "item", &kind);

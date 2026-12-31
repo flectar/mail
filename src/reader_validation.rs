@@ -1240,6 +1240,7 @@ fn showing_the_original_restores_its_direction_and_keeps_remote_images_blocked()
             target: "ar".to_owned(),
             right_to_left: true,
             partial: false,
+            service: "deepl".to_owned(),
         }),
     );
     assert_ne!(view.renderer.borrow().loaded_key, Some(original_key));
@@ -1253,6 +1254,41 @@ fn showing_the_original_restores_its_direction_and_keeps_remote_images_blocked()
     assert!(ui.get_selected_plain_text().contains("Hello"));
     assert_eq!(ui.get_selected_source(), original.as_str());
     assert!(ui.get_remote_images_blocked());
+    view.app.hide().unwrap();
+}
+
+/// Google's badge goes with the translations Google Translate made, whichever service is chosen
+/// by then.
+#[test]
+fn the_badge_belongs_to_the_service_that_made_the_translation() {
+    use flectar_mail_core::translate::{DEEPL, GOOGLE, MessageTranslation};
+
+    let message = blocks_message();
+    let id = i64::from(message.id);
+    let view = SoftwareReader::new(vec![message]);
+    crate::translation::install(&view.app, &view.state, view.runtime.handle());
+    view.render();
+    let ui = view.app.global::<Translation>();
+    for (made_by, chosen) in [(GOOGLE, DEEPL), (DEEPL, GOOGLE)] {
+        crate::translation::chosen_for_test(&view.app, chosen);
+        crate::translation::shown(
+            id,
+            Ok(MessageTranslation {
+                html: Some("<p>Hello</p>".into()),
+                text: None,
+                source: Some("de".to_owned()),
+                target: "en".to_owned(),
+                right_to_left: false,
+                partial: false,
+                service: made_by.to_owned(),
+            }),
+        );
+        assert_eq!(ui.get_google_attribution(), made_by == GOOGLE);
+        assert_eq!(crate::translation::by_google(id), made_by == GOOGLE);
+        ui.invoke_show_original();
+        assert!(!ui.get_google_attribution());
+        assert!(!crate::translation::by_google(id));
+    }
     view.app.hide().unwrap();
 }
 
@@ -1278,6 +1314,7 @@ fn a_translation_with_parts_missing_can_be_tried_again_or_undone() {
                 target: "en".to_owned(),
                 right_to_left: false,
                 partial,
+                service: "deepl".to_owned(),
             }),
         );
     };
@@ -1372,6 +1409,130 @@ fn finding_a_match_near_the_end_leaves_nothing_blank() {
     let found = picture(true);
     assert!(found != top, "the message scrolls to the match");
     assert!(picture(true) == found, "the match shows as it did");
+    view.app.hide().unwrap();
+}
+
+/// A message may have styles for a narrow reader that can't be laid out. Its
+/// text shows there, and the message itself once the reader is wide enough.
+#[test]
+fn a_message_shows_as_text_only_while_its_reader_is_too_narrow() {
+    let messages: Vec<_> = (0..3)
+        .map(|n| {
+            let mut message = blocks_message();
+            message.id += n;
+            message.thread_id = message.thread_id.map(|thread| thread + i64::from(n));
+            message.message_id = message.message_id.map(|id| id + i64::from(n));
+            message
+        })
+        .collect();
+    let ids: Vec<_> = messages.iter().map(|message| message.id).collect();
+    let view = SoftwareReader::new(messages);
+    let open = |index: usize| {
+        view.state.borrow_mut().selected_id = Some(ids[index]);
+        view.render();
+        assert_eq!(
+            view.app.global::<EmailReader>().get_message_id(),
+            ids[index]
+        );
+    };
+    let (app, state) = (view.app.as_weak(), view.state.clone());
+    let runtime = view.runtime.handle().clone();
+    let asked = Rc::new(Cell::new(0));
+    let counted = asked.clone();
+    let reader = view.app.global::<EmailReader>();
+    reader.on_show_again(move || {
+        counted.set(counted.get() + 1);
+        reader_host::show_again(&ReaderRef::main(&app.unwrap()), &state, &runtime);
+    });
+    let ui = view.app.global::<ReaderUi>();
+    let resize = |width: u32, height: u32| {
+        let size = slint::PhysicalSize::new(width, height);
+        view.app.window().set_size(size);
+        for _ in 0..3 {
+            view.app.window().request_redraw();
+            view.window.draw_if_needed(|r| {
+                let mut pixels = vec![Rgb8Pixel::default(); (width * height) as usize];
+                r.render(&mut pixels, width as usize);
+            });
+            std::thread::sleep(Duration::from_millis(100));
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    let rendered = |when: &str| {
+        assert!(reader.get_available(), "{when}: the message shows");
+        assert!(!reader.get_unshown(), "{when}");
+        assert!(!ui.get_text_mode(), "{when}: its text gives way");
+        assert_eq!(reader.get_notice(), "", "{when}");
+        assert!(
+            ui.get_email_tiles().row_count() > 0,
+            "{when}: it is painted"
+        );
+    };
+    let as_text = |when: &str| {
+        assert!(!reader.get_available(), "{when}: nothing is drawn");
+        assert!(reader.get_unshown() && ui.get_text_mode(), "{when}");
+        assert!(reader.get_notice().contains("plain text"), "{when}");
+        assert!(
+            ui.get_selected_plain_text().contains("End of message"),
+            "{when}: its text is there"
+        );
+    };
+    let (width, height) = view.size;
+    open(0);
+    resize(width, height);
+    rendered("opened wide");
+    let room = ui.get_email_viewport_width();
+    renderer::needed_width::set(room - 50.0);
+
+    resize(width - 400, height);
+    assert!(ui.get_email_viewport_width() < room - 50.0);
+    as_text("narrower while it is open");
+    assert_eq!(asked.get(), 0, "it was laid out, and failed, once");
+    resize(width - 440, height);
+    as_text("narrower still");
+    assert_eq!(asked.get(), 1, "another width is tried");
+    resize(width - 440, height - 200);
+    as_text("lower");
+    assert_eq!(asked.get(), 1, "a lower reader is no other width");
+    // While the window's edge is dragged, nothing is tried until it rests. A
+    // step that took too long on a busy machine is a rest, so it drags again.
+    let dragged = (0..20).any(|_| {
+        let before = asked.get();
+        let mut longest = Duration::ZERO;
+        for step in 0..10 {
+            let begun = Instant::now();
+            let size = slint::PhysicalSize::new(width - 441 - step, height);
+            view.app.window().set_size(size);
+            slint::platform::update_timers_and_animations();
+            std::thread::sleep(Duration::from_millis(20));
+            longest = longest.max(begun.elapsed());
+        }
+        let tried = asked.get() - before;
+        resize(width - 450, height);
+        longest < Duration::from_millis(75) && {
+            assert_eq!(tried, 0, "nothing is tried during a drag");
+            assert_eq!(asked.get(), before + 1, "it is tried once it rests");
+            true
+        }
+    });
+    assert!(dragged, "no drag was quick enough");
+    as_text("dragged");
+    resize(width, height);
+    rendered("wide again");
+
+    // Opened while the reader is too narrow.
+    resize(width - 400, height);
+    open(1);
+    as_text("opened narrow");
+    resize(width, height);
+    rendered("opened narrow, then wide");
+
+    // Another message starts without the mark.
+    resize(width - 400, height);
+    as_text("narrow again");
+    renderer::needed_width::set(0.0);
+    open(2);
+    rendered("the next message");
     view.app.hide().unwrap();
 }
 

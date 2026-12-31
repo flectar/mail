@@ -68,7 +68,7 @@ const KEEP_SHOWN: Duration = Duration::from_millis(100);
 
 /// Rows the mail store returns from one read of a mailbox, and of a search.
 /// Rows loaded beyond this keep the merge's retained tail.
-const MAX_REFRESH_ROWS: usize = 200;
+pub(super) const MAX_REFRESH_ROWS: usize = 200;
 const MAX_SEARCH_REFRESH_ROWS: usize = 100;
 
 /// Rows a refresh of `loaded` rows re-reads: every loaded row up to what one
@@ -104,7 +104,7 @@ enum Load {
 pub(super) struct MailWork {
     pages: tokio::sync::watch::Sender<Option<(u64, PageRequest)>>,
     /// The pages that were read, for [`land`] to take as well.
-    results: Rc<RefCell<tokio::sync::mpsc::Receiver<(u64, PageResult)>>>,
+    results: Rc<RefCell<UiReceiver<(u64, PageResult)>>>,
     actions: tokio::sync::mpsc::Sender<ActionRequest>,
     pub generation: u64,
     pub epoch: u64,
@@ -144,9 +144,12 @@ pub(super) enum Operation {
     Label(i64, bool),
     /// Files mail in one more folder: another of its own account's, where
     /// a message can be in several (JMAP), or a copy in another account's.
+    /// Within its account it is the mail that `from` has, the folder it was
+    /// listed in.
     Copy {
         folder_id: i64,
         other_account: bool,
+        from: Option<i64>,
     },
     /// Snoozes the conversation until a time (ms since the epoch), or ends
     /// its snooze.
@@ -214,12 +217,6 @@ impl Operation {
     /// The action of the core that carries it out, which takes many rows in
     /// one go. `None` for what goes row by row.
     fn core_action(&self) -> Option<(ActionKind, Option<ActionParams>)> {
-        let folder = |id: &i64| {
-            Some(ActionParams {
-                target_folder_id: Some(*id),
-                ..ActionParams::default()
-            })
-        };
         let label = |id: &i64| {
             Some(ActionParams {
                 label_id: Some(*id),
@@ -247,7 +244,15 @@ impl Operation {
             Self::Copy {
                 folder_id,
                 other_account: false,
-            } => (ActionKind::Copy, folder(folder_id)),
+                from,
+            } => {
+                let params = ActionParams {
+                    target_folder_id: Some(*folder_id),
+                    source_folder_id: *from,
+                    ..ActionParams::default()
+                };
+                (ActionKind::Copy, Some(params))
+            }
             Self::Label(id, true) | Self::Drop(MailDropDestination::Label(id)) => {
                 (ActionKind::AddLabel, label(id))
             }
@@ -338,6 +343,9 @@ struct ActionRequest {
     /// The user agreed that Trash cancels the scheduled sends of the mail
     /// it moves, and was asked about these drafts.
     cancels_sends: Option<Vec<i64>>,
+    /// Rows the user chose along with these that need no change. They are
+    /// done once any of the others is.
+    as_asked: Vec<i32>,
 }
 
 /// Trash would cancel scheduled sends, so it asks first.
@@ -609,6 +617,7 @@ async fn run(request: ActionRequest) -> ActionResult {
         epoch,
         operations,
         cancels_sends,
+        as_asked,
     } = request;
     // Also those of rows it leaves out, which are free again after it.
     let ids: Vec<_> = operations.iter().map(|(id, _, _)| *id).collect();
@@ -660,6 +669,9 @@ async fn run(request: ActionRequest) -> ActionResult {
         async move { operation.perform(&core, targets).await }
     })
     .await;
+    if !result.completed.is_empty() {
+        result.completed.extend(as_asked);
+    }
     result.may_still_go_out = may_still_go_out;
     result.ids = ids;
     result
@@ -669,6 +681,11 @@ fn failed(error: impl Into<String>) -> UiMessage {
     UiMessage::detail("Message action failed: {}", error.into())
 }
 
+/// Why nothing happened to mail that left the list meanwhile.
+pub(super) fn gone() -> UiMessage {
+    failed("message is no longer available")
+}
+
 /// What to say when one of `drafts` is no draft any more. One whose send was
 /// cancelled elsewhere is.
 async fn still_drafts(core: &CoreMailSource, drafts: &[i64]) -> Result<(), UiMessage> {
@@ -676,7 +693,7 @@ async fn still_drafts(core: &CoreMailSource, drafts: &[i64]) -> Result<(), UiMes
         match core.went_out(*draft).await.map_err(failed)? {
             Some(false) => {}
             Some(true) => return Err(UiMessage::plain("This message has already been sent.")),
-            None => return Err(failed("message is no longer available")),
+            None => return Err(gone()),
         }
     }
     Ok(())
@@ -716,7 +733,7 @@ async fn name_scheduled(
                 return Err(UiMessage::plain("This message has already been sent."));
             }
         }
-        return Err(failed("message is no longer available"));
+        return Err(gone());
     }
     Ok(named)
 }
@@ -848,7 +865,8 @@ fn answer_send_trash(app: &AppWindow, state: &Rc<RefCell<InboxState>>) {
             operations,
             drafts,
         }) = asked
-            && let Err(error) = enqueue_request(&answer_state, core, operations, Some(drafts))
+            && let Err(error) =
+                enqueue_request(&answer_state, core, operations, Some(drafts), Vec::new())
         {
             crate::undo::warn(&app, UiMessage::detail("Message action failed: {}", error));
         }
@@ -1076,7 +1094,7 @@ fn load_from(
 
 /// What the list that is about to load opens in the reader beside it.
 fn opens(app: &AppWindow, state: &InboxState) -> Opens {
-    if app.get_active_view() != "mail"
+    if !mail_view_model::mail_shows(app)
         || !mail_view_model::shows_message_beside_list(app)
         // It opens the message its tab had open.
         || state.restore_thread_message.is_some()
@@ -1261,7 +1279,7 @@ fn land(
     until: Instant,
 ) -> bool {
     stop_keeping(&state.borrow());
-    if app.get_active_view() != "mail" {
+    if !mail_view_model::mail_shows(app) {
         return false;
     }
     let wanted = generation(&state.borrow());
@@ -1311,7 +1329,7 @@ fn keep_shown(
         };
         // The next letter doesn't start the wait over.
         if !work.keeping.running() {
-            if app.get_active_view() != "mail" || state_now.mail_list_entries.row_count() == 0 {
+            if !mail_view_model::mail_shows(app) || state_now.mail_list_entries.row_count() == 0 {
                 return false;
             }
             let app = app.as_weak();
@@ -1358,7 +1376,18 @@ pub(super) fn enqueue(
     core: CoreMailSource,
     operations: Vec<(i32, MailTarget, Operation)>,
 ) -> Result<(), String> {
-    enqueue_request(state, core, operations, None)
+    enqueue_request(state, core, operations, None, Vec::new())
+}
+
+/// The same for some of the rows the user chose, of which `as_asked` need no
+/// change: like the changed ones, they don't stay checked.
+pub(super) fn enqueue_beside(
+    state: &Rc<RefCell<InboxState>>,
+    core: CoreMailSource,
+    operations: Vec<(i32, MailTarget, Operation)>,
+    as_asked: Vec<i32>,
+) -> Result<(), String> {
+    enqueue_request(state, core, operations, None, as_asked)
 }
 
 fn enqueue_request(
@@ -1366,6 +1395,7 @@ fn enqueue_request(
     core: CoreMailSource,
     operations: Vec<(i32, MailTarget, Operation)>,
     cancels_sends: Option<Vec<i64>>,
+    as_asked: Vec<i32>,
 ) -> Result<(), String> {
     if operations.is_empty() {
         return Err("no message is selected".into());
@@ -1393,6 +1423,7 @@ fn enqueue_request(
             epoch: work.epoch,
             operations,
             cancels_sends,
+            as_asked,
         },
     )
 }
@@ -1476,6 +1507,8 @@ where
         may_still_go_out: false,
     };
     let mut labels = Vec::new();
+    // Rows whose mail had left the list, which are no longer to be shown.
+    let mut left_before = 0;
     for alike in operations.chunk_by(|(_, _, one), (_, _, next)| one == next) {
         let operation = &alike[0].2;
         result.reported &= operation.reports_itself();
@@ -1511,6 +1544,11 @@ where
                         result.moved.push(*id);
                     }
                 }
+                Ok(Acted::Gone) => {
+                    left_before += 1;
+                    result.completed.push(*id);
+                    result.moved.push(*id);
+                }
                 // The row stays where it is, and checked.
                 Ok(Acted::NotAllowed) => result.refused = true,
                 Ok(Acted::NoArchive(address)) => {
@@ -1526,6 +1564,10 @@ where
             }
         }
     }
+    let done = result.completed.len() - left_before;
+    if left_before > 0 && done == 0 && !result.refused {
+        result.error.get_or_insert_with(gone);
+    }
     if result.error.is_none() && !result.action_ids.is_empty() {
         result.undoable = undo_kind.map(|kind| UndoableBatch {
             kind,
@@ -1533,7 +1575,7 @@ where
             count: if takes_drafts {
                 result.action_ids.len()
             } else {
-                result.completed.len()
+                done
             },
             partly: result.refused,
             labels,
@@ -1889,6 +1931,39 @@ mod tests {
         );
     }
 
+    /// Mail that left the list meanwhile takes its row along, but the notice
+    /// doesn't count it. When there was no other, it says why nothing moved.
+    #[tokio::test]
+    async fn mail_that_left_the_list_is_not_counted_as_moved() {
+        let row = |id: i32| {
+            let to = MailDropDestination::Folder {
+                id: 9,
+                from: Some(7),
+            };
+            (id, MailTarget::Thread(id.into()), Operation::Drop(to))
+        };
+        let gone_but_two = |targets: Vec<MailTarget>, _: Operation| async move {
+            let acted = targets.iter().map(|target| match target.thread_id() {
+                2 => Ok(queued_actions(vec![2])),
+                _ => Ok(Acted::Gone),
+            });
+            acted.collect::<Vec<Result<Acted, String>>>()
+        };
+        let result = collect_results(1, vec![row(1), row(2), row(3)], gone_but_two).await;
+        assert_eq!(result.completed, [1, 2, 3]);
+        assert_eq!(result.moved, [1, 2, 3]);
+        assert_eq!(result.error, None);
+        assert_eq!(result.undoable.map(|batch| batch.count), Some(1));
+
+        let result = collect_results(1, vec![row(1)], gone_but_two).await;
+        assert_eq!((result.completed, result.moved), (vec![1], vec![1]));
+        assert_eq!(result.undoable, None);
+        assert_eq!(
+            result.error.unwrap().english(),
+            "Message action failed: message is no longer available"
+        );
+    }
+
     /// Labels from the menu, a key or a drop can be taken back. The notice
     /// names those that changed any mail.
     #[tokio::test]
@@ -1932,9 +2007,10 @@ mod tests {
 
     #[test]
     fn operations_name_their_action_folder_and_label_for_the_core() {
-        let folder = |id| {
+        let from_3_to_9 = || {
             Some(ActionParams {
-                target_folder_id: Some(id),
+                target_folder_id: Some(9),
+                source_folder_id: Some(3),
                 ..ActionParams::default()
             })
         };
@@ -1947,6 +2023,7 @@ mod tests {
         let copy = |other_account| Operation::Copy {
             folder_id: 9,
             other_account,
+            from: Some(3),
         };
         for (operation, kind, params) in [
             (Operation::Action("trash".into()), ActionKind::Trash, None),
@@ -1967,13 +2044,9 @@ mod tests {
                     from: Some(3),
                 }),
                 ActionKind::Move,
-                Some(ActionParams {
-                    target_folder_id: Some(9),
-                    source_folder_id: Some(3),
-                    ..ActionParams::default()
-                }),
+                from_3_to_9(),
             ),
-            (copy(false), ActionKind::Copy, folder(9)),
+            (copy(false), ActionKind::Copy, from_3_to_9()),
             (Operation::Label(7, true), ActionKind::AddLabel, label(7)),
             (
                 Operation::Drop(MailDropDestination::Label(7)),
@@ -2429,11 +2502,14 @@ mod tests {
             }))
             .unwrap();
         runtime
-            .block_on(source.queue_send(QueueSendArgs {
-                draft_id,
-                send_at: Some(chrono::Utc::now().timestamp_millis() + 3_600_000),
-                remind_at: None,
-            }))
+            .block_on(source.queue_send(
+                QueueSendArgs {
+                    draft_id,
+                    send_at: Some(chrono::Utc::now().timestamp_millis() + 3_600_000),
+                    remind_at: None,
+                },
+                false,
+            ))
             .unwrap();
         let thread_id = runtime.block_on(core.scheduled_sends()).unwrap()[0]
             .thread_id
@@ -2499,6 +2575,7 @@ mod tests {
                 epoch: 0,
                 operations: vec![(1, target, Operation::Action(action.into()))],
                 cancels_sends: None,
+                as_asked: Vec::new(),
             }))
         };
 

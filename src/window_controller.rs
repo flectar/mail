@@ -19,6 +19,9 @@ const MINIMIZED_RELEASE_DELAY: Duration = Duration::from_secs(10);
 /// Let Slint destroy the native surface and process pending property changes
 /// that may still own image references before returning memory.
 pub(super) const TRIM_DELAY: Duration = Duration::from_millis(250);
+/// How long the window must stay hidden before it lets go of its mail view. A
+/// window shown again sooner still has it.
+const HIDDEN_RELEASE_DELAY: Duration = Duration::from_secs(60);
 /// Coalesces the burst of startup updates applied while the window is hidden.
 const HIDDEN_TRIM_DELAY: Duration = Duration::from_secs(1);
 
@@ -30,6 +33,7 @@ thread_local! {
 struct Lifecycle {
     minimized_release: Timer,
     hidden_trim: Timer,
+    hidden_release: Timer,
     /// The last minimized state reported by the platform.
     minimized: Cell<bool>,
     /// Rendering was suspended because the window stayed minimized.
@@ -45,6 +49,8 @@ struct Lifecycle {
     /// The form whose unsaved changes are asked about before the app ends,
     /// and what ends it once they are discarded.
     ends_after: Cell<Option<(UnsavedForm, Ending)>>,
+    /// The main window, for secondary-window lifecycle hooks.
+    main_window: RefCell<Option<slint::Weak<AppWindow>>>,
     /// When the last click on the tray icon that counted arrived.
     last_tray_click: Cell<Option<Instant>>,
 }
@@ -59,6 +65,10 @@ pub(super) fn create_and_register_window_lifecycle(
     #[cfg(any(mobile, feature = "flatpak"))]
     let tray: Option<FlectarTray> = None;
 
+    LIFECYCLE.with(|lifecycle| {
+        *lifecycle.main_window.borrow_mut() = Some(app.as_weak());
+    });
+
     app.set_integrations_available(cfg!(desktop));
     #[cfg(feature = "flatpak")]
     app.set_tray_supported(false);
@@ -68,9 +78,15 @@ pub(super) fn create_and_register_window_lifecycle(
         // a restored backup or a reset.
         tray.set_enabled(app.get_show_tray_icon());
         let tray_for_setting = tray.as_weak();
+        #[cfg(target_os = "macos")]
+        let app_for_tray_setting = app.as_weak();
         app.on_show_tray_icon_changed(move |shown| {
             if let Some(tray) = tray_for_setting.upgrade() {
                 tray.set_enabled(shown);
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(app) = app_for_tray_setting.upgrade() {
+                sync_dock_icon(&app);
             }
         });
         crate::tray::attach(app, tray, runtime);
@@ -99,8 +115,20 @@ pub(super) fn create_and_register_window_lifecycle(
     // Opening the running app from the Dock or Finder shows its window.
     #[cfg(target_os = "macos")]
     {
+        let app_for_dock = app.as_weak();
+        app.on_hide_dock_icon_changed(move |_| {
+            if let Some(app) = app_for_dock.upgrade() {
+                sync_dock_icon(&app);
+            }
+        });
+
         let app = app.as_weak();
         slint::Timer::single_shot(Duration::ZERO, move || {
+            // Again after the launch, during which winit gives an app that
+            // runs outside its bundle a Dock icon.
+            if let Some(app) = app.upgrade() {
+                sync_dock_icon(&app);
+            }
             macos::on_reopen(move || {
                 let Some(app) = app.upgrade() else {
                     return;
@@ -136,6 +164,17 @@ pub(super) fn create_and_register_window_lifecycle(
         }
     });
     follow_answers(&app.global::<UnsavedChanges>(), app.as_weak());
+
+    // What kept a hidden window's mail view has ended.
+    let app_at_rest = app.as_weak();
+    app.on_view_at_rest(move || {
+        if app_at_rest
+            .upgrade()
+            .is_some_and(|app| !app.window().is_visible())
+        {
+            LIFECYCLE.with(|lifecycle| lifecycle.hidden_release.restart());
+        }
+    });
 
     let app_for_close = app.as_weak();
     #[cfg(feature = "flatpak")]
@@ -234,6 +273,16 @@ pub(super) fn ask_about_unsaved_changes(app: &AppWindow, end: Ending) -> bool {
 }
 
 fn ask_about_first_form(app: &AppWindow, end: Ending) -> Option<UnsavedForm> {
+    // The editor of a template made from a message covers the other forms.
+    let template = app.global::<TemplateForm>();
+    if template.get_from_message() {
+        crate::input_method::finish_word(app.window());
+        if template.invoke_unsaved() {
+            activate(app, None);
+            template.invoke_ask(TemplateExit::Editor);
+            return Some(UnsavedForm::Template);
+        }
+    }
     if crate::calendar_form::unsaved(app) {
         activate(app, None);
         app.set_active_view("calendar".into());
@@ -312,6 +361,123 @@ pub(super) fn prepare_for_tray(app: &AppWindow) {
     }
     app.invoke_suspend_rendering(true);
     slint::Timer::single_shot(TRIM_DELAY, release_free_memory);
+    #[cfg(target_os = "macos")]
+    schedule_dock_icon_sync(app.as_weak());
+    let app = app.as_weak();
+    LIFECYCLE.with(|lifecycle| {
+        lifecycle.hidden_release.start(
+            slint::TimerMode::SingleShot,
+            HIDDEN_RELEASE_DELAY,
+            move || {
+                if let Some(app) = app.upgrade() {
+                    release_hidden(&app);
+                }
+            },
+        );
+    });
+}
+
+/// Whether the macOS Dock icon should hide: only when the user chose it,
+/// the menu bar icon is visible to reopen or quit the app, and no window
+/// is currently open.
+#[cfg(any(target_os = "macos", test))]
+fn should_hide_dock_icon(
+    hide_dock_icon: bool,
+    show_tray_icon: bool,
+    main_visible: bool,
+    secondary_windows: usize,
+) -> bool {
+    hide_dock_icon && show_tray_icon && !main_visible && secondary_windows == 0
+}
+
+/// Note whether the Dock icon is shown, and say whether it comes back after the
+/// app had hidden it.
+#[cfg(any(target_os = "macos", test))]
+fn dock_icon_returns(hidden: &Cell<bool>, visible: bool) -> bool {
+    hidden.replace(!visible) && visible
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn sync_dock_icon(app: &AppWindow) {
+    let hide = should_hide_dock_icon(
+        app.get_hide_dock_icon(),
+        app.get_show_tray_icon(),
+        app.window().is_visible(),
+        other_windows(),
+    );
+    macos::set_dock_icon_visible(!hide);
+}
+
+#[cfg(target_os = "macos")]
+fn schedule_dock_icon_sync(app: slint::Weak<AppWindow>) {
+    // Wait a turn so the window being closed or hidden is no longer visible.
+    slint::Timer::single_shot(Duration::ZERO, move || {
+        if let Some(app) = app.upgrade() {
+            sync_dock_icon(&app);
+        }
+    });
+}
+
+/// A composer's or conversation's window is about to be shown; restore the
+/// Dock icon on macOS so the app has its menu bar and appears in Cmd+Tab.
+#[cfg(desktop)]
+pub(super) fn window_opened() {
+    #[cfg(target_os = "macos")]
+    macos::set_dock_icon_visible(true);
+}
+
+/// Let go of what the hidden window shows, as far as it can be built again:
+/// the mail view, as when another view takes its place, and the caches. While
+/// a draft or a conversation is open in a window of its own, everything stays,
+/// and `window_closed` asks again.
+fn release_hidden(app: &AppWindow) {
+    if app.window().is_visible() || other_windows() > 0 {
+        return;
+    }
+    // A menu that was open goes with the view it belongs to.
+    if app.get_view_releasable() && !crate::popup_back::popup_open(app.window()) {
+        // Rows that came or went since the window hid move the list first, so
+        // that the place it is left at counts them.
+        instantiate(app);
+        app.invoke_release_view();
+        instantiate(app);
+        app.invoke_product_changed("".into());
+    }
+    slint::platform::software_renderer::clear_rendering_caches();
+    crate::memory::release_while_hidden();
+}
+
+/// Bring back the view `release_hidden` let go of. It takes the keys, unless
+/// they are with something outside it, such as a tab or a dialog.
+fn restore_view(app: &AppWindow) {
+    LIFECYCLE.with(|lifecycle| lifecycle.hidden_release.stop());
+    if !app.get_view_released() {
+        return;
+    }
+    use i_slint_core::input::FocusReason;
+    let window = i_slint_core::window::WindowInner::from_pub(app.window());
+    let outside = window.focus_item.borrow().clone();
+    app.invoke_restore_view();
+    instantiate(app);
+    if let Some(item) = outside.upgrade() {
+        // An activated window leaves the focus ring as it was, but gives the
+        // keys to nothing that is scrolled out of sight.
+        let reason = if item.is_visible() {
+            FocusReason::WindowActivation
+        } else {
+            FocusReason::Programmatic
+        };
+        window.set_focus_item(&item, true, reason);
+    }
+    if app.get_active_view() == "mail" {
+        app.invoke_product_changed("mail".into());
+    }
+}
+
+/// Slint creates and drops conditional elements at the next layout, which a
+/// hidden window doesn't get.
+fn instantiate(app: &AppWindow) {
+    i_slint_core::window::WindowInner::from_pub(app.window()).ensure_tree_instantiated();
 }
 
 /// The windows of the app's other than the main one: composers' and
@@ -337,10 +503,17 @@ pub(super) fn window_closed() {
     if LIFECYCLE.with(|lifecycle| lifecycle.quit_after_composers.get()) && other_windows() == 0 {
         let _ = slint::quit_event_loop();
     }
+    #[cfg(target_os = "macos")]
+    if let Some(app) = LIFECYCLE.with(|lifecycle| lifecycle.main_window.borrow().clone()) {
+        schedule_dock_icon_sync(app);
+    }
+    LIFECYCLE.with(|lifecycle| lifecycle.hidden_release.restart());
 }
 
 pub(super) fn show_from_tray(app: &AppWindow) {
     LIFECYCLE.with(|lifecycle| lifecycle.quit_after_composers.set(false));
+    #[cfg(target_os = "macos")]
+    macos::set_dock_icon_visible(true);
     crate::window_chrome::before_show(app);
     // A window closed to the background was destroyed. The event loop
     // creates it again, and in GPU mode its device, as at the first start.
@@ -366,8 +539,10 @@ pub(super) fn show_from_tray(app: &AppWindow) {
     });
     restore_window_state(app, maximized, fullscreen);
     crate::composer::tell_what_came_back(app);
+    restore_view(app);
     app.invoke_suspend_rendering(false);
     app.window().request_redraw();
+    crate::whats_new::window_opened(app);
     for hook in LIFECYCLE.with(|lifecycle| lifecycle.first_show.take()) {
         hook();
     }
@@ -644,12 +819,14 @@ pub(super) fn register_window_preference_callbacks(
     app.on_set_show_tray_icon(toggle(BackgroundChoice::Icon));
     app.on_set_keep_running_on_close(toggle(BackgroundChoice::KeepRunning));
     app.on_set_start_in_background(toggle(BackgroundChoice::StartInBackground));
+    app.on_set_hide_dock_icon(toggle(BackgroundChoice::HideDockIcon));
 }
 
 pub(super) fn apply_background_settings(app: &AppWindow, settings: BackgroundSettings) {
     app.set_show_tray_icon(cfg!(desktop) && settings.show_tray_icon);
     app.set_keep_running_on_close(cfg!(desktop) && settings.keep_running_on_close);
     app.set_start_in_background(cfg!(desktop) && settings.start_in_background);
+    app.set_hide_dock_icon(cfg!(target_os = "macos") && settings.hide_dock_icon);
 }
 
 fn background_settings(app: &AppWindow) -> BackgroundSettings {
@@ -657,6 +834,7 @@ fn background_settings(app: &AppWindow) -> BackgroundSettings {
         show_tray_icon: app.get_show_tray_icon(),
         keep_running_on_close: app.get_keep_running_on_close(),
         start_in_background: app.get_start_in_background(),
+        hide_dock_icon: app.get_hide_dock_icon(),
     }
 }
 
@@ -665,6 +843,7 @@ enum BackgroundChoice {
     Icon,
     KeepRunning,
     StartInBackground,
+    HideDockIcon,
 }
 
 impl BackgroundChoice {
@@ -673,6 +852,7 @@ impl BackgroundChoice {
             Self::Icon => settings.show_tray_icon = enabled,
             Self::KeepRunning => settings.keep_running_on_close = enabled,
             Self::StartInBackground => settings.start_in_background = enabled,
+            Self::HideDockIcon => settings.hide_dock_icon = enabled,
         }
     }
 
@@ -684,7 +864,7 @@ impl BackgroundChoice {
         enabled: bool,
     ) {
         // Only write the switch that moved. On failure put it back without
-        // disturbing either of the other choices.
+        // disturbing any of the other choices.
         let revert = || {
             let mut previous = background_settings(app);
             self.set(&mut previous, !enabled);
@@ -693,7 +873,9 @@ impl BackgroundChoice {
         let Some(core) = core else {
             // A session-only preference cannot affect the next sign-in.
             app.set_sync_status(match self {
-                Self::Icon => UiMessage::plain("Icon preference updated for this session."),
+                Self::Icon | Self::HideDockIcon => {
+                    UiMessage::plain("Icon preference updated for this session.")
+                }
                 Self::KeepRunning => UiMessage::plain("Close behavior updated for this session."),
                 Self::StartInBackground => {
                     revert();
@@ -710,7 +892,9 @@ impl BackgroundChoice {
             Err(error) => {
                 revert();
                 match self {
-                    Self::Icon => UiMessage::detail("Could not save icon preference: {}", error),
+                    Self::Icon | Self::HideDockIcon => {
+                        UiMessage::detail("Could not save icon preference: {}", error)
+                    }
                     Self::KeepRunning => {
                         UiMessage::detail("Could not save close behavior: {}", error)
                     }
@@ -724,7 +908,7 @@ impl BackgroundChoice {
 
     fn saved(self, enabled: bool) -> UiMessage {
         match self {
-            Self::Icon => UiMessage::plain("Icon preference saved."),
+            Self::Icon | Self::HideDockIcon => UiMessage::plain("Icon preference saved."),
             Self::KeepRunning if enabled => UiMessage::plain(
                 "Closing the window will now keep Flectar Mail running in the background.",
             ),
@@ -895,8 +1079,8 @@ impl LaunchAtLogin {
 
 #[cfg(test)]
 mod tests {
-    use super::BackgroundChoice::{Icon, KeepRunning, StartInBackground};
-    use super::{BackgroundSettings, tray_click_counts};
+    use super::BackgroundChoice::{HideDockIcon, Icon, KeepRunning, StartInBackground};
+    use super::{BackgroundSettings, dock_icon_returns, should_hide_dock_icon, tray_click_counts};
     use std::cell::Cell;
     use std::time::{Duration, Instant};
 
@@ -906,6 +1090,7 @@ mod tests {
             show_tray_icon: true,
             keep_running_on_close: true,
             start_in_background: true,
+            hide_dock_icon: true,
         };
         for (choice, expected) in [
             (
@@ -929,6 +1114,13 @@ mod tests {
                     ..all
                 },
             ),
+            (
+                HideDockIcon,
+                BackgroundSettings {
+                    hide_dock_icon: false,
+                    ..all
+                },
+            ),
         ] {
             let mut settings = all;
             choice.set(&mut settings, false);
@@ -936,6 +1128,23 @@ mod tests {
             choice.set(&mut settings, true);
             assert_eq!(settings, all);
         }
+    }
+
+    #[test]
+    fn dock_icon_hides_only_in_the_background_with_the_menu_bar_icon_shown() {
+        assert!(should_hide_dock_icon(true, true, false, 0));
+        assert!(!should_hide_dock_icon(false, true, false, 0));
+        assert!(!should_hide_dock_icon(true, false, false, 0));
+        assert!(!should_hide_dock_icon(true, true, true, 0));
+        assert!(!should_hide_dock_icon(true, true, false, 1));
+    }
+
+    #[test]
+    fn dock_icon_returns_once_after_each_time_it_was_hidden() {
+        let hidden = Cell::new(false);
+        let shown = [true, false, false, true, true, false, true]
+            .map(|visible| dock_icon_returns(&hidden, visible));
+        assert_eq!(shown, [false, false, false, true, false, false, true]);
     }
 
     #[test]
@@ -951,5 +1160,136 @@ mod tests {
         assert!(!tray_click_counts(&last, after(450), double_click));
         assert!(tray_click_counts(&last, after(500), double_click));
         assert!(!tray_click_counts(&last, after(700), double_click));
+    }
+
+    /// The app's window, showing mail. The second one draws it.
+    fn mail_window() -> (
+        crate::AppWindow,
+        std::rc::Rc<slint::platform::software_renderer::MinimalSoftwareWindow>,
+    ) {
+        use slint::ComponentHandle;
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        use slint::platform::{Platform, WindowAdapter};
+        use std::rc::Rc;
+        struct Headless(Rc<MinimalSoftwareWindow>);
+        impl Platform for Headless {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+        let app = crate::AppWindow::new().unwrap();
+        app.window().set_size(slint::PhysicalSize::new(1320, 800));
+        app.set_connected_accounts(slint::ModelRc::new(slint::VecModel::from(vec![
+            crate::AccountRow {
+                id: 1,
+                ..Default::default()
+            },
+        ])));
+        app.set_startup_ready(true);
+        app.set_startup_hydrated(true);
+        app.set_active_view("mail".into());
+        app.show().unwrap();
+        for _ in 0..3 {
+            draw(&app, &window);
+        }
+        (app, window)
+    }
+
+    fn draw(
+        app: &crate::AppWindow,
+        window: &slint::platform::software_renderer::MinimalSoftwareWindow,
+    ) {
+        use slint::ComponentHandle;
+        slint::platform::update_timers_and_animations();
+        app.window().request_redraw();
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut vec![slint::Rgb8Pixel::default(); 1320 * 800], 1320);
+        });
+    }
+
+    /// A hidden window gets no layout. Mail that comes before its view goes
+    /// still counts in the place the list is left at.
+    #[test]
+    fn the_list_is_left_at_the_rows_it_showed() {
+        use slint::ComponentHandle;
+        let (app, window) = mail_window();
+        let entry = |id| crate::MailListEntry {
+            email: crate::EmailRow {
+                id,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let entries = std::rc::Rc::new(slint::VecModel::from(
+            (1..=60).map(entry).collect::<Vec<_>>(),
+        ));
+        app.set_emails(slint::ModelRc::new(slint::VecModel::from(
+            (1..=60).map(|id| entry(id).email).collect::<Vec<_>>(),
+        )));
+        app.set_mail_list_entries(entries.clone().into());
+        let ui = app.global::<crate::TabsUi>();
+        ui.set_list_restore_view(
+            format!(
+                "{}\n{}\n{}",
+                app.get_selected_scope(),
+                app.get_search_query(),
+                app.get_search_filter()
+            )
+            .into(),
+        );
+        ui.set_list_restore(900.0);
+        ui.set_list_restore_request(ui.get_list_restore_request() + 1);
+        let began = Instant::now();
+        while (ui.get_list_offset() - 900.0).abs() > 1.0
+            && began.elapsed() < Duration::from_secs(20)
+        {
+            draw(&app, &window);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        ui.set_list_restore(-1.0);
+        draw(&app, &window);
+        let left = ui.get_list_offset();
+        assert!((left - 900.0).abs() < 2.0, "the list is at {left}");
+        let height = ui.get_list_content_height() / 60.0;
+
+        app.hide().unwrap();
+        entries.insert(0, entry(61));
+        super::release_hidden(&app);
+        assert!(app.get_view_released());
+        let moved = ui.get_list_offset() - left;
+        assert!((moved - height).abs() < 2.0, "{moved} for {height}");
+        let whole = ui.get_list_content_height();
+        assert!((whole - 61.0 * height).abs() < 2.0, "{whole} for {height}");
+    }
+
+    /// The mail view takes the keys when it comes back, but not from
+    /// something outside it, such as a tab.
+    #[test]
+    fn the_keys_stay_outside_the_mail_view_that_comes_back() {
+        use i_slint_core::{input::FocusReason, window::WindowInner};
+        use slint::ComponentHandle;
+        let (app, _window) = mail_window();
+        let inner = WindowInner::from_pub(app.window());
+        let focused = || inner.focus_item.borrow().upgrade();
+        assert!(focused().is_some());
+
+        app.invoke_release_view();
+        super::instantiate(&app);
+        assert!(focused().is_none(), "the keys were in the mail view");
+        // All that can have the keys now is outside it.
+        inner.focus_next_item();
+        let outside = focused().expect("something outside the mail view");
+        super::restore_view(&app);
+        assert!(!app.get_view_released());
+        assert!(focused() == Some(outside.clone()));
+
+        // Keys that were in the view are in it again.
+        inner.set_focus_item(&outside, false, FocusReason::Programmatic);
+        app.invoke_release_view();
+        super::instantiate(&app);
+        super::restore_view(&app);
+        assert!(focused().is_some_and(|item| item != outside));
     }
 }

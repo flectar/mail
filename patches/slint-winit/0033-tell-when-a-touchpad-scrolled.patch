@@ -1,0 +1,143 @@
+diff --git a/crates/i-slint-backend-winit/lib.rs b/crates/i-slint-backend-winit/lib.rs
+index 0499fa0de..393182483 100644
+--- a/crates/i-slint-backend-winit/lib.rs
++++ b/crates/i-slint-backend-winit/lib.rs
+@@ -48,6 +48,7 @@ mod macos_click;
+ #[cfg(target_os = "macos")]
+ mod macos_ime;
+ mod surrounding_deletion;
++mod swipe_clock;
+ mod touch_finger_id;
+ #[cfg(any(target_os = "windows", xdg_desktop_settings))]
+ mod wheel_step;
+diff --git a/crates/i-slint-backend-winit/swipe_clock.rs b/crates/i-slint-backend-winit/swipe_clock.rs
+new file mode 100644
+index 000000000..28c4c9a07
+--- /dev/null
++++ b/crates/i-slint-backend-winit/swipe_clock.rs
+@@ -0,0 +1,21 @@
++// Copyright © SixtyFPS GmbH <info@slint.dev>
++// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
++
++use core::cell::Cell;
++use core::time::Duration;
++
++use i_slint_core::animations::Instant;
++
++/// Tells when a swipe on a touchpad moved, on the clock of the animations. The compositor's times
++/// have a start of their own.
++#[derive(Default)]
++pub struct SwipeClock(Cell<Option<(Duration, Instant)>>);
++
++impl SwipeClock {
++    /// `time` is the compositor's, and `now` is when the event got here.
++    pub fn at(&self, time: Duration, starts: bool, now: Instant) -> Instant {
++        let (start, tick) = self.0.get().filter(|_| !starts).unwrap_or((time, now));
++        self.0.set(Some((start, tick)));
++        tick + time.saturating_sub(start)
++    }
++}
+diff --git a/crates/i-slint-backend-winit/wheel_step.rs b/crates/i-slint-backend-winit/wheel_step.rs
+index fc1dbaa7e..bab322de4 100644
+--- a/crates/i-slint-backend-winit/wheel_step.rs
++++ b/crates/i-slint-backend-winit/wheel_step.rs
+@@ -45,4 +45,18 @@ impl WheelStep {
+             _ => 2.5,
+         }
+     }
++
++    /// How the content glides on after a swipe on a touchpad. The one of KDE's apps goes by the
++    /// speed of the fingers, whatever the number of lines.
++    #[cfg_attr(target_os = "windows", allow(dead_code))]
++    pub fn touchpad_glide(self, kde: bool) -> i_slint_core::input::SwipeGlide {
++        use i_slint_core::input::SwipeGlide;
++        if kde {
++            SwipeGlide::Kirigami {
++                scale: self.touchpad_scale(kde),
++            }
++        } else {
++            SwipeGlide::Gtk
++        }
++    }
+ }
+diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
+index 3cb44c99a..fa46124a5 100644
+--- a/crates/i-slint-backend-winit/winitwindowadapter.rs
++++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
+@@ -768,6 +768,7 @@ pub struct WinitWindowAdapter {
+     #[cfg(target_os = "macos")]
+     control_click: crate::macos_click::ControlClick,
+     current_resize_direction: Cell<Option<ResizeDirection>>,
++    swipe_clock: crate::swipe_clock::SwipeClock,
+     /// Allocates small i32 finger ids for winit's per-device u64 touch ids.
+     touch_finger_ids: RefCell<crate::touch_finger_id::TouchFingerIdAllocator>,
+ }
+@@ -834,6 +835,7 @@ impl WinitWindowAdapter {
+             #[cfg(target_os = "macos")]
+             control_click: Default::default(),
+             current_resize_direction: Default::default(),
++            swipe_clock: Default::default(),
+             touch_finger_ids: Default::default(),
+         });
+ 
+@@ -2043,7 +2045,7 @@ impl WinitWindowAdapter {
+                     self.dispatch_internal_event(BackendMouseEvent::Exit);
+                 }
+             }
+-            WinitWindowEvent::MouseWheel { delta, phase, .. } => {
++            WinitWindowEvent::MouseWheel { delta, phase, time, .. } => {
+                 let (delta_x, delta_y) = match delta {
+                     winit::event::MouseScrollDelta::LineDelta(lx, ly) => {
+                         self.wheel_distance(*lx, *ly)
+@@ -2051,21 +2053,33 @@ impl WinitWindowAdapter {
+                     winit::event::MouseScrollDelta::PixelDelta(d) => {
+                         let d: winit::dpi::LogicalPosition<f32> =
+                             d.to_logical(runtime_window.scale_factor() as f64);
+-                        // A touchpad under Wayland. On X11 it arrives in parts of a step.
++                        // A touchpad under Wayland, whose events come with their time. Those of a
++                        // wheel that reports parts of a step don't. On X11 both arrive as lines.
+                         #[cfg(xdg_desktop_settings)]
+-                        let scale = self.shared_backend_data.desktop_settings.touchpad_scale();
++                        let scale = if time.is_some() {
++                            let settings = &self.shared_backend_data.desktop_settings;
++                            runtime_window.set_swipe_glide(settings.touchpad_glide());
++                            settings.touchpad_scale()
++                        } else {
++                            1.
++                        };
+                         #[cfg(not(xdg_desktop_settings))]
+                         let scale = 1.;
+                         (d.x * scale, d.y * scale)
+                     }
+                 };
+                 let phase = winit_touch_phase(*phase);
++                runtime_window.set_scroll_time(time.map(|time| {
++                    let starts = phase == corelib::input::TouchPhase::Started;
++                    self.swipe_clock.at(time, starts, corelib::animations::current_tick())
++                }));
+                 self.dispatch_internal_event(BackendMouseEvent::Wheel {
+                     position: self.cursor_pos.get(),
+                     delta_x,
+                     delta_y,
+                     phase,
+                 });
++                runtime_window.set_scroll_time(None);
+             }
+             WinitWindowEvent::MouseInput { state, button, .. } => {
+                 let button = match button {
+diff --git a/crates/i-slint-backend-winit/xdg_desktop_settings.rs b/crates/i-slint-backend-winit/xdg_desktop_settings.rs
+index 67beac342..f5feb4cda 100644
+--- a/crates/i-slint-backend-winit/xdg_desktop_settings.rs
++++ b/crates/i-slint-backend-winit/xdg_desktop_settings.rs
+@@ -67,6 +67,11 @@ impl DesktopSettings {
+         self.wheel_step.get().touchpad_scale(self.kde)
+     }
+ 
++    /// How the content glides on after a swipe on a touchpad.
++    pub(crate) fn touchpad_glide(&self) -> i_slint_core::input::SwipeGlide {
++        self.wheel_step.get().touchpad_glide(self.kde)
++    }
++
+     /// Whether the first windows must still wait for the appearance query.
+     pub(crate) fn is_appearance_pending(&self) -> bool {
+         self.appearance_pending.get()

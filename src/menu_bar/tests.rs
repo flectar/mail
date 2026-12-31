@@ -69,6 +69,32 @@ fn every_item_has_one_command_and_every_menu_closes() {
     }
 }
 
+/// Settings that open from the menu while the window is closed have it for
+/// themselves, and the next opening tells what is new.
+#[test]
+fn what_is_new_leaves_the_window_to_settings() {
+    let (inbox, menus, _front) = open_app();
+    let app = &inbox.app;
+    for id in ["settings", "shortcuts"] {
+        let file = inbox._dir.path().join(format!("{id}.json"));
+        crate::whats_new::install_as(app, "99.0.0", file.clone(), false);
+        app.hide().unwrap();
+        crate::whats_new::store_opened(app, true);
+        (menus.command(None, id).unwrap().run)();
+        assert!(app.window().is_visible());
+        crate::whats_new::try_in(app, true);
+        assert!(!app.global::<WhatsNew>().get_open(), "{id}");
+        assert!(!file.exists(), "{id}");
+        app.invoke_close_settings();
+        app.hide().unwrap();
+        window_controller::activate(app, None);
+        crate::whats_new::try_in(app, true);
+        assert!(app.global::<WhatsNew>().get_open(), "after {id}");
+        app.global::<WhatsNew>().set_open(false);
+    }
+    app.hide().unwrap();
+}
+
 #[test]
 fn a_key_is_one_items() {
     let inbox = inbox();
@@ -98,6 +124,8 @@ fn a_key_is_one_items() {
     assert_eq!(holder(true, true, "Control u"), Some("format:underline"));
     assert_eq!(holder(false, true, "Control k"), Some("search"));
     assert_eq!(holder(true, true, "Control k"), Some("format:link"));
+    assert_eq!(holder(true, true, "Control 8"), None);
+    assert_eq!(holder(true, true, "Control Shift 8"), Some("format:bullet"));
 
     // Without tabs their key closes the window, as in Safari with one tab.
     assert_eq!(holder(false, true, "Control w"), Some("close-tab"));
@@ -162,6 +190,45 @@ fn named_keys_have_the_text_of_the_side_they_go_to() {
     // A menu item has Slint's own codes for the two delete keys.
     assert_eq!(item_key("\u{8}"), "\u{8}");
     assert_eq!(shown_key("\u{7f}"), "\u{7f}");
+}
+
+/// A key does nothing to the open message while a folder has the ring, and a
+/// click in the menu still does (#1902).
+#[test]
+fn keys_leave_mail_alone_while_the_folders_have_the_keyboard() {
+    let (inbox, menus, front) = open_app();
+    let app = &inbox.app;
+    app.set_has_selected(true);
+    let commands = app.global::<MenuCommands>();
+    let left_alone = |id| folders_have_keys(&front, id);
+    assert!(!left_alone("trash"));
+    commands.set_folders_have_keys(true);
+    for id in [
+        "trash",
+        "archive",
+        "spam",
+        "toggle-read",
+        "move-to",
+        "reply",
+        "select-all",
+    ] {
+        assert!(left_alone(id), "{id}");
+        assert!(menus.command(Some(&front), id).is_some(), "{id}");
+    }
+    for id in [
+        "compose",
+        "search",
+        "check-all-mail",
+        "next-tab",
+        "undo",
+        "sidebar",
+        "quit",
+    ] {
+        assert!(!left_alone(id), "{id}");
+    }
+    // Another view has no such folders.
+    app.set_active_view("calendar".into());
+    assert!(!left_alone("trash"));
 }
 
 #[test]
@@ -252,6 +319,28 @@ fn reply_to_list_names_the_address() {
     assert!(shown.ends_with("…@lists.example"), "{shown}");
     app.global::<ReaderUi>().set_selected_is_draft(true);
     assert_eq!(title(), None);
+}
+
+/// Continue editing opens the draft that is open, or one beside the message
+/// that is.
+#[test]
+fn continue_editing_needs_a_draft_in_the_conversation() {
+    let (inbox, menus, front) = open_app();
+    let app = &inbox.app;
+    app.set_has_selected(true);
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let list = Rc::clone(&asked);
+    app.on_compose_message_action(move |action| list.borrow_mut().push(action.to_string()));
+    let command = || menus.command(Some(&front), "edit-draft");
+    let reader = app.global::<ReaderUi>();
+    assert!(command().is_none());
+    reader.set_draft_beside(true);
+    (command().unwrap().run)();
+    assert!(menus.command(Some(&front), "reply").is_some());
+    reader.set_draft_beside(false);
+    reader.set_selected_is_draft(true);
+    (command().unwrap().run)();
+    assert_eq!(*asked.borrow(), ["edit_draft"; 2]);
 }
 
 /// Mail in a mailbox someone shares to be read keeps the commands that change

@@ -628,7 +628,7 @@ export component WindowTopBar inherits TabStripSurface {
     accessible-label: @tr("Flectar Mail");
 
     // The pill follows the leading window controls, and the tabs the pill.
-    private property <length> pill-x: max(8px, WindowChrome.leading-width);
+    private property <length> pill-x: max(TabStripMetrics.profile-inset, WindowChrome.leading-width);
     // The first tab stands 8px from the pill, about the pill's own inset from
     // the bar's edges; its foot curves out below the pill's end. Beside a
     // sidebar that reaches the window's top it stands as far from that. Tabs

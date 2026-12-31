@@ -639,11 +639,11 @@ impl Core {
     }
 
     /// The titles of the other events between `start` and `end` that keep
-    /// whoever is invited busy: not cancelled or declined, and all-day only
-    /// when the event is. An invitation in `account_id`, a JMAP shared
-    /// mailbox, is to its owner, whose events are those there, and one they
-    /// keep private has no title. Any other invitation is to the user, whose
-    /// events are in all accounts but those.
+    /// whoever is invited busy: not cancelled or declined, nor one that takes
+    /// no time of theirs, and all-day only when the event is. An invitation in
+    /// `account_id`, a JMAP shared mailbox, is to its owner, whose events are
+    /// those there, and one they keep private has no title. Any other
+    /// invitation is to the user, whose events are in all accounts but those.
     async fn conflicts(
         &self,
         account_id: i64,
@@ -684,11 +684,33 @@ impl Core {
                 && !same_meeting.contains(&other.id)
                 && let Some(title) = title
                 && !titles.contains(&title)
+                && !self.takes_no_time(other.id, other.recurrence_id).await?
             {
                 titles.push(title);
             }
         }
         titles.truncate(MAX_CONFLICTS);
         Ok(titles)
+    }
+
+    /// Whether the copy of the event, or of its occurrence `occurrence`, says
+    /// that whoever has it is free meanwhile.
+    async fn takes_no_time(&self, event_id: i64, occurrence: Option<i64>) -> Result<bool> {
+        let raw = self
+            .calendar_db
+            .read(move |conn| repo::calendar::ical_raw(conn, event_id))
+            .await?;
+        let vevents = raw.as_deref().map(calendar::parse_ics).unwrap_or_default();
+        let changed = occurrence
+            .and_then(|original| vevents.iter().find(|vevent| vevent.is_occurrence(original)));
+        let series = || {
+            vevents
+                .iter()
+                .find(|vevent| vevent.recurrence_id_ms.is_none())
+        };
+        Ok(changed
+            .or_else(series)
+            .or(vevents.first())
+            .is_some_and(|vevent| vevent.transparent))
     }
 }
