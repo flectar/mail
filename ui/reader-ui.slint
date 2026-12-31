@@ -57,6 +57,7 @@ export global ReaderUi {
     in-out property <bool> rendering_info_open: false;
     in-out property <float> email-content-aspect: 900 / 520;
     in-out property <length> email-scroll-y: 0px;
+    in-out property <length> email-scroll-carried: 0px;
     // The email's viewport, which the window showing the reader passes on
     // from the pane it shows.
     in-out property <length> email-viewport-width: 0px;
@@ -127,6 +128,7 @@ export component BoundReadingPane inherits MailReadingPane {
     rendering_info_open <=> ReaderUi.rendering_info_open;
     email-content-aspect <=> ReaderUi.email-content-aspect;
     email-scroll-y <=> ReaderUi.email-scroll-y;
+    email-scroll-carried <=> ReaderUi.email-scroll-carried;
     copy_email_status(status) => { ReaderUi.copy_email_status(status); }
     email-pointer-event(x, y, kind, control, shift, alt, meta) => {
         ReaderUi.email-pointer-event(x, y, kind, control, shift, alt, meta);

@@ -1381,6 +1381,9 @@ export component MailReadingPane inherits FocusScope {
     in-out property <bool> rendering_info_open: false;
     in-out property <float> email-content-aspect: 900 / 520;
     in-out property <length> email-scroll-y: 0px;
+    // How much of its last change keeps what is read in place as pictures
+    // above it load. The pane takes it back to 0.
+    in-out property <length> email-scroll-carried: 0px;
     // The card position we last set or saw the user scroll to.
     private property <length> accordion-scroll-y: 0px;
     // The message scroll that the pane's own scroll stands for. The pane's
@@ -1860,6 +1863,14 @@ export component MailReadingPane inherits FocusScope {
         // when a page step lands on a fraction of a pixel.
         root.accordion-scroll-y = email-scroll.content-y;
     }
+    // Moves the card together with what is read on it. A scroll that is under
+    // way goes on from there, as Flickable's motions add to where the content
+    // is, and so does a finger on it.
+    function carry-card-scroll(by: length) {
+        heading-scroll.user-step = false;
+        email-scroll.content-y += by;
+        root.accordion-scroll-y = email-scroll.content-y;
+    }
     // A pane that takes the place of another one goes back to where that one
     // was, within the sender and toolbar or an earlier reply. It aims there
     // while the message loads, until the user scrolls. The body's offset is
@@ -1882,8 +1893,10 @@ export component MailReadingPane inherits FocusScope {
     function adjust-scroll-to-layout() {
         let y = root.scrolled-past-header < 0px && !root.returning ? root.accordion-scroll-y : root.aimed-scroll-y;
         let position = max(-root.email-scroll-range, y);
-        if root.follows-aimed-scroll || position != root.accordion-scroll-y {
+        if root.follows-aimed-scroll {
             root.set-card-scroll(position);
+        } else if position != root.accordion-scroll-y {
+            root.carry-card-scroll(position - root.accordion-scroll-y);
         }
         if root.follows-aimed-scroll {
             root.report-email-scroll();
@@ -1933,7 +1946,14 @@ export component MailReadingPane inherits FocusScope {
         root.show-message-header();
     }
     changed email-scroll-y => {
-        if root.email-scroll-y != root.applied-email-scroll-y {
+        let carried = root.email-scroll-carried;
+        root.email-scroll-carried = 0px;
+        let rest = root.email-scroll-y - root.applied-email-scroll-y - carried;
+        if carried != 0px && !root.follows-aimed-scroll && abs(rest / 1px) < 0.5 {
+            root.applied-email-scroll-y = root.email-scroll-y;
+            root.carry-card-scroll(carried);
+            root.sync-email-scroll();
+        } else if root.email-scroll-y != root.applied-email-scroll-y {
             root.applied-email-scroll-y = root.email-scroll-y;
             // The app moved it, for a find match, a link or the caret, and
             // asked to paint the part below the heading. A slid-away heading

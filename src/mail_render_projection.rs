@@ -775,6 +775,11 @@ fn publish_quote(host: &ReaderRef, renderer: &GpuEmailRenderer) {
 pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEmailRenderer>>) {
     let ui = host.ui();
     let renderer = renderer.borrow();
+    let moved = renderer.view_moved.take();
+    if moved != 0.0 {
+        ui.set_email_scroll_carried(ui.get_email_scroll_carried() - moved);
+        ui.set_email_scroll_y(ui.get_email_scroll_y() - moved);
+    }
     let reader = host.email();
     reader.set_zoom(renderer.zoom);
     reader.set_auto_fit(renderer.auto_fit);
