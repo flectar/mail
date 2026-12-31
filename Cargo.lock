@@ -2678,6 +2678,7 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "tracing-subscriber",
+ "unicode-bidi",
  "unicode-normalization",
  "unicode-script",
  "unicode-security",

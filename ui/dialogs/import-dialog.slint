@@ -1,7 +1,7 @@
 import { FormCard } from "../components/form-card.slint";
 import { ScrollView } from "../scroll-view.slint";
 import { Select } from "../components/select.slint";
-import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { Button } from "../components/button.slint";
 import { ButtonPair } from "../components/button-pair.slint";
 import { SelectionCheckBox } from "../components/controls.slint";
@@ -225,20 +225,20 @@ global ImportText {
         if code == "provider-sync-replaces-pop3" { return @tr("This account syncs with {} instead of downloading mail with POP3.", detail); }
         if code == "removes-server-mail" && detail == "untilDownloaded" { return @tr("Mail is removed from the server once it's on this device."); }
         if code == "removes-server-mail" && detail == "untilDeleted" { return @tr("Mail you delete here is removed from the server too."); }
-        if code == "removes-server-mail" { return @tr("Mail is removed from the server {} days after it's downloaded, or once deleted here.", detail == "sevenDays" ? 7 : detail == "fourteenDays" ? 14 : 30); }
+        if code == "removes-server-mail" { return @tr("Mail is removed from the server {} days after it's downloaded, or once deleted here.", Numbers.count(detail == "sevenDays" ? 7 : detail == "fourteenDays" ? 14 : 30)); }
         if code == "server-mail-rule-approximated" { return @tr("No choice here matches how long the account kept mail on the server, so the closest one is used."); }
         if code == "aliases-managed-by-provider" { return @tr("One other address is managed by Gmail and appears after you sign in." | "{n} other addresses are managed by Gmail and appear after you sign in." % count); }
         if code == "aliases-skipped" { return @tr("One sending address was not imported because it is invalid or uses another outgoing server." | "{n} sending addresses were not imported because they are invalid or use another outgoing server." % count); }
         if code == "reply-to-not-imported" { return @tr("Replies will come to this address, not to {}.", detail); }
         if code == "signature-file-not-imported" { return @tr("A signature stored in a file outside the profile was not imported."); }
-        if code == "signature-too-large" { return @tr("A signature larger than {} KiB was not imported.", detail); }
+        if code == "signature-too-large" { return @tr("A signature larger than {} KiB was not imported.", Numbers.digits(detail)); }
         return code;
     }
 
     public pure function error(code: string, detail: string) -> string {
-        if code == "too-many-files" { return @tr("Add at most {} files at a time.", detail); }
+        if code == "too-many-files" { return @tr("Add at most {} files at a time.", Numbers.digits(detail)); }
         if code == "unreadable" { return @tr("The file could not be read: {}", detail); }
-        if code == "too-large" { return @tr("This file is larger than {} MB.", detail); }
+        if code == "too-large" { return @tr("This file is larger than {} MB.", Numbers.digits(detail)); }
         if code == "unknown-format" { return @tr("This is not a supported settings export or mail file. Choose a .k9s file, a Thunderbird profile export or prefs.js, a Flectar Mail backup, or mail saved as .mbox, .eml or .msg files."); }
         if code == "malformed" { return @tr("The file is damaged: {}", detail); }
         if code == "unsupported-version" { return @tr("This settings format (version {}) is not supported.", detail); }
@@ -290,7 +290,7 @@ component FindingLine inherits HorizontalLayout {
     }
     Text {
         horizontal-stretch: 1;
-        text: ImportText.finding(root.finding.code, root.finding.detail, root.finding.count);
+        text: ImportText.finding(root.finding.code, UiDirection.address-label(root.finding.detail), root.finding.count);
         color: root.finding.blocking ? AppTheme.destructive-text : AppTheme.secondary;
         font-size: TypeScale.caption;
         wrap: word-wrap;
@@ -417,13 +417,13 @@ component MailRow inherits Rectangle {
     }
 }
 
-// What a step lists. On phones, where the import is a page, it reaches the
-// screen's sides, so that a finger beside the rows scrolls them too. On a page
-// too low for a few rows the card scrolls with all of them in it.
+// What a step lists. It reaches the page's sides, so that a finger beside the
+// rows scrolls them too and the bar stands clear of them. On a page too low for
+// a few rows the card scrolls with all of them in it.
 component StepScroll inherits Rectangle {
     in property <bool> compact;
     // The page's margin.
-    private property <length> beside: root.compact ? 22px : 0px;
+    private property <length> beside: 22px;
     vertical-stretch: 1;
     min-height: min(144px, rows.preferred-height);
     preferred-height: rows.preferred-height;
@@ -744,7 +744,7 @@ export component ImportDialog inherits Rectangle {
                                 spacing: 8px;
                                 SelectionCheckBox {
                                     checked: item.selected;
-                                    accessible-label: @tr("Send automatic copies from {}", item.email);
+                                    accessible-label: @tr("Send automatic copies from {}", UiDirection.address-label(item.email));
                                     toggled(checked) => { item.selected = checked; }
                                 }
                                 VerticalLayout {
@@ -752,7 +752,7 @@ export component ImportDialog inherits Rectangle {
                                     horizontal-stretch: 1;
                                     alignment: start;
                                     Text {
-                                        text: item.email;
+                                        text: UiDirection.address-label(item.email);
                                         color: AppTheme.title;
                                         font-size: TypeScale.body;
                                         font-weight: 600;
@@ -762,19 +762,19 @@ export component ImportDialog inherits Rectangle {
                                         spacing: 4px;
                                         Text {
                                             text: group.sender == "" ? @tr("Copies of every message")
-                                                : @tr("Copies when sending from {}", group.sender);
+                                                : @tr("Copies when sending from {}", UiDirection.address-label(group.sender));
                                             color: AppTheme.secondary;
                                             font-size: TypeScale.secondary;
                                             wrap: word-wrap;
                                         }
                                         if group.cc != "" : Text {
-                                            text: @tr("Cc: {}", group.cc);
+                                            text: @tr("Cc: {}", UiDirection.address-label(group.cc));
                                             color: AppTheme.body;
                                             font-size: TypeScale.body;
                                             wrap: word-wrap;
                                         }
                                         if group.bcc != "" : Text {
-                                            text: @tr("Bcc: {}", group.bcc);
+                                            text: @tr("Bcc: {}", UiDirection.address-label(group.bcc));
                                             color: AppTheme.body;
                                             font-size: TypeScale.body;
                                             wrap: word-wrap;
@@ -784,9 +784,11 @@ export component ImportDialog inherits Rectangle {
                             }
                         }
                         for sender in AccountImport.sender-choices : sender-row := Rectangle {
+                            private property <string> email: UiDirection.address-label(sender.email);
+                            private property <string> account: UiDirection.address-label(sender.account);
                             private property <string> display-name: sender.name != "" ? @tr("Display name: {}", sender.name) : "";
-                            private property <string> replies: sender.reply-to != "" ? @tr("Replies go to {}", sender.reply-to) : "";
-                            private property <string> fallback: sender.is-default ? @tr("Otherwise mail is sent from {}", sender.account) : "";
+                            private property <string> replies: sender.reply-to != "" ? @tr("Replies go to {}", UiDirection.address-label(sender.reply-to)) : "";
+                            private property <string> fallback: sender.is-default ? @tr("Otherwise mail is sent from {}", self.account) : "";
                             border-radius: LayoutMetrics.corner-radius;
                             border-width: 1px;
                             border-color: sender.selected ? AppTheme.accent : AppTheme.border-subtle;
@@ -797,8 +799,8 @@ export component ImportDialog inherits Rectangle {
                                 SelectionCheckBox {
                                     checked: sender.selected;
                                     accessible-label: sender.is-default
-                                        ? @tr("Use {0} as the default sender for {1}", sender.email, sender.account)
-                                        : @tr("Import {0} as a sender for {1}", sender.email, sender.account);
+                                        ? @tr("Use {0} as the default sender for {1}", sender-row.email, sender-row.account)
+                                        : @tr("Import {0} as a sender for {1}", sender-row.email, sender-row.account);
                                     accessible-description: (sender.is-default ? sender-row.fallback + "\n" : "")
                                         + sender-row.display-name
                                         + (sender-row.replies != "" ? "\n" + sender-row.replies : "");
@@ -809,14 +811,14 @@ export component ImportDialog inherits Rectangle {
                                     horizontal-stretch: 1;
                                     alignment: start;
                                     Text {
-                                        text: sender.account;
+                                        text: sender-row.account;
                                         color: AppTheme.title;
                                         font-size: TypeScale.body;
                                         font-weight: 600;
                                         wrap: word-wrap;
                                     }
                                     Text {
-                                        text: sender.is-default ? @tr("Default sender: {}", sender.email) : @tr("Sender: {}", sender.email);
+                                        text: sender.is-default ? @tr("Default sender: {}", sender-row.email) : @tr("Sender: {}", sender-row.email);
                                         color: AppTheme.body;
                                         font-size: TypeScale.body;
                                         wrap: word-wrap;
@@ -848,7 +850,8 @@ export component ImportDialog inherits Rectangle {
                             font-size: TypeScale.secondary;
                             wrap: word-wrap;
                         }
-                        for signature in AccountImport.signature-choices : Rectangle {
+                        for signature in AccountImport.signature-choices : signature-row := Rectangle {
+                            private property <string> email: UiDirection.address-label(signature.email);
                             border-radius: LayoutMetrics.corner-radius;
                             border-width: 1px;
                             border-color: signature.selected ? AppTheme.accent : AppTheme.border-subtle;
@@ -860,9 +863,9 @@ export component ImportDialog inherits Rectangle {
                                     checked: signature.selected;
                                     enabled: !signature.truncated;
                                     accessible-label: signature.for-new-mail && signature.for-replies
-                                        ? @tr("Use {0} for all messages from {1}", signature.name, signature.email)
-                                        : signature.for-new-mail ? @tr("Use {0} for new messages from {1}", signature.name, signature.email)
-                                        : @tr("Use {0} for replies and forwards from {1}", signature.name, signature.email);
+                                        ? @tr("Use {0} for all messages from {1}", signature.name, signature-row.email)
+                                        : signature.for-new-mail ? @tr("Use {0} for new messages from {1}", signature.name, signature-row.email)
+                                        : @tr("Use {0} for replies and forwards from {1}", signature.name, signature-row.email);
                                     toggled(checked) => { signature.selected = checked; }
                                 }
                                 VerticalLayout {
@@ -870,7 +873,7 @@ export component ImportDialog inherits Rectangle {
                                     horizontal-stretch: 1;
                                     alignment: start;
                                     Text {
-                                        text: signature.email;
+                                        text: signature-row.email;
                                         color: AppTheme.title;
                                         font-size: TypeScale.body;
                                         font-weight: 600;
@@ -938,7 +941,7 @@ export component ImportDialog inherits Rectangle {
                                     height: 32px;
                                     checked: account.selected;
                                     enabled: account.status == "ready";
-                                    accessible-label: @tr("Import {}", account.email);
+                                    accessible-label: @tr("Import {}", UiDirection.address-label(account.email));
                                     accessible-description: account.display-name != "" ? @tr("Display name: {}", account.display-name) : "";
                                     toggled(checked) => { AccountImport.toggle(index, checked); }
                                 }
@@ -947,7 +950,7 @@ export component ImportDialog inherits Rectangle {
                                     horizontal-stretch: 1;
                                     alignment: start;
                                     Text {
-                                        text: account.email != "" ? account.email : account.label;
+                                        text: account.email != "" ? UiDirection.address-label(account.email) : account.label;
                                         color: account.status == "ready" ? AppTheme.title : AppTheme.secondary;
                                         font-size: TypeScale.body;
                                         font-weight: 600;
@@ -964,7 +967,7 @@ export component ImportDialog inherits Rectangle {
                                             : account.status == "unsupported" ? @tr("Cannot be imported")
                                             : account.sign-in == "google" ? @tr("Sign in with Google after import")
                                             : account.sign-in == "microsoft" ? @tr("Sign in with Microsoft after import")
-                                            : @tr("{} · enter your password after import", account.server);
+                                            : @tr("{} · enter your password after import", UiDirection.address-label(account.server));
                                         color: account.status == "unsupported" ? AppTheme.destructive-text : AppTheme.secondary;
                                         font-size: TypeScale.caption;
                                         wrap: word-wrap;
@@ -1119,7 +1122,7 @@ export component ImportDialog inherits Rectangle {
                             wrap: word-wrap;
                         }
                         for failure in AccountImport.failures : Text {
-                            text: @tr("{} could not be imported: {}", failure.email, failure.error);
+                            text: @tr("{} could not be imported: {}", UiDirection.address-label(failure.email), failure.error);
                             color: AppTheme.destructive-text;
                             font-size: TypeScale.secondary;
                             wrap: word-wrap;
@@ -1190,7 +1193,7 @@ export component ImportActivity inherits Rectangle {
     private property <bool> running: AccountImport.stage == "importing";
     private property <bool> shown: AccountImport.in-background && !AccountImport.open;
     private property <string> title: root.running
-        ? (AccountImport.mail-progress < 0 ? @tr("Importing accounts…") : @tr("Importing mail… {}%", Math.round(AccountImport.mail-progress * 100)))
+        ? (AccountImport.mail-progress < 0 ? @tr("Importing accounts…") : @tr("Importing mail… {}%", Numbers.count(Math.round(AccountImport.mail-progress * 100))))
         : AccountImport.stage == "error" ? ImportText.error-title(AccountImport.error-code)
         : AccountImport.mail-stopped ? @tr("Import stopped")
         : AccountImport.backup-report.restored ? @tr("Backup restored")

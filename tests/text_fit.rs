@@ -5,12 +5,15 @@
 // those base sizes, in English and every finished translation.
 // Each text element must get the size its own content needs, no clipping
 // container may cut it, and a button's label must stay inside the button. A
-// button on a page that scrolls up and down must not leave its sides.
+// button on a page that scrolls up and down must not leave its sides, and no
+// scroll bar may lie over a text.
 // A text of the app's own must show whole, not end in an ellipsis. Names,
 // subjects and addresses may.
 // Compared with the English layout at the fallback size, a text must not
 // spill out of a surface that held it or overlap its neighbors more, and an
 // input that keeps its width must still show its whole value.
+// From right to left each state has to be the mirror image of its English
+// layout.
 //
 // Build with SLINT_EMIT_DEBUG_INFO=1 to name the offending elements. Set
 // FLECTAR_TEXT_FIT_SNAPSHOTS to a directory to save a render of each state.
@@ -22,23 +25,24 @@ use flectar_mail::{
     CalendarSubscriptionRow, CalendarSubscriptions, CalendarTimedBlock, CalendarWeekDay,
     ComposerUi, ComposerWindow, ContactAccountRow, ContactNameForm, ContactRow, ContactSidebarRow,
     ContactSidebarRowKind, ContactSyncState, ContactValueRow, Diagnostics, EmailRow, FilesUi,
-    FindInText, ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportProfileRow, ListColumn,
-    ListColumnsUi, LocalMailUi, LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow,
-    MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MessageDetails, MessagePerson,
-    MotionSettings, NewsProblem, OperationRow, ProductNews, ProfileEditor, ProfileMemberRow,
-    ProfileMenu, QuickReply, ReaderUi, SidebarRow, SidebarRowKind, SidebarViewChoice,
-    SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi, TabsUi,
-    ThreadMessageRow, UnsavedChanges, UnsavedForm, WhatsNew,
+    FindInText, ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportMailRow,
+    ImportProfileRow, ListColumn, ListColumnsUi, LocalMailUi, LocalizedMessage, MailAttachment,
+    MailAttachments, MailLabelRow, MailListEntry, MailProfileRow, MailboxRole, MailboxRow,
+    MessageDetails, MessagePerson, MotionSettings, NewsProblem, OperationRow, ProductNews,
+    ProfileEditor, ProfileMemberRow, ProfileMenu, QuickReply, ReaderUi, SidebarRow, SidebarRowKind,
+    SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi,
+    TabsUi, ThreadMessageRow, UiDirection, UnsavedChanges, UnsavedForm, WhatsNew,
 };
+use flectar_mail_core::translate::right_to_left;
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
 };
 use i_slint_core::item_rendering::{PlainOrStyledText, RenderString, RenderText};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::items::{
-    AccessibleRole, BasicBorderRectangle, BorderRectangle, Clip, ComplexText, Flickable, Opacity,
-    Rectangle, SimpleText, StyledTextItem, TextHorizontalAlignment, TextInput, TextOverflow,
-    TextVerticalAlignment, TextWrap,
+    AccessibleRole, BasicBorderRectangle, BorderRectangle, Clip, ComplexText, Flickable, Layer,
+    Opacity, Rectangle, SimpleText, StyledTextItem, TextHorizontalAlignment, TextInput,
+    TextOverflow, TextVerticalAlignment, TextWrap,
 };
 use i_slint_core::layout::Orientation;
 use i_slint_core::lengths::{LogicalLength, LogicalPoint, LogicalRect, LogicalSize};
@@ -431,7 +435,10 @@ fn calendar_event(id: i32, title: &str, day_index: i32) -> CalendarEventRow {
         calendar: "Work".into(),
         location: "Conference room 2".into(),
         organizer: "Alex Morgan".into(),
-        description: "Review the open launch questions and agree on owners.".into(),
+        // Long enough for its details to scroll.
+        description: "Review the open launch questions and agree on owners. "
+            .repeat(12)
+            .into(),
         attendees: "Jamie Rivera, Priya Shah".into(),
         status: "confirmed".into(),
         ..Default::default()
@@ -906,7 +913,8 @@ fn apply_fixture(app: &AppWindow) {
     app.on_usable_contact_email(|email| flectar_mail_core::carddav::vcard::usable_email(&email));
     app.set_contact_company("Northwind".into());
     app.set_contact_job_title("Product lead".into());
-    app.set_contact_notes("Prefers morning meetings.".into());
+    // Longer than their field, which scrolls.
+    app.set_contact_notes("Prefers morning meetings.\n".repeat(20).into());
     app.set_contact_initials("JR".into());
     app.set_contact_interactions("12 messages".into());
     app.set_contact_last_interacted("2 days ago".into());
@@ -945,6 +953,7 @@ fn reset(app: &AppWindow) {
     app.global::<FindInText>().set_open(false);
     app.global::<FindInText>().set_replaced(0);
     app.global::<ReaderUi>().set_draft_beside(false);
+    app.global::<ReaderUi>().set_text_mode(false);
     app.global::<ReaderUi>()
         .set_thread_messages(model(thread_messages().into()));
     let reply = app.global::<QuickReply>();
@@ -1056,6 +1065,27 @@ fn open_import(app: &AppWindow, stage: &str) {
         error: "incomplete IMAP settings for broken@example.org".into(),
     }]));
     import.set_error_code("unknown-format".into());
+    // More folders than the step has room for.
+    import.set_has_mail(stage == "mail");
+    import.set_destinations(model(vec![
+        "On this device".into(),
+        "jamie.rivera@example.com".into(),
+    ]));
+    import.set_mail_rows(model(
+        iter::once(("Local Folders", "1.2 GB"))
+            .chain(iter::repeat_n(("Travel plans", "88.4 MB"), 20))
+            .enumerate()
+            .map(|(index, (name, size))| ImportMailRow {
+                is_store: index == 0,
+                name: name.into(),
+                size: size.into(),
+                selected: true,
+                ..Default::default()
+            })
+            .collect(),
+    ));
+    import.set_mail_selected_count(20);
+    import.set_mail_selected_size("1.2 GB".into());
     import.set_stage(stage.into());
     import.set_open(true);
 }
@@ -1247,11 +1277,15 @@ fn press_labelled(app: &AppWindow, label: &str) {
             {
                 return ControlFlow::Continue(());
             }
-            let text = item.accessible_string_property(AccessibleStringProperty::Label);
+            // From right to left marks keep a value apart from the words
+            // around it.
+            let text = item
+                .accessible_string_property(AccessibleStringProperty::Label)
+                .map(|text| text.replace(['\u{200f}', '\u{2068}', '\u{2069}'], ""));
             if text.as_deref() == Some(label) {
                 return ControlFlow::Break(item.clone());
             }
-            shown.extend(text.map(|text| text.to_string()));
+            shown.extend(text);
             ControlFlow::Continue(())
         })
     });
@@ -1353,14 +1387,16 @@ fn states() -> Vec<State> {
         state("mail attachments", |app| {
             app.global::<MailAttachments>().set_rows(model(
                 [
-                    ("Quarterly plan.pdf", "PDF · 2.4 MB"),
-                    ("Launch notes.docx", "Document · 88 KB"),
+                    ("Quarterly plan", ".pdf", "PDF · 2.4 MB"),
+                    ("Launch notes", ".docx", "Document · 88 KB"),
                 ]
                 .into_iter()
                 .enumerate()
-                .map(|(index, (name, detail))| MailAttachment {
+                .map(|(index, (stem, extension, detail))| MailAttachment {
                     id: index.to_string().into(),
-                    name: name.into(),
+                    name: format!("{stem}{extension}").into(),
+                    stem: stem.into(),
+                    extension: extension.into(),
                     detail: detail.into(),
                     previewable: index == 0,
                     ..Default::default()
@@ -1429,6 +1465,14 @@ fn states() -> Vec<State> {
             slint::platform::update_timers_and_animations();
             let label = translate("Message from {}").replace("{}", &translate("You"));
             press_labelled(app, &format!("{label}, Thanks, I added two questions."));
+        }),
+        // Longer than the pane, which scrolls.
+        state("message as plain text", |app| {
+            app.global::<TabsUi>().set_shown_conversation(true);
+            app.global::<TabsUi>().set_shown(1);
+            let reader = app.global::<ReaderUi>();
+            reader.set_selected_plain_text("See you on Friday.\n".repeat(80).into());
+            reader.set_text_mode(true);
         }),
         State {
             desktop_only: true,
@@ -1649,6 +1693,8 @@ fn states() -> Vec<State> {
                         id: "7".into(),
                         action: "rename".into(),
                         name: "Quarterly plan.pdf".into(),
+                        stem: "Quarterly plan".into(),
+                        extension: ".pdf".into(),
                         state: state.into(),
                         ..Default::default()
                     })
@@ -1720,6 +1766,7 @@ fn states() -> Vec<State> {
         }),
         state("import choose", |app| open_import(app, "choose")),
         state("import review", |app| open_import(app, "review")),
+        state("import mail", |app| open_import(app, "mail")),
         state("import done", |app| open_import(app, "done")),
         state("import error", |app| open_import(app, "error")),
         state("settings profile picker", |app| {
@@ -2006,6 +2053,14 @@ fn field_rect(item: &ItemRc) -> LogicalRect {
     rect
 }
 
+/// Whether this is what hides an element that isn't `visible`.
+fn hides(item: &ItemRc) -> bool {
+    item.downcast::<Clip>().is_some_and(|clip| {
+        let clip = clip.as_pin_ref();
+        clip.is_visibility_clip() && clip.clip()
+    })
+}
+
 /// Returns the area this item may paint in, or `None` when it is hidden.
 /// Clips outside the nearest scroll view only decide what is scrolled into
 /// view, so a whole page is checked at once.
@@ -2014,11 +2069,8 @@ fn paint_area(item: &ItemRc, window: LogicalRect) -> Option<LogicalRect> {
     let mut scrolled = false;
     let mut current = item.parent_item(ParentItemTraversalMode::StopAtPopups);
     while let Some(ancestor) = current {
-        if let Some(clip) = ancestor.downcast::<Clip>() {
-            let clip = clip.as_pin_ref();
-            if clip.is_visibility_clip() && clip.clip() {
-                return None;
-            }
+        if hides(&ancestor) {
+            return None;
         }
         if let Some(opacity) = ancestor.downcast::<Opacity>()
             && opacity.as_pin_ref().opacity() < 0.01
@@ -2177,6 +2229,7 @@ enum Problem {
     Hidden,
     Outside,
     Page,
+    Bar,
 }
 
 struct Finding {
@@ -2245,17 +2298,43 @@ struct Ink {
     text: String,
 }
 
+/// The outermost part around the item that counts from the left in every
+/// language, if it's in one.
+fn part_with_its_sides(item: &ItemRc) -> Option<ItemRc> {
+    let mut outermost = None;
+    let mut current = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+    while let Some(ancestor) = current {
+        current = ancestor.parent_item(ParentItemTraversalMode::StopAtPopups);
+        let keeps_sides = ancestor
+            .downcast::<Layer>()
+            .is_some_and(|layer| !layer.as_pin_ref().cache_rendering_hint());
+        if keeps_sides {
+            outermost = Some(ancestor);
+        }
+    }
+    outermost
+}
+
 /// The part of its box a text with this content size is drawn in.
-fn ink_rect(text: &TextItem, rect: LogicalRect, content: LogicalSize) -> LogicalRect {
+fn ink_rect(
+    item: &ItemRc,
+    text: &TextItem,
+    rect: LogicalRect,
+    content: LogicalSize,
+) -> LogicalRect {
     let size = LogicalSize::new(
         content.width.min(rect.width()),
         content.height.min(rect.height()),
     );
-    let x = match text.alignment.0 {
-        TextHorizontalAlignment::Center => (rect.width() - size.width) / 2.0,
-        TextHorizontalAlignment::Right | TextHorizontalAlignment::End => rect.width() - size.width,
+    let room = rect.width() - size.width;
+    let mut x = match text.alignment.0 {
+        TextHorizontalAlignment::Center => room / 2.0,
+        TextHorizontalAlignment::Right | TextHorizontalAlignment::End => room,
         _ => 0.0,
     };
+    if i_slint_core::mirroring::is_right_to_left() && part_with_its_sides(item).is_none() {
+        x = room - x;
+    }
     let y = match text.alignment.1 {
         TextVerticalAlignment::Center => (rect.height() - size.height) / 2.0,
         TextVerticalAlignment::Bottom => rect.height() - size.height,
@@ -2327,6 +2406,29 @@ fn beside_page(button: &ItemRc) -> f32 {
             return (sides.min_x() - bounds.min_x())
                 .max(bounds.max_x() - sides.max_x())
                 .max(0.0);
+        }
+        current = ancestor.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    0.0
+}
+
+/// How much of the text is under the bar of its scroll view, if that shows one.
+/// The bar comes right after the content, inside the clip that hides it. It is
+/// 14px wide and lies over the content, with its thumb in the middle.
+fn under_bar(item: &ItemRc, text: LogicalRect) -> f32 {
+    let mut current = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+    while let Some(ancestor) = current {
+        if ancestor.downcast::<Flickable>().is_some() {
+            return ancestor
+                .next_sibling()
+                .filter(|clip| !hides(clip))
+                .and_then(|clip| clip.first_child())
+                .map(|bar| window_rect(&bar))
+                .filter(|bar| (bar.width() - 14.0).abs() <= TOLERANCE)
+                .map_or(0.0, |bar| {
+                    let thumb = bar.inflate(-4.0, 0.0);
+                    (text.max_x().min(thumb.max_x()) - text.min_x().max(thumb.min_x())).max(0.0)
+                });
         }
         current = ancestor.parent_item(ParentItemTraversalMode::StopAtPopups);
     }
@@ -2523,7 +2625,7 @@ fn check(app: &AppWindow) -> (Vec<Finding>, Placements, Overlaps) {
                 },
             );
             let content = LogicalSize::new(width.preferred, vertical.preferred);
-            let ink = ink_rect(&text, rect, content);
+            let ink = ink_rect(item, &text, rect, content);
             // A label belongs inside its button at every size, the fallback included.
             if let Some(button) = button(item) {
                 let bounds = window_rect(&button);
@@ -2538,6 +2640,13 @@ fn check(app: &AppWindow) -> (Vec<Finding>, Placements, Overlaps) {
                 if beside > TOLERANCE {
                     report(Problem::Page, beside, 0.0);
                 }
+            }
+            // A longer text would fill its box from side to side.
+            let fills =
+                text.input || text.wrap != TextWrap::NoWrap || text.overflow == TextOverflow::Elide;
+            let covered = under_bar(item, if fills { rect } else { ink });
+            if covered > TOLERANCE {
+                report(Problem::Bar, covered, 0.0);
             }
             if let Some(ink) = ink.intersection(&clip_area(item, window)) {
                 inks.push(Ink {
@@ -2562,6 +2671,141 @@ fn check(app: &AppWindow) -> (Vec<Finding>, Placements, Overlaps) {
         });
     }
     (findings, placements, overlaps(&inks))
+}
+
+/// An element of the window or of an open popup.
+struct Place {
+    item: ItemRc,
+    rect: LogicalRect,
+    /// The part around it that counts from the left in every language, if it's
+    /// in one.
+    kept: Option<LogicalRect>,
+    text: Option<String>,
+}
+
+fn places(app: &AppWindow) -> Vec<Place> {
+    let rect = |item: &ItemRc| {
+        let geometry = item.geometry();
+        LogicalRect::new(item.map_to_native_window(geometry.origin), geometry.size)
+    };
+    let mut places = Vec::new();
+    for root in roots(app) {
+        root.visit_descendants(|item| {
+            places.push(Place {
+                item: item.clone(),
+                rect: rect(item),
+                kept: part_with_its_sides(item).map(|part| rect(&part)),
+                text: text_item(item).map(|text| text.text),
+            });
+            ControlFlow::<()>::Continue(())
+        });
+    }
+    places
+}
+
+fn set_direction(app: &AppWindow, right_to_left: bool) {
+    i_slint_core::mirroring::set_right_to_left(right_to_left);
+    app.global::<UiDirection>().set_right_to_left(right_to_left);
+}
+
+/// `text` with "right" for each "left" in it, and the other way around.
+fn other_side(text: &str) -> String {
+    let parts = text.split("left").map(|part| part.replace("right", "left"));
+    parts.collect::<Vec<_>>().join("right")
+}
+
+#[test]
+fn every_screen_mirrors_from_right_to_left() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let app = AppWindow::new().unwrap();
+    apply_fixture(&app);
+    app.show().unwrap();
+    let mut wrong: BTreeMap<(String, u32), (String, usize)> = BTreeMap::new();
+    for (window_name, width, height) in WINDOWS {
+        app.window()
+            .set_size(slint::PhysicalSize::new(width, height));
+        for state in states() {
+            if state.desktop_only && window_name == "phone"
+                || state.phone_only && window_name != "phone"
+            {
+                continue;
+            }
+            // The first time a dialog opens, the focus can end up elsewhere
+            // than the next times.
+            let [_, before, after] = [false, false, true].map(|right_to_left| {
+                set_direction(&app, right_to_left);
+                reset(&app);
+                slint::platform::update_timers_and_animations();
+                (state.setup)(&app);
+                settle(&app, &window, false);
+                let places = places(&app);
+                if let Some(label) = state.dismiss {
+                    press(&app, label);
+                }
+                places
+            });
+            let scenario = format!("{window_name}, {}", state.name);
+            if before.len() != after.len() {
+                let same = before.iter().zip(&after);
+                let same =
+                    same.take_while(|(before, after)| before.item.index() == after.item.index());
+                let first = same.count();
+                let [before, after] = [before, after].map(|places| {
+                    let Some(place) = places.get(first).or(places.last()) else {
+                        return "nothing".to_owned();
+                    };
+                    let (element, text) = (element_key(&place.item), &place.text);
+                    format!("{element:?} {text:?} at {:?}", place.rect)
+                });
+                panic!("{scenario} has other elements, first {after} in place of {before}");
+            }
+            for (before, after) in before.iter().zip(&after) {
+                // A label that names a side names the other one, which can take
+                // more lines or fewer.
+                let named = before.text.as_deref().map(other_side);
+                if named != before.text && named == after.text {
+                    continue;
+                }
+                let x = match (before.kept, after.kept) {
+                    (Some(part_before), Some(part)) => {
+                        part.min_x() + before.rect.min_x() - part_before.min_x()
+                    }
+                    _ => width as f32 - before.rect.max_x(),
+                };
+                let (item, before, text) = (&before.item, before.rect, &after.text);
+                let after = after.rect;
+                let expected = LogicalRect::new(LogicalPoint::new(x, before.min_y()), before.size);
+                let off = (after.min_x() - expected.min_x())
+                    .abs()
+                    .max((after.max_x() - expected.max_x()).abs())
+                    .max((after.min_y() - expected.min_y()).abs())
+                    .max((after.max_y() - expected.max_y()).abs());
+                if off > TOLERANCE {
+                    wrong
+                        .entry(element_key(item))
+                        .or_insert_with(|| {
+                            let text = text.as_deref().unwrap_or_default();
+                            (
+                                format!("{text:?} at {after:?}, not {expected:?} ({scenario})"),
+                                0,
+                            )
+                        })
+                        .1 += 1;
+                }
+            }
+        }
+    }
+    let lines: Vec<String> = wrong
+        .into_iter()
+        .map(|((element, _), (what, count))| format!("{element} {what}, {count} cases"))
+        .collect();
+    assert!(
+        lines.is_empty(),
+        "{} elements are not at their mirrored place:\n{}",
+        lines.len(),
+        lines.join("\n")
+    );
 }
 
 struct Occurrence {
@@ -2810,6 +3054,7 @@ fn check_fit(translations: &[Run]) {
         .collect();
     for (language, base, windows) in runs {
         slint::select_bundled_translation(language).unwrap();
+        set_direction(&app, right_to_left(language));
         let entries = load_entries(language);
         CATALOG.set(if language.is_empty() {
             BTreeMap::new()
@@ -2970,6 +3215,7 @@ fn check_fit(translations: &[Run]) {
                 }
                 Problem::Outside => format!("reaches {actual:.1}px outside its button"),
                 Problem::Page => format!("is on a button {actual:.1}px past the side of its page"),
+                Problem::Bar => format!("has a scroll bar over {actual:.1}px of it"),
             };
             let location = hints
                 .get(&(element.clone(), *index))

@@ -11,7 +11,7 @@ import { UnsavedChanges, UnsavedForm } from "../unsaved-changes.slint";
 import { FormFocus } from "../form-focus.slint";
 import { IconButton, LineEdit, TextEdit } from "controls.slint";
 import { InputShield } from "input-shield.slint";
-import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { PopupMenu } from "popup-menu.slint";
 import { FormTitle, Icons, PressSurface } from "../look.slint";
@@ -299,7 +299,7 @@ export component EmailTemplates inherits Rectangle {
                         height: max(20px, self.preferred-height);
                         text: template.shortcut == ""
                             ? (template.subject == "" ? @tr("No subject") : template.subject)
-                            : "/" + template.shortcut + (template.subject == "" ? "" : " · " + template.subject);
+                            : UiDirection.join("/" + template.shortcut, " · ", template.subject);
                         color: root.muted-color;
                         font-size: TypeScale.caption;
                         overflow: elide;

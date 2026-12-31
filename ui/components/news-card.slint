@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics, MotionSettings, SettingsMetrics, SidebarMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings, SettingsMetrics, SidebarMetrics, UiDirection } from "../design-system.slint";
 import { AppIcon } from "../app-icon.slint";
 import { NewsProblem, ProductNews } from "../product-news.slint";
 import { TypeScale } from "../typography.slint";
@@ -147,7 +147,7 @@ component NewsAddressField inherits Rectangle {
         model-titles: ProductNews.own-addresses;
         min-menu-width: root.width;
         activated(id, index) => {
-            root.text = ProductNews.own-addresses[index];
+            root.text = UiDirection.unmarked(ProductNews.own-addresses[index]);
             ProductNews.edited();
         }
     }
@@ -237,7 +237,7 @@ export component NewsCard inherits CardSurface {
     // from the card's own color where that is a solid one.
     private property <color> ground: SidebarMetrics.see-through ? AppTheme.accent-pale.with-alpha(0) : root.fill;
     private property <length> control-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
-    private property <string> typed: ProductNews.own-addresses.length > 0 ? ProductNews.own-addresses[0] : "";
+    private property <string> typed: ProductNews.own-addresses.length > 0 ? UiDirection.unmarked(ProductNews.own-addresses[0]) : "";
     private property <string> problem: ProductNews.problem == NewsProblem.address
         ? @tr("Enter an email address such as {}", "name@example.com")
         : ProductNews.problem == NewsProblem.unreachable
@@ -290,7 +290,7 @@ export component NewsCard inherits CardSurface {
         Rectangle { height: 4px; }
         Text {
             text: root.asked
-                ? @tr("A link is on its way to {}. Open it to start getting the news.", ProductNews.address)
+                ? @tr("A link is on its way to {}. Open it to start getting the news.", UiDirection.address-label(ProductNews.address))
                 : @tr("New features and releases. No account needed.");
             color: AppTheme.secondary;
             font-size: TypeScale.secondary;
@@ -403,7 +403,7 @@ export component NewsCard inherits CardSurface {
             spacing: 2px;
             NewsTitle { text: @tr("News in your inbox"); }
             Text {
-                text: @tr("It goes to {} once you've opened the link sent there.", ProductNews.address);
+                text: @tr("It goes to {} once you've opened the link sent there.", UiDirection.address-label(ProductNews.address));
                 color: AppTheme.secondary;
                 font-size: TypeScale.secondary;
                 wrap: word-wrap;

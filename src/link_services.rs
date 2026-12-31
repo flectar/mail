@@ -8,6 +8,7 @@ use crate::documents::DocumentFuture;
 use crate::mail::CoreMailSource;
 use crate::ui_message::{AppWindowMessages, UiMessage, translated};
 use crate::{AppWindow, InboxState, LinkServiceRow, LinkServices};
+use flectar_mail_core::display;
 use flectar_mail_core::links::{LinkService, LinkServiceKind};
 use flectar_mail_core::models::{Account, Provider};
 use slint::{ComponentHandle, ModelRc, VecModel};
@@ -362,7 +363,7 @@ fn rows(accounts: &[Account], services: &[LinkService]) -> Vec<LinkServiceRow> {
                 .unwrap_or_default(),
             account_id: i32::try_from(account.id).unwrap_or_default(),
             name: name.into(),
-            detail: account.email.as_str().into(),
+            detail: display::address(&account.email).as_ref().into(),
         })
     });
     let servers = services
@@ -377,7 +378,10 @@ fn rows(accounts: &[Account], services: &[LinkService]) -> Vec<LinkServiceRow> {
                 id: i32::try_from(service.id).unwrap_or_default(),
                 account_id: 0,
                 name: service.display_name.as_str().into(),
-                detail: format!("{} · {host}", service.login_name).into(),
+                detail: crate::direction::join(
+                    &[&service.login_name, &display::address(&host)],
+                    " · ",
+                ),
             }
         });
     own.chain(servers).collect()

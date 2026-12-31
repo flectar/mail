@@ -355,10 +355,7 @@ fn open_row(
     copy_appearance(&app, &window);
     crate::form_focus::connect(&window);
     #[cfg(system_symbols)]
-    {
-        crate::look::apple::show(&window);
-        crate::look::apple::serve(&window);
-    }
+    crate::look::apple::serve(&window);
     window
         .global::<Shortcuts>()
         .set_single_keys(app.global::<Shortcuts>().get_single_keys());
@@ -846,9 +843,12 @@ fn copy_appearance(app: &AppWindow, window: &ReaderWindow) {
     #[cfg(system_material)]
     crate::look::windows::settings::copy(app, window);
     #[cfg(appkit_look)]
-    crate::look::apple::settings::copy(window);
+    {
+        crate::look::apple::show(window);
+        crate::look::apple::settings::copy(window);
+    }
     #[cfg(target_os = "windows")]
-    crate::window_chrome::follow_theme(window.window());
+    crate::window_chrome::follow_app(window.window());
     window.set_theme(app.get_theme_mode());
     window.set_interface_text_size(app.get_interface_text_size());
     window.set_print_supported(app.get_print_supported());
@@ -892,12 +892,17 @@ pub(super) fn shortcuts_changed() {
 }
 
 /// The day or the date formats changed: the date and time fields of the
-/// windows follow, as the main window's do.
+/// windows follow, as the main window's do, and with new formats what they
+/// say about their messages.
 pub(super) fn date_fields_changed(today: chrono::NaiveDate, formats: bool) {
+    let Some(windows) = registry() else {
+        return;
+    };
     for reader in all() {
         crate::date_fields_ui::set_today(&reader.window, today);
         if formats {
             crate::date_fields_ui::formats_changed(&reader.window, &*crate::date_format::current());
+            render(&windows, &reader);
         }
     }
 }

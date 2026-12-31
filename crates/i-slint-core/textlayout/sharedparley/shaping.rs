@@ -135,6 +135,11 @@ impl LayoutWithoutLineBreaksBuilder {
             }
             if let Some(letter_spacing) = font_request.letter_spacing {
                 builder.push_default(parley::StyleProperty::LetterSpacing(letter_spacing.get()));
+                if letter_spacing != LogicalLength::zero() {
+                    for joined in joined_letters(text) {
+                        builder.push(parley::StyleProperty::LetterSpacing(0.), joined);
+                    }
+                }
             }
             builder.push_default(parley::StyleProperty::FontStyle(if font_request.italic {
                 parley::style::FontStyle::Italic
@@ -190,6 +195,13 @@ impl LayoutWithoutLineBreaksBuilder {
 
         LAYOUT_CONTEXT.with_borrow_mut(|layout_ctx| {
             let mut builder = self.ranged_builder(layout_ctx, font_context, text);
+            if let Some(right_to_left) = crate::translations::text_direction(text) {
+                builder.set_base_direction(if right_to_left {
+                    parley::BaseDirection::Rtl
+                } else {
+                    parley::BaseDirection::Ltr
+                });
+            }
 
             // filter empty ranges otherwise parley will panic on assert
             for span in formatting.into_iter().filter(|s| !s.range.is_empty()) {
@@ -288,6 +300,33 @@ impl LayoutWithoutLineBreaksBuilder {
     }
 }
 
+/// The parts of `text` in a script whose letters join. A text's letter spacing leaves them alone,
+/// as CSS Text asks and as parley does from 0.14 on. It would tear the letters apart.
+fn joined_letters(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    // The blocks of the scripts in CSS Text's list of cursive scripts
+    let joins = |character: &str| {
+        character.starts_with(|c| {
+            matches!(c,
+                '\u{600}'..='\u{77f}' // Arabic, Syriac
+                | '\u{7c0}'..='\u{7ff}' // N'Ko
+                | '\u{840}'..='\u{8ff}' // Mandaic, Syriac, Arabic
+                | '\u{1800}'..='\u{18af}' // Mongolian
+                | '\u{a840}'..='\u{a87f}' // Phags-pa
+                | '\u{fb50}'..='\u{fdff}' | '\u{fe70}'..='\u{fefe}' // Arabic
+                | '\u{10d00}'..='\u{10d3f}' // Hanifi Rohingya
+                | '\u{10ec0}'..='\u{10eff}' // Arabic
+                | '\u{11660}'..='\u{1167f}' // Mongolian
+            )
+        })
+    };
+    let mut characters = text.grapheme_indices(true);
+    core::iter::from_fn(move || {
+        let (start, _) = characters.find(|(_, character)| joins(character))?;
+        let next = characters.find(|(_, character)| !joins(character));
+        Some(start..next.map_or(text.len(), |(end, _)| end))
+    })
+}
+
 /// The line-height ratio, relative to the font size, that every shaped line gets.
 pub(super) fn line_height_ratio(
     font_ctx: &mut FontContext,
@@ -334,6 +373,8 @@ pub(super) fn create_text_paragraphs(
                 .filter_map(|(index, c)| c.is_control().then_some(index))
                 .collect();
 
+            let has_letters = text.contains(char::is_alphabetic);
+
             let layout = layout_builder.build(font_context, text, formatting, Some(link_color));
 
             TextParagraph {
@@ -343,6 +384,8 @@ pub(super) fn create_text_paragraphs(
                 links,
                 code_ranges,
                 control_characters,
+                has_letters,
+                goes_left: false,
             }
         };
 
@@ -467,4 +510,9 @@ pub(super) struct TextParagraph {
     pub(super) code_ranges: std::vec::Vec<Range<usize>>,
     /// Ascending byte offsets of the control characters in the paragraph's text.
     pub(super) control_characters: std::vec::Vec<usize>,
+    /// Whether the layout takes its direction from the text. It's from left to right otherwise.
+    pub(super) has_letters: bool,
+    /// Whether the text goes on at the left. For one without letters `layout` finds it out from
+    /// the paragraphs around it.
+    pub(super) goes_left: bool,
 }

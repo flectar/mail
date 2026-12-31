@@ -1,0 +1,93 @@
+diff --git a/crates/i-slint-core/textlayout/sharedparley/shaping.rs b/crates/i-slint-core/textlayout/sharedparley/shaping.rs
+index ce82ee4b..5c8cb1de 100644
+--- a/crates/i-slint-core/textlayout/sharedparley/shaping.rs
++++ b/crates/i-slint-core/textlayout/sharedparley/shaping.rs
+@@ -135,6 +135,11 @@ impl LayoutWithoutLineBreaksBuilder {
+             }
+             if let Some(letter_spacing) = font_request.letter_spacing {
+                 builder.push_default(parley::StyleProperty::LetterSpacing(letter_spacing.get()));
++                if letter_spacing != LogicalLength::zero() {
++                    for joined in joined_letters(text) {
++                        builder.push(parley::StyleProperty::LetterSpacing(0.), joined);
++                    }
++                }
+             }
+             builder.push_default(parley::StyleProperty::FontStyle(if font_request.italic {
+                 parley::style::FontStyle::Italic
+@@ -288,6 +293,33 @@ impl LayoutWithoutLineBreaksBuilder {
+     }
+ }
+ 
++/// The parts of `text` in a script whose letters join. A text's letter spacing leaves them alone,
++/// as CSS Text asks and as parley does from 0.14 on. It would tear the letters apart.
++fn joined_letters(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
++    // The blocks of the scripts in CSS Text's list of cursive scripts
++    let joins = |character: &str| {
++        character.starts_with(|c| {
++            matches!(c,
++                '\u{600}'..='\u{77f}' // Arabic, Syriac
++                | '\u{7c0}'..='\u{7ff}' // N'Ko
++                | '\u{840}'..='\u{8ff}' // Mandaic, Syriac, Arabic
++                | '\u{1800}'..='\u{18af}' // Mongolian
++                | '\u{a840}'..='\u{a87f}' // Phags-pa
++                | '\u{fb50}'..='\u{fdff}' | '\u{fe70}'..='\u{fefe}' // Arabic
++                | '\u{10d00}'..='\u{10d3f}' // Hanifi Rohingya
++                | '\u{10ec0}'..='\u{10eff}' // Arabic
++                | '\u{11660}'..='\u{1167f}' // Mongolian
++            )
++        })
++    };
++    let mut characters = text.grapheme_indices(true);
++    core::iter::from_fn(move || {
++        let (start, _) = characters.find(|(_, character)| joins(character))?;
++        let next = characters.find(|(_, character)| !joins(character));
++        Some(start..next.map_or(text.len(), |(end, _)| end))
++    })
++}
++
+ /// The line-height ratio, relative to the font size, that every shaped line gets.
+ pub(super) fn line_height_ratio(
+     font_ctx: &mut FontContext,
+diff --git a/crates/i-slint-core/textlayout/sharedparley/tests.rs b/crates/i-slint-core/textlayout/sharedparley/tests.rs
+index 35f7a467..b5e60fd0 100644
+--- a/crates/i-slint-core/textlayout/sharedparley/tests.rs
++++ b/crates/i-slint-core/textlayout/sharedparley/tests.rs
+@@ -469,6 +469,38 @@ fn the_cursor_of_an_empty_text_is_at_its_side() {
+     }
+ }
+ 
++#[test]
++fn letter_spacing_leaves_joined_letters_alone() {
++    let width = |text, letter_spacing| {
++        let font_request = FontRequest {
++            letter_spacing: Some(LogicalLength::new(letter_spacing)),
++            ..Default::default()
++        };
++        let builder = super::shaping::LayoutWithoutLineBreaksBuilder::new(
++            Some(font_request),
++            None,
++            TextWrap::NoWrap,
++            None,
++            ScaleFactor::new(1.0),
++        );
++        layout_text_with_builder(text, builder, LayoutOptions::default()).max_width.get()
++    };
++    for (text, gaps) in [
++        ("Ada", 3.),
++        ("\u{5d0}\u{5d1}\u{5d2}", 3.),
++        ("\u{645}\u{631}\u{62d}\u{628}\u{627}", 0.),
++        // Marks, a long joining line and the sign that keeps two letters apart are part of a word
++        ("\u{645}\u{640}\u{64a}\u{200c}\u{62e}\u{64e}\u{300}", 0.),
++        // The space between two words gets its share, and so do letters of another script
++        ("\u{643}\u{644} \u{627}\u{644} Ada", 5.),
++        // An emoji of several parts stays one character
++        ("\u{1f468}\u{200d}\u{1f469}", 1.),
++    ] {
++        let added = width(text, 2.) - width(text, 0.);
++        assert!((added - 2. * gaps).abs() < 0.01, "{text} got {added} wider");
++    }
++}
++
+ #[test]
+ fn test_paragraph_ranges() {
+     assert_eq!(paragraphs(""), [""]);

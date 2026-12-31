@@ -535,7 +535,7 @@ impl Controller {
             choices
                 .accounts
                 .iter()
-                .map(|account| SharedString::from(account.email.as_str())),
+                .map(|account| crate::direction::person_label(&account.email)),
         );
         // A new rule is for the first account, whose folders it can use.
         let account = match &rule {
@@ -681,7 +681,7 @@ impl Controller {
         ui.set_folders(ModelRc::new(VecModel::from(
             folders
                 .iter()
-                .map(|(_, place)| SharedString::from(place.as_str()))
+                .map(|(_, place)| crate::direction::path(place))
                 .collect::<Vec<_>>(),
         )));
         ui.set_labels(ModelRc::new(VecModel::from(

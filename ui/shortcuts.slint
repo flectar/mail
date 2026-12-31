@@ -1,4 +1,5 @@
 import { KeyboardKeys } from "components/kbd.slint";
+import { Numbers } from "numbers.slint";
 
 // One key that runs an action. `character` marks a key that types a
 // character, with no Control, Alt or Command, such as A or Shift+I: the
@@ -302,15 +303,15 @@ export global Shortcuts {
         if action == "send" { return @tr("Send"); }
         if action == "check-mail" { return @tr("Check for new mail"); }
         if action == "check-all-mail" { return @tr("Check every account for new mail"); }
-        if action == "label-1" { return @tr("Add or remove label {}", 1); }
-        if action == "label-2" { return @tr("Add or remove label {}", 2); }
-        if action == "label-3" { return @tr("Add or remove label {}", 3); }
-        if action == "label-4" { return @tr("Add or remove label {}", 4); }
-        if action == "label-5" { return @tr("Add or remove label {}", 5); }
-        if action == "label-6" { return @tr("Add or remove label {}", 6); }
-        if action == "label-7" { return @tr("Add or remove label {}", 7); }
-        if action == "label-8" { return @tr("Add or remove label {}", 8); }
-        if action == "label-9" { return @tr("Add or remove label {}", 9); }
+        if action == "label-1" { return @tr("Add or remove label {}", Numbers.count(1)); }
+        if action == "label-2" { return @tr("Add or remove label {}", Numbers.count(2)); }
+        if action == "label-3" { return @tr("Add or remove label {}", Numbers.count(3)); }
+        if action == "label-4" { return @tr("Add or remove label {}", Numbers.count(4)); }
+        if action == "label-5" { return @tr("Add or remove label {}", Numbers.count(5)); }
+        if action == "label-6" { return @tr("Add or remove label {}", Numbers.count(6)); }
+        if action == "label-7" { return @tr("Add or remove label {}", Numbers.count(7)); }
+        if action == "label-8" { return @tr("Add or remove label {}", Numbers.count(8)); }
+        if action == "label-9" { return @tr("Add or remove label {}", Numbers.count(9)); }
         if action == "labels-none" { return @tr("Remove all labels"); }
         if action == "previous-message" { return @tr("Previous message"); }
         if action == "next-message" { return @tr("Next message"); }

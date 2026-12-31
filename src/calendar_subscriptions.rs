@@ -90,7 +90,7 @@ pub(super) fn install(
             .ok()
             .and_then(|index| form.regions.get(index));
         if let (Some(app), Some(region)) = (weak.upgrade(), region)
-            && let Some(address) = holidays::address(region, language(&app))
+            && let Some(address) = holidays::address(region, crate::number_format::language())
         {
             let ui = app.global::<CalendarSubscriptions>();
             ui.set_address(address.into());
@@ -126,12 +126,6 @@ pub(super) fn install(
     });
 }
 
-/// The name of the catalog the app shows its texts from.
-fn language(app: &AppWindow) -> &'static str {
-    let mode = crate::ui_language::normalized_language_preference(&app.get_language_mode());
-    crate::ui_language::selected_language(mode)
-}
-
 /// Open the dialog, for the address in a link if there is one.
 fn ask(app: &AppWindow, form: &RefCell<Form>, linked: Option<String>) {
     clear(app);
@@ -139,7 +133,7 @@ fn ask(app: &AppWindow, form: &RefCell<Form>, linked: Option<String>) {
     ui.set_address(linked.as_deref().unwrap_or_default().into());
     let regions = if crate::platform::REACHES_GOOGLE {
         let system = crate::platform::system_language();
-        regions::named(language(app), system.as_deref())
+        regions::named(crate::number_format::language(), system.as_deref())
     } else {
         Vec::new()
     };

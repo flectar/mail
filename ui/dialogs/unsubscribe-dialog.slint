@@ -1,5 +1,5 @@
 import { VerticalBox, HorizontalBox } from "std-widgets.slint";
-import { AppTheme, DialogMetrics, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, DialogMetrics, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { Button } from "../components/button.slint";
 import { FormCard } from "../components/form-card.slint";
 import { InputShield } from "../components/input-shield.slint";
@@ -21,17 +21,17 @@ export component UnsubscribeDialog inherits Rectangle {
     private property <bool> working: Unsubscribe.stage == "working";
     private property <string> title: Unsubscribe.stage == "error" ? @tr("Could not unsubscribe")
         : Unsubscribe.stage == "done" && root.emailed ? @tr("Unsubscribe request sent")
-        : Unsubscribe.stage == "done" ? @tr("Unsubscribed from {}", Unsubscribe.sender)
-        : @tr("Unsubscribe from {}?", Unsubscribe.sender);
+        : Unsubscribe.stage == "done" ? @tr("Unsubscribed from {}", UiDirection.person-label(Unsubscribe.sender))
+        : @tr("Unsubscribe from {}?", UiDirection.person-label(Unsubscribe.sender));
     private property <string> description: Unsubscribe.stage == "error" ? Unsubscribe.error
         : Unsubscribe.stage == "website" && Unsubscribe.kind == "one-click"
-            ? @tr("{} did not take the request. You can unsubscribe on its website instead.", Unsubscribe.host)
+            ? @tr("{} did not take the request. You can unsubscribe on its website instead.", UiDirection.address-label(Unsubscribe.host))
         : Unsubscribe.stage == "done" && root.emailed
-            ? @tr("Your request went to {}. It can take a few days for the mail to stop.", Unsubscribe.to)
+            ? @tr("Your request went to {}. It can take a few days for the mail to stop.", UiDirection.address-label(Unsubscribe.to))
         : Unsubscribe.stage == "done" ? @tr("It can take a few days for the mail to stop.")
-        : Unsubscribe.kind == "one-click" ? @tr("Flectar Mail will ask {} to stop sending you this mail.", Unsubscribe.host)
+        : Unsubscribe.kind == "one-click" ? @tr("Flectar Mail will ask {} to stop sending you this mail.", UiDirection.address-label(Unsubscribe.host))
         : root.emailed ? @tr("Flectar Mail will send an email asking the list to unsubscribe you.")
-        : @tr("{} takes unsubscribe requests on its website.", Unsubscribe.host);
+        : @tr("{} takes unsubscribe requests on its website.", UiDirection.address-label(Unsubscribe.host));
     private property <string> detail: root.asking && Unsubscribe.kind == "website" ? @tr("The page opens in your browser.")
         : Unsubscribe.stage == "confirm" && root.emailed ? @tr("You can review the email before it goes.")
         : root.asking ? @tr("It can take a few days for the mail to stop.")
@@ -97,11 +97,11 @@ export component UnsubscribeDialog inherits Rectangle {
                 spacing-vertical: 4px;
                 Row {
                     Text { text: @tr("To"); color: AppTheme.muted; font-size: TypeScale.secondary; }
-                    Text { text: Unsubscribe.to; color: AppTheme.body; font-size: TypeScale.secondary; font-weight: 600; wrap: char-wrap; horizontal-stretch: 1; }
+                    Text { text: UiDirection.address-label(Unsubscribe.to); color: AppTheme.body; font-size: TypeScale.secondary; font-weight: 600; wrap: char-wrap; horizontal-stretch: 1; }
                 }
                 Row {
                     Text { text: @tr("From"); color: AppTheme.muted; font-size: TypeScale.secondary; }
-                    Text { text: Unsubscribe.from; color: AppTheme.body; font-size: TypeScale.secondary; font-weight: 600; wrap: char-wrap; horizontal-stretch: 1; }
+                    Text { text: UiDirection.address-label(Unsubscribe.from); color: AppTheme.body; font-size: TypeScale.secondary; font-weight: 600; wrap: char-wrap; horizontal-stretch: 1; }
                 }
             }
             if root.cleaning : Text {
