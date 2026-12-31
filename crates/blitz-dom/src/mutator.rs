@@ -1234,10 +1234,14 @@ impl<'doc> DocumentMutator<'doc> {
             .pending_images
             .insert(src_string.to_string(), vec![(target_id, ImageType::Image)]);
         let size_first = self.doc.decode_images_as_shown;
+        let mut request = self.doc.build_request(src);
+        if size_first {
+            crate::net::note_decoded_width(&mut request, 0);
+        }
 
         self.doc.net_provider.fetch(
             self.doc.id(),
-            self.doc.build_request(src),
+            request,
             ResourceHandler::boxed(
                 self.doc.tx.clone(),
                 self.doc.id(),
