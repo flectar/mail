@@ -1,5 +1,6 @@
 //! The buttons of a row stay inside their card or dialog on a phone, however
-//! large the text, and are tall enough for a finger.
+//! large the text, and are tall enough for a finger. One that comes later never
+//! takes a press meant for the one that was there.
 
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
@@ -7,11 +8,16 @@ use i_slint_core::items::AccessibleRole;
 use i_slint_core::lengths::{LogicalLength, LogicalRect};
 use i_slint_core::window::WindowInner;
 use slint::platform::{
-    Platform, WindowAdapter,
+    Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use slint::{ComponentHandle, Rgb8Pixel};
-use std::{ops::ControlFlow, rc::Rc};
+use slint::{ComponentHandle, LogicalPosition, Rgb8Pixel, SharedString};
+use std::{
+    cell::{Cell, RefCell},
+    ops::ControlFlow,
+    rc::Rc,
+    time::Duration,
+};
 
 macro_rules! look {
     // A `literal` would reach Slint's macro as a group, which it can't read.
@@ -62,12 +68,40 @@ look!(windows, "ui/looks/windows");
 /// The least a finger needs on a phone.
 const TOUCH_TARGET: f32 = 44.0;
 
+thread_local! {
+    static NOW: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
 struct Headless(Rc<MinimalSoftwareWindow>);
 
 impl Platform for Headless {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
         Ok(self.0.clone())
     }
+
+    fn duration_since_start(&self) -> Duration {
+        NOW.get()
+    }
+}
+
+fn headless() -> Rc<MinimalSoftwareWindow> {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    window
+}
+
+/// Lets time go by as the event loop does, a few milliseconds a turn.
+fn wait(milliseconds: u64) {
+    for _ in 0..milliseconds / 10 {
+        NOW.set(NOW.get() + Duration::from_millis(10));
+        slint::platform::update_timers_and_animations();
+    }
+}
+
+fn use_largest_text(ui: &impl ComponentHandle) {
+    WindowInner::from_pub(ui.window())
+        .context()
+        .set_platform_default_font_size(Some(LogicalLength::new(21.0)));
 }
 
 fn draw(window: &Rc<MinimalSoftwareWindow>, width: u32) {
@@ -96,6 +130,40 @@ fn button(ui: &impl ComponentHandle, label: &str) -> Option<ItemRc> {
     })
 }
 
+fn place(item: &ItemRc) -> LogicalRect {
+    let geometry = item.geometry();
+    LogicalRect::new(item.map_to_window(geometry.origin), geometry.size)
+}
+
+/// The middle of a button.
+fn middle(ui: &impl ComponentHandle, label: &str) -> LogicalPosition {
+    let button = button(ui, label).unwrap_or_else(|| panic!("{label} shows"));
+    let middle = place(&button).center();
+    LogicalPosition::new(middle.x, middle.y)
+}
+
+fn finger(ui: &impl ComponentHandle, position: LogicalPosition, down: bool) {
+    let button = PointerEventButton::Left;
+    ui.window().dispatch_event(if down {
+        WindowEvent::PointerPressed { position, button }
+    } else {
+        WindowEvent::PointerReleased { position, button }
+    });
+}
+
+fn tap(ui: &impl ComponentHandle, position: LogicalPosition) {
+    finger(ui, position, true);
+    finger(ui, position, false);
+}
+
+fn key(ui: &impl ComponentHandle, key: Key) {
+    let text = SharedString::from(key);
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
+}
+
 fn press(ui: &impl ComponentHandle, label: &str) {
     button(ui, label)
         .unwrap_or_else(|| panic!("{label} shows"))
@@ -111,9 +179,7 @@ fn misplaced(
     (width, side): (u32, f32),
     labels: &[&str],
 ) -> Vec<String> {
-    WindowInner::from_pub(ui.window())
-        .context()
-        .set_platform_default_font_size(Some(LogicalLength::new(21.0)));
+    use_largest_text(ui);
     draw(window, width);
     let mut wrong = Vec::new();
     let mut places: Vec<LogicalRect> = Vec::new();
@@ -122,8 +188,7 @@ fn misplaced(
             wrong.push(format!("{label}, {look}, is out of sight"));
             continue;
         };
-        let geometry = item.geometry();
-        let place = LogicalRect::new(item.map_to_window(geometry.origin), geometry.size);
+        let place = place(&item);
         if place.min_x() < side - 0.5
             || place.max_x() > width as f32 - side + 0.5
             || place.height() < TOUCH_TARGET
@@ -138,8 +203,7 @@ fn misplaced(
 
 #[test]
 fn rows_of_buttons_fit_a_phone_at_the_largest_text() {
-    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let window = headless();
     let mut wrong = Vec::new();
     macro_rules! check {
         ($look:ident) => {
@@ -189,4 +253,149 @@ fn rows_of_buttons_fit_a_phone_at_the_largest_text() {
     check!(windows);
     check!(flectar);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn stop_takes_no_press_meant_for_continue_in_background() {
+    let window = headless();
+    macro_rules! check {
+        ($look:ident) => {
+            for by_finger in [false, true] {
+                let look = stringify!($look);
+                let ui = $look::Phone::new().unwrap();
+                ui.show().unwrap();
+                let import = ui.global::<$look::AccountImport>();
+                let stopped = Rc::new(Cell::new(false));
+                import.on_stop({
+                    let stopped = stopped.clone();
+                    move || stopped.set(true)
+                });
+                import.set_open(true);
+                // Accounts are imported first, which can't be stopped.
+                import.set_mail_progress(-1.0);
+                import.set_stage("importing".into());
+                ui.set_page("import".into());
+                draw(&window, 390);
+                assert!(button(&ui, "Stop").is_none(), "{look}");
+                let at = middle(&ui, "Continue in background");
+                if by_finger {
+                    finger(&ui, at, true);
+                } else {
+                    key(&ui, Key::Tab);
+                }
+                import.set_mail_progress(0.4);
+                draw(&window, 390);
+                assert!(button(&ui, "Stop").is_some(), "{look}");
+                if by_finger {
+                    finger(&ui, at, false);
+                    draw(&window, 390);
+                    tap(&ui, at);
+                } else {
+                    wait(1000);
+                    draw(&window, 390);
+                    key(&ui, Key::Return);
+                    assert!(import.get_in_background(), "{look}, it kept the focus");
+                }
+                assert!(!stopped.get(), "{look}, by finger: {by_finger}");
+                ui.hide().unwrap();
+            }
+        };
+    }
+    check!(windows);
+    check!(flectar);
+}
+
+#[test]
+fn stop_held_as_the_import_ends_leaves_the_report() {
+    let window = headless();
+    macro_rules! check {
+        ($look:ident) => {
+            let look = stringify!($look);
+            let ui = $look::Phone::new().unwrap();
+            ui.show().unwrap();
+            let import = ui.global::<$look::AccountImport>();
+            import.on_back({
+                let ui = ui.as_weak();
+                move || {
+                    let ui = ui.unwrap();
+                    ui.global::<$look::AccountImport>()
+                        .set_stage("choose".into());
+                }
+            });
+            import.set_open(true);
+            import.set_mail_progress(0.9);
+            import.set_stage("importing".into());
+            ui.set_page("import".into());
+            draw(&window, 390);
+            wait(1000);
+            draw(&window, 390);
+            let at = middle(&ui, "Stop");
+            finger(&ui, at, true);
+            import.set_stage("done".into());
+            draw(&window, 390);
+            finger(&ui, at, false);
+            draw(&window, 390);
+            assert_eq!(import.get_stage(), "done", "{look}");
+            assert!(import.get_open(), "{look}");
+            assert!(button(&ui, "Close").is_some(), "{look}");
+            ui.hide().unwrap();
+        };
+    }
+    check!(windows);
+    check!(flectar);
+}
+
+#[test]
+fn a_double_tap_on_import_does_not_stop_it() {
+    let window = headless();
+    macro_rules! check {
+        ($look:ident) => {
+            let look = stringify!($look);
+            let ui = $look::Phone::new().unwrap();
+            ui.show().unwrap();
+            use_largest_text(&ui);
+            let import = ui.global::<$look::AccountImport>();
+            let events = Rc::new(RefCell::new(Vec::new()));
+            import.on_confirm({
+                let (events, ui) = (events.clone(), ui.as_weak());
+                move || {
+                    events.borrow_mut().push("import");
+                    let ui = ui.unwrap();
+                    let import = ui.global::<$look::AccountImport>();
+                    import.set_mail_progress(0.0);
+                    import.set_stage("importing".into());
+                }
+            });
+            import.on_stop({
+                let events = events.clone();
+                move || events.borrow_mut().push("stop")
+            });
+            import.set_open(true);
+            import.set_mail_selected_count(1);
+            import.set_stage("mail".into());
+            ui.set_page("import".into());
+            draw(&window, 390);
+            let at = middle(&ui, "Import");
+            tap(&ui, at);
+            draw(&window, 390);
+            let stop = place(&button(&ui, "Stop").unwrap());
+            assert!(
+                stop.contains(i_slint_core::lengths::LogicalPoint::new(at.x, at.y)),
+                "{look}, Stop is where Import was, {stop:?}"
+            );
+            for _ in 0..2 {
+                wait(200);
+                draw(&window, 390);
+                tap(&ui, at);
+            }
+            assert_eq!(*events.borrow(), ["import"], "{look}");
+            wait(200);
+            draw(&window, 390);
+            tap(&ui, at);
+            assert_eq!(*events.borrow(), ["import", "stop"], "{look}");
+            ui.hide().unwrap();
+        };
+    }
+    check!(windows);
+    check!(flectar);
 }

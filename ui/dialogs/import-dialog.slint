@@ -463,7 +463,20 @@ export component ImportDialog inherits Rectangle {
         : root.stage == "importing" ? (AccountImport.mail-progress < 0 ? "" : AccountImport.stopping ? @tr("Stopping…") : @tr("Stop"))
         : root.goes-back ? @tr("Back") : "";
     private property <bool> goes-back: root.stage == "review" || root.stage == "backup" || root.stage == "outgoing" || root.stage == "mail" || root.stage == "error";
-    private property <bool> can-other: root.stage != "importing" || !AccountImport.stopping;
+    private property <bool> can-other: root.stage != "importing" || (!AccountImport.stopping && root.stop-turns >= 10);
+    // Where the buttons are one under another, Stop comes up where Import was,
+    // and the second tap of a double tap would stop the import. So it can't be
+    // pressed until half a second after it came. The wait counts turns of a
+    // timer, as in StoreDamageDialog, so that a tap made while the app was busy
+    // is still too early.
+    private property <bool> offers-stop: root.stage == "importing" && AccountImport.mail-progress >= 0;
+    private property <int> stop-turns;
+    changed offers-stop => { root.stop-turns = 0; }
+    Timer {
+        interval: 50ms;
+        running: root.offers-stop && root.stop-turns < 10;
+        triggered => { root.stop-turns += 1; }
+    }
     // With no folder chosen, the accounts chosen before are imported alone.
     private property <string> next-label: root.stage == "choose" ? @tr("Choose file…")
         : root.stage == "backup" ? @tr("Restore backup")
@@ -1154,18 +1167,13 @@ export component ImportDialog inherits Rectangle {
                         clicked => { root.answer(2); }
                     }
                 }
-                // The way out is last, and alone where there's no other way.
+                // The way out is always the second one, so that Stop, which
+                // comes later, never takes its place.
                 ButtonPair {
-                    property <bool> has-other: root.other-label != "";
                     compact: true;
-                    first: {
-                        text: self.has-other ? root.other-label : root.leave-label,
-                        icon: Icons.file-directory,
-                        has-icon: self.has-other && root.stage == "choose",
-                        enabled: !self.has-other || root.can-other,
-                    };
-                    second: { text: self.has-other ? root.leave-label : "", enabled: true };
-                    first-clicked => { root.answer(self.has-other ? 1 : 0); }
+                    first: { text: root.other-label, icon: Icons.file-directory, has-icon: root.stage == "choose", enabled: root.can-other };
+                    second: { text: root.leave-label, enabled: true };
+                    first-clicked => { root.answer(1); }
                     second-clicked => { root.answer(0); }
                 }
             }
