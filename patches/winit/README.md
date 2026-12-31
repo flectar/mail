@@ -304,6 +304,9 @@ change yet.
 fills a window with before anything is drawn into it. Without that, a window that
 is shown before its first picture has what was on the screen before.
 
+`0024-x11-connect-early.patch` lets the application open the connection to the X
+server that the event loop takes later, while it waits for something else.
+
 `0027-when-a-press-was-made.patch` passes on when the system says that a button or
 a finger went down or up, in milliseconds. X11 and Wayland send that time with the
 event, Windows has it with the message (`GetMessageTime`), and AppKit and UIKit

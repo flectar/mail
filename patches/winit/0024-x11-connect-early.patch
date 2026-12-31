@@ -1,0 +1,67 @@
+diff --git a/crates/winit/src/platform/x11.rs b/crates/winit/src/platform/x11.rs
+index 58084a2..9df3d96 100644
+--- a/crates/winit/src/platform/x11.rs
++++ b/crates/winit/src/platform/x11.rs
+@@ -151,6 +151,12 @@ impl WindowExtX11 for Window {
+     }
+ }
+ 
++/// Connects to the X server that the event loop will use, if it will use one. A program with
++/// something to wait for can do this meanwhile.
++pub fn connect_early() {
++    crate::platform_impl::connect_to_x11();
++}
++
+ /// Additional methods on [`WindowAttributes`] that are specific to X11.
+ pub trait WindowAttributesExtX11 {
+     /// Create this window with a specific X11 visual.
+diff --git a/crates/winit/src/platform_impl/linux/mod.rs b/crates/winit/src/platform_impl/linux/mod.rs
+index bc0e71c..03a46f1 100644
+--- a/crates/winit/src/platform_impl/linux/mod.rs
++++ b/crates/winit/src/platform_impl/linux/mod.rs
+@@ -717,6 +717,27 @@ impl<T: 'static> Clone for EventLoopProxy<T> {
+     }
+ }
+ 
++fn names_wayland() -> bool {
++    env::var("WAYLAND_DISPLAY")
++        .ok()
++        .filter(|var| !var.is_empty())
++        .or_else(|| env::var("WAYLAND_SOCKET").ok())
++        .filter(|var| !var.is_empty())
++        .is_some()
++}
++
++fn names_x11() -> bool {
++    env::var("DISPLAY").map(|var| !var.is_empty()).unwrap_or(false)
++}
++
++/// The event loop takes this connection, or its error, as it is made.
++#[cfg(x11_platform)]
++pub(crate) fn connect_to_x11() {
++    if names_x11() && !(cfg!(wayland_platform) && names_wayland()) {
++        let _ = &*X11_BACKEND;
++    }
++}
++
+ impl<T: 'static> EventLoop<T> {
+     pub(crate) fn new(
+         attributes: &PlatformSpecificEventLoopAttributes,
+@@ -733,16 +754,7 @@ impl<T: 'static> EventLoop<T> {
+ 
+         // NOTE: Wayland first because of X11 could be present under Wayland as well. Empty
+         // variables are also treated as not set.
+-        let backend = match (
+-            attributes.forced_backend,
+-            env::var("WAYLAND_DISPLAY")
+-                .ok()
+-                .filter(|var| !var.is_empty())
+-                .or_else(|| env::var("WAYLAND_SOCKET").ok())
+-                .filter(|var| !var.is_empty())
+-                .is_some(),
+-            env::var("DISPLAY").map(|var| !var.is_empty()).unwrap_or(false),
+-        ) {
++        let backend = match (attributes.forced_backend, names_wayland(), names_x11()) {
+             // User is forcing a backend.
+             (Some(backend), ..) => backend,
+             // Wayland is present.
