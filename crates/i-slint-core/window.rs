@@ -768,6 +768,8 @@ pub struct WindowInner {
     had_popup_on_press: Cell<bool>,
     /// Bit mask of the buttons whose press an open menu blocked, indexed by `PointerEventButton as u8`.
     buttons_blocked_by_menu: Cell<u8>,
+    /// A bit for each button that is down, or for a finger. One whose release never comes stays.
+    pressed_buttons: Cell<u8>,
     close_requested: Callback<(), CloseRequestResponse>,
     click_state: ClickState,
     ctx: core::cell::OnceCell<crate::SlintContext>,
@@ -854,6 +856,7 @@ impl WindowInner {
             overlays: Default::default(),
             had_popup_on_press: Default::default(),
             buttons_blocked_by_menu: Default::default(),
+            pressed_buttons: Default::default(),
             close_requested: Default::default(),
             click_state: ClickState::default(),
             prevent_focus_change: Default::default(),
@@ -1043,6 +1046,18 @@ impl WindowInner {
 
         let window_adapter = self.window_adapter();
         let mut mouse_input_state = self.mouse_input_state.take();
+
+        let pressed_buttons = self.pressed_buttons.get();
+        mouse_input_state.is_pressed = pressed_buttons != 0;
+        match &event {
+            MouseEvent::Pressed { button, .. } => {
+                self.pressed_buttons.set(pressed_buttons | 1 << *button as u8);
+            }
+            MouseEvent::Released { button, .. } => {
+                self.pressed_buttons.set(pressed_buttons & !(1 << *button as u8));
+            }
+            _ => {}
+        }
 
         let old_cursor = core::mem::replace(
             &mut mouse_input_state.cursor,
