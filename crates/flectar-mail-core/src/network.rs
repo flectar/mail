@@ -14,18 +14,12 @@ use crate::net::proxy::{
     self, AccountOverride, AccountProxy, AppProxy, Bypass, Manual, ManualProxy, Owner, ProxyError,
     ProxyKind, ProxyMode, ProxySettings,
 };
+use std::collections::HashMap;
+use std::sync::PoisonError;
 use std::time::Duration;
 
 /// The keyring owner of the app's own secrets.
 const APP: i64 = 0;
-
-/// The app's proxy settings, as Settings shows them.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct NetworkSettings {
-    pub proxy: ProxySettings,
-    /// A password is saved for the manual proxy.
-    pub password_saved: bool,
-}
 
 /// One account's proxy choice, as its settings show it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -51,6 +45,43 @@ pub enum NetworkCheck {
 /// How long a check may take.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long the keyring may take to give a password before it counts as asking
+/// the user, which can last.
+const KEYRING_ANSWERS: Duration = Duration::from_millis(500);
+
+/// What is chosen apart from the others, and can be chosen anew while an
+/// earlier choice still waits for the keyring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Choice {
+    AppMode,
+    AppProxy,
+    Account(i64),
+}
+
+/// The latest choices, and the turn to put a proxy in force.
+#[derive(Debug, Default)]
+pub(crate) struct ProxyChoices {
+    /// Held from reading what is stored until that is in force, so that an
+    /// older choice never comes after a newer one.
+    turn: tokio::sync::Mutex<()>,
+    latest: std::sync::Mutex<HashMap<Choice, u64>>,
+}
+
+impl ProxyChoices {
+    /// The user chooses anew: the number of this choice.
+    fn choose(&self, choice: Choice) -> u64 {
+        let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        let number = latest.entry(choice).or_default();
+        *number += 1;
+        *number
+    }
+
+    fn is_latest(&self, choice: Choice, number: u64) -> bool {
+        let latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        latest.get(&choice) == Some(&number)
+    }
+}
+
 /// What to do with a saved proxy password.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProxyPassword {
@@ -63,17 +94,17 @@ pub enum ProxyPassword {
 }
 
 impl Core {
-    /// The app's proxy settings.
-    pub async fn network_settings(&self) -> Result<NetworkSettings> {
-        let proxy = self
-            .db
+    /// The app's proxy settings, without asking the keyring.
+    pub async fn network_settings(&self) -> Result<ProxySettings> {
+        self.db
             .read(|conn| Ok(repo::settings::get(conn)?.proxy))
-            .await?;
-        let password_saved = self.saved_proxy_password(APP).await?.is_some();
-        Ok(NetworkSettings {
-            proxy,
-            password_saved,
-        })
+            .await
+    }
+
+    /// Whether a password is saved for the app's manual proxy. Fails while the
+    /// keyring can't be read.
+    pub async fn network_password_saved(&self) -> Result<bool> {
+        Ok(self.saved_proxy_password(APP).await?.is_some())
     }
 
     /// Save how the app's connections reach their servers. Connections of
@@ -86,34 +117,172 @@ impl Core {
     ) -> Result<()> {
         self.credentials.ask_again();
         let proxy = checked_settings(proxy)?;
+        // The keyring can wait for the user, who chooses anew meanwhile.
+        let choices = self.proxy_choices.clone();
+        let mode_choice = choices.choose(Choice::AppMode);
+        let proxy_choice = choices.choose(Choice::AppProxy);
         self.store_proxy_password(APP, &proxy.manual, password)
             .await?;
         // Saving asks to try the proxy now, even one that turned the sign-in
         // down a moment ago.
         proxy::try_refused_proxies_again();
-        let stored = proxy.clone();
         self.db
             .write(move |conn| {
                 let tx = conn.transaction()?;
                 let mut settings = repo::settings::get(&tx)?;
-                settings.proxy = stored;
+                if choices.is_latest(Choice::AppMode, mode_choice) {
+                    settings.proxy.mode = proxy.mode;
+                }
+                if choices.is_latest(Choice::AppProxy, proxy_choice) {
+                    settings.proxy.manual = proxy.manual;
+                }
                 repo::settings::set(&tx, &settings)?;
                 tx.commit()?;
                 Ok(())
             })
             .await?;
-        let before = proxy::generation();
-        self.apply_app_proxy(&proxy).await;
-        if proxy::generation() != before {
-            let following = self
-                .list_account_configs()
-                .await?
-                .into_iter()
-                .filter(|config| config.settings.connection.proxy == AccountProxy::App)
-                .map(|config| config.id)
-                .collect::<Vec<_>>();
-            self.reopen_connections(&following).await;
+        self.use_proxy(APP, true).await
+    }
+
+    /// Choose how the app's connections reach their servers, and leave the
+    /// manual proxy as it is.
+    pub async fn set_proxy_mode(&self, mode: ProxyMode) -> Result<()> {
+        self.credentials.ask_again();
+        self.proxy_choices.choose(Choice::AppMode);
+        proxy::try_refused_proxies_again();
+        self.db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let mut settings = repo::settings::get(&tx)?;
+                settings.proxy.mode = mode;
+                settings.proxy = checked_settings(settings.proxy)?;
+                repo::settings::set(&tx, &settings)?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
+        self.use_proxy(APP, true).await
+    }
+
+    /// Forget the password of the app's manual proxy.
+    pub async fn remove_proxy_password(&self) -> Result<()> {
+        self.credentials.ask_again();
+        self.forget_proxy_password(APP).await?;
+        proxy::try_refused_proxies_again();
+        self.use_proxy(APP, true).await
+    }
+
+    /// Hand the stored proxy of the app or an account to the connections: at
+    /// once, so that none goes around it, and with its password once the
+    /// keyring gave that. With `reopen`, those that take another route now
+    /// open again.
+    async fn use_proxy(&self, owner: i64, reopen: bool) -> Result<()> {
+        let mut before = proxy::generation();
+        let mut asks = self.put_in_force(owner, None).await?;
+        while let Some(manual) = asks {
+            let password = self.saved_proxy_password(owner);
+            tokio::pin!(password);
+            let answered = tokio::time::timeout(KEYRING_ANSWERS, &mut password).await;
+            let password = match answered {
+                Ok(password) => password,
+                Err(_) => {
+                    if reopen {
+                        // The end opens them again only for a later change.
+                        let now = proxy::generation();
+                        match self.reopen_after(owner, before).await {
+                            Ok(()) => before = now,
+                            Err(error) => {
+                                tracing::warn!(owner, %error, "could not open the connections again");
+                            }
+                        }
+                    }
+                    password.await
+                }
+            };
+            if let Err(error) = &password {
+                tracing::warn!(owner, %error, "could not read the proxy password");
+            }
+            // The user may have chosen another proxy meanwhile.
+            asks = self.put_in_force(owner, Some((manual, password))).await?;
         }
+        if reopen {
+            self.reopen_after(owner, before).await?;
+        }
+        Ok(())
+    }
+
+    /// Put what is stored for the app or an account in force. `known` is what
+    /// the keyring said of a proxy's password. Returns the proxy whose password
+    /// is still to be asked for.
+    async fn put_in_force(
+        &self,
+        owner: i64,
+        known: Option<(ManualProxy, Result<Option<String>>)>,
+    ) -> Result<Option<ManualProxy>> {
+        let _turn = self.proxy_choices.turn.lock().await;
+        let manual = if owner == APP {
+            let settings = self.network_settings().await?;
+            match settings.mode {
+                ProxyMode::System => {
+                    proxy::set_app(AppProxy::System);
+                    return Ok(None);
+                }
+                ProxyMode::Direct => {
+                    proxy::set_app(AppProxy::Direct);
+                    return Ok(None);
+                }
+                ProxyMode::Manual => settings.manual,
+            }
+        } else {
+            let config = self
+                .db
+                .read(move |conn| repo::accounts::get_config(conn, owner))
+                .await?;
+            match config.map(|config| config.settings.connection.proxy) {
+                // Also an account that was removed meanwhile.
+                None | Some(AccountProxy::App) => {
+                    proxy::set_account(owner, None);
+                    return Ok(None);
+                }
+                Some(AccountProxy::Direct) => {
+                    proxy::set_account(owner, Some(AccountOverride::Direct));
+                    return Ok(None);
+                }
+                Some(AccountProxy::Own(manual)) => manual,
+            }
+        };
+        let known = known.filter(|(of, _)| *of == manual);
+        let answered = known.is_some();
+        let password = known.and_then(|(_, password)| password.ok());
+        let unknown = password.is_none() && !manual.user.trim().is_empty();
+        let next = Manual::new(&manual, password.flatten());
+        match (owner, unknown) {
+            (APP, true) => proxy::set_app_without_password(AppProxy::Manual(next)),
+            (APP, false) => proxy::set_app(AppProxy::Manual(next)),
+            (_, true) => proxy::set_account_without_password(owner, next),
+            (_, false) => proxy::set_account(owner, Some(AccountOverride::Own(next))),
+        }
+        Ok((unknown && !answered).then_some(manual))
+    }
+
+    /// Open the connections of the app or an account again if the proxies in
+    /// force changed since `before`.
+    async fn reopen_after(&self, owner: i64, before: u64) -> Result<()> {
+        if proxy::generation() == before {
+            return Ok(());
+        }
+        if owner != APP {
+            self.reopen_connections(&[owner]).await;
+            return Ok(());
+        }
+        let following = self
+            .list_account_configs()
+            .await?
+            .into_iter()
+            .filter(|config| config.settings.connection.proxy == AccountProxy::App)
+            .map(|config| config.id)
+            .collect::<Vec<_>>();
+        self.reopen_connections(&following).await;
         Ok(())
     }
 
@@ -141,6 +310,8 @@ impl Core {
             AccountProxy::Own(manual) => AccountProxy::Own(checked_manual(manual)?),
             other => other,
         };
+        let choices = self.proxy_choices.clone();
+        let choice = choices.choose(Choice::Account(account_id));
         proxy::try_refused_proxies_again();
         match &proxy {
             AccountProxy::Own(manual) => {
@@ -152,34 +323,30 @@ impl Core {
                 self.forget_proxy_password(account_id).await?;
             }
         }
-        let stored = proxy.clone();
         self.db
             .write(move |conn| {
+                // Another one was chosen while the keyring asked.
+                if !choices.is_latest(Choice::Account(account_id), choice) {
+                    return Ok(());
+                }
                 let tx = conn.transaction()?;
                 let mut config = repo::accounts::get_config(&tx, account_id)?
                     .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
-                config.settings.connection.proxy = stored;
+                config.settings.connection.proxy = proxy;
                 repo::accounts::set_settings(&tx, account_id, &config.settings)?;
                 tx.commit()?;
                 Ok(())
             })
             .await?;
-        let before = proxy::generation();
-        self.apply_account_proxy(account_id, &proxy).await;
-        if proxy::generation() != before {
-            self.reopen_connections(&[account_id]).await;
-        }
-        Ok(())
+        self.use_proxy(account_id, true).await
     }
 
     /// Hand the saved proxy settings to the connections, before the first
     /// one opens.
     pub(crate) async fn load_proxy_settings(&self) -> Result<()> {
-        let settings = self.db.read(|conn| repo::settings::get(conn)).await?;
-        self.apply_app_proxy(&settings.proxy).await;
+        self.use_proxy(APP, false).await?;
         for config in self.list_account_configs().await? {
-            self.apply_account_proxy(config.id, &config.settings.connection.proxy)
-                .await;
+            self.use_proxy(config.id, false).await?;
         }
         Ok(())
     }
@@ -187,7 +354,8 @@ impl Core {
     /// Try the route an account's mail takes now: open a connection to its
     /// incoming server, through the proxy if it has one, without signing in.
     /// `account_id` names the account; without it, the first account that
-    /// follows the app's proxy is tried.
+    /// follows the app's proxy is tried. Fails while the proxy turns the
+    /// sign-in down, or breaks it off, because the keyring can't be read.
     pub async fn check_network(&self, account_id: Option<i64>) -> Result<NetworkCheck> {
         let configs = self.list_account_configs().await?;
         let config = match account_id {
@@ -199,6 +367,9 @@ impl Core {
         let Some((scheme, host, port)) = config.as_ref().and_then(incoming_server) else {
             return Ok(NetworkCheck::NoServer);
         };
+        let choice = config
+            .as_ref()
+            .map(|config| (config.id, config.settings.connection.proxy.clone()));
         let owner = config.map_or(Owner::App, |config| config.proxy_owner());
         let connected = tokio::time::timeout(
             CHECK_TIMEOUT,
@@ -213,7 +384,21 @@ impl Core {
                     .into_inner()
                     .map(|inner| inner.downcast::<ProxyError>())
                 {
-                    Some(Ok(proxy_error)) => NetworkCheck::Proxy(*proxy_error),
+                    Some(Ok(proxy_error)) => {
+                        if matches!(
+                            *proxy_error,
+                            ProxyError::CredentialsNeeded { .. }
+                                | ProxyError::CredentialsRejected { .. }
+                                | ProxyError::Protocol { .. }
+                                | ProxyError::Io { .. }
+                        ) {
+                            // It went without its password if the keyring is
+                            // closed, which is then what to tell. Some proxies
+                            // break off the connection over that.
+                            self.proxy_password_readable(choice).await?;
+                        }
+                        NetworkCheck::Proxy(*proxy_error)
+                    }
                     _ => NetworkCheck::Failed(message),
                 }
             }
@@ -230,59 +415,49 @@ impl Core {
     /// keep `from`'s password for it under `to` as well, as a shared mailbox
     /// takes its Outlook account's. A password that can't be read or kept is
     /// left out, so the proxy asks for one.
-    pub(crate) async fn copy_account_proxy(&self, from: i64, to: i64, choice: &AccountProxy) {
-        if let AccountProxy::Own(manual) = choice {
-            let kept = match self.proxy_password_for(from, manual).await {
-                Some(password) => {
+    pub(crate) async fn copy_account_proxy(
+        &self,
+        from: i64,
+        to: i64,
+        choice: &AccountProxy,
+    ) -> Result<()> {
+        if let AccountProxy::Own(manual) = choice
+            && !manual.user.trim().is_empty()
+        {
+            let kept = match self.saved_proxy_password(from).await {
+                Ok(Some(password)) => {
                     self.store_proxy_password(to, manual, ProxyPassword::Set(password))
                         .await
                 }
-                None => Ok(()),
+                Ok(None) => Ok(()),
+                Err(error) => Err(error),
             };
             if let Err(error) = kept {
                 tracing::warn!(to, %error, "could not keep the proxy password");
             }
         }
-        self.apply_account_proxy(to, choice).await;
+        self.use_proxy(to, false).await
     }
 
-    async fn apply_app_proxy(&self, settings: &ProxySettings) {
-        let app = match settings.mode {
-            ProxyMode::System => AppProxy::System,
-            ProxyMode::Direct => AppProxy::Direct,
-            ProxyMode::Manual => {
-                let password = self.proxy_password_for(APP, &settings.manual).await;
-                AppProxy::Manual(Manual::new(&settings.manual, password))
+    /// Fails while the keyring can't give the password of the proxy that the
+    /// account of `choice` goes through, or the app without one, if that takes
+    /// a password.
+    async fn proxy_password_readable(&self, choice: Option<(i64, AccountProxy)>) -> Result<()> {
+        let (owner, manual) = match choice {
+            Some((_, AccountProxy::Direct)) => return Ok(()),
+            Some((account_id, AccountProxy::Own(manual))) => (account_id, manual),
+            None | Some((_, AccountProxy::App)) => {
+                let settings = self.network_settings().await?;
+                if settings.mode != ProxyMode::Manual {
+                    return Ok(());
+                }
+                (APP, settings.manual)
             }
         };
-        proxy::set_app(app);
-    }
-
-    async fn apply_account_proxy(&self, account_id: i64, choice: &AccountProxy) {
-        let choice = match choice {
-            AccountProxy::App => None,
-            AccountProxy::Direct => Some(AccountOverride::Direct),
-            AccountProxy::Own(manual) => {
-                let password = self.proxy_password_for(account_id, manual).await;
-                Some(AccountOverride::Own(Manual::new(manual, password)))
-            }
-        };
-        proxy::set_account(account_id, choice);
-    }
-
-    /// The password of a proxy that asks for a user name. A keyring that
-    /// can't be read leaves it out, so the proxy says it wants one.
-    async fn proxy_password_for(&self, owner: i64, manual: &ManualProxy) -> Option<String> {
-        if manual.user.trim().is_empty() {
-            return None;
+        if !manual.user.trim().is_empty() {
+            self.saved_proxy_password(owner).await?;
         }
-        match self.saved_proxy_password(owner).await {
-            Ok(password) => password,
-            Err(error) => {
-                tracing::warn!(owner, %error, "could not read the proxy password");
-                None
-            }
-        }
+        Ok(())
     }
 
     async fn saved_proxy_password(&self, owner: i64) -> Result<Option<String>> {

@@ -574,7 +574,7 @@ pub use crate::event_reminders::{
     ShownReminder,
 };
 pub use crate::graph_send::{SendPermission, SendPermissionRequest};
-pub use crate::network::{AccountNetwork, NetworkCheck, NetworkSettings, ProxyPassword};
+pub use crate::network::{AccountNetwork, NetworkCheck, ProxyPassword};
 pub use crate::open_drafts::DraftHold;
 pub use crate::transfer::{SavedMessages, Transferring};
 
@@ -1981,6 +1981,8 @@ pub struct Core {
     /// that saves replaced meanwhile ([`Core::hold_draft`]).
     open_drafts: Arc<open_drafts::OpenDrafts>,
     open_messages: Arc<open_messages::OpenMessages>,
+    /// What was chosen last for the proxies, and the turn to put one in force.
+    proxy_choices: Arc<network::ProxyChoices>,
 }
 
 /// Searches of the servers and the messages each found, newest search first.
@@ -2285,6 +2287,7 @@ impl Core {
             stale_mail_links: Arc::default(),
             open_drafts: Arc::default(),
             open_messages: Arc::default(),
+            proxy_choices: Arc::default(),
         };
 
         // Finish any destructive operation interrupted between the mail and

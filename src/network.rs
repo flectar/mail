@@ -22,11 +22,15 @@ struct Env {
 
 thread_local! {
     static ENV: RefCell<Option<Env>> = const { RefCell::new(None) };
-    /// The app's settings as last loaded, so that choosing another mode
-    /// keeps the proxy typed in.
-    static SETTINGS: RefCell<ProxySettings> = RefCell::new(ProxySettings::default());
+    /// The app's settings as last loaded. None until they were, when nothing
+    /// may be saved over them.
+    static SETTINGS: RefCell<Option<ProxySettings>> = const { RefCell::new(None) };
     /// Each account's choice as last loaded.
     static ACCOUNTS: RefCell<Vec<(i64, AccountProxy)>> = const { RefCell::new(Vec::new()) };
+    /// Counts how often the keyring was asked for a password, the app's and an
+    /// account's, as its answers can come in another order.
+    static PASSWORD_ASKED: Cell<u64> = const { Cell::new(0) };
+    static ACCOUNT_PASSWORD_ASKED: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Run `work` with the core, the window and the runtime, once both are up.
@@ -115,6 +119,15 @@ fn save_failure(error: &CoreError) -> (&'static str, String) {
     }
 }
 
+/// Why a proxy that was saved couldn't be checked, as `NetworkWords.failure`
+/// reads it.
+fn unchecked(error: &CoreError) -> (&'static str, String) {
+    match save_failure(error) {
+        ("other", detail) => ("server", detail),
+        failure => failure,
+    }
+}
+
 /// Why a check failed, as `NetworkWords.failure` reads it.
 fn check_failure(check: NetworkCheck) -> Option<(&'static str, String)> {
     Some(match check {
@@ -171,7 +184,7 @@ fn refresh() {
                 ui.set_pause_when_metered(pause);
                 ui.set_metered(metered);
             });
-            let Ok(settings) = core.network_settings().await else {
+            let Ok(proxy) = core.network_settings().await else {
                 return;
             };
             let accounts = core
@@ -183,15 +196,16 @@ fn refresh() {
                 .collect::<Vec<_>>();
             let _ = weak.upgrade_in_event_loop(move |app| {
                 let ui = app.global::<Network>();
-                let manual = &settings.proxy.manual;
-                ui.set_mode_index(mode_index(settings.proxy.mode));
+                let manual = &proxy.manual;
+                ui.set_mode_index(mode_index(proxy.mode));
                 ui.set_kind_index(kind_index(manual.kind));
                 ui.set_host(manual.host.as_str().into());
                 ui.set_port(port_text(manual.port));
                 ui.set_user(manual.user.as_str().into());
                 ui.set_bypass(manual.bypass.as_str().into());
-                ui.set_password_saved(settings.password_saved);
-                SETTINGS.set(settings.proxy);
+                ui.set_loading(false);
+                SETTINGS.set(Some(proxy));
+                refresh_password();
                 let rows = accounts
                     .iter()
                     .map(|(id, email, proxy)| AccountProxyRow {
@@ -220,6 +234,26 @@ fn refresh() {
     });
 }
 
+/// Whether a password is saved, which only the keyring tells. It can stay
+/// locked, or ask the user first, and the settings don't wait for that.
+fn refresh_password() {
+    let asked = PASSWORD_ASKED.get() + 1;
+    PASSWORD_ASKED.set(asked);
+    with_core(|core, weak, runtime| {
+        runtime.spawn(async move {
+            let saved = core.network_password_saved().await;
+            let _ = weak.upgrade_in_event_loop(move |app| {
+                if PASSWORD_ASKED.get() != asked {
+                    return;
+                }
+                let ui = app.global::<Network>();
+                ui.set_password_unknown(saved.is_err());
+                ui.set_password_saved(saved.unwrap_or(false));
+            });
+        });
+    });
+}
+
 /// The system's settings and No proxy save at once. A proxy typed in waits
 /// for Save, unless one is kept from before.
 fn choose_mode(app: &AppWindow, index: i32) {
@@ -228,17 +262,21 @@ fn choose_mode(app: &AppWindow, index: i32) {
         1 => ProxyMode::Direct,
         _ => ProxyMode::Manual,
     };
-    let mut settings = SETTINGS.with_borrow(Clone::clone);
+    let Some(settings) = SETTINGS.with_borrow(Clone::clone) else {
+        return;
+    };
     if mode == ProxyMode::Manual && !settings.manual.is_complete() {
         set_state(app, "", None);
         return;
     }
-    settings.mode = mode;
-    save_settings(app, settings, ProxyPassword::Keep);
+    save_settings(app, Change::Mode(mode));
 }
 
 /// Save the proxy the page shows, then check it.
 fn save(app: &AppWindow, typed_password: String) {
+    if SETTINGS.with_borrow(Option::is_none) {
+        return;
+    }
     let ui = app.global::<Network>();
     let Some(manual) = typed(
         ui.get_kind_index(),
@@ -250,19 +288,28 @@ fn save(app: &AppWindow, typed_password: String) {
         set_state(app, "failed", Some(("port", String::new())));
         return;
     };
-    let settings = ProxySettings {
-        mode: ProxyMode::Manual,
-        manual,
-    };
-    save_settings(app, settings, password(typed_password));
+    save_settings(app, Change::Manual(manual, password(typed_password)));
 }
 
-fn save_settings(app: &AppWindow, settings: ProxySettings, password: ProxyPassword) {
-    let check = settings.mode == ProxyMode::Manual;
+/// What the user changed of the app's proxy settings.
+enum Change {
+    Mode(ProxyMode),
+    Manual(ManualProxy, ProxyPassword),
+}
+
+fn save_settings(app: &AppWindow, change: Change) {
+    let check = matches!(change, Change::Mode(ProxyMode::Manual) | Change::Manual(..));
     set_state(app, "saving", None);
     with_core(|core, weak, runtime| {
         runtime.spawn(async move {
-            let saved = core.set_network_settings(settings, password).await;
+            let saved = match change {
+                Change::Mode(mode) => core.set_proxy_mode(mode).await,
+                Change::Manual(manual, password) => {
+                    let mode = ProxyMode::Manual;
+                    core.set_network_settings(ProxySettings { mode, manual }, password)
+                        .await
+                }
+            };
             let checked = match &saved {
                 Ok(()) if check => {
                     let weak = weak.clone();
@@ -279,7 +326,7 @@ fn save_settings(app: &AppWindow, settings: ProxySettings, password: ProxyPasswo
                         set_state(&app, state, check_failure(check));
                     }
                     (Ok(()), Some(Err(error))) => {
-                        set_state(&app, "failed", Some(("server", error.to_string())));
+                        set_state(&app, "failed", Some(unchecked(&error)));
                     }
                     (Ok(()), None) => set_state(&app, "saved", None),
                 }
@@ -290,13 +337,10 @@ fn save_settings(app: &AppWindow, settings: ProxySettings, password: ProxyPasswo
 }
 
 fn remove_password(app: &AppWindow) {
-    let settings = SETTINGS.with_borrow(Clone::clone);
     set_state(app, "saving", None);
     with_core(|core, weak, runtime| {
         runtime.spawn(async move {
-            let saved = core
-                .set_network_settings(settings, ProxyPassword::Remove)
-                .await;
+            let saved = core.remove_proxy_password().await;
             let _ = weak.upgrade_in_event_loop(move |app| {
                 match saved {
                     Ok(()) => set_state(&app, "", None),
@@ -345,19 +389,27 @@ fn edit_account(app: &AppWindow, account_id: i64) {
     ui.set_account_port(port_text(manual.port));
     ui.set_account_user(manual.user.as_str().into());
     ui.set_account_password_saved(false);
+    ui.set_account_password_unknown(true);
     set_account_state(app, "", None);
     // Another account chosen but not saved shows its saved choice again.
     refresh();
+    refresh_account_password(account_id);
+}
+
+/// Whether a password is saved for the proxy of the account being changed.
+fn refresh_account_password(account_id: i64) {
+    let asked = ACCOUNT_PASSWORD_ASKED.get() + 1;
+    ACCOUNT_PASSWORD_ASKED.set(asked);
     with_core(|core, weak, runtime| {
         runtime.spawn(async move {
-            let saved = core
-                .account_network(account_id)
-                .await
-                .is_ok_and(|network| network.password_saved);
+            let network = core.account_network(account_id).await;
             let _ = weak.upgrade_in_event_loop(move |app| {
                 let ui = app.global::<Network>();
-                if i64::from(ui.get_editing_account()) == account_id {
-                    ui.set_account_password_saved(saved);
+                if ACCOUNT_PASSWORD_ASKED.get() == asked {
+                    ui.set_account_password_unknown(network.is_err());
+                    ui.set_account_password_saved(
+                        network.is_ok_and(|network| network.password_saved),
+                    );
                 }
             });
         });
@@ -421,11 +473,14 @@ fn save_account(app: &AppWindow, account_id: i64, proxy: AccountProxy, password:
                         }
                     }
                     (Ok(()), Some(Err(error))) => {
-                        set_account_state(&app, "failed", Some(("server", error.to_string())));
+                        set_account_state(&app, "failed", Some(unchecked(&error)));
                     }
                     (Ok(()), None) => set_account_state(&app, "", None),
                 }
                 refresh();
+                if i64::from(app.global::<Network>().get_editing_account()) == account_id {
+                    refresh_account_password(account_id);
+                }
             });
         });
     });
@@ -445,6 +500,7 @@ fn remove_account_password(app: &AppWindow) {
         AccountProxy::Own(manual),
         ProxyPassword::Remove,
     );
+    ACCOUNT_PASSWORD_ASKED.set(ACCOUNT_PASSWORD_ASKED.get() + 1);
     ui.set_account_password_saved(false);
 }
 
@@ -459,6 +515,8 @@ pub(super) fn install(
         runtime: runtime.clone(),
     }));
     let ui = app.global::<Network>();
+    ui.set_loading(true);
+    ui.set_password_unknown(true);
     ui.on_refresh(refresh);
     let weak = app.as_weak();
     ui.on_choose_mode(move |index| {
@@ -624,5 +682,10 @@ mod tests {
             Some(("server", "connection refused".into()))
         );
         assert_eq!(state_after(&NetworkCheck::NoServer), "saved");
+        assert_eq!(
+            unchecked(&CoreError::CredentialStoreUnavailable("closed".into())),
+            ("keyring", String::new())
+        );
+        assert_eq!(unchecked(&CoreError::Other("gone".into())).0, "server");
     }
 }

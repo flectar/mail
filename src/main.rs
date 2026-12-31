@@ -127,6 +127,8 @@ mod model_rows;
 mod motion;
 mod move_picker;
 mod network;
+#[cfg(test)]
+mod network_page_tests;
 mod next_frame;
 #[cfg(any(target_os = "macos", test))]
 mod notification_claim;
