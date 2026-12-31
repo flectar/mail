@@ -2300,6 +2300,49 @@ impl CoreMailSource {
             .ok_or_else(|| "message body is unavailable".to_owned())
     }
 
+    /// Loads the lightweight outline messages of a conversation without
+    /// fetching bodies, for inline thread expansion in the message list.
+    pub async fn load_thread_outline_messages(
+        &self,
+        row: &MailMessage,
+    ) -> Result<Vec<MailMessage>, String> {
+        let thread_id = row
+            .thread_id
+            .ok_or_else(|| "message is not backed by a core thread".to_owned())?;
+        let thread = self
+            .core
+            .get_thread_outline(thread_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        let sends = self.sends_for(&thread.messages, None).await?;
+        let mut messages = thread
+            .messages
+            .iter()
+            .filter_map(|message| {
+                let mut projected = detail_to_conversation_message(row, message, &sends, false)?;
+                projected.starred = message.is_starred;
+                projected.has_replied = false;
+                projected.labels.clear();
+                projected.first_attachment = None;
+                projected.attachment_total = 0;
+                projected.verification_code = None;
+                projected.reply_reminder_due = false;
+                projected.reply_reminder_at = None;
+                projected.rights = thread.thread.rights;
+                projected.in_trash = thread.thread.in_trash;
+                projected.archivable = thread.thread.archivable;
+                Some(projected)
+            })
+            .collect::<Vec<_>>();
+        if messages.is_empty() {
+            return Err("thread has no messages".to_owned());
+        }
+        // Keep chronological order from the store; list projection orders
+        // children to match the list's sort order.
+        messages.sort_by_key(|message| (message.date_ms, message.id));
+        Ok(messages)
+    }
+
     /// The conversation of a window of its own, and the window's row as the
     /// core has it now. No list may show the row, or only later, so its
     /// labels can't wait for one (#1397).
