@@ -778,7 +778,6 @@ mod tests {
             (200, "application/json".into(), full(&id).to_string())
         })
         .await;
-        let mut events = ctx.bus.subscribe();
         let (_settings_tx, settings_rx) = watch::channel(config.settings.clone());
         let (nudge, nudges) = mpsc::channel(1);
         let walk = tokio::spawn({
@@ -787,16 +786,25 @@ mod tests {
             async move { run_at(ctx, config, settings_rx, nudges, &base).await }
         });
         nudge.send(()).await.unwrap();
-        let stored = tokio::time::timeout(Duration::from_secs(30), async {
+        // What failed is noted after the others are stored.
+        let noted = async {
             loop {
-                if let Ok(CoreEvent::MailUpdated { .. }) = events.recv().await {
+                let failed = ctx.db.read(|conn| {
+                    Ok(conn.query_row(
+                        "SELECT COUNT(*) FROM sync_failures WHERE message_id = 3",
+                        [],
+                        |row| row.get::<_, i64>(0),
+                    )?)
+                });
+                if failed.await.unwrap() > 0 {
                     return;
                 }
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-        })
-        .await;
+        };
+        let noted = tokio::time::timeout(Duration::from_secs(30), noted).await;
         walk.abort();
-        assert!(stored.is_ok());
+        assert!(noted.is_ok());
         let (retry_at, kept): (Option<i64>, i64) = ctx
             .db
             .read(|conn| {
