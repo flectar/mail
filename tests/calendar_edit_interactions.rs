@@ -225,9 +225,10 @@ fn event_details_offer_the_actions_the_event_allows() {
     ui.hide().unwrap();
 }
 
-/// The question before an event is deleted, and what it says of the guests.
+/// The question before an event is deleted: what it says of the guests, and
+/// that a series this app can't read the rule of goes whole.
 #[test]
-fn the_question_says_who_hears_of_it() {
+fn the_question_says_who_hears_of_it_and_when_a_series_goes_whole() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
     let ui = CalendarEditHarness::new().unwrap();
@@ -259,6 +260,10 @@ fn the_question_says_who_hears_of_it() {
     let meeting = CalendarEventRow {
         organizer: "owner@calendar.example".into(),
         attendees: "Guest".into(),
+        ..appointment.clone()
+    };
+    let unread = CalendarEventRow {
+        recurrence: "RSCALE=CHINESE;FREQ=YEARLY".into(),
         ..appointment.clone()
     };
     let one_of_many = CalendarEventRow {
@@ -305,6 +310,15 @@ fn the_question_says_who_hears_of_it() {
             may_be_told,
             once,
             "Delete event",
+            None,
+        ),
+        (
+            "unread-series",
+            &unread,
+            CancellationNotice::NoGuests,
+            "",
+            repeating,
+            "Delete all events",
             None,
         ),
         (
