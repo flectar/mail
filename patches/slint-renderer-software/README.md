@@ -181,6 +181,10 @@ was the whole message, for a frame in which only its row changes.
 `tests/window_buffers.rs` compares random frames with whole ones, among two and
 three buffers.
 
+`0048-events-only-where-the-pointer-is.patch` is ours. It answers the question
+of patch 0071 of the Slint core, whether the pointer is over anything in a part
+of the window, from what the renderer knows since the last picture.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 

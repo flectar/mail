@@ -1555,6 +1555,12 @@ pub struct MouseInputState {
     /// target that didn't previously accept never receives a drop.
     pub(crate) drop_target: Option<ItemWeak>,
     delayed: Option<DelayedPress>,
+    /// A button or a finger was down before the event. An item can then follow the pointer where
+    /// it isn't over the item.
+    pub(crate) is_pressed: bool,
+    /// The event isn't sent to parts of the window that the pointer isn't over,
+    /// see [`crate::renderer::RendererSealed::pointer_is_outside_of_children`].
+    passes_over: bool,
     /// Items that still need an Exit after a delayed or discarded dispatch.
     delayed_exit_items: Vec<ItemWeak>,
     /// The previous target displaced by a delayed press, used for click counting.
@@ -1887,6 +1893,16 @@ pub fn process_mouse_input(
         drag_source: mouse_input_state.drag_source.clone(),
         drop_target: mouse_input_state.drop_target.clone(),
         cursor: mouse_input_state.cursor.clone(),
+        is_pressed: mouse_input_state.is_pressed,
+        passes_over: !mouse_input_state.is_pressed
+            && !mouse_input_state.grabbed
+            && mouse_input_state.delayed.is_none()
+            && mouse_input_state.drag_data.is_none()
+            && menu_owner_path.is_empty()
+            && matches!(
+                mouse_event,
+                MouseEvent::Moved { .. } | MouseEvent::Pressed { .. } | MouseEvent::Wheel { .. }
+            ),
         ..Default::default()
     };
     let r = send_mouse_event_to_item(
@@ -2391,7 +2407,15 @@ fn send_mouse_event_to_item(
     };
 
     result.item_stack.push((item_rc.downgrade(), filter_result));
-    if forward_to_children {
+    let outside = forward_to_children
+        && result.passes_over
+        && Option::zip(original_event.position(), event_for_children.position()).is_some_and(
+            |(in_window, in_item)| {
+                window_adapter.renderer().pointer_is_outside_of_children(item, in_window, in_item)
+            },
+        );
+    if forward_to_children && (!outside || crate::CHECK_SKIPPED_VISITS) {
+        let before = (result.item_stack.len(), result.observers.len());
         let mut actual_visitor =
             |component: &ItemTreeRc, index: u32, _: Pin<ItemRef>| -> VisitChildrenResult {
                 let child = ItemRc::new(component.clone(), index);
@@ -2416,6 +2440,12 @@ fn send_mouse_event_to_item(
             item_rc.index() as isize,
             crate::item_tree::TraversalOrder::FrontToBack,
             actual_visitor,
+        );
+        assert!(
+            !outside
+                || (!r.has_aborted()
+                    && before == (result.item_stack.len(), result.observers.len())),
+            "The pointer is over something below an item that was to be passed over"
         );
         if r.has_aborted() {
             return r;

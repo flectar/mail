@@ -107,7 +107,7 @@ On iOS every scroll view gives as it is pulled past its edge. A list of Slint
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus fifty-four patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus fifty-five patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -550,6 +550,18 @@ breaks in the middle of what is pasted in a password field, as
 does. Each became a space, which the password doesn't have. The hints for the
 input method tell a password that is shown. Other fields still get the space.
 
+`0071-events-only-where-the-pointer-is.patch` is ours. For each event of the
+mouse, Slint asks every element of the window whether the pointer is over it,
+because an element may lie outside of the one it is in. That was over 300 of them
+for a step over the list. The groups of 0057 now also keep the rectangle in which
+the pointer can be over something in them, and an event isn't sent into a group
+that the pointer isn't over. That holds while nothing in the group and nothing of
+its place has changed since the last picture, no button is down and nothing is
+dragged. Only the software renderer knows its groups, so others ask every element
+as before. `tests/pointer_groups.rs` sends the same random events to a window
+with groups and to one without. Built with `--cfg slint_check_skipped_visits`,
+Slint asks all the same, and stops with a message if something in the group takes
+the event.
 
 `0072-change-handlers-as-a-window-resizes.patch` runs the change handlers once
 as soon as a window has its new size. The next frame creates the elements for
@@ -589,9 +601,9 @@ Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
 eighteenth and the twenty-second patch, and those of
 `0045-visit-items-without-cloning.patch` and
 `0053-no-animation-to-the-same-value.patch`. The thirteenth, the fourteenth,
-0040, 0041, 0043, 0046, 0047, 0048, 0050, 0051, 0052, 0056, 0057 and 0058 only
-save memory and time, and don't have to outlive the others. 0049 only saves time
-too, but the application calls its function at its start. 0042 only saves
+0040, 0041, 0043, 0046, 0047, 0048, 0050, 0051, 0052, 0056, 0057, 0058 and 0071
+only save memory and time, and don't have to outlive the others. 0049 only saves
+time too, but the application calls its function at its start. 0042 only saves
 memory, but `src/packed_tiles.rs` calls it. 0074 goes with patch 0061 of
 `patches/slint-winit`. When a Slint release counts clicks by when they were
 made, keeps flings with reduced motion, scrolls a `Flickable` for a drag near
