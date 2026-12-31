@@ -14,6 +14,11 @@ impl ComposeSession {
         self.format_pending.set(Some(false));
     }
 
+    /// The draft is an agent's, as it opened here.
+    pub(super) fn is_agents_as_opened(&self, host: &HostRef) -> bool {
+        self.by_agent.get() && self.is_as_opened(host) == Some(true)
+    }
+
     /// Puts the original below an agent's reply, in view so the user sees everything that would
     /// go out. It is only offered where the agent quoted something itself, and where not all
     /// whom the address fields name took part in the original.

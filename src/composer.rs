@@ -3522,9 +3522,9 @@ impl ComposeSession {
     }
 
     fn should_save_on_quit(&self, ui: &ComposerUi<'_>, body: &str) -> bool {
-        // A saved draft is one already, and a message edited as new leaves nothing behind
-        // until something in it changes, its formatting too.
-        if ui.get_mode() == "edit_as_new"
+        // A saved draft is one already. A message edited as new leaves nothing behind until
+        // something in it changes, its formatting too, and an agent's draft stays the agent's.
+        if (ui.get_mode() == "edit_as_new" || self.by_agent.get())
             && self.document.borrow().text() == body
             && let Some(as_opened) = self.host().and_then(|host| self.is_as_opened(&host))
         {
@@ -6650,8 +6650,8 @@ impl ComposeSession {
         else {
             return;
         };
-        let untouched_agent_draft =
-            self.agent_draft.get() && self.is_as_opened(&host) == Some(true);
+        // What an agent's draft gets is how it opens, not an edit that makes it the user's.
+        let agents_as_opened = self.is_agents_as_opened(&host);
         // How the message starts, before its signature goes in to match.
         self.choose_starting_format(&config.settings);
         // A draft, and a message edited as new, keep their own request.
@@ -6712,6 +6712,9 @@ impl ComposeSession {
         // that is known gives way to that of another account.
         let written = matches!(ui.get_mode().as_str(), "draft" | "edit_as_new");
         if written && self.keeps_opened_signature() {
+            if agents_as_opened {
+                self.opened_whole(&host);
+            }
             return;
         }
         // A cleared composer starts a fresh insertion lifecycle.
@@ -6749,8 +6752,7 @@ impl ComposeSession {
             // The original and the signature are how the reply starts, not edits to undo.
             self.document.borrow_mut().forget_history();
         }
-        if untouched_agent_draft {
-            // What it got is how it opens, not an edit that makes it the user's.
+        if agents_as_opened {
             self.opened_whole(&host);
         }
     }
