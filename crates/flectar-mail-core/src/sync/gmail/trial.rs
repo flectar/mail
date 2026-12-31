@@ -73,6 +73,8 @@ struct State {
     listed: u64,
     texts: (u64, u64),
     waits: bool,
+    /// The account's settings that say what comes.
+    wants: String,
     report: Option<PathBuf>,
     said: String,
 }
@@ -283,7 +285,7 @@ pub(super) fn word(error: &CoreError) -> String {
 pub fn status() -> String {
     let state = state();
     let waits = if state.waits {
-        " Windows says this connection is metered, so the texts wait."
+        " The texts wait: the connection is metered, or the account only gets headers."
     } else {
         ""
     };
@@ -327,10 +329,11 @@ fn written(state: &State) -> String {
         std::env::consts::OS,
         env!("CARGO_PKG_VERSION")
     ));
+    line(format!("Settings {}", state.wants));
     line(format!("Messages listed {}", state.listed));
     line(format!("Texts here {} of {}", state.texts.0, state.texts.1));
     if state.waits {
-        line("The texts wait, as the connection is metered".into());
+        line("The texts wait for the connection or the account's setting".into());
     }
     for (name, figures) in ["Headers", "Texts", "Comparison"]
         .iter()
@@ -457,11 +460,16 @@ pub(super) async fn run(
         match look {
             Ok(Some(look)) => {
                 let waits = !prefetch::wanted(&ctx, &settings);
+                let wants = {
+                    let settings = settings.borrow();
+                    format!("{:?}, {:?}", settings.mail_history, settings.download)
+                };
                 {
                     let mut state = state();
                     state.listed = look.messages;
                     state.texts = (look.texts, look.messages);
                     state.waits = waits;
+                    state.wants = wants;
                     state.enter(match look.headers_done {
                         false => Step::Headers,
                         true => Step::Texts,
