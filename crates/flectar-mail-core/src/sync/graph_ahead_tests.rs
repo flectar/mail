@@ -6,9 +6,13 @@ const RETRY: &str = "Retry-After: 37\r\n";
 
 impl Server {
     /// An Inbox of `count` messages whose headers are here, and whose texts
-    /// wait for the test.
+    /// wait for the test. These tests take turns, as the memory for texts that
+    /// come ahead is shared and doesn't last for two of them.
     async fn with_texts(count: usize) -> (Self, Fixture<MockGraph>) {
-        let (server, mut f) = Self::start(count).await;
+        static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let turn = TURN.lock().await;
+        let (mut server, mut f) = Self::start(count).await;
+        server._turn = Some(turn);
         f.until_the_end().await;
         server.with(|state| {
             state.hold_texts = true;
