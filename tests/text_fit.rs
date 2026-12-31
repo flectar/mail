@@ -20,13 +20,13 @@ use flectar_mail::{
     CalendarEditorForm, CalendarEditorTimes, CalendarEventRow, CalendarFiles, CalendarSourceRow,
     CalendarSubscriptionRow, CalendarSubscriptions, CalendarTimedBlock, CalendarWeekDay,
     ComposerUi, ComposerWindow, ContactAccountRow, ContactNameForm, ContactRow, ContactSidebarRow,
-    ContactSidebarRowKind, ContactSyncState, ContactValueRow, EmailRow, FilesUi, FindInText,
-    ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportProfileRow, ListColumn,
+    ContactSidebarRowKind, ContactSyncState, ContactValueRow, Diagnostics, EmailRow, FilesUi,
+    FindInText, ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportProfileRow, ListColumn,
     ListColumnsUi, LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow, MailListEntry,
     MailProfileRow, MailboxRole, MailboxRow, MessageDetails, MessagePerson, MotionSettings,
     OperationRow, ProfileEditor, ProfileMemberRow, ProfileMenu, QuickReply, ReaderUi, SidebarRow,
     SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow,
-    SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow, UnsavedChanges, UnsavedForm,
+    SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow, UnsavedChanges, UnsavedForm, WhatsNew,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -953,6 +953,7 @@ fn reset(app: &AppWindow) {
     app.global::<CalendarFiles>().set_stage("".into());
     show_week(app, &calendar_events());
     app.global::<CalendarSubscriptions>().set_open(false);
+    app.global::<WhatsNew>().set_open(false);
     app.global::<CalendarSubscriptions>().set_signs_in(false);
     show_agenda(app, &calendar_events());
     app.global::<CalendarEditorForm>()
@@ -1819,6 +1820,13 @@ fn states() -> Vec<State> {
             delta_y: -10_000.0,
         });
     }));
+    for system in ["linux", "android"] {
+        states.push(state(&format!("what's new on {system}"), move |app| {
+            let page = app.global::<WhatsNew>();
+            page.set_system(system.into());
+            page.set_open(true);
+        }));
+    }
     for tab in [
         "General",
         "Accounts",
@@ -1841,6 +1849,10 @@ fn states() -> Vec<State> {
                 let agents = app.global::<AgentAccess>();
                 agents.set_enabled(true);
                 agents.set_install_label(translate("Add to LM Studio").into());
+            }
+            if tab == "About" {
+                app.global::<Diagnostics>().set_offered(true);
+                app.global::<WhatsNew>().set_offered(true);
             }
             app.set_settings_tab(tab.into());
             app.invoke_open_settings();

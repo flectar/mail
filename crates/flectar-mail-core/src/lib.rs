@@ -849,24 +849,13 @@ fn imap_child_delimiter(parent: &repo::folders::Folder) -> Result<&str> {
         })
 }
 
-/// Why account `config` chooses no folders for its roles: its provider
-/// gives them (#252).
-/// A folder's name after its parents' names, outermost first: IMAP names
-/// are whole paths, as "Archive/2026".
-fn folder_names(folder: &FolderInfo) -> Vec<String> {
-    match folder.delimiter.as_deref().filter(|d| !d.is_empty()) {
-        Some(delimiter) => folder
-            .display_name
-            .split(delimiter)
-            .map(str::to_owned)
-            .collect(),
-        None => vec![folder.display_name.clone()],
-    }
-}
-
-/// Folder names to sort by, so parents come before the folders in them.
-fn lowercase_names(names: &[String]) -> Vec<String> {
-    names.iter().map(|name| name.to_lowercase()).collect()
+/// Folder names to sort by, so parents come before the folders in them. Of
+/// names that differ only in case, each keeps its own folders.
+fn sorting_names(names: &[String]) -> Vec<(String, String)> {
+    names
+        .iter()
+        .map(|name| (name.to_lowercase(), name.clone()))
+        .collect()
 }
 
 /// Whether an account's folders can be hidden (#253): Gmail's labels are
@@ -908,9 +897,11 @@ fn owa_sign_in_unfinished(error: CoreError) -> CoreError {
 }
 
 fn owa_needs_browser_sign_in() -> CoreError {
-    CoreError::Auth("Outlook on the web signs in in a browser window.".into())
+    CoreError::Auth("Outlook on the web needs a sign-in in a browser window.".into())
 }
 
+/// Why account `config` chooses no folders for its roles: its provider
+/// gives them (#252).
 fn not_imap_folder_roles(config: &AccountConfig) -> CoreError {
     CoreError::Other(format!(
         "{} keeps the folders its provider gives each role",
@@ -978,6 +969,7 @@ async fn check_smtp(args: &AddPasswordAccountArgs, id: i64) -> Result<()> {
         smtp::test_connection(&config, &smtp::SmtpAuth::None)
     })
     .await
+    .map_err(|error| explain_smtp_sign_in(args, error))
 }
 
 /// Sign in to the Exchange server at `endpoint` as `principal`, with the
@@ -1080,6 +1072,12 @@ fn explain_sign_in(args: &AddPasswordAccountArgs, error: CoreError) -> CoreError
     let CoreError::Auth(detail) = error else {
         return error;
     };
+    if incoming_asks_for_app_password(args, &detail) {
+        return CoreError::AppPasswordNeeded {
+            answer: detail,
+            for_smtp: false,
+        };
+    }
     CoreError::Auth(if is_apple_mailbox(&args.email, &args.incoming_host) {
         format!(
             "iCloud needs an app-specific password from your Apple Account settings, not your Apple Account password, and your full iCloud email address as the username ({detail})"
@@ -1091,6 +1089,68 @@ fn explain_sign_in(args: &AddPasswordAccountArgs, error: CoreError) -> CoreError
     } else {
         detail
     })
+}
+
+/// Whether `answer` is Google asking for an app password. Its IMAP, POP3 and
+/// SMTP servers say so in these words to the account's own password, once
+/// 2-Step Verification is on (support.google.com/a/answer/3726730). A wrong
+/// password gets another answer, and the response code tells nothing, as IMAP
+/// has a plain ALERT here. Without encryption the words could be anyone's.
+fn asks_for_app_password(
+    google: &[&str],
+    host: &str,
+    security: ConnectionSecurity,
+    answer: &str,
+) -> bool {
+    security != ConnectionSecurity::None && is_one_of(google, host) && names_app_password(answer)
+}
+
+fn is_one_of(hosts: &[&str], host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    hosts.contains(&host.as_str())
+}
+
+/// The words of [`asks_for_app_password`], whoever says them.
+fn names_app_password(answer: &str) -> bool {
+    answer
+        .to_ascii_lowercase()
+        .contains("application-specific password required")
+}
+
+fn incoming_asks_for_app_password(args: &AddPasswordAccountArgs, answer: &str) -> bool {
+    asks_for_app_password(
+        &accounts::providers::GMAIL_INCOMING_HOSTS,
+        &args.incoming_host,
+        args.connection.incoming_security,
+        answer,
+    )
+}
+
+/// As [`explain_sign_in`], for the server that sends the mail. Google refuses
+/// the account's own password there with a 534, which is no [`CoreError::Auth`].
+/// The mail server has taken the account's password by then. Unless that is
+/// Google's as well, only an SMTP password can be the app password.
+fn explain_smtp_sign_in(args: &AddPasswordAccountArgs, error: CoreError) -> CoreError {
+    match error {
+        CoreError::Smtp(detail) | CoreError::Auth(detail)
+            if asks_for_app_password(
+                &accounts::providers::GMAIL_SMTP_HOSTS,
+                &args.smtp_host,
+                args.connection.smtp_security,
+                &detail,
+            ) =>
+        {
+            CoreError::AppPasswordNeeded {
+                answer: detail,
+                for_smtp: args.smtp_password.is_some()
+                    || !is_one_of(
+                        &accounts::providers::GMAIL_INCOMING_HOSTS,
+                        &args.incoming_host,
+                    ),
+            }
+        }
+        error => error,
+    }
 }
 
 /// The other common form of a mail username: the full address when the
@@ -1107,6 +1167,8 @@ fn alternative_username(email: &str, username: &str) -> Option<String> {
 
 /// Sign in with the username as given and, when the server rejects it, once
 /// more with its other common form. `args` keeps the username that worked.
+/// A server that asks for an app password knows the username, so its answer
+/// stands and no other one is tried.
 /// `sign_in` gets what else it needs as `context` and captures nothing, as
 /// a borrow captured by an async closure keeps the account setup future from
 /// being Send.
@@ -1119,6 +1181,9 @@ async fn with_username_fallback<C: Copy, T>(
         Err(CoreError::Auth(rejected)) => rejected,
         result => return result,
     };
+    if incoming_asks_for_app_password(args, &rejected) {
+        return Err(CoreError::Auth(rejected));
+    }
     let Some(alternative) = alternative_username(&args.email, &args.username) else {
         return Err(CoreError::Auth(rejected));
     };
@@ -1128,6 +1193,7 @@ async fn with_username_fallback<C: Copy, T>(
         Err(error) => {
             let alternative = std::mem::replace(&mut args.username, given);
             Err(CoreError::Auth(match error {
+                CoreError::Auth(answer) if incoming_asks_for_app_password(args, &answer) => answer,
                 CoreError::Auth(_) => {
                     format!("{rejected}. The username {alternative} didn't work either")
                 }
@@ -1215,7 +1281,7 @@ mod username_fallback_tests {
     use super::*;
     use std::sync::Mutex;
 
-    fn args(username: &str) -> AddPasswordAccountArgs {
+    pub(crate) fn args(username: &str) -> AddPasswordAccountArgs {
         AddPasswordAccountArgs {
             email: "jane@example.com".into(),
             display_name: None,
@@ -1289,6 +1355,116 @@ mod username_fallback_tests {
         );
         assert_eq!(kept, "jane@example.com");
         assert_eq!(tried, ["jane@example.com", "jane"]);
+    }
+
+    /// Google answers so to the account's own password, on every server.
+    const ASKS: &str =
+        "Application-specific password required: https://support.google.com/accounts/answer/185833";
+
+    #[tokio::test]
+    async fn no_other_username_is_tried_once_google_asks_for_an_app_password() {
+        for (given, asked_as, expected) in [
+            ("jane@gmail.com", "jane@gmail.com", vec!["jane@gmail.com"]),
+            // The answer to the second username stands alone as well.
+            ("jdoe", "jane@gmail.com", vec!["jdoe", "jane@gmail.com"]),
+        ] {
+            let tried = Mutex::new(Vec::new());
+            let mut args = args(given);
+            args.email = "jane@gmail.com".into();
+            args.incoming_host = "imap.gmail.com".into();
+            let error =
+                with_username_fallback(&mut args, (), async |args: &AddPasswordAccountArgs, ()| {
+                    tried.lock().unwrap().push(args.username.clone());
+                    Err::<(), _>(CoreError::Auth(if args.username == asked_as {
+                        ASKS.into()
+                    } else {
+                        "Invalid credentials (Failure)".into()
+                    }))
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(tried.into_inner().unwrap(), expected);
+            assert_eq!(args.username, given);
+            let error = explain_sign_in(&args, error);
+            assert!(
+                matches!(&error, CoreError::AppPasswordNeeded { answer, for_smtp: false } if answer == ASKS),
+                "{error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_google_asking_in_its_own_words_needs_an_app_password() {
+        let needs = |host: &str, security, answer: &str| {
+            let mut args = args("jane@example.com");
+            args.incoming_host = host.into();
+            args.connection.incoming_security = security;
+            matches!(
+                explain_sign_in(&args, CoreError::Auth(answer.into())),
+                CoreError::AppPasswordNeeded { .. }
+            )
+        };
+        let tls = ConnectionSecurity::Tls;
+        for host in ["imap.gmail.com", "pop.gmail.com", "IMAP.Googlemail.com."] {
+            assert!(needs(host, tls, ASKS), "{host}");
+            assert!(needs(host, ConnectionSecurity::Starttls, ASKS), "{host}");
+            assert!(!needs(host, ConnectionSecurity::None, ASKS), "{host}");
+            for other in [
+                "Invalid credentials (Failure)",
+                "Web login required: https://support.google.com/mail/answer/78754",
+                "Your account is not enabled for IMAP use.",
+            ] {
+                assert!(!needs(host, tls, other), "{host}: {other}");
+            }
+        }
+        assert!(!needs("mail.example.com", tls, ASKS));
+        assert!(!needs("imap.gmail.com.example.com", tls, ASKS));
+    }
+
+    /// support.google.com/a/answer/3726730 lists the answers.
+    #[test]
+    fn googles_smtp_server_asks_for_an_app_password_with_a_534() {
+        let explained = |host: &str, answer: &str| {
+            let mut args = args("jane@example.com");
+            args.smtp_host = host.into();
+            explain_smtp_sign_in(&args, CoreError::Smtp(answer.into()))
+        };
+        let asks = "permanent error (534): 5.7.9 Application-specific password required.";
+        let web = "permanent error (534): 5.7.9 Please log in with your web browser";
+        assert!(matches!(
+            explained("smtp.gmail.com", asks),
+            CoreError::AppPasswordNeeded { .. }
+        ));
+        assert!(matches!(
+            explained("smtp.gmail.com", web),
+            CoreError::Smtp(_)
+        ));
+        assert!(matches!(
+            explained("mail.example.com", asks),
+            CoreError::Smtp(_)
+        ));
+    }
+
+    /// The account's password is the one to change only where Google's servers
+    /// take it for the mail as well.
+    #[test]
+    fn an_smtp_password_of_its_own_is_the_one_to_change() {
+        for (incoming, smtp_password, expected) in [
+            ("imap.gmail.com", None, false),
+            ("imap.gmail.com", Some("other"), true),
+            ("mail.example.com", Some("other"), true),
+            ("mail.example.com", None, true),
+        ] {
+            let mut args = args("jane@example.com");
+            args.incoming_host = incoming.into();
+            args.smtp_host = "smtp.gmail.com".into();
+            args.smtp_password = smtp_password.map(Into::into);
+            let error = explain_smtp_sign_in(&args, CoreError::Smtp(ASKS.into()));
+            assert!(
+                matches!(error, CoreError::AppPasswordNeeded { for_smtp, .. } if for_smtp == expected),
+                "{incoming}, {smtp_password:?}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1723,6 +1899,7 @@ pub struct Core {
     /// Remote files, sync cursors and durable transfer operations.
     pub files_db: Db,
     pub(crate) file_work_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) file_attention: Arc<files::dav_check::Attention>,
     pub bus: EventBus,
     paths: Arc<Paths>,
     tokens: TokenProvider,
@@ -2083,6 +2260,7 @@ impl Core {
             calendar_db,
             files_db,
             file_work_lock: Arc::new(tokio::sync::Mutex::new(())),
+            file_attention: Arc::default(),
             bus,
             paths: Arc::new(paths),
             tokens,
@@ -3397,10 +3575,10 @@ impl Core {
                     .iter()
                     .map(|folder| FolderChoice {
                         id: folder.id,
-                        names: folder_names(folder),
+                        names: folder.names(),
                     })
                     .collect::<Vec<_>>();
-                folders.sort_by_cached_key(|folder| (lowercase_names(&folder.names), folder.id));
+                folders.sort_by_cached_key(|folder| (sorting_names(&folder.names), folder.id));
                 let chosen = &config.settings.folder_roles;
                 let detected = repo::folders::detected_roles(conn, account_id)?;
                 let roles = repo::folders::CHOOSABLE_ROLES
@@ -3517,7 +3695,7 @@ impl Core {
                         let always_synced = repo::folders::always_synced(&folder.path, role);
                         AccountFolder {
                             id: folder.id,
-                            names: folder_names(&folder),
+                            names: folder.names(),
                             always_shown,
                             hidden,
                             inside_hidden: !hidden && hidden_ids.contains(&folder.id),
@@ -3529,9 +3707,12 @@ impl Core {
                     })
                     .collect::<Vec<_>>();
                 folders.sort_by_cached_key(|folder| {
-                    let inbox =
-                        folder.names.len() == 1 && folder.names[0].eq_ignore_ascii_case("INBOX");
-                    (!inbox, lowercase_names(&folder.names), folder.id)
+                    // The folders in the Inbox stay with it.
+                    let in_inbox = folder
+                        .names
+                        .first()
+                        .is_some_and(|name| name.eq_ignore_ascii_case("INBOX"));
+                    (!in_inbox, sorting_names(&folder.names), folder.id)
                 });
                 Ok(folders)
             })
@@ -4556,6 +4737,7 @@ impl Core {
             .ok_or_else(|| CoreError::NotFound("account".into()))?;
         self.spawn_actor(cfg).await;
         self.restart_opened(&opened).await;
+        self.file_attention.connected_anew(id);
         // The JMAP shared mailboxes that open with its password, waiting for
         // it, go on with it.
         if let Err(error) = self.wake_shared_mailboxes().await {
@@ -5479,6 +5661,7 @@ impl Core {
             .await?;
         // New credentials: work in the background may sign in at once.
         self.pace.account(account_id).signed_in();
+        self.file_attention.connected_anew(account_id);
         self.cal_tasks.nudge(Some(account_id)).await;
         if let Some(card) = self.card_handles.read().await.get(&account_id) {
             card.nudge();
@@ -9236,6 +9419,9 @@ impl Core {
         Ok(())
     }
 
+    /// Deletes a folder with the folders and mail in it. While mail is still on
+    /// its way out of there, nothing is deleted (see
+    /// [`CoreError::MailIsLeaving`]).
     pub async fn delete_folder(&self, folder_id: i64) -> Result<()> {
         use repo::folders::ServerTree;
         use sync::FolderTree;
@@ -9244,13 +9430,14 @@ impl Core {
             Jmap(Box<AccountConfig>, ServerTree),
             Exchange(Box<AccountConfig>, ServerTree),
             Gmail(Box<AccountConfig>, Vec<i64>),
-            Imap(Box<AccountConfig>, Vec<String>, FolderTree),
+            /// The paths, each after those in it, and the delimiter.
+            Imap(Box<AccountConfig>, Vec<String>, String),
             Device(FolderTree),
         }
 
         // Bind the account, root and children to one listing.
         self.credentials.ask_again();
-        let (account_id, delete) = self
+        let (account_id, folders, delete) = self
             .db
             .read(move |conn| {
                 let tx = conn.transaction()?;
@@ -9271,20 +9458,24 @@ impl Core {
                     repo::accounts::get_config(&tx, account_id)?
                         .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))
                 };
-                let delete = match protocol {
+                let (ids, delete) = match protocol {
                     MailProtocol::Jmap
                     | MailProtocol::Exchange
                     | MailProtocol::Graph
                     | MailProtocol::Owa => {
                         let tree = ServerTree::load(&tx, account_id, protocol, folder_id)?;
                         let account = Box::new(config()?);
+                        let ids = tree.ids();
                         if protocol == MailProtocol::Jmap {
-                            Delete::Jmap(account, tree)
+                            (ids, Delete::Jmap(account, tree))
                         } else {
-                            Delete::Exchange(account, tree)
+                            (ids, Delete::Exchange(account, tree))
                         }
                     }
-                    MailProtocol::Gmail | MailProtocol::Imap => {
+                    MailProtocol::Gmail
+                    | MailProtocol::Imap
+                    | MailProtocol::Pop3
+                    | MailProtocol::Local => {
                         let delimiter = folder_path_delimiter(protocol, &folder);
                         let prefix = repo::folders::descendant_prefix(&folder.path, &delimiter);
                         let mut tree = repo::folders::list(&tx, Some(account_id))?
@@ -9297,38 +9488,41 @@ impl Core {
                             })
                             .collect::<Vec<_>>();
                         tree.sort_by_key(|candidate| std::cmp::Reverse(candidate.path.len()));
-                        if protocol == MailProtocol::Gmail {
-                            Delete::Gmail(
+                        let ids = tree.iter().map(|f| f.id).collect();
+                        let delete = match protocol {
+                            MailProtocol::Gmail => Delete::Gmail(
                                 Box::new(config()?),
                                 tree.into_iter().map(|f| f.id).collect(),
-                            )
-                        } else {
-                            Delete::Imap(
+                            ),
+                            MailProtocol::Imap => Delete::Imap(
                                 Box::new(config()?),
                                 tree.into_iter().map(|f| f.path).collect(),
-                                FolderTree::Path {
-                                    account_id,
-                                    path: folder.path,
-                                    delimiter,
-                                },
-                            )
-                        }
+                                delimiter,
+                            ),
+                            _ => Delete::Device(FolderTree::Path {
+                                account_id,
+                                path: folder.path,
+                                delimiter,
+                            }),
+                        };
+                        (ids, delete)
                     }
-                    MailProtocol::Pop3 | MailProtocol::Local => Delete::Device(FolderTree::Path {
-                        account_id,
-                        path: folder.path,
-                        delimiter: repo::folders::DEVICE_DELIMITER.into(),
-                    }),
                 };
+                if repo::actions::mail_is_leaving(&tx, account_id, &ids)? {
+                    return Err(CoreError::MailIsLeaving);
+                }
                 tx.commit()?;
-                Ok((account_id, delete))
+                Ok((account_id, Arc::new(ids), delete))
             })
             .await?;
         let local = match delete {
             Delete::Gmail(config, ids) => {
                 for id in ids {
+                    sync::no_mail_is_leaving(&self.db, account_id, &folders).await?;
                     sync::gmail::delete_user_folder(&self.sync_ctx(), &config, id).await?;
                 }
+                // Mail that was to go there is read again.
+                self.nudge(Some(account_id), || SyncCmd::RunActions).await;
                 None // The account refreshes its own labels.
             }
             Delete::Jmap(config, mut tree) => {
@@ -9336,7 +9530,7 @@ impl Core {
                     jmap::client::connect_signed_in(&self.db, &self.credentials, &config).await?;
                 let mut deleted = 0;
                 if let Err(error) =
-                    jmap::sync::delete_mailboxes(&connected, &tree, &mut deleted).await
+                    jmap::sync::delete_mailboxes(&self.db, &connected, &tree, &mut deleted).await
                 {
                     if deleted == 0 {
                         return Err(error);
@@ -9350,28 +9544,46 @@ impl Core {
                 }
                 Some(FolderTree::Server(tree))
             }
-            Delete::Imap(config, paths, local) => {
-                net::timeouts::scope(config.settings.connection.server_timeout(), async {
-                    let mut session = self.connect_folder_imap(&config).await?;
-                    for path in &paths {
-                        imap::delete_folder(&mut session, path).await?;
-                        // A server keeps the subscription of a deleted
-                        // folder, which would list a folder made later under
-                        // its name.
-                        if let Err(error) = imap::unsubscribe(&mut session, path).await {
-                            tracing::debug!(%error, "deleted folder kept its subscription");
+            Delete::Imap(config, paths, delimiter) => {
+                let mut deleted = 0;
+                let done =
+                    net::timeouts::scope(config.settings.connection.server_timeout(), async {
+                        let mut session = self.connect_folder_imap(&config).await?;
+                        for path in &paths {
+                            sync::no_mail_is_leaving(&self.db, account_id, &folders).await?;
+                            imap::delete_folder(&mut session, path).await?;
+                            deleted += 1;
+                            // A server keeps the subscription of a deleted
+                            // folder, which would list a folder made later under
+                            // its name.
+                            if let Err(error) = imap::unsubscribe(&mut session, path).await {
+                                tracing::debug!(%error, "deleted folder kept its subscription");
+                            }
                         }
+                        imap::logout(session).await;
+                        Ok::<_, CoreError>(())
+                    })
+                    .await;
+                let tree = |path: &String| FolderTree::Path {
+                    account_id,
+                    path: path.clone(),
+                    delimiter: delimiter.clone(),
+                };
+                if let Err(error) = done {
+                    // The server confirmed these, each after those in it.
+                    for path in &paths[..deleted] {
+                        sync::delete_folder_tree(&self.sync_ctx(), tree(path)).await?;
                     }
-                    imap::logout(session).await;
-                    Ok::<_, CoreError>(())
-                })
-                .await?;
-                Some(local)
+                    if deleted > 0 {
+                        self.rules_changed(Some(account_id));
+                    }
+                    return Err(error);
+                }
+                paths.last().map(tree)
             }
             Delete::Exchange(config, tree) => {
                 // The server removes the folder's children with it.
-                sync::exchange_actions::delete_folder(&self.sync_ctx(), &config, tree.root())
-                    .await?;
+                sync::exchange_actions::delete_folder(&self.sync_ctx(), &config, &tree).await?;
                 Some(FolderTree::Server(tree))
             }
             Delete::Device(local) => Some(local),
@@ -25076,24 +25288,45 @@ fn revert_action_in(
                         rusqlite::params![mid],
                         |row| row.get(0),
                     )?;
-                    let before = repo::messages::filed_before(tx, mid, &action.payload)?;
+                    let mut before = repo::messages::filed_before(tx, mid, &action.payload)?;
                     // Its home then, unless it was taken out of there since.
-                    let src = before.first().copied().unwrap_or(src);
+                    let mut src = before.first().copied().unwrap_or(src);
+                    let mut src_uid = src_uid;
+                    // The moves before it can have failed while it waited.
+                    if action.state != "done"
+                        && let Some(first) =
+                            queue::not_moved_from(tx, mid, action.id, (src, src_uid))?
+                    {
+                        (src, src_uid) = (first.folder, first.uid);
+                        for payload in &first.moves {
+                            let [left, joined] = repo::actions::move_sides(payload);
+                            before.retain(|id| left.contains(id) || !joined.contains(id));
+                            before.extend(&left - &joined);
+                        }
+                        for id in std::mem::take(&mut before) {
+                            if repo::folders::is_listed(tx, id)? {
+                                before.push(id);
+                            }
+                        }
+                        before.sort_unstable_by_key(|id| (*id != src, *id));
+                        before.dedup();
+                        if protocol == MailProtocol::Gmail {
+                            // Only Gmail knows which labels it has.
+                            repo::gmail::read_again(tx, mid)?;
+                        }
+                    }
+                    // Back in Trash, it would go with an Empty Trash that
+                    // waited for the move. A JMAP one leaves it alone.
+                    if action.state != "done"
+                        && protocol != MailProtocol::Jmap
+                        && repo::folders::get(tx, src)?
+                            .is_some_and(|folder| folder.role.as_deref() == Some(roles::TRASH))
+                    {
+                        repo::actions::end_empty_trash_for_arrival(tx, action.account_id, None)?;
+                    }
                     if was_pending && !noted("serverMoved") {
                         // Remote never changed; restore the original mapping.
                         repo::messages::set_uid_and_folder(tx, mid, src, src_uid)?;
-                        // Back in Trash, it would go with an Empty Trash that
-                        // waited for the move. A JMAP one leaves it alone.
-                        if protocol != MailProtocol::Jmap
-                            && repo::folders::get(tx, src)?
-                                .is_some_and(|folder| folder.role.as_deref() == Some(roles::TRASH))
-                        {
-                            repo::actions::end_empty_trash_for_arrival(
-                                tx,
-                                action.account_id,
-                                None,
-                            )?;
-                        }
                     } else {
                         let filed = folder_ids(tx, mid)?;
                         if !repo::rights::can_refile(tx, mid, &filed, &before)? {
@@ -30181,6 +30414,39 @@ mod hidden_folder_tests {
         assert!(core.account_folders(1).await.is_err());
     }
 
+    #[tokio::test]
+    async fn an_accounts_folders_stay_with_their_parents() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        core.db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                for path in ["work", "Archive", "Work/Plans", "INBOX/Lists", "Work"] {
+                    repo::folders::upsert(conn, 1, path, Some("/"), None)?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let listed = core.account_folders(1).await.unwrap();
+        assert_eq!(
+            listed
+                .iter()
+                .map(|folder| folder.names.join("/"))
+                .collect::<Vec<_>>(),
+            [
+                "INBOX",
+                "INBOX/Lists",
+                "Archive",
+                "Work",
+                "Work/Plans",
+                "work"
+            ]
+        );
+    }
+
     /// IMAP and JMAP accounts leave folders out of their sync, but for the
     /// Inbox, Sent and Drafts, and others sync all their folders together
     /// (#253).
@@ -34999,9 +35265,47 @@ mod contact_import_tests {
         assert_eq!(uids.len(), 5, "each copy has a UID of its own");
     }
 
+    const TEXT_UID_CARD: &str = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID;VALUE=text:external-42\r\n\
+        FN:Alex\r\nEMAIL:alex@people.example\r\nEND:VCARD\r\n";
+
     #[tokio::test]
-    async fn new_contacts_join_the_address_book_of_the_account_chosen() {
+    async fn repeated_cards_with_a_text_uid_get_distinct_local_uids() {
         let (_temp, core) = core().await;
+        let outcome = core
+            .import_contacts(
+                TEXT_UID_CARD.as_bytes().repeat(2),
+                None,
+                ImportedDuplicates::Add,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.added, 2);
+        let entries = core
+            .db
+            .read(|conn| {
+                let mut statement =
+                    conn.prepare("SELECT uid, document FROM contact_entries ORDER BY id")?;
+                Ok(statement
+                    .query_map([], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].0, "external-42");
+        assert_eq!(entries[0].1, TEXT_UID_CARD);
+        let (uid, document) = &entries[1];
+        assert!(uid.starts_with("urn:uuid:"));
+        assert_eq!(carddav::vcard::uid(document).as_ref(), Some(uid));
+        let copy = carddav::vcard::parse(document).unwrap();
+        assert_eq!(copy.name, "Alex");
+        assert_eq!(copy.email, "alex@people.example");
+    }
+
+    async fn core_with_book() -> (tempfile::TempDir, Core) {
+        let (temp, core) = core().await;
         core.db
             .write(|conn| {
                 db::testutil::seed_account(conn);
@@ -35016,6 +35320,48 @@ mod contact_import_tests {
             })
             .await
             .unwrap();
+        (temp, core)
+    }
+
+    #[tokio::test]
+    async fn copies_with_a_text_uid_get_distinct_carddav_resources() {
+        let (_temp, core) = core_with_book().await;
+        let outcome = core
+            .import_contacts(
+                TEXT_UID_CARD.as_bytes().repeat(2),
+                Some(1),
+                ImportedDuplicates::Add,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.added, 2);
+
+        // A later file matches the saved UID alone.
+        let other = TEXT_UID_CARD.replace("alex@", "other@");
+        let outcome = core
+            .import_contacts(other.into_bytes(), Some(1), ImportedDuplicates::Add)
+            .await
+            .unwrap();
+        assert_eq!(outcome.added, 1);
+        let uploads = core
+            .db
+            .read(|conn| repo::carddav::pending_uploads(conn, 1))
+            .await
+            .unwrap();
+        assert_eq!(uploads.len(), 3);
+        assert_eq!(uploads[0].document.as_deref(), Some(TEXT_UID_CARD));
+        assert_eq!(uploads[0].href, "/books/personal/external-42.vcf");
+        assert_ne!(uploads[1].href, uploads[2].href);
+        for upload in &uploads[1..] {
+            let uid = carddav::vcard::uid(upload.document.as_deref().unwrap()).unwrap();
+            let uuid = uid.strip_prefix("urn:uuid:").unwrap();
+            assert_eq!(upload.href, format!("/books/personal/{uuid}.vcf"));
+        }
+    }
+
+    #[tokio::test]
+    async fn new_contacts_join_the_address_book_of_the_account_chosen() {
+        let (_temp, core) = core_with_book().await;
         core.import_contacts(file(), Some(1), ImportedDuplicates::Skip)
             .await
             .unwrap();
@@ -35037,21 +35383,7 @@ mod contact_import_tests {
     /// alone would show no name for a contact made here.
     #[tokio::test]
     async fn an_imported_name_without_parts_stays_as_the_file_has_it() {
-        let (_temp, core) = core().await;
-        core.db
-            .write(|conn| {
-                db::testutil::seed_account(conn);
-                repo::carddav::upsert_addressbook(
-                    conn,
-                    1,
-                    "https://dav.example/books/personal/",
-                    Some("Personal"),
-                    false,
-                )?;
-                Ok(())
-            })
-            .await
-            .unwrap();
+        let (_temp, core) = core_with_book().await;
         let card =
             "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:acme\r\nFN:Acme Widgets\r\nN:;;;;\r\nEND:VCARD\r\n";
         core.import_contacts(card.into(), Some(1), ImportedDuplicates::Skip)

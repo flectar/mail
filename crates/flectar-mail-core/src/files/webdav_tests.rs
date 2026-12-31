@@ -74,6 +74,12 @@ impl Server {
                 (201, String::new())
             }
             "PROPFIND" if self.closed == Some(path) => (403, String::new()),
+            // The check of the storage asks for the top folder alone first.
+            "PROPFIND" if head.to_lowercase().contains("\r\ndepth: 0\r\n") => {
+                let mut body = String::from(r#"<d:multistatus xmlns:d="DAV:">"#);
+                self.describe(&mut body, path, 0);
+                (207, body + "</d:multistatus>")
+            }
             "PROPFIND" => {
                 assert!(head.to_lowercase().contains("\r\ndepth: 1\r\n"), "{head}");
                 self.listed.push(path.to_owned());
@@ -327,6 +333,8 @@ async fn a_waiting_deletion_keeps_a_webdav_folder_that_changed() {
             change(&mut profile.server.lock().unwrap());
             println!("{what}");
             profile.assert_kept(id, CHANGED).await;
+            // So that another try goes by what is there now.
+            assert!(profile.core.file_attention.take_everything(1), "{what}");
         }
     }
 }

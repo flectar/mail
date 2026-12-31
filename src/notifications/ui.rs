@@ -416,6 +416,7 @@ fn respond(app: &AppWindow, mut response: Response) {
         if !wait_for_reader {
             crate::window_controller::activate(app, response.activation_token.take());
         }
+        crate::whats_new::give_way(app);
         WINDOW.with_borrow_mut(|window| {
             if let Some(waiting) = window.as_mut().and_then(|w| w.waiting.as_mut()) {
                 waiting.push(response);
@@ -562,6 +563,7 @@ fn show_mail(
 
 fn open_in_main(app: &AppWindow, response: Response) {
     crate::window_controller::activate(app, response.activation_token);
+    crate::whats_new::give_way(app);
     match response.route.event {
         Some(event) => show_event(app, event),
         None => {
@@ -628,6 +630,7 @@ pub(crate) fn core_ready(start_for_reader: bool) {
         // the app can't stay in the background, show the main window.
         if start_for_reader && waiting.is_empty() && !app.window().is_visible() {
             crate::window_controller::activate(&app, None);
+            crate::whats_new::give_way(&app);
         }
         for response in waiting {
             open(&app, response, start_for_reader);

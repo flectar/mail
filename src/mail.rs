@@ -3301,11 +3301,8 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    pub async fn delete_folder(&self, folder_id: i64) -> Result<(), String> {
-        self.core
-            .delete_folder(folder_id)
-            .await
-            .map_err(|error| error.to_string())
+    pub async fn delete_folder(&self, folder_id: i64) -> Result<(), CoreError> {
+        self.core.delete_folder(folder_id).await
     }
 
     pub async fn load_account_configs(&self) -> Result<Vec<AccountConfig>, String> {
@@ -7248,13 +7245,10 @@ fn folder_label(folder: &FolderInfo) -> String {
         Some("trash") => "Trash".to_owned(),
         Some("spam") => "Spam".to_owned(),
         _ => folder
-            .is_jmap
-            .then_some(" / ")
-            .or(folder.delimiter.as_deref())
-            .filter(|delimiter| !delimiter.is_empty())
-            .and_then(|delimiter| folder.display_name.rsplit_once(delimiter))
-            .map(|(_, leaf)| leaf.trim().to_owned())
-            .unwrap_or_else(|| folder.display_name.clone()),
+            .names()
+            .last()
+            .map(|name| name.trim().to_owned())
+            .unwrap_or_default(),
     }
 }
 

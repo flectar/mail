@@ -1,0 +1,126 @@
+import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { TypeScale } from "typography.slint";
+import { Icons } from "look.slint";
+
+// The page that tells once after an update what is new. src/whats_new.rs says
+// when it opens, and keeps on this device that it was seen.
+export global WhatsNew {
+    // The release the points below are about. An older build doesn't show them.
+    out property <string> version: "0.1.0-beta.3";
+    in-out property <bool> open;
+    // It opened without being asked for, so it waits for the keys and clicks
+    // that were meant for what it covers.
+    in-out property <bool> by-itself;
+    // It has been there for the moment it waits for those, so it was seen.
+    in-out property <bool> was-there;
+    // This build is as new as the page.
+    in property <bool> offered;
+    // The release's page on the web names every system, which a store can
+    // refuse. The button that leads there is left out then.
+    in property <bool> links-to-all-changes: true;
+    // "mac", "ios", "windows", "linux", "android" or "ohos". A point about one
+    // system shows only there.
+    in property <string> system;
+    out property <bool> computer: root.system == "mac" || root.system == "windows" || root.system == "linux";
+    // Opens the release's page in the browser.
+    callback all-changes();
+}
+
+// One thing that is new: a symbol, what it is and a sentence about it.
+component Point inherits HorizontalLayout {
+    in property <image> icon;
+    in property <string> title;
+    in property <string> words;
+
+    spacing: 14px;
+    accessible-role: text;
+    accessible-label: root.title + ". " + root.words;
+
+    VerticalLayout {
+        alignment: start;
+        Rectangle {
+            width: 36px;
+            height: 36px;
+            border-radius: LayoutMetrics.container-radius;
+            background: AppTheme.accent-soft;
+            Image {
+                width: 18px;
+                height: 18px;
+                source: root.icon;
+                colorize: AppTheme.accent;
+                image-fit: contain;
+                accessible-role: none;
+            }
+        }
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 2px;
+        Text {
+            text: root.title;
+            color: AppTheme.title;
+            font-size: TypeScale.body;
+            font-weight: 600;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+        Text {
+            text: root.words;
+            color: AppTheme.body;
+            font-size: TypeScale.secondary;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+    }
+}
+
+// What is new in the version above, in a few points. A release that has a page
+// puts its own points here in place of the last ones, so their texts leave the
+// catalog with them, and its version above. scripts/check-whats-new.py lists
+// the languages that miss a text of this file.
+export component Points inherits VerticalLayout {
+    spacing: 18px;
+
+    Point {
+        icon: Icons.pencil;
+        title: @tr("What you write is kept");
+        // Drafts is the folder, by the name it has in the sidebar.
+        words: @tr("Messages are saved while you write. After a crash or a power outage they're waiting in Drafts.");
+    }
+    // The public holidays come from Google, which HarmonyOS devices don't reach.
+    if WhatsNew.system != "ohos" : Point {
+        icon: Icons.calendar;
+        title: @tr("More in your calendar");
+        words: @tr("Subscribe to public holidays or a team's games, and give each calendar its own color.");
+    }
+    Point {
+        icon: Icons.star;
+        title: @tr("Favorite folders");
+        words: @tr("Keep the folders you use most at the top of the sidebar.");
+    }
+    Point {
+        icon: Icons.eye-off;
+        // A heading. The menu says "Ignore conversation".
+        title: @tr("Ignore a conversation");
+        // "Its" is the conversation of the heading above.
+        words: @tr("Its new messages arrive without a notification.");
+    }
+    Point {
+        icon: Icons.undo;
+        title: @tr("Undo in more places");
+        // Archive and Spam are the folders, as the sidebar names them.
+        words: @tr("Take back a change of labels, or a move out of Archive or Spam.");
+    }
+    if WhatsNew.computer : Point {
+        icon: Icons.list-unordered;
+        title: @tr("The mail list as a table");
+        words: @tr("Choose the columns you want to see, and move or widen them.");
+    }
+    if WhatsNew.system == "android" : Point {
+        icon: Icons.share;
+        // A heading. Android lists the app when something is shared.
+        title: @tr("Share to Flectar Mail");
+        words: @tr("Send photos, files and links from other apps as a new message.");
+    }
+}

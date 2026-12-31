@@ -673,7 +673,9 @@ impl Controller {
         let ui = app.global::<MailRules>();
         let mut editor = self.editor.borrow_mut();
         let account = editor.choices.account(index);
-        let folders = editor.choices.folders(account);
+        let words = app.global::<MailboxWords>();
+        let inbox = words.invoke_name(MailboxRole::Inbox);
+        let folders = editor.choices.folders(account, &inbox);
         let labels = editor.choices.labels(account);
         let copies = account.is_some_and(|account| account.mail_protocol == MailProtocol::Jmap);
         ui.set_folders(ModelRc::new(VecModel::from(
@@ -690,7 +692,6 @@ impl Controller {
         )));
         ui.set_can_copy(copies);
         let tabs = editor.choices.tabs();
-        let words = app.global::<MailboxWords>();
         ui.set_tabs(ModelRc::new(VecModel::from(
             tabs.iter()
                 .map(|(_, name)| match name {

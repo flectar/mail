@@ -1,7 +1,9 @@
 //! The mail account form shows what it will submit: values reset or filled in
 //! after the user typed reach the fields, and closing Settings closes the form.
 
-use flectar_mail::{AccountDiscovery, AppWindow, LocalMailUi, NewSenderName};
+use flectar_mail::{
+    AccountDiscovery, AccountFormStatus, AppWindow, LocalMailUi, LocalizedMessage, NewSenderName,
+};
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
 };
@@ -671,4 +673,259 @@ fn a_new_account_asks_for_its_sender_name() {
     slint::platform::update_timers_and_animations();
     assert!(shows_label(ui.window(), "SMTP server"));
     assert!(name_field(ui.window()).is_none());
+}
+
+const APP_PASSWORD: &str = "Use an app password created in your Google Account. Keep your regular Google password private.";
+const HOW_TO_GET_ONE: &str = "How to get an app password";
+
+fn labelled(window: &slint::Window, label: &str) -> Vec<ItemRc> {
+    let inner = WindowInner::from_pub(window);
+    let mut found = Vec::new();
+    let _ = ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        let named = item.accessible_string_property(AccessibleStringProperty::Label);
+        if reachable(item) && named.as_deref() == Some(label) {
+            found.push(item.clone());
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    found
+}
+
+/// Those that a screen reader tells by themselves.
+fn read_out(window: &slint::Window, label: &str) -> Vec<ItemRc> {
+    let mut found = labelled(window, label);
+    found.retain(|item| {
+        item.accessible_string_property(AccessibleStringProperty::LiveRegion)
+            .is_some_and(|live| live != "off")
+    });
+    found
+}
+
+/// Where it starts and ends in the window, from the top.
+fn place(item: &ItemRc) -> (f32, f32) {
+    let geometry = item.geometry();
+    let top = item.map_to_window(geometry.origin).y;
+    (top, top + geometry.height())
+}
+
+fn settle(app: &AppWindow) {
+    for _ in 0..4 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        slint::platform::update_timers_and_animations();
+        labelled(app.window(), "");
+    }
+}
+
+/// The form that `open` opens, in Settings or on the welcome screen, filled in
+/// for a Gmail account.
+fn gmail_form(settings: bool, open: &str, width: u32, height: u32) -> AppWindow {
+    let app = AppWindow::new().unwrap();
+    app.window()
+        .set_size(slint::PhysicalSize::new(width, height));
+    app.set_startup_ready(true);
+    if settings {
+        // With mail there is no welcome screen.
+        app.global::<LocalMailUi>().set_account_id(1);
+        app.set_settings_tab("Accounts".into());
+        app.invoke_open_settings();
+    }
+    app.show().unwrap();
+    settle(&app);
+    press(app.window(), open);
+    settle(&app);
+    app.set_account_protocol("imap".into());
+    app.set_account_email("ana@gmail.com".into());
+    app.set_account_password("password".into());
+    app.set_incoming_host("imap.gmail.com".into());
+    app.set_smtp_host("smtp.gmail.com".into());
+    settle(&app);
+    app
+}
+
+/// As AppWindowMessages::set_sync_status says it, with an empty `answer` for
+/// any other status.
+fn say(app: &AppWindow, key: &str, answer: &str, for_smtp: bool) {
+    app.set_sync_message(LocalizedMessage {
+        key: key.into(),
+        ..Default::default()
+    });
+    let form = app.global::<AccountFormStatus>();
+    form.set_app_password_for_smtp(for_smtp);
+    form.set_app_password_answer(answer.into());
+    settle(app);
+}
+
+/// When Google's server asks for an app password, both forms say so in the
+/// app's words, once to a screen reader, with the way to one, and keep what the
+/// server said below that. In Settings it is in view above the password (#2104).
+#[test]
+fn the_form_says_when_google_asks_for_an_app_password() {
+    const ANSWER: &str = "imap.gmail.com rejected the username ana@gmail.com or its password (Application-specific password required: https://support.google.com/accounts/answer/185833 (Failure))";
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    for (settings, open, width, height) in [
+        (true, "Add mail account", 1320, 800),
+        (true, "Add mail account", 390, 844),
+        (true, "Add mail account", 740, 360),
+        (true, "Add Gmail", 390, 844),
+        (false, "Connect another provider", 1320, 800),
+        (false, "Connect another provider", 390, 844),
+        (false, "Use a Gmail app password", 390, 844),
+    ] {
+        let case = format!("{open} at {width}");
+        let gmail = open.contains("Gmail");
+        let app = gmail_form(settings, open, width, height);
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let record = opened.clone();
+        app.on_open_email_link(move |url| record.borrow_mut().push(url.to_string()));
+        let links = usize::from(gmail);
+        assert_eq!(
+            labelled(app.window(), HOW_TO_GET_ONE).len(),
+            links,
+            "{case}"
+        );
+        press(app.window(), "Connect account");
+
+        say(&app, APP_PASSWORD, ANSWER, false);
+        assert_eq!(read_out(app.window(), APP_PASSWORD).len(), 1, "{case}");
+        assert_eq!(read_out(app.window(), ANSWER).len(), 0, "{case}");
+        assert_eq!(labelled(app.window(), ANSWER).len(), 1, "{case}");
+        // The Gmail form has the link above its fields already.
+        assert_eq!(labelled(app.window(), HOW_TO_GET_ONE).len(), 1, "{case}");
+        press(app.window(), HOW_TO_GET_ONE);
+        assert_eq!(
+            *opened.borrow(),
+            ["https://support.google.com/accounts/answer/185833"],
+            "{case}"
+        );
+        if settings {
+            let words = place(&read_out(app.window(), APP_PASSWORD)[0]);
+            let connect = place(&labelled(app.window(), "Connect account")[0]);
+            let title = place(labelled(app.window(), "Close").last().unwrap());
+            assert!(
+                words.0 >= title.0 && words.1 <= connect.0,
+                "{case}: {words:?} between {title:?} and {connect:?}"
+            );
+            assert!(connect.1 <= height as f32, "{case}: {connect:?}");
+            let password = if gmail {
+                "Google app password"
+            } else {
+                "Password or app password"
+            };
+            let password = place(&labelled(app.window(), password)[0]);
+            assert!(password.0 >= words.1, "{case}: {password:?} {words:?}");
+            // A turned phone is too low for both.
+            if height > 400 {
+                assert!(password.1 <= connect.0, "{case}: {password:?} {connect:?}");
+            }
+        }
+
+        // The next try takes it away.
+        say(&app, "Testing the IMAP connection…", "", false);
+        assert_eq!(read_out(app.window(), APP_PASSWORD).len(), 0, "{case}");
+        assert_eq!(labelled(app.window(), ANSWER).len(), 0, "{case}");
+        app.hide().unwrap();
+    }
+}
+
+/// An account can send through Gmail with a password of its own. The message
+/// is with that one, which the advanced settings open for (#2104).
+#[test]
+fn an_app_password_for_smtp_is_asked_for_at_the_smtp_password() {
+    const ANSWER: &str = "smtp.gmail.com rejected the username ana@gmail.com or its password (permanent error (534): 5.7.9 Application-specific password required.)";
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    for (settings, open, width, height) in [
+        (true, "Add mail account", 1320, 800),
+        (true, "Add mail account", 390, 844),
+        (true, "Add mail account", 740, 360),
+        (false, "Connect another provider", 1320, 800),
+        (false, "Connect another provider", 390, 844),
+    ] {
+        let case = format!("{open} at {width}");
+        let app = gmail_form(settings, open, width, height);
+        app.set_incoming_host("imap.example.com".into());
+        app.set_smtp_username("ana@gmail.com".into());
+        app.set_smtp_password("password".into());
+        settle(&app);
+        assert_eq!(labelled(app.window(), "SMTP password").len(), 0, "{case}");
+        press(app.window(), "Connect account");
+
+        say(&app, APP_PASSWORD, ANSWER, true);
+        assert_eq!(read_out(app.window(), APP_PASSWORD).len(), 1, "{case}");
+        assert_eq!(labelled(app.window(), ANSWER).len(), 1, "{case}");
+        assert_eq!(labelled(app.window(), HOW_TO_GET_ONE).len(), 1, "{case}");
+        let words = place(&read_out(app.window(), APP_PASSWORD)[0]);
+        let username = place(&labelled(app.window(), "SMTP username")[0]);
+        let password = place(&labelled(app.window(), "SMTP password")[0]);
+        assert!(
+            username.1 <= words.0 && words.1 <= password.0,
+            "{case}: {username:?} {words:?} {password:?}"
+        );
+        // In Settings the button stays below the fields, which scroll.
+        let end = if settings {
+            place(&labelled(app.window(), "Connect account")[0]).0
+        } else {
+            height as f32
+        };
+        assert!(words.0 >= 0.0 && words.1 <= end, "{case}: {words:?} {end}");
+        // A turned phone is too low for both.
+        if height > 400 {
+            assert!(password.1 <= end, "{case}: {password:?} {end}");
+        }
+        app.hide().unwrap();
+    }
+}
+
+/// Google asked for an app password for one account on its own servers. It
+/// goes with another account or server, and stays while the password is typed.
+/// After the form is closed, the status says that setting up failed (#2104).
+#[test]
+fn googles_request_goes_with_the_servers_it_was_for() {
+    const ANSWER: &str = "imap.gmail.com (Application-specific password required)";
+    const FAILED: &str = "Account setup failed: Use an app password created in your Google Account. Keep your regular Google password private.";
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    type Change = fn(&AppWindow);
+    let changes: [(&str, Change); 4] = [
+        ("protocol", |app| app.set_account_protocol("jmap".into())),
+        ("address", |app| {
+            app.set_account_email("ana@example.com".into())
+        }),
+        ("incoming server", |app| {
+            app.set_incoming_host("imap.example.com".into())
+        }),
+        ("SMTP server", |app| {
+            app.set_smtp_host("smtp.example.com".into())
+        }),
+    ];
+    for (settings, open) in [
+        (true, "Add mail account"),
+        (false, "Connect another provider"),
+    ] {
+        let app = gmail_form(settings, open, 1320, 800);
+        for (what, change) in changes {
+            app.set_account_protocol("imap".into());
+            app.set_account_email("ana@gmail.com".into());
+            app.set_incoming_host("imap.gmail.com".into());
+            app.set_smtp_host("smtp.gmail.com".into());
+            app.set_account_password("password".into());
+            settle(&app);
+            press(app.window(), "Connect account");
+            say(&app, APP_PASSWORD, ANSWER, false);
+            app.set_account_password("abcdefghijklmnop".into());
+            settle(&app);
+            assert_eq!(read_out(app.window(), APP_PASSWORD).len(), 1, "{what}");
+            change(&app);
+            settle(&app);
+            assert_eq!(read_out(app.window(), APP_PASSWORD).len(), 0, "{what}");
+            assert_eq!(labelled(app.window(), ANSWER).len(), 0, "{what}");
+            assert_eq!(labelled(app.window(), FAILED).len(), 0, "{what}");
+        }
+        app.set_smtp_host("smtp.gmail.com".into());
+        settle(&app);
+        say(&app, APP_PASSWORD, ANSWER, false);
+        assert_eq!(labelled(app.window(), FAILED).len(), 0, "{open}");
+        app.set_account_form_open(false);
+        settle(&app);
+        assert_eq!(labelled(app.window(), FAILED).len(), 1, "{open}");
+        app.hide().unwrap();
+    }
 }

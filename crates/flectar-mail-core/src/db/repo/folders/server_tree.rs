@@ -103,6 +103,15 @@ impl ServerTree {
         &self.members[0].remote
     }
 
+    pub(crate) fn account(&self) -> i64 {
+        self.account
+    }
+
+    /// The folders' ids on this device.
+    pub(crate) fn ids(&self) -> HashSet<i64> {
+        self.members.iter().map(|member| member.id).collect()
+    }
+
     pub(crate) fn children_first(&self) -> impl Iterator<Item = &str> {
         self.members
             .iter()

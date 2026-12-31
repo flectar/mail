@@ -17,13 +17,14 @@ pub(crate) mod stored_body;
 pub mod threading;
 
 use crate::{
-    db::repo,
-    error::Result,
+    db::{Db, repo},
+    error::{CoreError, Result},
     events::CoreEvent,
     models::{MailProtocol, now_ms},
 };
 use engine::SyncCtx;
 use rusqlite::{OptionalExtension, params};
+use std::{collections::HashSet, sync::Arc};
 
 /// Complete every due action of an account whose mail exists only on this
 /// device.
@@ -385,6 +386,23 @@ pub(crate) enum FolderTree {
         delimiter: String,
     },
     Server(repo::folders::ServerTree),
+}
+
+/// Refuses while mail is still on its way out of `folders` of the account (see
+/// [`repo::actions::mail_is_leaving`]). It is asked right before each request
+/// that deletes one of them, as a move can start while the app signs in or
+/// waits for the server.
+pub(crate) async fn no_mail_is_leaving(
+    db: &Db,
+    account_id: i64,
+    folders: &Arc<HashSet<i64>>,
+) -> Result<()> {
+    let folders = folders.clone();
+    let leaving = db.read(move |conn| repo::actions::mail_is_leaving(conn, account_id, &folders));
+    if leaving.await? {
+        return Err(CoreError::MailIsLeaving);
+    }
+    Ok(())
 }
 
 /// Delete a folder and its subfolders from this device together with the

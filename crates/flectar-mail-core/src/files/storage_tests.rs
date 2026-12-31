@@ -464,7 +464,7 @@ async fn folder_refresh_prunes_revoked_descendants_but_preserves_promoted_childr
             [space],
         )?;
         c.execute(
-            "INSERT INTO collections VALUES(?1,'folder',NULL,NULL,1,0)",
+            "INSERT INTO collections(space_id,parent_id,complete,synced_at) VALUES(?1,'folder',1,0)",
             [space],
         )?;
         Ok(())
@@ -571,4 +571,57 @@ async fn onedrive_space_protocol_and_settings_roundtrip() {
         .unwrap();
     assert_eq!(cached.len(), 1);
     assert_eq!(cached[0].id, "od-1");
+}
+
+#[tokio::test]
+async fn nothing_stays_below_a_folder_that_became_a_file() {
+    let root = tempfile::tempdir().unwrap();
+    let core = Core::start_mail_ui(Paths::for_tests(root.path()))
+        .await
+        .unwrap();
+    let db = core.files_db.clone();
+    db.write(|c| {
+        let sql = "INSERT INTO connections(account_id,settings_json,updated_at) VALUES(1,'{}',0)";
+        c.execute(sql, [])?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let space = store::space(&db, 1, "storage".into(), "Storage".into(), "dav");
+    let space = space.await.unwrap();
+    let node = |id: &str, parent: Option<&str>, kind: &str| FileNode {
+        id: id.into(),
+        name: id.into(),
+        parent_id: parent.map(str::to_owned),
+        node_type: Some(kind.into()),
+        ..Default::default()
+    };
+    let put = |parent: Option<&str>, nodes| {
+        let parent = parent.map(str::to_owned);
+        store::replace_collection(&db, space, parent, nodes, None, None, None)
+    };
+    let top = vec![node("a", None, "directory"), node("b", None, "directory")];
+    put(None, top).await.unwrap();
+    let below = vec![node("inner", Some("a"), "directory")];
+    put(Some("a"), below).await.unwrap();
+    let below = vec![node("deep", Some("inner"), "file")];
+    put(Some("inner"), below).await.unwrap();
+    let below = vec![node("kept", Some("b"), "file")];
+    put(Some("b"), below).await.unwrap();
+
+    let top = vec![node("a", None, "file"), node("b", None, "directory")];
+    assert!(put(None, top).await.unwrap());
+    let left = db.read(|c| {
+        let all = |sql| {
+            let mut rows = c.prepare(sql)?;
+            let rows = rows.query_map([], |r| r.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        };
+        let nodes = all("SELECT remote_id FROM nodes ORDER BY remote_id")?;
+        let folders = all("SELECT parent_id FROM collections ORDER BY parent_id")?;
+        Ok((nodes, folders))
+    });
+    let (nodes, folders) = left.await.unwrap();
+    assert_eq!(nodes, ["a", "b", "kept"]);
+    assert_eq!(folders, ["", "b"]);
 }

@@ -1,0 +1,93 @@
+diff --git a/crates/blitz-paint/src/lib.rs b/crates/blitz-paint/src/lib.rs
+index c32d37382..493608ae6 100644
+--- a/crates/blitz-paint/src/lib.rs
++++ b/crates/blitz-paint/src/lib.rs
+@@ -44,6 +44,10 @@ const FONT_EMBOLDEN_ENABLED: bool = cfg!(any(
+     all(feature = "apple-font-embolden", target_os = "ios"),
+ ));
+ 
++/// Apple's systems draw outlines as designed. The bytecode in fonts such as
++/// Arial is meant for ClearType and leaves steps in their curves.
++const FONT_HINTING_ENABLED: bool = !FONT_EMBOLDEN_ENABLED && !cfg!(target_vendor = "apple");
++
+ /// The default color for text selection highlights
+ const SELECTION_COLOR: Color = Color::from_rgb8(180, 213, 255);
+ /// Blink's colours for find-in-page matches, and for the current one
+diff --git a/crates/blitz-paint/src/text.rs b/crates/blitz-paint/src/text.rs
+index 900597dbc..5ab68633f 100644
+--- a/crates/blitz-paint/src/text.rs
++++ b/crates/blitz-paint/src/text.rs
+@@ -16,8 +16,8 @@ use style::values::computed::{
+ };
+ use style::values::generics::text::{GenericTextDecorationInset, GenericTextDecorationLength};
+ 
+-use crate::FONT_EMBOLDEN_ENABLED;
+ use crate::color::Color;
++use crate::{FONT_EMBOLDEN_ENABLED, FONT_HINTING_ENABLED};
+ 
+ /// Per-font-face cache of the OS/2 `usWinAscent / unitsPerEm` ratio, keyed by the font
+ /// blob's unique id and face index. `None` is cached for fonts without a usable OS/2 or
+@@ -454,7 +454,26 @@ fn snap_y(transform: Affine, y: f64) -> f64 {
+     if b != 0.0 || c != 0.0 || (a - 1.0).abs() > 1e-6 || (d - 1.0).abs() > 1e-6 {
+         return y;
+     }
+-    (y + ty + 0.5).floor() - ty
++    device_row(y + ty) - ty
++}
++
++/// The device pixel row nearest to `y`. Where the painter places the glyphs
++/// too, a line and its text go the same way from halfway between two rows,
++/// whatever the last digits of the tile's offset are.
++fn device_row(y: f64) -> f64 {
++    let room = if FONT_HINTING_ENABLED { 0.0 } else { 1e-3 };
++    (y + 0.5 + room).floor()
++}
++
++/// Where a glyph is drawn: on a whole device pixel row, which renderers see to
++/// themselves only for hinted glyphs. As there, text that is rotated or
++/// stretched is left alone.
++fn glyph_y(transform: Affine, y: f32) -> f32 {
++    let [a, b, c, d, _, ty] = transform.as_coeffs();
++    if FONT_HINTING_ENABLED || b != 0.0 || c != 0.0 || d <= 0.0 || (a - d).abs() > 1e-6 {
++        return y;
++    }
++    ((device_row(f64::from(y) * d + ty) - ty) / d) as f32
+ }
+ 
+ /// One decoration line to draw: its extent, the top of its (first) line and
+@@ -1374,7 +1393,7 @@ fn draw_soft_hyphen(
+     scene.draw_glyphs(
+         font,
+         parley_run.font_size(),
+-        !FONT_EMBOLDEN_ENABLED, // hint
++        FONT_HINTING_ENABLED,
+         bytemuck::cast_slice(parley_run.normalized_coords()),
+         run.embolden,
+         Fill::NonZero,
+@@ -1385,7 +1404,7 @@ fn draw_soft_hyphen(
+         std::iter::once(anyrender::Glyph {
+             id: glyph.to_u32(),
+             x,
+-            y: glyph_run.baseline(),
++            y: glyph_y(transform, glyph_run.baseline()),
+         }),
+     );
+ }
+@@ -1406,7 +1425,7 @@ fn draw_run_glyphs(
+     scene.draw_glyphs(
+         run.font(),
+         run.font_size(),
+-        !FONT_EMBOLDEN_ENABLED, // hint
++        FONT_HINTING_ENABLED,
+         bytemuck::cast_slice(run.normalized_coords()),
+         embolden,
+         Fill::NonZero,
+@@ -1417,7 +1436,7 @@ fn draw_run_glyphs(
+         glyph_run.positioned_glyphs().map(|glyph| anyrender::Glyph {
+             id: glyph.id as _,
+             x: glyph.x,
+-            y: glyph.y,
++            y: glyph_y(transform, glyph.y),
+         }),
+     );
+ }

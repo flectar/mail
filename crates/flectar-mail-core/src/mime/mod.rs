@@ -2824,8 +2824,32 @@ pub(crate) fn collapse_whitespace(text: &str, max_chars: Option<usize>) -> Strin
     output
 }
 
+/// The start of `text` on one line. Words of nothing but invisible characters
+/// are left out: newsletters add a hundred of them after their preview text to
+/// keep the rest of the message out of mail lists.
 pub fn make_snippet(text: &str) -> String {
-    collapse_whitespace(text, Some(140))
+    const MAX_CHARS: usize = 140;
+    let invisible =
+        |c| crate::mailto::is_invisible_format(c) || crate::shapes_words(c) || crate::is_blank(c);
+    let mut snippet = String::new();
+    let mut room = MAX_CHARS;
+    for word in text.split_whitespace() {
+        if word.chars().all(invisible) {
+            continue;
+        }
+        if !snippet.is_empty() {
+            snippet.push(' ');
+            room -= 1;
+        }
+        for character in word.chars().take(room) {
+            snippet.push(character);
+            room -= 1;
+        }
+        if room == 0 {
+            break;
+        }
+    }
+    snippet
 }
 
 /// Convert HTML into readable preview text before applying the normal snippet
@@ -7927,6 +7951,42 @@ mod tests {
                 .sender_verification,
             SenderVerification::None
         );
+    }
+
+    /// Newsletters follow their preview text with invisible characters, so
+    /// that a mail list shows nothing of what comes after it.
+    #[test]
+    fn snippets_leave_out_invisible_filler() {
+        let filler = "&#847; &zwnj; &nbsp; &#8199; &shy; &#65279; ".repeat(60);
+        let html =
+            format!("<div>Your order shipped</div><div>{filler}</div><p>It arrives on Friday.</p>");
+        assert_eq!(
+            make_html_snippet(&html),
+            "Your order shipped It arrives on Friday."
+        );
+        assert_eq!(make_snippet(" \u{200C} \u{FEFF}\u{A0}\u{34F} "), "");
+        // The Hangul filler, the empty Braille cell and a lone variation selector.
+        assert_eq!(
+            make_snippet("Sale \u{3164} \u{2800}\u{2800} \u{FE0F} today"),
+            "Sale today"
+        );
+        // Within a word they belong to it: Persian, an emoji, a soft hyphen.
+        for word in [
+            "می\u{200C}خواهم",
+            "👩\u{200D}💻",
+            "❤\u{FE0F}",
+            "🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}",
+            "한\u{3164}글",
+            "\u{200F}سلام!\u{200F}",
+            "news\u{AD}letter",
+        ] {
+            assert_eq!(
+                make_snippet(&format!("{word}  {word}")),
+                format!("{word} {word}")
+            );
+        }
+        assert_eq!(make_snippet(&"a ".repeat(200)).chars().count(), 140);
+        assert_eq!(make_snippet(&"a".repeat(200)).chars().count(), 140);
     }
 
     #[test]

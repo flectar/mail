@@ -350,12 +350,17 @@ fn free_path(
 }
 
 /// Removes a folder that is no longer on the server, or no longer synced,
-/// with the mail the server had in it. Work queued for that mail can't be
-/// done anymore, but sends, whose messages are the account's own. Mail only
+/// with the mail the server had in it. Mail that was still to go there is put
+/// back first (see [`crate::queue::take_back_moves_into`]). Work queued for
+/// the rest can't be done anymore, but sends, whose messages are the account's
+/// own. Mail only
 /// this device has keeps the folder until it moves to the folder for its
 /// purpose.
 fn remove_folder(conn: &Connection, folder_id: i64) -> Result<Removed> {
-    super::actions::end_empty_trash_for_lost_folder(conn, folder_id)?;
+    let mut removed = Removed::default();
+    for thread_id in crate::queue::take_back_moves_into(conn, folder_id)? {
+        removed.thread(Some(thread_id));
+    }
     conn.execute(
         "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2,
            last_error = 'the folder is no longer on the server'
@@ -377,7 +382,6 @@ fn remove_folder(conn: &Connection, folder_id: i64) -> Result<Removed> {
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut removed = Removed::default();
     for (id, thread_id, path) in rows {
         if detach_edited_draft(conn, id)? {
             continue;

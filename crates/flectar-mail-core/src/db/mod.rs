@@ -327,6 +327,8 @@ impl StatisticsKeeper {
         self.looked = std::time::Instant::now();
         self.unseen = 0;
         let refreshed = refresh_statistics(conn);
+        // The look read far more pages than the next jobs need.
+        let _ = conn.release_memory();
         self.changes = conn.total_changes();
         self.wait = match refreshed {
             Ok(true) => STATISTICS_FIRST_LOOK,
@@ -647,6 +649,23 @@ pub(crate) fn add_search_text(conn: &Connection) -> rusqlite::Result<()> {
                     let text = String::from_utf8_lossy(text);
                     Value::Text(crate::search::unspaced::indexed(&text).into_owned())
                 }
+                other => other.try_into()?,
+            })
+        },
+    )?;
+    // SQLite's lower() only handles ASCII. Match the Rust lowercasing of what
+    // from:, to: and filename: look for, without changing other SQL operators.
+    conn.create_scalar_function(
+        "search_lower",
+        1,
+        FunctionFlags::SQLITE_UTF8
+            | FunctionFlags::SQLITE_DETERMINISTIC
+            | FunctionFlags::SQLITE_INNOCUOUS,
+        |ctx| {
+            Ok(match ctx.get_raw(0) {
+                ValueRef::Text(text) => Value::Text(repo::search::composed(
+                    String::from_utf8_lossy(text).to_lowercase(),
+                )),
                 other => other.try_into()?,
             })
         },
@@ -1512,7 +1531,7 @@ mod slow_statement_tests {
 mod connection_profile_tests {
     use super::{
         Command, Damage, Db, LONGEST_LOG_LEFT, STATISTICS_FIRST_LOOK, STATISTICS_LOOK_ROWS,
-        StatisticsKeeper, StoreKind, refresh_statistics, repair, statistics,
+        StatisticsKeeper, StoreKind, refresh_statistics, repair, sqlite_cache_usage, statistics,
     };
     use rusqlite::config::DbConfig;
     use rusqlite::{Connection, StatementStatus};
@@ -2015,6 +2034,24 @@ mod connection_profile_tests {
         assert_eq!(keeper.unseen, 0);
     }
 
+    #[test]
+    fn a_look_at_the_statistics_keeps_none_of_the_pages_it_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let conn = Connection::open(temp.path().join("mail.db")).unwrap();
+        grow(&conn, 20_000);
+        conn.release_memory().unwrap();
+        let kept = || sqlite_cache_usage(&conn).unwrap().cache_bytes;
+
+        assert!(refresh_statistics(&conn).unwrap());
+        assert!(kept() > 64 << 10);
+
+        let mut keeper = StatisticsKeeper::new(None, Duration::ZERO, Damage::new(StoreKind::Mail));
+        let looked = keeper.looked;
+        keeper.after_job(&conn);
+        assert!(keeper.looked > looked);
+        assert!(kept() < 64 << 10);
+    }
+
     #[tokio::test]
     async fn the_mail_store_takes_statistics_as_it_fills_and_its_reader_opens_with_them() {
         let temp = tempfile::tempdir().unwrap();
@@ -2493,6 +2530,22 @@ mod startup_preference_tests {
 #[cfg(test)]
 mod search_text_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn mail_reader_and_writer_lowercase_unicode_addresses() {
+        fn check(conn: &mut Connection) -> Result<bool> {
+            Ok(conn.query_row(
+                "SELECT search_lower('ŁÓDŹ') = 'łódź' AND search_lower(NULL) IS NULL",
+                [],
+                |row| row.get(0),
+            )?)
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let db = Db::open(&temp.path().join("mail.db")).unwrap();
+        assert!(db.write(check).await.unwrap());
+        assert!(db.read(check).await.unwrap());
+    }
 
     /// The triggers that index the names of files call `search_text`, so each
     /// way the app opens a store to write to it has that function.

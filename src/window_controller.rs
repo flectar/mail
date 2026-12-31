@@ -542,6 +542,7 @@ pub(super) fn show_from_tray(app: &AppWindow) {
     restore_view(app);
     app.invoke_suspend_rendering(false);
     app.window().request_redraw();
+    crate::whats_new::window_opened(app);
     for hook in LIFECYCLE.with(|lifecycle| lifecycle.first_show.take()) {
         hook();
     }

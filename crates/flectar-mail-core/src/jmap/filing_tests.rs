@@ -1222,3 +1222,30 @@ async fn mail_put_off_does_not_hold_up_another_month() {
     assert_eq!(there(&mock, "june"), [INBOX]);
     mock.task.abort();
 }
+
+/// The server refuses a move for good, and the user takes the one after it
+/// back while that waits. The mail is where the first was to take it from.
+#[tokio::test]
+async fn undo_after_a_refused_move_goes_back_to_the_first_mailboxes() {
+    let trouble = Arc::new(std::sync::Mutex::new(Some(Trouble::Refused)));
+    let server = MockJmap {
+        trouble: trouble.clone(),
+        ..MockJmap::default()
+    };
+    let (_dir, ctx, config, mock) = filed(server, &[("E1", &[INBOX, PROJECT])]).await;
+    let first = act(&ctx, "E1", ActionKind::Archive, (None, None)).await;
+    retry_now(&ctx, true).await;
+    let on = (Some(RECEIPTS), Some(ARCHIVE));
+    let second = act(&ctx, "E1", ActionKind::Move, on).await;
+    run_due(&ctx, &config, &mock).await;
+    assert_eq!(action(&ctx, first).await.0, "failed");
+    assert_eq!(action(&ctx, second).await.0, "pending");
+    *trouble.lock().unwrap() = None;
+    undo(&ctx, second).await;
+    assert_eq!(here(&ctx, "E1").await, [INBOX, PROJECT]);
+    // It was tried, so the server hears of it too.
+    run_due(&ctx, &config, &mock).await;
+    assert_eq!(there(&mock, "E1"), [INBOX, PROJECT]);
+    assert_eq!(here(&ctx, "E1").await, [INBOX, PROJECT]);
+    mock.task.abort();
+}

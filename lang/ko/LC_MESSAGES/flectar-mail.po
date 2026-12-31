@@ -3592,6 +3592,12 @@ msgid "Could not rename folder: {}"
 msgstr "폴더 이름을 변경하지 못했습니다. {}"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Microsoft is limiting requests. Try again later."
+msgid "Mail is still being moved out of this folder. Try again later."
+msgstr "Microsoft가 요청을 제한하고 있습니다. 나중에 다시 시도하십시오."
+
+#: ui/app.slint
 msgid "Could not delete folder: {}"
 msgstr "폴더를 삭제하지 못했습니다. {}"
 
@@ -6127,9 +6133,13 @@ msgstr ""
 "명자를 확인할 수 있습니다."
 
 #: ui/components/account-mail-preferences.slint
+#, fuzzy
+#| msgid ""
+#| "Uses installed GnuPG 2.x and its secure key storage. Passphrases are "
+#| "entered in GnuPG's unlock dialog."
 msgid ""
-"Uses installed GnuPG 2.x and its secure key storage. Passphrases are entered "
-"in GnuPG's unlock dialog."
+"Uses installed GnuPG 2.x and its secure key storage. GnuPG asks for a key's "
+"passphrase when the key is first used, not when you import it."
 msgstr ""
 "설치된 GnuPG 2.x와 보안 키 저장소를 사용합니다. 암호문구는 GnuPG 잠금 해제 창"
 "에 입력하십시오."
@@ -12294,7 +12304,8 @@ msgstr "폴더 검색"
 msgid "No matching folders"
 msgstr "일치하는 폴더 없음"
 
-#: ui/dialogs/oauth-setup-dialog.slint ui/views/onboarding-view.slint
+#: ui/dialogs/oauth-setup-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
 msgid "Sign-in settings"
 msgstr "로그인 설정"
 
@@ -14764,10 +14775,6 @@ msgid "Uses a generated account color"
 msgstr "자동 계정 색상을 사용합니다"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "OAuth app credentials"
-msgstr "OAuth 앱 인증 정보"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Your own app keys are set up on this device."
 msgstr "이 기기에 직접 등록한 앱 키가 있습니다."
 
@@ -14781,10 +14788,6 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Microsoft app registration."
 msgstr "고급 설정에서 직접 등록한 Microsoft 앱을 사용합니다."
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Custom desktop app credentials are configured."
-msgstr "직접 등록한 데스크톱 앱의 인증 정보를 설정했습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
@@ -19105,6 +19108,12 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "이전 크기로 복원"
+
+#~ msgid "OAuth app credentials"
+#~ msgstr "OAuth 앱 인증 정보"
+
+#~ msgid "Custom desktop app credentials are configured."
+#~ msgstr "직접 등록한 데스크톱 앱의 인증 정보를 설정했습니다."
 
 #~ msgid "Switch between list and message"
 #~ msgstr "메일 목록과 본문 사이 이동"

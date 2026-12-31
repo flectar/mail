@@ -676,3 +676,169 @@ async fn undo_reaches_gmail_after_a_lost_answer() {
         account.assert_filed_as_on_gmail().await;
     }
 }
+
+/// Gmail refuses a move, and the user takes the one after it back while that
+/// waits. The mail is under the labels that Gmail has it under.
+#[tokio::test]
+async fn undo_after_a_refused_move_shows_the_mail_as_gmail_has_it() {
+    let account = Account::with(&[("m0001", "m0001", INBOX)]).await;
+    let (work, home) = (account.folder("Work").await, account.folder("Home").await);
+    account
+        .gmail
+        .lock()
+        .unwrap()
+        .refusing
+        .insert("m0001".into());
+    let to_work = move_to(work);
+    let first = account.act(ActionKind::Move, &["m0001"], to_work).await;
+    let to_home = move_to(home);
+    let second = account.act(ActionKind::Move, &["m0001"], to_home).await;
+    let held = second[0];
+    account
+        .write(move |conn| repo::actions::bump_attempt(conn, held, now_ms() + 60_000, "busy"))
+        .await;
+    account.go_out().await;
+    assert_eq!(account.states(first).await, ["failed"]);
+    account.undo(second).await;
+    assert_eq!(account.labels_here("m0001").await, INBOX);
+    account.check().await;
+    assert_eq!(account.labels("m0001"), INBOX);
+    account.assert_filed_as_on_gmail().await;
+}
+
+/// Gmail refuses a move out of Trash and then the one after it. An Empty Trash
+/// that was asked for between the two waits, and ends with the second.
+#[tokio::test]
+async fn empty_trash_ends_with_the_last_of_several_refused_moves() {
+    let account = Account::with(&[("m0001", "m0001", &["TRASH"])]).await;
+    let (work, home) = (account.folder("Work").await, account.folder("Home").await);
+    let trash = account.folder("TRASH").await;
+    account
+        .gmail
+        .lock()
+        .unwrap()
+        .refusing
+        .insert("m0001".into());
+    let to_work = move_to(work);
+    let first = account.act(ActionKind::Move, &["m0001"], to_work).await;
+    let to_home = move_to(home);
+    let second = account.act(ActionKind::Move, &["m0001"], to_home).await;
+    let held = second[0];
+    account
+        .write(move |conn| repo::actions::bump_attempt(conn, held, now_ms() + 60_000, "busy"))
+        .await;
+    account.go_out().await;
+    assert_eq!(account.states(first).await, ["failed"]);
+    let emptied = account
+        .write(move |conn| repo::actions::enqueue_empty_trash(conn, 1, trash))
+        .await;
+    let claimed = account
+        .write(move |conn| repo::actions::try_claim(conn, emptied))
+        .await;
+    assert!(!claimed);
+    try_again_at(&account, 0).await;
+    account.go_out().await;
+    assert_eq!(account.states(second).await, ["failed"]);
+    assert_eq!(account.states(vec![emptied]).await, ["failed"]);
+    assert_eq!(account.labels("m0001"), ["TRASH"]);
+}
+
+/// A label is deleted before a move to it reached Gmail. The mail is back where
+/// Gmail has it, and the user is told why.
+#[tokio::test]
+async fn a_move_to_a_deleted_label_leaves_the_mail_where_gmail_has_it() {
+    for from in ["INBOX", "TRASH"] {
+        let account = Account::with(&[("m0001", "m0001", &[from])]).await;
+        let work = account.folder("Work").await;
+        let waiting = account
+            .act(ActionKind::Move, &["m0001"], move_to(work))
+            .await;
+        // It waits for its next try.
+        let held = waiting[0];
+        account
+            .write(move |conn| repo::actions::bump_attempt(conn, held, now_ms() + 60_000, "busy"))
+            .await;
+        account.labels_deleted(&["Label_1"]).await;
+        let mut events = account.ctx.bus.subscribe();
+        assert_eq!(account.go_out().await, [""; 0]);
+        assert_eq!(account.states(waiting).await, ["failed"]);
+        let mut told = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let CoreEvent::ChangeFailed { why, .. } = event {
+                told.push(why);
+            }
+        }
+        assert_eq!(told, [crate::events::ChangeFailure::FolderGone]);
+        assert_eq!(account.check().await, ["read conversation m0001"]);
+        assert_eq!(account.labels("m0001"), [from]);
+        assert_eq!(account.labels_here("m0001").await, [from]);
+        account.assert_filed_as_on_gmail().await;
+    }
+}
+
+/// A conversation of two messages is moved to a label that is deleted then,
+/// all of it or only what the Inbox has of it. Both messages are where Gmail
+/// has them, and the one that wasn't moved never left its folder.
+#[tokio::test]
+async fn a_conversation_moved_to_a_deleted_label_stays_as_gmail_has_it() {
+    for (reply, moved) in [("INBOX", 2), ("SENT", 1)] {
+        let trip: &[(&str, &str, &[&str])] =
+            &[("trip", "trip", INBOX), ("reply", "trip", &[reply])];
+        let account = Account::with(trip).await;
+        let (work, inbox) = (account.folder("Work").await, account.folder("INBOX").await);
+        let to_work = Some(ActionParams {
+            target_folder_id: Some(work),
+            source_folder_id: Some(inbox),
+            ..Default::default()
+        });
+        let waiting = account.act(ActionKind::Move, &["trip"], to_work).await;
+        assert_eq!(waiting.len(), moved);
+        account.labels_deleted(&["Label_1"]).await;
+        if moved == 1 {
+            assert_eq!(account.labels_here("reply").await, [reply]);
+        }
+        assert_eq!(account.go_out().await, [""; 0]);
+        assert_eq!(account.states(waiting).await, vec!["failed"; moved]);
+        assert_eq!(account.check().await, ["read conversation trip"]);
+        for (id, _, labels) in trip {
+            assert_eq!(account.labels(id), *labels);
+            assert_eq!(account.labels_here(id).await, *labels);
+        }
+        account.assert_filed_as_on_gmail().await;
+    }
+}
+
+/// Mail on its way to a deleted label was moved on since. It goes to the folder
+/// of the last move, or stays where Gmail has it when that one is gone too.
+#[tokio::test]
+async fn mail_moved_on_from_a_deleted_label_goes_where_it_was_moved_last() {
+    for (from, deleted, states, labels) in [
+        (
+            "INBOX",
+            &["Label_1"][..],
+            ["done", "done"],
+            &["Label_2"][..],
+        ),
+        ("TRASH", &["Label_1"], ["done", "done"], &["Label_2"]),
+        (
+            "INBOX",
+            &["Label_1", "Label_2"],
+            ["failed", "failed"],
+            &["INBOX"],
+        ),
+    ] {
+        let account = Account::with(&[("m0001", "m0001", &[from])]).await;
+        let mut waiting = Vec::new();
+        for path in ["Work", "Home"] {
+            let folder = account.folder(path).await;
+            let to_folder = move_to(folder);
+            waiting.extend(account.act(ActionKind::Move, &["m0001"], to_folder).await);
+        }
+        account.labels_deleted(deleted).await;
+        account.go_out().await;
+        assert_eq!(account.states(waiting).await, states);
+        assert_eq!(account.labels("m0001"), labels);
+        account.check().await;
+        account.assert_filed_as_on_gmail().await;
+    }
+}

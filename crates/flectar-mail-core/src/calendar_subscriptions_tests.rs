@@ -468,6 +468,316 @@ fn a_file_that_cannot_be_read_is_asked_for_less_and_less() {
     assert!((hours_until_next_check(&conn, id) - 0.25).abs() < 0.01);
 }
 
+fn game_id(conn: &Connection, summary: &str) -> i64 {
+    conn.query_row(
+        "SELECT id FROM calendar_events WHERE summary = ?1",
+        [summary],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+fn dismiss_game(conn: &Connection, event_id: i64) -> repo::event_reminders::ReminderState {
+    let event = repo::calendar::get(conn, event_id).unwrap().unwrap();
+    let due = event.starts_at - 1_800_000;
+    let state = repo::event_reminders::ReminderState {
+        event_id,
+        occurrence: 0,
+        account_id: THIS_DEVICE,
+        due_at: due,
+        ends_at: event.ends_at.unwrap(),
+        shown_at: Some(due),
+        next_at: None,
+        dismissed_at: Some(due + 1),
+        withdrawn_at: Some(due + 1),
+    };
+    repo::event_reminders::record(conn, &state).unwrap();
+    state
+}
+
+#[test]
+fn a_game_keeps_its_dismissal_as_others_with_its_uid_come_and_go() {
+    let mut conn = calendar_conn();
+    let uid = "team/games@league.example";
+    let first = game(uid, "First");
+    let last = game(uid, "Last").replace("20270601", "20270615");
+    let middle = game(uid, "Middle").replace("20270601", "20270608");
+    let three = file::read(&calendar("", &[first, middle.clone(), last.clone()])).unwrap();
+    let two = file::read(&calendar("", &[middle, last.clone()])).unwrap();
+    let one = file::read(&calendar("", &[last.replace("Last", "Final")])).unwrap();
+    let id = add(&mut conn, "Games", &three, &version("1"), false).unwrap();
+    set_reminders(&conn, id, true).unwrap();
+    let first = game_id(&conn, "First");
+    let middle = game_id(&conn, "Middle");
+    let last = game_id(&conn, "Last");
+    let state = dismiss_game(&conn, last);
+    assert!(keep(&conn, id, Some(&two), &version("2")).unwrap());
+    assert!(repo::calendar::get(&conn, first).unwrap().is_none());
+    assert_eq!(game_id(&conn, "Middle"), middle);
+    for (file, title) in [(&one, "Final"), (&two, "Last")] {
+        assert!(keep(&conn, id, Some(file), &version(title)).unwrap());
+        assert!(!keep(&conn, id, Some(file), &version(title)).unwrap());
+        assert_eq!(summaries(&conn).len(), file.events.len());
+        assert_eq!(game_id(&conn, title), last);
+        assert_eq!(
+            repo::event_reminders::get(&conn, last, 0).unwrap().as_ref(),
+            Some(&state)
+        );
+    }
+}
+
+#[test]
+fn a_single_game_can_move_but_an_unrelated_start_cannot_take_its_place() {
+    let mut conn = calendar_conn();
+    let uid = "games@league.example";
+    let game_on = |day: &str| game(uid, day).replace("20270601", day);
+    let initial = file::read(&calendar("", &[game_on("20270601")])).unwrap();
+    let id = add(&mut conn, "", &initial, &version("1"), false).unwrap();
+    let original = game_id(&conn, "20270601");
+    let moved = file::read(&calendar("", &[game_on("20270608")])).unwrap();
+    keep(&conn, id, Some(&moved), &version("2")).unwrap();
+    assert_eq!(game_id(&conn, "20270608"), original);
+    let others = file::read(&calendar("", &[game_on("20270601"), game_on("20270615")])).unwrap();
+    keep(&conn, id, Some(&others), &version("3")).unwrap();
+    assert!(repo::calendar::get(&conn, original).unwrap().is_none());
+}
+
+fn moved_occurrence() -> String {
+    game("team/game", "Moved")
+        .replace("20270601", "20270608")
+        .replace(
+            "DTSTART:",
+            "SEQUENCE:1\r\nRECURRENCE-ID:20270601T180000Z\r\nDTSTART:",
+        )
+}
+
+#[test]
+fn a_detached_occurrence_keeps_its_dismissal_beside_a_colliding_master() {
+    let mut conn = calendar_conn();
+    let moved = moved_occurrence();
+    let earlier = moved
+        .replace("SEQUENCE:1", "SEQUENCE:0")
+        .replace("Moved", "Planned");
+    let only = file::read(&calendar("", std::slice::from_ref(&moved))).unwrap();
+    let id = add(&mut conn, "", &only, &version("1"), false).unwrap();
+    let survivor = game_id(&conn, "Moved");
+    let state = dismiss_game(&conn, survivor);
+    let master = |uid| game(uid, "Master").replace("DTSTART:", "SEQUENCE:2\r\nDTSTART:");
+    let literal = file::read(&calendar(
+        "",
+        &[
+            master("team/game/20270601T180000Z"),
+            moved.clone(),
+            earlier.clone(),
+        ],
+    ))
+    .unwrap();
+    let shared = file::read(&calendar(
+        "",
+        &[
+            moved,
+            master("team/game"),
+            game("team/game", "Other").replace("20270601", "20270615"),
+            earlier,
+        ],
+    ))
+    .unwrap();
+    for (next, count) in [(&literal, 2), (&shared, 3), (&only, 1)] {
+        assert!(keep(&conn, id, Some(next), &version("2")).unwrap());
+        assert_eq!(summaries(&conn).len(), count);
+        assert_eq!(game_id(&conn, "Moved"), survivor);
+        assert_eq!(
+            repo::event_reminders::get(&conn, survivor, 0)
+                .unwrap()
+                .as_ref(),
+            Some(&state)
+        );
+        if count > 1 {
+            assert_ne!(game_id(&conn, "Master"), survivor);
+        }
+        assert!(!keep(&conn, id, Some(next), &version("2")).unwrap());
+    }
+}
+
+#[test]
+fn literal_and_generated_uids_cannot_take_each_others_reminders() {
+    let literal = game("team/game/20270601T180000Z", "Literal");
+    let first = game("team/game", "First");
+    let second = game("team/game", "Second").replace("20270601", "20270608");
+    let single = file::read(&calendar("", &[literal])).unwrap();
+    let shared = file::read(&calendar("", &[first, second])).unwrap();
+    let detached = file::read(&calendar("", &[moved_occurrence()])).unwrap();
+    for (before, after, old, new) in [
+        (&detached, &single, "Moved", "Literal"),
+        (&single, &detached, "Literal", "Moved"),
+        (&single, &shared, "Literal", "First"),
+        (&shared, &single, "First", "Literal"),
+    ] {
+        for legacy in [false, true] {
+            let mut conn = calendar_conn();
+            let id = add(&mut conn, "", before, &version("1"), false).unwrap();
+            if legacy {
+                conn.execute("UPDATE calendar_events SET caldav_href = ical_uid", [])
+                    .unwrap();
+            }
+            let previous = game_id(&conn, old);
+            dismiss_game(&conn, previous);
+            assert!(keep(&conn, id, Some(after), &version("2")).unwrap());
+            let next = game_id(&conn, new);
+            assert_ne!(next, previous);
+            assert!(
+                repo::event_reminders::get(&conn, next, 0)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(repo::calendar::get(&conn, previous).unwrap().is_none());
+            assert!(!keep(&conn, id, Some(after), &version("2")).unwrap());
+        }
+    }
+}
+
+#[test]
+fn a_literal_uid_can_coexist_with_the_game_whose_uid_it_resembles() {
+    let literal = game("team/game/20270601T180000Z", "Literal");
+    let first = game("team/game", "First");
+    let second = game("team/game", "Second").replace("20270601", "20270608");
+    let shared = file::read(&calendar("", &[first.clone(), second.clone()])).unwrap();
+    for mut games in [
+        vec![literal.clone(), first.clone()],
+        vec![first.clone(), literal.clone()],
+    ] {
+        let mut conn = calendar_conn();
+        let id = add(&mut conn, "", &shared, &version("1"), false).unwrap();
+        let survivor = game_id(&conn, "First");
+        let state = dismiss_game(&conn, survivor);
+        let pair = file::read(&calendar("", &games)).unwrap();
+        games.push(second.clone());
+        let all = file::read(&calendar("", &games)).unwrap();
+        for (next, count) in [(&pair, 2), (&all, 3), (&shared, 2)] {
+            assert!(keep(&conn, id, Some(next), &version("2")).unwrap());
+            assert_eq!(summaries(&conn).len(), count);
+            assert_eq!(game_id(&conn, "First"), survivor);
+            assert_eq!(
+                repo::event_reminders::get(&conn, survivor, 0)
+                    .unwrap()
+                    .as_ref(),
+                Some(&state)
+            );
+            if count == 3 {
+                assert_ne!(game_id(&conn, "Literal"), survivor);
+            }
+            assert!(!keep(&conn, id, Some(next), &version("2")).unwrap());
+        }
+    }
+}
+
+#[test]
+fn a_series_keeps_its_changed_occurrence_when_a_game_joins_it() {
+    let mut conn = calendar_conn();
+    let uid = "games@league.example";
+    let series = game(uid, "Practice").replace("DTSTART:", "RRULE:FREQ=WEEKLY\r\nDTSTART:");
+    let changed = game(uid, "Later")
+        .replace("20270601", "20270608")
+        .replace("DTSTART:", "RECURRENCE-ID:20270608T180000Z\r\nDTSTART:");
+    let one = file::read(&calendar("", &[series.clone(), changed.clone()])).unwrap();
+    let id = add(&mut conn, "", &one, &version("1"), false).unwrap();
+    let practice = game_id(&conn, "Practice");
+    let other = game(uid, "Game").replace("20270601", "20270602");
+    let both = file::read(&calendar("", &[other, series, changed])).unwrap();
+    for file in [&both, &one] {
+        assert!(keep(&conn, id, Some(file), &version("2")).unwrap());
+        let row = repo::calendar::sync_row_for(&conn, practice)
+            .unwrap()
+            .unwrap();
+        let events = crate::calendar::parse_ics(&row.ical_raw.unwrap());
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|event| event.uid == row.ical_uid));
+        assert!(events[1].recurrence_id_ms.is_some());
+    }
+}
+
+/// Give the rows the address that they had before they got keys.
+fn as_stored_before(conn: &Connection) {
+    conn.execute("UPDATE calendar_events SET caldav_href = ical_uid", [])
+        .unwrap();
+}
+
+#[test]
+fn an_event_with_two_uids_leaves_the_others_alone() {
+    let mut conn = calendar_conn();
+    // Its second UID is that of another game.
+    let odd = game("odd@league.example\r\nUID:cup@league.example", "Odd");
+    let file = file::read(&calendar("", &[odd, game("cup@league.example", "Cup")])).unwrap();
+    let id = add(&mut conn, "", &file, &version("1"), false).unwrap();
+    let both = [game_id(&conn, "Odd"), game_id(&conn, "Cup")];
+    for refresh in ["2", "3"] {
+        assert!(!keep(&conn, id, Some(&file), &version(refresh)).unwrap());
+        assert_eq!(summaries(&conn).len(), 2);
+        assert_eq!([game_id(&conn, "Odd"), game_id(&conn, "Cup")], both);
+    }
+}
+
+#[test]
+fn a_row_stored_before_keeps_its_dismissal_while_its_text_stays() {
+    let literal = game("team/game/20270601T180000Z", "Game");
+    let first = game("team/game", "Game");
+    let second = game("team/game", "Second").replace("20270601", "20270608");
+    let detached = moved_occurrence().replace("Moved", "Game");
+    for games in [vec![literal], vec![first, second], vec![detached]] {
+        let mut conn = calendar_conn();
+        let file = file::read(&calendar("", &games)).unwrap();
+        let id = add(&mut conn, "", &file, &version("1"), false).unwrap();
+        as_stored_before(&conn);
+        let row = game_id(&conn, "Game");
+        let state = dismiss_game(&conn, row);
+        for refresh in ["2", "3"] {
+            assert!(!keep(&conn, id, Some(&file), &version(refresh)).unwrap());
+            assert_eq!(game_id(&conn, "Game"), row);
+            let kept = repo::event_reminders::get(&conn, row, 0).unwrap();
+            assert_eq!(kept.as_ref(), Some(&state));
+        }
+    }
+}
+
+#[test]
+fn a_game_stored_before_keeps_its_dismissal_when_another_joins_it() {
+    let mut conn = calendar_conn();
+    let uid = "games@league.example";
+    let first = game(uid, "First");
+    let second = game(uid, "Second").replace("20270601", "20270608");
+    let one = file::read(&calendar("", std::slice::from_ref(&first))).unwrap();
+    let two = file::read(&calendar("", &[second, first])).unwrap();
+    let id = add(&mut conn, "", &one, &version("1"), false).unwrap();
+    as_stored_before(&conn);
+    let row = game_id(&conn, "First");
+    let state = dismiss_game(&conn, row);
+    assert!(keep(&conn, id, Some(&two), &version("2")).unwrap());
+    assert_eq!(summaries(&conn).len(), 2);
+    assert_eq!(game_id(&conn, "First"), row);
+    let kept = repo::event_reminders::get(&conn, row, 0).unwrap();
+    assert_eq!(kept.as_ref(), Some(&state));
+}
+
+#[test]
+fn two_rows_stored_before_can_come_to_one_event() {
+    let mut conn = calendar_conn();
+    let first = game("team/game", "Game");
+    let alike = game("team/game/20270601T180000Z", "Game");
+    let second = game("team/game", "Second").replace("20270601", "20270608");
+    let old = file::read(&calendar("", &[first.clone(), alike])).unwrap();
+    let new = file::read(&calendar("", &[first, second])).unwrap();
+    let id = add(&mut conn, "", &old, &version("1"), false).unwrap();
+    as_stored_before(&conn);
+    for (refresh, changes) in [("2", true), ("3", false)] {
+        assert_eq!(
+            keep(&conn, id, Some(&new), &version(refresh)).unwrap(),
+            changes
+        );
+        let shown: Vec<String> = summaries(&conn).into_iter().map(|(_, name)| name).collect();
+        assert_eq!(shown, ["Game", "Second"]);
+    }
+}
+
 #[test]
 fn reminders_in_a_file_show_once_turned_on() {
     let mut conn = calendar_conn();

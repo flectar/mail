@@ -3651,6 +3651,12 @@ msgid "Could not rename folder: {}"
 msgstr "Kunne ikke omdøbe mappe: {}"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Microsoft is limiting requests. Try again later."
+msgid "Mail is still being moved out of this folder. Try again later."
+msgstr "Microsoft begrænser antallet af forespørgsler. Prøv igen senere."
+
+#: ui/app.slint
 msgid "Could not delete folder: {}"
 msgstr "Kunne ikke slette mappe: {}"
 
@@ -6234,9 +6240,13 @@ msgstr ""
 "lader modtagere kontrollere, hvem der har signeret en besked."
 
 #: ui/components/account-mail-preferences.slint
+#, fuzzy
+#| msgid ""
+#| "Uses installed GnuPG 2.x and its secure key storage. Passphrases are "
+#| "entered in GnuPG's unlock dialog."
 msgid ""
-"Uses installed GnuPG 2.x and its secure key storage. Passphrases are entered "
-"in GnuPG's unlock dialog."
+"Uses installed GnuPG 2.x and its secure key storage. GnuPG asks for a key's "
+"passphrase when the key is first used, not when you import it."
 msgstr ""
 "Bruger installeret GnuPG 2.x og dets sikre nøglelager. Adgangsfraser "
 "indtastes i GnuPG's oplåsningsdialog."
@@ -12501,7 +12511,8 @@ msgstr "Søg i mapper"
 msgid "No matching folders"
 msgstr "Ingen matchende mapper"
 
-#: ui/dialogs/oauth-setup-dialog.slint ui/views/onboarding-view.slint
+#: ui/dialogs/oauth-setup-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
 msgid "Sign-in settings"
 msgstr "Logind-indstillinger"
 
@@ -15005,10 +15016,6 @@ msgid "Uses a generated account color"
 msgstr "Bruger en genereret kontofarve"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "OAuth app credentials"
-msgstr "OAuth-appoplysninger"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Your own app keys are set up on this device."
 msgstr "Dine egne appnøgler er konfigureret på denne enhed."
 
@@ -15022,10 +15029,6 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Microsoft app registration."
 msgstr "Avanceret: brug din egen Microsoft-appregistrering."
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Custom desktop app credentials are configured."
-msgstr "Brugerdefinerede skrivebordsapp-oplysninger er konfigureret."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
@@ -19424,6 +19427,12 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Gendan"
+
+#~ msgid "OAuth app credentials"
+#~ msgstr "OAuth-appoplysninger"
+
+#~ msgid "Custom desktop app credentials are configured."
+#~ msgstr "Brugerdefinerede skrivebordsapp-oplysninger er konfigureret."
 
 #~ msgid "Switch between list and message"
 #~ msgstr "Skift mellem liste og besked"

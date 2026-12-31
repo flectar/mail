@@ -87,6 +87,15 @@ pub enum CoreError {
     KeyExchange(Box<crate::net::tls::KeyExchangeMismatch>),
     #[error("auth failed: {0}")]
     Auth(String),
+    /// Google's mail server took the account's password for the right one and
+    /// asks for an app password instead. Only setting up an account tells the
+    /// two apart, with what the server said.
+    #[error("auth failed: {answer}")]
+    AppPasswordNeeded {
+        answer: String,
+        /// The SMTP password has to change, not the account's own.
+        for_smtp: bool,
+    },
     #[error("account needs re-authentication")]
     NeedsReauth,
     #[error("secure credential storage is unavailable: {0}")]
@@ -142,6 +151,10 @@ pub enum CoreError {
     /// (see [`crate::repo::rights`]). Nothing changed.
     #[error("{}", .0.not_allowed())]
     NotAllowed(crate::models::ActionKind),
+    /// The server still has mail in the folder that was moved out of it here,
+    /// and would delete it with the folder. Nothing was sent.
+    #[error("Mail is still being moved out of this folder. Try again later.")]
+    MailIsLeaving,
     #[error("offline")]
     Offline,
     /// No connection to the server came about, through a proxy or without
@@ -211,7 +224,7 @@ impl CoreError {
             CoreError::Tls(_)
             | CoreError::CertificateNameMismatch(_)
             | CoreError::KeyExchange(_) => "tls",
-            CoreError::Auth(_) => "auth",
+            CoreError::Auth(_) | CoreError::AppPasswordNeeded { .. } => "auth",
             CoreError::NeedsReauth => "needs_reauth",
             CoreError::CredentialStoreUnavailable(_) => "credential_store_unavailable",
             CoreError::Keyring(_) => "keyring",
@@ -228,6 +241,7 @@ impl CoreError {
             CoreError::NoStoredAddress => "no_stored_address",
             CoreError::NotFound(_) | CoreError::NoArchive(_) => "not_found",
             CoreError::NotAllowed(_) => "not_allowed",
+            CoreError::MailIsLeaving => "mail_is_leaving",
             CoreError::Offline => "offline",
             CoreError::NotConnected(error) => error.code(),
             CoreError::RateLimited { .. } => "rate_limited",

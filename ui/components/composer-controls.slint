@@ -134,6 +134,7 @@ export component RecipientRow inherits Rectangle {
     in property <color> chip-border: AppTheme.border;
     in property <bool> suggestions-open: false;
     out property <bool> has-focus: field.has-focus;
+    out property <bool> composing: field.preedit-text != "";
     callback edited(string);
     callback move-suggestion(int);
     callback accept-suggestion();

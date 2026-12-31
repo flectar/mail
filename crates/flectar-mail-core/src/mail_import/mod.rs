@@ -33,9 +33,21 @@ pub struct MailSource {
     pub folders: Vec<SourceFolder>,
     /// The archive the folders are in.
     pub(crate) archive: Option<PathBuf>,
+    /// Some of it could not be looked through, so mail may be missing from
+    /// `folders`.
+    pub incomplete: bool,
 }
 
 impl MailSource {
+    /// Mail that is known to be somewhere, but could not be looked for.
+    pub(crate) fn out_of_reach() -> Self {
+        Self {
+            folders: Vec::new(),
+            archive: None,
+            incomplete: true,
+        }
+    }
+
     /// The size of all the mail, for estimating an import.
     pub fn size(&self) -> u64 {
         self.folders.iter().map(|folder| folder.size).sum()
@@ -96,6 +108,8 @@ pub(crate) enum Part {
     Mbox(Location),
     /// One message, such as an `.eml` file or a file of a maildir.
     Message(Location),
+    /// A Maildir delivery in `new`, unread unless the message says otherwise.
+    NewDelivery(Location),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
