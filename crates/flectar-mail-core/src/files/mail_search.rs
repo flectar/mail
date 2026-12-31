@@ -5,7 +5,7 @@ use super::{
     AttachmentFile, PAGE_SIZE, err,
     transport::{Transport, expand, ordered_records},
 };
-use crate::{Core, error::Result, models::AuthKind};
+use crate::{Core, attachment_cache::AttachmentHold, error::Result, models::AuthKind};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 const MAIL: &str = "urn:ietf:params:jmap:mail";
@@ -63,9 +63,16 @@ impl Core {
             config.jmap_account_id.as_deref(),
         )
     }
-    pub async fn attachment_file_content(&self, file: &AttachmentFile) -> Result<PathBuf> {
+    /// The path of `file` on this device, downloaded first if need be, and
+    /// what keeps it there.
+    pub async fn attachment_file_content(
+        &self,
+        file: &AttachmentFile,
+    ) -> Result<(PathBuf, Option<AttachmentHold>)> {
         let Some(remote) = &file.remote else {
-            return Ok(PathBuf::from(self.get_attachment(file.id).await?));
+            let held = self.hold_attachment(file.id);
+            let path = self.get_attachment(file.id).await?;
+            return Ok((PathBuf::from(path), Some(held)));
         };
         if !self
             .list_account_configs()
@@ -81,14 +88,16 @@ impl Core {
         let blob = remote.blob.clone();
         let local=self.db.read(move |c| {use rusqlite::OptionalExtension;Ok(c.query_row("SELECT a.id FROM attachments a JOIN messages m ON m.id=a.message_id WHERE m.account_id=?1 AND m.jmap_id=?2 AND a.jmap_blob_id=?3",rusqlite::params![account,email,blob],|r|r.get::<_,i64>(0)).optional()?)}).await?;
         if let Some(id) = local {
-            return Ok(PathBuf::from(self.get_attachment(id).await?));
+            let held = self.hold_attachment(id);
+            let path = self.get_attachment(id).await?;
+            return Ok((PathBuf::from(path), Some(held)));
         }
         let key = super::cache::content_key(&[&remote.account, &remote.blob]);
         let directory = self.paths.attachments_dir(file.account_id).join("remote");
         tokio::fs::create_dir_all(&directory).await?;
         let path = directory.join(key);
         if tokio::fs::try_exists(&path).await? {
-            return Ok(path);
+            return Ok((path, None));
         }
         let client = self.connect_attachment_search(file.account_id).await?;
         if client.account != remote.account {
@@ -131,7 +140,7 @@ impl Core {
             .send(client.transport.request("GET", &url)?)
             .await?;
         super::save_response(&path, response).await?;
-        Ok(path)
+        Ok((path, None))
     }
 }
 impl MailSearch {

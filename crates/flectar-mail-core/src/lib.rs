@@ -7,6 +7,7 @@ pub mod agents;
 pub mod ai;
 mod answered_archive;
 pub mod archive_by_date;
+pub mod attachment_cache;
 mod auto_replies;
 pub mod autolabel;
 mod body_requests;
@@ -1906,6 +1907,9 @@ pub struct Core {
     /// share one remote fetch and cannot race the same `.download.part` file.
     attachment_locks:
         Arc<tokio::sync::Mutex<HashMap<i64, std::sync::Weak<tokio::sync::Mutex<()>>>>>,
+    /// The attachments whose files are in use, and what writes or removes
+    /// such files.
+    attachment_cache: Arc<attachment_cache::AttachmentCache>,
     #[cfg(feature = "local-embeddings")]
     embed: Arc<embed::EmbedState>,
     /// Fired by `cancel_oauth` to abort a pending browser sign-in (the
@@ -2253,6 +2257,7 @@ impl Core {
             cal_tasks,
             card_handles: Arc::new(RwLock::new(HashMap::new())),
             attachment_locks: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            attachment_cache: Arc::default(),
             #[cfg(feature = "local-embeddings")]
             embed: Arc::new(embed::EmbedState::new()),
             oauth_cancel: Arc::new(tokio::sync::Notify::new()),
@@ -2542,6 +2547,12 @@ impl Core {
             tokio::spawn(async move { c.prefetch_loop().await });
         }
 
+        // The files of attachments that went with their messages.
+        {
+            let c = core.clone();
+            tokio::spawn(async move { c.attachment_cache_loop().await });
+        }
+
         // Flectar Mail Sync, when this device has it on.
         {
             let c = core.clone();
@@ -2677,6 +2688,7 @@ impl Core {
             sync_baseline: self.sync_baseline.clone(),
             workers: Arc::downgrade(&self.handles),
             open_drafts: self.open_drafts.clone(),
+            attachment_cache: self.attachment_cache.clone(),
             jmap_sends: Arc::default(),
             newest_mail: Arc::default(),
         }
@@ -11817,6 +11829,9 @@ impl Core {
             if shown.contains(&attachment_id) {
                 continue;
             }
+            // The composer uses the file until a save copies it, and a sync
+            // may bring the draft anew meanwhile.
+            self.keep_attachment(attachment_id);
             let file_path = match self.get_attachment(attachment_id).await {
                 Ok(file_path) => file_path,
                 Err(error) => return Err(self.why_without_file(draft_id, error).await),
@@ -12752,6 +12767,11 @@ impl Core {
         let dir =
             attachment_cache_dir(&self.db, &self.paths, account_id, message_id, attachment_id)
                 .await?;
+        let writing = self.attachment_cache.writing().await;
+        let dir = self
+            .attachment_cache
+            .folder_for(attachment_id, dir, &safe_name)
+            .await?;
         tokio::fs::create_dir_all(&dir).await?;
         let path = dir.join(&safe_name);
         // Defense in depth: `attachment_file_name` guarantees a single path
@@ -12766,15 +12786,20 @@ impl Core {
 
         let path_str = path.to_string_lossy().to_string();
         let p = path_str.clone();
-        self.db
+        let told = self
+            .db
             .write(move |conn| {
-                conn.execute(
+                Ok(conn.execute(
                     "UPDATE attachments SET file_path = ?2 WHERE id = ?1",
                     rusqlite::params![attachment_id, p],
-                )?;
-                Ok(())
+                )?)
             })
             .await?;
+        drop(writing);
+        // Its message was deleted while the file came.
+        if told == 0 {
+            self.attachment_cache.look_at(attachment_id);
+        }
         if let Err(error) = self.index_attachment_text(attachment_id, &path).await {
             tracing::debug!(%error,"attachment text indexing deferred");
         }
