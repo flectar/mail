@@ -2096,7 +2096,7 @@ export component AppWindow inherits Window {
     // The open message has left the list and no other one opens. On a phone
     // the list comes back. `below` and `above` are the rows next to where the
     // message was, or -1.
-    public function show-mail-list(below: int, above: int) {
+    public function return-to-mail-list(below: int, above: int) {
         root.mail-compact-page = "list";
         root.list-row-below = below;
         root.list-row-above = above;
