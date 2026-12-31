@@ -116,6 +116,11 @@ def event_defaults:
     | .opens_shared_mailboxes = (.opens_shared_mailboxes // false)
     | .shared_mailbox_count = (.shared_mailbox_count // 0)
   )
+| .calendar_sources |= map(
+    .owner_name = (.owner_name // "")
+    | .owner_address = (.owner_address // "")
+    | .whose = (.whose // .email)
+  )
 | .calendar_month_bars |= map(.event |= event_defaults)
 | .calendar_week_bars |= map(.event |= event_defaults)
 | .calendar_timed_blocks |= map(.event |= event_defaults)

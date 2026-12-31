@@ -2041,11 +2041,15 @@ async fn list_events(
         .iter()
         .map(|event| {
             // An event may be in someone else's calendar, such as a shared
-            // mailbox's. One only this device has is in no account.
-            let account = match event.account_id {
+            // mailbox's, or one shared with the account, whose owner is
+            // named. One only this device has is in no account.
+            let mut account = match event.account_id {
                 0 => String::new(),
                 account_id => format!(" in account {account_id}"),
             };
+            if let Some(owner) = &event.owner {
+                account.push_str(&format!(", in {}'s calendar", clean_untrusted(owner)));
+            }
             let no_title = if event.private {
                 "(private)"
             } else {
@@ -2129,6 +2133,9 @@ fn event_json(event: &CalendarEvent, calendar: Option<&(String, bool)>, scope: &
         "id": event.id,
         "account_id": (event.account_id != 0).then_some(event.account_id),
         "calendar": calendar.map(|(name, _)| name),
+        // Whose calendar it is in, where someone shares theirs with the
+        // account.
+        "calendar_owner": event.owner.as_deref().map(clean_untrusted),
         "read_only": calendar.is_some_and(|(_, read_only)| *read_only),
         "title": event.summary.as_deref().map(clean_untrusted),
         "private": event.private,
@@ -2143,11 +2150,12 @@ fn event_json(event: &CalendarEvent, calendar: Option<&(String, bool)>, scope: &
             "answer": attendee.partstat,
         })).collect::<Vec<_>>(),
         "status": event.status,
-        // In a shared mailbox it is its owner's, which the attendees have.
+        // In someone else's calendar it is its owner's, which the attendees
+        // have.
         "your_answer": event
             .rsvp_status
             .as_deref()
-            .filter(|_| !scope.is_shared(event.account_id)),
+            .filter(|_| event.owner.is_none() && !scope.is_shared(event.account_id)),
         "description": event.description.as_deref().map(|description| {
             truncate_chars(&clean_untrusted(description.trim()), MAX_DESCRIPTION_CHARS).0
         }),
@@ -2730,7 +2738,7 @@ mod tests {
             folders: Vec::new(),
             own_folders: HashSet::new(),
         };
-        let event = |account_id| CalendarEvent {
+        let event = |account_id, owner: Option<&str>| CalendarEvent {
             id: 7,
             account_id,
             message_id: None,
@@ -2755,17 +2763,21 @@ mod tests {
             answerable: false,
             removable: false,
             private: account_id == 2,
+            owner: owner.map(str::to_owned),
             recurrence_id: None,
         };
-        for (account_id, account, answer, private) in [
+        for (account_id, owner, account, answer, private) in [
             // One only on this device is in no account.
-            (0, Value::Null, json!("ACCEPTED"), false),
-            (1, json!(1), json!("ACCEPTED"), false),
+            (0, None, Value::Null, json!("ACCEPTED"), false),
+            (1, None, json!(1), json!("ACCEPTED"), false),
             // The answer in a shared mailbox is its owner's.
-            (2, json!(2), Value::Null, true),
+            (2, None, json!(2), Value::Null, true),
+            // So is the one in a calendar someone shares with the account.
+            (1, Some("Carol"), json!(1), Value::Null, false),
         ] {
-            let told = event_json(&event(account_id), None, &scope);
+            let told = event_json(&event(account_id, owner), None, &scope);
             assert_eq!(told["account_id"], account);
+            assert_eq!(told["calendar_owner"], json!(owner));
             assert_eq!(told["your_answer"], answer);
             assert_eq!(told["private"], private);
             assert_eq!(told["calendar"], Value::Null);
@@ -2773,7 +2785,7 @@ mod tests {
         }
         // One of a calendar published on the web is no plan of the user's.
         let games = ("Home games".to_owned(), true);
-        let told = event_json(&event(0), Some(&games), &scope);
+        let told = event_json(&event(0, None), Some(&games), &scope);
         assert_eq!(told["calendar"], json!("Home games"));
         assert_eq!(told["read_only"], json!(true));
     }

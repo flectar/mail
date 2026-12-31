@@ -7,7 +7,7 @@ use crate::calendar::{ScheduleAgent, invitees, parse_ics};
 use crate::db::repo::calendar::SyncRow;
 use crate::db::repo::sender_identities::OwnAddresses;
 use crate::error::{CoreError, Result};
-use crate::models::{Address, Calendar, CalendarConnectionKind, CalendarEvent};
+use crate::models::{Address, Calendar, CalendarConnectionKind, CalendarEvent, CalendarOwner};
 use chrono::{Local, TimeZone};
 
 /// Whether the user may edit `event` here: one made here, or one in a
@@ -19,17 +19,18 @@ use chrono::{Local, TimeZone};
 /// scheduling is known, or on a JMAP server, so that its guests hear of the
 /// change from the server or from this app (see
 /// [`crate::Core::update_event`]). The user's meetings in another's
-/// calendar are that person's copies of them, which only they change. In a
-/// shared mailbox's calendar on a JMAP server, they are the meetings the
-/// mailbox organizes, and none where the user may write only events without
-/// guests (see [`Calendar::plain_events_only`]). A cancelled event is only
+/// calendar are that person's copies of them, which only they change. In
+/// someone else's calendar on a JMAP server, they are the meetings its owner
+/// organizes, and none where the user may write only events without guests
+/// (see [`Calendar::plain_events_only`]). A cancelled event is only
 /// taken off the calendar, one occurrence of a series whose rule isn't here
 /// can't be edited apart, and a private event of someone else's is theirs
 /// alone to change (see [`CalendarEvent::private`]).
 ///
-/// `own` are the account's addresses and `scheduling` what the calendar's
-/// server said of its scheduling, with the addresses it schedules for. The
-/// same check serves the event list and the write API.
+/// `own` are the addresses of whoever the events in the calendar are of (see
+/// [`own_in`]) and `scheduling` what its server said of its scheduling, with
+/// the addresses it schedules for. The same check serves the event list and
+/// the write API.
 pub(crate) fn allowed(
     event: &CalendarEvent,
     calendar: Option<&Calendar>,
@@ -90,7 +91,7 @@ pub(crate) fn allowed(
         .any(|attendee| !is_own(&attendee.email));
     // A JMAP server tells the guests when it schedules for the organizer,
     // and this app does otherwise (see [`server_schedules`]). The organizer
-    // is the account's there, also in the calendars of a shared mailbox.
+    // is whoever the calendar is of there, also in someone else's.
     !invites
         || (organizer.is_some()
             && match calendar.kind {
@@ -169,41 +170,45 @@ pub(crate) fn may_remove(event: &CalendarEvent, calendar: Option<&Calendar>) -> 
         && calendar.is_none_or(|calendar| !calendar.read_only && !calendar.plain_events_only)
 }
 
-/// Whether `calendar` is a shared mailbox's on a JMAP server. Its meetings
-/// are its owner's: the server makes them the organizer of one, whoever adds
-/// it there, and knows them by the address it schedules for there (see
-/// [`crate::jmap::calendars::scheduling`]). That is the account's, unless
-/// the server has no domains and names the mailbox by a login.
-fn of_shared_mailbox(calendar: &Calendar) -> bool {
+/// Whether `calendar` is someone else's on a JMAP server: a shared
+/// mailbox's, or that of an owner whose mailbox isn't open here (see
+/// [`Calendar::owner`]). Its meetings are its owner's: the server makes them
+/// the organizer of one, whoever adds it there, and knows them by the
+/// address it schedules for there (see
+/// [`crate::jmap::calendars::scheduling`]). A shared mailbox's is its
+/// account's, unless the server has no domains and names it by a login.
+fn someone_elses(calendar: &Calendar) -> bool {
     calendar.kind == CalendarConnectionKind::Jmap && calendar.shared_in
 }
 
 /// Whether the user may answer `event`, an invitation, in `calendar`, if one
-/// holds it: for the owner of a shared mailbox's (see [`of_shared_mailbox`])
-/// with the right to write all events there, but for those the owner keeps
-/// private (see [`CalendarEvent::private`]).
+/// holds it: for the owner of someone else's (see [`someone_elses`]) with the
+/// right to write all events there, but for those the owner keeps private
+/// (see [`CalendarEvent::private`]).
 pub(crate) fn may_answer(event: &CalendarEvent, calendar: Option<&Calendar>) -> bool {
     !event.private
         && calendar.is_none_or(|calendar| {
-            !of_shared_mailbox(calendar) || !(calendar.read_only || calendar.plain_events_only)
+            !someone_elses(calendar) || !(calendar.read_only || calendar.plain_events_only)
         })
 }
 
 /// Whether to offer the user to answer `event`: when they may (see
 /// [`may_answer`]) and its organizer can hear of it. `alone`: an answer in
 /// the event's account needs no calendar server for that (see
-/// [`crate::models::AccountConfig::answers_alone`]). One in any other goes
-/// through the JMAP server that has the event in `calendar`, which tells the
-/// organizer when it schedules for a guest, as `scheduling` says.
+/// [`crate::models::AccountConfig::answers_alone`]). One in any other, and
+/// one for an owner whose mailbox isn't open here, goes through the JMAP
+/// server that has the event in `calendar`, which tells the organizer when
+/// it schedules for a guest, as `scheduling` says.
 pub(crate) fn answerable(
     event: &CalendarEvent,
     calendar: Option<&Calendar>,
     scheduling: Option<&Scheduling>,
     alone: bool,
 ) -> bool {
+    let alone = alone && calendar.is_none_or(|calendar| calendar.owner.is_none());
     may_answer(event, calendar)
         && (alone
-            || (calendar.is_some_and(of_shared_mailbox)
+            || (calendar.is_some_and(someone_elses)
                 && scheduling.is_some_and(|scheduling| {
                     event
                         .attendees
@@ -225,38 +230,88 @@ pub(crate) fn takes_guests(calendar: Option<&Calendar>, guests: bool) -> Result<
 }
 
 /// Who organizes a new event in `calendar`, one with guests when `guests`:
-/// the account, by its address `email`. In a shared mailbox's it is the
-/// mailbox's owner, by the address its server schedules for, as `scheduling`
-/// says (see [`of_shared_mailbox`]), and no one while it has no guests: the
-/// server takes an event that names its owner for one of theirs, and refuses
-/// it from a user who may write only their own.
+/// the account, by its address `email`. In someone else's it is that person,
+/// by the address its server schedules for, as `scheduling` says (see
+/// [`someone_elses`]), and no one while it has no guests: the server takes an
+/// event that names its owner for one of theirs, and refuses it from a user
+/// who may write only their own. A shared mailbox's is the account's own,
+/// when the server says nothing else. For an owner whose mailbox isn't open
+/// here, no one could invite then, so an event with guests is refused.
 pub(crate) fn organizer_in<'a>(
     calendar: Option<&Calendar>,
     scheduling: Option<&'a Scheduling>,
     email: &'a str,
     guests: bool,
-) -> &'a str {
-    if !calendar.is_some_and(of_shared_mailbox) {
-        return email;
-    }
+) -> Result<&'a str> {
+    let Some(calendar) = calendar.filter(|calendar| someone_elses(calendar)) else {
+        return Ok(email);
+    };
     if !guests {
-        return "";
+        return Ok("");
     }
-    scheduling
-        .filter(|scheduling| !scheduling.answers_for(email))
-        .and_then(|scheduling| scheduling.addresses.first())
-        .map_or(email, String::as_str)
+    let scheduled = scheduling.and_then(|scheduling| scheduling.addresses.first());
+    if let Some(owner) = &calendar.owner {
+        return scheduled
+            .map(String::as_str)
+            .ok_or_else(|| no_one_told(owner));
+    }
+    let named = scheduling.is_some_and(|scheduling| scheduling.answers_for(email));
+    Ok(scheduled.filter(|_| !named).map_or(email, String::as_str))
+}
+
+/// Why a change to a meeting in the calendar of `owner`, whose mailbox isn't
+/// open here, is refused when its server doesn't tell the people of it: by
+/// mail from here they would hear of it from the user, and not from `owner`.
+pub(crate) fn no_one_told(owner: &CalendarOwner) -> CoreError {
+    CoreError::Other(format!(
+        "the server doesn't send invitations or answers for {}, so no one would hear of this",
+        owner.name
+    ))
 }
 
 /// Adds the address that the meetings in `calendar` name its owner by to
 /// `own`, the addresses of its account, when it is a shared mailbox's (see
-/// [`of_shared_mailbox`]).
+/// [`someone_elses`]). Not that of an owner whose mailbox isn't open here:
+/// mail to them isn't the user's (see [`owner_in`]).
 pub(crate) fn add_owner(own: &mut OwnAddresses, calendar: &Calendar, scheduling: &Scheduling) {
-    if of_shared_mailbox(calendar) {
+    if someone_elses(calendar) && calendar.owner.is_none() {
         for address in &scheduling.addresses {
             own.insert(address.clone());
         }
     }
+}
+
+/// The addresses that the events in `calendar` name its owner by, when that
+/// is someone whose mailbox isn't open here: the one its server schedules
+/// for, as `scheduling` says, and theirs. The events there are of them, and
+/// the user is a guest like any other. None in every other calendar, whose
+/// events are of the account it is in.
+pub(crate) fn owner_in(
+    calendar: &Calendar,
+    scheduling: Option<&Scheduling>,
+) -> Option<OwnAddresses> {
+    let owner = calendar.owner.as_ref()?;
+    let mut addresses = OwnAddresses::default();
+    for address in scheduling
+        .into_iter()
+        .flat_map(|scheduling| &scheduling.addresses)
+        .chain(&owner.address)
+    {
+        addresses.insert(address.clone());
+    }
+    Some(addresses)
+}
+
+/// The addresses of whoever the events in `calendar` are of: `own`, the
+/// account's, but those of its owner in someone else's (see [`owner_in`]).
+pub(crate) fn own_in(
+    own: OwnAddresses,
+    calendar: Option<&Calendar>,
+    scheduling: Option<&Scheduling>,
+) -> OwnAddresses {
+    calendar
+        .and_then(|calendar| owner_in(calendar, scheduling))
+        .unwrap_or(own)
 }
 
 /// Whether the JMAP server of `calendar` is to tell the people of the

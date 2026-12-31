@@ -3681,6 +3681,7 @@ fn calendar_of(kind: CalendarConnectionKind) -> Calendar {
         color_here: false,
         read_only: false,
         shared_in: false,
+        owner: None,
         plain_events_only: false,
         enabled: true,
         is_default: true,
@@ -3726,6 +3727,7 @@ fn a_jmap_server_tells_the_guests_as_decided_when_the_change_was_made() {
         answerable: false,
         removable: false,
         private: false,
+        owner: None,
         recurrence_id: None,
     };
     let jmap = calendar_of(CalendarConnectionKind::Jmap);
@@ -4004,7 +4006,7 @@ async fn a_jmap_server_tells_a_meetings_guests_of_what_they_are_to_hear_of() {
     );
 }
 
-/// The rights a server may give the user in a shared mailbox's calendar: to
+/// The rights a server may give the user in someone else's calendar: to
 /// read it, to write their own events there, or all of them.
 const READS: &[&str] = &["mayReadItems"];
 const WRITES_OWN: &[&str] = &["mayReadItems", "mayWriteOwn"];
@@ -4046,6 +4048,64 @@ async fn core_on_shared_mailbox(raw: &str, rights: &[&str]) -> (tempfile::TempDi
     (temp, core, id)
 }
 
+/// [`core_on_shared_mailbox`], with the calendar shared by itself: the
+/// mailbox of its owner, Owner, isn't open here, and the account is the
+/// user's own, `me@calendar.example`. Their own calendar, 2, is the default
+/// one, and has the same id on the server.
+async fn core_on_shared_calendar(raw: &str, rights: &[&str]) -> (tempfile::TempDir, Core, i64) {
+    let (temp, core, id) = core_on_shared_mailbox(raw, rights).await;
+    core.db
+        .write(|conn| {
+            conn.execute_batch(
+                "UPDATE accounts SET email = 'me@calendar.example',
+                     settings_json = json_remove(settings_json, '$.connection.oauthLoginEmail');
+                 DELETE FROM sender_identities;",
+            )?;
+            let account = repo::accounts::get_config(conn, 1)?.unwrap();
+            repo::sender_identities::ensure_primary(conn, &account)
+        })
+        .await
+        .unwrap();
+    core.calendar_db
+        .write(|conn| {
+            Ok(conn.execute_batch(
+                "UPDATE calendar_connections
+                 SET remote_account_id = 'a2', owner_name = 'Owner',
+                     owner_address = 'owner@calendar.example';
+                 UPDATE calendars SET is_default = 0;
+                 INSERT INTO calendar_connections
+                     (id, account_id, kind, base_url, remote_account_id,
+                      auto_schedule, schedule_addresses, schedule_checked_at)
+                 VALUES (2, 1, 'jmap', 'https://dav.calendar.example/', 'a1',
+                         1, '[\"me@calendar.example\"]', 1);
+                 INSERT INTO calendars (id, account_id, connection_id, url, is_default)
+                 VALUES (2, 1, 2, 'b', 1);",
+            )?)
+        })
+        .await
+        .unwrap();
+    (temp, core, id)
+}
+
+/// How someone shares the calendar that the event is in with the user: with
+/// their mailbox, which is an account here, or by itself.
+#[derive(Debug, Clone, Copy)]
+enum Shared {
+    Mailbox,
+    Calendar,
+}
+
+async fn core_on_shared(
+    shared: Shared,
+    raw: &str,
+    rights: &[&str],
+) -> (tempfile::TempDir, Core, i64) {
+    match shared {
+        Shared::Mailbox => core_on_shared_mailbox(raw, rights).await,
+        Shared::Calendar => core_on_shared_calendar(raw, rights).await,
+    }
+}
+
 /// Has the account go by the name `user1`, as a Cyrus without domains names
 /// the mailbox of `owner@calendar.example`.
 async fn name_by_login(core: &Core) {
@@ -4081,29 +4141,36 @@ async fn unsent_changes(core: &Core) -> usize {
 /// them. Every meeting there is its owner's, so who writes their own events
 /// alone has none.
 #[tokio::test]
-async fn a_shared_mailboxs_calendar_takes_what_its_owner_lets_the_user_write() {
+async fn a_shared_calendar_takes_what_its_owner_lets_the_user_write() {
     let plain = plain_event();
-    for (rights, events, meetings) in [
-        (READS, false, false),
-        (WRITES_OWN, true, false),
-        (WRITES_ALL, true, true),
+    for (shared, rights, events, meetings) in [
+        (Shared::Mailbox, READS, false, false),
+        (Shared::Mailbox, WRITES_OWN, true, false),
+        (Shared::Mailbox, WRITES_ALL, true, true),
+        (Shared::Calendar, READS, false, false),
+        (Shared::Calendar, WRITES_OWN, true, false),
+        (Shared::Calendar, WRITES_ALL, true, true),
     ] {
         for (raw, allowed) in [(plain.as_str(), events), (EVENT, meetings)] {
-            let (_temp, core, id) = core_on_shared_mailbox(raw, rights).await;
+            let (_temp, core, id) = core_on_shared(shared, raw, rights).await;
             let event = listed(&core, id).await;
-            assert_eq!(event.editable, allowed, "{rights:?}");
+            assert_eq!(event.editable, allowed, "{shared:?} {rights:?}");
             let edited = core.update_event(edit(&event)).await;
-            assert_eq!(edited.is_ok(), allowed, "{rights:?} {edited:?}");
+            assert_eq!(edited.is_ok(), allowed, "{shared:?} {rights:?} {edited:?}");
             assert_eq!(unsent_changes(&core).await, usize::from(allowed));
         }
         // So are events made here.
-        let (_temp, core, _) = core_on_shared_mailbox(&plain, rights).await;
+        let (_temp, core, _) = core_on_shared(shared, &plain, rights).await;
         let meeting = core.create_event(planning(Some(1))).await;
-        assert_eq!(meeting.is_ok(), meetings, "{rights:?} {meeting:?}");
+        assert_eq!(
+            meeting.is_ok(),
+            meetings,
+            "{shared:?} {rights:?} {meeting:?}"
+        );
         let mut alone = planning(Some(1));
         alone.attendees.clear();
         let made = core.create_event(alone).await;
-        assert_eq!(made.is_ok(), events, "{rights:?} {made:?}");
+        assert_eq!(made.is_ok(), events, "{shared:?} {rights:?} {made:?}");
         if let Ok(made) = made {
             // It names no one: the server would take it for a meeting of the
             // calendar's owner.
@@ -4165,6 +4232,23 @@ fn accepting(id: i64) -> crate::models::RsvpEventArgs {
     }
 }
 
+/// The answers waiting to go to a calendar server.
+async fn answers_queued(core: &Core) -> Vec<serde_json::Value> {
+    core.calendar_db
+        .read(|conn| {
+            let payloads = conn
+                .prepare("SELECT payload FROM pending_actions WHERE kind = 'cal_answer'")?
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(payloads
+                .iter()
+                .map(|payload| serde_json::from_str(payload).unwrap())
+                .collect())
+        })
+        .await
+        .unwrap()
+}
+
 /// Who may write every event in a shared mailbox's calendar answers its
 /// invitations, for its owner. Anyone else's answer would reach no one.
 #[tokio::test]
@@ -4186,20 +4270,7 @@ async fn invitations_in_a_shared_mailboxs_calendar_are_answered_for_its_owner() 
         assert_eq!(event.answerable, may_answer, "{rights:?}");
         let answered = core.rsvp_event(accepting(id)).await;
         assert_eq!(answered.is_ok(), may_answer, "{rights:?} {answered:?}");
-        let queued: Vec<serde_json::Value> = core
-            .calendar_db
-            .read(|conn| {
-                let payloads = conn
-                    .prepare("SELECT payload FROM pending_actions WHERE kind = 'cal_answer'")?
-                    .query_map([], |row| row.get::<_, String>(0))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                Ok(payloads
-                    .iter()
-                    .map(|payload| serde_json::from_str(payload).unwrap())
-                    .collect())
-            })
-            .await
-            .unwrap();
+        let queued = answers_queued(&core).await;
         assert_eq!(queued.len(), usize::from(may_answer));
         if let Some(answer) = queued.first() {
             assert_eq!(answer["attendee"], "owner@calendar.example");
@@ -4207,6 +4278,223 @@ async fn invitations_in_a_shared_mailboxs_calendar_are_answered_for_its_owner() 
         }
         assert!(mailed(&core).await.is_empty());
     }
+}
+
+/// A meeting in a calendar shared by itself is its owner's, whoever adds it
+/// there, and the user is a guest of it like any other. In their own
+/// calendar, the same meeting is an invitation to them.
+#[tokio::test]
+async fn meetings_in_someone_elses_calendar_are_theirs() {
+    let with_me = EVENT.replace("guest@calendar.example", "me@calendar.example");
+    let (_temp, core, id) = core_on_shared_calendar(&with_me, WRITES_ALL).await;
+    let event = listed(&core, id).await;
+    assert_eq!(event.owner.as_deref(), Some("Owner"));
+    assert!(event.editable && !event.invited);
+    // Its server tells the guests, in the owner's name.
+    let change = UpdateEventArgs {
+        notify: true,
+        ..edit(&event)
+    };
+    core.update_event(change).await.unwrap();
+    assert!(server_schedules_of(&core, id).await);
+    let mut meeting = planning(Some(1));
+    meeting.attendees.push(Address {
+        name: None,
+        email: "me@calendar.example".into(),
+    });
+    let made = core.create_event(meeting).await.unwrap();
+    assert_eq!(made.organizer.as_deref(), Some("owner@calendar.example"));
+    assert!(server_schedules_of(&core, made.id).await);
+    let event = listed(&core, made.id).await;
+    assert!(event.editable && !event.invited);
+    core.delete_event(made.id, true).await.unwrap();
+    assert!(server_schedules_of(&core, made.id).await);
+    assert!(mailed(&core).await.is_empty());
+
+    let (_temp, core, id) = core_on_shared_calendar(&with_me, WRITES_ALL).await;
+    core.calendar_db
+        .write(|conn| {
+            conn.execute("UPDATE calendar_events SET calendar_id = 2", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let event = listed(&core, id).await;
+    assert_eq!(event.owner, None);
+    assert!(event.invited && event.answerable && !event.editable);
+    assert_eq!(event.rsvp_status.as_deref(), Some("ACCEPTED"));
+}
+
+/// Where the server tells no one in the owner's name, the guests would hear
+/// of the owner's meetings from the user, so what they are to hear of isn't
+/// done at all.
+#[tokio::test]
+async fn no_one_hears_of_someone_elses_meetings_from_the_user() {
+    let refusal = "the server doesn't send invitations or answers for Owner, \
+                   so no one would hear of this";
+    for unscheduled in [
+        "auto_schedule = 0",
+        "auto_schedule = 0, schedule_addresses = '[]'",
+        "schedule_checked_at = NULL",
+    ] {
+        let (_temp, core, id) = core_on_shared_calendar(EVENT, WRITES_ALL).await;
+        core.calendar_db
+            .write(move |conn| {
+                conn.execute(
+                    &format!("UPDATE calendar_connections SET {unscheduled} WHERE id = 1"),
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let refused = core.create_event(planning(Some(1))).await.unwrap_err();
+        assert_eq!(refused.to_string(), refusal, "{unscheduled}");
+        let event = listed(&core, id).await;
+        assert!(event.editable, "{unscheduled}");
+        let change = UpdateEventArgs {
+            notify: true,
+            ..edit(&event)
+        };
+        let refused = core.update_event(change).await.unwrap_err();
+        assert_eq!(refused.to_string(), refusal, "{unscheduled}");
+        core.calendar_db
+            .write(|conn| {
+                conn.execute("UPDATE calendar_events SET is_local = 1", [])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let refused = core.delete_event(id, true).await.unwrap_err();
+        assert_eq!(refused.to_string(), refusal, "{unscheduled}");
+        assert_eq!(unsent_changes(&core).await, 0, "{unscheduled}");
+
+        // What they aren't to hear of is.
+        let mut alone = planning(Some(1));
+        alone.attendees.clear();
+        core.create_event(alone).await.unwrap();
+        core.update_event(edit(&event)).await.unwrap();
+        assert!(!server_schedules_of(&core, id).await, "{unscheduled}");
+        core.delete_event(id, false).await.unwrap();
+        assert!(!server_schedules_of(&core, id).await, "{unscheduled}");
+        assert!(mailed(&core).await.is_empty(), "{unscheduled}");
+    }
+}
+
+/// An invitation in a calendar shared by itself is to its owner, also when
+/// the user is invited too, and who may write every event there answers for
+/// them. Only its server can tell the organizer, whether it has the event
+/// yet or not.
+#[tokio::test]
+async fn invitations_in_someone_elses_calendar_are_answered_for_them() {
+    let invitation = EVENT
+        .replace(
+            "ORGANIZER;CN=Owner;SCHEDULE-AGENT=SERVER:mailto:owner@calendar.example",
+            "ORGANIZER:mailto:carol@elsewhere.example",
+        )
+        .replace(
+            "ATTENDEE;CN=Guest;ROLE=OPT-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:guest@calendar.example",
+            "ATTENDEE;PARTSTAT=TENTATIVE:mailto:me@calendar.example\r\n\
+             ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:owner@calendar.example",
+        );
+    for (rights, schedules, uploaded, may_answer) in [
+        (READS, true, true, false),
+        (WRITES_OWN, true, true, false),
+        (WRITES_ALL, false, true, false),
+        (WRITES_ALL, false, false, false),
+        (WRITES_ALL, true, false, true),
+        (WRITES_ALL, true, true, true),
+    ] {
+        let (_temp, core, id) = core_on_shared_calendar(&invitation, rights).await;
+        core.calendar_db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE calendar_connections SET auto_schedule = ?1 WHERE id = 1",
+                    [schedules],
+                )?;
+                if !uploaded {
+                    conn.execute("UPDATE calendar_events SET caldav_href = NULL", [])?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let case = format!("{rights:?}, schedules {schedules}, uploaded {uploaded}");
+        let event = listed(&core, id).await;
+        assert!(event.invited && !event.editable, "{case}");
+        assert_eq!(event.answerable, may_answer, "{case}");
+        assert_eq!(event.rsvp_status, None, "{case}");
+        let answered = core.rsvp_event(accepting(id)).await;
+        assert_eq!(answered.is_ok(), may_answer, "{case} {answered:?}");
+        let queued = answers_queued(&core).await;
+        assert_eq!(queued.len(), usize::from(may_answer), "{case}");
+        if let Some(answer) = queued.first() {
+            assert_eq!(answer["attendee"], "owner@calendar.example");
+            assert_eq!(answer["schedule"], true);
+            let event = listed(&core, id).await;
+            assert_eq!(event.rsvp_status.as_deref(), Some("ACCEPTED"));
+            let mine = event
+                .attendees
+                .iter()
+                .find(|guest| guest.email == "me@calendar.example");
+            assert_eq!(mine.unwrap().partstat.as_deref(), Some("TENTATIVE"));
+        }
+        assert!(mailed(&core).await.is_empty(), "{case}");
+    }
+}
+
+/// What the user changed in someone else's calendar and couldn't go up before
+/// its owner stopped sharing it stays on this device alone. It was their
+/// meeting, so no one hears of what the user does with it from then on.
+#[tokio::test]
+async fn an_unsent_change_stays_here_once_someone_stops_sharing() {
+    let (_temp, core, id) = core_on_shared_calendar(EVENT, WRITES_ALL).await;
+    let telling = |event: &CalendarEvent| UpdateEventArgs {
+        notify: true,
+        ..edit(event)
+    };
+    let event = listed(&core, id).await;
+    core.update_event(telling(&event)).await.unwrap();
+    assert!(server_schedules_of(&core, id).await);
+    core.calendar_db
+        .write(|conn| repo::jmap_calendars::keep_others(conn, 1, &[]))
+        .await
+        .unwrap();
+    let event = listed(&core, id).await;
+    assert_eq!((event.account_id, event.calendar_id), (0, None));
+    assert!(event.editable && event.owner.is_none());
+    core.update_event(telling(&event)).await.unwrap();
+    assert!(!server_schedules_of(&core, id).await);
+    core.delete_event(id, false).await.unwrap();
+    assert_eq!(unsent_changes(&core).await, 0);
+    assert!(mailed(&core).await.is_empty());
+}
+
+/// New events go to someone else's calendar only when the user picks it.
+#[tokio::test]
+async fn someone_elses_calendar_is_never_the_default() {
+    let (_temp, core, _) = core_on_shared_calendar(EVENT, WRITES_ALL).await;
+    let refusal = "new events can't go to someone else's calendar by default";
+    let refused = core.set_default_calendar(1).await.unwrap_err();
+    assert_eq!(refused.to_string(), refusal);
+    // Nor on the server.
+    let default = crate::models::CalendarChange::MakeDefault { id: "b".into() };
+    let refused = core.change_jmap_calendars(1, Some("a2"), default).await;
+    assert_eq!(refused.unwrap_err().to_string(), refusal);
+    let made = core.create_event(planning(None)).await.unwrap();
+    assert_eq!(made.calendar_id, Some(2));
+    assert_eq!(made.organizer.as_deref(), Some("me@calendar.example"));
+    core.calendar_db
+        .write(|conn| {
+            conn.execute("UPDATE calendars SET read_only = 1 WHERE id = 2", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let mut alone = planning(None);
+    alone.attendees.clear();
+    let made = core.create_event(alone).await.unwrap();
+    assert_eq!(made.calendar_id, None);
 }
 
 /// An event that someone else cancelled is taken only out of a calendar
@@ -4237,21 +4525,24 @@ async fn a_cancelled_event_leaves_a_calendar_the_user_may_write() {
     }
 }
 
-/// Who may write only their own events in a shared mailbox's calendar deletes
+/// Who may write only their own events in someone else's calendar deletes
 /// those they made, and who may write all of them anyone's.
 #[tokio::test]
-async fn a_shared_mailboxs_events_are_deleted_as_its_owner_lets_the_user() {
+async fn events_in_a_shared_calendar_are_deleted_as_its_owner_lets_the_user() {
     let refusal = "you don't have permission to delete this event";
     let plain = plain_event();
     let daily = plain.replace("SUMMARY:", "RRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:");
-    for (rights, own, others) in [
-        (READS, false, false),
-        (WRITES_OWN, true, false),
-        (WRITES_ALL, true, true),
+    for (shared, rights, own, others) in [
+        (Shared::Mailbox, READS, false, false),
+        (Shared::Mailbox, WRITES_OWN, true, false),
+        (Shared::Mailbox, WRITES_ALL, true, true),
+        (Shared::Calendar, READS, false, false),
+        (Shared::Calendar, WRITES_OWN, true, false),
+        (Shared::Calendar, WRITES_ALL, true, true),
     ] {
         for raw in [EVENT, plain.as_str(), daily.as_str()] {
             for made_here in [false, true] {
-                let (_temp, core, id) = core_on_shared_mailbox(raw, rights).await;
+                let (_temp, core, id) = core_on_shared(shared, raw, rights).await;
                 let local = i64::from(made_here);
                 core.calendar_db
                     .write(move |conn| {
@@ -4262,7 +4553,7 @@ async fn a_shared_mailboxs_events_are_deleted_as_its_owner_lets_the_user() {
                     .unwrap();
                 // A meeting is the owner's, whoever made it.
                 let allowed = others || (own && made_here && raw != EVENT);
-                let case = format!("{rights:?}, made here {made_here}: {raw}");
+                let case = format!("{shared:?} {rights:?}, made here {made_here}: {raw}");
                 if raw.contains("RRULE") {
                     let first = listed(&core, id).await.starts_at;
                     let deleted = core.delete_occurrence(id, first).await;

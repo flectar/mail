@@ -161,9 +161,9 @@ struct MockJmap {
     max_objects_in_set: Option<usize>,
     /// The `maxConcurrentRequests` it says it takes.
     takes_at_once: usize,
-    /// It refuses a request while it answers another one, whatever it says it
-    /// takes.
-    one_at_a_time: bool,
+    /// The requests it takes at once, whatever it says. Like Stalwart, it
+    /// refuses any over that. A test may change it while the server runs.
+    at_once: Arc<AtomicUsize>,
     /// It refuses the first request after one that cancels a submission.
     full_after_cancel: AtomicBool,
     /// The requests it is answering.
@@ -305,6 +305,30 @@ struct MockJmap {
     session_state: Arc<std::sync::Mutex<&'static str>>,
     /// How the server tells who owns the shared account, if it does.
     owner: Option<Owner>,
+    /// Who else shares something with the user, each by the account of
+    /// theirs that the Session lists. A test may change it while the server
+    /// runs.
+    sharing: Sharing,
+}
+
+type Sharing = Arc<std::sync::Mutex<std::collections::BTreeMap<String, Someone>>>;
+
+/// Someone who shares something with the user, in an account of theirs.
+#[derive(Default)]
+struct Someone {
+    /// The account as the Session lists it.
+    account: Value,
+    /// Their principal, which the server has in the user's own account.
+    principal: Option<Value>,
+    /// The calendars they share. None when it's something else.
+    calendars: Option<MockCalendars>,
+    /// While set, the server can't say anything of their account.
+    down: bool,
+    /// While set, the server refuses requests for their account or their
+    /// principal, as if too many came at once.
+    limited: bool,
+    /// While set, the connection breaks on those.
+    lost: bool,
 }
 
 /// Whose an account is, by the address their calendars schedule for.
@@ -356,7 +380,7 @@ impl Default for MockJmap {
             max_objects_in_get: 1,
             max_objects_in_set: None,
             takes_at_once: 4,
-            one_at_a_time: false,
+            at_once: Arc::new(AtomicUsize::new(usize::MAX)),
             full_after_cancel: AtomicBool::new(false),
             answering: Arc::default(),
             delay: None,
@@ -412,6 +436,7 @@ impl Default for MockJmap {
             data_down: Arc::default(),
             session_state: Arc::new(std::sync::Mutex::new("session-0")),
             owner: None,
+            sharing: Sharing::default(),
         }
     }
 }
@@ -434,6 +459,11 @@ struct Mock {
 }
 
 impl Mock {
+    /// The account whose calendars the server has for the session's mail.
+    fn place(&self) -> super::super::calendars::Place<'_> {
+        super::super::calendars::Place::of(&self.connected).unwrap()
+    }
+
     /// The arguments of every recorded call to `method`, in order.
     fn calls(&self, method: &str) -> Vec<Value> {
         self.calls
@@ -521,8 +551,10 @@ impl MockJmap {
             }
             account = client::SessionAccount::Shared("mail-account");
         }
-        if let Some(owner) = self.owner {
+        if self.owner.is_some() || !self.sharing.lock().unwrap().is_empty() {
             session["capabilities"][PRINCIPALS] = json!({});
+        }
+        if let Some(owner) = self.owner {
             let shared = &mut session["accounts"]["mail-account"]["accountCapabilities"];
             shared["urn:ietf:params:jmap:principals:owner"] = json!({
                 "accountIdForPrincipal": "own-account", "principalId": "p-owner"
@@ -632,12 +664,19 @@ impl MockJmap {
             let mut status = "200 OK";
             let mut hold = Duration::ZERO;
             let request = !get && !upload;
-            let beside = request && self.answering.fetch_add(1, Ordering::SeqCst) > 0;
+            let too_many = request
+                && self.answering.fetch_add(1, Ordering::SeqCst)
+                    >= self.at_once.load(Ordering::SeqCst);
             let cancelled = calls.lock().unwrap().last().is_some_and(|(method, args)| {
                 method == "EmailSubmission/set" && !args["update"].is_null()
             });
             let full = request && cancelled && self.full_after_cancel.swap(false, Ordering::SeqCst);
-            let refused = full || (beside && self.one_at_a_time);
+            if request && self.is_for(&body, |someone| someone.lost) {
+                self.answering.fetch_sub(1, Ordering::SeqCst);
+                return;
+            }
+            let limited = request && self.is_for(&body, |someone| someone.limited);
+            let refused = full || too_many || limited;
             let response = if refused {
                 let refused = ("refused request".to_owned(), Value::Null);
                 calls.lock().unwrap().push(refused);
@@ -666,6 +705,14 @@ impl MockJmap {
                     for (id, account) in self.shared_accounts.lock().unwrap().iter() {
                         session["accounts"][id] = account.clone();
                     }
+                    for (id, someone) in self.sharing.lock().unwrap().iter() {
+                        session["accounts"][id] = someone.account.clone();
+                    }
+                    // Each reading of the Session is recorded as a call.
+                    calls
+                        .lock()
+                        .unwrap()
+                        .push(("session".to_owned(), Value::Null));
                     if self.session_withholds {
                         let shared = &mut session["accounts"]["mail-account"];
                         let listed = shared["accountCapabilities"].as_object_mut().unwrap();
@@ -809,6 +856,25 @@ impl MockJmap {
         }
     }
 
+    /// Whether a request is for the account or the principal of someone who
+    /// is `so`.
+    fn is_for(&self, request: &[u8], so: fn(&Someone) -> bool) -> bool {
+        let request: Value = serde_json::from_slice(request).unwrap();
+        let calls = request["methodCalls"].as_array().unwrap();
+        let asked_for = |account: &String, someone: &Someone| {
+            let principal = someone.principal.as_ref().map(|theirs| &theirs["id"]);
+            calls.iter().any(|call| {
+                let ids = call[1]["ids"].as_array();
+                call[1]["accountId"] == *account
+                    || ids.is_some_and(|ids| ids.iter().any(|id| Some(id) == principal))
+            })
+        };
+        let sharing = self.sharing.lock().unwrap();
+        sharing
+            .iter()
+            .any(|(account, someone)| so(someone) && asked_for(account, someone))
+    }
+
     fn answer(&self, method: &str, args: &Value) -> std::result::Result<Value, Value> {
         let has = |data| {
             if self.data_down.load(Ordering::SeqCst) {
@@ -828,6 +894,19 @@ impl MockJmap {
             || method.starts_with("CalendarEvent/")
             || method.starts_with("ParticipantIdentity/")
         {
+            let account = args["accountId"].as_str().unwrap();
+            if let Some(someone) = self.sharing.lock().unwrap().get_mut(account) {
+                if someone.down {
+                    return Err(json!({"type": "serverFail"}));
+                }
+                return match &mut someone.calendars {
+                    Some(calendars) => calendars.answer(method, args),
+                    None => Err(json!({"type": "accountNotSupportedByMethod"})),
+                };
+            }
+            if !["mail-account", "own-account"].contains(&account) {
+                return Err(json!({"type": "accountNotFound"}));
+            }
             has("calendars")?;
             let calendars = self
                 .calendars
@@ -1179,19 +1258,50 @@ impl MockJmap {
                 })
             }
             "Principal/get" => {
-                assert_eq!(args["accountId"], "own-account");
-                assert_eq!(args["ids"], json!(["p-owner"]));
-                let list = match self.owner {
-                    Some(Owner::Principal(address)) => json!([{
+                let own = if self.shared {
+                    "own-account"
+                } else {
+                    "mail-account"
+                };
+                assert_eq!(args["accountId"], own);
+                if self.data_down.load(Ordering::SeqCst) {
+                    return Err(json!({"type": "serverFail"}));
+                }
+                let owner = match self.owner {
+                    Some(Owner::Principal(address)) => Some(json!({
                         "id": "p-owner", "capabilities": {
                             CALENDARS: {"accountId": "mail-account", "calendarAddress": address}
                         }
-                    }]),
-                    _ => json!([]),
+                    })),
+                    _ => None,
                 };
+                let sharing = self.sharing.lock().unwrap();
+                // Like Cyrus, where others have no principals.
+                if sharing.values().any(|someone| someone.principal.is_none())
+                    && args["properties"]
+                        .as_array()
+                        .is_some_and(|properties| properties.contains(&json!("capabilities")))
+                {
+                    return Err(json!({"type": "invalidArguments"}));
+                }
+                let principals = sharing
+                    .values()
+                    .filter_map(|someone| someone.principal.clone())
+                    .chain(owner)
+                    .collect::<Vec<_>>();
+                let (found, missing) = args["ids"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .partition::<Vec<_>, _>(|id| {
+                        principals.iter().any(|known| known["id"] == **id)
+                    });
                 json!({
-                    "accountId": "own-account", "state": "principals-0",
-                    "list": list, "notFound": []
+                    "accountId": own, "state": "principals-0", "notFound": missing,
+                    "list": principals
+                        .iter()
+                        .filter(|known| found.contains(&&known["id"]))
+                        .collect::<Vec<_>>()
                 })
             }
             "Identity/get" => json!({
@@ -8466,7 +8576,7 @@ async fn servers_without_contacts_are_left_alone() {
         None
     );
     super::super::contacts::sync(&ctx, 1, &mock.connected).await;
-    assert!(mock.calls.lock().unwrap().is_empty());
+    assert!(mock.calls("request").is_empty());
     assert!(saved_contacts(&ctx).await.is_empty());
 }
 
@@ -9878,13 +9988,14 @@ async fn wakes_tell_whether_contacts_sync() {
     let deadline = tokio::time::sleep(Duration::from_secs(3600));
     tokio::pin!(deadline);
     let (hub, mut listener) = super::super::push::stand_in();
-    // The worker of account "a" follows its mail, contacts and calendars.
-    // "b" is another account of the same sign-in, such as a shared
-    // mailbox, which has a worker of its own.
+    // The worker of account "a" follows its mail, contacts and calendars,
+    // and the calendars that "c" shares with it. "b" is another account of
+    // the same sign-in, such as a shared mailbox, which has a worker of its
+    // own.
     let interest = Interest {
         mail: Some("a".into()),
         contacts: Some("a".into()),
-        calendars: Some("a".into()),
+        calendars: vec!["a".into(), "c".into()],
     };
     let pass_started = tokio::time::Instant::now();
     let changed = |changed: Value| {
@@ -9941,6 +10052,10 @@ async fn wakes_tell_whether_contacts_sync() {
     nudged.try_recv().unwrap_err();
     changed(json!({"a": {"CalendarEvent": "s15", "ContactCard": "s16"}}));
     assert_eq!(wake!(Some(&mut listener)), Wake::Contacts);
+    nudged.try_recv().unwrap();
+    changed(json!({"c": {"CalendarEvent": "s17", "ContactCard": "s18", "Email": "s19"}}));
+    changed(json!({"a": {"Email": "s20"}}));
+    assert_eq!(wake!(Some(&mut listener)), Wake::Sync { contacts: false });
     nudged.try_recv().unwrap();
     // A connection opened before the pass began told of everything since.
     // One opened later may have left changes of all kinds untold, and so
@@ -10052,7 +10167,7 @@ async fn caldav_connection(ctx: &SyncCtx, base_url: &str, username: &str) -> i64
         kind: crate::models::CalendarConnectionKind::Generic,
         base_url: base_url.to_owned(),
         username: username.to_owned(),
-        principal_url: None,
+        principal_url: Some(format!("{base_url}principals/{username}/")),
         home_set_url: None,
         enabled: true,
         last_error: None,
@@ -10093,7 +10208,7 @@ async fn calendar_sync(ctx: &SyncCtx, mock: &Mock, connection: i64) -> crate::ca
     super::super::calendars::sync(
         &ctx.calendar_db,
         &ctx.bus,
-        &mock.connected,
+        &mock.place(),
         connection,
         &[],
         "me@test.dev",
@@ -10121,7 +10236,7 @@ async fn calendar_upload(
     super::super::calendars::sync(
         &ctx.calendar_db,
         &ctx.bus,
-        &mock.connected,
+        &mock.place(),
         connection,
         &pushes,
         "me@test.dev",
@@ -10434,6 +10549,7 @@ async fn calendars_switched_from_caldav_keep_their_events() {
             calendar_event("e1", &["work"], "Standup"),
             calendar_event("e2", &["home"], "Dentist"),
             calendar_event("e3", &["work"], "Retro"),
+            calendar_event("e4", &["work"], "Concert"),
         ],
     );
     let mock = server.start().await;
@@ -10460,6 +10576,7 @@ async fn calendars_switched_from_caldav_keep_their_events() {
             };
             let work = calendar(&mine, "/dav/work/", "Work", None, true)?;
             repo::caldav::set_calendar_color(conn, work, "#112233", true)?;
+            repo::caldav::set_calendar_in_view(conn, Some(work), false)?;
             // What the CalDAV server says of a color isn't the user's.
             let home = calendar(&mine, "/dav/home/", "Home", Some("#445566"), false)?;
             let shared = calendar(&team, "/dav/team/", "Team", None, true)?;
@@ -10479,6 +10596,15 @@ async fn calendars_switched_from_caldav_keep_their_events() {
             conn.execute(
                 "UPDATE calendar_events SET dirty = 1, summary = 'Dentist moved' WHERE id = ?1",
                 [dentist],
+            )?;
+            // So was one that a message brought to the server's calendar.
+            let concert = caldav_event(conn, work, "e4@calendar.example", "Concert");
+            let moved = caldav_copy("e4@calendar.example", "Concert moved");
+            repo::calendar::set_series_copy(conn, concert, &moved, None)?;
+            conn.execute(
+                "UPDATE calendar_events SET dirty = 1, edited_fields = 1, message_id = 78,
+                        summary = 'Concert moved' WHERE id = ?1",
+                [concert],
             )?;
             // Gone from the server since the last CalDAV sync.
             caldav_event(conn, work, "gone@calendar.example", "Gone");
@@ -10502,11 +10628,11 @@ async fn calendars_switched_from_caldav_keep_their_events() {
                 [invitation],
             )?;
             caldav_event(conn, shared, "team@calendar.example", "Team lunch");
-            Ok((standup, dentist, draft, invitation))
+            Ok((standup, dentist, concert, draft, invitation))
         })
         .await
         .unwrap();
-    let (standup, dentist, draft, invitation) = seeded;
+    let (standup, dentist, concert, draft, invitation) = seeded;
     offer_calendars(&ctx, &mock, &mut None).await;
     assert!(jmap_connection(&ctx).await.is_none());
 
@@ -10544,6 +10670,7 @@ async fn calendars_switched_from_caldav_keep_their_events() {
     assert_eq!(
         shown_events(&ctx).await,
         showing(&[
+            ("Concert", "Work"),
             ("Retro", "Work"),
             ("Standup", "Work"),
             ("Team lunch", "Team")
@@ -10586,15 +10713,21 @@ async fn calendars_switched_from_caldav_keep_their_events() {
         (row("Party").0, row("Party").2.as_deref(), row("Party").4),
         (invitation, None, Some(77))
     );
-    // The edit that never went up stays beside the server's event, and the
+    // The edits that never went up stay beside the server's events, and the
     // deletion is undone, as the server has the event.
-    assert_eq!(
-        (row("Dentist").0, row("Dentist").2.as_deref()),
-        (dentist, Some("Home"))
-    );
-    assert!(!row("Dentist").6);
-    let copy = row("Dentist moved (conflict copy)");
-    assert_eq!((copy.2.as_deref(), copy.3), (None, true));
+    for (title, id, calendar, message) in [
+        ("Dentist", dentist, "Home", None),
+        ("Concert", concert, "Work", Some(78)),
+    ] {
+        let event = row(title);
+        assert_eq!(
+            (event.0, event.2.as_deref(), event.4),
+            (id, Some(calendar), message)
+        );
+        assert!(!event.6);
+        let copy = row(&format!("{title} moved (conflict copy)"));
+        assert_eq!((copy.2.as_deref(), copy.3, copy.4), (None, true, None));
+    }
     assert_eq!(row("Retro").2.as_deref(), Some("Work"));
     // The event made here stays the user's own, and the one the server no
     // longer has goes.
@@ -10633,6 +10766,20 @@ async fn calendars_switched_from_caldav_keep_their_events() {
             ),
         ]
     );
+    let hidden: Vec<String> = ctx
+        .calendar_db
+        .read(|conn| {
+            let hidden = "SELECT c.display_name FROM calendars_out_of_view v
+                          LEFT JOIN calendars c ON c.id = v.calendar_id";
+            let hidden = conn
+                .prepare(hidden)?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(hidden)
+        })
+        .await
+        .unwrap();
+    assert_eq!(hidden, ["Work"]);
     let left = ctx
         .calendar_db
         .read(|conn| repo::caldav::account_connections(conn, 1))
@@ -11637,7 +11784,7 @@ async fn jmap_occurrences_change_on_their_own() {
     let changed = super::super::calendars::change_occurrence(
         &ctx.calendar_db,
         &ctx.bus,
-        &mock.connected,
+        &mock.place(),
         connection,
         &row,
         &renamed(1_798_444_800_000, "Moved standup"),
@@ -11668,7 +11815,7 @@ async fn jmap_occurrences_change_on_their_own() {
     let changed = super::super::calendars::change_occurrence(
         &ctx.calendar_db,
         &ctx.bus,
-        &mock.connected,
+        &mock.place(),
         connection,
         &row,
         &renamed(1_799_049_600_000, "Later standup"),
@@ -11689,7 +11836,7 @@ async fn jmap_occurrences_change_on_their_own() {
     let waiting = super::super::calendars::change_occurrence(
         &ctx.calendar_db,
         &ctx.bus,
-        &mock.connected,
+        &mock.place(),
         connection,
         &row,
         &renamed(1_798_444_800_000, "Standup again"),
@@ -12015,7 +12162,7 @@ async fn jmap_occurrences_of_meetings_change_for_the_server_to_tell_as_decided()
         let changed = super::super::calendars::change_occurrence(
             &ctx.calendar_db,
             &ctx.bus,
-            &mock.connected,
+            &mock.place(),
             connection,
             &row,
             &renamed(week, "Moved standup", schedule),
@@ -12037,7 +12184,7 @@ async fn jmap_occurrences_of_meetings_change_for_the_server_to_tell_as_decided()
     let changed = super::super::calendars::change_occurrence(
         &ctx.calendar_db,
         &ctx.bus,
-        &mock.connected,
+        &mock.place(),
         connection,
         &row,
         &renamed(weeks[2], "Last standup", true),
@@ -12069,7 +12216,7 @@ async fn jmap_occurrences_of_meetings_change_for_the_server_to_tell_as_decided()
     let changed = super::super::calendars::change_occurrence(
         &ctx.calendar_db,
         &ctx.bus,
-        &mock.connected,
+        &mock.place(),
         connection,
         &row,
         &excluded,
@@ -12140,7 +12287,7 @@ async fn jmap_answers_go_up_alone_for_the_server_to_tell_the_organizer() {
         super::super::calendars::answer(
             &ctx.calendar_db,
             &ctx.bus,
-            &mock.connected,
+            &mock.place(),
             connection,
             &row,
             &queued,
@@ -12184,7 +12331,7 @@ async fn jmap_answers_go_up_alone_for_the_server_to_tell_the_organizer() {
     super::super::calendars::answer(
         &ctx.calendar_db,
         &ctx.bus,
-        &mock.connected,
+        &mock.place(),
         connection,
         &row,
         &queued,
@@ -12207,7 +12354,7 @@ async fn jmap_answers_go_up_alone_for_the_server_to_tell_the_organizer() {
     super::super::calendars::answer(
         &ctx.calendar_db,
         &ctx.bus,
-        &mock.connected,
+        &mock.place(),
         connection,
         &row,
         &QueuedAnswer {
@@ -12241,15 +12388,9 @@ async fn acknowledged_there(
         at,
         until,
     };
-    super::super::calendars::acknowledge(
-        &ctx.calendar_db,
-        &mock.connected,
-        connection,
-        &row,
-        &queued,
-    )
-    .await
-    .unwrap()
+    super::super::calendars::acknowledge(&ctx.calendar_db, &mock.place(), connection, &row, &queued)
+        .await
+        .unwrap()
 }
 
 /// Has the mock's server remind of the event `id` `minutes` before it
@@ -12263,7 +12404,7 @@ async fn reminds_there(
     minutes: &[i64],
 ) -> bool {
     let row = event_row(ctx, id).await;
-    super::super::calendars::remind(&ctx.calendar_db, &mock.connected, connection, &row, minutes)
+    super::super::calendars::remind(&ctx.calendar_db, &mock.place(), connection, &row, minutes)
         .await
         .unwrap()
 }
@@ -12563,7 +12704,7 @@ async fn jmap_scheduling_is_for_the_users_mailto_identities() {
     ]);
     let mock = server.start().await;
     calendars_offered(&ctx, &mock).await;
-    let scheduling = super::super::calendars::scheduling(&mock.connected)
+    let scheduling = super::super::calendars::scheduling(&mock.place())
         .await
         .unwrap();
     assert!(scheduling.auto_schedule);
@@ -12574,7 +12715,7 @@ async fn jmap_scheduling_is_for_the_users_mailto_identities() {
     // A server that keeps no identities schedules for no one.
     for identities in [Some(Vec::new()), None] {
         calendars.lock().unwrap().identities = identities;
-        let scheduling = super::super::calendars::scheduling(&mock.connected)
+        let scheduling = super::super::calendars::scheduling(&mock.place())
             .await
             .unwrap();
         assert!(!scheduling.auto_schedule);
@@ -12595,9 +12736,10 @@ fn own_calendar(id: &str, name: &str, order: u64) -> Value {
 
 /// The calendars of the mock's server as the account's settings list them.
 async fn managed_calendars(ctx: &SyncCtx, mock: &Mock) -> crate::models::JmapCalendars {
-    super::super::calendars::calendars_to_manage(&ctx.calendar_db, &mock.connected, 1)
-        .await
-        .unwrap()
+    let listing =
+        super::super::calendars::Listing::read(&ctx.db, &ctx.calendar_db, 1, &mock.connected);
+    let listing = listing.await.unwrap();
+    listing.managed(&ctx.calendar_db, 1).await.unwrap()
 }
 
 /// Makes `change` to the calendars of the mock's server as the account's
@@ -12607,7 +12749,22 @@ async fn change_calendars(
     mock: &Mock,
     change: crate::models::CalendarChange,
 ) -> crate::error::Result<(bool, crate::models::JmapCalendars)> {
-    super::super::calendars::change_calendars(&ctx.calendar_db, &mock.connected, 1, change).await
+    change_calendars_of(ctx, mock, None, change).await
+}
+
+/// Makes `change` to the calendars of the account `sharer` on the mock's
+/// server, which its owner shares with the user, or to the account's own.
+async fn change_calendars_of(
+    ctx: &SyncCtx,
+    mock: &Mock,
+    sharer: Option<&str>,
+    change: crate::models::CalendarChange,
+) -> crate::error::Result<(bool, crate::models::JmapCalendars)> {
+    let (db, calendar_db) = (&ctx.db, &ctx.calendar_db);
+    let c = &mock.connected;
+    let changed = super::super::calendars::Listing::changed(db, calendar_db, 1, c, sharer, change);
+    let (changed, listing) = changed.await?;
+    Ok((changed, listing.managed(calendar_db, 1).await?))
 }
 
 fn calendar_names(calendars: &crate::models::JmapCalendars) -> Vec<&str> {
@@ -12985,6 +13142,8 @@ mod filing_tests;
 mod mail_live_tests;
 #[path = "mute_tests.rs"]
 mod mute_tests;
+#[path = "others_calendars_tests.rs"]
+mod others_calendars_tests;
 #[path = "refused_tests.rs"]
 mod refused_tests;
 #[path = "rights_tests.rs"]

@@ -221,6 +221,11 @@ fn import(
         .filter(|calendar| calendar.kind == CalendarConnectionKind::Microsoft)
         .map(|calendar| InOutlook::of(&tx, calendar.id, file))
         .transpose()?;
+    // What mail brought is the user's, and in none of the calendars that
+    // others share with them.
+    let with_mail = calendar
+        .as_ref()
+        .is_none_or(|calendar| calendar.owner.is_none());
     let mut added = Vec::new();
     let mut went_to = HashSet::new();
     let mut goes_up = None;
@@ -243,12 +248,13 @@ fn import(
                         "SELECT id, deleted, is_local AND message_id IS NULL
                          FROM calendar_events
                          WHERE account_id = ?1 AND ical_uid = ?2
-                           AND (calendar_id = ?3 OR (calendar_id IS NULL AND deleted = 0))
+                           AND (calendar_id = ?3
+                                OR (calendar_id IS NULL AND deleted = 0 AND ?4))
                            AND ",
                         shows_beside_outlook!(),
                         " ORDER BY deleted LIMIT 1"
                     ),
-                    params![account_id, event.uid, calendar_id],
+                    params![account_id, event.uid, calendar_id, with_mail],
                     known,
                 )
                 .optional()?,
@@ -264,12 +270,12 @@ fn import(
                         "SELECT EXISTS (
                            SELECT 1 FROM calendar_events
                            WHERE account_id = ?1 AND ical_uid = ?2 AND deleted = 0
-                             AND (calendar_id = ?3 OR calendar_id IS NULL)
+                             AND (calendar_id = ?3 OR (calendar_id IS NULL AND ?4))
                              AND ",
                         shows_beside_outlook!(),
                         ")"
                     ),
-                    params![account_id, series, calendar_id],
+                    params![account_id, series, calendar_id, with_mail],
                     |row| row.get(0),
                 )?,
             };
@@ -461,6 +467,16 @@ END:VEVENT\r\nEND:VCALENDAR\r\n";
     fn calendar(conn: &Connection, kind: CalendarConnectionKind) -> i64 {
         let connection = add_connection(conn, 1, kind);
         repo::caldav::upsert_calendar(conn, &connection, "work", Some("Work"), None, false).unwrap()
+    }
+
+    /// Only the changed date of the series in the file.
+    fn one_date() -> CalendarFile {
+        let (from, _) = EXPORT.split_once("BEGIN:VEVENT").unwrap();
+        let (_, changed) = EXPORT.split_once("END:VEVENT\r\n").unwrap();
+        let (changed, _) = changed.split_once("BEGIN:VEVENT\r\nUID:trip").unwrap();
+        let alone = collection::read(format!("{from}{changed}END:VCALENDAR\r\n").as_bytes());
+        assert_eq!((alone.events.len(), alone.unreadable), (1, 0));
+        alone
     }
 
     fn copy_of(conn: &Connection, uid: &str) -> String {
@@ -759,11 +775,7 @@ END:VEVENT\r\nEND:VCALENDAR\r\n";
     #[test]
     fn an_occurrence_of_a_series_that_is_there_is_not_added() {
         let whole = collection::read(EXPORT.as_bytes());
-        let (from, _) = EXPORT.split_once("BEGIN:VEVENT").unwrap();
-        let (_, changed) = EXPORT.split_once("END:VEVENT\r\n").unwrap();
-        let (changed, _) = changed.split_once("BEGIN:VEVENT\r\nUID:trip").unwrap();
-        let alone = collection::read(format!("{from}{changed}END:VCALENDAR\r\n").as_bytes());
-        assert_eq!((alone.events.len(), alone.unreadable), (1, 0));
+        let alone = one_date();
         for kind in [
             None,
             Some(CalendarConnectionKind::Generic),
@@ -790,6 +802,31 @@ END:VEVENT\r\nEND:VCALENDAR\r\n";
                 import(&mut conn, work, &whole).unwrap();
             }
             assert!(import(&mut conn, work, &alone).unwrap().1.is_empty());
+        }
+    }
+
+    /// The user's own calendars show what mail brought, and those of others
+    /// don't.
+    #[test]
+    fn someone_elses_calendar_takes_events_known_from_mail() {
+        let whole = collection::read(EXPORT.as_bytes());
+        for (file, new) in [(whole, 2), (one_date(), 1)] {
+            let mut conn = testutil::calendar_conn();
+            let mine = calendar(&conn, CalendarConnectionKind::Generic);
+            conn.execute_batch(
+                "INSERT INTO calendar_connections
+                     (id, account_id, kind, base_url, remote_account_id, owner_name)
+                 VALUES (90, 1, 'jmap', 'https://jmap.example.com/', 'c', 'Alice');
+                 INSERT INTO calendars (id, account_id, connection_id, url, shared_in)
+                 VALUES (91, 1, 90, 'b', 1);
+                 INSERT INTO calendar_events (account_id, message_id, ical_uid, starts_at)
+                 VALUES (1, 1, 'planning@example.com', 0), (1, 2, 'trip@example.com', 0);",
+            )
+            .unwrap();
+            assert!(import(&mut conn, Some(mine), &file).unwrap().1.is_empty());
+            let (account_id, added) = import(&mut conn, Some(91), &file).unwrap();
+            assert_eq!((account_id, added.len()), (1, new));
+            assert!(import(&mut conn, Some(91), &file).unwrap().1.is_empty());
         }
     }
 
