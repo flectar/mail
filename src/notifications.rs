@@ -32,9 +32,11 @@ use std::{
 use flectar_mail_core::{
     Core,
     db::repo::notifications::PREVIEW_WAIT_MS,
+    display,
     events::CoreEvent,
     models::{ActionKind, ActionTarget, MailGrouping, PerformActionArgs, now_ms},
 };
+use i_slint_core::translations::{follow_interface, isolate};
 use tokio::sync::{
     Notify,
     broadcast::{self, error::RecvError},
@@ -931,11 +933,11 @@ fn summary_body(senders: &[String], more: impl FnOnce(String, i32) -> String) ->
     let named = senders
         .iter()
         .take(SUMMARY_SENDERS)
-        .cloned()
+        .map(|name| isolate(name))
         .collect::<Vec<_>>()
         .join(", ");
     match senders.len().saturating_sub(SUMMARY_SENDERS) {
-        0 => named,
+        0 => follow_interface(named.into()).into(),
         others => more(named, i32::try_from(others).unwrap_or(i32::MAX)),
     }
 }
@@ -1440,7 +1442,7 @@ async fn present(
                     title,
                     body,
                     preview: None,
-                    account: newest.and_then(|mail| mail.account.clone()),
+                    account: newest.and_then(account_label),
                     received_at: newest.map_or_else(now_ms, |mail| mail.received_at),
                     sound: indices.iter().any(|&index| batch.mail[index].sound),
                     expires_at: None,
@@ -1505,7 +1507,8 @@ fn senders<'a>(mail: impl Iterator<Item = &'a NewMailNotification>) -> Vec<Strin
     mail.sort_by_key(|mail| std::cmp::Reverse(mail.received_at));
     let mut names = Vec::new();
     for mail in mail {
-        let name = mail.sender.trim();
+        let name = display::person(&mail.sender);
+        let name = name.trim();
         if !name.is_empty() && !names.iter().any(|known: &String| known == name) {
             names.push(name.to_owned());
         }
@@ -1513,9 +1516,17 @@ fn senders<'a>(mail: impl Iterator<Item = &'a NewMailNotification>) -> Vec<Strin
     names
 }
 
+fn account_label(mail: &NewMailNotification) -> Option<String> {
+    mail.account
+        .as_deref()
+        .map(|email| display::address(email).into_owned())
+}
+
 fn message_alert(mail: &NewMailNotification, words: &FixedWords) -> Alert {
-    let sender = mail.sender.trim();
-    let subject = mail.subject.trim();
+    let sender = display::person(&mail.sender);
+    let sender = sender.trim();
+    let subject = display::label(&mail.subject);
+    let subject = subject.trim();
     // What the message's folders allow. Mail that can't be archived can go
     // to the Trash.
     let mut actions = Vec::with_capacity(2);
@@ -1543,8 +1554,11 @@ fn message_alert(mail: &NewMailNotification, words: &FixedWords) -> Alert {
         } else {
             subject.to_owned()
         },
-        preview: mail.preview.clone(),
-        account: mail.account.clone(),
+        preview: mail
+            .preview
+            .as_deref()
+            .map(|text| display::label(text).into_owned()),
+        account: account_label(mail),
         received_at: mail.received_at,
         sound: mail.sound,
         expires_at: None,
@@ -1790,6 +1804,28 @@ mod tests {
             .key(),
             "reminder-2-9-0"
         );
+    }
+
+    #[test]
+    fn summary_senders_cannot_reorder_the_next_name_or_the_count() {
+        let mut batch =
+            ["ليلى\u{2069}\u{202e}", "Ada", "דנה", "Bo"].map(|name| mail(1, 2, name, false));
+        // Summaries name the newest first.
+        for (age, mail) in (0..).zip(&mut batch) {
+            mail.received_at = 9 - age;
+        }
+        let summary = summary_body(&senders(batch.iter()), |names, more| {
+            format!("{names} +{more}")
+        });
+        assert_eq!(summary, "\u{2068}ليلى\u{2069}, Ada, \u{2068}דנה\u{2069} +1");
+        let message = &mut batch[0];
+        message.subject = "مرحباً (Ada) 42".into();
+        message.preview = Some("\u{202e}invoice.pdf".into());
+        let alert = message_alert(message, &FixedWords::default());
+        assert_eq!(alert.title, "ليلى");
+        assert_eq!(alert.body, message.subject);
+        assert_eq!(alert.preview.as_deref(), Some("invoice.pdf"));
+        assert_eq!(alert.open.message_id, Some(2));
     }
 
     #[test]

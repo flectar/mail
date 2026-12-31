@@ -1,0 +1,57 @@
+import { LeftToRight } from "left-to-right.slint";
+
+// A file's name, such as "Report" and ".pdf", in a part that tells screen
+// readers the name itself. Only its start gives way where the name is too
+// long. Its type stays readable, and comes after it in every language and with
+// every name.
+export component SilentFileName {
+    in property <string> stem;
+    in property <string> extension;
+    in property <brush> color;
+    in property <length> font-size;
+    in property <int> font-weight: 400;
+    in property <TextVerticalAlignment> vertical-alignment: center;
+    // An empty text is still as wide as a space.
+    private property <length> type-width: root.extension == "" ? 0px : type.preferred-width;
+    // The least that still shows the name's start and type.
+    out property <length> least-width: min(start.preferred-width, 2.5rem) + root.type-width;
+
+    min-width: 0px;
+    preferred-width: start.preferred-width + root.type-width;
+    preferred-height: max(start.preferred-height, type.preferred-height);
+
+    LeftToRight {
+        x: 0px;
+        width: start.width + root.type-width;
+
+        start := Text {
+            x: 0px;
+            width: min(self.preferred-width, max(0px, root.width - root.type-width));
+            height: parent.height;
+            text: root.stem;
+            color: root.color;
+            font-size: root.font-size;
+            font-weight: root.font-weight;
+            overflow: elide;
+            vertical-alignment: root.vertical-alignment;
+            accessible-role: none;
+        }
+        type := Text {
+            x: start.width;
+            width: root.type-width;
+            height: parent.height;
+            text: root.extension;
+            color: root.color;
+            font-size: root.font-size;
+            font-weight: root.font-weight;
+            vertical-alignment: root.vertical-alignment;
+            accessible-role: none;
+        }
+    }
+}
+
+// The same where nothing else says the name.
+export component FileName inherits SilentFileName {
+    accessible-role: text;
+    accessible-label: root.stem + root.extension;
+}

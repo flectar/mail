@@ -4979,7 +4979,8 @@ pub struct Settings {
     /// `MAX_PREVIEW_LINES`.
     #[serde(default = "default_preview_lines")]
     pub preview_lines: u8,
-    /// What a swipe across a message to the left and to the right does.
+    /// What a swipe across a message to the left and to the right does. An
+    /// interface from right to left has them the other way around.
     #[serde(default = "default_swipe_left")]
     pub swipe_left_action: SwipeAction,
     #[serde(default = "default_swipe_right")]

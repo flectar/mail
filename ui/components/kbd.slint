@@ -1,5 +1,6 @@
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
+import { LeftToRight } from "left-to-right.slint";
 
 // A `keys` value taken apart, so caps can follow each platform's order and
 // names. Slint reports Command as `control` and Control as `meta` on Apple
@@ -62,6 +63,16 @@ export global KeyboardKeys {
             + (apple && chord.control ? label("Control") : "")
             + label(chord.key);
     }
+
+    // The same in a line with other text. Signs without a letter, such as ⌘[,
+    // would turn around with it.
+    public pure function text-in-line(keys: keys) -> string {
+        return in-line(text(keys));
+    }
+
+    public pure function in-line(text: string) -> string {
+        return UiDirection.right-to-left ? "\u{2066}" + text + "\u{2069}" : text;
+    }
 }
 
 // One key cap, after shadcn/ui's Kbd.
@@ -92,12 +103,17 @@ export component Kbd inherits Rectangle {
     }
 }
 
-// Keys pressed together, after shadcn/ui's KbdGroup.
-export component KbdGroup inherits HorizontalLayout {
-    spacing: 4px;
-    alignment: start;
-    cross-axis-alignment: center;
-    @children
+// Keys pressed together, after shadcn/ui's KbdGroup. The modifiers stand left
+// of the key in every language, as in GTK (gtkshortcutlabel.c).
+export component KbdGroup inherits LeftToRight {
+    in property <bool> centered;
+
+    HorizontalLayout {
+        spacing: 4px;
+        alignment: root.centered ? center : UiDirection.right-to-left ? end : start;
+        cross-axis-alignment: center;
+        @children
+    }
 }
 
 // The caps for a key binding, in the platform's modifier order. Apple

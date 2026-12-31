@@ -97,6 +97,7 @@ export component AccountStatusPanel inherits PopoverSurface {
                 // report; Settings offers them with a copy button as well.
                 if !root.sign-in-problem && root.status.reason != "" : TextInput {
                     text: root.status.reason;
+                    horizontal-alignment: left;
                     color: AppTheme.body;
                     font-size: TypeScale.caption;
                     read-only: true;

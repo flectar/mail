@@ -1,5 +1,5 @@
 import { Button } from "components/button.slint";
-import { LayoutMetrics } from "design-system.slint";
+import { LayoutMetrics, UiDirection } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { Icons } from "look.slint";
 
@@ -44,9 +44,10 @@ export global ReadReceipts {
 export component ReceiptRequestBar {
     in property <bool> compact;
     in property <color> text-color;
+    private property <string> sender: UiDirection.person-label(ReadReceipts.sender);
     private property <string> message: ReadReceipts.address == ""
-        ? @tr("{} asked to be notified when you read this message.", ReadReceipts.sender)
-        : @tr("{} asked to be notified at {} when you read this message.", ReadReceipts.sender, ReadReceipts.address);
+        ? @tr("{} asked to be notified when you read this message.", root.sender)
+        : @tr("{} asked to be notified at {} when you read this message.", root.sender, UiDirection.address-label(ReadReceipts.address));
     private property <length> button-height: root.compact ? 36px : 26px;
     private property <length> buttons-width: ignore.width + send.width + 8px;
     private property <length> text-left: LayoutMetrics.icon-size + 8px;
@@ -136,11 +137,12 @@ export component ReturnedReceiptList inherits VerticalLayout {
     }
 
     for receipt in ReadReceipts.returned : HorizontalLayout {
+        private property <string> name: UiDirection.person-label(receipt.name);
         private property <string> label: receipt.kind == "read"
-            ? @tr("Read by {}", receipt.name)
+            ? @tr("Read by {}", self.name)
             : receipt.kind == "deleted"
-                ? @tr("Deleted by {}", receipt.name)
-                : @tr("Received by {}", receipt.name);
+                ? @tr("Deleted by {}", self.name)
+                : @tr("Received by {}", self.name);
         height: root.row-height;
         spacing: 8px;
         accessible-role: list-item;

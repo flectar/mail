@@ -483,6 +483,10 @@ application handler, which can still ask for them. They woke the application for
 every move of the mouse while its window had the focus, on Windows too, and on
 X11 also in the tray. winit's patch 0019 goes with it.
 
+`0060-accessibility-from-right-to-left.patch` tells screen readers the new places
+once the interface turns around while it runs. It goes together with the core's
+`0060-an-interface-from-right-to-left.patch`.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -571,5 +575,6 @@ patched module directly. Patch 0032 goes with the first Slint release that has
 #14852. Of patch 0033 the times go once a release has
 [slint#15678](https://github.com/slint-ui/slint/pull/15678) and its winit
 backend passes them, and the kind of glide goes with the core's 0032.
-Patch 0034 stays until a Slint release turns these reports off.
+Patch 0034 stays until a Slint release turns these reports off. Patch 0060 goes
+with the core's too.
 Remove the vendored crate when none is left.

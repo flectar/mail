@@ -24,7 +24,7 @@ slint::slint! {
     import { Palette } from "std-widgets.slint";
     import { EmailRow, MailListEntry } from "../ui/models.slint";
     export { MailDragApi, MailListNavigation, MailNavigationTarget, EmailReader, MailLabelRow, ReaderItem } from "../ui/models.slint";
-    export { AppTheme, MotionSettings } from "../ui/design-system.slint";
+    export { AppTheme, MotionSettings, UiDirection } from "../ui/design-system.slint";
     export { MailLimits, MailLimitsUi } from "../ui/mail-limits.slint";
     export { LabelKey, Shortcut, Shortcuts } from "../ui/shortcuts.slint";
     export { DigitKey, LabelKeys } from "../ui/label-keys.slint";
@@ -56,6 +56,7 @@ slint::slint! {
         callback selected(int);
         callback opened(int);
         callback checked(int, bool);
+        callback group-toggled(string);
         callback all-checked(bool);
         callback ranged(int, int, int);
         callback page-requested();
@@ -92,6 +93,7 @@ slint::slint! {
             select_email(id) => { root.selected(id); }
             open_email(id) => { root.opened(id); }
             set_email_checked(id, value) => { root.checked(id, value); }
+            toggle-mail-group(key) => { root.group-toggled(key); }
             set_all_emails_checked(value) => { root.all-checked(value); }
             check_email_range(anchor, target, previous) => { root.ranged(anchor, target, previous); }
             load_more => { root.page-requested(); }
@@ -433,6 +435,27 @@ fn keyboard_navigation_keeps_focus_scrolls_and_respects_text_inputs() {
     assert_eq!(ui.get_cursor(), 1);
     key(ui.window(), Key::Tab);
     assert!(!ui.get_focused(), "Tab reaches the date-group control");
+    ui.on_group_toggled({
+        let entries = entries.clone();
+        move |key| {
+            assert_eq!(key, "today");
+            let mut group = entries.row_data(0).unwrap();
+            group.expanded = !group.expanded;
+            entries.set_row_data(0, group);
+        }
+    });
+    // The arrow key that points to where the interface goes opens it.
+    for (right_to_left, open, close) in [
+        (true, Key::LeftArrow, Key::RightArrow),
+        (false, Key::RightArrow, Key::LeftArrow),
+    ] {
+        i_slint_core::mirroring::set_right_to_left(right_to_left);
+        ui.global::<UiDirection>().set_right_to_left(right_to_left);
+        for (arrow, expanded) in [(open, true), (close, false), (close, false), (open, true)] {
+            key(ui.window(), arrow);
+            assert_eq!(entries.row_data(0).unwrap().expanded, expanded);
+        }
+    }
     ui.window().dispatch_event(WindowEvent::KeyPressed {
         text: Key::Shift.into(),
     });
