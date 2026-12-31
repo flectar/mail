@@ -290,7 +290,7 @@ impl AnimationDriver {
         // The platform clock can go backwards on buggy hardware (#14847)
         if new_tick > current_tick {
             self.active_animations.set(false);
-            self.global_instant.set_frequent(new_tick);
+            self.global_instant.as_ref().set(new_tick);
         }
     }
 

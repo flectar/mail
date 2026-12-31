@@ -759,9 +759,6 @@ pub struct WindowInner {
     active_popups: RefCell<Vec<PopupWindow>>,
     next_popup_id: Cell<NonZeroU32>,
     overlays: RefCell<Vec<ItemTreeRc>>,
-    /// [`crate::properties::changes`] before the last walk that found nothing to build in the
-    /// component, its popups and the overlays.
-    unchanged_since: Cell<Option<usize>>,
     had_popup_on_press: Cell<bool>,
     /// Bit mask of the buttons whose press an open menu blocked, indexed by `PointerEventButton as u8`.
     buttons_blocked_by_menu: Cell<u8>,
@@ -848,7 +845,6 @@ impl WindowInner {
             active_popups: Default::default(),
             next_popup_id: Cell::new(NonZeroU32::MIN),
             overlays: Default::default(),
-            unchanged_since: Default::default(),
             had_popup_on_press: Default::default(),
             buttons_blocked_by_menu: Default::default(),
             close_requested: Default::default(),
@@ -876,7 +872,6 @@ impl WindowInner {
         self.scrolling_timer.stop();
         self.scrolling.take();
         self.component.replace(ItemTreeRc::downgrade(component));
-        self.unchanged_since.set(None);
         self.pinned_fields.window_properties_tracker.set_dirty(); // component changed, layout constraints for sure must be re-calculated
         let window_adapter = self.window_adapter();
         window_adapter.renderer().set_window_adapter(&window_adapter);
@@ -912,45 +907,26 @@ impl WindowInner {
     /// and the instantiation pass in a loop because init callbacks may set
     /// properties that trigger change handlers, and change handlers may
     /// make new conditionals/repeaters dirty.
-    ///
-    /// The walk is left out while nothing changed since the last one that found nothing to do.
     pub fn ensure_tree_instantiated(&self) {
         // Instantiation runs first so that ListView's ensure_updated_listview
         // sees the model property before any change handler can reset it.
         for _ in 0..10 {
-            // From before the walk, so that what the walk itself changes leads to another one.
-            let changes = crate::properties::changes();
-            // In a binding, the walk also makes it depend on what it reads.
-            let is_unchanged = self.unchanged_since.get() == Some(changes)
-                && !crate::properties::is_currently_tracking();
             let mut changed = false;
-            if !is_unchanged {
-                changed = self.instantiate_trees();
-            } else if cfg!(slint_check_skipped_visits) {
-                assert!(!self.instantiate_trees(), "a walk that was left out had something to do");
+            if let Some(component) = self.try_component() {
+                changed |= crate::item_tree::ensure_item_tree_instantiated(&component);
+            }
+            for popup in self.active_popups.borrow().iter() {
+                changed |= crate::item_tree::ensure_item_tree_instantiated(&popup.component);
+            }
+            for overlay in self.overlays.borrow().iter() {
+                changed |= crate::item_tree::ensure_item_tree_instantiated(overlay);
             }
             changed |= crate::properties::ChangeTracker::run_change_handlers_once();
             if !changed {
-                self.unchanged_since.set(Some(changes));
                 return;
             }
         }
         crate::debug_log!("Slint: long callback/instantiation chain detected");
-    }
-
-    /// One walk of [`Self::ensure_tree_instantiated`]. Returns whether it built or removed anything.
-    fn instantiate_trees(&self) -> bool {
-        let mut changed = false;
-        if let Some(component) = self.try_component() {
-            changed |= crate::item_tree::ensure_item_tree_instantiated(&component);
-        }
-        for popup in self.active_popups.borrow().iter() {
-            changed |= crate::item_tree::ensure_item_tree_instantiated(&popup.component);
-        }
-        for overlay in self.overlays.borrow().iter() {
-            changed |= crate::item_tree::ensure_item_tree_instantiated(overlay);
-        }
-        changed
     }
 
     /// When this window is a native popup, the window that lists it in its active popups.
@@ -2870,7 +2846,6 @@ impl WindowInner {
         window_item.height.set(size.height_length());
 
         self.overlays.borrow_mut().push(component.clone());
-        self.unchanged_since.set(None);
         self.window_adapter().request_redraw();
         Ok(())
     }

@@ -2158,8 +2158,8 @@ impl Item for TooltipArea {
         }
 
         if let Some(pos) = event.position() {
-            Self::FIELD_OFFSETS.mouse_x().apply_pin(self).set_frequent(pos.x_length());
-            Self::FIELD_OFFSETS.mouse_y().apply_pin(self).set_frequent(pos.y_length());
+            Self::FIELD_OFFSETS.mouse_x().apply_pin(self).set(pos.x_length());
+            Self::FIELD_OFFSETS.mouse_y().apply_pin(self).set(pos.y_length());
         }
 
         let next_hover = !matches!(event, MouseEvent::Exit);

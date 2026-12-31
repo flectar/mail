@@ -577,10 +577,6 @@ fn update_visible_instances(
                 listview_height,
                 jump.is_some(),
             );
-            if scroll_to_row.is_some() {
-                // The next layout pass goes on with it, even if no property changes until then.
-                crate::properties::count_change();
-            }
         }
 
         break;
@@ -791,17 +787,12 @@ impl<T: RepeatedItemTree> ModelChangeListener for RepeaterTracker<T> {
     fn row_added(self: Pin<&Self>, index: usize, count: usize) {
         if self.inner.borrow_mut().row_added(index, count) {
             self.instances_changed();
-        } else {
-            // A ListView's height follows the number of rows, also of those out of view.
-            crate::properties::count_change();
         }
     }
     /// Notify the peers that rows were removed
     fn row_removed(self: Pin<&Self>, index: usize, count: usize) {
         if self.inner.borrow_mut().row_removed(index, count) {
             self.instances_changed();
-        } else {
-            crate::properties::count_change();
         }
     }
 

@@ -522,17 +522,6 @@ width was gone through four times, letter by letter, to find where to cut it and
 which run gets the ellipsis, and a fifth time to draw it. Its glyph runs are now
 measured once and used for all of that. The positions are the same.
 
-`0059-no-second-look-for-parts-to-build.patch` is ours. Each event of the mouse
-walked through the whole window three times to find lists and conditions with
-something to build, also when nothing had changed. A counter now goes up with
-each change of a property, and while it stays the same as before the last walk,
-which found nothing, the walk is left out. The time of the animations and a touch
-area's place of the mouse change with every event, so they count only when a
-binding notices. A scroll to a row that is still under way counts as a change,
-and so do rows added to a list out of view. With
-`--cfg slint_check_skipped_visits` it walks all the same, and stops if there was
-something to build after all. The tests are in `tests/pointer_moves.rs`.
-
 `0066-a-pasted-password-without-line-breaks.patch` also leaves out the line
 breaks in the middle of what is pasted in a password field, as
 [HTML](https://html.spec.whatwg.org/multipage/input.html#password-state-(type=password))
@@ -564,7 +553,7 @@ Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
 eighteenth and the twenty-second patch, and those of
 `0045-visit-items-without-cloning.patch` and
 `0053-no-animation-to-the-same-value.patch`. The thirteenth, the fourteenth,
-0040, 0041, 0043, 0044, 0046, 0047, 0048, 0050, 0051, 0052, 0058, 0059 and 0072
+0040, 0041, 0043, 0044, 0046, 0047, 0048, 0050, 0051, 0052, 0058 and 0072
 only save memory and time, and don't have to outlive the others. 0049 only saves
 time too, but the application calls its function at its start, and 0042 only
 saves memory, but `src/packed_tiles.rs` calls it. When a Slint release keeps

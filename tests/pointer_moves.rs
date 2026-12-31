@@ -1,5 +1,5 @@
 //! A move of the mouse that changes nothing doesn't look through the whole
-//! window for something to build (patches/slint-core, 0059), and what a move
+//! window for something to build (patches/slint-core, 0056), and what a move
 //! or anything else does change is still there in time. A mouse that reports
 //! 1000 positions a second gets no more through than others
 //! (patches/slint-winit, 0056).
