@@ -3502,7 +3502,6 @@ name = "i-slint-renderer-software"
 version = "1.19.1"
 dependencies = [
  "bytemuck",
- "clru",
  "derive_more",
  "euclid",
  "i-slint-common",

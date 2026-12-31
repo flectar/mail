@@ -185,6 +185,14 @@ three buffers.
 of patch 0071 of the Slint core, whether the pointer is over anything in a part
 of the window, from what the renderer knows since the last picture.
 
+`0049-kept-letters-in-one-table.patch` is ours. The letters that are kept lay in
+a list of the `clru` crate that doubles when it is full, 64 bytes for each place,
+with a table of 9 bytes for each beside it. After a day of use that was 300 KB
+for half as many letters. They now lie one after the other, 48 bytes each, in
+room for an eighth more. When their pixels exceed the megabyte they may take, the
+least recently used go until three quarters are left, instead of one for each new
+letter. The crate is no longer a dependency of the renderer.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
