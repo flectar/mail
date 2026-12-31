@@ -103,6 +103,21 @@ pub(crate) fn system_language() -> Option<String> {
 /// are sold.
 pub(crate) const REACHES_GOOGLE: bool = cfg!(not(target_env = "ohos"));
 
+/// The system can keep a window out of screen sharing, recordings and
+/// screenshots. The others have nothing that works.
+pub(crate) const HIDES_WINDOWS: bool = cfg!(any(target_os = "windows", target_os = "android"));
+
+/// Hides the app's windows from screen sharing, or shows them there again.
+/// Returns whether the system took it for each of them.
+#[cfg(target_os = "windows")]
+#[cfg_attr(test, allow(unused_imports))]
+pub(crate) use crate::window_chrome::hide_from_screen_sharing;
+#[cfg(not(any(target_os = "windows", target_os = "android")))]
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn hide_from_screen_sharing(_hidden: bool) -> bool {
+    true
+}
+
 /// The operating system's proxy settings.
 mod system_proxy;
 // Whether the connection is metered (#253).

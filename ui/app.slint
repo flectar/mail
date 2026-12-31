@@ -88,6 +88,7 @@ export { MessageEvent } from "message-event.slint";
 export { InvitationSettings } from "invitation-settings.slint";
 export { SwipeSettings } from "swipe-settings.slint";
 export { LinkTracking } from "link-tracking.slint";
+export { ScreenSharing } from "screen-sharing.slint";
 export { LinkWarning } from "link-warning.slint";
 import { LinkWarning } from "link-warning.slint";
 export { StoreDamage } from "store-damage.slint";
@@ -1092,6 +1093,7 @@ export global I18n {
         if (key == "Unblocked {}.") { return @tr("Unblocked {}.", argument); }
         if (key == "Could not block: {}") { return @tr("Could not block: {}", argument); }
         if (key == "Could not unblock: {}") { return @tr("Could not unblock: {}", argument); }
+        if (key == "Flectar Mail couldn't be hidden from screen sharing.") { return @tr("Flectar Mail couldn't be hidden from screen sharing."); }
         if (key == "Could not save the choice: {}") { return @tr("Could not save the choice: {}", argument); }
         if (key == "{} conversations ignored.") { return @tr("Conversation ignored." | "{0} conversations ignored." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
         if (key == "Replies to this message are ignored.") { return @tr("Replies to this message are ignored."); }

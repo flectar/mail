@@ -51,12 +51,13 @@ use windows_sys::Win32::UI::Shell::{
 #[cfg(system_material)]
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_SYSCOLORCHANGE;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GWL_STYLE, GetClassNameW, GetClientRect, GetWindowLongW, GetWindowRect,
-    HCBT_CREATEWND, HHOOK, HTCLIENT, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP, HTTOPLEFT,
-    HTTOPRIGHT, IsIconic, IsZoomed, NCCALCSIZE_PARAMS, PostMessageW, SC_CLOSE, SC_MAXIMIZE,
-    SC_MINIMIZE, SC_RESTORE, SM_CXPADDEDBORDER, SM_CYSIZEFRAME, SPI_SETCLIENTAREAANIMATION,
-    SPI_SETNONCLIENTMETRICS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-    SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT,
+    CallNextHookEx, GWL_STYLE, GetClassNameW, GetClientRect, GetWindowDisplayAffinity,
+    GetWindowLongW, GetWindowRect, HCBT_CREATEWND, HHOOK, HTCLIENT, HTCLOSE, HTMAXBUTTON,
+    HTMINBUTTON, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsIconic, IsZoomed, NCCALCSIZE_PARAMS, PostMessageW,
+    SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SM_CXPADDEDBORDER, SM_CYSIZEFRAME,
+    SPI_SETCLIENTAREAANIMATION, SPI_SETNONCLIENTMETRICS, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowDisplayAffinity,
+    SetWindowPos, SetWindowsHookExW, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WH_CBT,
     WINDOWPOS, WM_CREATE, WM_DESTROY, WM_DPICHANGED, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCDESTROY,
     WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
     WM_NCMOUSEMOVE, WM_SETTINGCHANGE, WM_SYSCOMMAND, WM_WINDOWPOSCHANGING, WS_CAPTION,
@@ -127,6 +128,9 @@ struct State {
     /// The window rect Windows suggested for the DPI change winit is
     /// handling, which every move winit makes meanwhile is held to.
     dpi_change: Cell<Option<RECT>>,
+    /// The windows there are, all of which stay out of screen sharing when the
+    /// user wants that.
+    windows: RefCell<Vec<HWND>>,
     app: RefCell<Option<slint::Weak<AppWindow>>>,
 }
 
@@ -146,6 +150,7 @@ thread_local! {
         sync_scheduled: Cell::new(false),
         recreating: Cell::new(false),
         dpi_change: Cell::new(None),
+        windows: RefCell::new(Vec::new()),
         app: RefCell::new(None),
     } };
 }
@@ -388,6 +393,7 @@ unsafe extern "system" fn other_subclass_proc(
         // SAFETY: removing this module's own subclass from its window.
         unsafe { RemoveWindowSubclass(hwnd, Some(other_subclass_proc), SUBCLASS_ID) };
     }
+    follow_window(hwnd, message);
     follow_text_size(message, wparam);
     // SAFETY: forwarding to winit's window procedure.
     let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
@@ -395,6 +401,53 @@ unsafe extern "system" fn other_subclass_proc(
         keep_theme(hwnd);
     }
     result
+}
+
+/// Every window of the app comes by here as it is made, the main one also each
+/// time it comes back from the tray, and before it is on the screen.
+fn follow_window(hwnd: HWND, message: u32) {
+    if message == WM_CREATE {
+        STATE.with(|state| state.windows.borrow_mut().push(hwnd));
+        if crate::screen_sharing::hidden() && !hide(hwnd, true) {
+            crate::screen_sharing::window_refused();
+        }
+    } else if message == WM_NCDESTROY {
+        STATE.with(|state| state.windows.borrow_mut().retain(|window| *window != hwnd));
+    }
+}
+
+/// Hide the app's windows from screen sharing, or show them there again.
+/// Returns whether Windows took it for each of them.
+#[cfg_attr(test, allow(dead_code))]
+pub(super) fn hide_from_screen_sharing(hidden: bool) -> bool {
+    let windows = STATE.with(|state| state.windows.borrow().clone());
+    windows
+        .into_iter()
+        .fold(true, |all, hwnd| hide(hwnd, hidden) && all)
+}
+
+/// Before version 2004, Windows takes `WDA_EXCLUDEFROMCAPTURE` as
+/// `WDA_MONITOR` and shows an empty window in place of none.
+fn hide(hwnd: HWND, hidden: bool) -> bool {
+    let affinity = if hidden {
+        WDA_EXCLUDEFROMCAPTURE
+    } else {
+        WDA_NONE
+    };
+    let mut now = WDA_NONE;
+    // SAFETY: a window of this thread, and a place for the answer that
+    // outlives the call.
+    let (set, read) = unsafe {
+        (
+            SetWindowDisplayAffinity(hwnd, affinity) != 0,
+            GetWindowDisplayAffinity(hwnd, &raw mut now) != 0,
+        )
+    };
+    let holds = set && (!read || (now != WDA_NONE) == hidden);
+    if !holds {
+        tracing::warn!(hidden, set, read, now, "Windows refused a display affinity");
+    }
+    holds
 }
 
 /// Follow "Text size" in Windows' settings. The app may have had no window to
@@ -424,6 +477,7 @@ unsafe extern "system" fn subclass_proc(
     {
         super::taskbar_badge::apply(hwnd);
     }
+    follow_window(hwnd, message);
     if message == WM_SETTINGCHANGE && wparam == SPI_SETCLIENTAREAANIMATION as WPARAM {
         crate::motion::system_changed();
     }

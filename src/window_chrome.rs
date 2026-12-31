@@ -49,6 +49,14 @@ pub(crate) fn main_window() -> Option<windows_sys::Win32::Foundation::HWND> {
     windows::main_window()
 }
 
+/// Hide the app's windows from screen sharing, or show them there again.
+/// Returns whether Windows took it for each of them.
+#[cfg(target_os = "windows")]
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn hide_from_screen_sharing(hidden: bool) -> bool {
+    windows::hide_from_screen_sharing(hidden)
+}
+
 /// Whether AppKit's `native` is the window that `window` draws in.
 #[cfg(target_os = "macos")]
 pub(crate) fn draws_in(window: &slint::Window, native: &objc2_app_kit::NSWindow) -> bool {

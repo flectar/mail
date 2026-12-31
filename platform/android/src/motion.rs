@@ -1,6 +1,7 @@
 //! Bridge to FlectarActivity: animationsRemoved for the Reduce motion
-//! setting, takesSwipeFrom for the swipes that are Android's own, and
-//! navigationHasButtons for the ground its buttons stand on.
+//! setting, takesSwipeFrom for the swipes that are Android's own,
+//! navigationHasButtons for the ground its buttons stand on, and
+//! hideFromScreenSharing for that switch.
 use jni::{
     JavaVM,
     objects::{GlobalRef, JObject, JValue},
@@ -50,6 +51,17 @@ pub fn install(app: &slint::android::AndroidApp) -> Result<(), String> {
     flectar_mail::platform::configure_navigation_buttons(|| {
         ask("navigationHasButtons", "()Z", &[]).unwrap_or_else(|error| {
             tracing::warn!(%error, "could not read whether Android has buttons");
+            false
+        })
+    });
+    flectar_mail::platform::configure_screen_sharing(|hidden| {
+        ask(
+            "hideFromScreenSharing",
+            "(Z)Z",
+            &[JValue::Bool(hidden.into())],
+        )
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not switch screen sharing");
             false
         })
     });

@@ -124,6 +124,21 @@ pub(crate) fn show_app_icon(icon: AppIcon) {
     }
 }
 
+/// Hides the activity's window from screen sharing, or shows it there again.
+/// Returns whether the activity took it.
+type ScreenSharingSwitch = Box<dyn Fn(bool) -> bool + Send + Sync>;
+static SCREEN_SHARING: OnceLock<ScreenSharingSwitch> = OnceLock::new();
+
+/// Supply the bridge to FlectarActivity.hideFromScreenSharing.
+pub fn configure_screen_sharing(switch: impl Fn(bool) -> bool + Send + Sync + 'static) {
+    let _ = SCREEN_SHARING.set(Box::new(switch));
+}
+
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn hide_from_screen_sharing(hidden: bool) -> bool {
+    SCREEN_SHARING.get().is_some_and(|switch| switch(hidden))
+}
+
 /// Android and iOS reach system fonts through the fontique system backend.
 pub(crate) fn email_fonts() -> Option<&'static super::EmailFonts> {
     None

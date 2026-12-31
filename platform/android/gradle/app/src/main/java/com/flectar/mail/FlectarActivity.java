@@ -19,6 +19,7 @@ import android.util.Log;
 import android.view.Choreographer;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.widget.Magnifier;
 
 import com.google.android.gms.auth.api.identity.AuthorizationRequest;
@@ -215,6 +216,25 @@ public final class FlectarActivity extends NativeActivity {
         WindowInsets insets = getWindow().getDecorView().getRootWindowInsets();
         return Build.VERSION.SDK_INT < 29 || insets == null
                 || insets.getTappableElementInsets().bottom > 0;
+    }
+
+    private static final String WINDOW_PREFERENCES = "window";
+    private static final String HIDDEN_FROM_SCREEN_SHARING = "hiddenFromScreenSharing";
+
+    /**
+     * Called from Rust for the Hide from screen sharing setting, which is
+     * kept here too, as Rust reads its own after the window is there.
+     */
+    public boolean hideFromScreenSharing(boolean hidden) {
+        getSharedPreferences(WINDOW_PREFERENCES, MODE_PRIVATE).edit()
+                .putBoolean(HIDDEN_FROM_SCREEN_SHARING, hidden).apply();
+        runOnUiThread(() -> setSecure(hidden));
+        return true;
+    }
+
+    private void setSecure(boolean secure) {
+        getWindow().setFlags(secure ? WindowManager.LayoutParams.FLAG_SECURE : 0,
+                WindowManager.LayoutParams.FLAG_SECURE);
     }
 
     private Magnifier selectionMagnifier;
@@ -474,6 +494,9 @@ public final class FlectarActivity extends NativeActivity {
         FlectarApplication.windowOpened();
         SharedCopies.sweep(this);
         super.onCreate(savedInstanceState);
+        // Before the first picture, also of an activity made again.
+        setSecure(getSharedPreferences(WINDOW_PREFERENCES, MODE_PRIVATE)
+                .getBoolean(HIDDEN_FROM_SCREEN_SHARING, false));
         if (Build.VERSION.SDK_INT >= 35) {
             // Without a color for their bar, Android colors its buttons for
             // the light background of the theme, on a dark page too.
