@@ -1,8 +1,8 @@
 //! Settings → General → System → Hide from screen sharing (#1577), which keeps
 //! the app's windows out of screen sharing, recordings and screenshots.
 //!
-//! Windows has a display affinity for each window, which it takes from
-//! `WM_CREATE` on (src/window_chrome/windows.rs). Android has a flag for the
+//! Windows has a display affinity for each window, which is set as the window
+//! is about to show (src/window_chrome/windows.rs). Android has a flag for the
 //! activity's window, which the activity sets as it is made
 //! (FlectarActivity.java). Menus and dialogs are drawn inside these windows
 //! and so are covered with them. Macs, Linux, iPhones and iPads have nothing
@@ -113,7 +113,7 @@ pub(crate) fn window_refused() {
     if TOLD.replace(true) {
         return;
     }
-    // The window is still being made.
+    // The window isn't on the screen yet.
     slint::Timer::single_shot(std::time::Duration::ZERO, || {
         if let Some(app) = APP.with_borrow(|app| app.as_ref().and_then(slint::Weak::upgrade)) {
             crate::undo::warn(&app, refused());

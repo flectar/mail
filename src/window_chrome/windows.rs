@@ -53,14 +53,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::WM_SYSCOLORCHANGE;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GWL_STYLE, GetClassNameW, GetClientRect, GetWindowDisplayAffinity,
     GetWindowLongW, GetWindowRect, HCBT_CREATEWND, HHOOK, HTCLIENT, HTCLOSE, HTMAXBUTTON,
-    HTMINBUTTON, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsIconic, IsZoomed, NCCALCSIZE_PARAMS, PostMessageW,
-    SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SM_CXPADDEDBORDER, SM_CYSIZEFRAME,
-    SPI_SETCLIENTAREAANIMATION, SPI_SETNONCLIENTMETRICS, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowDisplayAffinity,
-    SetWindowPos, SetWindowsHookExW, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WH_CBT,
-    WINDOWPOS, WM_CREATE, WM_DESTROY, WM_DPICHANGED, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCDESTROY,
-    WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
-    WM_NCMOUSEMOVE, WM_SETTINGCHANGE, WM_SYSCOMMAND, WM_WINDOWPOSCHANGING, WS_CAPTION,
+    HTMINBUTTON, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsIconic, IsWindowVisible, IsZoomed,
+    NCCALCSIZE_PARAMS, PostMessageW, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE,
+    SM_CXPADDEDBORDER, SM_CYSIZEFRAME, SPI_SETCLIENTAREAANIMATION, SPI_SETNONCLIENTMETRICS,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SetWindowDisplayAffinity, SetWindowPos, SetWindowsHookExW, UnhookWindowsHookEx,
+    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WH_CBT, WINDOWPOS, WM_CREATE, WM_DESTROY, WM_DPICHANGED,
+    WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN,
+    WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_SETTINGCHANGE, WM_SYSCOMMAND,
+    WM_WINDOWPOSCHANGING, WS_CAPTION,
 };
 use windows_sys::core::BOOL;
 
@@ -393,7 +394,7 @@ unsafe extern "system" fn other_subclass_proc(
         // SAFETY: removing this module's own subclass from its window.
         unsafe { RemoveWindowSubclass(hwnd, Some(other_subclass_proc), SUBCLASS_ID) };
     }
-    follow_window(hwnd, message);
+    follow_window(hwnd, message, lparam);
     follow_text_size(message, wparam);
     // SAFETY: forwarding to winit's window procedure.
     let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
@@ -403,26 +404,39 @@ unsafe extern "system" fn other_subclass_proc(
     result
 }
 
-/// Every window of the app comes by here as it is made, the main one also each
-/// time it comes back from the tray, and before it is on the screen.
-fn follow_window(hwnd: HWND, message: u32) {
+/// Every window of the app comes by here, the main one as a new one each time
+/// it comes back from the tray.
+///
+/// A window's display affinity waits until the window is about to show. Set to
+/// `WDA_NONE` as the window was made, it had Windows 11 (25H2) draw the window
+/// on the user's own screen while still hidden. No picture can tell that for
+/// `WDA_EXCLUDEFROMCAPTURE`, as it keeps the window out of them.
+fn follow_window(hwnd: HWND, message: u32, lparam: LPARAM) {
     if message == WM_CREATE {
         STATE.with(|state| state.windows.borrow_mut().push(hwnd));
-        if crate::screen_sharing::hidden() && !hide(hwnd, true) {
-            crate::screen_sharing::window_refused();
-        }
     } else if message == WM_NCDESTROY {
         STATE.with(|state| state.windows.borrow_mut().retain(|window| *window != hwnd));
+    } else if message == WM_WINDOWPOSCHANGING {
+        // SAFETY: for WM_WINDOWPOSCHANGING, lparam points to the position the
+        // window is about to take, owned by the caller.
+        let flags = unsafe { (*(lparam as *const WINDOWPOS)).flags };
+        let hidden = crate::screen_sharing::hidden();
+        if flags & SWP_SHOWWINDOW != 0 && !hide(hwnd, hidden) && hidden {
+            crate::screen_sharing::window_refused();
+        }
     }
 }
 
-/// Hide the app's windows from screen sharing, or show them there again.
-/// Returns whether Windows took it for each of them.
+/// Hide the app's windows from screen sharing, or show them there again. One
+/// that isn't on the screen follows as it shows.
+/// Returns whether Windows took it for each of the others.
 #[cfg_attr(test, allow(dead_code))]
 pub(super) fn hide_from_screen_sharing(hidden: bool) -> bool {
     let windows = STATE.with(|state| state.windows.borrow().clone());
     windows
         .into_iter()
+        // SAFETY: querying a live window.
+        .filter(|hwnd| unsafe { IsWindowVisible(*hwnd) } != 0)
         .fold(true, |all, hwnd| hide(hwnd, hidden) && all)
 }
 
@@ -483,7 +497,7 @@ unsafe extern "system" fn subclass_proc(
     {
         super::taskbar_badge::apply(hwnd);
     }
-    follow_window(hwnd, message);
+    follow_window(hwnd, message, lparam);
     if message == WM_SETTINGCHANGE && wparam == SPI_SETCLIENTAREAANIMATION as WPARAM {
         crate::motion::system_changed();
     }
