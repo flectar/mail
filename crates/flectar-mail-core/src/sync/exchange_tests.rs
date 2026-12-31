@@ -713,6 +713,58 @@ async fn changes_on_the_server_reach_the_folders_and_their_mail() {
     assert_eq!(fixture.announced(), vec![fixture.thread_of(just_in).await]);
 }
 
+/// A pass without news asks about each folder once and writes nothing.
+#[tokio::test]
+async fn a_pass_without_news_writes_nothing() {
+    let mailbox = Mailbox::new();
+    mailbox.add_folder("f-projects", ROOT, "Projects");
+    mailbox.add_item(Mail::message("m-1", "f-inbox", "Lunch", &ago(2)));
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    let before = mailbox.operations().len();
+    let writes = fixture.ctx.db.writes();
+    let pass = fixture.pass().await;
+    assert!(pass.inbox_complete && !pass.more, "{pass:?}");
+    assert!(!writes.has_changed().unwrap());
+    let operations = since(&mailbox, before);
+    let folders = fixture.folders().await.len();
+    assert_eq!(operations.len(), 1 + folders, "{operations:?}");
+
+    // What comes after it is still seen, in one folder of several.
+    mailbox.add_item(Mail::message("m-2", "f-projects", "Budget", &ago(0)));
+    fixture.pass().await;
+    assert!(fixture.message_id("m-2").await.is_some());
+}
+
+/// A listing that starts over while a pass without news asks about the other
+/// folders goes on in the next pass.
+#[tokio::test]
+async fn a_listing_started_over_in_a_pass_without_news_goes_on() {
+    let mailbox = Mailbox::new();
+    mailbox.add_folder("f-projects", ROOT, "Projects");
+    mailbox.add_item(Mail::message("m-1", "f-inbox", "Lunch", &ago(2)));
+    let store = Arc::new(std::sync::Mutex::new(None::<(std::path::PathBuf, i64)>));
+    let (answer, to_list) = (mailbox.answer(), store.clone());
+    let answer: Answer = Arc::new(move |body| {
+        let of_projects = body.contains("SyncFolderItems") && body.contains("f-projects");
+        if of_projects && let Some((path, inbox)) = to_list.lock().unwrap().take() {
+            let conn = rusqlite::Connection::open(path).unwrap();
+            repo::ews::begin_listing(&conn, inbox, None).unwrap();
+        }
+        answer(body)
+    });
+    let mut fixture = fixture_answering(answer, MailHistory::All).await;
+    fixture.pass().await;
+    let inbox = fixture.folder_id("Inbox").await;
+    *store.lock().unwrap() = Some((fixture._dir.path().join("mail.db"), inbox));
+
+    let pass = fixture.pass().await;
+    assert!(pass.more && !pass.inbox_complete, "{pass:?}");
+    let pass = fixture.pass().await;
+    assert!(!pass.more && pass.inbox_complete, "{pass:?}");
+    assert!(fixture.message_id("m-1").await.is_some());
+}
+
 #[tokio::test]
 async fn states_the_server_no_longer_takes_list_the_folders_again() {
     let mailbox = Mailbox::new();
