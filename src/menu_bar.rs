@@ -553,6 +553,14 @@ impl Menus {
             }
             "toggle-read" | "toggle-star" | "move-to" | "copy-to" | "archive" | "spam"
             | "trash" => self.target(front?)?.command(name),
+            "open-in-browser" => {
+                let reader = front?.reader()?;
+                let can = app.get_browser_supported() && !reader.ui().get_selected_is_draft();
+                when(can, move || match &reader {
+                    ReaderRef::Main(app) => app.invoke_open_message_in_browser(),
+                    ReaderRef::Window { window, .. } => window.invoke_open_message_in_browser(),
+                })
+            }
             "message-source" => {
                 let reader = front?.reader()?;
                 let shown = reader.global::<MessageSource>().get_shown();
@@ -785,6 +793,7 @@ const CHOSEN_KEYS: &[&str] = &[
     "spam",
     "trash",
     "message-source",
+    "open-in-browser",
 ];
 
 /// The keys these items have in every Mac app. Without tabs Command-W closes
@@ -865,6 +874,7 @@ fn folders_have_keys(front: &Front, id: &str) -> bool {
             | "spam"
             | "trash"
             | "message-source"
+            | "open-in-browser"
             | "save-eml"
             | "select-all"
     );

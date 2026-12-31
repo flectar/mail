@@ -2743,7 +2743,7 @@ export component SettingsDialog inherits Rectangle {
                                             compact: root.compact;
                                             title: @tr("Load images from all senders");
                                             description: !root.remote-images-available ? @tr("Unavailable in this minimal build.")
-                                                : @tr("Includes sender icons and tracking pixels. When off, images load automatically only in mail from your allowed senders.");
+                                                : @tr("Leaves out mail in Spam and from blocked senders. Includes sender icons and tracking pixels. When off, images load automatically only in mail from your allowed senders.");
                                             enabled: root.remote-images-available;
                                             checked: root.remote-images-enabled;
                                             title-color: root.body-text;
@@ -5413,9 +5413,13 @@ export component SettingsDialog inherits Rectangle {
                             // Each action's row opens the editor for its keys. The
                             // order is the one `src/shortcuts.rs` lists them in.
                             ShortcutSection { vertical-stretch: 0; title: @tr("Mail"); surface: TabStripMetrics.layered ? TabStripMetrics.content : root.surface; card-border-color: root.border-subtle; heading: root.heading;
-                                for action in ["compose", "reply", "reply-all", "reply-list", "forward", "edit-as-new", "message-source", "undo", "send-and-archive",
-                                    "check-mail", "check-all-mail", "search", "toggle-read", "mark-read", "mark-unread", "toggle-star",
-                                    "archive", "move-to", "copy-to", "spam", "trash"] : ShortcutRow {
+                                for action in ReaderWindows.available
+                                    ? ["compose", "reply", "reply-all", "reply-list", "forward", "edit-as-new", "message-source", "open-in-browser", "undo", "send-and-archive",
+                                        "check-mail", "check-all-mail", "search", "toggle-read", "mark-read", "mark-unread", "toggle-star",
+                                        "archive", "move-to", "copy-to", "spam", "trash"]
+                                    : ["compose", "reply", "reply-all", "reply-list", "forward", "edit-as-new", "message-source", "undo", "send-and-archive",
+                                        "check-mail", "check-all-mail", "search", "toggle-read", "mark-read", "mark-unread", "toggle-star",
+                                        "archive", "move-to", "copy-to", "spam", "trash"] : ShortcutRow {
                                     action: action;
                                     compact: root.compact;
                                     title-color: root.body-text;

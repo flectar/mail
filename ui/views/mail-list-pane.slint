@@ -30,6 +30,7 @@ import { MessageFiles } from "../message-files.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { MailLimits, MailLimitsUi } from "../mail-limits.slint";
 import { SavedSearchUi } from "../saved-searches.slint";
+import { SenderSearch } from "../sender-search.slint";
 import { ServerSearchUi } from "../server-search.slint";
 import { ActivitySpinner } from "../components/activity-spinner.slint";
 import { PullRefresh, PullToRefresh } from "../components/pull-to-refresh.slint";
@@ -564,6 +565,9 @@ export component MailListPane inherits FocusScope {
     callback bulk_message_action(string);
     // Replies to, forwards or edits as new the open message.
     callback compose_message_action(string);
+    // The open message can show in a browser.
+    in property <bool> can-open-in-browser;
+    callback open_message_in_browser();
     callback toggle_mail_group(string);
     // Settings where an account's mail history is chosen.
     callback open-mail-history();
@@ -777,7 +781,14 @@ export component MailListPane inherits FocusScope {
         if !ring { list-keyboard.pointer-activated(); }
     }
 
-    public function focus-search() { search-toolbar.focus-search(); }
+    public function focus-search() {
+        if SenderSearch.filled {
+            SenderSearch.filled = false;
+            search-toolbar.focus-end();
+        } else {
+            search-toolbar.focus-search();
+        }
+    }
     out property <bool> search-focused: search-toolbar.search-focused;
 
     // Shortcuts act on the checked rows, else the row under the focused
@@ -1012,6 +1023,11 @@ export component MailListPane inherits FocusScope {
                 MessageSource.show();
             }
         }
+    }
+    for shortcut in Shortcuts.open-in-browser : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.can-open-in-browser && root.mail-key(shortcut);
+        activated => { root.open_message_in_browser(); }
     }
 
     // Move to and Copy to open for what the other shortcuts act on.
@@ -2953,6 +2969,8 @@ export component MailListPane inherits FocusScope {
     // The row is in Trash, and whether it can be deleted there.
     private property <bool> row-menu-deletes: false;
     private property <bool> row-menu-stays: false;
+    // Whom the row names first, unless it names those that mail went to.
+    private property <string> row-menu-sender;
 
     function open-row-menu(email: EmailRow, x: length, y: length) {
         root.row-menu-id = email.id;
@@ -2964,6 +2982,8 @@ export component MailListPane inherits FocusScope {
         root.row-menu-limits = email.checked ? MailLimitsUi.checked : email.limits;
         root.row-menu-deletes = email.limits.deletes_for_good;
         root.row-menu-stays = email.limits.no_moving;
+        root.row-menu-sender = email.to_others || root.scope_role == MailboxRole.drafts
+            || root.scope_role == MailboxRole.scheduled ? "" : email.address;
         row-menu.open-at(x, y, false);
     }
 
@@ -2971,6 +2991,7 @@ export component MailListPane inherits FocusScope {
         entries: [
             { id: "open-tab", title: @tr("Open in new tab"), hidden: !TabsUi.enabled },
             { id: "open-window", title: @tr("Open in new window"), shortcut: Shortcuts.menu-text(Shortcuts.open-message-in-window), hidden: !ReaderWindows.available },
+            { id: "find-sender", title: @tr("Find mail from this sender"), hidden: root.row-menu-sender == "" },
             {
                 id: root.row-menu-starred ? "unstar" : "star",
                 title: root.row-menu-starred ? @tr("Remove star") : @tr("Star message"),
@@ -3007,6 +3028,8 @@ export component MailListPane inherits FocusScope {
                 TabsUi.open-conversation(root.row-menu-id, true);
             } else if id == "open-window" {
                 ReaderWindows.open(root.row-menu-id);
+            } else if id == "find-sender" {
+                SenderSearch.find(root.row-menu-sender);
             } else if id == "ignore" {
                 IgnoreMail.ignore-row(root.row-menu-id, !root.row-menu-ignored);
             } else {

@@ -1102,6 +1102,111 @@ fn show_in_window(inbox: &Inbox, id: i64) {
     reader_window::load_now(1, &inbox.runtime);
 }
 
+/// Finding a sender's mail fills in the main window's search as if typed, and
+/// what is typed next goes on behind it, whatever the window showed. On a
+/// phone a message fills the window, and the list comes back for it.
+#[test]
+fn a_senders_mail_is_found_in_the_main_window_with_the_cursor_behind_it() {
+    use slint::platform::WindowEvent;
+    let inbox = inbox();
+    let app = &inbox.app;
+    app.set_connected_accounts(ModelRc::new(VecModel::from(vec![AccountRow {
+        id: 1,
+        ..Default::default()
+    }])));
+    app.set_startup_hydrated(true);
+    app.show().unwrap();
+    crate::sender_search::attach(&ReaderRef::main(app));
+    let searched = Rc::new(RefCell::new(Vec::new()));
+    let list = Rc::clone(&searched);
+    app.on_search_changed(move |query| list.borrow_mut().push(query.to_string()));
+    let id = inbox.state.borrow().messages[0].id;
+    app.global::<ReaderWindows>().invoke_open(id);
+    let own = window(1);
+
+    let settle = || {
+        for _ in 0..3 {
+            slint::platform::update_timers_and_animations();
+            let position = slint::LogicalPosition::new(200.0, 1.0);
+            app.window()
+                .dispatch_event(WindowEvent::PointerMoved { position });
+        }
+    };
+    for (width, view) in [
+        (1200, "mail"),
+        (1200, "calendar"),
+        (390, "mail"),
+        (390, "calendar"),
+    ] {
+        app.window().set_size(slint::PhysicalSize::new(width, 800));
+        for from_its_window in [false, true] {
+            app.set_active_view(view.into());
+            app.set_search_query("plan".into());
+            let tabs = app.global::<TabsUi>();
+            tabs.set_shown_conversation(true);
+            tabs.set_shown(tabs.get_shown() + 1);
+            settle();
+            assert_eq!(app.get_mail_compact_page(), "message");
+            let address = "sender@example.test".into();
+            if from_its_window {
+                own.global::<SenderSearch>().invoke_find(address);
+            } else {
+                app.global::<SenderSearch>().invoke_find(address);
+            }
+            settle();
+            let place = format!("{width}, over {view}, from its own window: {from_its_window}");
+            assert_eq!(app.get_active_view(), "mail", "{place}");
+            if width == 390 {
+                assert_eq!(app.get_mail_compact_page(), "list", "{place}");
+            }
+            assert_eq!(searched.take(), ["from:sender@example.test"], "{place}");
+            for text in [" ", "x"] {
+                app.window()
+                    .dispatch_event(WindowEvent::KeyPressed { text: text.into() });
+            }
+            assert_eq!(
+                app.get_search_query(),
+                "from:sender@example.test x",
+                "{place}"
+            );
+            assert!(!app.global::<SenderSearch>().get_filled(), "{place}");
+            searched.take();
+        }
+    }
+}
+
+/// Images from all senders leave out the one message of a conversation that is
+/// in Spam, for as long as it is there.
+#[test]
+fn a_message_in_spam_keeps_its_images_from_the_web() {
+    let inbox = inbox();
+    inbox.state.borrow_mut().remote_images_enabled = true;
+    // An address the app never asks, so the test needs no network.
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (4,1,'Spam','spam');
+         INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,date,is_read,body_state)
+         VALUES (3,1,1,1,3,'Re: Quarterly plan','sender@example.test',3,1,'cached');
+         UPDATE threads SET message_count=2 WHERE id=1;
+         INSERT INTO message_bodies (message_id,html_body)
+         VALUES (1,'<p>One</p><img src=\"http://127.0.0.1:9/a.png\">'),
+                (3,'<p>Two</p><img src=\"http://127.0.0.1:9/b.png\">');",
+    );
+    let rows = inbox.state.borrow().messages.clone();
+    let row = rows.iter().find(|row| row.thread_id == Some(1)).unwrap();
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    let loads = |id: i64| {
+        show_in_window(&inbox, id);
+        window(1).global::<ReaderUi>().get_remote_images_shown()
+    };
+    let web = cfg!(feature = "remote-content");
+    assert_eq!([loads(1), loads(3)], [web; 2]);
+    write(&inbox, "UPDATE messages SET folder_id=4 WHERE id=3");
+    assert_eq!([loads(1), loads(3)], [web, false]);
+    write(&inbox, "UPDATE messages SET folder_id=1 WHERE id=3");
+    assert_eq!([loads(1), loads(3)], [web; 2]);
+}
+
 /// The source view (#253) is of the message open in the conversation, also
 /// when that isn't the newest one, in both readers.
 #[test]

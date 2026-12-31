@@ -1092,6 +1092,16 @@ pub(super) fn reorder_connected_account_rows(
     true
 }
 
+/// The pictures from the web that `reader` shows now, so that no browser has to ask for them.
+fn shown_pictures(
+    state: &Rc<RefCell<InboxState>>,
+    reader: ReaderKey,
+) -> crate::email_document::Pictures {
+    crate::reader_host::renderer(state, reader)
+        .map(|renderer| renderer.borrow().pictures_from_the_web())
+        .unwrap_or_default()
+}
+
 /// Print the message `reader` shows.
 pub(super) fn print_shown_message(
     app: &AppWindow,
@@ -1109,10 +1119,7 @@ pub(super) fn print_shown_message(
             UiMessage::plain("This message couldn't be downloaded.")
         });
     }
-    let pictures = crate::reader_host::renderer(state, reader)
-        .map(|renderer| renderer.borrow().pictures_from_the_web())
-        .unwrap_or_default();
-    let page = crate::print_page::of(app, &message, pictures);
+    let page = crate::print_page::of(app, &message, shown_pictures(state, reader));
     open_temporary_html(PRINTED_FILE, &page, tell_later(app, failed)).map_err(failed)
 }
 
@@ -1120,26 +1127,47 @@ pub(super) fn print_shown_message(
 pub(super) fn open_in_browser(app: &AppWindow, state: &Rc<RefCell<InboxState>>, reader: ReaderKey) {
     match open_shown_message_in_browser(app, state, reader) {
         Ok(()) => app.set_render_status(UiMessage::plain("Opened the message in your browser.")),
-        Err(error) => crate::undo::tell(
-            app,
-            UiMessage::detail("Could not open message in browser: {}", error),
-        ),
+        Err(error) => crate::undo::tell(app, error),
     }
 }
 
+thread_local! {
+    /// The message that was last asked for in the browser, and when.
+    static ASKED_IN_BROWSER: Cell<Option<(i32, Instant)>> = const { Cell::new(None) };
+}
+
+/// How soon after another a request for the same message is taken for a key that is held down.
+const KEY_HELD: Duration = Duration::from_secs(1);
+
+/// Whether a request at `now` for message `id` repeats the one in `last`. A held key goes on
+/// asking, so each request counts from the one before it.
+fn is_repeated(last: &Cell<Option<(i32, Instant)>>, id: i32, now: Instant) -> bool {
+    last.replace(Some((id, now)))
+        .is_some_and(|(asked, at)| asked == id && now.saturating_duration_since(at) < KEY_HELD)
+}
+
+/// Open the message `reader` shows in the browser, with the pictures it shows. A key that is
+/// held down opens it once.
 fn open_shown_message_in_browser(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     reader: ReaderKey,
-) -> Result<(), String> {
+) -> Result<(), UiMessage> {
+    let failed = |error: String| UiMessage::detail("Could not open message in browser: {}", error);
     let message = crate::reader_host::shown_message(state, reader)
-        .ok_or_else(|| "selected message is no longer available".to_owned())?;
+        .ok_or_else(|| failed("selected message is no longer available".to_owned()))?;
+    if ASKED_IN_BROWSER.with(|last| is_repeated(last, message.id, Instant::now())) {
+        return Ok(());
+    }
     let html = message
         .html
         .unwrap_or_else(|| preview_document(&message.preview));
-    let page = crate::email_document::export_html(&html);
-    let failed = |error| UiMessage::detail("Could not open message in browser: {}", error);
-    open_temporary_html(MESSAGE_FILE, &page, tell_later(app, failed))
+    let page = crate::email_document::export_html(&html, shown_pictures(state, reader));
+    let opened = open_temporary_html(MESSAGE_FILE, &page, tell_later(app, failed)).map_err(failed);
+    // Large pictures can take longer than a held key is given, and what it asked for meanwhile
+    // is only heard now.
+    ASKED_IN_BROWSER.set(Some((message.id, Instant::now())));
+    opened
 }
 
 /// How the names of the files start that a browser prints and opens messages from.
@@ -1344,6 +1372,21 @@ pub(super) fn normalize_appimage_environment() {
 #[cfg(test)]
 mod temporary_html_tests {
     use super::*;
+
+    #[test]
+    fn a_held_key_asks_for_a_message_once() {
+        let last = Cell::new(None);
+        let start = Instant::now();
+        let repeated = |id, after| is_repeated(&last, id, start + Duration::from_millis(after));
+        assert!(!repeated(1, 0));
+        // It goes on for longer than a second.
+        for after in [500, 900, 1300, 1700] {
+            assert!(repeated(1, after), "{after}");
+        }
+        assert!(!repeated(2, 1800));
+        assert!(!repeated(1, 1900));
+        assert!(!repeated(1, 2900));
+    }
 
     #[test]
     fn files_an_earlier_run_opened_in_a_browser_are_deleted() {
@@ -1597,6 +1640,8 @@ mod told_errors_tests {
         };
         open_in_browser(&inbox.app, &inbox.state, ReaderKey::Main);
         told();
+        // At once, it would be taken for a key that is held down.
+        ASKED_IN_BROWSER.set(None);
         window.invoke_open_message_in_browser();
         told();
         crate::reader_window::close_all();

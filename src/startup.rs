@@ -102,6 +102,8 @@ pub(crate) struct WarmStartMessage {
     pub(crate) archive_list: mail::ArchiveList,
     #[serde(default)]
     pub(crate) in_scheduled: bool,
+    #[serde(default)]
+    pub(crate) unwanted: bool,
     // Verification codes come from message bodies, which stay out of this
     // file as recipients do, and file chips act on attachment ids that a
     // stored body can replace; the list shows them once the mail store
@@ -142,6 +144,7 @@ impl From<&mail::MailMessage> for WarmStartMessage {
             archivable: message.archivable,
             archive_list: message.archive_list,
             in_scheduled: message.in_scheduled,
+            unwanted: message.unwanted,
         }
     }
 }
@@ -202,6 +205,8 @@ impl From<WarmStartMessage> for mail::MailMessage {
             in_scheduled: message.in_scheduled,
             in_shared_mailbox: false,
             sender_blocked: false,
+            in_spam: false,
+            unwanted: message.unwanted,
             text_repair: Default::default(),
             invitation: None,
             receipt: None,
@@ -2371,6 +2376,8 @@ mod warm_start_tests {
             in_scheduled: false,
             in_shared_mailbox: false,
             sender_blocked: false,
+            in_spam: false,
+            unwanted: false,
             text_repair: Default::default(),
             invitation: None,
             receipt: None,
@@ -2925,6 +2932,25 @@ mod warm_start_tests {
                 .row_count(),
             0
         );
+    }
+
+    #[test]
+    fn images_from_all_senders_leave_out_spam_and_blocked_senders() {
+        let harness = Harness::new();
+        harness.state.borrow_mut().remote_images_enabled = true;
+        let web = cfg!(feature = "remote-content");
+        let mut mail = message();
+        let allowed =
+            |mail: &MailMessage, once| harness.state.borrow().allow_remote_images(mail, once);
+        assert_eq!(allowed(&mail, false), web);
+        mail.in_spam = true;
+        assert!(!allowed(&mail, false));
+        // Load images is for one message, wherever it is.
+        assert_eq!(allowed(&mail, true), web);
+        mail.in_spam = false;
+        mail.sender_blocked = true;
+        assert!(!allowed(&mail, false));
+        assert_eq!(allowed(&mail, true), web);
     }
 
     /// Remote images turned off by a restore, a reset or another device stop
