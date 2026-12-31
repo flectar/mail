@@ -576,9 +576,6 @@ pub(super) fn show_from_tray(app: &AppWindow) {
         crate::gpu_start::abandoned();
         return;
     }
-    // A background start shows the window here first.
-    #[cfg(desktop)]
-    crate::window_places::shown(crate::window_places::Kind::Main, app);
     let (maximized, fullscreen) = LIFECYCLE.with(|lifecycle| {
         lifecycle.minimized.set(false);
         lifecycle.released_while_hidden.set(false);

@@ -28,12 +28,6 @@ const SAVE_DELAY: Duration = Duration::from_secs(1);
 /// minimum sizes still apply to what is inside it.
 const MIN_SIZE: f32 = 200.0;
 const MAX_SIZE: f32 = 100_000.0;
-/// Whether a window can be shown maximized from the start.
-const OPENS_MAXIMIZED: bool = cfg!(any(linux_desktop, target_os = "windows"));
-/// How often, and for how long, a window that comes back maximized waits for
-/// its native window.
-const MAXIMIZE_POLL: Duration = Duration::from_millis(50);
-const MAXIMIZE_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Which window a place is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,24 +128,16 @@ impl Saved {
     }
 }
 
-/// What each kind of window needs while the app runs.
-#[derive(Default)]
-struct Windows {
-    /// Reads the window once the event that moved it is handled, as Slint
-    /// updates its maximized state only then.
-    read: Timer,
-    /// The window is maximized once it is shown.
-    maximize_when_shown: Cell<bool>,
-}
-
 struct Places {
     path: PathBuf,
     runtime: tokio::runtime::Handle,
     saved: RefCell<Saved>,
     written: RefCell<Saved>,
-    main: Windows,
-    composer: Windows,
-    reader: Windows,
+    /// These read a window of each kind once the event that moved it is
+    /// handled, as Slint updates its maximized state only then.
+    main: Timer,
+    composer: Timer,
+    reader: Timer,
     save_timer: Timer,
     writes: Cell<u64>,
     newest_write: Arc<Mutex<u64>>,
@@ -174,9 +160,9 @@ pub(crate) fn install(data_dir: &Path, runtime: &tokio::runtime::Handle) {
         runtime: runtime.clone(),
         written: RefCell::new(saved.clone()),
         saved: RefCell::new(saved),
-        main: Windows::default(),
-        composer: Windows::default(),
-        reader: Windows::default(),
+        main: Timer::default(),
+        composer: Timer::default(),
+        reader: Timer::default(),
         save_timer: Timer::default(),
         writes: Cell::new(0),
         newest_write: Arc::default(),
@@ -203,48 +189,11 @@ pub(crate) fn restore<C: ComponentHandle + 'static>(kind: Kind, component: &C) {
     {
         set_position(window, x, y);
     }
-    // The window comes up maximized where Slint can show it so in one step,
-    // which lays it out once and shows no smaller one first. Elsewhere it is
-    // maximized once it is shown, as a window back from the tray is.
+    // Slint shows it maximized in one step, so that it is laid out once and no
+    // smaller one shows first. It keeps the size above as the one to go back to.
     if place.maximized {
-        if OPENS_MAXIMIZED {
-            window.set_maximized(true);
-        } else {
-            places.windows(kind).maximize_when_shown.set(true);
-        }
+        window.set_maximized(true);
     }
-}
-
-/// A window of `kind` was just shown. One that comes back maximized is
-/// maximized once its native window is there, which Slint creates on the
-/// event loop.
-pub(crate) fn shown<C: ComponentHandle + 'static>(kind: Kind, component: &C) {
-    if places().is_some_and(|places| places.windows(kind).maximize_when_shown.replace(false)) {
-        maximize_once_there(
-            component.as_weak(),
-            std::time::Instant::now() + MAXIMIZE_DEADLINE,
-        );
-    }
-}
-
-/// Maximize the window once it has a native window, holding no strong
-/// reference to it meanwhile, so one that never opens is freed.
-fn maximize_once_there<C: ComponentHandle + 'static>(
-    weak: slint::Weak<C>,
-    deadline: std::time::Instant,
-) {
-    use slint::winit_030::WinitWindowAccessor;
-    Timer::single_shot(MAXIMIZE_POLL, move || {
-        let Some(component) = weak.upgrade() else {
-            return;
-        };
-        let window = component.window();
-        if window.has_winit_window() && window.is_visible() {
-            window.set_maximized(true);
-        } else if std::time::Instant::now() < deadline {
-            maximize_once_there(weak.clone(), deadline);
-        }
-    });
 }
 
 /// A window of `kind` moved or changed its size or state. Call from its winit
@@ -253,15 +202,11 @@ pub(crate) fn changed<C: ComponentHandle + 'static>(kind: Kind, component: &C) {
     let Some(places) = places() else {
         return;
     };
-    once_handled(
-        &places.windows(kind).read,
-        component.as_weak(),
-        move |weak| {
-            if let Some(component) = weak.upgrade() {
-                follow(kind, component.window());
-            }
-        },
-    );
+    once_handled(places.read(kind), component.as_weak(), move |weak| {
+        if let Some(component) = weak.upgrade() {
+            follow(kind, component.window());
+        }
+    });
 }
 
 /// Calls `read` once, after the events of this turn, with what the last of
@@ -312,7 +257,7 @@ pub(crate) fn flush() {
 }
 
 impl Places {
-    fn windows(&self, kind: Kind) -> &Windows {
+    fn read(&self, kind: Kind) -> &Timer {
         match kind {
             Kind::Main => &self.main,
             Kind::Composer => &self.composer,
@@ -503,9 +448,8 @@ mod tests {
         }
     }
 
-    /// A window that was maximized knows so before it shows where the platform
-    /// can open it like that, and otherwise once it is there. Either way it
-    /// keeps the size it is restored to.
+    /// A window that was maximized knows so before it shows, and keeps the size
+    /// it is restored to.
     #[test]
     fn a_maximized_window_opens_as_one() {
         let shown = slint::platform::software_renderer::MinimalSoftwareWindow::new(
@@ -530,9 +474,7 @@ mod tests {
         let reader = crate::ReaderWindow::new().unwrap();
         restore(Kind::Reader, &reader);
         let window = reader.window();
-        let later = places().unwrap().reader.maximize_when_shown.get();
-        assert_ne!(window.is_maximized(), later);
-        assert_eq!(window.is_maximized(), OPENS_MAXIMIZED);
+        assert!(window.is_maximized());
 
         let mut followed = place;
         followed.follow(&WindowState {
