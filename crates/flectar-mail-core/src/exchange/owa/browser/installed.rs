@@ -29,7 +29,7 @@ impl std::fmt::Display for BrowserMissing {
                 "Your organization doesn't let other apps use the browser on this computer. Outlook on the web needs it."
             }
             Self::OnlySnap => {
-                "The browser installed as a Snap can't be used for Outlook on the web. Install Microsoft Edge or Google Chrome as a package of your system."
+                "A browser installed as a Snap doesn't work for Outlook on the web. Install Microsoft Edge or Google Chrome from its website."
             }
             Self::NotInstalled => {
                 "Outlook on the web needs Microsoft Edge, Google Chrome or Chromium. Install one of them."

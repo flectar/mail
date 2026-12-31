@@ -313,12 +313,12 @@ fn no_answer() -> CoreError {
 }
 
 fn browser_ended() -> CoreError {
-    CoreError::Exchange("the browser ended before Outlook on the web opened".into())
+    CoreError::Exchange("the browser closed before Outlook on the web opened".into())
 }
 
 fn not_understood() -> CoreError {
     CoreError::Exchange(format!(
-        "{SERVICE} opened in the browser, but Flectar Mail can't use it that way"
+        "{SERVICE} opened in the browser, but Flectar Mail couldn't connect to it"
     ))
 }
 
@@ -333,9 +333,7 @@ fn took_too_long() -> CoreError {
 }
 
 fn another_mailbox() -> CoreError {
-    CoreError::Auth(
-        "you signed in to another mailbox than the one of this account. Try again.".into(),
-    )
+    CoreError::Auth("you signed in to a different mailbox than this account's. Try again.".into())
 }
 
 /// The turn of the one browser that may use a profile.
