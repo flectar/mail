@@ -1126,7 +1126,7 @@ fn occurrence_index(
 /// The event `parts.components[index]` describes, read with the time zones
 /// the calendar defines, in a copy from a calendar on Google (`google`) or
 /// another (see [`super::parse_ics_on`]).
-fn read_alone(parts: &CalendarParts, index: usize, google: bool) -> Option<IcsEvent> {
+pub(super) fn read_alone(parts: &CalendarParts, index: usize, google: bool) -> Option<IcsEvent> {
     let component = parts.components.get(index)?;
     if component.kind != "VEVENT" {
         return None;

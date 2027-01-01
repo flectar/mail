@@ -1,5 +1,6 @@
 use crate::calendar::IcsEvent;
 use crate::calendar::lone_occurrence::Named;
+use crate::calendar::stored_times::StoredTimes;
 use crate::db::repo::sender_identities::OwnAddresses;
 use crate::error::Result;
 use crate::models::{CalendarConnectionKind, CalendarEvent, EventAttendee, UpdateEventArgs};
@@ -3159,6 +3160,89 @@ pub(crate) fn reread_links(conn: &Connection) -> Result<()> {
             )?;
         }
     }
+}
+
+/// Takes the times of the stored events from their copy again where it has
+/// them in a time zone known by its Windows name alone, which were read on
+/// this device's clock before (see [`StoredTimes`]). What names a date of a
+/// series by such a time follows, in the copy and in the changes still to go
+/// up. A reminder stays as it was answered, and shows again at the right time.
+///
+/// An event whose time was changed here and waits to go up keeps it. So does
+/// one on this device alone whose time may have been changed here, and one
+/// that Outlook has, where it is at the time stored.
+pub(crate) fn reread_windows_times(conn: &Connection) -> Result<()> {
+    let ids = conn
+        .prepare(
+            "SELECT e.id FROM calendar_events e
+             WHERE e.ical_raw IS NOT NULL AND e.edited_fields & ?1 = 0
+               AND NOT (e.caldav_href IS NOT NULL AND EXISTS (
+                   SELECT 1 FROM calendars c
+                   JOIN calendar_connections k ON k.id = c.connection_id
+                   WHERE c.id = e.calendar_id AND k.kind = 'microsoft'))
+             ORDER BY e.id",
+        )?
+        .query_map([EditedFields::TIMES.bits()], |row| row.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut stored = conn.prepare(
+        "SELECT ical_uid, starts_at, ends_at, ical_raw, calendar_id IS NULL AND is_local = 1
+         FROM calendar_events WHERE id = ?1",
+    )?;
+    let mut waiting = conn.prepare(
+        "SELECT id, json_extract(payload, '$.occurrence') FROM pending_actions
+         WHERE kind IN ('cal_occurrence', 'cal_answer', 'cal_acknowledge')
+           AND json_extract(payload, '$.eventId') = ?1
+           AND json_extract(payload, '$.occurrence') <> 0",
+    )?;
+    // The events of one file all have it as their copy.
+    let mut file = (String::new(), false);
+    for id in ids {
+        let (uid, starts_at, ends_at, raw, on_device) = stored.query_row([id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, bool>(4)?,
+            ))
+        })?;
+        if raw != file.0 {
+            let named = crate::calendar::stored_times::has_windows_names(&raw);
+            file = (raw, named);
+        }
+        let (raw, true) = (&file.0, file.1) else {
+            continue;
+        };
+        let Some(read) =
+            StoredTimes::of(raw, &uid, starts_at).filter(|read| read.read_here || !on_device)
+        else {
+            continue;
+        };
+        let copy = read.renamed(raw, &uid);
+        if copy.is_some() || (read.starts_at, read.ends_at) != (starts_at, ends_at) {
+            conn.execute(
+                "UPDATE calendar_events SET starts_at = ?2, ends_at = ?3,
+                    ical_raw = COALESCE(?4, ical_raw)
+                 WHERE id = ?1",
+                params![id, read.starts_at, read.ends_at, copy],
+            )?;
+        }
+        let names = waiting
+            .query_map([id], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (action, was) in names {
+            if let Some(now) = read.name_now(raw, was) {
+                conn.execute(
+                    "UPDATE pending_actions
+                     SET payload = json_set(payload, '$.occurrence', ?2) WHERE id = ?1",
+                    params![action, now],
+                )?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

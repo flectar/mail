@@ -17,6 +17,7 @@ pub(crate) mod edit;
 pub mod editor;
 pub(crate) mod file;
 pub(crate) mod lone_occurrence;
+pub(crate) mod stored_times;
 mod timezones;
 pub use timezones::{WrittenZone, written_zone};
 pub(crate) use timezones::{local_zone, vtimezone};

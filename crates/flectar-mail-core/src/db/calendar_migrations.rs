@@ -181,6 +181,7 @@ CREATE INDEX idx_calendar_actions_due
     Migration::Plain(include_str!("migrations/calendar_022_calendar_colors.sql")),
     Migration::TableRebuild(include_str!("migrations/calendar_023_subscriptions.sql")),
     Migration::TableRebuild(include_str!("migrations/calendar_024_owners.sql")),
+    Migration::Rows(super::repo::calendar::reread_windows_times),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -1862,5 +1863,213 @@ mod tests {
                 .unwrap(),
             LATEST_VERSION + 1
         );
+    }
+
+    /// A calendar with these events `name` at `times`.
+    fn calendar_with(events: &[(&str, &str)]) -> String {
+        let events: String = events
+            .iter()
+            .map(|(name, times)| format!("BEGIN:VEVENT\r\nUID:{name}\r\n{times}\r\nEND:VEVENT\r\n"))
+            .collect();
+        format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{events}END:VCALENDAR\r\n")
+    }
+
+    fn starts(conn: &Connection) -> Vec<(String, i64)> {
+        conn.prepare("SELECT ical_uid, starts_at FROM calendar_events ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn stored_events_take_the_time_of_the_windows_zone_they_name() {
+        let before = LATEST_VERSION - 1;
+        let mut conn = staged(before);
+        conn.execute_batch(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+             VALUES (1, 1, 'generic', 'https://dav.test/'), (2, 1, 'microsoft', 'https://graph.test/');
+             INSERT INTO calendars (id, account_id, connection_id, url)
+             VALUES (1, 1, 1, 'dav'), (2, 1, 2, 'graph');",
+        )
+        .unwrap();
+        let at = |value: &str| crate::calendar::parse_dt(value).unwrap().0;
+        let pacific = "DTSTART;TZID=Pacific Standard Time:20270105T100000";
+        let right = at("20270105T180000Z");
+        // As a clock an hour ahead of UTC and this device's read it.
+        let (elsewhere, here) = (at("20270105T090000Z"), at("20270105T100000"));
+        let edited = at("20270107T123000Z");
+        let dates = [
+            "RECURRENCE-ID;TZID=Pacific Standard Time:20270104T100000\r\n\
+             DTSTART;TZID=Pacific Standard Time:20270105T100000",
+            "RECURRENCE-ID;TZID=Pacific Standard Time:20270111T100000\r\n\
+             DTSTART;TZID=Pacific Standard Time:20270112T100000",
+        ];
+        let defined = format!(
+            "{pacific}\r\nEND:VEVENT\r\nBEGIN:VTIMEZONE\r\nTZID:Pacific Standard Time\r\n\
+             BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0100\r\n\
+             TZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:other"
+        );
+        // (name, its copy's events, calendar, on its server, made here,
+        // fields changed, stored, then)
+        let rows = [
+            (
+                "dav",
+                vec![pacific],
+                Some(1),
+                true,
+                false,
+                0,
+                elsewhere,
+                right,
+            ),
+            (
+                "title",
+                vec![pacific],
+                Some(1),
+                true,
+                false,
+                1,
+                elsewhere,
+                right,
+            ),
+            (
+                "moved",
+                vec![pacific],
+                Some(1),
+                true,
+                false,
+                9,
+                edited,
+                edited,
+            ),
+            (
+                "mail",
+                vec![pacific],
+                None,
+                false,
+                false,
+                0,
+                elsewhere,
+                right,
+            ),
+            (
+                "date",
+                vec![dates[0]],
+                None,
+                false,
+                false,
+                0,
+                elsewhere,
+                right,
+            ),
+            ("dates", dates.to_vec(), None, false, false, 0, here, right),
+            (
+                "unsure",
+                dates.to_vec(),
+                None,
+                false,
+                false,
+                0,
+                edited,
+                edited,
+            ),
+            ("device", vec![pacific], None, false, true, 0, here, right),
+            (
+                "device moved",
+                vec![pacific],
+                None,
+                false,
+                true,
+                0,
+                edited,
+                edited,
+            ),
+            (
+                "file",
+                vec![pacific],
+                Some(2),
+                false,
+                true,
+                0,
+                elsewhere,
+                right,
+            ),
+            (
+                "outlook",
+                vec![pacific],
+                Some(2),
+                true,
+                true,
+                0,
+                elsewhere,
+                elsewhere,
+            ),
+            (
+                "defined",
+                vec![defined.as_str()],
+                Some(1),
+                true,
+                false,
+                0,
+                elsewhere,
+                elsewhere,
+            ),
+            (
+                "unknown",
+                vec!["DTSTART;TZID=My own time:20270105T100000"],
+                Some(1),
+                true,
+                false,
+                0,
+                elsewhere,
+                elsewhere,
+            ),
+        ];
+        for (name, times, calendar, on_server, local, fields, stored, _) in &rows {
+            let events: Vec<_> = times.iter().map(|times| (*name, *times)).collect();
+            conn.execute(
+                "INSERT INTO calendar_events (account_id, calendar_id, caldav_href, ical_uid,
+                    is_local, dirty, edited_fields, starts_at, ical_raw)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5 <> 0, ?5, ?6, ?7)",
+                rusqlite::params![
+                    calendar,
+                    on_server.then_some(name),
+                    name,
+                    local,
+                    fields,
+                    stored,
+                    calendar_with(&events)
+                ],
+            )
+            .unwrap();
+        }
+        let copies = |conn: &Connection| -> Vec<String> {
+            conn.prepare("SELECT ical_raw FROM calendar_events ORDER BY id")
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        let (stored, own) = (starts(&conn), copies(&conn));
+
+        // Stopped halfway, nothing of it stays.
+        conn.execute_batch(
+            "CREATE TRIGGER stops BEFORE UPDATE ON calendar_events WHEN NEW.ical_uid = 'mail'
+             BEGIN SELECT RAISE(ABORT, 'stopped'); END;",
+        )
+        .unwrap();
+        assert!(run(&mut conn).is_err());
+        assert_eq!(starts(&conn), stored);
+        conn.execute_batch("DROP TRIGGER stops").unwrap();
+
+        run(&mut conn).unwrap();
+        let now: Vec<_> = rows.iter().map(|row| (row.0.to_owned(), row.7)).collect();
+        assert_eq!(starts(&conn), now);
+        assert_eq!(copies(&conn), own);
+        crate::db::repo::calendar::reread_windows_times(&conn).unwrap();
+        assert_eq!(starts(&conn), now);
     }
 }
