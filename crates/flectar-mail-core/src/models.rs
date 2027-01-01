@@ -4863,6 +4863,34 @@ impl MessageView {
     }
 }
 
+/// Where a message's files show in the reader (#1593).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AttachmentsPlace {
+    /// After the message's text.
+    #[default]
+    Below,
+    /// Before it, seen without scrolling a long message.
+    Above,
+}
+
+impl AttachmentsPlace {
+    pub const ALL: [Self; 2] = [Self::Below, Self::Above];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Below => "below",
+            Self::Above => "above",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|choice| choice.as_str() == value)
+    }
+}
+
 /// Whether plain-text mail shows in a fixed-width font unless the user says
 /// otherwise: on the desktop, where it keeps text laid out in columns as it
 /// was written, and not on phones, whose narrow screens fit fewer columns.
@@ -5192,6 +5220,9 @@ pub struct Settings {
     /// How messages show when they open.
     #[serde(default)]
     pub message_view: MessageView,
+    /// Where a message's files show in the reader.
+    #[serde(default)]
+    pub attachments_place: AttachmentsPlace,
     /// Plain-text mail shows in a fixed-width font. Each device keeps its own.
     #[serde(default = "default_plain_text_fixed_width")]
     pub plain_text_fixed_width: bool,
@@ -5743,6 +5774,7 @@ impl Default for Settings {
             mark_read: MarkRead::Immediately,
             after_removal: AfterRemoval::Next,
             message_view: MessageView::Original,
+            attachments_place: AttachmentsPlace::Below,
             plain_text_fixed_width: default_plain_text_fixed_width(),
             download_directory: String::new(),
             google_client_id: String::new(),
@@ -6436,6 +6468,10 @@ mod tests {
         }
         for choice in MessageView::ALL {
             assert_eq!(MessageView::parse(choice.as_str()), Some(choice));
+            assert_eq!(serde_json::to_value(choice).unwrap(), choice.as_str());
+        }
+        for choice in AttachmentsPlace::ALL {
+            assert_eq!(AttachmentsPlace::parse(choice.as_str()), Some(choice));
             assert_eq!(serde_json::to_value(choice).unwrap(), choice.as_str());
         }
         assert_eq!(MarkRead::parse("sometimes"), None);

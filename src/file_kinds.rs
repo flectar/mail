@@ -19,7 +19,7 @@ pub(crate) fn split_extension(name: &str) -> (&str, &str) {
     match name.rfind('.') {
         Some(dot)
             if dot > 0
-                && (2..=6).contains(&(name.len() - dot))
+                && (2..=8).contains(&(name.len() - dot))
                 && name[dot + 1..].chars().all(|c| c.is_ascii_alphanumeric()) =>
         {
             name.split_at(dot)

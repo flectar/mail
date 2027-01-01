@@ -1117,6 +1117,24 @@ plain text** in a message's menu switches one message, and **Show formatted
 message** switches it back. A reply to a message shown as plain text quotes
 its text as it was written, quote marks included.
 
+A message's files show in one line of cards with their type and size, and a
+button shows the rest. **Attachments** in Settings → General → Reading puts them
+below the message, the default, or above it. The choice goes to your other
+devices with Flectar Mail Sync. A digital signature that is the only file always
+stays below, and beside other files it comes last. Click a card to preview the
+file, or to save one that has no preview. Right-click it, or press the menu key
+or Shift+F10, to open the file in another program, preview it or save it.
+**Save all** puts all of the message's files in a folder you pick. It replaces
+nothing there, so a file whose name is taken gets a number. The computer apps
+have **Open** and **Save all**, phones don't yet.
+
+**Open** is there for documents, tables, slides, pictures, sound and film. The
+end of the file's name decides, whatever type the message gives it, and on Linux
+the contents have to fit as well. Programs, scripts, web pages, archives and
+Office files made for macros can only be saved. The other program gets a
+read-only copy, which the app deletes after a day, so save your changes
+somewhere else.
+
 A message that doesn't say which text encoding it is in is read in the one its
 letters show, and so are its sender and its subject. One that names the wrong
 encoding shows other letters in place of the accented ones. **Repair text
@@ -2239,7 +2257,7 @@ ignore the request, and many do. The copy in Sent is marked as answered where
 the server keeps that, so no mail program answers your own copy.
 
 When a receipt comes back for a message you sent, the message lists it under
-**Read receipts** at its end, after any attachments, with when it was sent:
+**Read receipts** at its end, after any files shown there, with when it was sent:
 **Read by** when your message was shown, **Deleted by** when it was deleted,
 read or not, and **Received by** when the recipient's mail program handled it
 without showing it, such as with a rule. A long list shows the first two

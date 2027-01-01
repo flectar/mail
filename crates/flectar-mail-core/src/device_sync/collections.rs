@@ -143,6 +143,7 @@ pub(crate) const SYNCED_PREFERENCES: &[&str] = &[
     "markRead",
     "afterRemoval",
     "messageView",
+    "attachmentsPlace",
     "readReceipts",
     "listDensity",
     "previewLines",

@@ -12569,6 +12569,12 @@ impl Core {
         }
     }
 
+    /// The folder for files that are needed for a while, which only the user
+    /// can read.
+    pub fn temporary_folder(&self) -> std::path::PathBuf {
+        self.paths.temp_dir()
+    }
+
     /// Return a stable cached attachment path. Legacy messages extract from
     /// their raw MIME; selectively-cached messages download only the requested
     /// IMAP section through the priority reader. A file inside a winmail.dat

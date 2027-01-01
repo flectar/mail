@@ -3666,6 +3666,14 @@ impl CoreMailSource {
             .await
     }
 
+    pub async fn set_attachments_place(
+        &self,
+        place: flectar_mail_core::models::AttachmentsPlace,
+    ) -> Result<(), String> {
+        self.update_settings(move |settings| settings.attachments_place = place)
+            .await
+    }
+
     pub async fn set_plain_text_fixed_width(&self, fixed_width: bool) -> Result<(), String> {
         self.update_settings(move |settings| settings.plain_text_fixed_width = fixed_width)
             .await

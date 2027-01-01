@@ -1085,8 +1085,14 @@ export global EmailReader {
 export struct MailAttachment {
     id: string,
     name: string,
+    // As its extension says it, such as "PDF", and as the interface's language writes
+    // it, or "" where the server doesn't say.
+    format: string,
+    size: string,
     detail: string,
     previewable: bool,
+    // Another program can open it.
+    openable: bool,
     // pdf, document, spreadsheet, presentation, image, video, audio,
     // archive, code, calendar, message or file.
     kind: string,
@@ -1101,6 +1107,14 @@ export global MailAttachments {
     in-out property <[MailAttachment]> rows;
     // The rows' names, for the reader's attachments menu.
     in-out property <[string]> names;
+    // The files show above the message's text, as Settings says, and not below it.
+    in-out property <bool> above: false;
+    callback choose-place(above: bool);
+    // Only digital signatures are there. They aren't for reading, so they stay below the text.
+    in-out property <bool> only-signatures: false;
+    out property <bool> shown-above: root.above && !root.only-signatures && root.rows.length > 0;
+    // The system can ask for a folder to save all files in.
+    in-out property <bool> to-folder: false;
     // The body shows as the message draws it, so the rows leave out the
     // images it shows. Views that show it as text list every file.
     in-out property <bool> body-drawn: true;

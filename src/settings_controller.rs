@@ -432,6 +432,34 @@ pub(super) fn register_settings_preference_callbacks(
     });
 
     let app_weak = app.as_weak();
+    let state_for_attachments = Rc::clone(state);
+    let runtime_for_attachments = runtime.clone();
+    app.global::<MailAttachments>()
+        .on_choose_place(move |above| {
+            use flectar_mail_core::models::AttachmentsPlace;
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            let place = |above| match above {
+                true => AttachmentsPlace::Above,
+                false => AttachmentsPlace::Below,
+            };
+            let before = app.global::<MailAttachments>().get_above();
+            crate::attachment_controller::apply_place(&app, place(above));
+            let Some(core) = state_for_attachments.borrow().core.clone() else {
+                return;
+            };
+            let saved = runtime_for_attachments.block_on(core.set_attachments_place(place(above)));
+            if let Err(error) = saved {
+                crate::attachment_controller::apply_place(&app, place(before));
+                crate::undo::warn(
+                    &app,
+                    UiMessage::failed("Could not save the choice: {}", error),
+                );
+            }
+        });
+
+    let app_weak = app.as_weak();
     let state_for_fixed_width = Rc::clone(state);
     let runtime_for_fixed_width = runtime.clone();
     app.on_save_plain_text_fixed_width(move |fixed_width| {
