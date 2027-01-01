@@ -1,0 +1,34 @@
+name: The mend for the Mac's frames, measured
+on:
+  push:
+    branches: [tmp/mac-look-scout]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  look:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: "1"
+      FLECTAR_LOOK: apple
+      CLICKS: "1"
+      HIDDEN: "10"
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Look
+        run: |
+          python3 -m venv /tmp/v && /tmp/v/bin/pip install --disable-pip-version-check -q pillow==11.3.0
+          /tmp/v/bin/python photos.py photos
+          mkdir -p old a/old; gh release download v0.1.0-beta.2 -R flectar/mail -p '*macos-arm64.zip' -D old; ditto -x -k old/*.zip a/old
+          find a -name '*.dylib'
+          ROUNDS=1 python3 -I mac-states.py look out/look "beta2=$(ls -d a/old/*.app)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: look-scout
+          path: out
+          retention-days: 14
