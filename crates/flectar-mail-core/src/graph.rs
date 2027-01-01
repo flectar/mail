@@ -431,9 +431,7 @@ fn event_payload(ev: &GraphEvent<'_>) -> Result<serde_json::Value> {
             .filter(|_| !times.all_day)
             .map(|id| {
                 let windows = crate::calendar::editor::graph_time_zone(id)?;
-                let zone = jiff::tz::db().get(id).map_err(|_| {
-                    CoreError::Other(format!("Outlook cannot use the event time zone {id}"))
-                })?;
+                let zone = crate::calendar::windows_zones::clock(id)?;
                 Ok::<_, CoreError>((windows, zone))
             })
             .transpose()?;
@@ -1828,12 +1826,16 @@ mod tests {
 
     #[test]
     fn zoned_payloads_use_windows_ids_and_the_original_iana_wall_clock() {
-        for (start, expected) in [
-            ("2026-01-05T09:00:00Z", "2026-01-05T10:00:00"),
-            ("2026-07-06T08:00:00Z", "2026-07-06T10:00:00"),
+        let copenhagen = ("Europe/Copenhagen", "Romance Standard Time");
+        let pacific = ("Pacific Standard Time", "Pacific Standard Time");
+        for ((zone, windows), start, expected) in [
+            (copenhagen, "2026-01-05T09:00:00Z", "2026-01-05T10:00:00"),
+            (copenhagen, "2026-07-06T08:00:00Z", "2026-07-06T10:00:00"),
+            (pacific, "2026-01-05T18:00:00Z", "2026-01-05T10:00:00"),
+            (pacific, "2026-07-06T17:00:00Z", "2026-07-06T10:00:00"),
         ] {
             let payload = event_payload(&GraphEvent {
-                time_zone: Some("Europe/Copenhagen".into()),
+                time_zone: Some(zone.into()),
                 times: Some(GraphTimes {
                     start_ms: ms(start),
                     end_ms: ms(start) + 3_600_000,
@@ -1842,8 +1844,8 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-            assert_eq!(payload["start"]["timeZone"], "Romance Standard Time");
-            assert_eq!(payload["end"]["timeZone"], "Romance Standard Time");
+            assert_eq!(payload["start"]["timeZone"], windows);
+            assert_eq!(payload["end"]["timeZone"], windows);
             assert_eq!(payload["start"]["dateTime"], expected);
         }
         let error = event_payload(&GraphEvent {
