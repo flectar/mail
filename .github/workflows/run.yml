@@ -1,0 +1,52 @@
+name: The mend for the Mac's frames, measured
+on:
+  push:
+    branches: [tmp/mac-redraws-joint]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  measure:
+    name: ${{ matrix.state }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {state: joint, old: "52904079674", oldname: joint-mac-app, new: "53058896675", newname: redraws-joint-mac, steps: "key:2 rest-list:1 extra:1"}
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      PYTHONUTF8: "1"
+      REST: "300"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ matrix.oldname }}
+          path: old
+          run-id: ${{ matrix.old }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ matrix.newname }}
+          path: new
+          run-id: ${{ matrix.new }}
+          github-token: ${{ github.token }}
+      - name: Make the photos
+        run: |
+          python3 -m venv /tmp/v && /tmp/v/bin/pip install --disable-pip-version-check -q pillow==11.3.0
+          /tmp/v/bin/python photos.py photos
+      - name: Measure
+        run: |
+          for x in old new; do mkdir -p a/$x; ditto -x -k "$(find $x -name '*.zip' | head -1)" a/$x; done
+          bad=0
+          for s in ${{ matrix.steps }}; do echo "##### ${s%:*}"; ROUNDS=${s#*:} python3 -I mac-states.py ${s%:*} out/${s%:*} "without=$(ls -d a/old/*.app)" "with=$(ls -d a/new/*.app)" || bad=1; done
+          exit $bad
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: redraws-${{ matrix.state }}
+          path: out
+          retention-days: 14
