@@ -1302,12 +1302,12 @@ fn a_link_opens_its_message_in_a_conversation() {
     let (app, state) = (&mail.app, &mail.state);
     let one = |id| MailTarget::Message { id, thread_id: 30 };
     let first = "mid:first@mail.example";
-    let follow = || {
+    let follow = |open: &str| {
         app.set_search_query("".into());
         crate::mailto_links::note([first]);
         crate::mailto_links::open_noted(app, "test", [first]);
         mail.until_searched(&format!("{first} in:anywhere"));
-        assert_eq!(mail.opened(), (Some(30), Some(30)));
+        assert_eq!(mail.opened(), (Some(30), Some(30)), "{open} was open");
         assert_eq!(marked.take(), [one(30)]);
     };
 
@@ -1318,7 +1318,7 @@ fn a_link_opens_its_message_in_a_conversation() {
         assert_eq!(mail.opened().1, Some(3));
     };
     another();
-    follow();
+    follow("another conversation");
 
     another();
     mail.choose(Scope::UNIFIED_INBOX);
@@ -1328,7 +1328,7 @@ fn a_link_opens_its_message_in_a_conversation() {
         (Some(30), Some(32)),
         "it opens on the newest"
     );
-    follow();
+    follow("the newest message");
 
     // Only what was opened counts as read.
     let read = mail.runtime.block_on(mail.core.mark_opened(one(30)));
