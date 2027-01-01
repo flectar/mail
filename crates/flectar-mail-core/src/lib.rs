@@ -16854,29 +16854,39 @@ impl Core {
         self.db.read(|conn| Ok(repo::settings::get(conn)?.ai)).await
     }
 
-    /// Saves the AI server's address and model and the user's prompts.
-    pub async fn set_ai_settings(&self, ai: AiSettings) -> Result<()> {
-        let ai = AiSettings {
-            url: ai.url.trim().to_owned(),
-            model: ai.model.trim().to_owned(),
-            prompts: ai
-                .prompts
-                .into_iter()
-                .filter_map(|prompt| {
-                    let instruction = prompt.instruction.trim().to_owned();
-                    let name = match prompt.name.trim() {
-                        "" => ai::prompt_name(&instruction),
-                        name => name.to_owned(),
-                    };
-                    (!instruction.is_empty()).then_some(AiPrompt { name, instruction })
-                })
-                .collect(),
-        };
+    /// Saves the AI server's address and model, and leaves the prompts.
+    pub async fn set_ai_server(&self, url: String, model: String) -> Result<()> {
+        let (url, model) = (url.trim().to_owned(), model.trim().to_owned());
+        self.change_ai_settings(move |ai| (ai.url, ai.model) = (url, model))
+            .await
+    }
+
+    /// Saves the user's prompts, and leaves the AI server.
+    pub async fn set_ai_prompts(&self, prompts: Vec<AiPrompt>) -> Result<()> {
+        let prompts = prompts
+            .into_iter()
+            .filter_map(|prompt| {
+                let instruction = prompt.instruction.trim().to_owned();
+                let name = match prompt.name.trim() {
+                    "" => ai::prompt_name(&instruction),
+                    name => name.to_owned(),
+                };
+                (!instruction.is_empty()).then_some(AiPrompt { name, instruction })
+            })
+            .collect();
+        self.change_ai_settings(move |ai| ai.prompts = prompts)
+            .await
+    }
+
+    async fn change_ai_settings(
+        &self,
+        change: impl FnOnce(&mut AiSettings) + Send + 'static,
+    ) -> Result<()> {
         self.db
             .write(move |conn| {
                 let tx = conn.transaction()?;
                 let mut settings = repo::settings::get(&tx)?;
-                settings.ai = ai;
+                change(&mut settings.ai);
                 repo::settings::set(&tx, &settings)?;
                 tx.commit()?;
                 Ok(())
@@ -36249,13 +36259,47 @@ mod settings_update_tests {
         .unwrap();
         assert!(!core.ai_status().await.unwrap().key_saved);
 
-        core.set_ai_settings(AiSettings {
-            url: "http://localhost:11434".into(),
-            model: "small".into(),
-            ..AiSettings::default()
-        })
+        core.set_ai_server("http://localhost:11434".into(), "small".into())
+            .await
+            .unwrap();
+        assert!(core.ai_status().await.is_err());
+    }
+
+    /// The server and the prompts are saved apart, so neither brings an older
+    /// value of the other back.
+    #[tokio::test]
+    async fn the_ai_server_and_the_prompts_leave_each_other() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui_with_credentials(
+            Paths::for_tests(tmp.path()),
+            Arc::new(credentials::UnavailableCredentialStore),
+        )
         .await
         .unwrap();
-        assert!(core.ai_status().await.is_err());
+        let prompt = |name: &str, instruction: &str| AiPrompt {
+            name: name.into(),
+            instruction: instruction.into(),
+        };
+        core.set_ai_server(" http://localhost:1/v1 ".into(), " small ".into())
+            .await
+            .unwrap();
+        let prompts = vec![
+            prompt(" Shorter ", " Make it shorter. "),
+            prompt("Empty", " "),
+        ];
+        core.set_ai_prompts(prompts).await.unwrap();
+        let mut saved = AiSettings {
+            url: "http://localhost:1/v1".into(),
+            model: "small".into(),
+            prompts: vec![prompt("Shorter", "Make it shorter.")],
+        };
+        assert_eq!(core.ai_settings().await.unwrap(), saved);
+
+        core.set_ai_server("http://localhost:2/v1".into(), "large".into())
+            .await
+            .unwrap();
+        saved.url = "http://localhost:2/v1".into();
+        saved.model = "large".into();
+        assert_eq!(core.ai_settings().await.unwrap(), saved);
     }
 }
