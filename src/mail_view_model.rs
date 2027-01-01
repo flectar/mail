@@ -251,6 +251,7 @@ pub(super) fn apply_background_mail_page(
         }
         // The refresh goes on from the rows before a row listed on its own.
         let apart = old_messages.pop_if(|row| row.detached);
+        let old_ids = old_messages.iter().map(|row| row.id).collect::<Vec<_>>();
         let (had, read) = (old_messages.len(), messages.len());
         let (mut merged, retained_tail, replaced) =
             merge_refreshed_mail_head(old_messages, messages, next_cursor, acted_on_ids);
@@ -287,16 +288,15 @@ pub(super) fn apply_background_mail_page(
         // further than a refresh reads when there is much of it. Its row is
         // then missing from these rows without having left the list, which
         // the store tells apart: the row stays, listed on its own after rows
-        // that load as the list is scrolled.
-        let pushed_down = kept_conversation(&state).filter(|id| {
-            next_cursor.is_some()
-                && !acted_on_ids.contains(id)
-                && !state.messages.iter().any(|row| row.id == *id)
+        // that load as the list is scrolled. A search for unread mail stops
+        // finding the conversation once it is read, which showing it does.
+        // Its row then stays where it is, as with the filter for unread mail.
+        let left_out = kept_conversation(&state).filter(|id| {
+            !acted_on_ids.contains(id) && !state.messages.iter().any(|row| row.id == *id)
         });
-        if let Some(id) = pushed_down
-            && let Some(mut row) = open_row
-                .filter(|found| found.id == id)
-                .and_then(|found| found.row)
+        if let Some(id) = left_out
+            && let Some(found) = open_row.filter(|found| found.id == id)
+            && let Some(mut row) = found.row
         {
             if let Some(mut old) = apart.into_iter().chain(replaced).find(|row| row.id == id) {
                 carry_selected_detail(
@@ -305,8 +305,23 @@ pub(super) fn apply_background_mail_page(
                     Some(id),
                 );
             }
-            row.detached = true;
-            state.messages.push(row);
+            let place = old_ids
+                .iter()
+                .position(|old| *old == id)
+                .filter(|_| found.read_since);
+            match place {
+                Some(place) => {
+                    let at = old_ids[place + 1..]
+                        .iter()
+                        .find_map(|id| state.messages.iter().position(|row| row.id == *id))
+                        .unwrap_or(state.messages.len());
+                    state.messages.insert(at, row);
+                }
+                None => {
+                    row.detached = true;
+                    state.messages.push(row);
+                }
+            }
         }
         // Check against `rendered_id` (what the reading pane actually shows),
         // not `selected_id`: callers are free to clear or redirect the latter
@@ -408,10 +423,11 @@ fn rows_that_stay(
 /// Whether `page` leaves the conversation the list keeps out of its rows
 /// without having looked for it. Its refresh began for another conversation,
 /// or for none, so it cannot tell a conversation that left the list from one
-/// that mail pushed down it. The list waits for a refresh that looks.
+/// that mail pushed down it, or in a search from one that was read. The list
+/// waits for a refresh that looks.
 fn left_out_unasked(state: &InboxState, page: &mail::MailPage, acted_on_ids: &[i32]) -> bool {
     kept_conversation(state).is_some_and(|id| {
-        page.next_cursor.is_some()
+        (page.next_cursor.is_some() || !state.query.trim().is_empty())
             && !acted_on_ids.contains(&id)
             && page.open_row.as_ref().is_none_or(|found| found.id != id)
             && !page.messages.iter().any(|row| row.id == id)

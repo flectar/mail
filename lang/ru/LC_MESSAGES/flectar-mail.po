@@ -3513,6 +3513,10 @@ msgid "This can no longer be undone."
 msgstr "Это действие уже нельзя отменить."
 
 #: ui/app.slint
+msgid "The mail wasn't moved, because the folder was deleted."
+msgstr "Письмо не было перемещено, потому что папка была удалена."
+
+#: ui/app.slint
 msgid "Could not undo. The mail was moved or deleted in the meantime."
 msgstr "Не удалось отменить. Письмо тем временем было перемещено или удалено."
 
@@ -3699,6 +3703,10 @@ msgstr "Не удалось создать папку: {}"
 #: ui/app.slint
 msgid "Could not rename folder: {}"
 msgstr "Не удалось переименовать папку: {}"
+
+#: ui/app.slint
+msgid "Mail is still being moved out of this folder. Try again later."
+msgstr "Из этой папки ещё перемещаются письма. Попробуйте позже."
 
 #: ui/app.slint
 msgid "Could not delete folder: {}"
@@ -4830,9 +4838,9 @@ msgctxt "a stored file's details, before the properties its server keeps"
 msgid "WebDAV properties:"
 msgstr "Свойства WebDAV:"
 
-#: ui/app.slint ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/tray.slint
-#: ui/views/onboarding-view.slint
+#: ui/app.slint ui/components/news-card.slint
+#: ui/components/workspace-navigation.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint ui/tray.slint ui/views/onboarding-view.slint
 msgid "Flectar Mail"
 msgstr "Flectar Mail"
 
@@ -5615,6 +5623,16 @@ msgstr ""
 
 #: ui/calendars.slint
 msgid ""
+"The calendars on this account's server, and those other people share with "
+"it. New events go to the default one, and events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+"Календари на сервере этой учётной записи и те, которыми с ней поделились "
+"другие люди. Новые события попадают в календарь по умолчанию, а события, "
+"которые есть только в несинхронизируемых календарях, остаются на сервере."
+
+#: ui/calendars.slint
+msgid ""
 "The calendars on this account's server. New events go to the default one, "
 "and events only in calendars that don't sync stay on the server."
 msgstr ""
@@ -5875,7 +5893,8 @@ msgstr "Подключить календарь Outlook"
 msgid "Add CalDAV calendar"
 msgstr "Добавить календарь CalDAV"
 
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
+#: ui/components/account-calendars.slint ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Invitations for events you create here are sent from {}."
 msgstr "Приглашения на созданные здесь события отправляются с адреса {}."
 
@@ -5890,9 +5909,9 @@ msgstr "Приглашения на созданные здесь события
 #: ui/dialogs/import-dialog.slint ui/dialogs/rendering-info-dialog.slint
 #: ui/dialogs/settings-dialog.slint ui/dialogs/shortcut-editor.slint
 #: ui/dialogs/store-damage-dialog.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/dialogs/when-dialog.slint ui/folder-roles.slint ui/shared-mailboxes.slint
-#: ui/views/files-view.slint ui/views/transfers-page.slint
-#: ui/window-chrome.slint
+#: ui/dialogs/whats-new-dialog.slint ui/dialogs/when-dialog.slint
+#: ui/folder-roles.slint ui/shared-mailboxes.slint ui/views/files-view.slint
+#: ui/views/transfers-page.slint ui/window-chrome.slint
 msgid "Close"
 msgstr "Закрыть"
 
@@ -6088,9 +6107,10 @@ msgstr ""
 "принял ли он последнее сообщение."
 
 #: ui/components/account-mail-preferences.slint
-#: ui/components/gmail-app-password.slint ui/dialogs/settings-dialog.slint
-#: ui/remote-images.slint ui/shared-mailboxes.slint
-#: ui/views/contacts-view.slint ui/views/onboarding-view.slint
+#: ui/components/gmail-app-password.slint ui/components/news-card.slint
+#: ui/dialogs/settings-dialog.slint ui/remote-images.slint
+#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
+#: ui/views/onboarding-view.slint
 msgid "Email address"
 msgstr "Адрес электронной почты"
 
@@ -6321,11 +6341,12 @@ msgstr ""
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
-"Uses installed GnuPG 2.x and its secure key storage. Passphrases are entered "
-"in GnuPG's unlock dialog."
+"Uses installed GnuPG 2.x and its secure key storage. GnuPG asks for a key's "
+"passphrase when the key is first used, not when you import it."
 msgstr ""
-"Использует установленный GnuPG 2.x и его защищённое хранилище ключей. "
-"Парольные фразы вводятся в диалоге разблокировки GnuPG."
+"Использует установленный GnuPG 2.x и его защищённое хранилище ключей. GnuPG "
+"запрашивает парольную фразу ключа при его первом использовании, а не при "
+"импорте."
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
@@ -7327,6 +7348,10 @@ msgstr ""
 "CalDAV в настройках."
 
 #: ui/components/calendar.slint
+msgid "Shared by {}"
+msgstr "Календарём делится {}"
+
+#: ui/components/calendar.slint
 msgid "Read only"
 msgstr "Только чтение"
 
@@ -7866,7 +7891,8 @@ msgstr[2] "{n} фотографий, {0}"
 msgid "Save signature"
 msgstr "Сохранить подпись"
 
-#: ui/components/composer-actions.slint ui/quick-reply.slint
+#: ui/components/composer-actions.slint ui/components/news-card.slint
+#: ui/quick-reply.slint
 msgid "Sending…"
 msgstr "Отправка…"
 
@@ -9144,6 +9170,73 @@ msgstr "Уже"
 msgid "Hide column"
 msgstr "Скрыть столбец"
 
+#: ui/components/news-card.slint
+msgid "Confirm your address"
+msgstr "Подтвердите свой адрес"
+
+#: ui/components/news-card.slint
+msgid "See what's new"
+msgstr "Посмотрите, что нового"
+
+#: ui/components/news-card.slint
+msgid "Choose one of your addresses"
+msgstr "Выбрать один из своих адресов"
+
+#: ui/components/news-card.slint
+msgid "Enter an email address such as {}"
+msgstr "Введите адрес электронной почты, например {}"
+
+#: ui/components/news-card.slint
+msgid "flectar.com couldn't be reached. Try again in a moment."
+msgstr "Не удалось связаться с flectar.com. Повторите попытку чуть позже."
+
+#: ui/components/news-card.slint
+msgid "Check your inbox"
+msgstr "Проверьте «Входящие»"
+
+#: ui/components/news-card.slint
+msgid "News in your inbox"
+msgstr "Новости на вашу почту"
+
+#: ui/components/news-card.slint
+msgid "A link is on its way to {}. Open it to start getting the news."
+msgstr ""
+"Ссылка уже отправлена на {}. Откройте её, чтобы начать получать новости."
+
+#: ui/components/news-card.slint
+msgid "New features and releases. No account needed."
+msgstr "Новые функции и новые версии. Аккаунт не нужен."
+
+#: ui/components/news-card.slint
+msgctxt "news by email"
+msgid "Subscribe"
+msgstr "Подписаться"
+
+#: ui/components/news-card.slint
+msgid "Go to inbox"
+msgstr "Перейти во «Входящие»"
+
+#: ui/components/news-card.slint
+msgid "Use another address"
+msgstr "Указать другой адрес"
+
+#: ui/components/news-card.slint
+msgid "Nothing there yet? Look in the spam folder too."
+msgstr "Пока ничего нет? Загляните и в папку «Спам»."
+
+#: ui/components/news-card.slint
+msgid "Only this address is sent. Unsubscribe any time."
+msgstr "Отправляется только этот адрес. Отписаться можно в любое время."
+
+#: ui/components/news-card.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "Privacy policy"
+msgstr "Политика конфиденциальности"
+
+#: ui/components/news-card.slint
+msgid "It goes to {} once you've opened the link sent there."
+msgstr "Они приходят на {}, если вы открыли отправленную туда ссылку."
+
 #: ui/components/notice-toast.slint
 msgid "Open draft"
 msgstr "Открыть черновик"
@@ -9920,6 +10013,7 @@ msgid "New version available"
 msgstr "Доступна новая версия"
 
 #: ui/components/sidebar.slint ui/dialogs/settings-dialog.slint
+#: ui/dialogs/whats-new-dialog.slint
 msgid "Version {}"
 msgstr "Версия {}"
 
@@ -11806,6 +11900,15 @@ msgstr "Создать календарь"
 msgid "Create folder"
 msgstr "Создать папку"
 
+#. After an import. The original is the mail that was imported from.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything could be looked through, so some mail may be missing. Keep "
+"the original, and import a missing folder on its own."
+msgstr ""
+"Не всё удалось просмотреть, поэтому часть почты может отсутствовать. "
+"Сохраните оригинал и импортируйте недостающую папку отдельно."
+
 #: ui/dialogs/import-dialog.slint
 msgid "No valid email address was found."
 msgstr "Не найден действительный адрес электронной почты."
@@ -12044,6 +12147,14 @@ msgstr "В этой папке не найдено почты."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
+"No mail was found, but not everything here could be looked through. Choose "
+"the folder or file the mail is in."
+msgstr ""
+"Почта не найдена, но просмотреть удалось не всё. Выберите папку или файл, "
+"где находится почта."
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
 "This folder contains several Thunderbird profiles. Choose the profile folder "
 "inside it that you want to import."
 msgstr ""
@@ -12149,6 +12260,15 @@ msgstr "Импортировать {}"
 #: ui/dialogs/import-dialog.slint
 msgid "Where to import {}"
 msgstr "Куда импортировать {}"
+
+#. Before an import, below the name of a store whose folders are listed.
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Not everything here could be looked through, so some mail may be missing. If "
+"a folder isn't listed, import it on its own afterwards."
+msgstr ""
+"Не всё удалось просмотреть, поэтому часть почты может отсутствовать. Если "
+"папки нет в списке, импортируйте её потом отдельно."
 
 #. after the messages being stored.
 #: ui/dialogs/import-dialog.slint
@@ -12667,7 +12787,8 @@ msgstr "Поиск папок"
 msgid "No matching folders"
 msgstr "Нет подходящих папок"
 
-#: ui/dialogs/oauth-setup-dialog.slint ui/views/onboarding-view.slint
+#: ui/dialogs/oauth-setup-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
 msgid "Sign-in settings"
 msgstr "Настройки входа"
 
@@ -13856,10 +13977,6 @@ msgstr ""
 msgid "about version credits contributors license flectar"
 msgstr "о программе версия благодарности участники лицензия flectar"
 
-#: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
-msgid "Privacy policy"
-msgstr "Политика конфиденциальности"
-
 #: ui/dialogs/settings-dialog.slint
 msgid "Withdraw consent…"
 msgstr "Отозвать согласие…"
@@ -13867,6 +13984,10 @@ msgstr "Отозвать согласие…"
 #: ui/dialogs/settings-dialog.slint
 msgid "updates new version release download check"
 msgstr "обновления новая версия выпуск загрузка проверка"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "news newsletter email subscribe unsubscribe"
+msgstr "новости рассылка письма почта подписаться подписка отписаться"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Search settings"
@@ -15213,10 +15334,6 @@ msgid "Uses a generated account color"
 msgstr "Использует автоматически сгенерированный цвет учётной записи"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "OAuth app credentials"
-msgstr "Ключи приложения OAuth"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Your own app keys are set up on this device."
 msgstr "Ваши собственные ключи приложения настроены на этом устройстве."
 
@@ -15231,10 +15348,6 @@ msgstr ""
 msgid "Advanced: use your own Microsoft app registration."
 msgstr ""
 "Дополнительно: используйте собственную регистрацию приложения Microsoft."
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Custom desktop app credentials are configured."
-msgstr "Настроены собственные ключи настольного приложения."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
@@ -15506,6 +15619,10 @@ msgstr ""
 "конфиденциальности."
 
 #: ui/dialogs/settings-dialog.slint
+msgid "What's new"
+msgstr "Что нового"
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Updates"
 msgstr "Обновления"
 
@@ -15657,10 +15774,6 @@ msgstr "Настройки CardDAV"
 #: ui/dialogs/settings-dialog.slint
 msgid "https://contacts.example.com/"
 msgstr "https://contacts.example.com/"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Edit mail account"
-msgstr "Изменить почтовую учётную запись"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Connect a mail account"
@@ -16708,6 +16821,14 @@ msgstr "Отписаться"
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Keep them"
 msgstr "Оставить их"
+
+#: ui/dialogs/whats-new-dialog.slint
+msgid "What's new in Flectar Mail"
+msgstr "Что нового в Flectar Mail"
+
+#: ui/dialogs/whats-new-dialog.slint
+msgid "All changes"
+msgstr "Все изменения"
 
 #: ui/dialogs/when-dialog.slint
 msgid "Later today"
@@ -19703,9 +19824,90 @@ msgstr ""
 "Изменение, требующее проверки, могло пройти. Посмотрите в хранилище, прежде "
 "чем вносить его снова."
 
+#: ui/whats-new.slint
+msgid "What you write is kept"
+msgstr "Написанное не пропадёт"
+
+#. Drafts is the folder, by the name it has in the sidebar.
+#: ui/whats-new.slint
+msgid ""
+"Messages are saved while you write. After a crash or a power outage they're "
+"waiting in Drafts."
+msgstr ""
+"Сообщения сохраняются, пока вы пишете. После сбоя или отключения "
+"электричества они будут ждать вас в папке «Черновики»."
+
+#: ui/whats-new.slint
+msgid "More in your calendar"
+msgstr "Больше возможностей в календаре"
+
+#: ui/whats-new.slint
+msgid ""
+"Subscribe to public holidays or a team's games, and give each calendar its "
+"own color."
+msgstr ""
+"Подпишитесь на праздничные дни или матчи команды и выберите для каждого "
+"календаря свой цвет."
+
+#: ui/whats-new.slint
+msgid "Favorite folders"
+msgstr "Избранные папки"
+
+#: ui/whats-new.slint
+msgid "Keep the folders you use most at the top of the sidebar."
+msgstr ""
+"Держите папки, которыми вы пользуетесь чаще всего, вверху боковой панели."
+
+#. A heading. The menu says "Ignore conversation".
+#: ui/whats-new.slint
+msgid "Ignore a conversation"
+msgstr "Игнорирование переписки"
+
+#. "Its" is the conversation of the heading above.
+#: ui/whats-new.slint
+msgid "Its new messages arrive without a notification."
+msgstr "Новые сообщения в ней приходят без уведомления."
+
+#: ui/whats-new.slint
+msgid "Undo in more places"
+msgstr "Отмена для большего числа действий"
+
+#. Archive and Spam are the folders, as the sidebar names them.
+#: ui/whats-new.slint
+msgid "Take back a change of labels, or a move out of Archive or Spam."
+msgstr "Отменяйте изменение меток или перемещение из папок «Архив» и «Спам»."
+
+#: ui/whats-new.slint
+msgid "The mail list as a table"
+msgstr "Список сообщений в виде таблицы"
+
+#: ui/whats-new.slint
+msgid "Choose the columns you want to see, and move or widen them."
+msgstr "Выберите нужные столбцы, перемещайте и расширяйте их."
+
+#. A heading. Android lists the app when something is shared.
+#: ui/whats-new.slint
+msgid "Share to Flectar Mail"
+msgstr "Поделиться через Flectar Mail"
+
+#: ui/whats-new.slint
+msgid "Send photos, files and links from other apps as a new message."
+msgstr ""
+"Отправляйте фотографии, файлы и ссылки из других приложений в новом "
+"сообщении."
+
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Восстановить"
+
+#~ msgid "Edit mail account"
+#~ msgstr "Изменить почтовую учётную запись"
+
+#~ msgid "OAuth app credentials"
+#~ msgstr "Ключи приложения OAuth"
+
+#~ msgid "Custom desktop app credentials are configured."
+#~ msgstr "Настроены собственные ключи настольного приложения."
 
 #~ msgid "Switch between list and message"
 #~ msgstr "Переключение между списком и письмом"

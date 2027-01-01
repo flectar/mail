@@ -1074,6 +1074,41 @@ pub async fn list_folders(session: &mut Session) -> Result<Vec<RemoteFolder>> {
     with_deadline("LIST", METADATA_TIMEOUT, list_folders_inner(session)).await
 }
 
+pub(crate) enum RootDelimiter {
+    Flat,
+    Separator(String),
+    Unknown,
+}
+
+/// LIST "" "" asks about the root even when it has no mailboxes yet
+/// (RFC 9051, 6.3.9). Only an explicit NIL establishes flat names.
+pub(crate) async fn root_delimiter(session: &mut Session) -> Result<RootDelimiter> {
+    with_deadline("LIST", METADATA_TIMEOUT, async {
+        let mut names = session.list(None, None).await.map_err(command_error)?;
+        let mut root = None;
+        while let Some(item) = names.next().await {
+            let name = item.map_err(command_error)?;
+            let delimiter = name.delimiter().map(str::to_owned);
+            if root.as_ref().is_some_and(|known| known != &delimiter) {
+                return Err(CoreError::Imap(
+                    "LIST returned conflicting root delimiters".into(),
+                ));
+            }
+            root = Some(delimiter);
+        }
+        // async-imap ends the stream on a tagged NO or BAD too. A quoted
+        // backslash can arrive still escaped. Neither establishes flat names.
+        Ok(match root {
+            Some(None) => RootDelimiter::Flat,
+            Some(Some(value)) if value != "\\" && value.chars().count() == 1 => {
+                RootDelimiter::Separator(value)
+            }
+            _ => RootDelimiter::Unknown,
+        })
+    })
+    .await
+}
+
 async fn list_folders_inner(session: &mut Session) -> Result<Vec<RemoteFolder>> {
     let mut out = Vec::new();
     {
@@ -4281,6 +4316,23 @@ mod tests {
             no("[UNAVAILABLE] Temporary System Problem. Try again later"),
         );
         assert!(matches!(error, CoreError::Imap(_)));
+    }
+
+    /// Google's words get through with either way it can mark them.
+    #[tokio::test]
+    async fn googles_request_for_an_app_password_is_kept() {
+        for reply in [
+            "NO [ALERT] Application-specific password required: https://support.google.com/accounts/answer/185833 (Failure)",
+            "NO Application-specific password required: https://support.google.com/accounts/answer/185833 (Failure)",
+        ] {
+            let error = super::SignInFailure::from_imap(refused_login(reply).await)
+                .into_error(TARGET, "jane@gmail.com");
+            assert!(
+                matches!(&error, CoreError::Auth(answer)
+                    if answer.contains("Application-specific password required: https://support.google.com/accounts/answer/185833")),
+                "{error:?}"
+            );
+        }
     }
 
     #[test]

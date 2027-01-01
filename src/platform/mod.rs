@@ -213,6 +213,43 @@ pub(crate) fn sells_sync() -> bool {
     true
 }
 
+/// The system this build is for, as the interface names it where something is
+/// about one system only.
+pub(crate) const fn system() -> &'static str {
+    if cfg!(target_env = "ohos") {
+        "ohos"
+    } else if cfg!(target_os = "android") {
+        "android"
+    } else if cfg!(target_os = "ios") {
+        "ios"
+    } else if cfg!(target_os = "macos") {
+        "mac"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        "linux"
+    }
+}
+
+/// Whether this copy may lead people to a page that names Flectar Mail on other
+/// systems, as each release's page does. The App Store's rules refuse that, on
+/// the Mac too, where a copy from the store or TestFlight holds its receipt.
+#[cfg(desktop)]
+pub(crate) fn may_name_other_systems() -> bool {
+    !(cfg!(target_os = "macos")
+        && std::env::current_exe().is_ok_and(|executable| holds_store_receipt(&executable)))
+}
+
+/// Whether the app bundle with this executable in it, `Contents/MacOS/…`,
+/// holds a receipt of the Mac App Store.
+#[cfg(desktop)]
+fn holds_store_receipt(executable: &std::path::Path) -> bool {
+    executable
+        .parent()
+        .and_then(std::path::Path::parent)
+        .is_some_and(|contents| contents.join("_MASReceipt/receipt").is_file())
+}
+
 /// How this device appears in Flectar Mail Sync's device list: its host name and
 /// operating system.
 #[cfg(desktop)]
@@ -251,4 +288,16 @@ pub(crate) fn dismiss_magnifier() {
     if let Some(bridge) = MAGNIFIER.get() {
         (bridge.dismiss)();
     }
+}
+
+#[cfg(all(test, desktop))]
+#[test]
+fn a_copy_from_the_mac_app_store_holds_a_receipt() {
+    let folder = tempfile::tempdir().unwrap();
+    let contents = folder.path().join("Flectar Mail.app/Contents");
+    let executable = contents.join("MacOS/flectar-mail");
+    std::fs::create_dir_all(contents.join("_MASReceipt")).unwrap();
+    assert!(!holds_store_receipt(&executable));
+    std::fs::write(contents.join("_MASReceipt/receipt"), "").unwrap();
+    assert!(holds_store_receipt(&executable));
 }

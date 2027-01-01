@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Sign-in agent registered through SMAppService (src/autostart.rs).
+     It opens the app and ends. This is its name up to beta 2, kept so that
+     the app can move an entry under it to com.flectar.mail.start.
      Installed at Contents/Library/LaunchAgents by scripts/package-macos.sh. -->
 <plist version="1.0">
 <dict>
@@ -11,7 +13,7 @@
   <key>ProgramArguments</key>
   <array>
     <string>flectar-mail</string>
-    <string>--background</string>
+    <string>--sign-in</string>
   </array>
   <key>RunAtLoad</key>
   <true/>

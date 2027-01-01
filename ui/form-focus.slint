@@ -38,4 +38,12 @@ export global FormFocus {
     callback composer-closed(page-has-keys: bool) -> bool;
     // Whether a control that shows has the focus.
     callback page-has-focus() -> bool;
+    // Whether it is one to type in.
+    callback field-has-focus() -> bool;
+    // Whether a menu is open, which has the keys.
+    callback menu-open() -> bool;
+    // The window's layout changes. Another field can take the place of the one
+    // that has the cursor, and then gets it. A form keeps the focus of a
+    // control that goes.
+    callback layout-changes();
 }

@@ -76,7 +76,7 @@ async fn retrieve() -> ashpd::Result<Vec<u8>> {
 
 /// Returns once the portal has restarted or quit, which loses the requests
 /// made before.
-async fn portal_restarted() {
+pub(crate) async fn portal_restarted() {
     let watch = async {
         let connection = zbus::Connection::session().await?;
         let bus = zbus::fdo::DBusProxy::new(&connection).await?;

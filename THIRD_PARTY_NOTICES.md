@@ -159,7 +159,7 @@ Apache-2.0. Published packages and checksums are pinned in `Cargo.lock`.
 
 ## Unicode CLDR calendar time zones
 
-The bundled Windows/IANA timezone mapping is derived from Unicode CLDR 48,
+The bundled Windows/IANA timezone mapping is derived from Unicode CLDR,
 copyright © Unicode, Inc., under the Unicode License v3. Its pinned source,
 reproduction script and complete license are retained in
 [`crates/flectar-mail-core/src/calendar/data`](crates/flectar-mail-core/src/calendar/data).

@@ -77,6 +77,8 @@ pub enum ChangeFailure {
     Unanswered,
     /// An Undo whose mail isn't where the change had put it any more.
     MovedOn,
+    /// The folder that a move goes to was deleted.
+    FolderGone,
     /// An Empty Trash that ended, as mail went to Trash while it waited.
     TrashGrew,
 }

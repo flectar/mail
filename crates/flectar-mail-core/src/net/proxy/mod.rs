@@ -332,8 +332,14 @@ pub fn try_refused_proxies_again() {
 /// proxy `owner`'s settings choose and check certificates as mail
 /// connections do. The proxy is chosen again for every new connection, so a
 /// change in Settings applies without a new client.
+///
+/// Requests say that they come from Flectar Mail, as Cloudflare and other bot
+/// filters turn away those that don't say what sends them. A client can still
+/// give itself another name.
 pub fn http_builder(owner: Owner) -> reqwest::ClientBuilder {
-    crate::net::tls::client_builder().proxy(reqwest_proxy(owner))
+    crate::net::tls::client_builder()
+        .user_agent(USER_AGENT)
+        .proxy(reqwest_proxy(owner))
 }
 
 /// The proxy rule of `owner`'s HTTP clients, for clients built elsewhere.

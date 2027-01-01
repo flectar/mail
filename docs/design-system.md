@@ -320,6 +320,16 @@ counts up `DialogBack.presses`, or `DialogBack.view-presses` for a dialog that
 Mail or the calendar opens over itself, and the dialog closes when its count
 changes.
 
+**What's new** (`ui/dialogs/whats-new-dialog.slint`) tells once after an update
+what the release brought, and About shows it at any time. Its version and its
+points are in `ui/whats-new.slint`. A release with a page of its own changes the
+version there and puts its points in place of the last ones, so that their texts
+leave the catalog too. A release without one leaves the file as it is. Until the
+app has the page's version, the page stays hidden. A point is a short title and
+one sentence that is true on every system it shows on. Run
+`scripts/check-whats-new.py` before the tag, which names the languages that miss
+a text. `src/whats_new.rs` says when the page opens.
+
 **A question** (`ConfirmationDialog` in `confirmation-dialog.slint`) asks before
 something is done that can't be taken back, or that covers more than the user
 may think. Say in `title` what is about to happen and name the act on the button
@@ -442,7 +452,8 @@ what stands beside the sidebar reads that.
 
 - Controls are 44 px tall, and so are the rows of every menu and every select's
   list, which take that by themselves. A row of buttons stacks into full-width
-  buttons whose labels wrap rather than get cut.
+  buttons whose labels wrap rather than get cut. Two buttons that may stay
+  beside each other while both labels fit are a `ButtonPair`.
 - The size of text follows the system's, which is larger than a desktop's: 14 px
   on Android and 17 px on an iPhone where a desktop has 12 px. The default look
   scales all of its text with it. The looks of those two systems have the
@@ -529,9 +540,9 @@ them, never from a look's folder.
 
 The app reaches its look as the Slint library `look`, and a build has exactly
 one. `slint-project.json`, beside `Cargo.toml`, names Flectar Mail's own, and
-`build.rs` compiles that project. Building with the Cargo feature of another
-look, such as `look-windows`, names that look's folder instead, and asking for
-two looks fails the build.
+`crates/flectar-mail-ui/build.rs` compiles that project. Building with the Cargo
+feature of another look, such as `look-windows`, names that look's folder
+instead, and asking for two looks fails the build.
 
 A build with two looks to switch between was measured and turned down. A
 second face that waits behind a condition costs every button about 650 bytes

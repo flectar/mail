@@ -3,6 +3,7 @@ import { ScrollView } from "../scroll-view.slint";
 import { Select } from "../components/select.slint";
 import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics } from "../design-system.slint";
 import { Button } from "../components/button.slint";
+import { ButtonPair } from "../components/button-pair.slint";
 import { SelectionCheckBox } from "../components/controls.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
@@ -101,6 +102,9 @@ export struct ImportMailRow {
     destination: int,
     folder: string,
     upload-folder: string,
+    // Stores: some of its mail may be missing here, and whether any was found.
+    incomplete: bool,
+    empty: bool,
 }
 
 // State of the account import flow. Rust owns the source, plan, and results;
@@ -143,7 +147,7 @@ export global AccountImport {
     in property <int> mail-progress-count;
     in property <bool> stopping;
     // too-many-files | unreadable | too-large | unknown-format | malformed | unsupported-version
-    // | no-accounts | no-mail | multiple-profiles | not-a-profile
+    // | no-accounts | no-mail | no-mail-in-reach | multiple-profiles | not-a-profile
     // | network-profile | restore-failed | restore-incomplete | failed | mail-failed
     in property <string> error-code;
     in property <string> error-detail;
@@ -162,6 +166,8 @@ export global AccountImport {
     in property <int> mail-refused;
     in property <string> mail-refusal;
     in property <bool> mail-stopped;
+    // Some of the source could not be looked through.
+    in property <bool> mail-incomplete;
     in property <[ImportFailureRow]> mail-failures;
     callback choose-file();
     callback choose-folder();
@@ -188,6 +194,9 @@ export global AccountImport {
 
 // Wording for codes produced by the core migration planner and reader.
 global ImportText {
+    // After an import. The original is the mail that was imported from.
+    out property <string> mail-missing: @tr("Not everything could be looked through, so some mail may be missing. Keep the original, and import a missing folder on its own.");
+
     public pure function finding(code: string, detail: string, count: int) -> string {
         if code == "missing-email" { return @tr("No valid email address was found."); }
         if code == "missing-incoming-server" { return @tr("No incoming mail server is configured."); }
@@ -235,6 +244,8 @@ global ImportText {
         if code == "unsupported-version" { return @tr("This settings format (version {}) is not supported.", detail); }
         if code == "no-accounts" { return @tr("The settings contain no mail accounts."); }
         if code == "no-mail" { return @tr("No mail was found in this folder."); }
+        // Some folders or files of what was chosen could not be opened, were nested too deep, or were too many.
+        if code == "no-mail-in-reach" { return @tr("No mail was found, but not everything here could be looked through. Choose the folder or file the mail is in."); }
         if code == "multiple-profiles" { return @tr("This folder contains several Thunderbird profiles. Choose the profile folder inside it that you want to import."); }
         if code == "not-a-profile" { return @tr("This folder is not a Thunderbird profile. Choose the folder that contains prefs.js."); }
         if code == "network-profile" { return @tr("This Thunderbird profile is on a network location. Choose the profile folder itself to import it."); }
@@ -249,7 +260,7 @@ global ImportText {
         if code == "restore-incomplete" { return @tr("Backup partly restored"); }
         if code == "restore-failed" || code == "failed" { return @tr("Could not import accounts"); }
         if code == "mail-failed" { return @tr("Could not import all the mail"); }
-        if code == "no-mail" { return @tr("No mail found"); }
+        if code == "no-mail" || code == "no-mail-in-reach" { return @tr("No mail found"); }
         return @tr("Could not read your selection");
     }
 
@@ -305,6 +316,33 @@ component SourceNotes inherits VerticalLayout {
     }
 }
 
+// Says that some mail may be missing, before an import and after it.
+component MissingMail inherits HorizontalLayout {
+    in property <string> text;
+    in property <length> font-size: TypeScale.caption;
+    spacing: 6px;
+
+    VerticalLayout {
+        padding-top: 1px;
+        alignment: start;
+        Image {
+            width: 14px;
+            height: 14px;
+            source: Icons.alert;
+            colorize: AppTheme.body;
+            image-fit: contain;
+            accessible-role: none;
+        }
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.text;
+        color: AppTheme.body;
+        font-size: root.font-size;
+        wrap: word-wrap;
+    }
+}
+
 component MailRow inherits Rectangle {
     in property <ImportMailRow> entry;
     in property <int> position;
@@ -320,6 +358,7 @@ component MailRow inherits Rectangle {
             SelectionCheckBox {
                 width: 32px;
                 height: 32px;
+                enabled: !root.entry.empty;
                 checked: root.entry.selected;
                 indeterminate: root.entry.partial;
                 accessible-label: @tr("Import {}", root.entry.name);
@@ -336,7 +375,7 @@ component MailRow inherits Rectangle {
                     font-weight: root.entry.is-store ? 600 : 400;
                     overflow: elide;
                 }
-                if root.entry.is-store && ImportText.destination(root.entry) != "" : Text {
+                if root.entry.is-store && !root.entry.empty && ImportText.destination(root.entry) != "" : Text {
                     text: ImportText.destination(root.entry);
                     color: AppTheme.secondary;
                     font-size: TypeScale.caption;
@@ -351,7 +390,7 @@ component MailRow inherits Rectangle {
             }
         }
         // Mail can go into an account instead.
-        if root.entry.is-store && AccountImport.destinations.length > 1 : HorizontalLayout {
+        if root.entry.is-store && !root.entry.empty && AccountImport.destinations.length > 1 : HorizontalLayout {
             padding-left: 38px;
             padding-top: 4px;
             padding-bottom: 4px;
@@ -367,6 +406,13 @@ component MailRow inherits Rectangle {
                 selected => { AccountImport.choose-destination(root.position, self.current-index); }
             }
             Rectangle { horizontal-stretch: 1; }
+        }
+        if root.entry.incomplete : MissingMail {
+            padding-left: 38px;
+            padding-top: 2px;
+            padding-bottom: 6px;
+            // Before an import, below the name of a store whose folders are listed.
+            text: @tr("Not everything here could be looked through, so some mail may be missing. If a folder isn't listed, import it on its own afterwards.");
         }
     }
 }
@@ -417,7 +463,20 @@ export component ImportDialog inherits Rectangle {
         : root.stage == "importing" ? (AccountImport.mail-progress < 0 ? "" : AccountImport.stopping ? @tr("Stopping…") : @tr("Stop"))
         : root.goes-back ? @tr("Back") : "";
     private property <bool> goes-back: root.stage == "review" || root.stage == "backup" || root.stage == "outgoing" || root.stage == "mail" || root.stage == "error";
-    private property <bool> can-other: root.stage != "importing" || !AccountImport.stopping;
+    private property <bool> can-other: root.stage != "importing" || (!AccountImport.stopping && root.stop-turns >= 10);
+    // Where the buttons are one under another, Stop comes up where Import was,
+    // and the second tap of a double tap would stop the import. So it can't be
+    // pressed until half a second after it came. The wait counts turns of a
+    // timer, as in StoreDamageDialog, so that a tap made while the app was busy
+    // is still too early.
+    private property <bool> offers-stop: root.stage == "importing" && AccountImport.mail-progress >= 0;
+    private property <int> stop-turns;
+    changed offers-stop => { root.stop-turns = 0; }
+    Timer {
+        interval: 50ms;
+        running: root.offers-stop && root.stop-turns < 10;
+        triggered => { root.stop-turns += 1; }
+    }
     // With no folder chosen, the accounts chosen before are imported alone.
     private property <string> next-label: root.stage == "choose" ? @tr("Choose file…")
         : root.stage == "backup" ? @tr("Restore backup")
@@ -1014,6 +1073,10 @@ export component ImportDialog inherits Rectangle {
                     font-size: TypeScale.secondary;
                     wrap: word-wrap;
                 }
+                if AccountImport.mail-incomplete : MissingMail {
+                    font-size: TypeScale.secondary;
+                    text: ImportText.mail-missing;
+                }
                 if AccountImport.mail-stopped : Text {
                     text: @tr("The import was stopped. Importing the same mail again adds the rest.");
                     color: AppTheme.secondary;
@@ -1094,7 +1157,8 @@ export component ImportDialog inherits Rectangle {
                 vertical-stretch: 0;
                 HorizontalLayout {
                     if root.next-label != "" : Button {
-                        min-width: max(64px, self.content-width);
+                        height: max(LayoutMetrics.touch-target, self.label-height + 8px);
+                        wrap-label: true;
                         text: root.next-label;
                         icon: Icons.file;
                         has-icon: root.stage == "choose";
@@ -1103,26 +1167,14 @@ export component ImportDialog inherits Rectangle {
                         clicked => { root.answer(2); }
                     }
                 }
-                HorizontalLayout {
-                    spacing: 8px;
-                    if root.stage != "importing" : Button {
-                        min-width: max(64px, self.content-width);
-                        text: root.leave-label;
-                        clicked => { root.answer(0); }
-                    }
-                    if root.other-label != "" : Button {
-                        min-width: max(64px, self.content-width);
-                        text: root.other-label;
-                        icon: Icons.file-directory;
-                        has-icon: root.stage == "choose";
-                        enabled: root.can-other;
-                        clicked => { root.answer(1); }
-                    }
-                    if root.stage == "importing" : Button {
-                        min-width: max(64px, self.content-width);
-                        text: root.leave-label;
-                        clicked => { root.answer(0); }
-                    }
+                // The way out is always the second one, so that Stop, which
+                // comes later, never takes its place.
+                ButtonPair {
+                    compact: true;
+                    first: { text: root.other-label, icon: Icons.file-directory, has-icon: root.stage == "choose", enabled: root.can-other };
+                    second: { text: root.leave-label, enabled: true };
+                    first-clicked => { root.answer(1); }
+                    second-clicked => { root.answer(0); }
                 }
             }
         }
@@ -1149,6 +1201,7 @@ export component ImportActivity inherits Rectangle {
     background: AppTheme.accent-pale;
     accessible-role: text;
     accessible-label: root.title;
+    accessible-description: !root.running && AccountImport.mail-incomplete ? ImportText.mail-missing : "";
 
     Rectangle {
         y: parent.height - self.height;
@@ -1163,7 +1216,7 @@ export component ImportActivity inherits Rectangle {
         Image {
             width: 16px;
             source: root.running ? Icons.download
-                : AccountImport.stage == "error" ? Icons.alert
+                : AccountImport.stage == "error" || AccountImport.mail-incomplete ? Icons.alert
                 : Icons.check-circle;
             colorize: AccountImport.stage == "error" ? AppTheme.destructive : AppTheme.accent;
             image-fit: contain;

@@ -881,6 +881,32 @@ mod tests {
             now(),
         )
         .unwrap_err();
+        // System verifiers report different errors for this self-signed
+        // certificate. None should offer a name exception.
+        assert!(!is_name_mismatch(&error), "{error:?}");
+        let error = std::io::Error::other(error);
+        assert!(name_mismatch(&error).is_none(), "{error:?}");
+    }
+
+    #[test]
+    fn an_exception_preserves_webpki_unknown_issuer() {
+        // Trust only the fixture root so the system verifier doesn't
+        // determine which error the exception verifier receives.
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(der(ROOT)).unwrap();
+        let webpki = rustls::client::WebPkiServerVerifier::builder_with_provider(
+            Arc::new(roots),
+            super::super::provider(),
+        )
+        .build()
+        .unwrap();
+        let untrusted = der(SELF_SIGNED);
+        let accepted = vec![digest(&sha256(&untrusted)).unwrap()];
+        let verifier = verifier(webpki, accepted, vec![der(ROOT)]);
+        // Both certificates are within their validity periods in 2027.
+        let at = UnixTime::since_unix_epoch(Duration::from_secs(1_800_000_000));
+        verify(&verifier, &der(LEAF), "localhost", at).unwrap();
+        let error = verify(&verifier, &untrusted, "imap.school.example", at).unwrap_err();
         assert_eq!(
             error,
             rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer)

@@ -23,6 +23,38 @@ pub(crate) const BACKGROUND_ARGUMENT: &str = "--background";
 /// back there, whatever a sign-in launch does (platform/windows/installer.iss).
 pub(crate) const TRAY_ARGUMENT: &str = "--in-tray";
 
+/// The only argument of the agent macOS runs at sign-in. That process opens
+/// the app with [`BACKGROUND_ARGUMENT`] and ends.
+#[cfg(any(target_os = "macos", test))]
+const SIGN_IN_ARGUMENT: &str = "--sign-in";
+
+/// Run as macOS's sign-in agent when launched as one, and return its exit
+/// code.
+///
+/// macOS ends the agent's process when the agent is unregistered, so the app
+/// can't be that process: turning "Start automatically" off would close it.
+///
+/// Up to beta 2 it was. macOS keeps such an entry's arguments after an update
+/// and starts the app itself, which then opens the app anew in the same way,
+/// so that the entry can move to the agent's present name.
+#[cfg(target_os = "macos")]
+pub(crate) fn run_agent_if_requested() -> Option<i32> {
+    let mut arguments = std::env::args_os().skip(1);
+    let argument = arguments.next()?;
+    let former = argument == BACKGROUND_ARGUMENT && imp::started_as_former_agent();
+    if !(former || argument == SIGN_IN_ARGUMENT) || arguments.next().is_some() {
+        return None;
+    }
+    match agent::open_app() {
+        Ok(()) => Some(0),
+        Err(error) => {
+            agent::log(&format!("could not open Flectar Mail at sign-in: {error}"));
+            // Started as the app, it can still be the app.
+            (!former).then_some(1)
+        }
+    }
+}
+
 /// Whether this installation can register a sign-in entry.
 pub(crate) fn supported() -> bool {
     imp::supported()
@@ -91,7 +123,13 @@ pub(crate) fn set_enabled(enabled: bool) -> io::Result<Applied> {
 /// AppImage replaced by a newer file name. An entry that still launches some
 /// existing installation is left alone, so running a second copy of the app
 /// never silently takes over the user's sign-in entry.
+///
+/// On macOS, move the entry to the agent's present name instead. There the
+/// entry follows the copy that asks for it last, so a second copy in an
+/// ordinary folder can take it over. One in a disk image doesn't ask.
 pub(crate) fn repair() -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    imp::move_to_present_name()?;
     let Some(Entry {
         executable: Some(registered),
         enabled: true,
@@ -119,18 +157,37 @@ fn launch_executable() -> io::Result<PathBuf> {
         return Ok(image);
     }
     let executable = std::env::current_exe()?;
-    // Gatekeeper runs quarantined apps from a randomized read-only copy that
-    // disappears after the app quits.
     #[cfg(target_os = "macos")]
-    if executable
-        .components()
-        .any(|component| component.as_os_str() == "AppTranslocation")
-    {
+    if runs_from_a_passing_place()? {
         return Err(io::Error::other(
             "move Flectar Mail to the Applications folder first",
         ));
     }
     Ok(executable)
+}
+
+/// Whether the app runs from where it won't stay: a disk image, or the
+/// randomized read-only copy Gatekeeper makes of a quarantined app, which
+/// disappears after the app quits.
+#[cfg(target_os = "macos")]
+fn runs_from_a_passing_place() -> io::Result<bool> {
+    use std::os::unix::ffi::OsStringExt;
+    let executable = std::env::current_exe()?;
+    if executable
+        .components()
+        .any(|component| component.as_os_str() == "AppTranslocation")
+    {
+        return Ok(true);
+    }
+    let path = std::ffi::CString::new(executable.into_os_string().into_vec())?;
+    let mut volume = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: the path ends in a NUL, and the buffer has the size of the type.
+    if unsafe { libc::statfs(path.as_ptr(), volume.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: statfs succeeded, so it filled the buffer.
+    let flags = unsafe { volume.assume_init() }.f_flags;
+    Ok(flags & libc::MNT_RDONLY as u32 != 0)
 }
 
 /// Desktop entries are UTF-8 text.
@@ -686,6 +743,288 @@ mod registry {
     }
 }
 
+/// The sign-in agent's two names. macOS keeps the code requirement of the
+/// first build that registered a name, and nothing an app can do renews it.
+/// For a build without a Developer ID, such as beta 1, that is the hash of
+/// that one build: macOS then refuses to start any other build under the name,
+/// while it still reports the agent as enabled (#1903). So the agent has a new
+/// name, and an entry under the former one moves there once.
+#[cfg(any(target_os = "macos", test))]
+mod names {
+    use std::io;
+
+    /// The agent's label, and the name of its property list in the bundle's
+    /// Contents/Library/LaunchAgents directory. macOS reads that file when the
+    /// agent is registered, so a change to it needs a new registration.
+    pub(super) const PRESENT: &str = "com.flectar.mail.start";
+    /// The name up to beta 2. Its property list stays in the bundle, as macOS
+    /// neither reads nor removes an entry without one.
+    pub(super) const FORMER: &str = "com.flectar.mail.login";
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum Status {
+        /// Never registered, or unregistered by the app.
+        Off,
+        Enabled,
+        /// Registered, but the user has to allow it or turned it off in System
+        /// Settings.
+        NotAllowed,
+    }
+
+    pub(super) trait Agent {
+        fn status(&self) -> Status;
+        fn register(&self) -> io::Result<()>;
+        fn unregister(&self) -> io::Result<()>;
+    }
+
+    /// Move an enabled entry from the former name to the present one. An entry
+    /// that is off or not allowed stays as the user left it. The former one
+    /// goes only once the present one is enabled, so a failure never leaves
+    /// the user without a sign-in entry.
+    pub(super) fn move_entry(former: &impl Agent, present: &impl Agent) -> io::Result<()> {
+        if former.status() != Status::Enabled {
+            return Ok(());
+        }
+        if present.status() == Status::Off {
+            present.register()?;
+        }
+        if present.status() != Status::Enabled {
+            return Ok(());
+        }
+        former.unregister()
+    }
+
+    /// Remove the entry under both names.
+    pub(super) fn remove(former: &impl Agent, present: &impl Agent) -> io::Result<()> {
+        let removed = |agent: &dyn Agent| match agent.status() {
+            Status::Off => Ok(()),
+            Status::Enabled | Status::NotAllowed => agent.unregister(),
+        };
+        // Try both, even if one fails.
+        let former = removed(former);
+        removed(present).and(former)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{Status::*, *};
+        use std::cell::{Cell, RefCell};
+
+        struct Fake {
+            status: Cell<Status>,
+            /// What registering leads to, or no registration at all.
+            registered: Option<Status>,
+            removable: bool,
+            calls: RefCell<Vec<&'static str>>,
+        }
+
+        impl Fake {
+            fn new(status: Status) -> Self {
+                Self {
+                    status: Cell::new(status),
+                    registered: Some(Enabled),
+                    removable: true,
+                    calls: RefCell::default(),
+                }
+            }
+        }
+
+        impl Agent for Fake {
+            fn status(&self) -> Status {
+                self.status.get()
+            }
+            fn register(&self) -> io::Result<()> {
+                self.calls.borrow_mut().push("register");
+                self.status
+                    .set(self.registered.ok_or(io::ErrorKind::PermissionDenied)?);
+                Ok(())
+            }
+            fn unregister(&self) -> io::Result<()> {
+                self.calls.borrow_mut().push("unregister");
+                if !self.removable {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                self.status.set(Off);
+                Ok(())
+            }
+        }
+
+        #[test]
+        fn the_property_lists_start_the_agent_under_its_names() {
+            for (name, file, list) in [
+                (
+                    PRESENT,
+                    "com.flectar.mail.start.plist",
+                    include_str!("../platform/macos/com.flectar.mail.start.plist"),
+                ),
+                (
+                    FORMER,
+                    "com.flectar.mail.login.plist",
+                    include_str!("../platform/macos/com.flectar.mail.login.plist"),
+                ),
+            ] {
+                assert_eq!(format!("{name}.plist"), file);
+                let list: String = list.split_whitespace().collect();
+                let argument = super::super::SIGN_IN_ARGUMENT;
+                for entry in [
+                    format!("<key>Label</key><string>{name}</string>"),
+                    "<key>BundleProgram</key><string>Contents/MacOS/flectar-mail</string>".into(),
+                    format!(
+                        "<key>ProgramArguments</key><array><string>flectar-mail</string>\
+                         <string>{argument}</string></array>"
+                    ),
+                ] {
+                    assert!(list.contains(&entry), "{file} has no {entry}");
+                }
+            }
+        }
+
+        #[test]
+        fn an_enabled_entry_moves_to_the_present_name_once() {
+            let (former, present) = (Fake::new(Enabled), Fake::new(Off));
+            for _ in 0..2 {
+                move_entry(&former, &present).unwrap();
+                assert_eq!((former.status(), present.status()), (Off, Enabled));
+            }
+            assert_eq!(*former.calls.borrow(), ["unregister"]);
+            assert_eq!(*present.calls.borrow(), ["register"]);
+        }
+
+        #[test]
+        fn an_entry_the_user_turned_off_or_has_to_allow_stays_as_it_is() {
+            for status in [Off, NotAllowed] {
+                for other in [Off, Enabled, NotAllowed] {
+                    let (former, present) = (Fake::new(status), Fake::new(other));
+                    move_entry(&former, &present).unwrap();
+                    assert_eq!((former.status(), present.status()), (status, other));
+                    assert!(former.calls.borrow().is_empty());
+                    assert!(present.calls.borrow().is_empty());
+                }
+            }
+        }
+
+        #[test]
+        fn going_back_to_a_former_version_and_forward_leaves_one_entry() {
+            // The former version turned its own entry on beside the present one.
+            let (former, present) = (Fake::new(Enabled), Fake::new(Enabled));
+            move_entry(&former, &present).unwrap();
+            assert_eq!((former.status(), present.status()), (Off, Enabled));
+            assert!(present.calls.borrow().is_empty());
+        }
+
+        #[test]
+        fn the_former_entry_stays_until_the_present_one_is_enabled() {
+            let former = Fake::new(Enabled);
+            let refused = Fake {
+                registered: None,
+                ..Fake::new(Off)
+            };
+            assert!(move_entry(&former, &refused).is_err());
+            assert_eq!(former.status(), Enabled);
+
+            let waiting = Fake {
+                registered: Some(NotAllowed),
+                ..Fake::new(Off)
+            };
+            // The second start must not register it again.
+            for _ in 0..2 {
+                move_entry(&former, &waiting).unwrap();
+                assert_eq!((former.status(), waiting.status()), (Enabled, NotAllowed));
+            }
+            assert_eq!(*waiting.calls.borrow(), ["register"]);
+            assert!(former.calls.borrow().is_empty());
+        }
+
+        #[test]
+        fn turning_it_off_removes_both_names_even_if_one_fails() {
+            for (first, second) in [(Enabled, Enabled), (NotAllowed, Enabled), (Off, NotAllowed)] {
+                let (former, present) = (Fake::new(first), Fake::new(second));
+                remove(&former, &present).unwrap();
+                assert_eq!((former.status(), present.status()), (Off, Off));
+            }
+            let stuck = Fake {
+                removable: false,
+                ..Fake::new(Enabled)
+            };
+            let present = Fake::new(Enabled);
+            assert!(remove(&stuck, &present).is_err());
+            assert_eq!(present.status(), Off);
+        }
+    }
+}
+
+/// The process macOS runs at sign-in.
+#[cfg(target_os = "macos")]
+mod agent {
+    use super::BACKGROUND_ARGUMENT;
+    use block2::RcBlock;
+    use objc2_app_kit::{NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
+    use objc2_foundation::{NSArray, NSBundle, NSError, NSString};
+    use std::{io, sync::mpsc, time::Duration};
+
+    /// How long macOS may take to say whether the app opened. The agent ends
+    /// then, whatever became of the app.
+    const PATIENCE: Duration = Duration::from_secs(60);
+
+    /// Nobody sees what the agent prints, so its reason goes to the system's
+    /// log.
+    pub(super) fn log(message: &str) {
+        if let Ok(message) = std::ffi::CString::new(message) {
+            // SAFETY: both strings end in a NUL, and the format takes one.
+            unsafe { libc::syslog(libc::LOG_ERR, c"%s".as_ptr(), message.as_ptr()) };
+        }
+    }
+
+    /// Open the app this process belongs to as macOS opens any other. A
+    /// running app stays as it is: registering the agent runs it at once,
+    /// while the user has Settings open.
+    pub(super) fn open_app() -> io::Result<()> {
+        let bundle = NSBundle::mainBundle();
+        let identifier = bundle
+            .bundleIdentifier()
+            .ok_or_else(|| io::Error::other("the program is not in an app"))?;
+        let own = NSRunningApplication::currentApplication();
+        if NSRunningApplication::runningApplicationsWithBundleIdentifier(&identifier)
+            .iter()
+            .any(|app| app != own)
+        {
+            return Ok(());
+        }
+        let configuration = NSWorkspaceOpenConfiguration::configuration();
+        configuration.setArguments(&NSArray::from_retained_slice(&[NSString::from_str(
+            BACKGROUND_ARGUMENT,
+        )]));
+        // The app comes to the front by itself if it shows its window.
+        configuration.setActivates(false);
+        configuration.setAddsToRecentItems(false);
+        configuration.setPromptsUserIfNeeded(false);
+        // Without this, macOS could take this process for the app and open
+        // nothing.
+        configuration.setCreatesNewApplicationInstance(true);
+        let (sender, opened) = mpsc::channel();
+        let finished = RcBlock::new(
+            move |_app: *mut NSRunningApplication, error: *mut NSError| {
+                // SAFETY: AppKit passes a valid error or null.
+                let error = unsafe { error.as_ref() };
+                let _ = sender.send(match error {
+                    Some(error) => Err(error.localizedDescription().to_string()),
+                    None => Ok(()),
+                });
+            },
+        );
+        NSWorkspace::sharedWorkspace().openApplicationAtURL_configuration_completionHandler(
+            &bundle.bundleURL(),
+            &configuration,
+            Some(&finished),
+        );
+        // The block runs on a queue of AppKit's, not on this thread.
+        opened
+            .recv_timeout(PATIENCE)
+            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+            .map_err(io::Error::other)
+    }
+}
+
 #[cfg(target_os = "macos")]
 use login_item as imp;
 
@@ -693,28 +1032,58 @@ use login_item as imp;
 /// `SMAppService`. macOS lists it under Login Items attributed to Flectar
 /// Mail, may ask the user to approve it, and reports when the user turns it
 /// off there. `scripts/package-macos.sh` installs
-/// `platform/macos/com.flectar.mail.login.plist` into
+/// `platform/macos/com.flectar.mail.start.plist` into
 /// `Contents/Library/LaunchAgents`, so it can only be registered from a
 /// bundle.
 #[cfg(target_os = "macos")]
 mod login_item {
-    use super::{Applied, Entry};
+    use super::{
+        Applied, Entry,
+        names::{self, Agent, Status},
+    };
     use objc2::rc::Retained;
     use objc2_foundation::NSString;
     use objc2_service_management::{SMAppService, SMAppServiceStatus};
     use std::{io, path::Path};
 
-    const AGENT: &str = "com.flectar.mail.login.plist";
+    /// An agent by its label.
+    struct Bundled(&'static str);
 
-    fn service() -> Retained<SMAppService> {
-        // SAFETY: the name refers to a property list in the bundle's
-        // Contents/Library/LaunchAgents directory.
-        unsafe { SMAppService::agentServiceWithPlistName(&NSString::from_str(AGENT)) }
+    const PRESENT: Bundled = Bundled(names::PRESENT);
+    const FORMER: Bundled = Bundled(names::FORMER);
+
+    impl Bundled {
+        fn file(&self) -> String {
+            format!("{}.plist", self.0)
+        }
+
+        fn service(&self) -> Retained<SMAppService> {
+            // SAFETY: the name refers to a property list in the bundle.
+            unsafe { SMAppService::agentServiceWithPlistName(&NSString::from_str(&self.file())) }
+        }
     }
 
-    fn status() -> SMAppServiceStatus {
-        // SAFETY: a status query on a valid service object.
-        unsafe { service().status() }
+    impl Agent for Bundled {
+        fn status(&self) -> Status {
+            // SAFETY: a status query on a valid service object.
+            match unsafe { self.service().status() } {
+                SMAppServiceStatus::Enabled => Status::Enabled,
+                SMAppServiceStatus::RequiresApproval => Status::NotAllowed,
+                _ => Status::Off,
+            }
+        }
+
+        fn register(&self) -> io::Result<()> {
+            // SAFETY: registration of a valid service object; failures are
+            // returned as NSError.
+            unsafe { self.service().registerAndReturnError() }.map_err(error)
+        }
+
+        fn unregister(&self) -> io::Result<()> {
+            // SAFETY: unregistration of a valid service object; failures are
+            // returned as NSError.
+            unsafe { self.service().unregisterAndReturnError() }.map_err(error)
+        }
     }
 
     pub(super) fn supported() -> bool {
@@ -725,24 +1094,52 @@ mod login_item {
             .parent()
             .filter(|macos| macos.ends_with("Contents/MacOS"))
             .and_then(Path::parent)
-            .is_some_and(|contents| contents.join("Library/LaunchAgents").join(AGENT).is_file())
+            .is_some_and(|contents| {
+                contents
+                    .join("Library/LaunchAgents")
+                    .join(PRESENT.file())
+                    .is_file()
+            })
+    }
+
+    /// Whether launchd started this process as the agent under its former
+    /// name. It names the agent in the environment.
+    pub(super) fn started_as_former_agent() -> bool {
+        std::env::var_os("XPC_SERVICE_NAME").is_some_and(|name| name == FORMER.0)
+    }
+
+    pub(super) fn move_to_present_name() -> io::Result<()> {
+        // macOS ends the process of an agent that is unregistered. This one is
+        // the app only if it could not be opened anew.
+        if started_as_former_agent() {
+            return Ok(());
+        }
+        // The installed app moves the entry later.
+        if super::runs_from_a_passing_place()? {
+            return Ok(());
+        }
+        names::move_entry(&FORMER, &PRESENT)
     }
 
     pub(super) fn read() -> io::Result<Option<Entry>> {
+        // Asking is enough for macOS to point the entry to the copy that asks,
+        // and nothing starts at sign-in once that copy is gone.
+        if super::runs_from_a_passing_place()? {
+            return Ok(None);
+        }
         // Approval pending means it will not run at the next sign-in yet.
-        Ok((status() == SMAppServiceStatus::Enabled).then_some(Entry {
+        let enabled = [PRESENT, FORMER]
+            .iter()
+            .any(|agent| agent.status() == Status::Enabled);
+        Ok(enabled.then_some(Entry {
             executable: None,
             enabled: true,
         }))
     }
 
     pub(super) fn write(_executable: &Path) -> io::Result<Applied> {
-        let service = service();
-        // SAFETY: registration of a valid service object; failures are
-        // returned as NSError.
-        unsafe { service.registerAndReturnError() }.map_err(error)?;
-        // SAFETY: as above.
-        if unsafe { service.status() } == SMAppServiceStatus::RequiresApproval {
+        PRESENT.register()?;
+        if PRESENT.status() == Status::NotAllowed {
             // SAFETY: opens System Settings; no arguments.
             unsafe { SMAppService::openSystemSettingsLoginItems() };
             return Ok(Applied::NeedsApproval);
@@ -751,13 +1148,11 @@ mod login_item {
     }
 
     pub(super) fn remove() -> io::Result<()> {
-        let status = status();
-        if status == SMAppServiceStatus::NotRegistered || status == SMAppServiceStatus::NotFound {
+        // The entry belongs to the installed app.
+        if super::runs_from_a_passing_place()? {
             return Ok(());
         }
-        // SAFETY: unregistration of a valid service object; failures are
-        // returned as NSError.
-        unsafe { service().unregisterAndReturnError() }.map_err(error)
+        names::remove(&FORMER, &PRESENT)
     }
 
     fn error(error: Retained<objc2_foundation::NSError>) -> io::Error {

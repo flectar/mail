@@ -4697,6 +4697,279 @@ async fn a_server_search_pages_through_the_folders_newest_first() {
     );
 }
 
+async fn folder_account(dir: &std::path::Path, port: u16) -> (crate::Core, i64) {
+    let core = crate::Core::start_mail_ui_with_credentials(
+        Paths::for_tests(dir),
+        Arc::new(credentials::DevelopmentFileCredentialStore::new(
+            dir.join("credentials.json"),
+        )),
+    )
+    .await
+    .unwrap();
+    let (config, _) = account_with_inbox(&core.sync_ctx(), port).await;
+    let account = config.id;
+    core.db
+        .write(move |conn| repo::accounts::set_settings(conn, account, &config.settings))
+        .await
+        .unwrap();
+    (core, account)
+}
+
+/// Before the next sync, even when the cached Inbox uses a slash.
+#[tokio::test]
+async fn a_new_imap_folder_keeps_the_root_delimiter_from_list() {
+    for (wire, expected) in [("NIL", None), ("\".\"", Some("."))] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let server = serve(listener, commands.clone(), move |command, fields| {
+            let tag = fields[0];
+            match fields[1] {
+                "CAPABILITY" => format!("* CAPABILITY IMAP4rev1\r\n{tag} OK capability\r\n"),
+                "LIST" => {
+                    assert_eq!(&fields[2..], ["\"\"", "\"\""]);
+                    format!("* LIST (\\Noselect) {wire} \"\"\r\n{tag} OK listed\r\n")
+                }
+                "LOGIN" | "CREATE" | "SUBSCRIBE" => format!("{tag} OK done\r\n"),
+                _ => panic!("unexpected command {command:?}"),
+            }
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let (core, account) = folder_account(temp.path(), port).await;
+        let id = core
+            .create_folder_in(account, None, "Work/Q1".into())
+            .await
+            .unwrap();
+        server.await.unwrap();
+        let listed = core.list_folders(Some(account)).await.unwrap();
+        let created = listed.iter().find(|f| f.id == id).unwrap();
+        assert_eq!(created.delimiter.as_deref(), expected);
+        assert_eq!(created.can_create_children, expected.is_some());
+        assert!(
+            commands
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|line| line.contains(" CREATE \"Work/Q1\""))
+        );
+        if expected.is_none() {
+            assert!(core.child_folder(account, Some(id), "Other").await.is_err());
+            assert!(
+                core.create_folder(account, Some(id), "Other".into())
+                    .await
+                    .is_err()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_imap_folder_list_must_give_an_unambiguous_root() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut first = true;
+    let server = serve(listener, Default::default(), move |command, fields| {
+        let tag = fields[0];
+        match fields[1] {
+            "CAPABILITY" => format!("* CAPABILITY IMAP4rev1\r\n{tag} OK capability\r\n"),
+            "LOGIN" => format!("{tag} OK done\r\n"),
+            "LIST" if first => {
+                first = false;
+                format!("* LIST () \".\" \"\"\r\n* LIST () \"/\" \"\"\r\n{tag} OK listed\r\n")
+            }
+            "LIST" => format!("* LIST () NIL \"\"\r\n* LIST () \"/\" \"\"\r\n{tag} OK listed\r\n"),
+            _ => panic!("unexpected command {command:?}"),
+        }
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let (core, account) = folder_account(temp.path(), port).await;
+    let config = core.folder_account_config(account).await.unwrap();
+    let mut session = core.connect_folder_imap(&config).await.unwrap();
+    assert!(imap::root_delimiter(&mut session).await.is_err());
+    assert!(imap::root_delimiter(&mut session).await.is_err());
+    imap::logout(session).await;
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn an_imap_folder_without_a_usable_root_reply_keeps_the_account_separator() {
+    for (reply, cached, expected) in [
+        ("OK no matches", Some("."), Some(".")),
+        ("NO unavailable", Some("."), Some(".")),
+        ("BAD unsupported", None, Some("/")),
+        ("backslash", Some("."), Some(".")),
+        ("NO unavailable", Some(""), None),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let server = serve(listener, commands.clone(), move |command, fields| {
+            let tag = fields[0];
+            match fields[1] {
+                "CAPABILITY" => format!("* CAPABILITY IMAP4rev1\r\n{tag} OK capability\r\n"),
+                "LIST" if reply == "backslash" => {
+                    format!("* LIST () \"\\\\\" \"\"\r\n{tag} OK listed\r\n")
+                }
+                "LIST" => format!("{tag} {reply}\r\n"),
+                "LOGIN" | "CREATE" | "SUBSCRIBE" => format!("{tag} OK done\r\n"),
+                _ => panic!("unexpected command {command:?}"),
+            }
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let (core, account) = folder_account(temp.path(), port).await;
+        core.db
+            .write(move |conn| {
+                if let Some(delimiter) = cached {
+                    conn.execute(
+                        "UPDATE folders SET delimiter=NULLIF(?1, '') WHERE account_id=?2",
+                        rusqlite::params![delimiter, account],
+                    )?;
+                } else {
+                    conn.execute("DELETE FROM folders WHERE account_id=?1", [account])?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let id = core
+            .create_folder_in(account, None, "Work".into())
+            .await
+            .unwrap();
+        server.await.unwrap();
+        let folders = core.list_folders(Some(account)).await.unwrap();
+        let created = folders.iter().find(|f| f.id == id).unwrap();
+        assert_eq!(created.delimiter.as_deref(), expected, "{reply}");
+        assert_eq!(created.can_create_children, expected.is_some());
+        assert_eq!(
+            commands
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|s| s.contains(" CREATE \"Work\""))
+                .count(),
+            1
+        );
+    }
+}
+
+/// The server accepts the rename, but our cache still has a child at the
+/// destination. The next sync must find an intact local tree.
+#[tokio::test]
+async fn a_conflicting_child_rolls_back_the_local_folder_rename() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let commands = Arc::new(Mutex::new(Vec::new()));
+    let server = serve(listener, commands.clone(), |command, fields| {
+        let tag = fields[0];
+        match fields[1] {
+            "CAPABILITY" => format!("* CAPABILITY IMAP4rev1\r\n{tag} OK capability\r\n"),
+            "LOGIN" | "LSUB" | "RENAME" => format!("{tag} OK done\r\n"),
+            _ => panic!("unexpected command {command:?}"),
+        }
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let (core, account) = folder_account(temp.path(), port).await;
+    let folder = core
+        .db
+        .write(move |conn| {
+            let add = |path| repo::folders::upsert(conn, account, path, Some("/"), None);
+            let parent = add("Work")?;
+            add("Work/Receipts")?;
+            add("New/Receipts")?;
+            Ok(parent)
+        })
+        .await
+        .unwrap();
+    let paths = || async {
+        core.list_folders(Some(account))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.id, f.path))
+            .collect::<Vec<_>>()
+    };
+    let before = paths().await;
+    let error = core.rename_folder(folder, "New".into()).await.unwrap_err();
+    server.await.unwrap();
+    assert!(matches!(error, crate::CoreError::Db(_)), "{error}");
+    assert!(
+        commands
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|line| line.contains(" RENAME \"Work\" \"New\""))
+    );
+    assert_eq!(paths().await, before);
+}
+
+/// A NIL delimiter makes the slashes in both names ordinary characters.
+/// Changing one mailbox must leave the other and its subscription alone.
+#[tokio::test]
+async fn a_flat_imap_folder_has_no_descendants() {
+    for rename in [true, false] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let server = serve(listener, commands.clone(), |command, fields| {
+            let tag = fields[0];
+            match fields[1] {
+                "CAPABILITY" => format!("* CAPABILITY IMAP4rev1\r\n{tag} OK capability\r\n"),
+                "LSUB" => format!(
+                    "* LSUB () NIL \"Work/Q1\"\r\n* LSUB () NIL \"Work/Q1/Other\"\r\n{tag} OK listed\r\n"
+                ),
+                "LOGIN" | "RENAME" | "SUBSCRIBE" | "UNSUBSCRIBE" | "DELETE" => {
+                    format!("{tag} OK done\r\n")
+                }
+                _ => panic!("unexpected command {command:?}"),
+            }
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let (core, account) = folder_account(temp.path(), port).await;
+        let (folder, other) = core
+            .db
+            .write(move |conn| {
+                Ok((
+                    repo::folders::upsert(conn, account, "Work/Q1", None, None)?,
+                    repo::folders::upsert(conn, account, "Work/Q1/Other", None, None)?,
+                ))
+            })
+            .await
+            .unwrap();
+        if rename {
+            core.rename_folder(folder, "Trips/Q1".into()).await.unwrap();
+        } else {
+            core.delete_folder(folder).await.unwrap();
+        }
+        server.await.unwrap();
+        let listed = core.list_folders(Some(account)).await.unwrap();
+        let name = |id| listed.iter().find(|f| f.id == id).map(|f| f.path.as_str());
+        assert_eq!(name(folder), rename.then_some("Trips/Q1"));
+        assert_eq!(name(other), Some("Work/Q1/Other"));
+        let commands = commands.lock().unwrap();
+        let changes = commands
+            .iter()
+            .filter_map(|line| line.trim_end().split_once(' '))
+            .map(|(_, command)| command)
+            .filter(|command| {
+                !command.starts_with("LOGIN ") && !matches!(*command, "CAPABILITY" | "LOGOUT")
+            })
+            .collect::<Vec<_>>();
+        if rename {
+            assert_eq!(
+                changes,
+                [
+                    "LSUB \"\" \"Work/Q1\"",
+                    "RENAME \"Work/Q1\" \"Trips/Q1\"",
+                    "SUBSCRIBE \"Trips/Q1\"",
+                    "UNSUBSCRIBE \"Work/Q1\"",
+                ]
+            );
+        } else {
+            assert_eq!(changes, ["DELETE \"Work/Q1\"", "UNSUBSCRIBE \"Work/Q1\""]);
+        }
+    }
+}
+
 /// Issue #371: a server can list thousands of shared folders. With
 /// subscribed folders only, the account lists the folders the user
 /// subscribed to, the Inbox, a folder for each purpose mail is filed into,
@@ -7464,4 +7737,214 @@ async fn a_repaired_message_stays_repaired_when_it_is_listed_anew() {
     assert_eq!(again.subject, POLISH_SUBJECT);
     assert_eq!(again.from.name.as_deref(), Some("Łucja"));
     assert_eq!(again.text_body.as_deref().map(str::trim), Some(POLISH));
+}
+
+/// Plans in the folder Trips, as UID 5, moved to Projects and from there to
+/// Later here. The server heard of neither move. Returns the three folders,
+/// Plans and the moves.
+async fn moved_twice(ctx: &SyncCtx, account_id: i64) -> ([Folder; 3], i64, [i64; 2]) {
+    let write = ctx.db.write(move |conn| {
+        let folder = |path| {
+            let id = repo::folders::upsert(conn, account_id, path, Some("/"), None)?;
+            Ok::<_, CoreError>(repo::folders::get(conn, id)?.unwrap())
+        };
+        let folders = [folder("Trips")?, folder("Projects")?, folder("Later")?];
+        let thread_id = repo::threads::create(conn, account_id, None, "plans")?;
+        conn.execute(
+            "INSERT INTO messages (thread_id, account_id, folder_id, message_id, subject,
+               from_addr, date, is_read, is_starred)
+             VALUES (?1, ?2, ?3, 'deletion-5@example.test', 'Message 5',
+               'sender@example.test', 1000, 1, 1)",
+            rusqlite::params![thread_id, account_id, folders[2].id],
+        )?;
+        let message_id = conn.last_insert_rowid();
+        let queue = |from: usize, uid: Option<i64>| {
+            let payload = serde_json::json!({
+                "srcFolderId": folders[from].id, "srcUid": uid,
+                "targetFolderId": folders[from + 1].id,
+            });
+            let (message, thread) = (Some(message_id), Some(thread_id));
+            repo::actions::enqueue(conn, account_id, "move", message, thread, &payload, None)
+        };
+        let moves = [queue(0, Some(5))?, queue(1, None)?];
+        Ok((folders, message_id, moves))
+    });
+    write.await.unwrap()
+}
+
+/// The server refuses the move `id` for good.
+async fn refused(ctx: &SyncCtx, id: i64) {
+    let write = ctx.db.write(move |conn| {
+        let action = repo::actions::get(conn, id)?.unwrap();
+        crate::queue::rollback_failed_for_tests(conn, &action, "refused");
+        Ok(())
+    });
+    write.await.unwrap();
+}
+
+/// A sync finds the mail of [`moved_twice`] in `folder`.
+async fn found_in(ctx: &SyncCtx, config: &AccountConfig, folder: &Folder) {
+    let found = vec![deletion_header(5, false)];
+    store_headers(ctx, config, folder, found, None, NewHeaders::Insert)
+        .await
+        .unwrap();
+}
+
+/// The messages here: each with its folder and UID, and whether it is read
+/// and starred.
+async fn messages_here(ctx: &SyncCtx) -> Vec<(i64, i64, Option<i64>, bool, bool)> {
+    let read = ctx.db.read(|conn| {
+        let mut mail =
+            conn.prepare("SELECT id, folder_id, uid, is_read, is_starred FROM messages")?;
+        let mail = mail.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })?;
+        Ok(mail.collect::<rusqlite::Result<_>>()?)
+    });
+    read.await.unwrap()
+}
+
+/// A sync finds mail in the folder that a refused move was to take it out of,
+/// before the move after that one fails too, or after. It stays one message
+/// either way, with what was done to it here.
+#[tokio::test]
+async fn mail_found_between_two_failed_moves_stays_one_message() {
+    for found_between in [true, false] {
+        let (_dir, ctx, config, _) = deleted_mail_context(1).await;
+        let account_id = config.id;
+        let ([trips, ..], message_id, moves) = moved_twice(&ctx, account_id).await;
+        let marked = ctx.db.write(move |conn| {
+            for mark in ["mark_read", "star"] {
+                let (message, nothing) = (Some(message_id), serde_json::json!({}));
+                repo::actions::enqueue(conn, account_id, mark, message, None, &nothing, None)?;
+            }
+            Ok(())
+        });
+        marked.await.unwrap();
+        refused(&ctx, moves[0]).await;
+        if found_between {
+            found_in(&ctx, &config, &trips).await;
+        }
+        refused(&ctx, moves[1]).await;
+        found_in(&ctx, &config, &trips).await;
+        assert_eq!(
+            messages_here(&ctx).await,
+            [(message_id, trips.id, Some(5), true, true)],
+            "found between: {found_between}"
+        );
+    }
+}
+
+/// Another device renames the folder that refused moves were to take mail out
+/// of. The mail isn't put into the old one, which is hidden. It is shown where
+/// the first move took it, until the next sync finds it in the renamed one.
+#[tokio::test]
+async fn mail_of_refused_moves_is_found_in_the_renamed_folder() {
+    for moves_refused in [1, 2] {
+        let (_dir, ctx, config, _) = deleted_mail_context(1).await;
+        let account_id = config.id;
+        let (folders, message_id, moves) = moved_twice(&ctx, account_id).await;
+        let shown = folders[1].id;
+        let renamed = ctx.db.write(move |conn| {
+            if moves_refused == 1 {
+                conn.execute("DELETE FROM pending_actions WHERE id = ?1", [moves[1]])?;
+                conn.execute("UPDATE messages SET folder_id = ?1", [shown])?;
+            }
+            let id = repo::folders::upsert(conn, account_id, "Journeys", Some("/"), None)?;
+            let listed = ["INBOX", "Projects", "Later", "Journeys"].map(str::to_owned);
+            repo::folders::mark_missing_on_server(conn, account_id, &listed.into())?;
+            Ok(repo::folders::get(conn, id)?.unwrap())
+        });
+        let renamed = renamed.await.unwrap();
+        for id in &moves[..moves_refused] {
+            refused(&ctx, *id).await;
+        }
+        let [(id, folder, uid, ..)] = messages_here(&ctx).await[..] else {
+            panic!("one message");
+        };
+        assert_eq!((id, folder, uid), (message_id, shown, None));
+        found_in(&ctx, &config, &renamed).await;
+        let [(id, folder, uid, ..)] = messages_here(&ctx).await[..] else {
+            panic!("one message");
+        };
+        assert_eq!((id, folder, uid), (message_id, renamed.id, Some(5)));
+    }
+}
+
+/// The folder that mail is on its way to is gone from an IMAP server. The mail
+/// is shown where the server has it, with the marks that wait. A move the
+/// server may have made leaves that to the next sync, and one out of the folder
+/// takes the mail from where it is.
+#[tokio::test]
+async fn mail_on_its_way_to_a_missing_folder_is_back_where_it_was() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Case {
+        Waits,
+        FirstRefused,
+        Tried,
+        MovedOn,
+    }
+    for case in [Case::Waits, Case::FirstRefused, Case::Tried, Case::MovedOn] {
+        let (_dir, ctx, config, _) = deleted_mail_context(1).await;
+        let account_id = config.id;
+        let ([trips, _, later], message_id, moves) = moved_twice(&ctx, account_id).await;
+        if case == Case::FirstRefused {
+            refused(&ctx, moves[0]).await;
+        }
+        let listed: &[&str] = match case {
+            Case::MovedOn => &["INBOX", "Trips", "Later"],
+            _ => &["INBOX", "Trips", "Projects"],
+        };
+        let listed = listed.iter().map(|path| path.to_string()).collect();
+        let gone = ctx.db.write(move |conn| {
+            if case == Case::Tried {
+                repo::actions::note_may_have_run(conn, moves[0])?;
+            }
+            let star = serde_json::json!({});
+            let star = repo::actions::enqueue(
+                conn,
+                account_id,
+                "star",
+                Some(message_id),
+                None,
+                &star,
+                None,
+            )?;
+            repo::folders::mark_missing_on_server(conn, account_id, &listed)?;
+            let action = |id| Ok::<_, CoreError>(repo::actions::get(conn, id)?.unwrap());
+            Ok((action(moves[0])?, action(moves[1])?, action(star)?))
+        });
+        let (first, second, star) = gone.await.unwrap();
+        assert_eq!(star.state, "pending", "{case:?}");
+        let shown = match case {
+            Case::Waits | Case::FirstRefused => (trips.id, Some(5)),
+            Case::Tried => (trips.id, None),
+            Case::MovedOn => (later.id, None),
+        };
+        let mail = messages_here(&ctx).await;
+        assert_eq!(
+            mail,
+            [(message_id, shown.0, shown.1, true, true)],
+            "{case:?}"
+        );
+        if case == Case::MovedOn {
+            assert_eq!([first.state, second.state], ["cancelled", "pending"]);
+            assert_eq!(second.payload["srcFolderId"], trips.id);
+            assert_eq!(second.payload["srcUid"], 5);
+            continue;
+        }
+        assert_eq!(second.state, "cancelled", "{case:?}");
+        found_in(&ctx, &config, &trips).await;
+        assert_eq!(
+            messages_here(&ctx).await,
+            [(message_id, trips.id, Some(5), true, true)],
+            "{case:?}"
+        );
+    }
 }

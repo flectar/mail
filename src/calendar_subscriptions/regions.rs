@@ -63,20 +63,22 @@ mod tests {
     use super::*;
     use flectar_mail_core::calendar_subscriptions::holidays;
 
+    /// A catalog Weblate is still translating needs no names yet, as the app
+    /// isn't shown in it.
     #[test]
-    fn every_region_has_a_name_in_every_language() {
-        let catalogs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("lang");
-        let catalogs = std::fs::read_dir(catalogs)
-            .unwrap()
-            .map(|entry| entry.unwrap())
-            .filter(|entry| entry.path().is_dir())
-            .map(|entry| entry.file_name().into_string().unwrap());
-        for language in catalogs.chain(["en".to_owned()]) {
-            assert!(data::NAMES.iter().any(|(code, _)| *code == language));
-            let named = named(&language, None);
+    fn every_region_has_a_name_in_every_ui_language() {
+        for language in crate::ui_language::UI_LANGUAGES {
+            assert!(
+                data::NAMES.iter().any(|(code, _)| *code == language),
+                "{language} has no names, run scripts/generate-holiday-region-names.py"
+            );
+            let named = named(language, None);
             for region in holidays::regions() {
                 let name = named.iter().find(|(code, _)| *code == region);
-                assert!(name.is_some_and(|(_, name)| !name.is_empty()), "{region}");
+                assert!(
+                    name.is_some_and(|(_, name)| !name.is_empty()),
+                    "{language} {region}"
+                );
             }
         }
     }

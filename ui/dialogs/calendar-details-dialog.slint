@@ -1,6 +1,7 @@
 import { FormSurface } from "../components/form-surface.slint";
 import { VerticalBox } from "std-widgets.slint";
 import { ScrollView } from "../scroll-view.slint";
+import { ActionButtons } from "../components/action-buttons.slint";
 import { Button } from "../components/button.slint";
 import { AppTheme, DialogMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
@@ -338,6 +339,10 @@ component AnswerField inherits VerticalLayout {
     callback answer(string, bool);
     // A response waiting for that choice.
     private property <string> pending: "";
+    function answer-pending(all: bool) {
+        root.answer(root.pending, all);
+        root.pending = "";
+    }
     spacing: 6px;
 
     Text {
@@ -347,7 +352,8 @@ component AnswerField inherits VerticalLayout {
         font-weight: 700;
         letter-spacing: 0.4px;
     }
-    if root.pending == "" : HorizontalLayout {
+    // Buttons that don't fit side by side wrap onto the next line.
+    if root.pending == "" : FlexboxLayout {
         spacing: 8px;
         alignment: start;
         for choice in [
@@ -356,7 +362,7 @@ component AnswerField inherits VerticalLayout {
             { answer: "DECLINED", response: "declined", label: @tr("Decline") },
         ] : Button {
             height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
-            width: max(88px, self.content-width);
+            min-width: max(88px, self.content-width);
             text: choice.label;
             checkable: true;
             selected: root.my-answer == choice.answer;
@@ -377,30 +383,39 @@ component AnswerField inherits VerticalLayout {
             font-size: TypeScale.secondary;
             wrap: word-wrap;
         }
-        HorizontalLayout {
+        if root.compact : ActionButtons {
+            compact: true;
+            actions: [
+                { text: @tr("This event"), primary: true, enabled: true },
+                { text: @tr("All events"), enabled: true },
+                { text: @tr("Cancel"), enabled: true },
+            ];
+            clicked(index) => {
+                if index == 2 {
+                    root.pending = "";
+                } else {
+                    root.answer-pending(index == 1);
+                }
+            }
+        }
+        if !root.compact : HorizontalLayout {
             spacing: 8px;
             alignment: start;
             Button {
-                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
+                height: LayoutMetrics.small-control-height;
                 width: max(88px, self.content-width);
                 text: @tr("This event");
                 primary: true;
-                clicked => {
-                    root.answer(root.pending, false);
-                    root.pending = "";
-                }
+                clicked => { root.answer-pending(false); }
             }
             Button {
-                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
+                height: LayoutMetrics.small-control-height;
                 width: max(88px, self.content-width);
                 text: @tr("All events");
-                clicked => {
-                    root.answer(root.pending, true);
-                    root.pending = "";
-                }
+                clicked => { root.answer-pending(true); }
             }
             Button {
-                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
+                height: LayoutMetrics.small-control-height;
                 width: max(88px, self.content-width);
                 text: @tr("Cancel");
                 clicked => { root.pending = ""; }

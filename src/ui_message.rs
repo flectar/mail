@@ -16,6 +16,16 @@ pub(crate) struct UiMessage {
     argument: String,
     second_argument: String,
     third_argument: String,
+    app_password: Option<AppPasswordRequest>,
+}
+
+/// What Google's server said when it asked for an app password, which the
+/// account form shows apart from the text.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct AppPasswordRequest {
+    answer: String,
+    /// In place of the SMTP password, not of the account's own.
+    for_smtp: bool,
 }
 
 impl UiMessage {
@@ -24,6 +34,7 @@ impl UiMessage {
         argument: String::new(),
         second_argument: String::new(),
         third_argument: String::new(),
+        app_password: None,
     };
 
     /// Says nothing: the status line keeps what it shows.
@@ -39,8 +50,7 @@ impl UiMessage {
         Self {
             key,
             argument: argument.to_string(),
-            second_argument: String::new(),
-            third_argument: String::new(),
+            ..Self::EMPTY
         }
     }
 
@@ -60,13 +70,26 @@ impl UiMessage {
             key,
             argument: argument.to_string(),
             second_argument: second_argument.to_string(),
-            third_argument: String::new(),
+            ..Self::EMPTY
         }
     }
 
     /// The source text, before any arguments go in.
     pub(crate) fn key(&self) -> &'static str {
         self.key
+    }
+
+    /// Google's mail server asks for an app password, in the words of
+    /// `answer`.
+    pub(crate) fn app_password_needed(answer: &str, for_smtp: bool) -> Self {
+        Self {
+            key: "Use an app password created in your Google Account. Keep your regular Google password private.",
+            app_password: Some(AppPasswordRequest {
+                answer: answer.to_owned(),
+                for_smtp,
+            }),
+            ..Self::EMPTY
+        }
     }
 
     /// The source text with its arguments, as shown without a translation.
@@ -123,34 +146,51 @@ pub(crate) trait AppWindowMessages {
     fn set_mail_export_status(&self, message: UiMessage);
 }
 
-impl ComposerUi<'_> {
+/// What a composer says of itself.
+pub(crate) trait ComposerMessages {
     /// The line under a composer's fields; an error shows as one.
-    pub(crate) fn set_notice(&self, message: UiMessage, error: bool) {
+    fn set_notice(&self, message: UiMessage, error: bool);
+    /// Whether `message` is what the message's notice says now.
+    fn notice_is(&self, message: &UiMessage) -> bool;
+}
+
+impl ComposerMessages for ComposerUi<'_> {
+    fn set_notice(&self, message: UiMessage, error: bool) {
         self.set_message(message.as_slint());
         self.set_notice_is_error(error);
     }
 
-    /// Whether `message` is what the message's notice says now.
-    pub(crate) fn notice_is(&self, message: &UiMessage) -> bool {
+    fn notice_is(&self, message: &UiMessage) -> bool {
         self.get_message() == message.as_slint()
     }
 }
 
-impl MessageTemplate<'_> {
+/// The card that makes a template from a message.
+pub(crate) trait MessageTemplateMessages {
     /// Why the template made from a message couldn't be saved, or nothing.
-    pub(crate) fn set_reason(&self, message: UiMessage) {
+    fn set_reason(&self, message: UiMessage);
+}
+
+impl MessageTemplateMessages for MessageTemplate<'_> {
+    fn set_reason(&self, message: UiMessage) {
         self.set_error(message.as_slint());
     }
 }
 
-impl Notice<'_> {
-    /// What the notice at the foot of the main window says.
-    pub(crate) fn set_text(&self, message: UiMessage) {
+/// The notice at the foot of the main window.
+pub(crate) trait NoticeMessages {
+    /// What the notice says.
+    fn set_text(&self, message: UiMessage);
+    /// What it says under that, or nothing.
+    fn set_note(&self, note: UiMessage);
+}
+
+impl NoticeMessages for Notice<'_> {
+    fn set_text(&self, message: UiMessage) {
         self.set_message(message.as_slint());
     }
 
-    /// What it says under that, or nothing.
-    pub(crate) fn set_note(&self, note: UiMessage) {
+    fn set_note(&self, note: UiMessage) {
         self.set_note_message(note.as_slint());
     }
 }
@@ -177,12 +217,18 @@ impl AppWindowMessages for AppWindow {
 
     fn set_sync_status(&self, message: UiMessage) {
         self.set_sync_message(message.as_slint());
-        self.global::<AccountFormStatus>().set_good(false);
+        let form = self.global::<AccountFormStatus>();
+        form.set_good(false);
+        let request = message.app_password.as_ref();
+        form.set_app_password_for_smtp(request.is_some_and(|request| request.for_smtp));
+        form.set_app_password_answer(request.map_or("", |request| &request.answer).into());
     }
 
     fn set_sync_success(&self, message: UiMessage) {
         self.set_sync_message(message.as_slint());
-        self.global::<AccountFormStatus>().set_good(true);
+        let form = self.global::<AccountFormStatus>();
+        form.set_good(true);
+        form.set_app_password_answer("".into());
     }
 
     fn set_mail_export_status(&self, message: UiMessage) {

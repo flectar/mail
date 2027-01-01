@@ -5,6 +5,7 @@
 //! holds a Kerberos sign-in for.
 
 use super::*;
+use flectar_mail_core::error::CoreError;
 use flectar_mail_core::exchange::Credentials;
 use flectar_mail_core::exchange::{autodiscover, device};
 use flectar_mail_core::models::{AddExchangeDeviceArgs, AddExchangeOAuthArgs};
@@ -506,6 +507,17 @@ pub(super) async fn find_web_services(
 pub(crate) fn setup_failed(error: impl std::fmt::Display) -> UiMessage {
     tracing::warn!(%error, "an account could not be set up");
     UiMessage::detail("Account setup failed: {}", error)
+}
+
+/// As [`setup_failed`], for the mail servers of an account with a password.
+/// What Google said when it asked for an app password comes apart from the
+/// text.
+pub(crate) fn mail_setup_failed(error: CoreError) -> UiMessage {
+    if let CoreError::AppPasswordNeeded { answer, for_smtp } = &error {
+        tracing::warn!(%error, "an account could not be set up");
+        return UiMessage::app_password_needed(answer, *for_smtp);
+    }
+    setup_failed(error)
 }
 
 /// Fills in `ews_url`, the web services address of an Exchange account that

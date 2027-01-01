@@ -1,7 +1,8 @@
-//! The calendars and address books of shared mailboxes against a real
-//! Stalwart or Cyrus (#1294). Opt-in, as the other tests with one: each needs
-//! disposable accounts of one on loopback, named by the environment, and
-//! never runs in CI. Never point them at accounts that matter.
+//! The calendars and address books of shared mailboxes, and calendars shared
+//! without mail, against a real Stalwart or Cyrus (#1294). Opt-in, as the
+//! other tests with one: each needs disposable accounts of one on loopback,
+//! named by the environment, and never runs in CI. Never point them at
+//! accounts that matter.
 
 use super::tests::{jmap_account, shared_ids};
 use super::*;
@@ -48,7 +49,12 @@ impl Person {
     }
 
     /// What `method` answers for the account, which must not fail.
-    async fn call(&self, method: &str, mut arguments: Value) -> Value {
+    async fn call(&self, method: &str, arguments: Value) -> Value {
+        self.call_in(&self.0.account_id, method, arguments).await
+    }
+
+    /// The same for the account `at`, which someone else shares.
+    async fn call_in(&self, at: &str, method: &str, mut arguments: Value) -> Value {
         // Cyrus shares mail with one of them, and Stalwart with another.
         let using = [
             "urn:ietf:params:jmap:core",
@@ -61,7 +67,7 @@ impl Person {
         .into_iter()
         .filter(|capability| self.0.client.session().has_capability(capability))
         .collect::<Vec<_>>();
-        arguments["accountId"] = json!(self.0.account_id);
+        arguments["accountId"] = json!(at);
         let calls = vec![(method, arguments)];
         match self.0.calls(&using, calls).await.unwrap().pop() {
             Some(Answer::Done(answer)) => answer,
@@ -132,6 +138,16 @@ fn event(calendar: &str, title: &str, hour: i64, more: Value) -> Value {
     let more = more.as_object().unwrap().clone();
     event.as_object_mut().unwrap().extend(more);
     event
+}
+
+/// The rights to read a calendar, and `more`.
+fn calendar_rights(more: &[&str]) -> Value {
+    ["mayReadFreeBusy", "mayReadItems"]
+        .iter()
+        .chain(more)
+        .map(|right| ((*right).to_owned(), json!(true)))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
 }
 
 /// What `found` finds, once it finds something. Until then, for a minute at
@@ -206,6 +222,102 @@ fn new_event(calendar: &Calendar, title: &str, hour: i64, guest: Option<&str>) -
     }
 }
 
+/// The event with `title` in `calendar`.
+async fn event_in(core: &Core, calendar: &Calendar, title: &str) -> Option<CalendarEvent> {
+    let events = events_of(core, calendar.account_id).await;
+    events.into_iter().find(|event| {
+        event.calendar_id == Some(calendar.id) && event.summary.as_deref() == Some(title)
+    })
+}
+
+/// A meeting that the user adds to `calendar` of `owner`, who lets them write
+/// all in it, is the owner's, and so is the user's answer to an invitation.
+async fn meets_as_owner(core: &Core, calendar: &Calendar, owner: &Person) {
+    let account = calendar.account_id;
+    let address = owner.calendar_address().await;
+    let by_owner = |event: &CalendarEvent| {
+        let by = event.organizer.as_deref().unwrap_or_default();
+        by.trim_start_matches("mailto:")
+            .eq_ignore_ascii_case(address.trim_start_matches("mailto:"))
+    };
+    let review = new_event(calendar, "Review", 14, Some("zoe@example.test"));
+    let review = core.create_event(review).await.unwrap();
+    assert!(by_owner(&review), "{:?}", review.organizer);
+    let there = once(core, account, "a meeting went up", async || {
+        owner.event("Review").await
+    })
+    .await;
+    let organizer = there["organizerCalendarAddress"].as_str().unwrap();
+    assert!(organizer.eq_ignore_ascii_case(&address), "{there:#}");
+    assert_eq!(there["isOrigin"], json!(true), "{there:#}");
+    let review = event_in(core, calendar, "Review").await.unwrap();
+    assert!(review.editable && by_owner(&review), "{review:?}");
+
+    let participant = |address: &str, roles: Value, status: &str| {
+        json!({
+            "@type": "Participant", "calendarAddress": address, "roles": roles,
+            "participationStatus": status, "expectReply": status == "needs-action"
+        })
+    };
+    let zoe = "mailto:zoe@example.test";
+    let kickoff = json!({
+        "organizerCalendarAddress": zoe,
+        "participants": {
+            "zoe": participant(zoe, json!({"owner": true, "chair": true}), "accepted"),
+            "owner": participant(&address, json!({"required": true}), "needs-action")
+        }
+    });
+    let kickoff = event(&calendar.url, "Kickoff", 16, kickoff);
+    owner.create("CalendarEvent/set", kickoff).await;
+    let kickoff = once(core, account, "an invitation came", async || {
+        event_in(core, calendar, "Kickoff").await
+    })
+    .await;
+    assert!(kickoff.answerable && !kickoff.editable, "{kickoff:?}");
+    core.rsvp_event(RsvpEventArgs {
+        event_id: kickoff.id,
+        response: "accepted".into(),
+        comment: None,
+        notify: true,
+        occurrence: None,
+    })
+    .await
+    .unwrap();
+    once(core, account, "the owner has accepted", async || {
+        let kickoff = owner.event("Kickoff").await.unwrap();
+        let participants = kickoff["participants"].as_object().unwrap();
+        let of_owner = |participant: &&Value| {
+            let theirs = participant["calendarAddress"].as_str().unwrap_or_default();
+            theirs.eq_ignore_ascii_case(&address)
+        };
+        let theirs = participants.values().find(of_owner).unwrap();
+        (theirs["participationStatus"] == "accepted").then_some(())
+    })
+    .await;
+}
+
+/// The server invites `guest` to a meeting added to `calendar`, and tells
+/// them once it is deleted here.
+async fn guest_hears(core: &Core, calendar: &Calendar, title: &str, guest: &Person) {
+    let account = calendar.account_id;
+    let address = guest.calendar_address().await;
+    let address = address.trim_start_matches("mailto:");
+    let meeting = new_event(calendar, title, 17, Some(address));
+    core.create_event(meeting).await.unwrap();
+    once(core, account, "a guest was invited", async || {
+        guest.event(title).await
+    })
+    .await;
+    let meeting = event_in(core, calendar, title).await.unwrap();
+    core.delete_event(meeting.id, false).await.unwrap();
+    once(core, account, "it was cancelled", async || {
+        let left = guest.event(title).await;
+        left.is_none_or(|event| event["status"] == "cancelled")
+            .then_some(())
+    })
+    .await;
+}
+
 /// Calendars and address books that someone shares along with their mail
 /// open here with it, let the user do what their owner lets them, and go
 /// once they are no longer shared. The owner is named by
@@ -227,7 +339,6 @@ async fn real_server_shares_calendars_and_address_books_with_mail() {
         None,
     )
     .await;
-    let address = owner.calendar_address().await;
     let calendar = owner
         .create("Calendar/set", json!({"name": "Planning"}))
         .await;
@@ -276,14 +387,6 @@ async fn real_server_shares_calendars_and_address_books_with_mail() {
 
     // Shared later, they come at a check of the mail, and whether they sync
     // is the server's to say until the user does.
-    let calendar_rights = |rights: &[&str]| -> Value {
-        ["mayReadFreeBusy", "mayReadItems"]
-            .iter()
-            .chain(rights)
-            .map(|right| ((*right).to_owned(), json!(true)))
-            .collect::<serde_json::Map<_, _>>()
-            .into()
-    };
     let share_calendar = async |rights: &[&str]| {
         let rights = calendar_rights(rights);
         owner.share("Calendar/set", &calendar, &me, rights).await;
@@ -314,7 +417,8 @@ async fn real_server_shares_calendars_and_address_books_with_mail() {
     if !on_at_first {
         let id = calendar.clone();
         let subscribed = true;
-        core.change_jmap_calendars(shared, CalendarChange::Subscribe { id, subscribed })
+        let turn_on = CalendarChange::Subscribe { id, subscribed };
+        core.change_jmap_calendars(shared, None, turn_on)
             .await
             .unwrap();
         let id = book.clone();
@@ -416,93 +520,14 @@ async fn real_server_shares_calendars_and_address_books_with_mail() {
         Some(here().await).filter(|calendar| !calendar.read_only && !calendar.plain_events_only)
     })
     .await;
-    let review = new_event(&calendar_here, "Review", 14, Some("zoe@example.test"));
-    let review = core.create_event(review).await.unwrap();
-    let organizer = address.trim_start_matches("mailto:");
-    let by_owner = |event: &CalendarEvent| {
-        let by = event.organizer.as_deref().unwrap_or_default();
-        by.trim_start_matches("mailto:")
-            .eq_ignore_ascii_case(organizer)
-    };
-    assert!(by_owner(&review), "{:?}", review.organizer);
-    let there = once(&core, shared, "a meeting went up", async || {
-        owner.event("Review").await
-    })
-    .await;
-    let organizer_there = there["organizerCalendarAddress"].as_str().unwrap();
-    assert!(organizer_there.eq_ignore_ascii_case(&address), "{there:#}");
-    assert_eq!(there["isOrigin"], json!(true), "{there:#}");
-    let review = titled(&core, shared, "Review").await.unwrap();
-    assert!(review.editable && by_owner(&review), "{review:?}");
-    // The server invites a meeting's guests, and tells them once it is
-    // deleted here, in the mailbox's calendar as in the user's own. The
+    meets_as_owner(&core, &calendar_here, &owner).await;
+    // Guests are told in the mailbox's calendar as in the user's own. The
     // tests' Cyrus delivers no invitations.
     if !owner.on_cyrus() {
         let own = core.list_calendars(Some(account)).await.unwrap().remove(0);
-        for (calendar, title, guest) in [(&calendar_here, "Retro", &me), (&own, "Offsite", &owner)]
-        {
-            let address = guest.calendar_address().await;
-            let address = address.trim_start_matches("mailto:");
-            let meeting = new_event(calendar, title, 17, Some(address));
-            core.create_event(meeting).await.unwrap();
-            once(
-                &core,
-                calendar.account_id,
-                "a guest was invited",
-                async || guest.event(title).await,
-            )
-            .await;
-            let meeting = titled(&core, calendar.account_id, title).await.unwrap();
-            core.delete_event(meeting.id, false).await.unwrap();
-            once(&core, calendar.account_id, "it was cancelled", async || {
-                let left = guest.event(title).await;
-                left.is_none_or(|event| event["status"] == "cancelled")
-                    .then_some(())
-            })
-            .await;
-        }
+        guest_hears(&core, &calendar_here, "Retro", &me).await;
+        guest_hears(&core, &own, "Offsite", &owner).await;
     }
-    let participant = |address: &str, roles: Value, status: &str| {
-        json!({
-            "@type": "Participant", "calendarAddress": address, "roles": roles,
-            "participationStatus": status, "expectReply": status == "needs-action"
-        })
-    };
-    let zoe = "mailto:zoe@example.test";
-    let kickoff = json!({
-        "organizerCalendarAddress": zoe,
-        "participants": {
-            "zoe": participant(zoe, json!({"owner": true, "chair": true}), "accepted"),
-            "owner": participant(&address, json!({"required": true}), "needs-action")
-        }
-    });
-    let kickoff = event(&calendar, "Kickoff", 16, kickoff);
-    owner.create("CalendarEvent/set", kickoff).await;
-    let kickoff = once(&core, shared, "an invitation came", async || {
-        titled(&core, shared, "Kickoff").await
-    })
-    .await;
-    assert!(kickoff.answerable && !kickoff.editable, "{kickoff:?}");
-    core.rsvp_event(RsvpEventArgs {
-        event_id: kickoff.id,
-        response: "accepted".into(),
-        comment: None,
-        notify: true,
-        occurrence: None,
-    })
-    .await
-    .unwrap();
-    once(&core, shared, "the owner has accepted", async || {
-        let kickoff = owner.event("Kickoff").await.unwrap();
-        let participants = kickoff["participants"].as_object().unwrap();
-        let of_owner = |participant: &&Value| {
-            let theirs = participant["calendarAddress"].as_str().unwrap_or_default();
-            theirs.eq_ignore_ascii_case(&address)
-        };
-        let theirs = participants.values().find(of_owner).unwrap();
-        (theirs["participationStatus"] == "accepted").then_some(())
-    })
-    .await;
 
     // So do contacts, once their address book may be written to.
     owner
@@ -545,8 +570,183 @@ async fn real_server_shares_calendars_and_address_books_with_mail() {
     core.remove_account(account).await.unwrap();
 }
 
+/// A calendar that someone shares without their mail is listed by whose it
+/// is, and syncs beside the user's own once they turn it on. It lets them do
+/// what its owner lets them, comes along when they switch from CalDAV, and
+/// goes once it is no longer shared. The accounts are those of the test above.
+#[tokio::test]
+#[ignore = "needs two disposable Stalwart or Cyrus accounts on loopback"]
+async fn real_server_shares_a_calendar_without_mail() {
+    let url = server();
+    let (user, password) = (
+        var("FLECTAR_CONTACTS_TEST_USER"),
+        var("FLECTAR_CONTACTS_TEST_PASSWORD"),
+    );
+    let me = Person::sign_in(&url, &user, &password, None).await;
+    let owner = Person::sign_in(
+        &url,
+        &var("FLECTAR_CONTACTS_TEST_OTHER_USER"),
+        &var("FLECTAR_CONTACTS_TEST_OTHER_PASSWORD"),
+        None,
+    )
+    .await;
+    let calendar = owner
+        .create("Calendar/set", json!({"name": "Planning"}))
+        .await;
+    for (title, hour, privacy) in [("Standup", 9, "public"), ("Dentist", 11, "private")] {
+        let event = event(&calendar, title, hour, json!({"privacy": privacy}));
+        owner.create("CalendarEvent/set", event).await;
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let (core, account) = jmap_account(&directory, &url, (&user, &password), None).await;
+    core.resume_signed_in(account).await.unwrap();
+    let calendars = async || core.list_calendars(Some(account)).await.unwrap();
+    let theirs = async || {
+        let calendars = calendars().await;
+        calendars.into_iter().find(|calendar| calendar.shared_in)
+    };
+    once(&core, account, "the user's own came", async || {
+        calendars().await.into_iter().next()
+    })
+    .await;
+    assert!(theirs().await.is_none());
+
+    // Whether it syncs is the server's to say until the user does.
+    let share_calendar = async |rights: &[&str]| {
+        let rights = calendar_rights(rights);
+        owner.share("Calendar/set", &calendar, &me, rights).await;
+    };
+    share_calendar(&[]).await;
+    let mut listed = core.jmap_calendars(account).await.unwrap().others;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    let listed = listed.remove(0);
+    eprintln!("the server calls them {:?}", listed.owner);
+    let address = owner.calendar_address().await;
+    let address = address.trim_start_matches("mailto:");
+    assert_eq!(listed.owner.address.as_deref(), Some(address));
+    let [planning] = &listed.calendars[..] else {
+        panic!("{listed:?}");
+    };
+    assert_eq!((&planning.id, &*planning.name), (&calendar, "Planning"));
+    assert!(planning.shared && !planning.may_write && !planning.may_delete);
+    let on_at_first = owner.on_cyrus();
+    assert_eq!(planning.is_subscribed, on_at_first);
+    let there = listed.remote_account_id.clone();
+    if !on_at_first {
+        let id = calendar.clone();
+        let subscribed = true;
+        let turn_on = CalendarChange::Subscribe { id, subscribed };
+        core.change_jmap_calendars(account, Some(&there), turn_on)
+            .await
+            .unwrap();
+    }
+    let here = once(&core, account, "their calendar came", async || {
+        theirs().await
+    })
+    .await;
+    assert_eq!(here.owner.as_ref(), Some(&listed.owner));
+    assert!(here.read_only && !here.is_default, "{here:?}");
+
+    // To be read alone, nothing can be changed, and what is private shows
+    // its time.
+    let standup = once(&core, account, "their events came", async || {
+        event_in(&core, &here, "Standup").await
+    })
+    .await;
+    assert!(!standup.editable && !standup.private);
+    assert_eq!(standup.owner.as_ref(), Some(&listed.owner.name));
+    let events = events_of(&core, account).await;
+    let private = events.iter().find(|event| event.private).unwrap();
+    assert_eq!(
+        (&private.summary, private.starts_at),
+        (&None, *DAY + 11 * HOUR)
+    );
+
+    // With the right to write all, the user keeps it for its owner.
+    share_calendar(&["mayUpdatePrivate", "mayRSVP", "mayWriteOwn", "mayWriteAll"]).await;
+    let here = once(&core, account, "meetings may be added", async || {
+        let theirs = theirs().await;
+        theirs.filter(|calendar| !calendar.read_only && !calendar.plain_events_only)
+    })
+    .await;
+    meets_as_owner(&core, &here, &owner).await;
+    // The tests' Cyrus delivers no invitations.
+    if !owner.on_cyrus() {
+        guest_hears(&core, &here, "Retro", &me).await;
+    }
+
+    // A CalDAV server lists it among the user's own, on or off. The switch
+    // from there turns it on, and it looks as it did.
+    core.connect_caldav(ConnectCaldavArgs {
+        account_id: account,
+        connection_id: None,
+        url: format!("{url}/"),
+        username: user.clone(),
+        password: Some(password.clone()),
+    })
+    .await
+    .unwrap();
+    let over_caldav = once(&core, account, "it came over CalDAV", async || {
+        let theirs = theirs().await;
+        theirs.filter(|calendar| calendar.owner.is_none())
+    })
+    .await;
+    once(&core, account, "with its events", async || {
+        event_in(&core, &over_caldav, "Standup").await
+    })
+    .await;
+    core.set_calendar_color(over_caldav.id, "#123456")
+        .await
+        .unwrap();
+    if !on_at_first {
+        let off = json!({"update": {&calendar: {"isSubscribed": false}}});
+        me.call_in(&there, "Calendar/set", off).await;
+    }
+    core.use_jmap_calendars(account).await.unwrap();
+    let here = once(&core, account, "it came back over JMAP", async || {
+        let theirs = theirs().await;
+        theirs.filter(|calendar| calendar.owner.is_some())
+    })
+    .await;
+    assert_eq!(here.owner.as_ref(), Some(&listed.owner));
+    assert_eq!(here.color.as_deref(), Some("#123456"));
+    once(&core, account, "with its events", async || {
+        event_in(&core, &here, "Standup").await
+    })
+    .await;
+
+    // Its owner doesn't see the color the user chooses for it.
+    let color_for = async |person: &Person| {
+        let asked = json!({"ids": [&calendar]});
+        let answer = person.call_in(&there, "Calendar/get", asked).await;
+        let color = answer["list"][0]["color"].as_str();
+        color.and_then(repo::jmap_calendars::color)
+    };
+    let owners = color_for(&owner).await;
+    let chosen = core.set_calendar_color(here.id, "#0b8043").await.unwrap();
+    assert_eq!(chosen.color.as_deref(), Some("#0b8043"));
+    assert!(!chosen.color_here, "the server refused it");
+    assert_eq!(color_for(&me).await, chosen.color);
+    assert_eq!(color_for(&owner).await, owners);
+
+    // What is no longer shared leaves.
+    owner
+        .share("Calendar/set", &calendar, &me, Value::Null)
+        .await;
+    once(&core, account, "their calendar left", async || {
+        theirs().await.is_none().then_some(())
+    })
+    .await;
+    assert!(titled(&core, account, "Standup").await.is_none());
+    let listed = core.jmap_calendars(account).await.unwrap().others;
+    assert!(listed.is_empty(), "{listed:?}");
+    core.remove_account(account).await.unwrap();
+}
+
 /// A team's calendar comes with its mailbox, shows what a member adds from
-/// another app at once, pushed, and has meetings in the team's name. It needs a
+/// another app at once, pushed, and has meetings in the team's name. So it
+/// does beside the user's own once they remove the mailbox here. It needs a
 /// disposable Stalwart whose user FLECTAR_CONTACTS_TEST_USER is a member of the
 /// group at FLECTAR_SHARED_MAILBOX_TEST_ADDRESS.
 #[tokio::test]
@@ -572,25 +772,28 @@ async fn real_server_pushes_a_teams_events() {
     .await;
     assert!(calendar.shared_in && !calendar.read_only && !calendar.plain_events_only);
 
-    // Whatever its first syncs still had to do is done by now, and the next
-    // check is minutes away.
-    tokio::time::sleep(Duration::from_secs(5)).await;
     let (_, team_account) = shared_ids(&core, account).await.remove(0);
     let member = Person::sign_in(&url, &user, &password, team_account.as_deref()).await;
-    let standup = event(&calendar.url, "Standup", 9, json!({"privacy": "private"}));
-    member.create("CalendarEvent/set", standup).await;
-    let added = Instant::now();
-    let standup = loop {
-        if let Some(standup) = titled(&core, shared, "Standup").await {
-            break standup;
+    let pushed = async |calendar: &Calendar, title: &str| {
+        // Whatever the first syncs still had to do is done by now, and the
+        // next check is minutes away.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let added = event(&calendar.url, title, 9, json!({"privacy": "private"}));
+        member.create("CalendarEvent/set", added).await;
+        let added = Instant::now();
+        loop {
+            if let Some(event) = event_in(&core, calendar, title).await {
+                eprintln!("{title} showed after {:?}", added.elapsed());
+                return event;
+            }
+            assert!(
+                added.elapsed() < Duration::from_secs(30),
+                "{title} wasn't pushed"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert!(
-            added.elapsed() < Duration::from_secs(30),
-            "it wasn't pushed"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
     };
-    eprintln!("the team's event showed after {:?}", added.elapsed());
+    let standup = pushed(&calendar, "Standup").await;
     // Its members see its private events in full.
     assert!(standup.editable && !standup.private);
 
@@ -606,5 +809,20 @@ async fn real_server_pushes_a_teams_events() {
         "{there:#}"
     );
     assert_eq!(there["isOrigin"], json!(true), "{there:#}");
+
+    core.remove_account(shared).await.unwrap();
+    let calendar = once(&core, account, "it came without its mailbox", async || {
+        let calendars = core.list_calendars(Some(account)).await.unwrap();
+        calendars
+            .into_iter()
+            .find(|calendar| calendar.owner.is_some() && calendar.last_synced_at.is_some())
+    })
+    .await;
+    eprintln!("the server calls the team {:?}", calendar.owner);
+    assert!(calendar.shared_in && !calendar.read_only && !calendar.plain_events_only);
+    let owner = calendar.owner.as_ref().unwrap();
+    assert_eq!(owner.address.as_deref(), Some(&*team));
+    let retro = pushed(&calendar, "Retro").await;
+    assert!(retro.editable && !retro.private);
     core.remove_account(account).await.unwrap();
 }

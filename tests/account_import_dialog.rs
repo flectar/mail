@@ -123,7 +123,12 @@ fn rows() -> Vec<ImportAccountRow> {
 
 /// Renders a few frames; writes a PNG when `FLECTAR_IMPORT_SNAPSHOTS` names
 /// a directory, for reviewing layout changes.
-fn render(window: &MinimalSoftwareWindow, width: u32, height: u32, name: &str) {
+fn render(
+    window: &MinimalSoftwareWindow,
+    width: u32,
+    height: u32,
+    name: &str,
+) -> Vec<slint::Rgb8Pixel> {
     let mut pixels = vec![slint::Rgb8Pixel::default(); (width * height) as usize];
     for _ in 0..4 {
         slint::platform::update_timers_and_animations();
@@ -142,6 +147,20 @@ fn render(window: &MinimalSoftwareWindow, width: u32, height: u32, name: &str) {
             .save(std::path::Path::new(&directory).join(format!("{name}.png")))
             .unwrap();
     }
+    pixels
+}
+
+/// The first store may miss mail, or nothing at all was found in it.
+fn incomplete_rows(empty: bool) -> Vec<ImportMailRow> {
+    let mut rows = mail_rows();
+    rows[0].incomplete = true;
+    if empty {
+        rows.drain(1..5);
+        rows[0].empty = true;
+        rows[0].partial = false;
+        rows[0].size = Default::default();
+    }
+    rows
 }
 
 #[test]
@@ -421,6 +440,17 @@ fn mail_is_chosen_imported_and_reported(ui: &ImportHarness, window: &MinimalSoft
         .collect::<Vec<_>>();
     state.set_mail_rows(ModelRc::new(VecModel::from(uploading)));
     render(window, 800, 700, "mail-upload-desktop");
+    // Nothing can be chosen from a store in which no mail was found.
+    state.set_mail_rows(ModelRc::new(VecModel::from(incomplete_rows(true))));
+    render(window, 800, 700, "mail-incomplete-empty-desktop");
+    for y in (90..170).step_by(4) {
+        click(ui, 138.0, y as f32);
+    }
+    assert!(
+        !events.borrow().iter().any(|event| event == "mail 0 true"),
+        "an empty store can't be chosen"
+    );
+    events.borrow_mut().clear();
     state.set_mail_rows(ModelRc::new(VecModel::from(mail_rows())));
 
     // The first store's checkbox chooses all of its folders.
@@ -457,6 +487,14 @@ fn mail_is_chosen_imported_and_reported(ui: &ImportHarness, window: &MinimalSoft
     state.set_mail_progress_total("3.13 GB".into());
     state.set_stage("importing".into());
     render(window, 800, 700, "importing-mail-desktop");
+    // Stop, which starts the footer, takes no press at first, such as the
+    // second of a double click.
+    click(ui, card_x + 52.0, card_y + 640.0 - 22.0 - 12.0);
+    assert!(!events.borrow().iter().any(|event| event == "stop"));
+    for _ in 0..12 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        slint::platform::update_timers_and_animations();
+    }
     click_footer(ui, false, || {
         events.borrow().iter().any(|event| event == "stop")
     });
@@ -506,9 +544,22 @@ fn mail_is_chosen_imported_and_reported(ui: &ImportHarness, window: &MinimalSoft
         error: "unexpected end of file".into(),
     }])));
     state.set_stage("done".into());
-    render(window, 800, 700, "background-done");
+    let complete = render(window, 800, 700, "background-done");
+    state.set_mail_incomplete(true);
+    let incomplete = render(window, 800, 700, "background-done-incomplete");
+    assert!(
+        complete != incomplete,
+        "the row has no tick when mail may be missing"
+    );
+    state.set_mail_incomplete(false);
     state.set_open(true);
-    render(window, 800, 700, "done-mail-desktop");
+    let complete = render(window, 800, 700, "done-mail-desktop");
+    state.set_mail_incomplete(true);
+    let incomplete = render(window, 800, 700, "done-mail-incomplete-desktop");
+    assert!(
+        complete != incomplete,
+        "the report says that mail may be missing"
+    );
     click_footer(ui, true, || {
         events.borrow().iter().any(|event| event == "show-mail")
     });
@@ -534,7 +585,13 @@ fn mail_is_chosen_imported_and_reported(ui: &ImportHarness, window: &MinimalSoft
         .collect::<Vec<_>>();
     state.set_mail_rows(ModelRc::new(VecModel::from(rows)));
     state.set_stage("mail".into());
-    render(window, 390, 780, "mail-compact");
+    let complete = render(window, 390, 780, "mail-compact");
+    state.set_mail_rows(ModelRc::new(VecModel::from(incomplete_rows(false))));
+    let incomplete = render(window, 390, 780, "mail-incomplete-compact");
+    assert!(
+        complete != incomplete,
+        "the store says that mail may be missing"
+    );
     state.set_stage("importing".into());
     render(window, 390, 780, "importing-mail-compact");
 }

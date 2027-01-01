@@ -25,6 +25,9 @@ pub(super) fn failed(error: &CoreError, undoes: bool) -> ChangeFailure {
         {
             ChangeFailure::MovedOn
         }
+        CoreError::NotFound(what) if what == repo::actions::FOLDER_GONE => {
+            ChangeFailure::FolderGone
+        }
         CoreError::ImapRefused(reply) => said(crate::imap::server_words(reply)),
         CoreError::JmapRefused(reason) | CoreError::Jmap(reason) => {
             match crate::jmap::client::server_words(reason) {

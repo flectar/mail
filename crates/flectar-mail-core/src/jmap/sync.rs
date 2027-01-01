@@ -234,6 +234,8 @@ async fn actor(
     let mut session_read_at = std::time::Instant::now();
     // What the server said of its calendars in that session.
     let mut calendars_offered: Option<super::calendars::Offer> = None;
+    // When it was asked for those that others share, in that session.
+    let mut others_asked: Option<super::calendars::Asked> = None;
     // Pushes come over the one connection of the account's sign-in, which
     // its worker and those of its shared mailboxes share, while the account
     // uses push. The worker takes those of the accounts it follows.
@@ -305,6 +307,7 @@ async fn actor(
                     session_read_at = std::time::Instant::now();
                     persist_session(&ctx, config.id, &connected).await?;
                     calendars_offered = None;
+                    others_asked = None;
                     // What the server shares with the account comes with
                     // each Session, and its shared mailboxes follow it. A
                     // shared mailbox's own Session is its owner's.
@@ -379,6 +382,7 @@ async fn actor(
             // Calendars the server offers sync in the account's calendar
             // task, and those of a CalDAV server on its site in their place.
             super::calendars::offer(&ctx, config.id, &connected, &mut calendars_offered).await;
+            super::calendars::offer_others(&ctx, config.id, &connected, &mut others_asked).await;
             Ok::<_, CoreError>((connected, actions_remaining))
         })
         .await;
@@ -677,7 +681,7 @@ async fn next_wake(
                 // calendars too, as when pushes came faster than the worker
                 // took them.
                 Some(super::push::Heard::Opened { .. }) | None => {
-                    if interest.calendars.is_some() {
+                    if !interest.calendars.is_empty() {
                         wake_calendars(calendars, account_id);
                     }
                     Wake::Sync { contacts: true }
@@ -715,30 +719,29 @@ async fn session_to_reuse(
 }
 
 /// The server accounts whose pushes a worker follows: the one its mail is
-/// in, and those it keeps contacts and calendars from. Without the first, as
-/// before the worker first connected, it follows the mail of all.
+/// in, and those it keeps contacts and calendars from, which others may
+/// share. Without the first, as before the worker first connected, it
+/// follows the mail of all.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct Interest {
     mail: Option<String>,
     contacts: Option<String>,
-    calendars: Option<String>,
+    calendars: Vec<String>,
 }
 
 impl Interest {
     /// What the worker of `account_id` follows, connected so: of calendars,
     /// those its calendar task syncs over JMAP.
     async fn of(ctx: &SyncCtx, account_id: i64, connected: &ConnectedClient) -> Self {
-        let syncs_calendars = ctx
+        let calendars = ctx
             .calendar_db
-            .read(move |conn| repo::jmap_calendars::syncs(conn, account_id))
+            .read(move |conn| repo::jmap_calendars::synced_accounts(conn, account_id))
             .await
-            .unwrap_or(false);
+            .unwrap_or_default();
         Self {
             mail: Some(connected.account_id.clone()),
             contacts: super::contacts::remote_account(connected),
-            calendars: syncs_calendars
-                .then(|| super::calendars::remote_account(connected))
-                .flatten(),
+            calendars,
         }
     }
 }
@@ -776,7 +779,7 @@ impl Pushed {
                         pushed.contacts |= follows(&interest.contacts);
                     }
                     jmap_client::DataType::Calendar | jmap_client::DataType::CalendarEvent => {
-                        pushed.calendars |= follows(&interest.calendars);
+                        pushed.calendars |= interest.calendars.contains(account);
                     }
                     _ => pushed.mail |= interest.mail.is_none() || follows(&interest.mail),
                 }
@@ -1190,6 +1193,83 @@ pub(crate) async fn follow_mailbox_changes(
         ctx.bus.emit(CoreEvent::ServerOnlyUnreadChanged {
             account_id: local_account,
         });
+    }
+    Ok(())
+}
+
+/// Counts can change the Mailbox state without changing the hierarchy
+/// (RFC 8621 section 2.2). Validate the remaining tree before using the
+/// fresh state. Another mailbox moved into it must never be destroyed.
+async fn deletion_state(
+    c: &ConnectedClient,
+    expected: &HashMap<&str, Option<&str>>,
+) -> Result<String> {
+    let (state, mailboxes) = fetch_mailboxes(c).await?;
+    let changed =
+        || CoreError::Jmap("the folder list changed, sync the account and try again".into());
+    let mut ids = HashSet::new();
+    for mailbox in &mailboxes {
+        if !ids.insert(mailbox.id().ok_or_else(changed)?) {
+            return Err(changed());
+        }
+    }
+    if state.is_empty() || !expected.keys().all(|id| ids.contains(id)) {
+        return Err(changed());
+    }
+    for mailbox in &mailboxes {
+        let id = mailbox.id().ok_or_else(changed)?;
+        let parent = mailbox.parent_id().filter(|p| !c.shared || ids.contains(p));
+        if let Some(want) = expected.get(id) {
+            if *want != parent
+                || role(mailbox.role()).is_some()
+                || mailbox.my_rights().is_none_or(|r| !r.may_delete())
+            {
+                return Err(changed());
+            }
+        } else if parent.is_some_and(|id| expected.contains_key(id)) {
+            return Err(changed());
+        }
+    }
+    Ok(state)
+}
+
+/// Mailbox/set refuses a parent with children (RFC 8621 section 2.5).
+/// Only stateMismatch guarantees no changes and allows a retry. Mail can start
+/// to leave the folders between two requests, which stops at the next one.
+pub(crate) async fn delete_mailboxes(
+    db: &crate::db::Db,
+    c: &ConnectedClient,
+    tree: &repo::folders::ServerTree,
+    deleted: &mut usize,
+) -> Result<()> {
+    let account = tree.account();
+    let ids = std::sync::Arc::new(tree.ids());
+    let mut remaining = tree.jmap_parents()?;
+    let mut state = deletion_state(c, &remaining).await?;
+    for id in tree.children_first() {
+        let mut retries = 0;
+        loop {
+            crate::sync::no_mail_is_leaving(db, account, &ids).await?;
+            match c.mailbox_destroy_if(id, true, Some(&state)).await {
+                Err(jmap_client::Error::Method(error))
+                    if error.p_type == MethodErrorType::StateMismatch =>
+                {
+                    if retries == MAX_QUERY_RESTARTS {
+                        return Err(CoreError::Jmap(
+                            "the mailbox state kept changing, try again".into(),
+                        ));
+                    }
+                    retries += 1;
+                    state = deletion_state(c, &remaining).await?;
+                }
+                result => {
+                    state = result.map_err(client::map_error)?;
+                    remaining.remove(id);
+                    *deleted += 1;
+                    break;
+                }
+            }
+        }
     }
     Ok(())
 }

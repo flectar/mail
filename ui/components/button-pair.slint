@@ -1,0 +1,76 @@
+import { LayoutMetrics } from "../design-system.slint";
+import { Button } from "button.slint";
+
+export struct PairedAction {
+    // Without one, the other button is alone.
+    text: string,
+    icon: image,
+    has-icon: bool,
+    primary: bool,
+    enabled: bool,
+    // Its width where its label needs less.
+    least: length,
+}
+
+// Two buttons beside each other. On a phone they fill the width, and go one
+// under the other where it has no room for both labels, the first on top. One
+// that comes and goes leaves the other its focus and its press.
+export component ButtonPair inherits Rectangle {
+    in property <bool> compact;
+    in property <PairedAction> first;
+    in property <PairedAction> second;
+    in property <length> button-height: LayoutMetrics.medium-control-height;
+    in property <length> gap: 8px;
+    callback first-clicked;
+    callback second-clicked;
+
+    private property <bool> alone: root.first.text == "" || root.second.text == "";
+    private property <length> first-width: root.first.text == "" ? 0px : max(64px, root.first.least, first-button.content-width);
+    private property <length> second-width: root.second.text == "" ? 0px : max(64px, root.second.least, second-button.content-width);
+    private property <length> one-row: root.first-width + root.second-width + (root.alone ? 0px : root.gap);
+    private property <bool> stacked: root.compact && !root.alone && root.one-row > root.width;
+
+    min-width: root.compact ? 64px : root.one-row;
+    preferred-width: root.one-row;
+    horizontal-stretch: root.compact ? 1 : 0;
+    height: grid.preferred-height;
+
+    // Placed by hand, as `stacked` depends on the width a layout gives them.
+    grid := GridLayout {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        spacing-horizontal: root.gap;
+        spacing-vertical: 8px;
+        // Hidden, one shares the other's place and takes no room, nor the press
+        // of a finger that was already on it.
+        first-button := Button {
+            visible: root.first.text != "";
+            row: 0;
+            col: 0;
+            min-width: root.compact && (root.stacked || root.alone) ? 64px : root.first-width;
+            height: root.compact ? max(LayoutMetrics.touch-target, root.button-height, self.label-height + 8px) : root.button-height;
+            wrap-label: root.compact;
+            text: root.first.text;
+            icon: root.first.icon;
+            has-icon: root.first.has-icon;
+            primary: root.first.primary;
+            enabled: root.first.text != "" && root.first.enabled;
+            clicked => { root.first-clicked(); }
+        }
+        second-button := Button {
+            visible: root.second.text != "";
+            row: root.stacked ? 1 : 0;
+            col: root.stacked || root.alone ? 0 : 1;
+            min-width: root.compact && (root.stacked || root.alone) ? 64px : root.second-width;
+            height: root.compact ? max(LayoutMetrics.touch-target, root.button-height, self.label-height + 8px) : root.button-height;
+            wrap-label: root.compact;
+            text: root.second.text;
+            icon: root.second.icon;
+            has-icon: root.second.has-icon;
+            primary: root.second.primary;
+            enabled: root.second.text != "" && root.second.enabled;
+            clicked => { root.second-clicked(); }
+        }
+    }
+}

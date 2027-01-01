@@ -254,6 +254,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       SOURCE_DATE_EPOCH: ${{ needs.metadata.outputs.source_date_epoch }}
+      # Direct calls to the app's own functions, see scripts/build-appimage.sh.
+      # For the whole job, as the cache's key has it too.
+      RUSTFLAGS: -C relro-level=partial -C link-arg=-Wl,-z,relro,-z,now
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -416,6 +419,9 @@ jobs:
         - /lib/modules:/lib/modules:ro
     env:
       SOURCE_DATE_EPOCH: ${{ needs.metadata.outputs.source_date_epoch }}
+      # Direct calls to the app's own functions, see scripts/build-appimage.sh.
+      # For the whole job, as the cache's key has it too.
+      RUSTFLAGS: -C relro-level=partial -C link-arg=-Wl,-z,relro,-z,now
     steps:
       - name: Install Fedora build dependencies
         run: |

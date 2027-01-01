@@ -1103,6 +1103,7 @@ mod tests {
             d.calendars[0].url,
             "https://dav.example.com/cal/me/personal/"
         );
+        assert_eq!(d.principal_url, None);
     }
 
     #[tokio::test]

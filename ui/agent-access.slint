@@ -6,6 +6,8 @@
 export struct AgentFolder {
     id: int,
     name: string,
+    // Its name with those of all its parents, for screen readers.
+    place: string,
     // How deep it sits under other folders, for indenting.
     depth: int,
     shown: bool,
