@@ -681,6 +681,7 @@ fn send_with_a_file_known_later(picked: Option<chrono::DateTime<chrono::Local>>,
             filename: "key.txt".into(),
             size: 3,
             temporary: None,
+            held: None,
         }])
     } else {
         Err(WhyMissing::Failed)

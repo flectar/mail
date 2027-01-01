@@ -148,6 +148,7 @@ impl ComposeFile {
                 path,
                 move |_| drop(copy),
             ))),
+            _held: None,
             shrinkable: false,
             original: Some(Box::new(self)),
         }
