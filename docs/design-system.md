@@ -1007,14 +1007,17 @@ a comment by the token it is. On Android 12 and later its colors are the light
 and the dark scheme Android makes from the user's wallpaper, which the Java host
 reads and `src/look/material.rs` hands the look (`MaterialSchemes`), and
 elsewhere Material 3's baseline schemes. Slint can't give them, since it takes
-the accent of the app's own theme. What can be pressed has Material's ripple,
-which starts where the finger went down (`ripple.slint`). Its shapes and its
-icons of one color are Material's too, so Settings leaves the palette, the
-corners and the icon style out here as well. Its font is the app's own. A
-destination in its rail shows its name under the icon and the floating button
-its name beside it, each from the `label` an `IconButton` hands its face. An
-icon that only decorates is the plain symbol, and the filled one marks what is
-chosen or switched on (`ui/icons/material/README.md`).
+the accent of the app's own theme. A view draws with the page's colors on what
+is chosen. Where those can't be read on the scheme's own color for it, as with
+the stronger contrast that Android's settings offer, it stands on the highest
+surface instead (`M3.ground`). What can be pressed has Material's ripple, which
+starts where the finger went down (`ripple.slint`). Its shapes and its icons of
+one color are Material's too, so Settings leaves the palette, the corners and
+the icon style out here as well. Its font is the app's own. A destination in its
+rail shows its name under the icon and the floating button its name beside it,
+each from the `label` an `IconButton` hands its face. An icon that only
+decorates is the plain symbol, and the filled one marks what is chosen or
+switched on (`ui/icons/material/README.md`).
 
 The Apple-style look, `ui/looks/apple`, is built in with the Cargo feature
 `look-apple`. It follows macOS 27, and its measures were taken from the system's
@@ -1066,8 +1069,11 @@ sidebar's head, and the capsule comes after them. Under them the profile
 switcher is a pop-up button with a quiet fill. With tabs on, the strip starts
 beside the sidebar (`TabStripMetrics.beside-sidebar`), whose head then holds the
 window's buttons and the profile switcher, a capsule of glass as tall as the
-tabs' track (`MenuButtonFace`, `TabStripMetrics.profile-height`). While no
-sidebar shows, the column of destinations starts under that row. In every look
+tabs' track (`MenuButtonFace`, `TabStripMetrics.profile-height`). The switcher
+starts where the sidebar's rows do, or after the window's buttons. In a language
+whose "All accounts" is too long for that room it stands beside the sidebar
+instead, before the tabs. While no sidebar shows, the column of destinations
+starts under that row. In every look
 AppKit places a Mac's window buttons itself: the window has an empty toolbar,
 which puts them in the middle of a row 52 px tall (`WindowChrome.band-height`,
 `src/window_chrome/macos.rs`). The message list has its name over it, with the
