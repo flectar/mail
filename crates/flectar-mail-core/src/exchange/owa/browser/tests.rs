@@ -788,7 +788,7 @@ fn a_browser_starts_with_its_own_folders_and_a_window_only_for_the_user() {
             profile: Path::new("/data/profile"),
             cache: Path::new("/cache"),
             window,
-            proxy: Some("--no-proxy-server".into()),
+            proxy: vec!["--no-proxy-server".into()],
         };
         let all = super::arguments(&start);
         let text = all
@@ -825,44 +825,58 @@ fn a_browser_starts_with_its_own_folders_and_a_window_only_for_the_user() {
     );
 }
 
+/// The browser's switches for a proxy of the account's own, or for none.
+fn with_proxy(
+    kind: Option<ProxyKind>,
+    password: Option<&str>,
+    bypass: &str,
+) -> Result<Vec<String>> {
+    const ACCOUNT: i64 = 9_140;
+    let own = kind.map(|kind| {
+        let server = proxy::ManualProxy {
+            kind,
+            host: "proxy.example.com".into(),
+            port: 1080,
+            user: password.map_or("", |_| "ana").into(),
+            bypass: bypass.into(),
+        };
+        let password = password.map(str::to_owned);
+        proxy::AccountOverride::Own(proxy::Manual::new(&server, password))
+    });
+    proxy::set_account(ACCOUNT, Some(own.unwrap_or(proxy::AccountOverride::Direct)));
+    let arguments = proxy_arguments(Owner::Account(ACCOUNT));
+    proxy::set_account(ACCOUNT, None);
+    arguments
+}
+
 #[test]
 fn the_browser_takes_the_proxy_of_the_settings() {
-    let argument = |kind: Option<ProxyKind>, password: Option<&str>| {
-        const ACCOUNT: i64 = 9_140;
-        let own = kind.map(|kind| {
-            let server = proxy::ManualProxy {
-                kind,
-                host: "proxy.example.com".into(),
-                port: 1080,
-                user: password.map_or("", |_| "ana").into(),
-                bypass: String::new(),
-            };
-            let password = password.map(str::to_owned);
-            proxy::AccountOverride::Own(proxy::Manual::new(&server, password))
-        });
-        proxy::set_account(ACCOUNT, Some(own.unwrap_or(proxy::AccountOverride::Direct)));
-        let argument = proxy_argument(Owner::Account(ACCOUNT), &Site::outlook());
-        proxy::set_account(ACCOUNT, None);
-        argument
-    };
-    for (kind, expected) in [
-        (None, "--no-proxy-server"),
+    const CALLS: &str = "--webrtc-ip-handling-policy=disable_non_proxied_udp";
+    let direct = ["--no-proxy-server"];
+    assert_eq!(with_proxy(None, None, "").unwrap(), direct);
+    for (kind, server) in [
         (
-            Some(ProxyKind::Http),
+            ProxyKind::Http,
             "--proxy-server=http://proxy.example.com:1080",
         ),
         (
-            Some(ProxyKind::Socks5),
+            ProxyKind::Socks5,
             "--proxy-server=socks5://proxy.example.com:1080",
         ),
         (
-            Some(ProxyKind::Socks4a),
+            ProxyKind::Socks4a,
             "--proxy-server=socks4://proxy.example.com:1080",
         ),
     ] {
-        assert_eq!(argument(kind, None).unwrap().as_deref(), Some(expected));
+        assert_eq!(with_proxy(Some(kind), None, "").unwrap(), [server, CALLS]);
+        // Outlook as an exception says nothing of the pages to sign in at.
+        let all = with_proxy(Some(kind), None, "office.com, *.sign-in.example").unwrap();
+        let exceptions = "--proxy-bypass-list=office.com;.office.com;.sign-in.example";
+        assert_eq!(all, [server, CALLS, exceptions]);
+        assert_eq!(with_proxy(Some(kind), None, "*").unwrap(), direct);
     }
-    assert!(argument(Some(ProxyKind::Http), Some("password")).is_err());
+    let asks = with_proxy(Some(ProxyKind::Http), Some("password"), "");
+    assert!(matches!(asks, Err(CoreError::Exchange(_))), "{asks:?}");
 }
 
 #[test]

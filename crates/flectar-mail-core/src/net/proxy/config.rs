@@ -182,6 +182,13 @@ pub fn set_account(account_id: i64, proxy: Option<AccountOverride>) {
     });
 }
 
+/// What the settings choose, whichever server it is for.
+pub(crate) enum Chosen {
+    System,
+    Direct,
+    Manual(Manual),
+}
+
 /// What a connection from `owner` follows, apart from the system's settings.
 enum Choice {
     Route(Route),
@@ -194,17 +201,25 @@ impl Config {
         if Bypass::default().skips(host) {
             return Choice::Route(Route::Direct);
         }
+        match self.chosen(owner) {
+            Chosen::Direct => Choice::Route(Route::Direct),
+            Chosen::Manual(manual) => Choice::Route(manual.route(host)),
+            Chosen::System => Choice::System,
+        }
+    }
+
+    fn chosen(&self, owner: Owner) -> Chosen {
         if let Owner::Account(id) = owner {
             match self.accounts.get(&id) {
-                Some(AccountOverride::Direct) => return Choice::Route(Route::Direct),
-                Some(AccountOverride::Own(manual)) => return Choice::Route(manual.route(host)),
+                Some(AccountOverride::Direct) => return Chosen::Direct,
+                Some(AccountOverride::Own(manual)) => return Chosen::Manual(manual.clone()),
                 None => {}
             }
         }
         match &self.app {
-            AppProxy::Direct => Choice::Route(Route::Direct),
-            AppProxy::Manual(manual) => Choice::Route(manual.route(host)),
-            AppProxy::System => Choice::System,
+            AppProxy::Direct => Chosen::Direct,
+            AppProxy::Manual(manual) => Chosen::Manual(manual.clone()),
+            AppProxy::System => Chosen::System,
         }
     }
 
@@ -255,13 +270,10 @@ pub fn http_route(owner: Owner, url: &url::Url) -> Option<Route> {
     current().http_route(owner, url)
 }
 
-/// The route to `host` that the settings of the app or of the account choose
-/// for `owner`, or `None` where they leave it to the system.
-pub(crate) fn chosen_route(owner: Owner, host: &str) -> Option<Route> {
-    match current().choice(owner, host) {
-        Choice::Route(route) => Some(route),
-        Choice::System => None,
-    }
+/// What the settings of the app or of the account choose for `owner`, for
+/// another program that follows them by itself.
+pub(crate) fn chosen(owner: Owner) -> Chosen {
+    current().chosen(owner)
 }
 
 fn system_slot() -> &'static RwLock<Option<Arc<dyn SystemProxies>>> {

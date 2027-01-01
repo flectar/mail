@@ -18,11 +18,11 @@ pub(crate) mod test_proxy;
 mod tunnel;
 
 pub use bypass::Bypass;
-pub(crate) use config::chosen_route;
 pub use config::{
     AccountOverride, AppProxy, Manual, Owner, SharedClient, generation, http_proxy, http_route,
     mail_routes, set_account, set_app, set_system_source, system_changed,
 };
+pub(crate) use config::{Chosen, chosen};
 #[cfg(test)]
 pub(crate) use config::{account_in_force, app_in_force, test_turns};
 pub use settings::{AccountProxy, ManualProxy, ProxyMode, ProxySettings};

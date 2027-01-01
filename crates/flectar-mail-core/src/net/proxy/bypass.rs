@@ -79,6 +79,20 @@ impl Bypass {
         self.rules.is_empty()
     }
 
+    /// Whether every server skips the proxy.
+    pub(crate) fn skips_all(&self) -> bool {
+        self.rules.contains(&Rule::Everything)
+    }
+
+    /// The list as Chromium reads one, where a name is that server alone:
+    /// <https://chromium.googlesource.com/chromium/src/+/main/net/docs/proxy.md#Proxy-config-URL-patterns>.
+    /// An entry that has no such form is left out, so its servers stay with
+    /// the proxy.
+    pub(crate) fn for_chromium(&self) -> String {
+        let rules: Vec<_> = self.rules.iter().filter_map(Rule::for_chromium).collect();
+        rules.join(";")
+    }
+
     /// Whether `host` skips the proxy: a loopback name or address, or one
     /// the list names.
     pub fn skips(&self, host: &str) -> bool {
@@ -159,6 +173,19 @@ impl Rule {
         (!domain.is_empty() && !domain.contains('*')).then(|| Self::Domain(domain.to_owned()))
     }
 
+    fn for_chromium(&self) -> Option<String> {
+        match self {
+            Self::Everything => Some("*".into()),
+            Self::SimpleNames => Some("<local>".into()),
+            Self::Domain(domain) => is_name(domain).then(|| format!("{domain};.{domain}")),
+            Self::Subdomains(domain) => is_name(domain).then(|| format!(".{domain}")),
+            // Without brackets, also for IPv6.
+            Self::Network { address, prefix } => Some(format!("{address}/{prefix}")),
+            // Only the system's lists have these, which it reads by itself.
+            Self::Host(_) | Self::Pattern(_) => None,
+        }
+    }
+
     fn matches(&self, host: &str, address: Option<IpAddr>) -> bool {
         match self {
             Self::Everything => true,
@@ -176,6 +203,15 @@ impl Rule {
             } => address.is_some_and(|address| in_network(address, *network, *prefix)),
         }
     }
+}
+
+/// Whether `domain` can only be a name. With a port or signs of its own in it
+/// Chromium would read something else, as it does a number at its end.
+fn is_name(domain: &str) -> bool {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_');
+    let last = domain.rsplit('.').next().unwrap_or_default();
+    let number = last.starts_with("0x") || last.bytes().all(|b| b.is_ascii_digit());
+    domain.bytes().all(plain) && !number
 }
 
 /// An IPv4 address with its trailing zeros left out, as in `169.254`.
@@ -314,6 +350,32 @@ mod tests {
         for host in ["notexample.com", "example.com.evil", "example.org", "test"] {
             assert!(!list.skips(host), "{host}");
         }
+    }
+
+    #[test]
+    fn chromium_gets_the_list_in_its_own_form() {
+        for (ours, theirs) in [
+            ("", ""),
+            ("Example.com", "example.com;.example.com"),
+            (".example.com.", "example.com;.example.com"),
+            ("*.example.com", ".example.com"),
+            ("<LOCAL>", "<local>"),
+            ("3com", "3com;.3com"),
+            ("10.1.2.3, 192.168.*", "10.1.2.3/32;192.168.0.0/16"),
+            ("169.254/16", "169.254.0.0/16"),
+            ("[fd00::1] [2001:db8::]/32", "fd00::1/128;2001:db8::/32"),
+            // These name no server here, and Chromium would take them for one.
+            ("example.com:443", ""),
+            ("<-loopback>", ""),
+            ("exa?ple.com", ""),
+            ("1.2.3", ""),
+            ("büro.example", ""),
+        ] {
+            let list = Bypass::parse(ours);
+            assert_eq!(list.for_chromium(), theirs, "{ours}");
+            assert!(!list.skips_all(), "{ours}");
+        }
+        assert!(Bypass::parse("example.com, *").skips_all());
     }
 
     #[test]

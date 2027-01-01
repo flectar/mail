@@ -20,7 +20,7 @@ use super::{Client, SERVICE, Session, SignIn};
 use crate::config::Paths;
 use crate::error::{CoreError, Result};
 use crate::models::AccountConfig;
-use crate::net::proxy::{self, Owner, ProxyKind, Route};
+use crate::net::proxy::{self, Chosen, Owner, ProxyKind};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use installed::{FoundBrowser, Kind};
@@ -90,8 +90,8 @@ pub(crate) struct BrowserStart<'a> {
     profile: &'a Path,
     cache: &'a Path,
     window: bool,
-    /// The proxy of the app's settings, as an argument.
-    proxy: Option<String>,
+    /// The proxy of the app's settings, as arguments.
+    proxy: Vec<String>,
 }
 
 /// A started browser: what it speaks over, and its process.
@@ -211,31 +211,42 @@ fn arguments(start: &BrowserStart<'_>) -> Vec<OsString> {
     arguments
 }
 
-/// The proxy that the app's settings name for Outlook, as the browser's
-/// switch. Without one there the browser follows the system by itself.
-fn proxy_argument(owner: Owner, site: &Site) -> Result<Option<String>> {
-    let start = url::Url::parse(&site.start).ok();
-    let host = start.as_ref().and_then(url::Url::host_str);
-    Ok(
-        match host.and_then(|host| proxy::chosen_route(owner, host)) {
-            None => None,
-            Some(Route::Direct) => Some("--no-proxy-server".into()),
-            Some(Route::Proxy(server)) if server.credentials.is_some() => {
-                return Err(CoreError::Auth(
-                    "Outlook on the web can't be opened through a proxy that asks for a password."
-                        .into(),
-                ));
-            }
-            Some(Route::Proxy(server)) => {
-                let scheme = match server.kind {
-                    ProxyKind::Socks5 => "socks5",
-                    ProxyKind::Socks4a => "socks4",
-                    ProxyKind::Http => "http",
-                };
-                Some(format!("--proxy-server={scheme}://{}", server.label()))
-            }
-        },
-    )
+/// The proxy that the app's settings name, as the browser's switches. Without
+/// one there the browser follows the system by itself.
+fn proxy_arguments(owner: Owner) -> Result<Vec<String>> {
+    let direct = || vec!["--no-proxy-server".into()];
+    let proxy = match proxy::chosen(owner) {
+        Chosen::System => return Ok(Vec::new()),
+        Chosen::Direct => return Ok(direct()),
+        Chosen::Manual(proxy) if proxy.bypass.skips_all() => return Ok(direct()),
+        Chosen::Manual(proxy) => proxy,
+    };
+    let server = proxy.server;
+    if server.credentials.is_some() {
+        // No sign-in would help with this.
+        return Err(CoreError::Exchange(
+            "Outlook on the web can't be opened through a proxy that asks for a password.".into(),
+        ));
+    }
+    let scheme = match server.kind {
+        ProxyKind::Socks5 => "socks5",
+        // The settings don't offer it. One of the system's never gets here, as
+        // the browser takes that by itself.
+        ProxyKind::Socks4a => "socks4",
+        ProxyKind::Http => "http",
+    };
+    let mut arguments = vec![
+        format!("--proxy-server={scheme}://{}", server.label()),
+        // Calls between browsers would go past the proxy.
+        "--webrtc-ip-handling-policy=disable_non_proxied_udp".into(),
+    ];
+    // The page may lead to one of the organization's own to sign in at, which
+    // the proxy may not reach.
+    let exceptions = proxy.bypass.for_chromium();
+    if !exceptions.is_empty() {
+        arguments.push(format!("--proxy-bypass-list={exceptions}"));
+    }
+    Ok(arguments)
 }
 
 /// Who a mailbox belongs to: the user's object in their organization, which
@@ -807,7 +818,7 @@ fn start(
     turn: Turn,
 ) -> Result<Running> {
     let site = browsers.site();
-    let proxy = proxy_argument(owner, &site)?;
+    let proxy = proxy_arguments(owner)?;
     home.make(browser.kind)?;
     let started = browsers.start(BrowserStart {
         browser,
