@@ -971,6 +971,13 @@ fn original_start(ev: &graph::DeltaEvent, master: &SyncRow) -> Option<i64> {
     }
     // Graph's all-day originalStart is an instant in the creation zone;
     // our DATE recurrence IDs name UTC midnight on that calendar day.
+    let original = graph::whole_day(
+        ev.event_type.as_deref(),
+        ev.all_day.then_some(ev.start_ms),
+        original,
+        ev.original_start_zone.as_deref(),
+    )
+    .unwrap_or(original);
     crate::caldav::rrule::expand(
         master.event.rrule.as_deref()?,
         master.event.starts_at,
@@ -1764,6 +1771,7 @@ mod tests {
             event_type: Some("singleInstance".into()),
             series_master_id: None,
             original_start_ms: None,
+            original_start_zone: None,
             etag: None,
             subject: Some("Planning".into()),
             body: None,
