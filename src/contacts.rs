@@ -102,6 +102,16 @@ impl ContactDirectoryState {
         self.using_core = true;
     }
 
+    /// Load the list again from its start, as contacts changed. It shows what
+    /// it has until then.
+    pub(crate) fn begin_core_reload(&mut self) {
+        if !self.using_core {
+            self.begin_core_query();
+        }
+        self.page = 1;
+        self.next_cursor = None;
+    }
+
     /// Leave the contact in the form, with whatever was changed in it.
     pub(crate) fn close_form(&mut self) {
         self.selected_id = None;
@@ -869,6 +879,24 @@ pub(crate) fn apply_contact_directory(app: &AppWindow, state: &Rc<RefCell<Contac
     }
 }
 
+/// Open contact `id` of the list in the form. Returns false when it no longer
+/// exists, as the list shows what it had while it loads again, and opens the
+/// first one then.
+pub(crate) fn select_contact(
+    app: &AppWindow,
+    state: &Rc<RefCell<ContactDirectoryState>>,
+    id: i64,
+) -> bool {
+    {
+        let mut directory = state.borrow_mut();
+        directory.close_form();
+        directory.selected_id = Some(id);
+    }
+    app.set_contact_save_status(UiMessage::EMPTY);
+    apply_contact_directory(app, state);
+    state.borrow().selected_id == Some(id)
+}
+
 /// Answer the form's questions about unsaved changes.
 pub(crate) fn install_editor(app: &AppWindow, state: &Rc<RefCell<ContactDirectoryState>>) {
     let editor = app.global::<ContactEditor>();
@@ -1330,6 +1358,36 @@ mod tests {
         }
     }
 
+    /// A sync deleted it, and the list has yet to load again.
+    #[test]
+    fn a_contact_in_the_list_may_be_gone() {
+        let (app, state, stored, _draw) = shown_contacts();
+        assert!(select_contact(&app, &state, 2));
+        assert_eq!(app.get_contact_name(), "Bob");
+        assert!(select_contact(&app, &state, 1));
+        stored.borrow_mut().retain(|contact| contact.id == 1);
+        state.borrow_mut().begin_core_reload();
+        assert!(!select_contact(&app, &state, 2));
+        assert_eq!(app.get_contact_name(), "Ann");
+    }
+
+    #[test]
+    fn a_list_that_loads_again_shows_what_it_has_until_then() {
+        let mut directory = ContactDirectoryState::new(Vec::new(), true);
+        directory.begin_core_query();
+        assert!(directory.apply_core_page(None, page(1, 25, Some(cursor(25)))));
+        directory.begin_core_reload();
+        assert_eq!(directory.contacts.len(), 25);
+        // The next page was of the list as it was.
+        assert!(!directory.apply_core_page(Some(&cursor(25)), page(26, 25, None)));
+        assert!(directory.apply_core_page(None, page(1, 10, None)));
+        assert_eq!(directory.contacts.len(), 10);
+        // What shows before the store opened isn't in it.
+        let mut directory = ContactDirectoryState::new(vec![contact("person@example.com")], false);
+        directory.begin_core_reload();
+        assert!(directory.contacts.is_empty() && directory.using_core);
+    }
+
     #[test]
     fn avatar_tone_is_stable_for_normalized_email() {
         let lower = contact("person@example.com");
@@ -1414,9 +1472,7 @@ mod tests {
         );
         let (weak, directory) = (app.as_weak(), Rc::clone(&state));
         app.on_select_contact(move |id| {
-            directory.borrow_mut().close_form();
-            directory.borrow_mut().selected_id = Some(i64::from(id));
-            apply_contact_directory(&weak.unwrap(), &directory);
+            select_contact(&weak.unwrap(), &directory, i64::from(id));
         });
         app.set_active_view("contacts".into());
         load(&app, &state, &stored);
@@ -1439,7 +1495,7 @@ mod tests {
 
     /// The list loads again, as it does once a sync changed something.
     fn load(app: &AppWindow, state: &Rc<RefCell<ContactDirectoryState>>, stored: &Stored) {
-        state.borrow_mut().begin_core_query();
+        state.borrow_mut().begin_core_reload();
         apply_contact_directory(app, state);
         let records = stored.borrow().clone();
         state.borrow_mut().apply_core_page(

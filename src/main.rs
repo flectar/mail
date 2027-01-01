@@ -3388,6 +3388,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
     let contacts_loaded = Rc::new(Cell::new(false));
     let contacts_loading = Rc::new(Cell::new(false));
+    // The load on its way as contacts changed, by its generation. It may have
+    // read them as they were before.
+    let contacts_outdated = Rc::new(Cell::new(None::<u64>));
     let inbox_for_contact_reader = Rc::clone(&state);
     let runtime_for_contact_reader = runtime.clone();
     contact_state.borrow_mut().reader = Some(Rc::new(move |id| {
@@ -3424,6 +3427,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let contact_load_state = Rc::clone(&contact_state);
     let contact_load_loaded = Rc::clone(&contacts_loaded);
     let contact_load_loading = Rc::clone(&contacts_loading);
+    let contact_load_outdated = Rc::clone(&contacts_outdated);
     let contact_load_generation_for_result = Rc::clone(&contact_load_generation);
     app.on_drain_contact_load_updates(move || {
         while let Ok(update) = contact_load_rx.borrow_mut().try_recv() {
@@ -3486,6 +3490,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             app.get_contact_list_revision().wrapping_add(1),
                         );
                     }
+                    if contact_load_outdated.take() == Some(update.generation) {
+                        contact_load_loaded.set(false);
+                        if app.get_active_view() == "contacts" {
+                            app.invoke_load_contacts();
+                        }
+                    }
                 }
                 Err(error) => {
                     if update.cursor.is_none() {
@@ -3506,12 +3516,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        let mut directory = contacts_for_select.borrow_mut();
-        directory.close_form();
-        directory.selected_id = Some(i64::from(id));
-        drop(directory);
-        app.set_contact_save_status(UiMessage::EMPTY);
-        apply_contact_directory(&app, &contacts_for_select);
+        if !contacts::select_contact(&app, &contacts_for_select, i64::from(id)) {
+            undo::tell(&app, UiMessage::plain("This contact no longer exists."));
+        }
     });
 
     // A message's menus open the contact of someone in it. Contacts reads
@@ -4075,7 +4082,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         let (scope, query, generation) = {
             let mut directory = contacts_for_load.borrow_mut();
-            directory.begin_core_query();
+            directory.begin_core_reload();
             let generation = contact_load_generation_for_load.get().wrapping_add(1);
             contact_load_generation_for_load.set(generation);
             (directory.scope.clone(), directory.query.clone(), generation)
@@ -5676,6 +5683,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let product_changed_unseen = Rc::clone(&open_changed_unseen);
     let contacts_loaded_for_core = Rc::clone(&contacts_loaded);
     let contacts_loading_for_core = Rc::clone(&contacts_loading);
+    let contacts_outdated_for_core = Rc::clone(&contacts_outdated);
+    let contact_load_generation_for_core = Rc::clone(&contact_load_generation);
     let device_sync_for_core_updates = Rc::clone(&device_sync);
     let ui_task_tx_for_device_sync = ui_task_tx.clone();
     let repair_state = Rc::clone(&state);
@@ -5921,7 +5930,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             && let Some(app) = mail_update_app.upgrade()
         {
             contacts_loaded_for_core.set(false);
-            if app.get_active_view() == "contacts" && !contacts_loading_for_core.get() {
+            if contacts_loading_for_core.get() {
+                contacts_outdated_for_core.set(Some(contact_load_generation_for_core.get()));
+            } else if app.get_active_view() == "contacts" {
                 app.invoke_load_contacts();
             }
         }
