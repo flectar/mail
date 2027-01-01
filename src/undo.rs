@@ -546,6 +546,9 @@ fn failure_message(why: &ChangeFailure) -> UiMessage {
             "The mail server didn't answer, so the change may not have been made. Try again later.",
         ),
         ChangeFailure::MovedOn => moved_on_message(),
+        ChangeFailure::FolderGone => {
+            UiMessage::plain("The mail wasn't moved, because the folder was deleted.")
+        }
         ChangeFailure::TrashGrew => UiMessage::plain(
             "Trash wasn't emptied, because mail was moved there in the meantime. Empty Trash again to delete everything in it.",
         ),

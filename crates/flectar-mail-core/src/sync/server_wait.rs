@@ -106,8 +106,21 @@ impl ServerWait {
     /// Keep how a try went. After a server answered, the next check comes in
     /// its time.
     pub fn tried<T>(&mut self, result: &Result<T>) {
+        self.tried_with(result.as_ref().err());
+    }
+
+    /// As [`Self::tried`], after several tries of one server with these
+    /// `failures`, the first of which that has the next try wait counts for
+    /// all.
+    pub fn tried_with<'a>(&mut self, failures: impl IntoIterator<Item = &'a CoreError>) {
         self.count_sleep();
-        let Err(error) = result else {
+        let error = failures.into_iter().find(|error| {
+            matches!(
+                error,
+                CoreError::NeedsReauth | CoreError::RateLimited { .. }
+            ) || unreached(error)
+        });
+        let Some(error) = error else {
             return self.reached();
         };
         if matches!(error, CoreError::NeedsReauth) {
@@ -115,8 +128,7 @@ impl ServerWait {
         }
         let named = match error {
             CoreError::RateLimited { retry_after, .. } => *retry_after,
-            _ if unreached(error) => None,
-            _ => return self.reached(),
+            _ => None,
         };
         let at = self.retry.failed(error);
         self.next = Some(Next {

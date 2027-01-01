@@ -1,14 +1,32 @@
 //! Rebuildable disk projections. A scan stages pages in SQLite, then publishes
 //! the complete tree and cursor atomically. Readers keep the last good tree
 //! throughout a failed scan; memory is bounded to a protocol page.
-use super::{FileClient, FileNode, onedrive::Change, store};
+use super::{
+    ConnectionSettings, FileClient, FileNode,
+    dav_check::{DavCheck, MINUTE, QUARTER_HOUR},
+    onedrive::Change,
+    store,
+};
 use crate::{Core, error::Result};
 use rusqlite::{OptionalExtension, params};
+use std::collections::HashMap;
+use tokio::{
+    task::{AbortHandle, JoinSet},
+    time::Instant,
+};
 
 pub async fn account(core: &Core, account: i64) -> Result<()> {
     let settings = core.file_connection_settings(account).await?;
     if settings.onedrive {
         return onedrive(core, account, &settings).await;
+    }
+    if settings.webdav {
+        let mut check = DavCheck::of_everything();
+        check.check(core, account).await?;
+        while check.goes_on() {
+            check.check(core, account).await?;
+        }
+        return Ok(());
     }
     let _guard = core.file_work_lock.lock().await;
     let settings = core.file_connection_settings(account).await?;
@@ -78,68 +96,8 @@ pub async fn account(core: &Core, account: i64) -> Result<()> {
                 publish(core, space, state).await?;
             }
         }
-        FileClient::Dav(c) => {
-            let space = store::space(
-                &core.files_db,
-                account,
-                c.root.clone(),
-                c.root.clone(),
-                "dav",
-            )
-            .await?;
-            begin(core, space).await?;
-            let mut pending =
-                std::collections::VecDeque::from([(c.root.clone(), None::<String>, 0usize)]);
-            let mut visited = std::collections::HashSet::new();
-            while let Some((url, parent, depth)) = pending.pop_front() {
-                if depth > 64 || !visited.insert(url.clone()) {
-                    return Err(super::err("Invalid WebDAV folder hierarchy."));
-                }
-                let key = parent.clone().unwrap_or_default();
-                let lookup = key.clone();
-                let previous=core.files_db.read(move |db|Ok(db.query_row("SELECT sync_token FROM collections WHERE space_id=?1 AND parent_id=?2",params![space,lookup],|r|r.get::<_,Option<String>>(0)).optional()?.flatten())).await?;
-                let unchanged = if let Some(previous) = previous {
-                    match c.collection_changed(&url, &previous).await {
-                        Ok((false, token)) => Some(token),
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
-                let (mut nodes, token) = if let Some(token) = unchanged {
-                    let parent = parent.clone();
-                    let nodes = core
-                        .files_db
-                        .read(move |db| {
-                            let mut q = db.prepare(
-                                "SELECT node_json FROM nodes WHERE space_id=?1 AND parent_id IS ?2",
-                            )?;
-                            let rows = q
-                                .query_map(params![space, parent], |r| r.get::<_, String>(0))?
-                                .collect::<rusqlite::Result<Vec<_>>>()?;
-                            rows.into_iter()
-                                .map(|s| Ok(serde_json::from_str(&s)?))
-                                .collect::<Result<Vec<FileNode>>>()
-                        })
-                        .await?;
-                    (nodes, Some(token))
-                } else {
-                    let listing = c.list(&url).await?;
-                    (listing.nodes, listing.sync_token)
-                };
-                for node in &mut nodes {
-                    node.parent_id = parent.clone();
-                    if node.is_directory() {
-                        pending.push_back((node.id.clone(), Some(node.id.clone()), depth + 1));
-                    }
-                }
-                stage(core, space, nodes).await?;
-                core.files_db.write(move |db|{db.execute("INSERT OR REPLACE INTO scan_collections(space_id,parent_id,sync_token) VALUES(?1,?2,?3)",params![space,key,token])?;Ok(())}).await?;
-            }
-            publish(core, space, None).await?;
-        }
         // Connected in the meantime. The next turn reads it.
-        FileClient::OneDrive(_) => return Ok(()),
+        FileClient::Dav(_) | FileClient::OneDrive(_) => return Ok(()),
     }
     super::cache::sweep(core, account).await?;
     Ok(())
@@ -379,7 +337,6 @@ async fn begin(core: &Core, space: i64) -> Result<()> {
     core.files_db
         .write(move |c| {
             c.execute("DELETE FROM scan_nodes WHERE space_id=?1", [space])?;
-            c.execute("DELETE FROM scan_collections WHERE space_id=?1", [space])?;
             Ok(())
         })
         .await
@@ -390,69 +347,200 @@ async fn stage(core: &Core, space: i64, nodes: Vec<FileNode>) -> Result<()> {
 async fn publish(core: &Core, space: i64, state: Option<String>) -> Result<()> {
     core.files_db.write(move |c|{
         let tx=c.transaction()?;
-        tx.execute("DELETE FROM nodes WHERE space_id=?1",[space])?;
-        tx.execute("INSERT INTO nodes(space_id,remote_id,parent_id,name,media_type,node_json) SELECT space_id,remote_id,json_extract(node_json,'$.parentId'),json_extract(node_json,'$.name'),json_extract(node_json,'$.type'),node_json FROM scan_nodes WHERE space_id=?1",[space])?;
+        tx.execute("DELETE FROM nodes WHERE space_id=?1 AND remote_id NOT IN (SELECT remote_id FROM scan_nodes WHERE space_id=?1)",[space])?;
+        tx.execute("INSERT INTO nodes(space_id,remote_id,parent_id,name,media_type,node_json) SELECT space_id,remote_id,json_extract(node_json,'$.parentId'),json_extract(node_json,'$.name'),json_extract(node_json,'$.type'),node_json FROM scan_nodes WHERE space_id=?1 ON CONFLICT(space_id,remote_id) DO UPDATE SET parent_id=excluded.parent_id,name=excluded.name,media_type=excluded.media_type,node_json=excluded.node_json WHERE (parent_id,name,media_type,node_json) IS NOT (excluded.parent_id,excluded.name,excluded.media_type,excluded.node_json)",[space])?;
         tx.execute("DELETE FROM content_cache WHERE space_id=?1 AND remote_id NOT IN (SELECT remote_id FROM nodes WHERE space_id=?1)",[space])?;
         tx.execute("UPDATE spaces SET state=?2,last_synced_at=?3 WHERE id=?1",params![space,state,chrono::Utc::now().timestamp_millis()])?;
         tx.execute("DELETE FROM collections WHERE space_id=?1",[space])?;
-        tx.execute("INSERT INTO collections(space_id,parent_id,sync_token,complete,synced_at) SELECT space_id,parent_id,sync_token,1,?2 FROM scan_collections WHERE space_id=?1",params![space,chrono::Utc::now().timestamp_millis()])?;
         tx.execute("DELETE FROM scan_nodes WHERE space_id=?1",[space])?;
-        tx.execute("DELETE FROM scan_collections WHERE space_id=?1",[space])?;
         tx.commit()?;Ok(())
     }).await
+}
+
+/// Whether the server of a storage says when something changed there.
+fn tells_of_changes(settings: &ConnectionSettings) -> bool {
+    !settings.webdav && !settings.onedrive
+}
+
+/// Says when a JMAP storage changed, for as long as it is connected.
+async fn watch(core: Core, id: i64, wake: tokio::sync::mpsc::Sender<i64>) {
+    let mut returned = core.pace.network_returned();
+    loop {
+        let watch = async {
+            let settings = core.file_connection_settings(id).await?;
+            if !tells_of_changes(&settings) {
+                return Err(super::err("This storage is asked for its changes."));
+            }
+            let FileClient::Jmap(client) = core.connect_files(id, &settings).await? else {
+                return Err(super::err("This storage is asked for its changes."));
+            };
+            client.wait_for_change().await
+        };
+        // The connection may be dead once the network came back.
+        let result = tokio::select! {
+            result = watch => result,
+            () = returned.wait() => continue,
+        };
+        if result.is_ok() {
+            if wake.send(id).await.is_err() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        } else {
+            tokio::select! {
+                () = tokio::time::sleep(MINUTE) => {}
+                () = returned.wait() => {}
+            }
+        }
+    }
+}
+
+/// A storage that the worker checks.
+pub(super) enum Checked {
+    WebDav(Box<DavCheck>),
+    /// Any other, in one go, with when it was last.
+    Whole(Option<Instant>),
+}
+
+impl Checked {
+    fn new(settings: &ConnectionSettings) -> Self {
+        match settings.webdav {
+            true => Self::WebDav(Box::default()),
+            false => Self::Whole(None),
+        }
+    }
+
+    fn due(&self, core: &Core, id: i64) -> Instant {
+        let looked_at = core.file_attention.looked_at(id);
+        match self {
+            Self::WebDav(check) => check.due(looked_at, core.metered.is_metered()),
+            Self::Whole(None) => Instant::now(),
+            Self::Whole(Some(last)) if looked_at => *last + MINUTE,
+            Self::Whole(Some(last)) => *last + QUARTER_HOUR,
+        }
+    }
+
+    /// Its address or its sign-in is new, so it is asked at once.
+    fn connected_anew(&mut self) {
+        match self {
+            Self::WebDav(check) => check.connected_anew(),
+            Self::Whole(last) => *last = None,
+        }
+    }
+
+    async fn check(&mut self, core: &Core, id: i64) -> Result<()> {
+        match self {
+            Self::WebDav(check) => check.check(core, id).await,
+            Self::Whole(last) => {
+                *last = Some(Instant::now());
+                account(core, id).await
+            }
+        }
+    }
+}
+
+/// The storages that are connected, with the account of each.
+async fn connections(core: &Core) -> Result<Vec<(i64, ConnectionSettings)>> {
+    core.files_db
+        .read(|c| {
+            let mut q = c.prepare("SELECT account_id,settings_json FROM connections")?;
+            let rows = q.query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?;
+            let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+            let settings = |json: &str| serde_json::from_str(json).unwrap_or_default();
+            Ok(rows
+                .into_iter()
+                .map(|(id, json)| (id, settings(&json)))
+                .collect())
+        })
+        .await
 }
 
 /// One cancellable worker for all configured file accounts. The host owns its
 /// task handle so profile replacement cannot keep the old profile alive.
 pub async fn run(core: Core) {
-    let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let (wake, mut events) = tokio::sync::mpsc::channel::<i64>(16);
-    let mut watches = tokio::task::JoinSet::new();
-    let mut handles = std::collections::HashMap::<i64, tokio::task::AbortHandle>::new();
+    let mut watches = JoinSet::new();
+    let mut handles = HashMap::<i64, AbortHandle>::new();
+    // Those that the worker before this one checked.
+    let mut storages = core.file_attention.storages.lock().await;
+    storages.retain(|_, storage| matches!(storage, Checked::WebDav(_)));
     let mut writes = core.files_db.writes();
     let mut returned = core.pace.network_returned();
     // Without a storage there is nothing to check until one is connected.
     let mut connected = true;
+    let mut next = Instant::now();
     loop {
         tokio::select! {
-            Ok(())=writes.changed(),if !connected=>{connected=true;interval.reset_immediately();}
-            // The network came back: every account's files are checked now.
-            () = returned.wait(), if connected => interval.reset_immediately(),
-            _=interval.tick(),if connected=>{
-                writes.mark_unchanged();
-                let accounts=core.files_db.read(|c|{let mut q=c.prepare("SELECT account_id FROM connections")?;Ok(q.query_map([],|r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?)}).await;
-                if let Ok(accounts)=accounts {
-                    connected = !accounts.is_empty();
-                    handles.retain(|id,handle|{if !accounts.contains(id){handle.abort();false}else{true}});
-                    for id in accounts {
-                        handles.entry(id).or_insert_with(||{
-                            let core=core.clone();let wake=wake.clone();
-                            watches.spawn(async move {
-                                let mut returned=core.pace.network_returned();
-                                loop {
-                                    let watch=async {
-                                        let settings=core.file_connection_settings(id).await?;
-                                        if settings.onedrive {return Err(super::err("OneDrive is asked for its changes."));}
-                                        let FileClient::Jmap(client)=core.connect_files(id,&settings).await? else {return Err(super::err("WebDAV uses collection polling."));};
-                                        client.wait_for_change().await
-                                    };
-                                    // The connection may be dead once the network came back.
-                                    let result=tokio::select! {result=watch=>result,()=returned.wait()=>continue};
-                                    if result.is_ok(){if wake.send(id).await.is_err(){return;}tokio::time::sleep(std::time::Duration::from_secs(1)).await;}
-                                    else {tokio::select! {()=tokio::time::sleep(std::time::Duration::from_secs(60))=>{},()=returned.wait()=>{}}}
-                                }
-                            })
-                        });
-                        if let Err(error)=account(&core,id).await {tracing::debug!(account_id=id,%error,"file synchronization deferred");}
+            Ok(()) = writes.changed(), if !connected => {}
+            () = core.file_attention.called() => {}
+            // The network came back.
+            () = returned.wait(), if connected => {
+                for (id, storage) in storages.iter_mut() {
+                    match storage {
+                        Checked::WebDav(check) => check.network_returned(
+                            core.file_attention.looked_at(*id),
+                            core.metered.is_metered(),
+                        ),
+                        Checked::Whole(last) => *last = None,
                     }
-                    while watches.try_join_next().is_some() {}
                 }
-            },
-            Some(id)=events.recv()=>{
-                if handles.contains_key(&id)&& let Err(error)=account(&core,id).await {tracing::debug!(account_id=id,%error,"file push reconciliation deferred");}
+            }
+            () = tokio::time::sleep_until(next), if connected => {}
+            Some(id) = events.recv() => {
+                if handles.contains_key(&id)
+                    && let Err(error) = account(&core, id).await
+                {
+                    tracing::debug!(account_id = id, %error, "file push reconciliation deferred");
+                }
+                continue;
             }
         }
+        writes.mark_unchanged();
+        let Ok(accounts) = connections(&core).await else {
+            next = Instant::now() + MINUTE;
+            continue;
+        };
+        connected = !accounts.is_empty();
+        let settings_of = |id: &i64| {
+            let settings = accounts.iter().find(|(account, _)| account == id);
+            settings.map(|(_, settings)| settings)
+        };
+        handles.retain(|id, handle| {
+            let waits = settings_of(id).is_some_and(tells_of_changes);
+            if !waits {
+                handle.abort();
+            }
+            waits
+        });
+        storages.retain(|id, storage| {
+            let webdav = matches!(storage, Checked::WebDav(_));
+            settings_of(id).is_some_and(|settings| settings.webdav == webdav)
+        });
+        for (id, settings) in &accounts {
+            let id = *id;
+            if tells_of_changes(settings) {
+                handles
+                    .entry(id)
+                    .or_insert_with(|| watches.spawn(watch(core.clone(), id, wake.clone())));
+            }
+            let storage = storages.entry(id).or_insert_with(|| Checked::new(settings));
+            if core.file_attention.take_connected_anew(id) {
+                storage.connected_anew();
+            }
+            if core.file_attention.take_everything(id)
+                && let Checked::WebDav(check) = storage
+            {
+                (check.everything, check.soon) = (true, true);
+            }
+            if storage.due(&core, id) <= Instant::now()
+                && let Err(error) = storage.check(&core, id).await
+            {
+                tracing::debug!(account_id = id, %error, "file synchronization deferred");
+            }
+        }
+        let due = storages.iter().map(|(id, storage)| storage.due(&core, *id));
+        next = due.min().unwrap_or_else(Instant::now);
+        while watches.try_join_next().is_some() {}
     }
 }
 

@@ -1,0 +1,26 @@
+diff --git a/crates/i-slint-backend-winit/lib.rs b/crates/i-slint-backend-winit/lib.rs
+index 3931824833..19dbeae773 100644
+--- a/crates/i-slint-backend-winit/lib.rs
++++ b/crates/i-slint-backend-winit/lib.rs
+@@ -280,6 +280,10 @@ pub trait CustomApplicationHandler {
+     }
+ 
+     /// Re-implement to intercept the [`ApplicationHandler::device_event()`](winit::application::ApplicationHandler::device_event()) event.
++    ///
++    /// On Windows and X11 the backend turns raw mouse and keyboard reports off. To
++    /// get them, call [`ActiveEventLoop::listen_device_events()`] in
++    /// [`Self::resumed()`].
+     fn device_event(
+         &mut self,
+         event_loop: &ActiveEventLoop,
+@@ -554,6 +558,10 @@ impl SharedBackendData {
+         let event_loop =
+             builder.build().map_err(|e| format!("Error initializing winit event loop: {e}"))?;
+ 
++        // Nothing in Slint reads raw mouse and keyboard reports, and each one wakes
++        // the application, on X11 also while another application is in use.
++        event_loop.listen_device_events(winit::event_loop::DeviceEvents::Never);
++
+         #[cfg(target_os = "macos")]
+         Self::disable_macos_automatic_shortcut_localization();
+ 

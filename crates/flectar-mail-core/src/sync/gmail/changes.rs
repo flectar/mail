@@ -172,14 +172,19 @@ fn label_change(
             Labels::from([(label, action.kind == "add_label")])
         }
         "move" => {
-            let to = action.payload["targetFolderId"]
-                .as_i64()
-                .ok_or_else(|| CoreError::Other("move omitted targetFolderId".into()))?;
-            let role = conn
-                .prepare_cached("SELECT role FROM folders WHERE id = ?1")?
-                .query_row(params![to], |row| row.get::<_, Option<String>>(0))
-                .optional()?
-                .flatten();
+            let to = conn
+                .prepare_cached("SELECT id, role FROM folders WHERE id = ?1")?
+                .query_row(params![action.payload["targetFolderId"].as_i64()], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?))
+                })
+                .optional()?;
+            // Its label was deleted. To take only the old one off would archive
+            // the mail, unless it was moved on since.
+            if to.is_none() && !repo::actions::is_moved_on(conn, action)? {
+                return Err(CoreError::NotFound(repo::actions::FOLDER_GONE.into()));
+            }
+            let (to, role) = to.unzip();
+            let role = role.flatten();
             let role = role.as_deref();
             let mut labels = match role {
                 Some(roles::ARCHIVE) => on_and_off(&[], &["INBOX"]),
@@ -187,7 +192,10 @@ fn label_change(
                 Some(roles::SPAM) => on_and_off(&["SPAM"], &["INBOX"]),
                 Some(roles::TRASH) => into_trash(from),
                 _ => {
-                    let to = label_of_folder(conn, account_id, to)?;
+                    let to = match to {
+                        Some(to) => label_of_folder(conn, account_id, to)?,
+                        None => None,
+                    };
                     let mut labels = on_and_off(to.as_deref().as_slice(), from.as_slice());
                     // Google's labels guide says that a client can't apply
                     // these, and Gmail refuses the whole request that tries.

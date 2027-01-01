@@ -111,6 +111,14 @@ export component SettingsCard inherits CardSurface {
     }
 }
 
+// The room a row leaves by itself between its sides and its texts or control
+// on a desktop. On a phone every look's select rows leave 8px, and switch
+// rows 16px before their texts and 8px after the switch.
+export global SettingsRowRoom {
+    out property <length> start: SettingsMetrics.flush-rows ? 0px : 2 * StyleMetrics.layout-padding;
+    out property <length> end: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
+}
+
 // Shared preference row for boolean appearance and behavior settings. Keeping
 // the label, description, touch target, and spacing here prevents individual
 // settings cards from slowly drifting apart.
@@ -869,9 +877,8 @@ export component SettingsTextRow inherits Rectangle {
     }
 
     changed value => {
-        if !desktop-field.has-focus && !compact-field.has-focus {
-            desktop-field.text = root.value;
-            compact-field.text = root.value;
+        if !field.has-focus {
+            field.text = root.value;
         }
     }
 
@@ -906,18 +913,9 @@ export component SettingsTextRow inherits Rectangle {
                 wrap: word-wrap;
             }
         }
-        desktop-field := LineEdit {
+        beside := Rectangle {
             width: 210px;
-            enabled: root.enabled;
-            text: root.value;
-            placeholder-text: root.placeholder;
-            input-label: root.title;
-            accepted(text) => { root.commit(text); }
-            changed has-focus => {
-                if !self.has-focus {
-                    root.commit(self.text);
-                }
-            }
+            height: LayoutMetrics.medium-control-height;
         }
     }
 
@@ -940,17 +938,26 @@ export component SettingsTextRow inherits Rectangle {
             font-size: TypeScale.caption;
             wrap: word-wrap;
         }
-        compact-field := LineEdit {
+        under := Rectangle {
             horizontal-stretch: 1;
-            enabled: root.enabled;
-            text: root.value;
-            placeholder-text: root.placeholder;
-            input-label: root.title;
-            accepted(text) => { root.commit(text); }
-            changed has-focus => {
-                if !self.has-focus {
-                    root.commit(self.text);
-                }
+            min-width: 80px;
+            height: LayoutMetrics.medium-control-height;
+        }
+    }
+
+    // One field for both layouts, which keeps the cursor as they change.
+    field := LineEdit {
+        x: root.compact ? under.x : beside.x;
+        y: root.compact ? under.y : beside.y;
+        width: root.compact ? under.width : beside.width;
+        enabled: root.enabled;
+        text: root.value;
+        placeholder-text: root.placeholder;
+        input-label: root.title;
+        accepted(text) => { root.commit(text); }
+        changed has-focus => {
+            if !self.has-focus {
+                root.commit(self.text);
             }
         }
     }

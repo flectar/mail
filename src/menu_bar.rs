@@ -296,10 +296,12 @@ impl Menus {
             // ---- Flectar Mail, and Help ----
             "settings" => when(free(&app), move || {
                 window_controller::activate(&app, None);
+                crate::whats_new::give_way(&app);
                 app.invoke_open_settings();
             }),
             "shortcuts" => when(free(&app), move || {
                 window_controller::activate(&app, None);
+                crate::whats_new::give_way(&app);
                 app.set_settings_tab("Shortcuts".into());
                 app.invoke_open_settings();
             }),

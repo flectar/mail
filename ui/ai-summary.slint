@@ -270,7 +270,10 @@ export component SummaryCard inherits Rectangle {
             spacing: 8px;
             alignment: start;
             if AiSummary.proposed-reply != "" : Button {
-                width: max(110px, self.content-width);
+                preferred-width: max(110px, self.content-width);
+                height: root.compact ? max(LayoutMetrics.touch-target, self.label-height + 8px) : LayoutMetrics.medium-control-height;
+                wrap-label: root.compact;
+                label-overflow: root.compact ? elide : clip;
                 text: @tr("Reply with this");
                 accessible-description: AiSummary.proposed-reply;
                 clicked => { AiSummary.reply-with(AiSummary.proposed-reply); }
@@ -281,7 +284,10 @@ export component SummaryCard inherits Rectangle {
                 }
             }
             if AiSummary.replies-state == "" || AiSummary.replies-state == "failed" : Button {
-                width: max(110px, self.content-width);
+                preferred-width: max(110px, self.content-width);
+                height: root.compact ? max(LayoutMetrics.touch-target, self.label-height + 8px) : LayoutMetrics.medium-control-height;
+                wrap-label: root.compact;
+                label-overflow: root.compact ? elide : clip;
                 text: @tr("Suggest replies");
                 clicked => { AiSummary.suggest-replies(); }
                 changed focus-visible => {

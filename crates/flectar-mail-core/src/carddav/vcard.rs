@@ -408,14 +408,9 @@ pub fn parse(input: &str) -> Result<ContactRecord> {
     if !matches!(version, Some("3.0" | "4.0")) {
         return Err(super::err("vCard has no supported VERSION"));
     }
-    let has_uid = lines.iter().any(|line| {
-        split_line(line).is_some_and(|(head, value)| {
-            head.split(';')
-                .next()
-                .is_some_and(|name| name.eq_ignore_ascii_case("UID"))
-                && !value.trim().is_empty()
-        })
-    });
+    let has_uid = lines
+        .iter()
+        .any(|line| uid_property(line).is_some_and(|(_, value)| !value.trim().is_empty()));
     // FN may be empty: RFC 6350 requires the property, not a value, and a
     // JSContact card without a name converts to an empty one (RFC 9555
     // section 3.1).
@@ -597,14 +592,19 @@ pub fn new_uid() -> String {
     )
 }
 
+/// The head and value of a UID, including one with a group or parameters.
+pub(super) fn uid_property(line: &str) -> Option<(&str, &str)> {
+    if !property_name(line)?.eq_ignore_ascii_case("UID") {
+        return None;
+    }
+    split_line(line)
+}
+
 /// The document's UID, which also names a new resource on the server. One
 /// that isn't a URI comes with VALUE=TEXT (RFC 6350 section 6.7.6).
 pub fn uid(input: &str) -> Option<String> {
     unfold(input).iter().find_map(|line| {
-        if !property_name(line)?.eq_ignore_ascii_case("UID") {
-            return None;
-        }
-        let (head, value) = split_line(line)?;
+        let (head, value) = uid_property(line)?;
         Some(unescape(decoded_value(head, value).trim())).filter(|uid| !uid.is_empty())
     })
 }

@@ -50,9 +50,15 @@ const JMAP_ACCOUNTS: &str = "(SELECT id FROM accounts WHERE mail_protocol = 'jma
 /// SQL for the accounts whose folders are labels.
 const GMAIL_ACCOUNTS: &str = "(SELECT id FROM accounts WHERE mail_protocol = 'gmail')";
 
+/// SQL for the accounts whose folders and their mail are on this device alone.
+const DEVICE_ACCOUNTS: &str = "(SELECT id FROM accounts WHERE mail_protocol IN ('pop3', 'local'))";
+
 /// What an Undo doesn't find when its message isn't where the change had put
 /// it any more.
 pub const MOVED_ON: &str = "the message to move back";
+
+/// What a move doesn't find when the folder it goes to was deleted.
+pub const FOLDER_GONE: &str = "the folder to move to";
 
 /// SQL for the accounts whose sends go out beside the changes to their mail,
 /// and whose server keeps a draft as a message of its own.
@@ -74,19 +80,85 @@ pub const TRASH_GREW: &str =
 /// message left Trash here before Trash was emptied. Only moves `mv` that
 /// meet the SQL condition `moves` count.
 ///
+/// A move out of Trash that failed while a later one of the same message
+/// waited isn't taken back here, so the message is still in Trash there until
+/// that one is settled (see [`failed_move_before`]).
+///
 /// JMAP deletes message by message, so there Empty Trash leaves such mail
 /// alone instead (see [`filed_since`]).
 fn leaving_trash_sql(account: &str, moves: &str) -> String {
     format!(
         "({account} NOT IN {JMAP_ACCOUNTS} AND (
           EXISTS (SELECT 1 FROM pending_actions mv
-                  JOIN folders f ON f.id = json_extract(mv.payload, '$.srcFolderId')
+                  JOIN pending_actions leaving ON leaving.id = mv.id
+                    OR (leaving.message_id = mv.message_id AND leaving.id < mv.id
+                        AND leaving.state = 'failed')
+                  JOIN folders f ON f.id = json_extract(leaving.payload, '$.srcFolderId')
                   WHERE mv.account_id = {account} AND {moves}
                     AND mv.kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')
+                    AND leaving.kind
+                      IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')
                     AND f.role = 'trash')
           OR EXISTS (SELECT 1 FROM mail_transfers t JOIN messages m ON m.id = t.source_message_id
                      WHERE t.source_account_id = {account} AND {COPYING_FROM_TRASH})))"
     )
+}
+
+/// Whether mail is still on its way out of the folders `tree` of an account, to
+/// another folder or another account. The server has it in there until then,
+/// and deletes it for good with the folder, though it left the folder here.
+/// Gmail only takes the label off, but the move names that label and would
+/// fail without it.
+///
+/// A move that failed while a later one of the same message waited isn't taken
+/// back here, so the server still has the mail where that move was to take it
+/// from. It counts until the later one is settled.
+///
+/// A move from one of the folders to another doesn't count, as that mail goes
+/// with them either way. Nor does one of mail that is only on this device,
+/// which is in its new folder already. A copy counts as the server makes it
+/// from the mail in the folder, and a transfer until its copy is in the other
+/// account.
+pub fn mail_is_leaving(conn: &Connection, account_id: i64, tree: &HashSet<i64>) -> Result<bool> {
+    let mut changes = conn.prepare(&format!(
+        "SELECT kind, message_id, payload FROM pending_actions
+         WHERE account_id = ?1 AND state IN ('pending', 'inflight', 'failed') AND {FILES_MAIL}
+           AND account_id NOT IN {DEVICE_ACCOUNTS}
+           AND (state != 'failed' OR (kind != 'copy' AND EXISTS (
+                 SELECT 1 FROM pending_actions later
+                 WHERE later.message_id = pending_actions.message_id
+                   AND later.id > pending_actions.id
+                   AND later.state IN ('pending', 'inflight')
+                   AND later.{FILES_MAIL} AND later.kind != 'copy')))"
+    ))?;
+    let mut changes = changes.query(params![account_id])?;
+    while let Some(change) = changes.next()? {
+        let payload = parse_json_column(&change.get::<_, String>(2)?, 2)?;
+        let [mut from, to] = move_sides(&payload);
+        // A copy names only where it goes.
+        if change.get::<_, String>(0)? == "copy"
+            && let Some(message_id) = change.get(1)?
+        {
+            let filed = super::messages::filed_in(conn, message_id)?;
+            from = filed.into_iter().map(|(id, _)| id).collect();
+        }
+        if from.iter().any(|id| tree.contains(id) && !to.contains(id)) && !to.is_subset(tree) {
+            return Ok(true);
+        }
+    }
+    let mut transfers = conn.prepare(
+        "SELECT t.source_message_id FROM mail_transfers t
+         WHERE t.source_account_id = ?1 AND t.stage IN ('fetch', 'upload')
+           AND t.source_message_id IS NOT NULL",
+    )?;
+    let mut transfers = transfers.query(params![account_id])?;
+    while let Some(transfer) = transfers.next()? {
+        let filed = super::messages::filed_in(conn, transfer.get(0)?)?;
+        if filed.iter().any(|(id, _)| tree.contains(id)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// SQL over `pending_actions` of `account` (an SQL expression): the action
@@ -841,26 +913,17 @@ pub fn get(conn: &Connection, id: i64) -> Result<Option<PendingAction>> {
 }
 
 /// End an action or put it in another state. When a move out of Trash fails
-/// for good, the Empty Trash waiting for it fails with it.
+/// for good, or the last of several in a row that began there, the Empty Trash
+/// waiting for it fails with it.
 pub fn set_state(conn: &Connection, id: i64, state: &str, error: Option<&str>) -> Result<()> {
     if state == "failed" {
-        // Asked in two steps, as the calendar store has no folders.
-        let moved: Option<(i64, Option<i64>)> = conn
-            .query_row(
-                "SELECT account_id, json_extract(payload, '$.srcFolderId') FROM pending_actions
-                 WHERE id = ?1
-                   AND kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')",
-                params![id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        if let Some((account_id, Some(source))) = moved
-            && super::folders::get(conn, source)?
-                .is_some_and(|folder| folder.role.as_deref() == Some(crate::models::roles::TRASH))
-            && super::accounts::protocol(conn, account_id)?
-                != Some(crate::models::MailProtocol::Jmap)
+        // Asked by kind first, as the calendar store has no folders.
+        if let Some(moved) = get(conn, id)?
+            && files_mail(&moved.kind)
+            && moved.kind != "copy"
+            && began_in_trash(conn, &moved)?
         {
-            fail_empty_trash(conn, account_id, error)?;
+            fail_empty_trash(conn, moved.account_id, error)?;
         }
     }
     conn.execute(
@@ -911,27 +974,100 @@ pub fn end_empty_trash_for_arrival(
     Ok(ids)
 }
 
-/// The folder `folder_id` is gone from the server, and the moves into it that
-/// wait are about to be cancelled. Mail they were to take out of Trash is still
-/// there on the server, so an Empty Trash that waited for them ends too.
-pub fn end_empty_trash_for_lost_folder(conn: &Connection, folder_id: i64) -> Result<()> {
-    let account_id: Option<i64> = conn
-        .query_row(
-            "SELECT pa.account_id FROM pending_actions pa
-             JOIN messages m ON m.id = pa.message_id
-             JOIN folders f ON f.id = json_extract(pa.payload, '$.srcFolderId')
-             WHERE m.folder_id = ?1 AND pa.state IN ('pending', 'inflight')
+/// The messages that waiting moves are to put into the folder `folder_id`.
+pub fn messages_moving_into(conn: &Connection, folder_id: i64) -> Result<Vec<i64>> {
+    Ok(conn
+        .prepare(
+            "SELECT DISTINCT pa.message_id FROM pending_actions pa
+             JOIN folders f ON f.id = ?1 AND f.account_id = pa.account_id
+             WHERE pa.message_id IS NOT NULL AND pa.state IN ('pending', 'inflight')
                AND pa.kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')
-               AND f.role = 'trash'
-             LIMIT 1",
-            params![folder_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if let Some(account_id) = account_id {
-        end_empty_trash_for_arrival(conn, account_id, None)?;
-    }
+               AND json_extract(pa.payload, '$.targetFolderId') = ?1",
+        )?
+        .query_map(params![folder_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Cancel what waits to file `message_id`, up to the move `last`, as the
+/// folder that one names is no longer on the server.
+pub fn cancel_for_lost_folder(conn: &Connection, message_id: i64, last: i64) -> Result<()> {
+    conn.execute(
+        &format!(
+            "UPDATE pending_actions SET state = 'cancelled', finished_at = ?3,
+               last_error = 'the folder is no longer on the server'
+             WHERE message_id = ?1 AND id <= ?2 AND state IN ('pending', 'inflight')
+               AND {FILES_MAIL}"
+        ),
+        params![message_id, last, now_ms()],
+    )?;
     Ok(())
+}
+
+/// The folder `gone` was deleted, so the moves that wait to put mail there end
+/// as soon as they can. They forget the folder, as a new one can get its id.
+pub fn forget_target(conn: &Connection, gone: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions
+         SET payload = json_remove(payload, '$.targetFolderId'), not_before = NULL
+         WHERE state IN ('pending', 'inflight')
+           AND kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')
+           AND json_extract(payload, '$.targetFolderId') = ?1",
+        params![gone],
+    )?;
+    Ok(())
+}
+
+/// Whether another move waits to take the message of `moved` on to a folder
+/// that is there.
+pub fn is_moved_on(conn: &Connection, moved: &PendingAction) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS(
+               SELECT 1 FROM pending_actions pa
+               JOIN folders f ON f.id = json_extract(pa.payload, '$.targetFolderId')
+               WHERE pa.message_id = ?1 AND pa.id > ?2 AND pa.state IN ('pending', 'inflight')
+                 AND pa.kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move'))",
+        )?
+        .query_row(params![moved.message_id, moved.id], |row| row.get(0))?)
+}
+
+/// Have the waiting move `id` take its message from `folder_id`, where it is
+/// `uid` if that is known.
+pub fn take_from(conn: &Connection, id: i64, folder_id: i64, uid: Option<i64>) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions
+         SET payload = json_set(payload, '$.srcFolderId', ?2, '$.srcUid', ?3) WHERE id = ?1",
+        params![id, folder_id, uid],
+    )?;
+    Ok(())
+}
+
+/// Whether `moved` takes its message out of Trash, or the first of the moves
+/// before it does that failed while the next one waited. Empty Trash leaves
+/// such mail alone on JMAP.
+pub fn began_in_trash(conn: &Connection, moved: &PendingAction) -> Result<bool> {
+    if super::accounts::protocol(conn, moved.account_id)? == Some(crate::models::MailProtocol::Jmap)
+    {
+        return Ok(false);
+    }
+    let mut later = moved.id;
+    let mut source = moved.payload["srcFolderId"].as_i64();
+    while let Some(folder_id) = source {
+        if super::folders::get(conn, folder_id)?
+            .is_some_and(|folder| folder.role.as_deref() == Some(crate::models::roles::TRASH))
+        {
+            return Ok(true);
+        }
+        let before = match moved.message_id {
+            Some(message_id) => failed_move_before(conn, message_id, later, folder_id)?,
+            None => None,
+        };
+        source = before.and_then(|(earlier, payload)| {
+            later = earlier;
+            payload["srcFolderId"].as_i64()
+        });
+    }
+    Ok(false)
 }
 
 /// The account in whose Trash the waiting action `id` puts mail, if it does.
@@ -2219,6 +2355,38 @@ pub fn next_move_source(
         .map(|folder_id| (folder_id, payload["srcUid"].as_i64())))
 }
 
+/// The move that was to bring `message_id` into `folder_id` for the move
+/// `later` to take it on from there, if it failed while that one waited: its
+/// id and payload. It wasn't taken back then, so the mail is still where it
+/// was to take it from.
+pub fn failed_move_before(
+    conn: &Connection,
+    message_id: i64,
+    later: i64,
+    folder_id: i64,
+) -> Result<Option<(i64, serde_json::Value)>> {
+    let earlier = conn
+        .query_row(
+            "SELECT earlier.id, earlier.payload,
+                    earlier.state = 'failed' AND earlier.finished_at >= later.created_at
+             FROM pending_actions earlier JOIN pending_actions later ON later.id = ?2
+             WHERE earlier.message_id = ?1 AND earlier.id < ?2 AND earlier.state != 'cancelled'
+               AND earlier.kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')
+             ORDER BY earlier.id DESC LIMIT 1",
+            params![message_id, later],
+            |row| {
+                let payload: serde_json::Value = parse_json_column(&row.get::<_, String>(1)?, 1)?;
+                Ok((row.get(0)?, payload, row.get::<_, bool>(2)?))
+            },
+        )
+        .optional()?;
+    Ok(earlier
+        .filter(|(_, payload, failed)| {
+            *failed && payload["targetFolderId"].as_i64() == Some(folder_id)
+        })
+        .map(|(id, payload, _)| (id, payload)))
+}
+
 /// Note that the server put the message of the move `done` into the folder
 /// `folder_id`, as `uid` there if it is known. The next move of the message
 /// takes it from there, if one waits, such as one that Undo queued meanwhile,
@@ -2256,11 +2424,7 @@ pub fn note_moved(
     if waits == 0 {
         // A search on the server can have listed it by that UID already. The
         // next sync tells whether the two are the same.
-        let listed = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM messages WHERE folder_id = ?1 AND uid = ?2 AND id <> ?3)",
-            params![folder_id, uid, message_id],
-            |row| row.get::<_, bool>(0),
-        )?;
+        let listed = super::messages::uid_is_anothers(conn, message_id, folder_id, uid)?;
         let uid = uid.filter(|_| !listed);
         super::messages::set_uid_and_folder(conn, message_id, folder_id, uid)?;
     }
@@ -2308,13 +2472,14 @@ pub fn note_source_uid(
 }
 
 /// Forget the UIDs that mail had in the folder `folder_id` when it was moved
-/// out of there, for the moves that wait. They name other mail there now, so
-/// each finds its message by Message-ID, and one that is taken back leaves
+/// out of there, for the moves that wait, and those that failed, as the mail
+/// may yet go back to where one took it from. They name other mail there now,
+/// so each finds its message by Message-ID, and one that is taken back leaves
 /// that to the next sync.
 pub fn forget_source_uids(conn: &Connection, account_id: i64, folder_id: i64) -> Result<()> {
     conn.execute(
         "UPDATE pending_actions SET payload = json_remove(payload, '$.srcUid')
-         WHERE account_id = ?1 AND state IN ('pending', 'inflight')
+         WHERE account_id = ?1 AND state IN ('pending', 'inflight', 'failed')
            AND kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')
            AND json_extract(payload, '$.srcFolderId') = ?2",
         params![account_id, folder_id],
@@ -3495,6 +3660,129 @@ mod tests {
         assert!(!busy());
     }
 
+    /// Mail is leaving a folder tree from the time it is moved, copied or sent
+    /// to another account until that is done or has failed.
+    #[test]
+    fn mail_leaves_a_folder_until_its_move_is_settled() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute_batch(
+            "INSERT INTO folders (id, account_id, path)
+               VALUES (2, 1, 'Trips'), (3, 1, 'Trips/2026'), (4, 1, 'Projects');",
+        )
+        .unwrap();
+        let (_, plans) = testutil::seed_message(&conn, "alice@test.dev", "Plans", false);
+        conn.execute("UPDATE messages SET folder_id = 3 WHERE id = ?1", [plans])
+            .unwrap();
+        let leaving = || mail_is_leaving(&conn, 1, &HashSet::from([2, 3])).unwrap();
+        let queue = |kind: &str, payload: serde_json::Value| {
+            enqueue(&conn, 1, kind, Some(plans), None, &payload, None).unwrap()
+        };
+        let sides =
+            |from: i64, to: i64| serde_json::json!({ "srcFolderId": from, "targetFolderId": to });
+        assert!(!leaving());
+        // Into the tree, within it, elsewhere, or no move at all.
+        for (kind, from, to) in [
+            ("move", 1, 3),
+            ("move", 2, 3),
+            ("archive", 1, 4),
+            ("mark_read", 3, 4),
+        ] {
+            let id = queue(kind, sides(from, to));
+            assert!(!leaving(), "{kind} from {from} to {to}");
+            set_state(&conn, id, "done", None).unwrap();
+        }
+        for kind in ["archive", "unarchive", "trash", "spam", "not_spam", "move"] {
+            for ended in ["done", "failed", "cancelled"] {
+                let id = queue(kind, sides(3, 4));
+                assert!(leaving(), "{kind}");
+                bump_attempt(&conn, id, now_ms() + 60_000, "busy").unwrap();
+                assert!(leaving(), "{kind} waiting");
+                set_state(&conn, id, "inflight", None).unwrap();
+                assert!(leaving(), "{kind} in flight");
+                assert!(!mail_is_leaving(&conn, 1, &HashSet::from([2])).unwrap());
+                assert!(!mail_is_leaving(&conn, 2, &HashSet::from([3])).unwrap());
+                set_state(&conn, id, ended, None).unwrap();
+                assert!(!leaving(), "{kind} {ended}");
+                set_state(&conn, id, "done", None).unwrap();
+            }
+        }
+
+        // JMAP names every mailbox of the message. One it stays in, it
+        // doesn't leave.
+        let in_both = serde_json::json!({ "srcFolderIds": [1, 3], "targetFolderIds": [3, 4] });
+        let id = queue("archive", in_both);
+        assert!(!leaving());
+        set_state(&conn, id, "done", None).unwrap();
+        let out = serde_json::json!({ "srcFolderIds": [1, 3], "targetFolderIds": [1, 4] });
+        let id = queue("move", out);
+        assert!(leaving());
+        set_state(&conn, id, "done", None).unwrap();
+        let copied = queue("copy", serde_json::json!({ "targetFolderId": 4 }));
+        assert!(leaving());
+        set_state(&conn, copied, "done", None).unwrap();
+
+        // One that failed is not taken back while a later one waits.
+        for ended in ["done", "failed", "cancelled"] {
+            let first = queue("move", sides(3, 4));
+            let copied = queue("copy", serde_json::json!({ "targetFolderId": 1 }));
+            conn.execute("UPDATE messages SET folder_id = 4 WHERE id = ?1", [plans])
+                .unwrap();
+            let second = queue("move", sides(4, 1));
+            set_state(&conn, first, "failed", Some("refused")).unwrap();
+            assert!(leaving());
+            set_state(&conn, second, "inflight", None).unwrap();
+            assert!(leaving());
+            set_state(&conn, second, ended, None).unwrap();
+            assert!(!leaving(), "{ended}");
+            set_state(&conn, copied, "done", None).unwrap();
+            conn.execute("UPDATE messages SET folder_id = 3 WHERE id = ?1", [plans])
+                .unwrap();
+        }
+
+        for is_move in [true, false] {
+            let transfer = super::super::transfers::NewTransfer {
+                source_message_id: plans,
+                source_account_id: 1,
+                target_folder_id: 4,
+                is_move,
+                rfc_message_id: None,
+                seen: false,
+                flagged: false,
+                received_at: None,
+            };
+            let id = super::super::transfers::insert(&conn, &transfer, 0)
+                .unwrap()
+                .unwrap();
+            for (stage, waits) in [("fetch", true), ("upload", true), ("remove", false)] {
+                conn.execute("UPDATE mail_transfers SET stage = ?1", [stage])
+                    .unwrap();
+                assert_eq!(leaving(), waits, "{stage}");
+            }
+            super::super::transfers::finish(&conn, id).unwrap();
+        }
+        assert!(!leaving());
+
+        // Mail that is only on this device is in its new folder already.
+        queue("move", sides(3, 4));
+        for (protocol, provider, auth, ews_url, waits) in [
+            ("imap", "generic", "password", "", true),
+            ("jmap", "generic", "password", "", true),
+            ("gmail", "gmail", "oauth2", "", true),
+            ("exchange", "generic", "password", "https://ews.test", true),
+            ("graph", "microsoft", "oauth2", "", true),
+            ("pop3", "generic", "password", "", false),
+        ] {
+            conn.execute(
+                "UPDATE accounts SET mail_protocol = ?1, provider = ?2, auth_kind = ?3,
+                        ews_url = ?4",
+                [protocol, provider, auth, ews_url],
+            )
+            .unwrap();
+            assert_eq!(leaving(), waits, "{protocol}");
+        }
+    }
+
     /// Empty Trash waits for each kind of move out of Trash until it is
     /// settled, and the queries that wake its worker say the same (#1336).
     #[test]
@@ -3661,6 +3949,34 @@ mod tests {
         assert_eq!([state(moved), state(empty)], ["pending", "pending"]);
         listed(&["Trash"]);
         assert_eq!([state(moved), state(empty)], ["cancelled", "failed"]);
+    }
+
+    /// So it does when the first move out of Trash failed, and the folder of
+    /// the one after it is gone.
+    #[test]
+    fn empty_trash_ends_when_the_folder_of_a_later_move_is_gone() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute_batch(
+            "INSERT INTO folders (id, account_id, path, role)
+               VALUES (2, 1, 'Trash', 'trash'), (3, 1, 'Projects', NULL), (4, 1, 'Notes', NULL);",
+        )
+        .unwrap();
+        let (_, message) = testutil::seed_message(&conn, "a@test.dev", "plans", false);
+        let [first, _] = [(2, 3), (3, 4)].map(|(from, to)| {
+            let payload = serde_json::json!({ "srcFolderId": from, "targetFolderId": to });
+            enqueue(&conn, 1, "move", Some(message), None, &payload, None).unwrap()
+        });
+        conn.execute("UPDATE messages SET folder_id = 4 WHERE id = ?1", [message])
+            .unwrap();
+        set_state(&conn, first, "failed", Some("refused")).unwrap();
+        let empty = enqueue_empty_trash(&conn, 1, 2).unwrap();
+        assert!(!try_claim(&conn, empty).unwrap());
+        let listed = ["Trash", "Projects"].map(str::to_owned).into();
+        crate::db::repo::folders::mark_missing_on_server(&conn, 1, &listed).unwrap();
+        assert_eq!(get(&conn, empty).unwrap().unwrap().state, "failed");
+        let row = crate::db::repo::messages::get_row(&conn, message).unwrap();
+        assert_eq!(row.unwrap().folder_id, Some(2));
     }
 
     #[test]

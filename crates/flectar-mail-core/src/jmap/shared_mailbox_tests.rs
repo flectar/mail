@@ -9,12 +9,10 @@ use crate::models::ContactSync;
 /// What one of the server's types holds, which a test may change.
 type Kept<T> = Arc<std::sync::Mutex<T>>;
 
-/// The account of [`fixture`], as a mailbox shared with `owner@test.dev`, the
-/// account 2, which signs in for both.
-async fn mailbox_fixture() -> (tempfile::TempDir, SyncCtx, AccountConfig) {
-    let (dir, ctx, _) = fixture().await;
-    let config = ctx
-        .db
+/// [`fixture`], with the account 2, `owner@test.dev`, beside its own.
+pub(super) async fn two_accounts() -> (tempfile::TempDir, SyncCtx, AccountConfig) {
+    let (dir, ctx, config) = fixture().await;
+    ctx.db
         .write(|conn| {
             conn.execute(
                 "INSERT INTO accounts (id, email, provider, auth_kind, username, incoming_host,
@@ -26,6 +24,20 @@ async fn mailbox_fixture() -> (tempfile::TempDir, SyncCtx, AccountConfig) {
                  FROM accounts WHERE id = 1",
                 [],
             )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    (dir, ctx, config)
+}
+
+/// The account of [`fixture`], as a mailbox shared with `owner@test.dev`, the
+/// account 2, which signs in for both.
+pub(super) async fn mailbox_fixture() -> (tempfile::TempDir, SyncCtx, AccountConfig) {
+    let (dir, ctx, _) = two_accounts().await;
+    let config = ctx
+        .db
+        .write(|conn| {
             crate::db::testutil::share_account(conn, 1);
             Ok(repo::accounts::get_config(conn, 1)?.unwrap())
         })
@@ -51,7 +63,7 @@ fn sharing_server() -> (MockJmap, Kept<MockCalendars>, Kept<MockContacts>) {
 }
 
 /// Another connection to the mock's server, to `account` in its Session.
-async fn opened(mock: &Mock, account: client::SessionAccount<'_>) -> ConnectedClient {
+pub(super) async fn opened(mock: &Mock, account: client::SessionAccount<'_>) -> ConnectedClient {
     client::connect_as(
         crate::net::proxy::Owner::App,
         "reader@mail.example",
@@ -312,7 +324,7 @@ async fn calendars_and_contacts_leave_when_they_are_no_longer_shared() {
     let gone = calendars::sync(
         &ctx.calendar_db,
         &ctx.bus,
-        &mock.connected,
+        &mock.place(),
         connection,
         &[],
         "me@test.dev",
@@ -391,7 +403,7 @@ async fn a_server_in_trouble_takes_nothing_away() {
     let failed = calendars::sync(
         &ctx.calendar_db,
         &ctx.bus,
-        &mock.connected,
+        &mock.place(),
         connection,
         &[],
         "me@test.dev",
@@ -511,7 +523,7 @@ async fn what_no_one_would_hear_of_stays_refused_in_a_shared_mailbox() {
         let answered = calendars::answer(
             &ctx.calendar_db,
             &ctx.bus,
-            &mock.connected,
+            &mock.place(),
             connection,
             &row,
             &answer,
@@ -535,7 +547,7 @@ async fn what_no_one_would_hear_of_stays_refused_in_a_shared_mailbox() {
         let changed = calendars::change_occurrence(
             &ctx.calendar_db,
             &ctx.bus,
-            &mock.connected,
+            &mock.place(),
             connection,
             &row,
             &renamed,
@@ -563,7 +575,7 @@ async fn what_no_one_would_hear_of_stays_refused_in_a_shared_mailbox() {
             calendars::answer(
                 &ctx.calendar_db,
                 &ctx.bus,
-                &mock.connected,
+                &mock.place(),
                 connection,
                 &row,
                 &answer,
@@ -744,7 +756,7 @@ async fn a_shared_account_schedules_for_whoever_owns_it() {
         ]);
         server.owner = owner;
         let mock = server.start().await;
-        let scheduling = calendars::scheduling(&mock.connected).await.unwrap();
+        let scheduling = calendars::scheduling(&mock.place()).await.unwrap();
         let known = matches!(
             owner,
             Some(Owner::Principal(address) | Owner::Session(address)) if address == team

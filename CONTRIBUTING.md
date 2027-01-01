@@ -71,7 +71,7 @@ ports.
 ## Contribution licensing
 
 Contributions are licensed under the same license that applies to the files
-being changed, usually `AGPL-3.0-only`. By submitting a contribution to files
+they add or change, usually `AGPL-3.0-only`. By submitting a contribution to files
 under the AGPL, you give it the two
 [additional permissions](LICENSING.md#additional-permissions) in
 `LICENSING.md`, which let the iPhone and iPad app be offered through Apple's App
@@ -79,6 +79,12 @@ Store and TestFlight. Contributors retain copyright and must have the right to
 submit their work under those terms. If an employer or
 another organization owns your work, obtain its authorization before
 contributing.
+
+You confirm this once, for this and all your later contributions. When you open
+your first pull request here, or mark its draft ready for review, a box with these
+terms is added to the end of its description. Tick it, and your later pull requests
+aren't asked again. If something about it doesn't work for you, say so in a comment
+and we'll look at it together.
 
 ## Pull requests
 
