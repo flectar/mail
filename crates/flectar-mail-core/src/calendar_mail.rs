@@ -325,6 +325,8 @@ mod tests {
             calendar_id: None,
             occurrence: Some(1_798_444_800_000),
             schedule: true,
+            absent: false,
+            mailed: false,
         };
         for (mail, json) in [
             (

@@ -11029,6 +11029,8 @@ async fn jmap_series_deleted_while_a_date_goes_up_are_deleted_for_good() {
                     calendar_id: None,
                     occurrence: Some(SECOND),
                     schedule: true,
+                    absent: false,
+                    mailed: false,
                 };
                 let row = event_row(&ctx, id).await;
                 super::super::calendars::answer(
@@ -13289,6 +13291,8 @@ async fn jmap_answers_go_up_alone_for_the_server_to_tell_the_organizer() {
         calendar_id: None,
         occurrence,
         schedule: true,
+        absent: false,
+        mailed: false,
     };
     // The 28 December one, at 9:00 in Madrid.
     let week = 1_798_444_800_000;
@@ -13385,7 +13389,7 @@ async fn jmap_answers_go_up_alone_for_the_server_to_tell_the_organizer() {
 }
 
 /// An answer to a date that the organizer took out of its series leaves the
-/// server's event as it is (#2185).
+/// server's event as it is (#2185), unless the date is back there by now.
 #[tokio::test]
 async fn jmap_answers_to_dates_taken_out_of_their_series_do_not_put_them_back() {
     let (_dir, ctx, _config) = fixture().await;
@@ -13399,9 +13403,8 @@ async fn jmap_answers_to_dates_taken_out_of_their_series_do_not_put_them_back() 
     calendar_sync(&ctx, &mock, connection).await;
     let before = calendars.lock().unwrap().events.clone();
     let id = event_id(&ctx, "Weekly sync").await;
-    let row = event_row(&ctx, id).await;
-    // The second week's, which is gone, and the third week's.
-    for (occurrence, given) in [(1_798_444_800_000, false), (1_799_049_600_000, true)] {
+    let answer = async |occurrence, absent| {
+        let row = event_row(&ctx, id).await;
         let queued = crate::caldav::task::QueuedAnswer {
             event_id: id,
             partstat: "DECLINED".into(),
@@ -13412,27 +13415,51 @@ async fn jmap_answers_to_dates_taken_out_of_their_series_do_not_put_them_back() 
             calendar_id: None,
             occurrence: Some(occurrence),
             schedule: true,
+            absent,
+            mailed: false,
         };
-        let answered = super::super::calendars::answer(
+        super::super::calendars::answer(
             &ctx.calendar_db,
             &ctx.bus,
             &mock.connected,
             connection,
             &row,
             &queued,
+        )
+        .await
+    };
+    let sets = || mock.calls("CalendarEvent/set").len();
+    let left = || calendars.lock().unwrap().events[0]["recurrenceOverrides"].clone();
+    // The second week's, which is gone, and the third week's.
+    const SECOND: i64 = 1_798_444_800_000;
+    assert!(!answer(SECOND, false).await.unwrap());
+    assert_eq!(sets(), 0);
+    assert_eq!(calendars.lock().unwrap().events, before);
+    assert!(answer(1_799_049_600_000, false).await.unwrap());
+    assert_eq!(sets(), 1);
+    assert_eq!(left()["2026-12-28T09:00:00"], json!({"excluded": true}));
+
+    // The second week's is back there, which shows here after a sync, also
+    // for an answer given while it was missing here.
+    let out = calendars.lock().unwrap().events[0].clone();
+    let mut back = out.clone();
+    let dates = back["recurrenceOverrides"].as_object_mut().unwrap();
+    dates.remove("2026-12-28T09:00:00").unwrap();
+    for (absent, before) in [(false, 1), (true, 2)] {
+        calendars.lock().unwrap().put_event(out.clone());
+        calendar_sync(&ctx, &mock, connection).await;
+        assert!(!answer(SECOND, absent).await.unwrap(), "absent: {absent}");
+        calendars.lock().unwrap().put_event(back.clone());
+        let early = answer(SECOND, absent).await;
+        assert!(
+            matches!(early, Err(CoreError::Offline)),
+            "absent: {absent} {early:?}"
         );
-        assert_eq!(answered.await.unwrap(), given);
-        assert_eq!(
-            mock.calls("CalendarEvent/set").len(),
-            usize::from(given),
-            "{occurrence}"
-        );
-        if !given {
-            assert_eq!(calendars.lock().unwrap().events, before);
-        }
+        assert_eq!(sets(), before);
+        calendar_sync(&ctx, &mock, connection).await;
+        assert!(answer(SECOND, absent).await.unwrap());
+        assert_eq!(sets(), before + 1);
     }
-    let left = calendars.lock().unwrap().events[0]["recurrenceOverrides"].clone();
-    assert_eq!(left["2026-12-28T09:00:00"], json!({"excluded": true}));
     mock.task.abort();
 }
 

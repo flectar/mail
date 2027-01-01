@@ -707,15 +707,19 @@ pub(crate) fn moved_with_series(
 /// Whether the series `series`, of the calendar `raw`, has an occurrence
 /// that starts at `original` as the series has it: one its rule makes, and
 /// that it doesn't leave out.
-pub(super) fn repeats_at(raw: &str, series: &IcsEvent, original: i64) -> bool {
-    let Some(rule) = series.rrule.as_deref() else {
-        return false;
-    };
+fn repeats_at(raw: &str, series: &IcsEvent, original: i64) -> bool {
+    has_start(raw, series, original) == Some(true)
+}
+
+/// [`repeats_at`], but None when `series` has no rule, or one that this app
+/// doesn't read.
+fn has_start(raw: &str, series: &IcsEvent, original: i64) -> Option<bool> {
+    let rule = series.rrule.as_deref()?;
     let length = series
         .ends_at_ms
         .map_or(0, |end| end - series.starts_at_ms)
         .max(60_000);
-    crate::caldav::rrule::expand(
+    let occurrences = crate::caldav::rrule::expand(
         rule,
         series.starts_at_ms,
         length,
@@ -723,11 +727,17 @@ pub(super) fn repeats_at(raw: &str, series: &IcsEvent, original: i64) -> bool {
         Some(raw),
         original - 60_000,
         original + length + 60_000,
-    )
-    .is_some_and(|occurrences| {
-        occurrences
-            .iter()
-            .any(|occurrence| (occurrence.original - original).abs() < 60_000)
+    )?;
+    let mut starts = occurrences.iter().map(|occurrence| occurrence.original);
+    Some(starts.any(|start| (start - original).abs() < 60_000))
+}
+
+/// [`repeats_at`], and also where that can't be told here, as the rule of
+/// `series` isn't read or it only lists its dates (RDATE).
+pub(super) fn may_repeat_at(raw: &str, series: &IcsEvent, original: i64) -> bool {
+    has_start(raw, series, original).unwrap_or_else(|| {
+        let parts = CalendarParts::parse(raw);
+        series_index(&parts, &series.uid).is_some_and(|index| repeats(&parts.components[index]))
     })
 }
 

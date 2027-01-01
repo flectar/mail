@@ -13888,6 +13888,7 @@ impl Core {
         );
         // Reply goes to the organizer; without one there is nobody to notify,
         // but we still record the response locally.
+        let mut mailed = false;
         if let Some(organizer) = ev.organizer.as_deref().filter(|o| !o.is_empty())
             && args.notify
             && route.mails()
@@ -13908,6 +13909,7 @@ impl Core {
                     occurrence,
                 )
                 .await?;
+                mailed = true;
             } else if !config.answers_alone() {
                 return Err(receive_only_error(&config));
             }
@@ -13928,6 +13930,10 @@ impl Core {
                 && held_by
                     .as_ref()
                     .is_some_and(|calendar| calendar.kind == CalendarConnectionKind::Jmap),
+            absent: occurrence
+                .zip(invitation.as_deref())
+                .is_some_and(|(original, raw)| calendar::lacks_occurrence(raw, original)),
+            mailed,
         };
         let payload = serde_json::to_value(&answer)?;
         // The stored calendar says it too: on the occurrence's own VEVENT for
@@ -32632,6 +32638,38 @@ mod invitation_tests {
         assert_eq!(queued_answers(&core).await.len(), 1);
     }
 
+    /// An answer on its way to the server says whether the copy here had the
+    /// date answered, and whether the organizer has the answer by mail.
+    #[tokio::test]
+    async fn an_answer_to_one_date_says_what_was_known_of_it() {
+        let (core, _temp, _) = invited().await;
+        let rule = "RRULE:FREQ=WEEKLY;COUNT=5";
+        let out = weekly().replace(rule, &format!("{rule}\r\nEXDATE:20261127T090000Z"));
+        let id = another(&core, "alice@example.com", &out).await;
+        let event = card(&core, id).await.event_id.unwrap();
+        held_by(&core, event, CalendarConnectionKind::Generic).await;
+        for (date, notify) in [
+            ("20261127T090000Z", true),
+            ("20261204T090000Z", true),
+            ("20261211T090000Z", false),
+        ] {
+            core.rsvp_event(RsvpEventArgs {
+                occurrence: Some(calendar::parse_dt(date).unwrap().0),
+                notify,
+                ..answer(event, "accepted", None)
+            })
+            .await
+            .unwrap();
+        }
+        let known: Vec<(bool, bool)> = queued_answers(&core)
+            .await
+            .iter()
+            .map(|(_, queued)| (queued["absent"] == true, queued["mailed"] == true))
+            .collect();
+        assert_eq!(known, [(true, true), (false, true), (false, false)]);
+        assert_eq!(drafts(&core).await, 2);
+    }
+
     #[tokio::test]
     async fn an_answer_kept_quiet_sends_no_mail() {
         let (core, _temp, id) = invited().await;
@@ -32837,6 +32875,8 @@ mod invitation_tests {
             calendar_id: None,
             occurrence: None,
             schedule: true,
+            absent: false,
+            mailed: false,
         };
         core.calendar_db
             .write(move |conn| calendar_mail::owe(conn, 1, &calendar_mail::OwedMail::Reply(answer)))

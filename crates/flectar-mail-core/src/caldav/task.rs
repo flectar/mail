@@ -72,6 +72,23 @@ pub struct QueuedAnswer {
     /// was made (see [`crate::AnswerRoute`]), rather than this app's mail.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub schedule: bool,
+    /// The copy here had no such occurrence when it was answered, as the user
+    /// deleted it here before, or the organizer invited to it again since the
+    /// last sync. To a CalDAV server the answer goes up all the same, for the
+    /// organizer to hear of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub absent: bool,
+    /// The organizer has the answer by mail.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mailed: bool,
+}
+
+impl QueuedAnswer {
+    /// The occurrence answered, when the answer has nothing left to do once
+    /// its series no longer has that one.
+    pub(crate) fn ends_without(&self) -> Option<i64> {
+        self.occurrence.filter(|_| !self.absent)
+    }
 }
 
 /// The kind of a queued change to the reminders of an event.
@@ -1531,9 +1548,10 @@ impl Cycle<'_> {
         sessions: &[(ConnectionConfig, Session)],
         action: &repo::actions::PendingAction,
     ) -> Result<()> {
-        let answer: QueuedAnswer = serde_json::from_value(action.payload.clone())?;
+        let mut answer: QueuedAnswer = serde_json::from_value(action.payload.clone())?;
         let (event_id, held_in) = (answer.event_id, answer.calendar_id);
-        let (row, calendar) = self
+        let occurrence = answer.ends_without();
+        let (row, calendar, deleted_here) = self
             .db
             .read(move |conn| {
                 let row = repo::calendar::sync_row_for(conn, event_id)?;
@@ -1542,9 +1560,17 @@ impl Cycle<'_> {
                     Some(id) => repo::caldav::get_calendar(conn, id)?,
                     None => None,
                 };
-                Ok((row, calendar))
+                let deleted_here = match occurrence {
+                    Some(occurrence) => {
+                        repo::actions::occurrence_deleted_here(conn, event_id, occurrence)?
+                    }
+                    None => false,
+                };
+                Ok((row, calendar, deleted_here))
             })
             .await?;
+        // Its organizer didn't take it out then.
+        answer.absent |= deleted_here;
         let (Some(row), Some(calendar)) = (row, calendar) else {
             return Ok(());
         };
@@ -1650,7 +1676,9 @@ impl Cycle<'_> {
                     &answer,
                 )
                 .await?;
-                self.tell_of_answer(&row, given);
+                if !given {
+                    self.tell_of_answer(&row, &answer);
+                }
                 Ok(())
             }
             // Its calendars only read for now, so answers go by mail (see
@@ -1662,7 +1690,13 @@ impl Cycle<'_> {
                 transport,
                 google_token: None,
             } => {
-                let given = super::push::put_partstat(
+                if let Some(original) = answer.ends_without()
+                    && super::push::occurrence_gone(transport, &row, &calendar, original).await?
+                {
+                    self.tell_of_answer(&row, &answer);
+                    return Ok(());
+                }
+                super::push::put_partstat(
                     self.db,
                     transport,
                     &row,
@@ -1671,23 +1705,21 @@ impl Cycle<'_> {
                     &answer.partstat,
                     answer.occurrence,
                 )
-                .await?;
-                self.tell_of_answer(&row, given);
-                Ok(())
+                .await
             }
         }
     }
 
-    /// Tell that the answer to a date of `row` wasn't `given`, as its series
-    /// no longer has that date.
-    fn tell_of_answer(&self, row: &repo::calendar::SyncRow, given: bool) {
-        if given {
-            return;
-        }
+    /// Tell that `answer`, to a date of `row`, wasn't saved, as its series no
+    /// longer has that date. Not where the organizer has it by mail.
+    fn tell_of_answer(&self, row: &repo::calendar::SyncRow, answer: &QueuedAnswer) {
         tracing::warn!(
             event_id = row.event.id,
             "the date answered is no longer in its series"
         );
+        if answer.mailed {
+            return;
+        }
         self.bus.emit(CoreEvent::AnsweredDateGone {
             event_id: row.event.id,
             summary: row.event.summary.clone(),
@@ -3253,6 +3285,8 @@ mod tests {
                     calendar_id: None,
                     occurrence: None,
                     schedule: false,
+                    absent: false,
+                    mailed: false,
                 })?;
                 repo::actions::enqueue(conn, 1, ANSWER_KIND, None, None, &answer, None)?;
                 Ok(())
@@ -3391,6 +3425,8 @@ mod tests {
                 calendar_id: None,
                 occurrence: None,
                 schedule: false,
+                absent: false,
+                mailed: false,
             })?;
             repo::actions::enqueue(conn, 1, ANSWER_KIND, None, None, &answer, None)
         })
@@ -3729,78 +3765,149 @@ mod tests {
         }
     }
 
-    /// An answer to a date that the organizer took out of its series isn't
-    /// saved, which the user hears of, and the date stays out of the series.
-    /// One to a date that the series has goes up (#2185).
+    /// How the copies of a series stand to an answer to its second date.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Case {
+        Stands,
+        TakenOut,
+        /// The organizer has the answer by mail.
+        TakenOutAndMailed,
+        /// The server has the date again since the last sync.
+        BackAgain,
+        /// As the last, and the copy here lacked it already as the user
+        /// answered. The server refuses an answer over that copy.
+        InvitedAgain,
+        /// As the user deleted it before they answered.
+        Absent,
+        /// The user deleted it after they answered.
+        DeletedHere,
+    }
+
+    /// Answers the second date as `case` says and syncs. The answer goes up
+    /// unless the organizer took the date out meanwhile, which the user hears
+    /// of when the organizer doesn't have it by mail (#2185).
+    async fn answers_the_second_date(case: Case) {
+        use Case::*;
+        const RULE: &str = "RRULE:FREQ=DAILY;COUNT=5";
+        const HAS_IT: &str = "RRULE:FREQ=DAILY;COUNT=5\r\n\
+            ORGANIZER:mailto:boss@example.com\r\nATTENDEE:mailto:me@test.dev";
+        const LACKS_IT: &str = "RRULE:FREQ=DAILY;COUNT=5\r\nEXDATE:20270802T090000Z\r\n\
+            ORGANIZER:mailto:boss@example.com\r\nATTENDEE:mailto:me@test.dev";
+        const OWN: &str = "RECURRENCE-ID:20270802T090000Z";
+        let served = Served::new().await;
+        let (server, cycle) = (&served.server, served.cycle());
+        server.rewrite(RULE, if case == Stands { HAS_IT } else { LACKS_IT });
+        let mut lists = HashMap::new();
+        cycle.run(&mut lists, Check::Asked).await.unwrap();
+        let answer = move |conn: &mut rusqlite::Connection| {
+            let (event_id, starts_at): (i64, i64) = conn.query_row(
+                "SELECT id, starts_at FROM calendar_events WHERE ical_uid = 'work@server'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let occurrence = starts_at + 86_400_000;
+            if case == DeletedHere {
+                let deletion = serde_json::to_value(QueuedOccurrence {
+                    event_id,
+                    occurrence,
+                    change: None,
+                    at: 1,
+                    schedule: false,
+                })?;
+                let id =
+                    repo::actions::enqueue(conn, 1, OCCURRENCE_KIND, None, None, &deletion, None)?;
+                repo::actions::set_state(conn, id, "done", None)?;
+            }
+            let payload = serde_json::json!({
+                "eventId": event_id, "partstat": "ACCEPTED", "attendee": "me@test.dev",
+                "notify": true, "occurrence": occurrence,
+                "absent": matches!(case, InvitedAgain | Absent),
+                "mailed": case == TakenOutAndMailed,
+            });
+            repo::actions::enqueue(conn, 1, ANSWER_KIND, None, None, &payload, None)?;
+            Ok(event_id)
+        };
+        let event_id = served.db.write(answer).await.unwrap();
+        let mut events = served.bus.subscribe();
+        if matches!(case, BackAgain | InvitedAgain) {
+            server.rewrite(RULE, HAS_IT);
+            *server.refuses.lock().unwrap() = Some((412, ""));
+            // Answers go before the pull, which brings the date here.
+            cycle.run(&mut lists, Check::Asked).await.unwrap();
+            *server.refuses.lock().unwrap() = None;
+            let due = |conn: &mut rusqlite::Connection| {
+                conn.execute("UPDATE pending_actions SET not_before = NULL", [])?;
+                Ok(())
+            };
+            served.db.write(due).await.unwrap();
+        }
+        cycle.run(&mut lists, Check::Asked).await.unwrap();
+
+        let ended = matches!(case, TakenOut | TakenOutAndMailed);
+        let puts = server.puts.lock().unwrap().clone();
+        assert_eq!(puts.len(), usize::from(!ended), "{case:?} {puts:?}");
+        for put in &puts {
+            assert!(put.contains(OWN), "{case:?} {put}");
+            let lacks = matches!(case, Absent | DeletedHere);
+            assert_eq!(put.contains("EXDATE:"), lacks, "{case:?} {put}");
+        }
+        let (state, copy, error) = served
+            .db
+            .read(|conn| {
+                let state: String = conn.query_row(
+                    "SELECT state FROM pending_actions WHERE kind = ?1",
+                    [ANSWER_KIND],
+                    |row| row.get(0),
+                )?;
+                let copy: String =
+                    conn.query_row("SELECT ical_raw FROM calendar_events", [], |row| row.get(0))?;
+                let error = repo::caldav::list_connections(conn)?.remove(0).last_error;
+                Ok((state, copy, error))
+            })
+            .await
+            .unwrap();
+        assert_eq!(state, "done", "{case:?}");
+        assert_eq!(error, None, "{case:?}");
+        assert!(!ended || !copy.contains(OWN), "{case:?} {copy}");
+        let mut told = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let CoreEvent::AnsweredDateGone { event_id, .. } = event {
+                told.push(event_id);
+            }
+        }
+        let expected = if case == TakenOut {
+            vec![event_id]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(told, expected, "{case:?}");
+    }
+
     #[tokio::test]
     async fn an_answer_to_a_date_taken_out_of_its_series_does_not_put_it_back() {
-        const RULE: &str = "RRULE:FREQ=DAILY;COUNT=5";
-        const INVITED: &str = "RRULE:FREQ=DAILY;COUNT=5\r\n\
-            ORGANIZER:mailto:boss@example.com\r\nATTENDEE:mailto:me@test.dev";
-        const TAKEN_OUT: &str = "RRULE:FREQ=DAILY;COUNT=5\r\nEXDATE:20270802T090000Z\r\n\
-            ORGANIZER:mailto:boss@example.com\r\nATTENDEE:mailto:me@test.dev";
-        for taken_out in [false, true] {
-            let served = Served::new().await;
-            let (server, cycle) = (&served.server, served.cycle());
-            server.rewrite(RULE, if taken_out { TAKEN_OUT } else { INVITED });
-            let mut lists = HashMap::new();
-            cycle.run(&mut lists, Check::Asked).await.unwrap();
-            let answer = |conn: &mut rusqlite::Connection| {
-                let (event_id, starts_at): (i64, i64) = conn.query_row(
-                    "SELECT id, starts_at FROM calendar_events WHERE ical_uid = 'work@server'",
-                    [],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )?;
-                let payload = serde_json::json!({
-                    "eventId": event_id, "partstat": "DECLINED", "attendee": "me@test.dev",
-                    "notify": true, "occurrence": starts_at + 86_400_000,
-                });
-                repo::actions::enqueue(conn, 1, ANSWER_KIND, None, None, &payload, None)?;
-                Ok(event_id)
-            };
-            let event_id = served.db.write(answer).await.unwrap();
-            let mut events = served.bus.subscribe();
-            cycle.run(&mut lists, Check::Asked).await.unwrap();
+        answers_the_second_date(Case::Stands).await;
+        answers_the_second_date(Case::TakenOut).await;
+    }
 
-            let puts = server.puts.lock().unwrap().clone();
-            assert_eq!(puts.len(), usize::from(!taken_out), "{puts:?}");
-            const OWN: &str = "RECURRENCE-ID:20270802T090000Z";
-            assert!(puts.iter().all(|put| put.contains(OWN)), "{puts:?}");
-            let (state, copy, error) = served
-                .db
-                .read(|conn| {
-                    let state: String = conn.query_row(
-                        "SELECT state FROM pending_actions WHERE kind = ?1",
-                        [ANSWER_KIND],
-                        |row| row.get(0),
-                    )?;
-                    let copy: String =
-                        conn.query_row("SELECT ical_raw FROM calendar_events", [], |row| {
-                            row.get(0)
-                        })?;
-                    let error = repo::caldav::list_connections(conn)?.remove(0).last_error;
-                    Ok((state, copy, error))
-                })
-                .await
-                .unwrap();
-            assert_eq!(state, "done", "taken out: {taken_out}");
-            assert_eq!(error, None, "taken out: {taken_out}");
-            assert!(!taken_out || !copy.contains(OWN), "{copy}");
-            let mut told = Vec::new();
-            while let Ok(event) = events.try_recv() {
-                if let CoreEvent::AnsweredDateGone { event_id, .. } = event {
-                    told.push(event_id);
-                }
-            }
-            assert_eq!(
-                told,
-                if taken_out {
-                    vec![event_id]
-                } else {
-                    Vec::new()
-                }
-            );
-        }
+    #[tokio::test]
+    async fn an_answer_that_went_by_mail_is_not_said_to_be_lost() {
+        answers_the_second_date(Case::TakenOutAndMailed).await;
+    }
+
+    #[tokio::test]
+    async fn an_answer_to_a_date_that_is_back_in_its_series_goes_up() {
+        answers_the_second_date(Case::BackAgain).await;
+    }
+
+    #[tokio::test]
+    async fn an_answer_to_a_date_missing_here_goes_up() {
+        answers_the_second_date(Case::Absent).await;
+        answers_the_second_date(Case::InvitedAgain).await;
+    }
+
+    #[tokio::test]
+    async fn an_answer_to_a_date_deleted_here_since_goes_up() {
+        answers_the_second_date(Case::DeletedHere).await;
     }
 
     /// Changes or deletes the second date of a series, as the app does, and

@@ -810,6 +810,20 @@ pub fn occurrence_goes_up(conn: &Connection, event_id: i64, occurrence: i64) -> 
     )?)
 }
 
+/// Whether the user deleted the occurrence `occurrence` (a RECURRENCE-ID) of
+/// event `event_id` here, as far back as finished changes are kept.
+pub fn occurrence_deleted_here(conn: &Connection, event_id: i64, occurrence: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pending_actions
+             WHERE kind = 'cal_occurrence' AND state != 'cancelled'
+               AND json_extract(payload, '$.eventId') = ?1
+               AND json_extract(payload, '$.occurrence') = ?2
+               AND json_extract(payload, '$.change') IS NULL)",
+        params![event_id, occurrence],
+        |row| row.get(0),
+    )?)
+}
+
 /// The next change after the action `id` of the same occurrence that still has
 /// to go up, by its id and payload. None when `id` is of another kind.
 pub fn next_occurrence_change(

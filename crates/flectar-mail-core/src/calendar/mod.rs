@@ -2230,9 +2230,10 @@ const SERIES_ONLY: &[&str] = &[
 /// occurrence's own VEVENT. When the calendar has none, one is made from the
 /// series', with the occurrence's times, as RFC 6638 appendix B.7 shows an
 /// attendee declining one instance. The series and its other occurrences
-/// keep their answers. None when the calendar doesn't have that occurrence
-/// (see [`lacks_occurrence`]), as one made for it would put it back, or
-/// doesn't list the attendee.
+/// keep their answers. None when the calendar has neither that occurrence
+/// nor the series, or doesn't list the attendee. One made for an occurrence
+/// that the series no longer has would put it back (see
+/// [`lacks_occurrence`]).
 pub(crate) fn with_occurrence_partstat(
     calendar: &str,
     original: i64,
@@ -2263,9 +2264,6 @@ pub(crate) fn with_occurrence_partstat(
     let series = parse_ics(calendar)
         .into_iter()
         .find(|event| event.recurrence_id_ms.is_none())?;
-    if !edit::repeats_at(calendar, &series, original) {
-        return None;
-    }
     let mut occurrence = occurrence_component(&parts.components[master], &series, original, now_ms);
     if !set_partstat(&mut occurrence, attendee, partstat) {
         return None;
@@ -2276,7 +2274,8 @@ pub(crate) fn with_occurrence_partstat(
 
 /// Whether the repeating event in `calendar` has no occurrence that
 /// `original` names (its RECURRENCE-ID), as once its organizer took that one
-/// out.
+/// out. Not where its dates can't be told here (see
+/// [`edit::may_repeat_at`]).
 pub(crate) fn lacks_occurrence(calendar: &str, original: i64) -> bool {
     let events = parse_ics(calendar);
     let own = events.iter().any(|event| {
@@ -2287,7 +2286,7 @@ pub(crate) fn lacks_occurrence(calendar: &str, original: i64) -> bool {
     !own && !events
         .iter()
         .find(|event| event.recurrence_id_ms.is_none())
-        .is_some_and(|series| edit::repeats_at(calendar, series, original))
+        .is_some_and(|series| edit::may_repeat_at(calendar, series, original))
 }
 
 /// A VEVENT of its own for the occurrence `original` names of `series`,
@@ -3826,26 +3825,33 @@ mod tests {
     }
 
     #[test]
-    fn an_occurrence_taken_out_of_its_series_cannot_be_answered() {
+    fn an_occurrence_taken_out_of_its_series_is_lacking() {
         let rule = "RRULE:FREQ=WEEKLY;COUNT=5";
-        let out = format!("{rule}\r\nEXDATE;TZID=Europe/Madrid:20261123T100000");
-        let out = WEEKLY.replace(rule, &out);
+        let with = |dates: &str| WEEKLY.replace(rule, dates);
+        let out = with(&format!(
+            "{rule}\r\nEXDATE;TZID=Europe/Madrid:20261123T100000"
+        ));
         let [second, third, never] = ["20261123T090000Z", "20261130T090000Z", "20261124T090000Z"]
             .map(|date| parse_dt(date).unwrap().0);
-        let answered = |raw: &str, date| {
-            let answered = with_occurrence_partstat(raw, date, "me@test.dev", "DECLINED", 0);
-            assert_eq!(answered.is_none(), lacks_occurrence(raw, date), "{date}");
-            answered
-        };
-        assert!(answered(WEEKLY, second).is_some());
-        assert!(answered(&out, second).is_none());
-        assert!(answered(&out, third).is_some());
-        assert!(answered(WEEKLY, never).is_none());
+        assert!(!lacks_occurrence(WEEKLY, second));
+        assert!(lacks_occurrence(&out, second));
+        assert!(!lacks_occurrence(&out, third));
+        assert!(lacks_occurrence(WEEKLY, never));
         // One that was answered before has a VEVENT of its own.
-        let own = answered(WEEKLY, second)
-            .unwrap()
-            .replace(rule, "RRULE:FREQ=WEEKLY;COUNT=1");
-        assert!(answered(&own, second).is_some());
+        let own = with_occurrence_partstat(WEEKLY, second, "me@test.dev", "DECLINED", 0);
+        let own = own.unwrap().replace(rule, "RRULE:FREQ=WEEKLY;COUNT=1");
+        assert!(!lacks_occurrence(&own, second));
+        // Which dates these have can't be told here, by a rule that isn't
+        // read or a list.
+        for dates in [
+            "RRULE:FREQ=WEEKLY;BYEASTER=1",
+            "RDATE;TZID=Europe/Madrid:20261123T100000",
+        ] {
+            assert!(!lacks_occurrence(&with(dates), second), "{dates}");
+        }
+        // The organizer made it a single event.
+        let once = WEEKLY.replace(&format!("{rule}\r\n"), "");
+        assert!(lacks_occurrence(&once, second));
     }
 
     #[test]

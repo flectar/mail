@@ -506,6 +506,8 @@ async fn what_no_one_would_hear_of_stays_refused_in_a_shared_mailbox() {
             calendar_id: None,
             occurrence: None,
             schedule: true,
+            absent: false,
+            mailed: false,
         };
         let row = event_row(&ctx, offsite).await;
         let answered = calendars::answer(

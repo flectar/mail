@@ -35,6 +35,8 @@ pub(crate) struct Server {
     seen: Mutex<Vec<String>>,
     /// What someone changed in its events, a text and what it is now.
     rewritten: Mutex<Option<(&'static str, &'static str)>>,
+    /// How often someone did, which their version goes by.
+    rewrites: Mutex<u32>,
     /// What was PUT.
     pub(crate) puts: Mutex<Vec<String>>,
     /// How long it takes over each answer, where it is served.
@@ -105,6 +107,7 @@ impl Server {
     /// which every check looks through from then on.
     pub(crate) fn rewrite(&self, from: &'static str, to: &'static str) {
         *self.rewritten.lock().unwrap() = Some((from, to));
+        *self.rewrites.lock().unwrap() += 1;
         self.unknown.lock().unwrap().extend(["ctag", "token"]);
     }
 
@@ -216,7 +219,7 @@ impl Server {
             return (404, String::new());
         };
         let rewritten = *self.rewritten.lock().unwrap();
-        let version = if rewritten.is_some() { 2 } else { 1 };
+        let version = 1 + *self.rewrites.lock().unwrap();
         let event = |data: &str| {
             multistatus(&format!(
                 "<d:response><d:href>{calendar}a.ics</d:href><d:propstat><d:prop>\
@@ -225,8 +228,16 @@ impl Server {
             ))
         };
         let emptied = *self.emptied.lock().unwrap();
+        let text = || {
+            let text = ics(&format!("{name}@server"));
+            match rewritten {
+                Some((from, to)) => text.replace(from, to),
+                None => text,
+            }
+        };
         match method {
             "PROPFIND" => (207, multistatus(&self.calendar(calendar, name, false))),
+            "GET" if !emptied => (200, text()),
             "PUT" | "DELETE" if emptied => (404, String::new()),
             "REPORT" if emptied && body.contains("sync-collection") => (
                 207,
@@ -239,13 +250,7 @@ impl Server {
             "REPORT" if emptied => (207, multistatus("")),
             "REPORT" if body.contains("calendar-multiget") => (
                 207,
-                event(&format!(
-                    "<c:calendar-data>{}</c:calendar-data>",
-                    rewritten.map_or_else(
-                        || ics(&format!("{name}@server")),
-                        |(from, to)| ics(&format!("{name}@server")).replace(from, to),
-                    )
-                )),
+                event(&format!("<c:calendar-data>{}</c:calendar-data>", text())),
             ),
             "REPORT" => (207, event("")),
             "PUT" | "DELETE" => {

@@ -420,8 +420,7 @@ async fn answers_refused(
 /// RECURRENCE-ID) the answer goes on that occurrence's own VEVENT (RFC 6638
 /// appendix B.7). A server that schedules (RFC 6638 §3.2.2.3) then tells the
 /// organizer. When the copy changed on the server meanwhile, the next pull
-/// brings it and the answer is tried again. Whether the copy has what was
-/// answered: nothing goes up for an occurrence the organizer took out.
+/// brings it and the answer is tried again.
 pub async fn put_partstat(
     db: &Db,
     t: &dyn Transport,
@@ -430,13 +429,10 @@ pub async fn put_partstat(
     attendee: &str,
     partstat: &str,
     occurrence: Option<i64>,
-) -> Result<bool> {
+) -> Result<()> {
     let (Some(href), Some(raw)) = (row.caldav_href.as_deref(), row.ical_raw.as_deref()) else {
         return Err(super::err("the server's copy of the event isn't here yet"));
     };
-    if occurrence.is_some_and(|original| crate::calendar::lacks_occurrence(raw, original)) {
-        return Ok(false);
-    }
     let body = match occurrence {
         Some(original) => crate::calendar::with_occurrence_partstat(
             raw,
@@ -478,7 +474,33 @@ pub async fn put_partstat(
             &body,
         )
     })
-    .await?;
+    .await
+}
+
+/// Whether the series of `row` no longer has the occurrence `original` names,
+/// by the copy here and by what its server has now. The copy may be older, as
+/// answers go up before the calendar is read. When only the copy lacks it,
+/// the next pull brings the server's, so that is an error to try again after.
+pub(crate) async fn occurrence_gone(
+    t: &dyn Transport,
+    row: &SyncRow,
+    calendar: &Calendar,
+    original: i64,
+) -> Result<bool> {
+    let (Some(href), Some(raw)) = (row.caldav_href.as_deref(), row.ical_raw.as_deref()) else {
+        return Ok(false);
+    };
+    if !crate::calendar::lacks_occurrence(raw, original) {
+        return Ok(false);
+    }
+    let url = super::discovery::resolve(&calendar.url, href)?;
+    let server = t.request("GET", &url, None, &[], None).await?;
+    if !server.ok() {
+        return Err(super::err(format!("GET: HTTP {}", server.status)));
+    }
+    if !crate::calendar::lacks_occurrence(&server.body, original) {
+        return Err(super::err("the server has a newer copy of the event"));
+    }
     Ok(true)
 }
 

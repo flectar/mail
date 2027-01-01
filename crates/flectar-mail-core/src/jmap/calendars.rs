@@ -1308,7 +1308,21 @@ pub(crate) async fn answer(
     if let Some(occurrence) = queued.occurrence
         && crate::calendar::lacks_occurrence(&current, occurrence)
     {
-        return Ok(false);
+        // An occurrence that is excluded takes no answer, also when it was
+        // missing here already as the user answered. Answers go up before the
+        // calendar is read, so the server may have it again by now.
+        let get = json!({"accountId": remote, "ids": []});
+        let now = c
+            .calls(&USING, vec![(EVENTS.get, get)])
+            .await
+            .map_err(client::map_error)?
+            .remove(0);
+        let now = text(&done(now, EVENTS.get)?, "state", EVENTS.get)?;
+        return if now == state {
+            Ok(false)
+        } else {
+            Err(CoreError::Offline)
+        };
     }
     let Some(answered) = with_answer(&current, queued) else {
         return Ok(true);
