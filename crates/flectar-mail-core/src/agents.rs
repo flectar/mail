@@ -467,18 +467,14 @@ pub fn is_end_to_end_encrypted(message: &MessageDetail) -> bool {
     let armored = |body: &Option<String>| body.as_deref().is_some_and(|body| body.contains(ARMOR));
     armored(&message.text_body)
         || armored(&message.html_body)
+        || crate::mime::smime_parts(&message.attachments).encrypted
         || message.attachments.iter().any(|attachment| {
             let name = attachment.filename.as_deref().unwrap_or_default();
-            let mime = attachment
-                .mime_type
-                .as_deref()
-                .unwrap_or_default()
-                .to_ascii_lowercase();
             name.eq_ignore_ascii_case("encrypted.asc")
-                || name.eq_ignore_ascii_case("smime.p7m")
-                || mime == "application/pgp-encrypted"
-                || mime.starts_with("application/pkcs7-mime")
-                || mime.starts_with("application/x-pkcs7-mime")
+                || attachment
+                    .mime_type
+                    .as_deref()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("application/pgp-encrypted"))
         })
 }
 
@@ -1250,6 +1246,37 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn smime_parts_scope_the_reader_actions_to_this_message() {
+        use crate::mime::{SmimeParts, smime_parts};
+        for (name, kind, signed, encrypted) in [
+            ("", "application/pkcs7-signature", true, false),
+            (
+                "smime.p7m",
+                "APPLICATION/X-PKCS7-MIME; Smime-Type=\"signed-data\"",
+                true,
+                false,
+            ),
+            ("smime.p7m", "application/pkcs7-mime", false, true),
+            (
+                "",
+                "application/pkcs7-mime; smime-type=authEnveloped-data",
+                false,
+                true,
+            ),
+            ("SMIME.P7M", "application/octet-stream", true, true),
+            ("schedule", "text/calendar", false, false),
+        ] {
+            let mut file = attachment(name, kind);
+            assert_eq!(
+                smime_parts(std::slice::from_ref(&file)),
+                SmimeParts { signed, encrypted }
+            );
+            file.inside_message = true;
+            assert_eq!(smime_parts(&[file]), SmimeParts::default());
+        }
     }
 
     #[test]

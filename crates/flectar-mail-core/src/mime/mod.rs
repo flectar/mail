@@ -17,6 +17,9 @@ pub mod msg;
 mod nesting;
 mod rtf;
 mod seven_bit;
+mod smime_parts;
+pub(crate) use smime_parts::from_header as smime_media_type;
+pub use smime_parts::{SmimeParts, smime_parts};
 mod text_encoding;
 pub mod tnef;
 
@@ -739,7 +742,7 @@ mod parameters {
     /// `;` that follows the field's value, the value a token or a quoted
     /// string. Comments, quoted pairs, folds inside a value, a quote left
     /// open and other shapes give `None`, and leave the name to mail-parser.
-    fn written_params(field: &str) -> Option<async_imap::imap_proto::BodyParams<'_>> {
+    pub(super) fn written_params(field: &str) -> Option<async_imap::imap_proto::BodyParams<'_>> {
         // A token as RFC 2045 defines it.
         let token = |text: &str| {
             !text.is_empty()
@@ -833,6 +836,7 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
         // A type stored for a part can end up in the reader's markup.
         let mime_type = media_type(common.ty.ty.as_ref(), Some(common.ty.subtype.as_ref()))
             .unwrap_or_else(|| "application/octet-stream".to_owned());
+        let mime_type = smime_parts::marked(mime_type, param(&common.ty.params, "smime-type"));
         let filename = part_name(
             common.disposition.as_ref().map(|value| &value.params),
             &common.ty.params,

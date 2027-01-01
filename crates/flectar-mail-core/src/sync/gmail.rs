@@ -3400,6 +3400,8 @@ fn collect_part_specs_inner(
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
     let headers = part_headers(part);
+    let mime_type =
+        crate::mime::smime_media_type(mime_type, headers.get("content-type").map(String::as_str));
     let disposition = headers
         .get("content-disposition")
         .map(String::as_str)
