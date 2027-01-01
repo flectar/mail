@@ -22,7 +22,9 @@ slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
     import { Palette } from "std-widgets.slint";
-    import { EmailRow, MailListEntry } from "../ui/models.slint";
+    import { EmailRow, MailListEntry, MailboxRole } from "../ui/models.slint";
+    export { MailboxRole }
+    export { SenderSearch } from "../ui/sender-search.slint";
     export { MailDragApi, MailListNavigation, MailNavigationTarget, EmailReader, MailLabelRow, ReaderItem } from "../ui/models.slint";
     export { AppTheme, MotionSettings } from "../ui/design-system.slint";
     export { MailLimits, MailLimitsUi } from "../ui/mail-limits.slint";
@@ -52,6 +54,7 @@ slint::slint! {
         in-out property <bool> more: false;
         in-out property <string> scope: "Inbox";
         in property <string> scope_title;
+        in property <MailboxRole> role;
         in-out property <int> checked-count: 0;
         in-out property <bool> compact: false;
         out property <int> cursor: list.keyboard-email-id;
@@ -75,6 +78,7 @@ slint::slint! {
             preview-on-navigation: root.preview;
             selected_scope: root.scope;
             scope_title: root.scope_title;
+            scope_role: root.role;
             can_load_more: root.more;
             selection-count: root.checked-count;
             compact: root.compact;
@@ -141,6 +145,8 @@ slint::slint! {
         callback searched(string);
         callback checked-mail();
         callback checked-all-mail();
+        callback open_message_in_browser();
+        in property <bool> browser-supported: true;
         init => {
             Palette.color-scheme = ColorScheme.light;
             ReaderUi.selected_sender = "Navigation sender";
@@ -192,6 +198,8 @@ slint::slint! {
             search_changed(query) => { root.searched(query); }
             check_mail_in_view => { root.checked-mail(); }
             sync_mail => { root.checked-all-mail(); }
+            browser_supported: root.browser-supported;
+            open_message_in_browser => { root.open_message_in_browser(); }
         }
         if root.covered : Rectangle {
             background: AppTheme.surface;
@@ -1275,6 +1283,38 @@ fn mail_shortcuts_act_on_what_has_focus() {
     assert_eq!(searched.borrow().as_str(), "d");
 }
 
+/// On a phone the search is on another page than the message. It keeps the
+/// cursor, though pages slide and the pointer still moves.
+#[test]
+fn search_from_a_message_on_a_phone_keeps_the_cursor() {
+    use slint::platform::Key;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailViewKeyboardHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(true);
+    ui.window().set_size(slint::PhysicalSize::new(390, 800));
+    ui.set_compact(true);
+    ui.show().unwrap();
+    render(&window, 390, 800, "search-phone");
+    for word in ["a", "b"] {
+        ui.set_page("message".into());
+        ui.set_query("".into());
+        // The message slides in.
+        for _ in 0..2 {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            render(&window, 390, 800, "search-phone");
+        }
+        chord(ui.window(), Key::Control, "k");
+        slint::platform::update_timers_and_animations();
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(200.0, 400.0),
+        });
+        key(ui.window(), word);
+        assert_eq!(ui.get_page(), "list");
+        assert_eq!(ui.get_query(), word);
+    }
+}
+
 fn archives_nothing(ui: &MailViewKeyboardHarness, nothing: bool) {
     let entries = ui.get_entries();
     let entries = entries.iter().map(|mut entry| {
@@ -1705,6 +1745,53 @@ fn changed_keys_act_in_place_of_the_defaults() {
     assert_eq!(searched.borrow().as_str(), "e");
     chord(ui.window(), Key::Alt, "e");
     assert!(take().is_empty());
+}
+
+#[test]
+fn a_key_given_to_open_in_browser_is_for_the_open_message() {
+    use slint::platform::Key;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailViewKeyboardHarness::new().unwrap();
+    ui.global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(1200, 600));
+    ui.set_emails(ModelRc::new(VecModel::from(vec![message(1).email])));
+    ui.set_entries(ModelRc::new(VecModel::from(vec![message(1)])));
+    let browsed = Rc::new(Cell::new(0));
+    let count = browsed.clone();
+    ui.on_open_message_in_browser(move || count.set(count.get() + 1));
+    ui.show().unwrap();
+    ui.invoke_focus_list();
+    let press = || {
+        chord(ui.window(), Key::Alt, "b");
+        browsed.take()
+    };
+
+    // It comes without a key.
+    let shortcuts = ui.global::<Shortcuts>();
+    assert_eq!(shortcuts.get_open_in_browser().row_count(), 0);
+    assert_eq!(press(), 0);
+
+    shortcuts.set_open_in_browser(ModelRc::new(VecModel::from(vec![Shortcut {
+        keys: slint::Keys::from_parts(["Alt", "b"]).unwrap(),
+        character: false,
+    }])));
+    for place in ["the list", "the message"] {
+        assert_eq!(press(), 1, "from {place}");
+        // A draft has no such command, and neither does a phone.
+        ui.set_draft(true);
+        assert_eq!(press(), 0, "a draft, from {place}");
+        ui.set_draft(false);
+        ui.set_browser_supported(false);
+        assert_eq!(press(), 0, "on a phone, from {place}");
+        ui.set_browser_supported(true);
+        key(ui.window(), Key::Return);
+    }
+    ui.invoke_focus_list();
+    ui.set_reader_empty(true);
+    assert_eq!(press(), 0, "with no message open");
 }
 
 #[test]
@@ -2153,7 +2240,7 @@ fn shown(window: &slint::Window, property: AccessibleStringProperty, value: &str
 /// A point in `item`, `across` of the way along it, in the window.
 fn point_in(item: &ItemRc, across: f32) -> slint::LogicalPosition {
     let geometry = item.geometry();
-    let origin = item.map_to_window(geometry.origin);
+    let origin = item.map_to_native_window(geometry.origin);
     slint::LogicalPosition::new(
         origin.x + geometry.width() * across,
         origin.y + geometry.height() / 2.0,
@@ -2197,6 +2284,62 @@ fn holding(window: &slint::Window, modifier: slint::platform::Key, action: impl 
     window.dispatch_event(WindowEvent::KeyReleased {
         text: modifier.into(),
     });
+}
+
+/// A row's menu finds the mail of whom it names first, by their address. A
+/// row that names those the mail went to has no sender to look for.
+#[test]
+fn a_rows_menu_finds_the_mail_of_its_sender() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailKeyboardHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(500, 600));
+    let found = Rc::new(RefCell::new(Vec::new()));
+    let list = found.clone();
+    ui.global::<SenderSearch>()
+        .on_find(move |address| list.borrow_mut().push(address.to_string()));
+    ui.show().unwrap();
+    // The entry of the open menu, by its title.
+    let entry = |title: &str| {
+        let popups = WindowInner::from_pub(ui.window());
+        let popups = popups.active_popups();
+        popups.iter().find_map(|popup| {
+            ItemRc::new_root(popup.component.clone()).visit_descendants(|item| {
+                let label = item.accessible_string_property(AccessibleStringProperty::Label);
+                if item.is_visible() && label.as_deref() == Some(title) {
+                    std::ops::ControlFlow::Break(item.clone())
+                } else {
+                    std::ops::ControlFlow::Continue(())
+                }
+            })
+        })
+    };
+    let open = |to_others: bool, address: &str, role: MailboxRole| {
+        WindowInner::from_pub(ui.window()).close_all_popups();
+        let mut row = message(1);
+        row.email.sender = "Ana, Ben".into();
+        row.email.address = address.into();
+        row.email.to_others = to_others;
+        ui.set_role(role);
+        ui.set_emails(ModelRc::new(VecModel::from(vec![row.email.clone()])));
+        ui.set_entries(ModelRc::new(VecModel::from(vec![row])));
+        render(&window, 500, 600, "sender-menu");
+        let at = row_text(ui.window(), 1);
+        press(ui.window(), at, PointerEventButton::Right);
+        render(&window, 500, 600, "sender-menu");
+        assert!(entry("Mark as unread").is_some(), "the menu is open");
+        entry("Find mail from this sender")
+    };
+    let (ana, none) = ("ana@example.com", MailboxRole::None);
+
+    let find = open(false, ana, none).expect("mail from others has it");
+    press(ui.window(), point_in(&find, 0.5), PointerEventButton::Left);
+    assert_eq!(found.take(), [ana]);
+    assert!(open(true, ana, none).is_none(), "mail sent to others");
+    assert!(open(false, "", none).is_none(), "no address");
+    assert!(open(false, ana, MailboxRole::Drafts).is_none(), "a draft");
+    assert!(open(false, ana, MailboxRole::Sent).is_some());
 }
 
 #[test]

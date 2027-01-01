@@ -307,6 +307,11 @@ a phrase, an operator or a group leaves out what it matches, as in
 `-from:billing` or `-(draft OR old)`. **Search tips** in the menu beside the
 search field lists them.
 
+**Find mail from this sender** fills in `from:` with their address, so you can
+add more words. It is in the menu of a message in the list, and in the menu
+that a click on the sender's name opens above a message. By touch it is only in
+the second one.
+
 At the end of the results, **Search on server** asks the servers of the
 accounts in view for mail this device doesn't have: mail older than it keeps,
 or in folders it doesn't download. Each account's server brings up to 25 such
@@ -2244,8 +2249,12 @@ its images blocked until you choose **Load images**.
 Open **Allowed senders** under Settings → General → Reading → Remote images
 to search or remove them. You can have up to 512 addresses and domains in
 all. [Flectar Mail Sync](#flectar-mail-sync) carries additions and removals
-to your other devices. **Load images from all senders** lets all mail load
-images, including tracking pixels, and turns on sender icons too.
+to your other devices.
+
+**Load images from all senders** lets mail load images, including tracking
+pixels, and turns on sender icons too. Mail in Spam and mail from senders you
+blocked keep their images blocked. There, **Load images** still shows them for
+the message you have open.
 
 **Export…** saves the list as a plain text JSON file. Keep it private since
 it contains email addresses. **Import…** shows the new addresses and domains

@@ -3139,11 +3139,12 @@ mod tests {
         load(1);
         assert!(!loaded(70), "the setting changed meanwhile");
 
-        // Nor does a message whose sender was blocked meanwhile get them, or
-        // a later one that was given the id of a deleted one.
-        let cases: [(Change, bool); 3] = [
+        // Nor does a message whose sender was blocked meanwhile get them, one
+        // moved to Spam, or a later one that was given the id of a deleted one.
+        let cases: [(Change, bool); 4] = [
             (same, true),
             (|message| message.sender_blocked = true, false),
+            (|message| message.in_spam = true, false),
             (|message| message.date_ms = 1, false),
         ];
         for (index, (change, shown)) in cases.into_iter().enumerate() {

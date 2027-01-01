@@ -203,7 +203,10 @@ export component MailView inherits FocusScope {
     // How far a page has yet to slide to its place.
     private property <length> list-page-offset: root.compact-page == "list" ? 0px : -root.page-transition-distance;
     private property <length> message-page-offset: root.compact-page == "message" ? 0px : root.page-transition-distance;
-    animate list-page-offset, message-page-offset { duration: 260ms; easing: spring(0); enabled: MotionSettings.movement; }
+    // A page that comes for its search field is there at once: a field that is
+    // still outside the window loses the cursor to the next key or pointer move.
+    private property <bool> page-jumps: false;
+    animate list-page-offset, message-page-offset { duration: 260ms; easing: spring(0); enabled: MotionSettings.movement && !root.page-jumps; }
     out property <length> email-viewport-width: reading-pane.email-viewport-width;
     out property <length> email-viewport-height: reading-pane.email-viewport-height;
     out property <length> email-scroll-document-height: reading-pane.email-scroll-document-height;
@@ -387,12 +390,13 @@ export component MailView inherits FocusScope {
         }
     }
 
-    function focus-search() {
+    public function focus-search() {
         root.focus-when-shown = false;
         root.folders-open = false;
         if root.single-pane && root.compact-page != "list" {
             // The list page takes focus once it is shown; send it to the field.
             root.focus-search-after-page-change = true;
+            root.page-jumps = true;
             root.compact-page = "list";
             root.close_preview();
         } else {
@@ -508,6 +512,8 @@ export component MailView inherits FocusScope {
         if root.compact-page == "list" { list-pane.show-bars(); }
         if root.compact-page == "list" && root.focus-search-after-page-change {
             root.focus-search-after-page-change = false;
+            // Reading where the pages are puts them there.
+            if root.list-page-offset == 0px && root.message-page-offset != 0px { root.page-jumps = false; }
             list-pane.focus-search();
         } else if root.compact-page == "list" ? list-pane.search-focused : reading-pane.reply-focused {
             // The page that shows is typed in.
@@ -747,6 +753,8 @@ export component MailView inherits FocusScope {
                 }
                 bulk_message_action(action) => { root.bulk_message_action(action); }
                 compose_message_action(action) => { root.compose_message_action(action); }
+                can-open-in-browser: root.browser_supported && root.has_selected && !ReaderUi.selected_is_draft;
+                open_message_in_browser => { root.open_message_in_browser(); }
                 toggle_mail_group(key) => { root.toggle_mail_group(key); }
                 open-mail-history => {
                     root.open-settings("Accounts");

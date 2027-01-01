@@ -14015,8 +14015,9 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
-"Includes sender icons and tracking pixels. When off, images load "
-"automatically only in mail from your allowed senders."
+"Leaves out mail in Spam and from blocked senders. Includes sender icons and "
+"tracking pixels. When off, images load automatically only in mail from your "
+"allowed senders."
 msgstr ""
 
 #. "utm_source" is part of web addresses; it stays as it is.
@@ -16953,6 +16954,12 @@ msgid "Copy to…"
 msgstr ""
 
 #: ui/menu-bar.slint
+#: ui/shortcuts.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Open in browser"
+msgstr ""
+
+#: ui/menu-bar.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Show message source"
 msgstr ""
@@ -18586,6 +18593,11 @@ msgstr ""
 msgid "No mail on this device matches."
 msgstr ""
 
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Find mail from this sender"
+msgstr ""
+
 #: ui/views/mail-reading-pane.slint
 msgid "Rendering message…"
 msgstr ""
@@ -18689,10 +18701,6 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Print message"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "Open in browser"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint

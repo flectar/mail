@@ -42,6 +42,7 @@ import { GoogleTranslateBadge, Translation, TranslationBar } from "../translatio
 import { AiSummary, SummaryCard } from "../ai-summary.slint";
 import { BlockSender } from "../block-sender.slint";
 import { SenderContact } from "../sender-contact.slint";
+import { SenderSearch } from "../sender-search.slint";
 import { IgnoreMail } from "../ignored-mail.slint";
 import { RemoteImages } from "../remote-images.slint";
 import { MessageEvent } from "../message-event.slint";
@@ -279,11 +280,13 @@ component PersonMenu {
     // Whether it offers to save them, and whether a contact has them.
     in property <bool> offered;
     in property <bool> saved;
+    // They sent the message, rather than got it.
+    in property <bool> sender: true;
     // On a phone, where the entries take a finger's size.
     in property <bool> compact;
     callback copy-text(string);
-    // Contacts shows their contact.
-    callback contact-opened();
+    // Contacts shows their contact, or the list their mail.
+    callback left();
 
     width: 0px;
     height: 0px;
@@ -301,6 +304,7 @@ component PersonMenu {
         compact: root.compact;
         entries: [
             { id: "contact", title: root.saved ? @tr("Open in contacts") : @tr("Add to contacts"), hidden: !root.offered },
+            { id: "find", title: @tr("Find mail from this sender"), hidden: !root.sender || root.contact-address == "" },
             { id: "address", title: @tr("Copy email address"), group: 1 },
             { id: "mailbox", title: @tr("Copy name and email address"), group: 1 },
         ];
@@ -308,10 +312,15 @@ component PersonMenu {
             if id == "contact" {
                 if root.saved {
                     SenderContact.open(root.contact-address);
-                    root.contact-opened();
+                    root.left();
                 } else {
                     SenderContact.add(root.name, root.contact-address);
                 }
+                return;
+            }
+            if id == "find" {
+                SenderSearch.find(root.contact-address);
+                root.left();
                 return;
             }
             root.copy-text(id == "address" ? root.contact-address : EmailReader.mailbox-text(root.name, root.contact-address));
@@ -730,10 +739,11 @@ component MessageDetailsPopup {
             address: root.menu-person.address;
             offered: root.menu-person.offered;
             saved: root.menu-person.saved;
+            sender: root.menu-row == 0;
             compact: root.compact;
             copy-text(text) => { root.copy-text(text); }
-            // Contacts takes the reader's place.
-            contact-opened => { popup.close(); }
+            // Contacts or the list takes the reader's place.
+            left => { popup.close(); }
         }
     }
 }
@@ -1292,7 +1302,7 @@ export component MailReadingPane inherits FocusScope {
         { id: "openpgp", title: @tr("Decrypt / verify OpenPGP"), icon: Icons.lock, group: 1, hidden: root.menu-draft },
         { id: "save_eml", title: @tr("Save as .eml…"), icon: Icons.download, group: 2, hidden: root.menu-draft },
         { id: "print", title: @tr("Print message"), icon: Icons.printer, group: 2, hidden: root.menu-draft || !root.print_supported },
-        { id: "browser", title: @tr("Open in browser"), icon: Icons.browser, group: 2, hidden: root.menu-draft || !root.browser_supported },
+        { id: "browser", title: @tr("Open in browser"), icon: Icons.browser, shortcut: Shortcuts.menu-text(Shortcuts.open-in-browser), group: 2, hidden: root.menu-draft || !root.browser_supported },
         { id: "rendering_info", title: @tr("About email rendering"), icon: Icons.info, group: 2 },
         { id: "source", title: root.source_mode ? @tr("Show rendered message") : @tr("Show HTML source"), icon: root.source_mode ? Icons.browser : Icons.code, group: 2 },
         { id: "message_source", title: @tr("Show message source"), icon: Icons.mail-open, shortcut: Shortcuts.menu-text(Shortcuts.message-source), group: 2 },
@@ -1745,6 +1755,11 @@ export component MailReadingPane inherits FocusScope {
                 MessageSource.show();
             }
         }
+    }
+    for shortcut in Shortcuts.open-in-browser : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.message-keys && root.browser_supported && !root.selected_is_draft && root.message-key(shortcut);
+        activated => { root.open_message_in_browser(); }
     }
     // The message's source takes the place of the other ways to show it,
     // however it opens.

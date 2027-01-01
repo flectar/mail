@@ -209,6 +209,7 @@ mod rich_compose;
 mod saved_searches;
 mod screen_sharing;
 mod sender_contact;
+mod sender_search;
 mod sender_name;
 mod sender_picker;
 mod server_search;
@@ -8620,6 +8621,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     network::install(&app, &state, &runtime);
     block_sender::install(&app, &state, &runtime);
     sender_contact::install(&app, &state, &runtime);
+    sender_search::attach(&ReaderRef::main(&app));
     ignored_mail::install(&app, &state, &runtime);
     label_keys::register(&app, &state);
     label_keys::attach(&ReaderRef::main(&app), &state);

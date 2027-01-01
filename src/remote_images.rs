@@ -15,9 +15,13 @@ impl MailMessage {
 }
 
 impl InboxState {
+    /// Whether `message` loads its images from the web: `once` it was asked
+    /// for them, or by a choice in Settings. Neither choice covers Spam or a
+    /// blocked sender.
     pub(super) fn allow_remote_images(&self, message: &MailMessage, once: bool) -> bool {
+        let all = self.remote_images_enabled && !message.in_spam && !message.sender_blocked;
         cfg!(feature = "remote-content")
-            && (self.remote_images_enabled
+            && (all
                 || once
                 || message
                     .image_sender()
