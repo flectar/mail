@@ -3008,13 +3008,14 @@ export component MailReadingPane inherits FocusScope {
                                                     ReaderControl { compact: root.compact; icon: Icons.chevron-down; tooltip-text: @tr("Next match"); clicked => { EmailReader.find(EmailReader.query, 1); } }
                                                     ReaderControl { compact: root.compact; icon: Icons.x; tooltip-text: @tr("Close find"); clicked => { EmailReader.find-open = false; } }
                                                 }
-                                                // The files, seen without scrolling a long message.
+                                                // The files, seen without scrolling a long message. A
+                                                // line of their own, with 12px over and under it.
                                                 Rectangle {
-                                                    height: cards-above.height > 0px ? cards-above.height + 12px : 0px;
+                                                    height: cards-above.height > 0px ? cards-above.height + 20px : 0px;
                                                     cards-above := AttachmentCards {
                                                         files: MailAttachments.shown-above ? MailAttachments.rows : [];
                                                         x: root.card-notice-padding;
-                                                        y: 4px;
+                                                        y: 12px;
                                                         width: parent.width - 2 * root.card-notice-padding;
                                                         compact: root.compact;
                                                         accent: root.accent;

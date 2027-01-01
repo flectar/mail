@@ -313,7 +313,7 @@ fn asks(action: &str, id: &str) -> Vec<(String, String)> {
 }
 
 /// Below the text they end above the message's buttons, however many there
-/// are, and above it before the text starts.
+/// are, and above it before the text starts, with room under the zoom.
 #[test]
 fn the_files_are_one_line_in_both_places() {
     for size in [COMPUTER, PHONE] {
@@ -335,6 +335,8 @@ fn the_files_are_one_line_in_both_places() {
                 let reply_top = reader.reply_top();
                 if above {
                     assert!(bottom + 100.0 < reply_top, "{what}");
+                    let zoom = reader.button("Zoom in").expect("the zoom shows");
+                    assert!(top - vertical_bounds(&zoom).1 >= 12.0, "{what}");
                 } else {
                     gaps.push((what, reply_top - bottom));
                 }
