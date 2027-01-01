@@ -10,6 +10,7 @@
 #![cfg_attr(slint_nightly_test, warn(non_exhaustive_omitted_patterns))]
 
 mod androidwindowadapter;
+mod frame_rate;
 mod ime;
 mod javahelper;
 mod vsync;
@@ -125,6 +126,10 @@ impl i_slint_core::platform::Platform for AndroidPlatform {
                 // fall back to a periodic wakeup so animations still advance.
                 let frame_duration = Duration::from_millis(10);
                 timeout = Some(timeout.map_or(frame_duration, |x| x.min(frame_duration)));
+            }
+            // Wakes the loop once, when the movement is over, to give the high rate back.
+            if let Some(left) = self.window.update_frame_rate(animating) {
+                timeout = Some(timeout.map_or(left, |x| x.min(left)));
             }
             // `request_redraw()` only raises the flag, so a request issued outside the
             // poll would otherwise wait here for an unrelated wakeup.

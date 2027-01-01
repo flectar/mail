@@ -17,10 +17,8 @@ import android.provider.Settings;
 import android.util.Base64;
 import android.util.Log;
 import android.view.Choreographer;
-import android.view.Display;
 import android.view.View;
 import android.view.WindowInsets;
-import android.view.WindowManager;
 import android.widget.Magnifier;
 
 import com.google.android.gms.auth.api.identity.AuthorizationRequest;
@@ -470,33 +468,12 @@ public final class FlectarActivity extends NativeActivity {
 
     private static native void nativeMicrosoftRedirect(String redirectUri);
 
-    // Some devices keep a NativeActivity's surface at 60 Hz even while scrolling.
-    // Ask for the display's suggested high rate and let Android choose the mode.
-    static boolean preferHighRefreshRate(
-            WindowManager.LayoutParams attributes, float normal, float high) {
-        if (attributes.preferredDisplayModeId != 0 || attributes.preferredRefreshRate != 0
-                || !Float.isFinite(normal) || normal <= 0 || !Float.isFinite(high) || high <= normal) {
-            return false;
-        }
-        attributes.preferredRefreshRate = high;
-        return true;
-    }
-
     @Override
     @SuppressWarnings("deprecation")
     protected void onCreate(Bundle savedInstanceState) {
         FlectarApplication.windowOpened();
         SharedCopies.sweep(this);
         super.onCreate(savedInstanceState);
-        if (Build.VERSION.SDK_INT >= 36) {
-            Display display = getDisplay();
-            WindowManager.LayoutParams attributes = getWindow().getAttributes();
-            if (display != null && preferHighRefreshRate(attributes,
-                    display.getSuggestedFrameRate(Display.FRAME_RATE_CATEGORY_NORMAL),
-                    display.getSuggestedFrameRate(Display.FRAME_RATE_CATEGORY_HIGH))) {
-                getWindow().setAttributes(attributes);
-            }
-        }
         if (Build.VERSION.SDK_INT >= 35) {
             // Without a color for their bar, Android colors its buttons for
             // the light background of the theme, on a dark page too.

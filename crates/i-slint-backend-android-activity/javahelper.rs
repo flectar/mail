@@ -38,6 +38,7 @@ bind_java_type! {
     type_map = {
         AndroidActivity => "android.app.Activity",
         AndroidRect => "android.graphics.Rect",
+        AndroidSurface => "android.view.Surface",
     },
     constructors {
         fn new(activity: AndroidActivity),
@@ -102,6 +103,10 @@ bind_java_type! {
         fn set_handle_color {
             name = "set_handle_color",
             sig = (color: jint),
+        },
+        fn set_high_frame_rate {
+            name = "set_high_frame_rate",
+            sig = (surface: AndroidSurface, high: jboolean),
         },
         fn set_imm_data {
             name = "set_imm_data",
@@ -249,6 +254,19 @@ bind_java_type! {
         right: jint,
         top: jint,
     },
+}
+
+bind_java_type! {
+    AndroidSurface => "android.view.Surface",
+}
+
+#[link(name = "android")]
+unsafe extern "C" {
+    /// Not in the `ndk` crate without its `api-level-26`, which Slint always has.
+    fn ANativeWindow_toSurface(
+        env: *mut jni::sys::JNIEnv,
+        window: *mut core::ffi::c_void,
+    ) -> jni::sys::jobject;
 }
 
 bind_java_type! {
@@ -703,6 +721,21 @@ impl JavaHelper {
 
     pub fn set_light_system_bars(&self, light: bool) -> Result<(), jni::errors::Error> {
         self.with_jni_env(|env, helper| helper.set_light_system_bars(env, light))
+    }
+
+    pub fn set_high_frame_rate(
+        &self,
+        window: &crate::ndk::native_window::NativeWindow,
+        high: bool,
+    ) -> Result<(), jni::errors::Error> {
+        self.with_jni_env(|env, helper| {
+            // SAFETY: the window is valid, and the new local reference is ours.
+            let surface = unsafe {
+                let surface = ANativeWindow_toSurface(env.get_raw(), window.ptr().as_ptr().cast());
+                AndroidSurface::from_raw(env, surface)
+            };
+            helper.set_high_frame_rate(env, &surface, high)
+        })
     }
 
     pub fn long_press_timeout(&self) -> Result<Duration, jni::errors::Error> {

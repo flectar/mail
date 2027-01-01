@@ -1,48 +1,200 @@
 package com.flectar.mail;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assume.assumeTrue;
 
-import android.view.WindowManager;
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.Context;
+import android.content.Intent;
+import android.os.Build;
+import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
+import android.util.DisplayMetrics;
 
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry;
+import androidx.test.runner.lifecycle.Stage;
 
+import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.EnumSet;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** The refresh rate that the app's window asks Android for, as Android has it. */
 @RunWith(AndroidJUnit4.class)
 public final class RefreshRateTest {
-    private final WindowManager.LayoutParams attributes = new WindowManager.LayoutParams();
+    // A layer's name and, below it, its row, which ends with the rate and the focus.
+    private static final Pattern LAYER = Pattern.compile(
+            "^ .*com\\.flectar\\.mail\\.FlectarActivity.*\\R.*\\|([^|\\n]*)\\[.\\]$",
+            Pattern.MULTILINE);
 
-    @Test
-    public void usesTheSuggestedRateWithoutSelectingADisplayMode() {
-        assertTrue(FlectarActivity.preferHighRefreshRate(attributes, 60, 90));
-        assertEquals(90f, attributes.preferredRefreshRate, 0f);
-        assertEquals(0, attributes.preferredDisplayModeId);
+    private final Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+    private final Context context = instrumentation.getTargetContext();
+    /** The display size to set back, null while the test hasn't changed it. */
+    private String density;
+
+    /** Starts a command and leaves its output to be read. */
+    private InputStream start(String command) {
+        return new ParcelFileDescriptor.AutoCloseInputStream(
+                instrumentation.getUiAutomation().executeShellCommand(command));
+    }
+
+    private static String read(InputStream stream) throws IOException {
+        try (InputStream input = stream) {
+            ByteArrayOutputStream all = new ByteArrayOutputStream();
+            byte[] part = new byte[65536];
+            for (int length; (length = input.read(part)) > 0; ) {
+                all.write(part, 0, length);
+            }
+            return all.toString("UTF-8");
+        }
+    }
+
+    /** What the window's surface asks for, empty for nothing and null without a surface. */
+    private String asked() throws IOException {
+        Matcher layer = LAYER.matcher(read(start("dumpsys SurfaceFlinger")));
+        String asked = null;
+        while (layer.find()) {
+            String rate = layer.group(1).trim();
+            // What Android's own views say, such as "Cat::NoPreference" at rest.
+            if (rate.startsWith("Cat::")) {
+                rate = "";
+            }
+            asked = asked == null || asked.isEmpty() ? rate : asked;
+        }
+        return asked;
+    }
+
+    private void waitUntilNothingIsAsked(String when, long milliseconds) throws IOException {
+        long end = SystemClock.uptimeMillis() + milliseconds;
+        String asked;
+        while (!"".equals(asked = asked())) {
+            assertTrue(when + ": " + asked, SystemClock.uptimeMillis() < end);
+            SystemClock.sleep(200);
+        }
+    }
+
+    /** Closes what is open of the app, and returns how much that was. */
+    private int closeWindows() {
+        AtomicInteger open = new AtomicInteger();
+        instrumentation.runOnMainSync(() -> {
+            for (Stage stage : EnumSet.complementOf(EnumSet.of(Stage.DESTROYED))) {
+                for (Activity activity : ActivityLifecycleMonitorRegistry.getInstance()
+                        .getActivitiesInStage(stage)) {
+                    open.incrementAndGet();
+                    activity.finish();
+                }
+            }
+        });
+        return open.get();
+    }
+
+    /** The other tests share the process and run without a window. */
+    @After
+    public void closeTheApp() throws IOException {
+        try {
+            long end = SystemClock.uptimeMillis() + 20_000;
+            while (closeWindows() > 0) {
+                assertTrue("the app's window stays", SystemClock.uptimeMillis() < end);
+                SystemClock.sleep(200);
+            }
+        } finally {
+            if (density != null) {
+                read(start("wm density " + density));
+            }
+        }
+    }
+
+    private static boolean high(String asked) {
+        return asked.contains(Build.VERSION.SDK_INT >= 36 ? "Gte" : "Default")
+                && Float.parseFloat(asked.split("[^0-9.]", 2)[0]) >= 120;
+    }
+
+    /** How long a fling holds the rate in milliseconds, and nothing if it got lost. */
+    private long held(String fling) throws IOException {
+        InputStream finger = start(fling);
+        long end = SystemClock.uptimeMillis() + 10_000;
+        long since = 0;
+        while (true) {
+            String asked = asked();
+            long now = SystemClock.uptimeMillis();
+            boolean high = asked != null && !asked.isEmpty();
+            if (high && since == 0) {
+                since = now;
+            } else if (!high && (since != 0 || now > end)) {
+                read(finger);
+                return since == 0 ? 0 : now - since;
+            }
+            assertTrue("after a fling: " + asked, now < end || !high);
+            SystemClock.sleep(20);
+        }
     }
 
     @Test
-    public void leavesTheWindowAloneWithoutADistinctHighRate() {
-        assertFalse(FlectarActivity.preferHighRefreshRate(attributes, 60, 60));
-        assertFalse(FlectarActivity.preferHighRefreshRate(attributes, 90, 60));
-        assertFalse(FlectarActivity.preferHighRefreshRate(attributes, 0, 90));
-        assertFalse(FlectarActivity.preferHighRefreshRate(attributes, Float.NaN, 90));
-        assertFalse(FlectarActivity.preferHighRefreshRate(attributes, 60, Float.NaN));
-        assertFalse(FlectarActivity.preferHighRefreshRate(attributes, 60, Float.POSITIVE_INFINITY));
-        assertEquals(0f, attributes.preferredRefreshRate, 0f);
-    }
+    public void theRateIsHighOnlyWhileSomethingMoves() throws IOException {
+        assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R);
+        if (Build.VERSION.SDK_INT >= 33) {
+            instrumentation.getUiAutomation().grantRuntimePermission(
+                    context.getPackageName(), android.Manifest.permission.POST_NOTIFICATIONS);
+        }
+        // Large enough for the first page to scroll.
+        DisplayMetrics screen = context.getResources().getDisplayMetrics();
+        // Somebody's own phone may have another size than it came with.
+        Matcher own = Pattern.compile("Override density: (\\d+)").matcher(read(start("wm density")));
+        density = own.find() ? own.group(1) : "reset";
+        read(start("wm density " + screen.heightPixels / 2));
+        context.startActivity(new Intent(context, FlectarActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        waitUntilNothingIsAsked("a new window", 60_000);
 
-    @Test
-    public void keepsAnExistingWindowPreference() {
-        attributes.preferredDisplayModeId = 1;
-        assertFalse(FlectarActivity.preferHighRefreshRate(attributes, 60, 90));
-        assertEquals(1, attributes.preferredDisplayModeId);
-        assertEquals(0f, attributes.preferredRefreshRate, 0f);
+        String swipe = String.format(Locale.ROOT, "input swipe %1$d %2$d %1$d %3$d 4000",
+                screen.widthPixels / 2, screen.heightPixels * 3 / 5, screen.heightPixels * 2 / 5);
+        for (int round = 1; round <= 2; round++) {
+            InputStream finger = start(swipe);
+            String asked = "";
+            long end = SystemClock.uptimeMillis() + 15_000;
+            while ((asked == null || asked.isEmpty()) && SystemClock.uptimeMillis() < end) {
+                SystemClock.sleep(100);
+                asked = asked();
+            }
+            read(finger);
+            assertNotNull("the window went away", asked);
+            assertTrue("a moving finger, round " + round + ": " + asked,
+                    !asked.isEmpty() && high(asked));
+            waitUntilNothingIsAsked("at rest again, round " + round, 10_000);
+        }
 
-        attributes.preferredDisplayModeId = 0;
-        attributes.preferredRefreshRate = 120;
-        assertFalse(FlectarActivity.preferHighRefreshRate(attributes, 60, 90));
-        assertEquals(120f, attributes.preferredRefreshRate, 0f);
+        // The finger's tenth of a second and the second after it make 1.1, and a glide comes on
+        // top. A slow device can lose movements of a fling, so there are a few, up and down.
+        StringBuilder held = new StringBuilder();
+        boolean glided = false;
+        for (int fling = 0; fling < 6 && !glided; fling++) {
+            int from = fling % 2 == 0 ? 7 : 3;
+            long time = held(String.format(Locale.ROOT, "input swipe %1$d %2$d %1$d %3$d 100",
+                    screen.widthPixels / 2, screen.heightPixels * from / 10,
+                    screen.heightPixels * (10 - from) / 10));
+            held.append(' ').append(time);
+            glided = time > 1_600;
+        }
+        assertTrue("a page that glides, held for" + held + " ms", glided);
+
+        // A key moves nothing.
+        read(start("input keyevent KEYCODE_TAB"));
+        for (int look = 0; look < 5; look++) {
+            assertEquals("after a key", "", asked());
+            SystemClock.sleep(100);
+        }
     }
 }
