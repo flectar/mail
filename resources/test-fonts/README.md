@@ -132,8 +132,9 @@ python3 -m fontTools.subset NotoSansKR-Regular.otf --text-file=letters.txt \
 # Hinting regression fixture
 
 `Hinting.ttf` is a test-only font made from scratch by
-`scripts/make-hinting-test-font.py`, under the repository's license. Its
-hyphen is a stroke with a program like those of Windows' fonts, which makes it
-two pixels thick unless edges are smoothed from top to bottom. Its `gasp` table
-asks for that smoothing above 19 pixels, and for no grid fitting up to 9. Its bar opts out of backward
-compatibility, as SimSun does, and moves sideways by half a pixel (issue #2172).
+`scripts/make-hinting-test-font.py`, under the repository's license. Its hyphen
+is a stroke with a program like those of Windows' fonts, which makes it two
+pixels thick unless edges are smoothed from top to bottom. Its `gasp` table asks
+for that smoothing above 19 pixels, and for no grid fitting up to 9. Its bar
+opts out of backward compatibility, as SimSun does, and moves sideways by half a
+pixel (issue #2172).

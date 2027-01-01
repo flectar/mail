@@ -3,7 +3,8 @@
 `crates/skrifa` is the published 0.44.0 archive, revision
 `b373cdbc6043a791fb23b3e0f413649458f5e63a`, plus our patches. Both of the
 renderers that draw messages hint letters with it, with options that are fixed
-in `glifo` and `vello_encoding`. The patches act on Windows alone.
+in `glifo` and `vello_encoding`. So does `swash`, which draws the text of the
+composer. The patches act on Windows alone.
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfile resolves the patched crate.
 
@@ -15,14 +16,17 @@ those wider than a row become two rows thick. Both renderers say they never
 smooth them. Windows follows the font's `gasp` table instead, which asks for
 smoothing from about 20 pixels up. So at 150% of the display's scale the bars
 of Calibri's and Segoe UI's e and a were twice as thick as the letters' other
-strokes (Mail #2172).
+strokes (Mail #2172). `swash` says the opposite, that they are always smoothed,
+so in the composer the patch changes the small sizes instead, and a message
+being written looks like the one that is read.
 
 `0001-symmetric-rendering-as-on-windows.patch` looks the answer up in the
 font's `gasp` table, as [Microsoft's
 documentation](https://learn.microsoft.com/en-us/typography/opentype/spec/gasp)
 describes. A font without the newer version of the table gets the smoothing
-above 20 pixels, as DirectWrite does it. skrifa 0.50 has the same rule in its
-new `ScalerFont`, which neither renderer uses yet.
+above 20 pixels. Microsoft's page leaves that size open, and it is the one in
+[skrifa 0.50](https://docs.rs/skrifa/0.50.0/src/skrifa/outline/glyf/hint/cleartype.rs.html),
+which has the same rule in its new `ScalerFont`. None of the three use that yet.
 
 ## Spikes on SimSun's M and w
 
@@ -47,6 +51,12 @@ Windows leaves them as they are drawn.
 `0003-no-grid-fitting-where-the-font-asks-for-none.patch` does the same for
 fonts with the newer version of the table, as skrifa 0.50's `ScalerFont` does.
 
+## Fonts that need their hinting
+
+The programs of some old fonts, such as MingLiU and DFKai-SB, put the parts of a
+letter in place, and skrifa has a list of them. They follow only the first
+patch, as in skrifa 0.50.
+
 ## Verification and removal
 
 ```sh
@@ -58,7 +68,8 @@ applies the patches, and compares every file with the vendored crate.
 `crates/renderer-probe/tests/windows_hinting.rs` hints the font described in
 `resources/test-fonts/README.md`.
 
-When `glifo` and `vello_encoding` hint with `ScalerFont`, or let the app choose
-the options, remove the vendored crate, this directory, the verifier, the
-manifest patch, the root workspace exclusion, and the `.gitignore` and
-`.gitattributes` entries. Keep the test.
+When `glifo`, `vello_encoding` and `swash` all hint with `ScalerFont`, remove the
+vendored crate, this directory, the verifier, the manifest patch, the root
+workspace exclusion, and the `.gitignore` and `.gitattributes` entries. They
+must leave linear metrics off, as fonts can't opt out with them on and SimSun's
+spikes would come back. Keep the test.
