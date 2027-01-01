@@ -102,6 +102,17 @@ every word, so the tests are skipped there, as on the release workflows'
 emulator. They run on the pull request and nightly emulator, which uses the
 default image.
 
+## Window refresh rate
+
+`RefreshRateTest` checks that the window keeps an existing preference and
+only takes a valid high rate above the normal one. Android chooses the actual
+display mode. On Android 16 or later, compare two builds on the same phone
+with **Show refresh rate** enabled. Before signing in, open **Connect another
+provider** and scroll the form in both directions. Check the rate while
+scrolling and again with the page at rest. Repeat with the system limited to
+60 Hz and with Battery Saver on. On earlier Android versions the window
+should keep its default preference.
+
 ## Email links and sharing
 
 `IncomingTest` reads links and shared text and files from intents, without a
