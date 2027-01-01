@@ -1,6 +1,7 @@
 //! Durable JMAP Mail synchronization and submission actor.
 
 use crate::archive_by_date;
+use crate::caldav::task::MailSession;
 use crate::db::repo;
 use crate::db::repo::folders::FolderPermissions;
 use crate::db::repo::messages::NewMessage;
@@ -43,6 +44,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
@@ -242,7 +244,7 @@ async fn actor(
     let mut body_bytes = BODY_DOWNLOAD_BYTES;
     // Kept from one sync to the next, with its connection. A failed sync or a
     // changed Session makes the next one connect again.
-    let mut session: Option<ConnectedClient> = None;
+    let mut session: Option<Arc<ConnectedClient>> = None;
     // Pushes come over the one connection of the account's sign-in, which
     // its worker and those of its shared mailboxes share, while the account
     // uses push. The worker takes those of the accounts it follows.
@@ -340,6 +342,8 @@ async fn actor(
                 set_state(&ctx, config.id, "idle").await;
                 ctx.bus.emit(CoreEvent::NetworkState { online: true });
                 finish_waiters(&mut waiters, Ok(()));
+                let signed_in = MailSession::Jmap(connected.clone());
+                ctx.calendars.mail_checked(config.id, signed_in).await;
                 (Some(connected), interval.map(pacing::varied))
             }
             Err(error @ (CoreError::Auth(_) | CoreError::NeedsReauth)) => {
@@ -549,18 +553,18 @@ impl Default for Kept {
 async fn sync_pass(
     ctx: &SyncCtx,
     config: &AccountConfig,
-    reused: Option<ConnectedClient>,
+    reused: Option<Arc<ConnectedClient>>,
     kept: &mut Kept,
     send_rx: &mut mpsc::Receiver<()>,
     folder_checks: &FolderChecks,
     live_since: i64,
     started: i64,
-) -> Result<(ConnectedClient, bool)> {
+) -> Result<(Arc<ConnectedClient>, bool)> {
     let connects = reused.is_none();
     let connected = match reused {
         Some(connected) => connected,
         None => {
-            let connected = connect(ctx, config).await?;
+            let connected = Arc::new(connect(ctx, config).await?);
             kept.session_read_at = std::time::Instant::now();
             persist_session(ctx, config.id, &connected).await?;
             kept.calendars_offered = None;
@@ -1082,10 +1086,10 @@ async fn next_wake(
 /// show what's wrong, and is tried again after another interval.
 async fn session_to_reuse(
     account_id: i64,
-    reused: Option<ConnectedClient>,
+    reused: Option<Arc<ConnectedClient>>,
     read_at: &mut std::time::Instant,
     now: std::time::Instant,
-) -> Option<ConnectedClient> {
+) -> Option<Arc<ConnectedClient>> {
     let connected = reused.filter(|connected| !connected.session_changed())?;
     if now.saturating_duration_since(*read_at) < SESSION_REREAD_INTERVAL {
         return Some(connected);

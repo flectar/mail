@@ -42,16 +42,16 @@ async fn caught_up_before() -> (tempfile::TempDir, SyncCtx, AccountConfig) {
 async fn pass(
     ctx: &SyncCtx,
     config: &AccountConfig,
-    connected: ConnectedClient,
+    connected: impl Into<Arc<ConnectedClient>>,
     kept: &mut Kept,
-) -> Result<ConnectedClient> {
+) -> Result<Arc<ConnectedClient>> {
     let (_wake, mut send_rx) = mpsc::channel(1);
     let checks = FolderChecks::default();
     let now = now_ms();
     let pass = sync_pass(
         ctx,
         config,
-        Some(connected),
+        Some(connected.into()),
         kept,
         &mut send_rx,
         &checks,
@@ -302,7 +302,7 @@ async fn settled(
     config: &AccountConfig,
     connected: ConnectedClient,
     kept: &mut Kept,
-) -> ConnectedClient {
+) -> Arc<ConnectedClient> {
     let connected = pass(ctx, config, connected, kept).await.unwrap();
     pass(ctx, config, connected, kept).await.unwrap()
 }
