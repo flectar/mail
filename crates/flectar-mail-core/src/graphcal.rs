@@ -523,6 +523,9 @@ fn inherit_fields(ev: &mut graph::DeltaEvent, source: &graph::DeltaEvent) {
     if !ev.provided.categories {
         ev.editor.categories = source.editor.categories.clone();
     }
+    if !ev.provided.all_day {
+        ev.all_day = source.all_day;
+    }
 }
 
 /// A later delta can send just the fields changed on one instance.
@@ -552,6 +555,7 @@ fn stored_fields(row: SyncRow, reminder_minutes: Option<i64>) -> graph::DeltaEve
         organizer_email: event.organizer,
         attendees,
         join_url: event.join_url,
+        all_day: event.all_day,
         reminder_minutes,
         editor,
         ..Default::default()
