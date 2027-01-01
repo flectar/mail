@@ -31987,8 +31987,23 @@ mod invitation_tests {
         went_up(&core, calendar).await;
         core.delete_event(event, false).await.unwrap();
         assert_eq!(december(&core).await.len(), 1);
+        // As a deletion in a JMAP calendar keeps what the server has.
+        core.calendar_db
+            .write(move |conn| {
+                let keep = "UPDATE calendar_events SET server_raw = ical_raw WHERE id = ?1";
+                conn.execute(keep, [event])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
         assert_eq!(core.add_invitation(id).await.unwrap(), event);
         assert_eq!(december(&core).await.len(), 2);
+        let back = core
+            .calendar_db
+            .read(move |conn| Ok(repo::calendar::sync_row_for(conn, event)?.unwrap()))
+            .await
+            .unwrap();
+        assert_eq!(back.server_raw, None, "no edit waits for the server");
         let left = core
             .calendar_db
             .read(|conn| repo::calendar::dirty_rows(conn, 1))

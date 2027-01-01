@@ -811,11 +811,12 @@ pub fn occurrence_goes_up(conn: &Connection, event_id: i64, occurrence: i64) -> 
 }
 
 /// Whether the user deleted the occurrence `occurrence` (a RECURRENCE-ID) of
-/// event `event_id` here, as far back as finished changes are kept.
+/// event `event_id` here, as far back as finished changes are kept. Not where
+/// that failed, as the occurrence stayed then.
 pub fn occurrence_deleted_here(conn: &Connection, event_id: i64, occurrence: i64) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM pending_actions
-             WHERE kind = 'cal_occurrence' AND state != 'cancelled'
+             WHERE kind = 'cal_occurrence' AND state NOT IN ('cancelled', 'failed')
                AND json_extract(payload, '$.eventId') = ?1
                AND json_extract(payload, '$.occurrence') = ?2
                AND json_extract(payload, '$.change') IS NULL)",
@@ -898,7 +899,7 @@ pub fn failed_occurrences(conn: &Connection, event_id: i64) -> Result<Vec<serde_
     let mut statement = conn.prepare(&format!(
         "SELECT a.payload FROM pending_actions a
          WHERE json_extract(a.payload, '$.eventId') = ?1 AND {FAILED_OCCURRENCE}
-         ORDER BY a.created_at ASC, a.id ASC"
+         ORDER BY a.id"
     ))?;
     let payloads = statement
         .query_map([event_id], |row| {

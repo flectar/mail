@@ -3781,6 +3781,8 @@ mod tests {
         Absent,
         /// The user deleted it after they answered.
         DeletedHere,
+        /// As the last, which failed, and then the organizer took it out.
+        DeletionFailed,
     }
 
     /// Answers the second date as `case` says and syncs. The answer goes up
@@ -3806,7 +3808,7 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
             let occurrence = starts_at + 86_400_000;
-            if case == DeletedHere {
+            if matches!(case, DeletedHere | DeletionFailed) {
                 let deletion = serde_json::to_value(QueuedOccurrence {
                     event_id,
                     occurrence,
@@ -3816,7 +3818,8 @@ mod tests {
                 })?;
                 let id =
                     repo::actions::enqueue(conn, 1, OCCURRENCE_KIND, None, None, &deletion, None)?;
-                repo::actions::set_state(conn, id, "done", None)?;
+                let failed = case == DeletionFailed;
+                repo::actions::set_state(conn, id, if failed { "failed" } else { "done" }, None)?;
             }
             let payload = serde_json::json!({
                 "eventId": event_id, "partstat": "ACCEPTED", "attendee": "me@test.dev",
@@ -3843,7 +3846,7 @@ mod tests {
         }
         cycle.run(&mut lists, Check::Asked).await.unwrap();
 
-        let ended = matches!(case, TakenOut | TakenOutAndMailed);
+        let ended = matches!(case, TakenOut | TakenOutAndMailed | DeletionFailed);
         let puts = server.puts.lock().unwrap().clone();
         assert_eq!(puts.len(), usize::from(!ended), "{case:?} {puts:?}");
         for put in &puts {
@@ -3875,7 +3878,7 @@ mod tests {
                 told.push(event_id);
             }
         }
-        let expected = if case == TakenOut {
+        let expected = if matches!(case, TakenOut | DeletionFailed) {
             vec![event_id]
         } else {
             Vec::new()
@@ -3887,6 +3890,7 @@ mod tests {
     async fn an_answer_to_a_date_taken_out_of_its_series_does_not_put_it_back() {
         answers_the_second_date(Case::Stands).await;
         answers_the_second_date(Case::TakenOut).await;
+        answers_the_second_date(Case::DeletionFailed).await;
     }
 
     #[tokio::test]

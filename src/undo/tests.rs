@@ -432,7 +432,8 @@ fn a_message_that_may_be_out_is_told_of_until_closed() {
             Ok(())
         }))
         .unwrap();
-    let rest = "may already have been sent. If you send it again, it may arrive twice. Your draft is kept.";
+    let rest =
+        "may already have been sent. If you send it again, it may arrive twice. Your draft is kept.";
     let plans = Some((format!("“{{}}” {rest}"), "Plans".to_owned()));
     let unnamed = Some((format!("This message {rest}"), String::new()));
     sends_uncertain(app);

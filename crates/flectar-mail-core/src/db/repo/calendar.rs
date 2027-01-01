@@ -673,6 +673,8 @@ pub fn keep_added(
 
 /// Bring back the event `event_id`, added from a message, that the user
 /// removed here while its server still has it, with the status it has there.
+/// What its deletion kept of the server's copy goes, as no edit of it waits
+/// (see [`mark_deleted`]).
 pub fn restore_added(conn: &Connection, event_id: i64) -> Result<()> {
     let status = sync_row_for(conn, event_id)?.and_then(|row| {
         crate::calendar::parse_ics(row.ical_raw.as_deref()?)
@@ -681,7 +683,9 @@ pub fn restore_added(conn: &Connection, event_id: i64) -> Result<()> {
             .status
     });
     conn.execute(
-        "UPDATE calendar_events SET deleted = 0, status = ?2 WHERE id = ?1",
+        "UPDATE calendar_events
+         SET deleted = 0, status = ?2, server_raw = iif(dirty = 0, NULL, server_raw)
+         WHERE id = ?1",
         params![event_id, status],
     )?;
     Ok(())
