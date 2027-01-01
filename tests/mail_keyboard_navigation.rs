@@ -2816,6 +2816,14 @@ impl Mail {
             .dispatch_event(WindowEvent::PointerMoved { position });
         self.settle();
     }
+
+    fn held(&self, key: impl Into<slint::SharedString>) {
+        let text = key.into();
+        self.ui
+            .window()
+            .dispatch_event(WindowEvent::KeyPressRepeated { text });
+        self.settle();
+    }
 }
 
 /// New email can open a window of its own, and the list or the message has the
@@ -2914,6 +2922,55 @@ fn a_rows_button_leaves_no_row_to_delete_unseen() {
         assert_eq!(mail.done(), [next], "{button}");
         ui.set_entries(ModelRc::new(VecModel::from_iter((1..=20).map(message))));
         mail.settle();
+    }
+}
+
+/// With "Go back to the list", the list has the keys as soon as the message is
+/// gone. Return still held from the button opens nothing there, and the next
+/// press does.
+#[test]
+fn a_held_key_opens_nothing_in_the_list_that_comes_back() {
+    let mail = Mail::new();
+    let ui = &mail.ui;
+    ui.global::<AfterRemoval>().set_choice("list".into());
+    for pressed in [slint::platform::Key::Return, slint::platform::Key::Space] {
+        let rows = (1..=6).map(message).collect::<Vec<_>>();
+        ui.set_entries(ModelRc::new(VecModel::from(rows)));
+        ui.set_reader_empty(false);
+        mail.settle();
+        mail.start_in(false);
+        let opened = Rc::new(Cell::new(0));
+        let count = opened.clone();
+        ui.on_selected(move |_| count.set(count.get() + 1));
+        let archive = mail.named("Archive message").unwrap();
+        WindowInner::from_pub(ui.window()).set_focus_item(
+            &archive,
+            true,
+            FocusReason::TabNavigation,
+        );
+        mail.settle();
+        let text: slint::SharedString = pressed.into();
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        assert_eq!(mail.done().len(), 1, "{pressed:?}");
+        // As the app does once the message has left.
+        let rows = [1, 3, 4, 5, 6].map(message);
+        ui.set_entries(ModelRc::new(VecModel::from_iter(rows)));
+        ui.set_reader_empty(true);
+        ui.set_list_row_below(3);
+        ui.set_list_row_above(1);
+        ui.set_list_shown(ui.get_list_shown() + 1);
+        mail.settle();
+        assert_eq!(ui.get_keys_place(), "list", "{pressed:?}");
+        for _ in 0..3 {
+            mail.held(pressed);
+        }
+        assert_eq!(opened.get(), 0, "{pressed:?}");
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+        key(ui.window(), slint::platform::Key::Return);
+        mail.settle();
+        assert_eq!(opened.get(), 1, "{pressed:?}");
     }
 }
 

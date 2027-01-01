@@ -492,6 +492,11 @@ export component MailListPane inherits FocusScope {
         // Something lies over it.
         if self.has-focus { self.clear-focus(); }
     }
+    // A key still held from pressing a button, whose message went, opens and
+    // checks nothing once the list has the keys.
+    capture-key-pressed(event) => {
+        event.repeat && list-keyboard.has-focus && (event.text == Key.Return || event.text == Key.Space) ? accept : reject
+    }
     in property <bool> compact: false;
     // Phones check mail by pulling the list down.
     private property <bool> pull-refreshes: root.compact && PullRefresh.native;
