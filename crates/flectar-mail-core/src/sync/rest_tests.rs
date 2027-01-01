@@ -28,7 +28,8 @@ struct Running {
     ctx: SyncCtx,
     config: AccountConfig,
     settings: watch::Sender<AccountSettings>,
-    _nudge: mpsc::Sender<()>,
+    nudge: mpsc::Sender<()>,
+    opened: FolderChecks,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -57,13 +58,14 @@ impl Running {
         let (nudge, nudges) = mpsc::channel(1);
         tokio::time::pause();
         let (sync, account) = (ctx.clone(), config.clone());
+        let opened = FolderChecks::default();
         let task = match worker {
             Worker::History => {
                 let (pool_tx, _) = mpsc::channel(1);
                 tokio::spawn(run_history_backfill(
                     sync,
                     account,
-                    (nudges, FolderChecks::default()),
+                    (nudges, opened.clone()),
                     pool_tx,
                     settings_rx,
                 ))
@@ -77,7 +79,8 @@ impl Running {
             ctx,
             config,
             settings,
-            _nudge: nudge,
+            nudge,
+            opened,
             task,
         };
         running.turns().await;
@@ -287,6 +290,49 @@ async fn changed_settings_wake_a_worker_with_nothing_left() {
         at_this_moment(crate::db::testutil::store_settings(&store, &config)).await;
         running.settings.send(config.settings.clone()).unwrap();
         until(|| running.server.connections() > 0).await;
+    }
+}
+
+/// A folder left out gets its older mail once someone opened it, but no longer
+/// after it synced and was left out again.
+#[tokio::test]
+async fn an_opened_folder_gets_its_older_mail_until_it_is_left_out_again() {
+    let running = Running::start(Worker::History, true, |_, config| {
+        config.settings.unsynced_folders.insert("Projects".into());
+    })
+    .await;
+    let account_id = running.config.id;
+    let projects = at_this_moment(running.ctx.db.write(move |conn| {
+        let folders = repo::folders::list(conn, Some(account_id))?;
+        let projects = folders.iter().find(|f| f.path == "Projects").unwrap().id;
+        repo::folders::set_backfill(conn, projects, Some(10), false)?;
+        Ok(projects)
+    }))
+    .await
+    .unwrap();
+    for _ in 0..3 {
+        assert_eq!(running.looks_after(OVER_A_MINUTE).await, 0);
+    }
+    running.opened.lock().unwrap().insert(projects);
+    running.nudge.try_send(()).unwrap();
+    until(|| running.server.connections() > 0).await;
+
+    let store = running.unfollowed();
+    for left_out in [false, true] {
+        let mut config = running.config.clone();
+        if !left_out {
+            config.settings.unsynced_folders.clear();
+        }
+        let before = running.looks_after(Duration::ZERO).await;
+        at_this_moment(crate::db::testutil::store_settings(&store, &config)).await;
+        running.settings.send(config.settings).unwrap();
+        if !left_out {
+            until(|| running.server.connections() > before).await;
+        }
+    }
+    let before = running.looks_after(OVER_A_MINUTE).await;
+    for _ in 0..3 {
+        assert_eq!(running.looks_after(OVER_A_MINUTE).await, before);
     }
 }
 
