@@ -248,7 +248,9 @@ fn is_for_the_page(key: &KeyEvent) -> bool {
 
 /// Gives the focus on as the control that had it is gone: to the form that is
 /// open, or else to the closest part of the page around the control. False
-/// where the page itself has to say who gets it.
+/// where the page itself has to say who gets it. That part is any scope that
+/// takes keys, so a button in a row that acts on Return, as a file's does, would
+/// give them to the row.
 fn pass_on(window: &slint::Window, opened: &Opened, around: &[ItemWeak]) -> bool {
     let closest = around.iter().filter_map(ItemWeak::upgrade).find(|item| {
         item.downcast::<FocusScope>()
@@ -291,23 +293,30 @@ where
         weak.upgrade()
             .is_some_and(|window| crate::input_method::finish_word(window.window()))
     });
+    let opened = Rc::new(RefCell::new(Opened::default()));
     let weak = window.as_weak();
-    forms.on_leave_keys(move || {
-        let Some(window) = weak.upgrade() else {
-            return;
-        };
-        crate::input_method::finish_word(window.window());
-        if let Some(item) = focused(window.window()).filter(is_button) {
-            WindowInner::from_pub(window.window()).set_focus_item(
-                &item,
-                false,
-                FocusReason::Programmatic,
-            );
+    forms.on_leave_keys({
+        let opened = opened.clone();
+        move || {
+            let Some(window) = weak.upgrade() else {
+                return false;
+            };
+            crate::input_method::finish_word(window.window());
             let forms = window.global::<crate::FormFocus>();
-            forms.set_keys_lost(forms.get_keys_lost().wrapping_add(1));
+            if !forms.get_page_has_keys() || forms.get_composer_covers() || opened.borrow().any() {
+                return false;
+            }
+            if let Some(item) = focused(window.window()).filter(is_button) {
+                WindowInner::from_pub(window.window()).set_focus_item(
+                    &item,
+                    false,
+                    FocusReason::Programmatic,
+                );
+                forms.set_keys_lost(forms.get_keys_lost().wrapping_add(1));
+            }
+            true
         }
     });
-    let opened = Rc::new(RefCell::new(Opened::default()));
     let weak = window.as_weak();
     forms.on_took_focus({
         let opened = opened.clone();

@@ -514,11 +514,8 @@ export component IconButton inherits Rectangle {
         function activate() {
             // A menu that opens on the press leaves the cursor where it is.
             if !(ControlMetrics.menus-on-press && root.opens-menu) {
-                if root.leaves-keys && FormFocus.page-has-keys {
-                    FormFocus.leave-keys();
-                } else if root.focus-on-click {
-                    keyboard.focus();
-                }
+                let left = root.leaves-keys && FormFocus.leave-keys();
+                if !left && root.focus-on-click { keyboard.focus(); }
             }
             root.pointer-activated();
             // The help stays away until the pointer leaves, so it neither
