@@ -335,7 +335,7 @@ fn large_progressive_jpegs_are_refused() {
     jpeg[sof + 5..sof + 7].copy_from_slice(&3000u16.to_be_bytes());
     jpeg[sof + 7..sof + 9].copy_from_slice(&4000u16.to_be_bytes());
     let error = decode_limits().decode(&jpeg).unwrap_err();
-    assert!(error.contains("Progressive"), "{error}");
+    assert!(error.contains("held whole"), "{error}");
 }
 
 #[test]

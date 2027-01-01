@@ -9,9 +9,10 @@ pub struct ImageDecodeLimits {
     pub max_source_pixels: u64,
     /// An image that is made smaller while it is read can be larger, as it is
     /// never held whole. JPEGs are, by native IDCT scaling, and PNGs that
-    /// `png_reads_in_rows`. Progressive and lossless JPEGs keep
-    /// full-resolution coefficients while decoding, so they are held to
-    /// `max_source_pixels`.
+    /// `png_reads_in_rows`. Lossless JPEGs keep every pixel while
+    /// decoding, so they are held to `max_source_pixels`. So are progressive
+    /// ones, unless their coefficients need no more memory than those of
+    /// three full components of that size.
     pub max_reduced_source_dimension: u32,
     pub max_reduced_source_pixels: u64,
     /// The largest pixel buffer a decode of such an image may allocate.
@@ -214,10 +215,14 @@ impl ImageDecodeLimits {
         // Progressive and lossless scans keep every full-resolution coefficient
         // until the last scan, whatever the output scale. The general decoder
         // does the same, so these are refused rather than deferred.
-        if info.coding_process != jpeg_decoder::CodingProcess::DctSequential
-            && u64::from(width) * u64::from(height) > self.max_source_pixels
+        let held_whole = info.coding_process != jpeg_decoder::CodingProcess::DctSequential
+            && u64::from(width) * u64::from(height) > self.max_source_pixels;
+        if held_whole
+            && !(info.coding_process == jpeg_decoder::CodingProcess::DctProgressive
+                && coefficient_bytes(bytes)
+                    .is_some_and(|needed| needed <= self.max_source_pixels.saturating_mul(6)))
         {
-            return Err("Progressive JPEG exceeds the document decoder limits".into());
+            return Err("JPEG held whole exceeds the document decoder limits".into());
         }
         let channels: u64 = match info.pixel_format {
             jpeg_decoder::PixelFormat::RGB24 => 3,
@@ -243,8 +248,10 @@ impl ImageDecodeLimits {
         ) else {
             return Ok(None);
         };
-        let Ok(pixels) = decoder.decode() else {
-            return Ok(None);
+        let pixels = match decoder.decode() {
+            Ok(pixels) => pixels,
+            Err(error) if held_whole => return Err(error.to_string()),
+            Err(_) => return Ok(None),
         };
         let (w, h) = (u32::from(w), u32::from(h));
         Ok(match info.pixel_format {
@@ -257,6 +264,41 @@ impl ImageDecodeLimits {
             _ => image::GrayImage::from_raw(w, h, pixels).map(DynamicImage::ImageLuma8),
         })
     }
+}
+
+/// The memory the decoder takes for the coefficients of a progressive JPEG,
+/// 16 bits for each. Every component has its blocks, by its sampling factors,
+/// in as many whole MCUs as cover the image (ITU T.81, A.2.4). `None` if the
+/// decoder can't read the frame header.
+fn coefficient_bytes(bytes: &[u8]) -> Option<u64> {
+    let mut read = Cursor::new(bytes);
+    let mut decoder = jpeg_decoder::Decoder::new(&mut read);
+    decoder.read_info().ok()?;
+    let info = decoder.info()?;
+    drop(decoder);
+    let count = match info.pixel_format {
+        jpeg_decoder::PixelFormat::L8 => 1,
+        jpeg_decoder::PixelFormat::RGB24 => 3,
+        jpeg_decoder::PixelFormat::CMYK32 => 4,
+        _ => return None,
+    };
+    // It has read as far as the end of the frame header, whose last bytes are
+    // three for each component. The second holds its sampling factors.
+    let end = usize::try_from(read.position()).ok()?;
+    let components = bytes.get(end.checked_sub(3 * count)?..end)?;
+    let sampling = || {
+        components
+            .iter()
+            .skip(1)
+            .step_by(3)
+            .map(|factors| (u64::from(factors >> 4), u64::from(factors & 15)))
+    };
+    let across = sampling().map(|(h, _)| h).max()?;
+    let down = sampling().map(|(_, v)| v).max()?;
+    // Both are 1 to 4 and a side is at most 65535, so nothing overflows.
+    let mcus =
+        u64::from(info.width).div_ceil(8 * across) * u64::from(info.height).div_ceil(8 * down);
+    Some(mcus * sampling().map(|(h, v)| h * v).sum::<u64>() * 64 * 2)
 }
 
 /// How many rows of a PNG are read before asking again whether to stop.
@@ -786,5 +828,112 @@ mod tests {
         let error = reduced.decode_unless(&gray(64, 5000), stopped).unwrap_err();
         assert!(error.contains("no longer wanted"), "{error}");
         assert_eq!(asked.get(), 3);
+    }
+
+    /// A gray progressive JPEG whose components have these sampling factors.
+    /// Its only scan holds the mean of each block, one bit for no change.
+    fn progressive((width, height): (u16, u16), sampling: &[(u8, u8)]) -> Vec<u8> {
+        let count = sampling.len() as u8;
+        let mut jpeg = b"\xff\xd8\xff\xdb\x00\x43\x00".to_vec();
+        jpeg.extend([1; 64]);
+        jpeg.extend([0xff, 0xc2, 0, 8 + 3 * count, 8]);
+        jpeg.extend(height.to_be_bytes());
+        jpeg.extend(width.to_be_bytes());
+        jpeg.push(count);
+        for (id, (h, v)) in (1..).zip(sampling) {
+            jpeg.extend([id, h << 4 | v, 0]);
+        }
+        // One code, a single 0, which stands for the value 0.
+        jpeg.extend([0xff, 0xc4, 0, 20, 0, 1]);
+        jpeg.extend([0; 16]);
+        jpeg.extend([0xff, 0xda, 0, 6 + 2 * count, count]);
+        for id in 1..=count {
+            jpeg.extend([id, 0]);
+        }
+        jpeg.extend([0, 0, 0]);
+        let across = sampling.iter().map(|(h, _)| h).max().unwrap();
+        let down = sampling.iter().map(|(_, v)| v).max().unwrap();
+        let mcus = usize::from(width).div_ceil(8 * usize::from(*across))
+            * usize::from(height).div_ceil(8 * usize::from(*down));
+        let blocks: usize = sampling.iter().map(|(h, v)| usize::from(h * v)).sum();
+        jpeg.resize(jpeg.len() + (mcus * blocks).div_ceil(8), 0);
+        jpeg.extend([0xff, 0xd9]);
+        jpeg
+    }
+
+    const HALF: [(u8, u8); 3] = [(2, 2), (1, 1), (1, 1)];
+    const FULL: [(u8, u8); 3] = [(1, 1); 3];
+
+    #[test]
+    fn a_progressive_jpeg_is_limited_by_the_memory_it_needs() {
+        let decode = |size, sampling: &[(u8, u8)]| LIMITS.decode(&progressive(size, sampling));
+        for (size, sampling) in [
+            ((4000, 3000), &HALF[..]),
+            ((4608, 3456), &HALF),
+            ((5792, 4344), &[(1, 1)]),
+            ((4000, 3000), &[(4, 1), (1, 1), (1, 1)]),
+            // As before, whatever the components, up to `max_source_pixels`.
+            ((3344, 2508), &FULL),
+            ((3344, 2508), &[(1, 1); 4]),
+        ] {
+            let shown =
+                decode(size, sampling).unwrap_or_else(|e| panic!("{size:?} {sampling:?} {e}"));
+            assert_eq!((shown.width, shown.height), (size.0.into(), size.1.into()));
+        }
+        for (size, sampling) in [
+            ((4000, 3000), &FULL[..]),
+            ((5200, 3900), &HALF),
+            ((6000, 4500), &[(1, 1)]),
+            ((3500, 2500), &[(1, 1); 4]),
+        ] {
+            assert!(decode(size, sampling).is_err(), "{size:?} {sampling:?}");
+        }
+    }
+
+    #[test]
+    fn coefficients_are_counted_in_whole_mcus() {
+        for (size, sampling, blocks) in [
+            ((16, 16), &HALF[..], 6),
+            ((17, 16), &HALF, 12),
+            ((17, 17), &FULL, 27),
+            ((33, 8), &[(4, 1), (1, 1), (1, 1)], 12),
+            ((65535, 65535), &[(4, 4); 4], 2048 * 2048 * 64),
+        ] {
+            let mut jpeg = progressive((8, 8), sampling);
+            let frame = jpeg.windows(2).position(|m| m == b"\xff\xc2").unwrap();
+            jpeg[frame + 5..frame + 7].copy_from_slice(&u16::to_be_bytes(size.1));
+            jpeg[frame + 7..frame + 9].copy_from_slice(&u16::to_be_bytes(size.0));
+            assert_eq!(
+                super::coefficient_bytes(&jpeg),
+                Some(blocks * 128),
+                "{size:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_progressive_jpeg_that_lies_or_ends_early_is_no_trouble() {
+        let whole = progressive((4000, 3000), &HALF);
+        let frame = whole.windows(2).position(|m| m == b"\xff\xc2").unwrap();
+        // Cut off after the frame header and within it.
+        for end in [frame + 19, frame + 12] {
+            assert!(LIMITS.decode(&whole[..end]).is_err());
+        }
+        // The header says more than the scan holds, and more than is allowed.
+        let mut large = whole.clone();
+        large[frame + 5..frame + 9].copy_from_slice(&[0x40, 0, 0x40, 0]);
+        assert!(LIMITS.decode(&large).is_err());
+        // It counts other components than it lists.
+        for count in [1, 4, 255] {
+            let mut wrong = whole.clone();
+            wrong[frame + 9] = count;
+            assert!(LIMITS.decode(&wrong).is_err());
+        }
+        // Sampling factors no JPEG may have.
+        for factors in [0x00, 0x02, 0x52, 0xff] {
+            let mut wrong = whole.clone();
+            wrong[frame + 11] = factors;
+            assert!(LIMITS.decode(&wrong).is_err());
+        }
     }
 }
