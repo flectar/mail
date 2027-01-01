@@ -143,8 +143,8 @@ stores before and after the checks.
 `decrypt` takes the original message and one identity selected by the
 caller. The identity exposes a public certificate and a single private
 operation. An implementation must bind both to the same selection and
-ask for authorization only at that operation. The reader has no key
-picker yet. Checking a signature never requests a private key.
+ask for authorization only at that operation. Checking a signature never
+requests a private key.
 
 Many systems still use an older S/MIME format without the content
 check by default. This step doesn't open those messages.
@@ -218,13 +218,39 @@ Both calls require silent operation. If Windows cannot acquire the key
 or needs a prompt, the core returns `Unavailable`. Other errors after
 submitting encrypted bytes have the same result as a failed content check.
 The private key stays with its provider.
-The reader has no command to use this API yet.
+
+### Opening a message in a Windows reader
+
+**Open encrypted S/MIME message** works on one selected message in the
+main window or a detached reader. It never chooses the newest message
+while a conversation is loading. Only an explicit choice starts a private
+operation. A single slot stays with that operation until Windows returns,
+even if the reader closes or its 30-second wait ends. A new request, the
+source view or leaving the message cancels the wait and drops the choice.
+
+`DecryptionRequest::open_with` rechecks the account, message and approved
+address before using the key and again after preparing the view. A stale
+result is discarded. The view uses the same bounded plain text and file
+names as the signature reader. It stops at another encrypted layer. A
+failed inner signature check withholds the preview. The signed From, To
+and Cc values are shown separately when present. They never replace the
+outer fields or confirm the sender. Inside encryption the reader omits
+[compatibility copies of protected headers](https://www.rfc-editor.org/rfc/rfc9788.html#section-4.5.3)
+only in text parts marked with `hp-legacy-display=1`.
+
+The opened text has its own view with no links, clipboard actions or raw
+MIME. It never enters the ordinary message model or the original's save
+buffer, so it isn't quoted in replies or forwards, saved in [drafts](https://www.rfc-editor.org/rfc/rfc9787.html#section-9.5)
+or added to the index. The reader clears its properties on exit. This
+doesn't guarantee erasure of copies in the graphics or accessibility
+systems.
 
 The manual certificate workflow has a separate Windows option. It
 installs an expired certificate and a renewal for the same non-exportable
-key on the hosted runner. It archives the old certificate, removes it
-while the choice is open and checks the personal store and user key file
-metadata after cleanup.
+key on the hosted runner. It archives the old certificate and exercises the
+picker in both readers. It also removes a certificate between discovery
+and use and checks the personal store and user key file metadata after
+cleanup.
 
 ### Testing authenticated mail
 

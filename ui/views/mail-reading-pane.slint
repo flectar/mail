@@ -49,6 +49,7 @@ import { MessageTemplate } from "../message-template.slint";
 import { MailRules } from "../rules.slint";
 import { Invitation } from "../invitation.slint";
 import { InvitationCard } from "../components/invitation-card.slint";
+import { EncryptedMessage } from "../components/encrypted-message.slint";
 import { MessageSource } from "../message-source.slint";
 import { TextEncoding } from "../text-encoding.slint";
 import { MessageFiles } from "../message-files.slint";
@@ -1298,6 +1299,7 @@ export component MailReadingPane inherits FocusScope {
         { id: "star", title: root.selected_starred ? @tr("Remove star") : @tr("Star message"), icon: root.selected_starred ? Icons.star-filled : Icons.star, shortcut: Shortcuts.menu-text(Shortcuts.toggle-star), group: 1, hidden: root.menu-draft || !root.can-star },
         { id: "labels", title: @tr("Manage labels"), icon: root.selected-account-uses-labels ? Icons.tag-filled : Icons.file-directory-filled, group: 1, hidden: root.menu-draft },
         { id: "openpgp", title: @tr("Decrypt / verify OpenPGP"), icon: Icons.lock, group: 1, hidden: root.menu-draft },
+        { id: "decrypt-smime", title: @tr("Open encrypted S/MIME message"), icon: Icons.key, group: 1, hidden: root.menu-draft || !MessageSource.decrypt-available },
         { id: "smime", title: @tr("Check S/MIME signature"), icon: Icons.shield, group: 1, hidden: root.menu-draft || !MessageSource.smime-available },
         { id: "save_eml", title: @tr("Save as .eml…"), icon: Icons.download, group: 2, hidden: root.menu-draft },
         { id: "print", title: @tr("Print message"), icon: Icons.printer, group: 2, hidden: root.menu-draft || !root.print_supported },
@@ -1748,7 +1750,7 @@ export component MailReadingPane inherits FocusScope {
         keys: shortcut.keys;
         enabled: root.message-keys && root.message-key(shortcut);
         activated => {
-            if MessageSource.shown && !MessageSource.smime {
+            if MessageSource.shown && !MessageSource.smime && MessageSource.encrypted.phase == "" {
                 MessageSource.close();
             } else {
                 MessageSource.show();
@@ -2005,6 +2007,7 @@ export component MailReadingPane inherits FocusScope {
             root.report-email-scroll();
         } else {
             // Another message may show here next.
+            if MessageSource.encrypted.phase != "" { MessageSource.close(); }
             root.labels-open = false;
             root.label-editor-open = false;
         }
@@ -2272,6 +2275,8 @@ export component MailReadingPane inherits FocusScope {
                                 } else if action == "source" {
                                     root.source_mode = !root.source_mode;
                                     if root.source_mode { root.leave-text(); EmailReader.reader-mode = false; MessageSource.close(); }
+                                } else if action == "decrypt-smime" {
+                                    MessageSource.decrypt-smime();
                                 } else if action == "smime" {
                                     MessageSource.check-smime();
                                 } else if action == "message_source" {
@@ -3497,7 +3502,14 @@ export component MailReadingPane inherits FocusScope {
                                                 }
 
                                                 // The message source, as the message arrived (#253).
-                                                if MessageSource.shown : Rectangle {
+                                                if MessageSource.shown && MessageSource.encrypted.phase != "" : EncryptedMessage {
+                                                    mail: MessageSource.encrypted;
+                                                    asked: root.message-source-asked;
+                                                    focused(active) => { root.message-source-focused = active; }
+                                                    choose(fingerprint) => { MessageSource.open-certificate(fingerprint); }
+                                                    close => { MessageSource.close(); root.focus-content(); }
+                                                }
+                                                if MessageSource.shown && MessageSource.encrypted.phase == "" : Rectangle {
                                                     message-source-bar := SourceBar {
                                                         x: 16px;
                                                         y: 14px;

@@ -75,6 +75,22 @@ pub(super) fn show(ui: &MessageSource<'_>, checked: Result<Box<Signature>, Failu
     ui.set_report(report);
 }
 
+pub(super) fn certificate_status(status: CertificateStatus) -> SharedString {
+    match status {
+        CertificateStatus::NotChecked => "",
+        CertificateStatus::Unavailable => "unavailable",
+        CertificateStatus::Incomplete => "incomplete",
+        CertificateStatus::UnknownIssuer => "unknown-issuer",
+        CertificateStatus::OutsideDates => "outside-dates",
+        CertificateStatus::Rejected => "rejected",
+        CertificateStatus::Revoked => "revoked",
+        CertificateStatus::RevocationUnknown => "unknown",
+        CertificateStatus::Unbound => "unbound",
+        CertificateStatus::Accepted => "accepted",
+    }
+    .into()
+}
+
 fn describe(signature: Signature, now: i64) -> SmimeReport {
     let formats = date_format::current();
     let local = |seconds| {
@@ -98,19 +114,7 @@ fn describe(signature: Signature, now: i64) -> SmimeReport {
     let validity = signature.not_before..=signature.not_after;
     SmimeReport {
         result: "match".into(),
-        certificate_status: match signature.certificate_status {
-            CertificateStatus::NotChecked => "",
-            CertificateStatus::Unavailable => "unavailable",
-            CertificateStatus::Incomplete => "incomplete",
-            CertificateStatus::UnknownIssuer => "unknown-issuer",
-            CertificateStatus::OutsideDates => "outside-dates",
-            CertificateStatus::Rejected => "rejected",
-            CertificateStatus::Revoked => "revoked",
-            CertificateStatus::RevocationUnknown => "unknown",
-            CertificateStatus::Unbound => "unbound",
-            CertificateStatus::Accepted => "accepted",
-        }
-        .into(),
+        certificate_status: certificate_status(signature.certificate_status),
         raw: flectar_mail_core::mime::without_bidi_controls(&raw)
             .as_ref()
             .into(),
@@ -230,7 +234,11 @@ mod tests {
         view.invoke_check_smime();
         until(&inbox, &events, || true);
         assert!(view.get_loading());
-        assert!(source(ReaderKey::Main).fetch.is_none());
+        assert!(
+            with_source(ReaderKey::Main, |s| s.fetch.clone())
+                .flatten()
+                .is_none()
+        );
 
         // Showing the source supersedes the queued check and doesn't need
         // the slot. A new check should read the original only once admitted.
@@ -284,10 +292,16 @@ mod tests {
         waiting.recv_timeout(Duration::from_secs(5)).unwrap();
         let start = || {
             view.invoke_check_smime();
-            until(&inbox, &events, || source(ReaderKey::Main).fetch.is_some());
+            until(&inbox, &events, || {
+                with_source(ReaderKey::Main, |s| s.fetch.clone())
+                    .flatten()
+                    .is_some()
+            });
             assert_eq!(CHECK_SLOT.available_permits(), 0);
             assert!(view.get_loading());
-            source(ReaderKey::Main).fetch.unwrap()
+            with_source(ReaderKey::Main, |s| s.fetch.clone())
+                .flatten()
+                .unwrap()
         };
         let cancelled = |fetch: tokio::task::AbortHandle| {
             until(&inbox, &events, || {

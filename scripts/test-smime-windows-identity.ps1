@@ -104,8 +104,17 @@ try {
     if ($LASTEXITCODE) { throw 'Could not make the message addressed by serial number' }
     openssl cms -encrypt -binary -outform SMIME -in "$dir/content.eml" -out "$dir/stream.eml" -aes-256-gcm -stream -keyid @opts
     if ($LASTEXITCODE) { throw 'Could not make the message addressed by key identifier' }
+    $signed = Join-Path $PSScriptRoot '../crates/flectar-mail-core/src/smime/examples/cades.eml'
+    openssl cms -encrypt -binary -outform SMIME -in $signed -out "$dir/signed.eml" -aes-256-gcm @opts
+    if ($LASTEXITCODE) { throw 'Could not encrypt the signed example' }
 
     $before = Get-InventorySnapshot
+    $readerCase = 'reader_window_tests::smime_opens_one_message_in_the_requesting_window'
+    $result = cargo test --locked -p flectar-mail --lib --no-default-features --features remote-content $readerCase -- --exact --ignored
+    $result | Write-Output
+    if ($LASTEXITCODE -or -not ($result -match 'test result: ok. 1 passed')) {
+        throw 'The reader did not open the selected message'
+    }
     $case = 'smime::decrypt::personal::hosted::installed_certificates'
     $arguments = @('test', '--locked', '-p', 'flectar-mail-core', '--lib', $case, '--', '--ignored', '--exact', '--nocapture')
     $trial = Start-Process cargo -ArgumentList $arguments -NoNewWindow -PassThru

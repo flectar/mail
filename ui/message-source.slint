@@ -25,6 +25,32 @@ export struct SmimeReport {
     raw-partial: bool,
 }
 
+// The fingerprint identifies the exact certificate. The label is the
+// same fingerprint spaced for reading.
+export struct SmimeChoice {
+    address: string,
+    fingerprint: string,
+    label: string,
+    valid-from: string,
+    valid-until: string,
+    expired: bool,
+}
+
+// Only for the lifetime of the opened view. Separate from the original,
+// including the text that can be copied or saved.
+export struct SmimeReader {
+    phase: string,
+    choices: [SmimeChoice],
+    text: string,
+    partial: bool,
+    attachments: string,
+    signed: bool,
+    certificate-status: string,
+    signed-from: string,
+    signed-to: string,
+    signed-cc: string,
+}
+
 // Message source (#253): the open message as it arrived, every header field
 // included, as mail clients show a message's source (src/message_source.rs).
 export global MessageSource {
@@ -42,6 +68,10 @@ export global MessageSource {
     callback close();
     in property <bool> smime-available;
     callback check-smime();
+    in property <bool> decrypt-available;
+    in property <SmimeReader> encrypted;
+    callback decrypt-smime();
+    callback open-certificate(string);
     in property <bool> smime;
     in property <SmimeReport> report;
     in-out property <bool> signed-part;
@@ -112,16 +142,16 @@ export global MessageSource {
             ? "\n" + @tr("An international address in the certificate can't be compared yet.") : "");
     }
 
-    pure function certificate-details() -> string {
-        return report.certificate-status == "revoked" ? @tr("A certificate in the signing chain has been revoked.")
-            : report.certificate-status == "rejected" ? @tr("This computer doesn't trust the certificate for email.")
-            : report.certificate-status == "incomplete" ? @tr("This computer couldn't build a complete certificate chain.")
-            : report.certificate-status == "unknown-issuer" ? @tr("This computer doesn't know the certificate's issuer.")
-            : report.certificate-status == "outside-dates" ? @tr("A certificate in the signing chain isn't valid today.")
-            : report.certificate-status == "unavailable" ? @tr("Couldn't confirm certificate trust for this message.")
-            : report.certificate-status == "unknown" ? @tr("This computer trusts the certificate's issuer. Revocation not checked.")
-            : report.certificate-status == "unbound" ? @tr("The signature doesn't confirm which certificate the signer used.")
-            : report.certificate-status == "accepted" ? @tr("This computer trusts the certificate's issuer. Local records show no revocation.")
+    public pure function certificate-details(status: string) -> string {
+        return status == "revoked" ? @tr("A certificate in the signing chain has been revoked.")
+            : status == "rejected" ? @tr("This computer doesn't trust the certificate for email.")
+            : status == "incomplete" ? @tr("This computer couldn't build a complete certificate chain.")
+            : status == "unknown-issuer" ? @tr("This computer doesn't know the certificate's issuer.")
+            : status == "outside-dates" ? @tr("A certificate in the signing chain isn't valid today.")
+            : status == "unavailable" ? @tr("Couldn't confirm certificate trust for this message.")
+            : status == "unknown" ? @tr("This computer trusts the certificate's issuer. Revocation not checked.")
+            : status == "unbound" ? @tr("The signature doesn't confirm which certificate the signer used.")
+            : status == "accepted" ? @tr("This computer trusts the certificate's issuer. Local records show no revocation.")
             : @tr("Certificate trust and revocation not checked.");
     }
 
@@ -129,7 +159,9 @@ export global MessageSource {
         if loading { return ""; }
         if error != "" { return error; }
         if report.result == "nested" { return @tr("A part inside this message may be signed. Flectar Mail can't check that part yet."); }
-        if report.result == "encrypted" { return @tr("Flectar Mail can't decrypt S/MIME yet."); }
+        if report.result == "encrypted" { return decrypt-available
+            ? @tr("Choose “Open encrypted S/MIME message” to check the contents.")
+            : @tr("Flectar Mail can't open encrypted S/MIME mail on this device."); }
         if report.result == "multiple" { return @tr("Only single signatures can be checked."); }
         if report.result == "mismatch" { return @tr("The content or signature may have changed. Mailing lists and some mail servers change messages on the way."); }
         if report.result != "match" { return ""; }
@@ -142,12 +174,12 @@ export global MessageSource {
         // Put a rejection first, and always show address mismatches before any positive result.
         let warning = report.certificate-status == "revoked" || report.certificate-status == "rejected";
         let trusted-issuer = report.certificate-status == "accepted" || report.certificate-status == "unknown";
-        return (warning ? certificate-details() + "\n\n" : "")
+        return (warning ? certificate-details(report.certificate-status) + "\n\n" : "")
             // The signed part is the content covered by the signature.
             + @tr("The signed part matches its signature.")
             + (trusted-issuer ? "" : " " + @tr("Anyone can make a certificate with any address in it."))
             + "\n\n" + address-details()
-            + "\n\n" + (warning ? "" : certificate-details() + "\n")
+            + "\n\n" + (warning ? "" : certificate-details(report.certificate-status) + "\n")
             // The first {} is the start date and the second is the end date.
             + @tr("Certificate dates: {} to {}", report.valid-from, report.valid-until)
             + time + dates

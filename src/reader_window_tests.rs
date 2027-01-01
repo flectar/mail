@@ -1159,6 +1159,89 @@ fn the_source_is_of_the_message_open_in_the_conversation() {
     reader_window::close_all();
 }
 
+/// The hosted trial supplies a temporary Windows identity and a renewal.
+#[cfg(windows)]
+#[test]
+#[ignore = "requires scripts/test-smime-windows-identity.ps1 on a hosted Windows runner"]
+fn smime_opens_one_message_in_the_requesting_window() {
+    assert_eq!(
+        std::env::var("RUNNER_ENVIRONMENT").as_deref(),
+        Ok("github-hosted")
+    );
+    let folder = std::path::PathBuf::from(std::env::var_os("MAIL_IDENTITY_DIR").unwrap());
+    let encrypted = std::fs::read_to_string(folder.join("stream.eml")).unwrap();
+    let single = std::fs::read_to_string(folder.join("serial.eml")).unwrap();
+    let signed = std::fs::read_to_string(folder.join("signed.eml")).unwrap();
+    let (inbox, events) = inbox_with_events();
+    let row = mail_from_two_lists(&inbox);
+    write(
+        &inbox,
+        "UPDATE accounts SET email='inbox@example.test' WHERE id=1",
+    );
+    keep_original(&inbox, 1, &encrypted);
+    keep_original(&inbox, 3, &single);
+    keep_original(&inbox, 4, &signed);
+    message_source::install(
+        &inbox.app,
+        &inbox.state,
+        inbox.runtime.handle(),
+        documents::default_provider(),
+    );
+    in_both_readers(&inbox, &row, &[1, 3, 4, 1], |reader, id| {
+        let view = reader.global::<MessageSource>();
+        assert!(view.get_decrypt_available());
+        assert!(view.get_encrypted().text.is_empty());
+        assert!(!view.get_encrypted().signed);
+        assert_eq!(view.get_encrypted().choices.row_count(), 0);
+        view.invoke_decrypt_smime();
+        until(&inbox, &events, || view.get_encrypted().phase != "finding");
+        let choices = view.get_encrypted();
+        assert_eq!(choices.phase, "choose");
+        assert_eq!(choices.choices.row_count(), if id == 1 { 2 } else { 1 });
+        assert!(choices.text.is_empty());
+        let old = choices.choices.iter().find(|c| c.expired).unwrap();
+        assert_eq!(old.address, "inbox@example.test");
+        assert_eq!(old.fingerprint.len(), 64);
+        assert_eq!(old.label.replace(' ', ""), old.fingerprint.as_str());
+        if id == 3 {
+            // Even the only match waits for a choice. Moving away drops it.
+            return;
+        }
+        view.invoke_open_certificate(old.fingerprint.clone());
+        view.invoke_open_certificate(old.fingerprint);
+        until(&inbox, &events, || view.get_encrypted().phase != "opening");
+        let opened = view.get_encrypted();
+        assert_eq!(opened.phase, "read");
+        assert_eq!(opened.choices.row_count(), 0);
+        assert!(view.get_text().is_empty() && view.get_report().raw.is_empty());
+        if id == 4 {
+            assert!(opened.signed && opened.text.trim() == "Project notes.");
+            // The example signs its text, not its outer From. Move directly
+            // to another message with this view still open.
+            assert!(opened.signed_from.is_empty());
+            return;
+        }
+        assert_eq!(opened.text.trim(), "Only a test.");
+        assert!(!opened.signed);
+        if reader.key() != ReaderKey::Main {
+            assert!(
+                inbox
+                    .app
+                    .global::<MessageSource>()
+                    .get_encrypted()
+                    .text
+                    .is_empty()
+            );
+        }
+        view.invoke_show();
+        until(&inbox, &events, || !view.get_loading());
+        assert!(view.get_encrypted().text.is_empty());
+        assert_eq!(view.get_text().as_str(), encrypted);
+        view.invoke_close();
+        assert!(view.get_text().is_empty());
+    });
+}
+
 /// Ask about successive messages in the same conversation. A previous
 /// signature's text and details must never turn up on an unsigned message.
 #[test]
@@ -1178,6 +1261,7 @@ fn smime_checks_only_the_message_open_in_each_reader() {
     in_both_readers(&inbox, &row, &[1, 3, 1, 4], |reader, id| {
         let view = reader.global::<MessageSource>();
         assert!(view.get_smime_available());
+        assert_eq!(view.get_decrypt_available(), cfg!(windows));
         view.invoke_check_smime();
         until(&inbox, &events, || !view.get_loading());
         assert_eq!(view.get_error(), "");

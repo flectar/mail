@@ -2,6 +2,8 @@
 //! included, as mail clients show a message's source. A conversation shows
 //! the source of the message open in it.
 
+#[cfg(all(desktop, windows))]
+mod encrypted;
 #[cfg(desktop)]
 mod smime;
 
@@ -13,15 +15,17 @@ use slint::SharedString;
 const SHOWN_BYTES: usize = 512 * 1024;
 
 /// What a reader's source view shows.
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Source {
     /// Bumped each time an original is asked for, so an older answer that
     /// comes late goes nowhere.
     asked: u64,
     /// The message asked for, once that is known.
     message_id: Option<i64>,
-    /// Only the fetch can be interrupted. A running signature check keeps
-    /// its permit until the worker finishes.
+    /// A pending choice belongs to this window and this request only.
+    #[cfg(all(desktop, windows))]
+    pending: Option<Box<encrypted::Pending>>,
+    /// Native work already running keeps its permit after cancellation.
     fetch: Option<tokio::task::AbortHandle>,
     /// The subject and the bytes of the original shown, which Save writes.
     shown: Option<(String, Vec<u8>)>,
@@ -38,18 +42,12 @@ thread_local! {
     static SOURCES: PerReader<Source> = const { PerReader::new() };
 }
 
-fn source(key: ReaderKey) -> Source {
-    SOURCES.with(|sources| sources.get(key)).unwrap_or_default()
+fn with_source<T>(key: ReaderKey, f: impl FnOnce(&mut Source) -> T) -> Option<T> {
+    SOURCES.with(|sources| sources.with(key, |source| source.map(f)))
 }
 
 fn update_source(key: ReaderKey, update: impl FnOnce(&mut Source)) {
-    SOURCES.with(|sources| {
-        sources.with(key, |source| {
-            if let Some(source) = source {
-                update(source);
-            }
-        });
-    });
+    with_source(key, update);
 }
 
 // Checking a request number mustn't clone the previous message's bytes.
@@ -77,6 +75,8 @@ pub(super) fn attach(reader: &ReaderRef) {
         return;
     };
     let ui = reader.global::<MessageSource>();
+    #[cfg(all(desktop, windows))]
+    encrypted::attach(reader, &env);
     let host = reader.host();
     ui.on_close(move || {
         if let Some(reader) = host.upgrade() {
@@ -106,7 +106,7 @@ pub(super) fn attach(reader: &ReaderRef) {
     }
     let host = reader.host();
     ui.on_save(move || {
-        let Some(shown) = source(host.key()).shown else {
+        let Some(shown) = with_source(host.key(), |s| s.shown.clone()).flatten() else {
             return;
         };
         let Some(core) = env
@@ -243,13 +243,8 @@ fn show(
         _ => None,
     };
     let asked = replace(key, known_id);
-    ui.set_text(SharedString::default());
-    ui.set_error(SharedString::default());
-    ui.set_partial(false);
+    clear(&ui);
     ui.set_smime(signature);
-    ui.set_report(Default::default());
-    ui.set_signed_part(false);
-    ui.set_raw_part(false);
     ui.set_loading(true);
     ui.set_shown(true);
     let host = reader.host();
@@ -367,9 +362,17 @@ fn show(
 }
 
 fn reset(ui: &MessageSource<'_>) {
-    ui.set_loading(false);
+    clear(ui);
     ui.set_shown(false);
+}
+
+fn clear(ui: &MessageSource<'_>) {
+    ui.set_loading(false);
+    ui.set_text(SharedString::default());
+    ui.set_error(SharedString::default());
+    ui.set_partial(false);
     ui.set_smime(false);
+    ui.set_encrypted(Default::default());
     ui.set_report(Default::default());
     ui.set_signed_part(false);
     ui.set_raw_part(false);
@@ -391,13 +394,24 @@ pub(super) fn opened(reader: &ReaderRef, id: i64) -> bool {
     stays
 }
 
+/// Never restore a certificate choice or private text from a hidden
+/// window or tab. Other source views keep their usual lifetime.
+pub(super) fn leave_private(reader: &ReaderRef) {
+    if !reader
+        .global::<MessageSource>()
+        .get_encrypted()
+        .phase
+        .is_empty()
+    {
+        hide(reader);
+    }
+}
+
 /// Stop showing an original, as when another message opens.
 pub(super) fn hide(reader: &ReaderRef) {
     replace(reader.key(), None);
     let ui = reader.global::<MessageSource>();
     reset(&ui);
-    ui.set_text(SharedString::default());
-    ui.set_error(SharedString::default());
 }
 
 /// A message's bytes as the reader shows them: as text, any bytes that
@@ -412,6 +426,34 @@ fn shown_text(bytes: &[u8]) -> (String, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(desktop)]
+    #[test]
+    fn smime_leaving_mail_or_hiding_a_reader_forgets_private_text() {
+        let (inbox, _) = crate::reader_window_tests::inbox_with_events();
+        let reader = ReaderRef::main(&inbox.app);
+        let ui = reader.global::<MessageSource>();
+        let show = || {
+            ui.set_shown(true);
+            ui.set_encrypted(SmimeReader {
+                phase: "read".into(),
+                text: "Private".into(),
+                ..Default::default()
+            });
+        };
+        show();
+        crate::mail_view_model::leave_mail(&inbox.app, &mut inbox.state.borrow_mut());
+        assert!(!ui.get_shown() && ui.get_encrypted().text.is_empty());
+        show();
+        let renderer = Rc::new(RefCell::new(GpuEmailRenderer::default()));
+        reader_suspended(&reader, &renderer, true, false);
+        assert!(!ui.get_shown() && ui.get_encrypted().text.is_empty());
+
+        ui.set_shown(true);
+        ui.set_text("Original".into());
+        reader_suspended(&reader, &renderer, true, false);
+        assert!(ui.get_shown() && ui.get_text() == "Original");
+    }
 
     #[test]
     fn a_long_message_shows_its_start() {
