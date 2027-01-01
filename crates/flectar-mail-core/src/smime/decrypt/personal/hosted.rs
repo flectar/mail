@@ -57,10 +57,39 @@ async fn installed_certificates() {
         })
         .await
         .unwrap();
+    let busy = super::KEY_SLOT.try_acquire().unwrap();
+    let request = core.prepare_smime_decryption(row).await.unwrap();
+    assert_eq!(request.open(&old).await.err(), Some(DecryptionError::Busy));
+    drop(busy);
     let request = core.prepare_smime_decryption(row).await.unwrap();
     assert_eq!(request.certificates().len(), 1);
     assert_eq!(request.certificates()[0].fingerprint, old);
-    assert!(request.open(&old).await.unwrap().mime() == expected);
+    let opened = request.open(&old).await.unwrap();
+    assert!(opened.mime() == expected);
+    assert_eq!(opened.preview().unwrap().text.trim(), "Only a test.");
+
+    let request = core.prepare_smime_decryption(row).await.unwrap();
+    let result = request
+        .open_with(&old, |opened| async {
+            let preview = opened.preview().unwrap();
+            core.db
+                .write(move |conn| {
+                    conn.execute("UPDATE messages SET is_draft=1 WHERE id=?1", [row])?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            preview
+        })
+        .await;
+    assert_eq!(result.err(), Some(DecryptionError::Changed));
+    core.db
+        .write(move |conn| {
+            conn.execute("UPDATE messages SET is_draft=0 WHERE id=?1", [row])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
 
     let raw = fs::read(dir.join("stream.eml")).unwrap();
     fs::write(&original, &raw).unwrap();

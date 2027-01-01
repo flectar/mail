@@ -52,6 +52,7 @@ pub(super) fn describe(
     headers: &Message<'_>,
     checked: Checked,
     policy: impl FnOnce(&[u8], &[Vec<u8>]) -> CertificateStatus,
+    preview: impl FnOnce(&[u8]) -> Result<Option<super::Preview>>,
 ) -> Result<Signature> {
     let tbs = checked.certificate.tbs_certificate();
     let usage = mail_usage(&checked.certificate)?;
@@ -63,7 +64,7 @@ pub(super) fn describe(
     }
     let (addresses, international_address) = addresses(&checked.certificate)?;
     let validity = tbs.validity();
-    let preview = super::content::preview(&checked.signed)?;
+    let preview = preview(&checked.signed)?;
     let leaf = checked.certificate.to_der()?;
     let certificate_status = trust::evaluate(
         checked.binding,

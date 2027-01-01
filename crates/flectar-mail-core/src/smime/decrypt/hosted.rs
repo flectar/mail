@@ -70,6 +70,12 @@ fn authenticated_mail() {
         let raw = fs::read(identity.folder.join(format!("{name}.eml"))).unwrap();
         let opened = decrypt(&raw, &identity).unwrap();
         assert!(opened.mime() == expected);
+        let view = opened.preview().unwrap();
+        assert!(view.signature.is_some());
+        assert_eq!(view.text.trim(), "Trial");
+        assert_eq!(view.signed_from, "pat@example.test");
+        assert_eq!(view.signed_to, "team@example.test");
+        assert_eq!(view.signed_cc, "list@example.test");
         let encoded = envelope::ciphertext(&raw).unwrap();
         assert_eq!(
             encoded.starts_with(&[0x30, 0x80]),

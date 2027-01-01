@@ -95,7 +95,11 @@ nameConstraints=critical,permitted;email:example.test
 crlDistributionPoints=URI:{url}/root.crl
 authorityInfoAccess=OCSP;URI:{url}/issuer-status""")
     authority("issuer")
-    Path("body").write_bytes(b"Content-Type: text/plain; charset=us-ascii\r\n\r\nTrial\r\n")
+    Path("body").write_bytes(
+        b"From: Pat <pat@example.test>\r\nTo: Team <team@example.test>\r\nCc: list@example.test\r\n"
+        b'Content-Type: text/plain; charset=us-ascii; hp="cipher"; hp-legacy-display="1"\r\n\r\n'
+        b"To: team@example.test\r\n\r\nTrial\r\n"
+    )
     for name in ("normal", "server", "outside", "expired", "revoked", "commitment", "encryption",
                  "future", "critical", "unbound"):
         address = "pat@other.test" if name == "outside" else "pat@example.test"
@@ -159,7 +163,8 @@ keyUsage=critical,keyEncipherment
 extendedKeyUsage=emailProtection""", "-startdate", date(-3), "-enddate", date(-1))
     with tempfile.TemporaryDirectory() as folder:
         out = Path(folder)
-        original = Path("normal.eml").read_bytes()
+        # A wrapper inside encryption is still outside the signature.
+        original = b"To: wrapper@example.test\r\n" + Path("normal.eml").read_bytes()
         (out / "signed.eml").write_bytes(original)
         (out / "old.der").write_bytes(Path("old.der").read_bytes())
         options = ["-keyopt", "rsa_padding_mode:oaep", "-keyopt", "rsa_oaep_md:sha256",
@@ -167,7 +172,7 @@ extendedKeyUsage=emailProtection""", "-startdate", date(-3), "-enddate", date(-1
         for bits in (128, 256):
             for name, mode in (("serial", []), ("identifier", ["-keyid"]), ("stream", ["-stream"])):
                 message = str(out / f"{name}-{bits}.eml")
-                openssl("cms", "-encrypt", "-binary", "-outform", "SMIME", "-in", "normal.eml",
+                openssl("cms", "-encrypt", "-binary", "-outform", "SMIME", "-in", str(out / "signed.eml"),
                         "-out", message, f"-aes-{bits}-gcm", *mode,
                         "-recip", "encryption.pem", *options, "-recip", "old.pem", *options)
                 openssl("cms", "-decrypt", "-binary", "-inform", "SMIME", "-in", message,
