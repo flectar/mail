@@ -597,16 +597,68 @@ pub(crate) fn same_site(a: &str, b: &str) -> bool {
         .is_some_and(|(a, b)| crate::link_safety::same_site(&a, &b))
 }
 
+/// The states of the calendars and of their events.
+pub(crate) type States = (String, String);
+
+/// What the server told of changes since `since`, or `None` for what it can't
+/// tell any more.
+pub(crate) struct Asked {
+    since: States,
+    calendars: Option<Changes>,
+    events: Option<Changes>,
+}
+
+impl Asked {
+    pub(crate) fn nothing_new(&self) -> bool {
+        let none = |changes: &Option<Changes>, since: &str| {
+            changes
+                .as_ref()
+                .is_some_and(|changes| changes.none_since(since))
+        };
+        none(&self.calendars, &self.since.0) && none(&self.events, &self.since.1)
+    }
+}
+
+/// The states to ask for changes since, if the connection has synced and its
+/// server is still where `c` is connected.
+pub(crate) fn synced_to(
+    conn: &Connection,
+    connection_id: i64,
+    base_url: &str,
+    remote: &str,
+) -> Result<Option<States>> {
+    Ok(repo::jmap_calendars::get(conn, connection_id)?
+        .filter(|kept| kept.base_url == base_url && kept.remote_account_id == remote)
+        .and_then(|kept| kept.calendar_state.zip(kept.event_state)))
+}
+
+/// Asks for the changes of both in one request.
+pub(crate) async fn changes_since(c: &ConnectedClient, since: States) -> Result<Asked> {
+    let remote = remote_account(c).ok_or_else(not_offered)?;
+    let page = page_size(c);
+    let mut calls = methods::change_calls(&CALENDARS, &remote, page, &since.0, 0);
+    calls.extend(methods::change_calls(&EVENTS, &remote, page, &since.1, 3));
+    let answers = c.calls(&USING, calls).await.map_err(client::map_error)?;
+    let mut answers = answers.into_iter();
+    Ok(Asked {
+        calendars: read_changes(&CALENDARS, &mut answers)?,
+        events: read_changes(&EVENTS, &mut answers)?,
+        since,
+    })
+}
+
 /// Brings the calendars of a JMAP connection up to date with its server,
 /// and uploads `pushes`, the changes made here that go to it (see
-/// [`Source::push`]). The account's address is `self_email`.
-pub(crate) async fn sync(
+/// [`Source::push`]). The account's address is `self_email`. `asked` is what
+/// the server told already when it was asked for changes just now.
+pub(crate) async fn sync_from(
     db: &Db,
     bus: &EventBus,
     c: &ConnectedClient,
     connection_id: i64,
     pushes: &[PendingPush],
     self_email: &str,
+    asked: Option<Result<Asked>>,
 ) -> Result<Synced> {
     let remote = remote_account(c).ok_or_else(not_offered)?;
     let (base_url, opened) = (c.base_url.clone(), remote.clone());
@@ -628,7 +680,7 @@ pub(crate) async fn sync(
         page: page_size(c),
         connection,
     };
-    let mut synced = match source.pull().await {
+    let mut synced = match source.pull(asked).await {
         Ok(synced) => synced,
         // Whoever shared the last calendar of a shared mailbox stopped, and
         // it goes once the mailbox next syncs (see [`offer`]).
@@ -663,18 +715,31 @@ pub(crate) async fn sync(
             // events' changes since they last synced.
             Pushed::Sent { taken } => {
                 if taken {
-                    absorb(&mut synced, source.pull().await?);
+                    absorb(&mut synced, source.pull(None).await?);
                 }
                 break;
             }
             // The changes that went up come back with the others.
-            Pushed::Outdated => absorb(&mut synced, source.pull().await?),
+            Pushed::Outdated => absorb(&mut synced, source.pull(None).await?),
         }
     }
     let at = now_ms();
     db.write(move |conn| repo::jmap_calendars::synced(conn, connection_id, at))
         .await?;
     Ok(synced)
+}
+
+/// As [`sync_from`], with nothing asked before.
+#[cfg(test)]
+pub(crate) async fn sync(
+    db: &Db,
+    bus: &EventBus,
+    c: &ConnectedClient,
+    connection_id: i64,
+    pushes: &[PendingPush],
+    self_email: &str,
+) -> Result<Synced> {
+    sync_from(db, bus, c, connection_id, pushes, self_email, None).await
 }
 
 fn not_offered() -> CoreError {
@@ -1050,7 +1115,7 @@ async fn read_back(
         page: page_size(c),
         connection,
     };
-    match source.pull().await {
+    match source.pull(None).await {
         Ok(_) => {
             db.write(move |conn| {
                 crate::caldav::task::keep_waiting_occurrences(conn, account_id).map(|_| ())
@@ -2246,13 +2311,15 @@ impl Source<'_> {
         Ok(())
     }
 
-    /// Brings the calendars and their events up to date with the server.
-    async fn pull(&self) -> Result<Synced> {
+    /// Brings the calendars and their events up to date with the server, with
+    /// what it was `asked` already if nothing synced since.
+    async fn pull(&self, asked: Option<Result<Asked>>) -> Result<Synced> {
         let mut synced = Synced::default();
-        let (Some(calendar_state), Some(event_state)) = (
+        let states = (
             self.connection.calendar_state.clone(),
             self.connection.event_state.clone(),
-        ) else {
+        );
+        let (Some(calendar_state), Some(event_state)) = states else {
             // The first sync, or one after a listing that didn't finish,
             // lists everything.
             let (put, _) = self
@@ -2263,12 +2330,16 @@ impl Source<'_> {
             synced.changed |= self.list_events(&known).await?;
             return Ok(synced);
         };
-        // One request asks for the changes of both.
-        let mut calls = self.change_calls(&CALENDARS, &calendar_state, 0);
-        calls.extend(self.change_calls(&EVENTS, &event_state, 3));
-        let mut answers = self.calls(calls).await?.into_iter();
-        let calendars = read_changes(&CALENDARS, &mut answers)?;
-        let events = read_changes(&EVENTS, &mut answers)?;
+        let since = (calendar_state, event_state);
+        let asked = match asked.transpose()? {
+            Some(asked) if asked.since == since => asked,
+            _ => changes_since(self.c, since).await?,
+        };
+        let Asked {
+            since: (_, event_state),
+            calendars,
+            events,
+        } = asked;
         let (put, widened) = match calendars {
             Some(calendars) if !calendars.more => self.store_calendars(calendars, false).await?,
             // Calendars are few, so any doubt lists them again.

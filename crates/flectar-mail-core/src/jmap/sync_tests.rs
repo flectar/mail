@@ -9972,6 +9972,111 @@ async fn calendars_are_checked_with_the_mails_session() {
     mock.task.abort();
 }
 
+/// Has the time of the calendars come.
+async fn a_while_goes_by() {
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(290)).await;
+    tokio::time::resume();
+}
+
+/// Has the calendars' time come, and the mail's check leave its session.
+async fn checked_after_a_while(ctx: &SyncCtx, connected: &Arc<ConnectedClient>) {
+    a_while_goes_by().await;
+    let signed_in = MailSession::Jmap(connected.clone());
+    ctx.calendars.mail_checked(1, signed_in).await;
+}
+
+/// Calendars without news take one look at their store, one request, and one
+/// job that notes it.
+#[cfg(desktop)]
+#[tokio::test]
+async fn calendars_without_news_take_two_jobs_of_their_store() {
+    let (_dir, ctx, _) = fixture().await;
+    let pause = Pause::at("CalendarEvent/changes");
+    let (mut mock, server) = calendars_server(
+        vec![writable_calendar("work", "Work", 0)],
+        vec![calendar_event("plans", &["work"], "Plans")],
+    );
+    mock.pause = Some(pause.clone());
+    let mock = mock.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    ctx.calendar_db
+        .write(move |conn| {
+            let scheduling = crate::caldav::discovery::Scheduling {
+                auto_schedule: false,
+                addresses: Vec::new(),
+            };
+            repo::caldav::set_scheduling(conn, connection, &scheduling, now_ms())
+        })
+        .await
+        .unwrap();
+    let (calls, connected) = (mock.calls.clone(), Arc::new(mock.connected));
+    let asked = |method: &str| {
+        let calls = calls.lock().unwrap();
+        calls.iter().filter(|(name, _)| name == method).count()
+    };
+    ctx.calendars.start(1).await;
+    let calendars = ctx.calendars.handle(1).await.unwrap();
+    checked_after_a_while(&ctx, &connected).await;
+    calendars.finishes(1).await;
+
+    let (jobs, requests) = (ctx.calendar_db.jobs(), asked("request"));
+    let writes = ctx.calendar_db.writes();
+    checked_after_a_while(&ctx, &connected).await;
+    calendars.finishes(2).await;
+    assert_eq!(ctx.calendar_db.jobs() - jobs, 2);
+    assert_eq!(asked("request") - requests, 1);
+    assert!(!writes.has_changed().unwrap());
+
+    // News is asked for once.
+    let more = calendar_event("lunch", &["work"], "Lunch");
+    server.lock().unwrap().put_event(more);
+    let requests = asked("request");
+    checked_after_a_while(&ctx, &connected).await;
+    calendars.finishes(3).await;
+    assert_eq!(asked("request") - requests, 1);
+    let events = ctx.calendar_db.read(|conn| {
+        let count = "SELECT COUNT(*) FROM calendar_events WHERE deleted = 0";
+        Ok(conn.query_row(count, [], |row| row.get::<_, i64>(0))?)
+    });
+    assert_eq!(events.await.unwrap(), 2);
+
+    // An event made while the server answers goes up with the same cycle.
+    let made = async {
+        let made = ctx.calendar_db.write(move |conn| {
+            let work = repo::caldav::connection_calendars(conn, connection)?[0].id;
+            let id = repo::calendar::insert_local(
+                conn,
+                1,
+                Some(work),
+                "dinner@this.device",
+                "Dinner",
+                None,
+                None,
+                None,
+                None,
+                "me@test.dev",
+                &[],
+                1_797_840_000_000,
+                1_797_843_600_000,
+                false,
+            )?;
+            repo::calendar::mark_dirty(conn, id)
+        });
+        made.await.unwrap();
+    };
+    a_while_goes_by().await;
+    let cycle = async {
+        let signed_in = MailSession::Jmap(connected.clone());
+        ctx.calendars.mail_checked(1, signed_in).await;
+        calendars.finishes(4).await;
+    };
+    pause.during(cycle, made).await;
+    assert_eq!(asked("CalendarEvent/set"), 1);
+    mock.task.abort();
+}
+
 async fn calendar_sync(ctx: &SyncCtx, mock: &Mock, connection: i64) -> crate::caldav::sync::Synced {
     super::super::calendars::sync(
         &ctx.calendar_db,

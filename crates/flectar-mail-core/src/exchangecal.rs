@@ -143,19 +143,9 @@ pub(crate) async fn sync_connection(
     for calendar in calendars.into_iter().filter(|calendar| calendar.enabled) {
         match sync_calendar(db, client, &calendar, me, &mut synced).await {
             Ok(()) => {}
-            // The other calendars share the sign-in, and how much the server
-            // takes from the mailbox before it asks to wait. What synced
-            // before counts all the same.
-            Err(
-                error @ (CoreError::NeedsReauth
-                | CoreError::Offline
-                | CoreError::Auth(_)
-                | CoreError::RateLimited { .. }),
-            ) => {
-                tracing::warn!(%error, "Exchange calendars stopped syncing");
-                let error = signed_out(error);
-                synced.calendar_error = Some(error_text(&error));
-                synced.stopped = Some(error);
+            // What synced before counts all the same.
+            Err(error) if stops_all(&error) => {
+                stop(&mut synced, error);
                 break;
             }
             Err(error) => {
@@ -284,6 +274,97 @@ impl Place {
             "{events} couldn't be read for now ({error})"
         )))
     }
+}
+
+/// A calendar that is all here up to a state of its folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AtState {
+    calendar_id: i64,
+    folder: String,
+    state: String,
+}
+
+/// The connection's calendars that sync, when each synced to the end and no
+/// event of theirs is left to read.
+pub(crate) fn all_synced(conn: &Connection, connection_id: i64) -> Result<Option<Vec<AtState>>> {
+    let calendars = repo::caldav::connection_calendars(conn, connection_id)?;
+    // Without any, the folders are to be listed.
+    if calendars.is_empty() {
+        return Ok(None);
+    }
+    let mut synced = Vec::new();
+    for calendar in calendars.into_iter().filter(|calendar| calendar.enabled) {
+        let (_, token) = repo::caldav::sync_state(conn, calendar.id)?;
+        let place = Place::of(token);
+        let Some(state) = place.state else {
+            return Ok(None);
+        };
+        if !place.pending.is_empty() || !place.gone.is_empty() {
+            return Ok(None);
+        }
+        synced.push(AtState {
+            calendar_id: calendar.id,
+            folder: calendar.url,
+            state,
+        });
+    }
+    Ok(Some(synced))
+}
+
+/// Asks whether anything changed in `calendars`. Returns them with the states
+/// their folders are in now, or `None` once one has news or can't say.
+pub(crate) async fn without_news(
+    client: &Client,
+    calendars: &[AtState],
+) -> Result<Option<Vec<AtState>>> {
+    let mut now = Vec::new();
+    for calendar in calendars {
+        let page = client
+            .calendar_changes(&calendar.folder, Some(&calendar.state))
+            .await?;
+        match page {
+            Ok(page) if page.last && page.changes.is_empty() => now.push(AtState {
+                state: page.state,
+                ..calendar.clone()
+            }),
+            _ => return Ok(None),
+        }
+    }
+    Ok(Some(now))
+}
+
+/// Notes that `calendars` synced, each to its state.
+pub(crate) fn keep_states(conn: &Connection, calendars: Vec<AtState>) -> Result<()> {
+    for calendar in calendars {
+        let place = Place {
+            state: Some(calendar.state),
+            ..Place::default()
+        };
+        let token = serde_json::to_string(&place)?;
+        let id = calendar.calendar_id;
+        repo::caldav::set_sync_state(conn, id, None, Some(&token), now_ms())?;
+    }
+    Ok(())
+}
+
+/// Whether `error` holds for every calendar of the mailbox: they share the
+/// sign-in, and how much the server takes before it asks to wait.
+pub(crate) fn stops_all(error: &CoreError) -> bool {
+    matches!(
+        error,
+        CoreError::NeedsReauth
+            | CoreError::Offline
+            | CoreError::Auth(_)
+            | CoreError::RateLimited { .. }
+    )
+}
+
+/// Ends a sync with `error` (see [`stops_all`]).
+pub(crate) fn stop(synced: &mut Synced, error: CoreError) {
+    tracing::warn!(%error, "Exchange calendars stopped syncing");
+    let error = signed_out(error);
+    synced.calendar_error = Some(error_text(&error));
+    synced.stopped = Some(error);
 }
 
 /// One calendar's changes since its last sync, or all its events at first

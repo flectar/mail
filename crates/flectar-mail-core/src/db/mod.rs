@@ -1498,7 +1498,10 @@ impl Db {
 
     #[cfg(all(test, desktop))]
     pub(crate) fn jobs(&self) -> usize {
-        self.jobs.load(std::sync::atomic::Ordering::Relaxed)
+        // A store that opens later counts them once it is open.
+        let opened = self.lazy.as_ref().and_then(|lazy| lazy.opened.get());
+        let counted = opened.map_or(&self.jobs, |db| &db.jobs);
+        counted.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Run a write (or transactional) closure on the writer connection.
