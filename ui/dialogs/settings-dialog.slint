@@ -629,8 +629,6 @@ export component SettingsDialog inherits Rectangle {
     // or Automatic replies. Cards are built again when the accounts change,
     // so it's kept here, and a card opens on General.
     private property <int> account-tab: 0;
-    changed settings_tab => { ExternalEditor.flush(); }
-    changed general-tab => { ExternalEditor.flush(); }
     changed open-account => { root.account-tab = 0; }
     // The tab of the General page that shows. The app keeps it while
     // Settings is closed, so Settings opens on the tab last seen.
@@ -2133,7 +2131,6 @@ export component SettingsDialog inherits Rectangle {
                     return accept;
                 }
                 if !root.overlay-open {
-                    ExternalEditor.flush();
                     root.close-requested();
                     return accept;
                 }
@@ -6010,7 +6007,6 @@ export component SettingsDialog inherits Rectangle {
                     accessible-id: "settings-close-button";
                     clicked => {
                         root.compact-nav-open = false;
-                        ExternalEditor.flush();
                         root.close-requested();
                     }
                 }
