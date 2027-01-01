@@ -17,6 +17,20 @@ pub(crate) struct EditorFields {
 }
 
 impl EditorFields {
+    /// The times marked on `date`, from and to these minutes after its
+    /// midnight. At 24:00 the event ends as the next day begins.
+    pub(crate) fn marked(date: &str, from: i32, to: i32) -> Option<Self> {
+        let day = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
+        let end = if to < 24 * 60 { day } else { day.succ_opt()? };
+        Some(Self {
+            start_date: date.to_owned(),
+            start_minutes: from,
+            end_date: end.format("%Y-%m-%d").to_string(),
+            end_minutes: to % (24 * 60),
+            all_day: false,
+        })
+    }
+
     /// The start shown, if its fields read as a date and time.
     pub(crate) fn start(&self) -> Option<NaiveDateTime> {
         editor_endpoint(&self.start_date, self.start_minutes, self.all_day)

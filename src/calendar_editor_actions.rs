@@ -80,6 +80,22 @@ pub(crate) fn install(
     });
 
     let app_weak = app.as_weak();
+    let calendar_for_marked = Rc::clone(calendar_state);
+    app.on_calendar_new_event_at(move |date, from, to| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(times) = calendar_editor::EditorFields::marked(&date, from, to) else {
+            return;
+        };
+        calendar_for_marked.borrow_mut().prefill = Some(calendar::EventPrefill {
+            times: Some(times),
+            ..Default::default()
+        });
+        app.invoke_calendar_open_editor();
+    });
+
+    let app_weak = app.as_weak();
     let calendar_for_save = Rc::clone(calendar_state);
     let runtime_for_calendar_save = runtime.clone();
     let inbox_for_calendar_save = Rc::clone(state);

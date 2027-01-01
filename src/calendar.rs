@@ -2293,6 +2293,25 @@ mod tests {
         }
     }
 
+    /// Times marked in the hours, also to the end of the day.
+    #[test]
+    fn marked_hours_end_with_the_day() {
+        use crate::calendar_editor::{EditorFields, EditorTiming};
+        let marked = EditorFields::marked("2026-10-31", 22 * 60 + 15, 24 * 60).unwrap();
+        assert_eq!((marked.start_minutes, marked.end_minutes), (1335, 0));
+        assert_eq!(
+            (&*marked.start_date, &*marked.end_date),
+            ("2026-10-31", "2026-11-01")
+        );
+        let (start, end) = (marked.start().unwrap(), marked.end().unwrap());
+        let saved = EditorTiming::of_fields(&marked).new_event_times(start, end);
+        assert_eq!(saved.map(|(start, end)| end - start), Ok(105 * 60_000));
+        let marked = EditorFields::marked("2026-10-09", 600, 615).unwrap();
+        assert_eq!(marked.start_date, marked.end_date);
+        assert_eq!(marked.end_minutes, 615);
+        assert!(EditorFields::marked("", 600, 615).is_none());
+    }
+
     /// A new event goes to the calendar asked for, and to none when that one
     /// takes no events.
     #[test]

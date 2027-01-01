@@ -1332,6 +1332,12 @@ On a computer, or a tablet held sideways, the calendar shows a day, a week, a
 month or an agenda. **Day** has the hours of one day, and the arrows move by a
 day. In the day and week views, a line across today shows the current time.
 
+To make an event at a time you choose, press the mouse on a free hour of the day
+or week view and drag to its end, in steps of a quarter of an hour. The hours
+scroll on at the edge. The event editor opens with these times once you let go,
+and Escape gives the drag up. A double click on a free hour, or a finger held on
+it on a tablet, opens the editor there for an hour.
+
 Right-click an event in any of these views, or hold a finger on it, to edit,
 duplicate or delete it. In the agenda the menu key and Shift+F10 open the same
 menu for the event the arrow keys chose. What an event doesn't allow, such as

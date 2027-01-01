@@ -1,0 +1,155 @@
+import { CalendarWeekDay } from "../models.slint";
+import { TouchFeedback } from "../touch-feedback.slint";
+
+// The free hours of the day and week views, under the events there. A mouse
+// that drags over them marks the time of a new event, in quarters of an hour
+// and within one day. What it marks is kept here, apart from the events, so a
+// sync that lists them anew takes nothing away.
+export component NewEventDrag inherits TouchArea {
+    in property <[CalendarWeekDay]> days;
+    in property <length> column-width;
+    in property <length> hour-height;
+    // The hours' scroll, and how much of them shows.
+    in-out property <length> content-y;
+    in property <length> visible-height;
+    // A new event is wanted on this day, from and to these minutes after its
+    // midnight.
+    callback new-event(date: string, from: int, to: int);
+    // A day was clicked.
+    callback day-clicked(date: string);
+    // The drag is over and no longer needs the keyboard.
+    callback ended();
+    out property <bool> dragging: false;
+    out property <int> column;
+    // Down from the quarter pressed to the line nearest to the pointer, or up
+    // to that. At least a quarter.
+    out property <int> from: root.reached >= root.press-y ? root.quarter-pressed
+        : min(root.quarter-pressed, root.nearest(root.reached));
+    out property <int> to: root.reached >= root.press-y ? max(root.quarter-pressed + 15, root.nearest(root.reached))
+        : root.quarter-pressed + 15;
+
+    private property <string> date;
+    // In the hours' content.
+    private property <length> press-y;
+    // In the part that shows, so that scrolling goes on under a still pointer.
+    private property <length> pointer-y;
+    private property <length> reached: root.pointer-y - root.content-y;
+    private property <int> quarter-pressed: clamp(floor(root.minutes(root.press-y) / 15) * 15, 0, 24 * 60 - 15);
+    private property <bool> armed: false;
+    private property <bool> from-mouse: false;
+    // This press marked a time or was held, so it isn't a click.
+    private property <bool> spent: false;
+    private property <bool> holding: false;
+    private property <duration> hold-time;
+    private property <length> press-x;
+    // Another week or day shows than the one pressed.
+    private property <bool> gone: root.armed && root.days[root.column].iso-date != root.date;
+    changed gone => { if root.gone { root.stop(); } }
+
+    pure function minutes(y: length) -> float {
+        return y / root.hour-height * 60;
+    }
+
+    pure function nearest(y: length) -> int {
+        return clamp(round(root.minutes(y) / 15) * 15, 0, 24 * 60);
+    }
+
+    // Leaves nothing behind.
+    function stop() {
+        root.armed = false;
+        root.holding = false;
+        if root.dragging {
+            root.dragging = false;
+            root.ended();
+        }
+    }
+
+    // An hour from the half hour pressed.
+    function new-hour() {
+        let start = clamp(floor(root.minutes(root.press-y) / 30) * 30, 0, 23 * 60);
+        root.new-event(root.date, start, start + 60);
+    }
+
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.down {
+            root.stop();
+            // Any other button ends a drag.
+            root.spent = event.button != PointerEventButton.left;
+            if event.button == PointerEventButton.left {
+                root.from-mouse = event.touch-finger-id == 0;
+                root.press-x = self.mouse-x;
+                root.press-y = self.mouse-y;
+                root.pointer-y = self.mouse-y + root.content-y;
+                root.column = clamp(floor(self.mouse-x / root.column-width), 0, root.days.length - 1);
+                root.date = root.days[root.column].iso-date;
+                root.armed = true;
+                if !root.from-mouse {
+                    // It scrolls the hours, or is held for a new event.
+                    root.hold-time = TouchFeedback.left-to-hold(event, 0ms);
+                    root.holding = true;
+                }
+            }
+        } else if event.kind == PointerEventKind.move {
+            if root.armed && root.from-mouse {
+                root.pointer-y = self.mouse-y + root.content-y;
+                // As far as mail moves before it is dragged. To the side there
+                // is nothing to mark.
+                if !root.dragging && abs(root.reached - root.press-y) > 8px {
+                    root.spent = true;
+                    root.dragging = true;
+                    keys.focus();
+                }
+            } else if root.holding && (abs(self.mouse-x - root.press-x) > 8px || abs(self.mouse-y - root.press-y) > 8px) {
+                root.holding = false;
+            }
+        } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left && root.dragging {
+            let start = root.from;
+            let end = root.to;
+            root.stop();
+            root.new-event(root.date, start, end);
+        } else {
+            root.stop();
+        }
+    }
+    clicked => { if !root.spent { root.day-clicked(root.date); } }
+    double-clicked => { if !root.spent && root.from-mouse { root.new-hour(); } }
+
+    keys := FocusScope {
+        width: 0px;
+        height: 0px;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape && root.dragging {
+                root.stop();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    Timer {
+        interval: root.hold-time;
+        running: root.holding;
+        triggered => {
+            root.stop();
+            root.spent = true;
+            TouchFeedback.held();
+            root.new-hour();
+        }
+    }
+
+    // Near an edge of what shows the hours scroll on, faster the nearer.
+    private property <length> edge: 24px;
+    private property <length> past-edge: !root.dragging ? 0px
+        : root.reached > root.press-y ? max(0px, root.pointer-y - (root.visible-height - root.edge))
+        : -max(0px, root.edge - root.pointer-y);
+    Timer {
+        interval: 16ms;
+        running: root.past-edge != 0px;
+        triggered => {
+            root.content-y = clamp(root.content-y - clamp(root.past-edge / 3, -12px, 12px),
+                min(0px, root.visible-height - root.height), 0px);
+        }
+    }
+}

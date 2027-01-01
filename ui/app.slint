@@ -1734,6 +1734,9 @@ export component AppWindow inherits Window {
     callback calendar-clear-agenda-filters();
     callback calendar-today();
     callback calendar-open-editor();
+    // A new event on a day (ISO 8601), from and to these minutes after its
+    // midnight.
+    callback calendar-new-event-at(string, int, int);
     // An event by its id, and one occurrence of a repeating event by its
     // RECURRENCE-ID (else empty).
     callback calendar-edit-event(int, string);
@@ -3442,6 +3445,7 @@ export component AppWindow inherits Window {
             clear-agenda-filters => { root.calendar-clear-agenda-filters(); }
             today => { root.calendar-today(); }
             new-event => { root.calendar-open-editor(); }
+            new-event-at(date, from, to) => { root.calendar-new-event-at(date, from, to); }
             edit-event(event-id, occurrence) => { root.calendar-edit-event(event-id, occurrence); }
             delete-event(event-id, occurrence) => { root.calendar-delete-event(event-id, occurrence); }
             duplicate-event(event-id, occurrence) => { root.calendar-duplicate-event(event-id, occurrence); }
