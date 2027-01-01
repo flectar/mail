@@ -30,6 +30,9 @@ export component Button inherits Rectangle {
     // A button that is on or off, such as one of a set of choices: it
     // reads as checked while selected.
     in property <bool> checkable: false;
+    // A click takes the focus. A button beside a message or in a notice turns
+    // this off, so what had the keyboard keeps it. Tab still reaches it.
+    in property <bool> focus-on-click: true;
     in property <bool> enabled: true;
     // The button stands in a pointer layout's toolbar, beside its icon
     // buttons, alone in its group (controls.slint).
@@ -138,8 +141,10 @@ export component Button inherits Rectangle {
 
         function activate() {
             // A menu that opens on the press leaves the cursor where it is.
-            if !(ControlMetrics.menus-on-press && root.opens-menu) {
+            if root.focus-on-click && !(ControlMetrics.menus-on-press && root.opens-menu) {
                 keyboard.focus();
+            } else if !root.focus-on-click {
+                FormFocus.finish-word();
             }
             keyboard.pointer-activated();
             root.clicked();

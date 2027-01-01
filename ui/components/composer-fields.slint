@@ -78,8 +78,11 @@ export component ComposerHeader inherits Rectangle {
                 height: self.preferred-height;
                 spacing: 0px;
 
+                // They take the focus from an address that is still typed, which
+                // makes it a recipient.
                 if root.can-resize : ToolbarIconButton {
                     compact: root.compact;
+                    leaves-keys: false;
                     icon: Icons.dash;
                     icon-color: root.secondary-color;
                     hover-background: root.control-hover-color;
@@ -89,6 +92,7 @@ export component ComposerHeader inherits Rectangle {
                 }
                 if root.can-resize : ToolbarIconButton {
                     compact: root.compact;
+                    leaves-keys: false;
                     icon: root.maximized
                         ? Icons.screen-normal
                         : Icons.screen-full;
@@ -100,6 +104,7 @@ export component ComposerHeader inherits Rectangle {
                 }
                 if root.can-pop-out : ToolbarIconButton {
                     compact: root.compact;
+                    leaves-keys: false;
                     icon: Icons.external-link;
                     icon-color: root.secondary-color;
                     hover-background: root.control-hover-color;
@@ -108,6 +113,7 @@ export component ComposerHeader inherits Rectangle {
                 }
                 ToolbarIconButton {
                     compact: root.compact;
+                    leaves-keys: false;
                     icon: Icons.x;
                     icon-color: root.secondary-color;
                     hover-background: root.control-hover-color;

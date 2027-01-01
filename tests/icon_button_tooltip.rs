@@ -42,9 +42,9 @@ slint::slint! {
             y: 0px;
             width: 160px;
             height: 50px;
-            ToolbarIconButton { x: 60px; y: 10px; tooltip-text: "Archive message"; }
+            ToolbarIconButton { x: 60px; y: 10px; leaves-keys: false; tooltip-text: "Archive message"; }
         }
-        ToolbarIconButton { x: root.star-x; y: 10px; tooltip-text: "Star message"; }
+        ToolbarIconButton { x: root.star-x; y: 10px; leaves-keys: false; tooltip-text: "Star message"; }
         // Against the window's trailing edge, like a toolbar's last action.
         ToolbarIconButton { x: 352px; y: 10px; tooltip-text: "More message actions"; }
         // A button that goes away while it is pointed at.

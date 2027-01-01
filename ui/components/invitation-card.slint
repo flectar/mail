@@ -36,6 +36,7 @@ component CardNote inherits HorizontalLayout {
 // The answer buttons. The user's answer shows as the selected one. On a
 // phone the three share their row evenly.
 component AnswerButton inherits Button {
+    focus-on-click: false;
     in property <string> answer;
     in property <bool> compact;
     height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
@@ -52,6 +53,7 @@ component AnswerButton inherits Button {
 }
 
 component JoinButton inherits Button {
+    focus-on-click: false;
     in property <bool> compact;
     height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
     preferred-width: max(88px, self.content-width);
@@ -284,6 +286,7 @@ export component InvitationCard inherits Rectangle {
             if Invitation.answerable : AnswerButton { compact: root.compact; answer: "TENTATIVE"; text: @tr("Maybe"); }
             if Invitation.answerable : AnswerButton { compact: root.compact; answer: "DECLINED"; text: @tr("Decline"); }
             if Invitation.removable : Button {
+                focus-on-click: false;
                 height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
                 preferred-width: max(96px, self.content-width);
                 min-width: self.preferred-width;
@@ -293,6 +296,7 @@ export component InvitationCard inherits Rectangle {
                 clicked => { Invitation.remove(); }
             }
             if Invitation.addable : Button {
+                focus-on-click: false;
                 height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
                 preferred-width: max(96px, self.content-width);
                 min-width: self.preferred-width;
@@ -305,6 +309,7 @@ export component InvitationCard inherits Rectangle {
                 clicked => { Invitation.add(); }
             }
             if Invitation.unconfirmed : Button {
+                focus-on-click: false;
                 height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
                 preferred-width: max(96px, self.content-width);
                 min-width: self.preferred-width;

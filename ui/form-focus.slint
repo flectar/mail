@@ -42,6 +42,10 @@ export global FormFocus {
     callback field-has-focus() -> bool;
     // Whether a menu is open, which has the keys.
     callback menu-open() -> bool;
+    // The page has keys of its own, as mail has. A click on a button of its
+    // toolbar leaves them there. On other pages the button takes the focus, so
+    // that Tab goes on from it.
+    in-out property <bool> page-has-keys: true;
     // The window's layout changes. Another field can take the place of the one
     // that has the cursor, and then gets it. A form keeps the focus of a
     // control that goes.

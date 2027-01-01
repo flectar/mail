@@ -2746,6 +2746,7 @@ export component MailListPane inherits FocusScope {
                                                         height: LayoutMetrics.small-control-height;
 
                                                         if !mail-data.limits.no_starring : IconButton {
+                                                            leaves-keys: true;
                                                             ghost: true;
                                                             icon-size: LayoutMetrics.small-icon-size;
                                                             icon: mail-data.starred
@@ -2760,6 +2761,7 @@ export component MailListPane inherits FocusScope {
                                                             clicked => { root.message_action_for_email(mail-data.id, mail-data.starred ? "unstar" : "star"); }
                                                         }
                                                         if !mail-data.limits.no_marking : IconButton {
+                                                            leaves-keys: true;
                                                             ghost: true;
                                                             icon-size: LayoutMetrics.small-icon-size;
                                                             icon: mail-data.unread
@@ -2774,6 +2776,7 @@ export component MailListPane inherits FocusScope {
                                                             }
                                                         }
                                                         if mail-row.can-archive : IconButton {
+                                                            leaves-keys: true;
                                                             ghost: true;
                                                             icon-size: LayoutMetrics.small-icon-size;
                                                             icon: Icons.archive;
@@ -2784,6 +2787,7 @@ export component MailListPane inherits FocusScope {
                                                             clicked => { root.message_action_for_email(mail-data.id, "archive"); }
                                                         }
                                                         if mail-row.can-delete : IconButton {
+                                                            leaves-keys: true;
                                                             ghost: true;
                                                             icon-size: LayoutMetrics.small-icon-size;
                                                             icon: Icons.trash;

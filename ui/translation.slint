@@ -126,6 +126,7 @@ export component GoogleTranslateBadge inherits Image {
 // A button of the bar, as wide as its label. One too long for the bar, as with
 // large text on a phone, wraps.
 component BarButton inherits Button {
+    focus-on-click: false;
     // The most it can have, and how tall one line makes it.
     in property <length> room;
     in property <length> line-height;

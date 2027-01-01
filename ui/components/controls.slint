@@ -2,6 +2,7 @@ import { ScrollView } from "../scroll-view.slint";
 import { LineInput } from "line-input.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings, ThemeUtilities } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
+import { FormFocus } from "../form-focus.slint";
 import { TypeScale } from "../typography.slint";
 import { ActionTooltip, ActionTooltipSource } from "tooltip-bubble.slint";
 import { WindowChrome } from "../window-chrome.slint";
@@ -388,6 +389,8 @@ export component IconButton inherits Rectangle {
     // toolbar turn this off, so the text keeps the focus and its selection. Tab still
     // reaches them.
     in property <bool> focus-on-click: true;
+    // A click leaves the keyboard with the page, where that has keys of its own.
+    in property <bool> leaves-keys: false;
     // Tab reaches the button. A field's own button, such as a date field's
     // calendar, turns this off, since a key in the field does what it does.
     in property <bool> tab-focusable: true;
@@ -510,8 +513,13 @@ export component IconButton inherits Rectangle {
 
         function activate() {
             // A menu that opens on the press leaves the cursor where it is.
-            if root.focus-on-click && !(ControlMetrics.menus-on-press && root.opens-menu) {
-                keyboard.focus();
+            if !(ControlMetrics.menus-on-press && root.opens-menu) {
+                if root.leaves-keys && FormFocus.page-has-keys {
+                    // As taking the focus does.
+                    FormFocus.finish-word();
+                } else if root.focus-on-click {
+                    keyboard.focus();
+                }
             }
             root.pointer-activated();
             // The help stays away until the pointer leaves, so it neither
@@ -973,6 +981,9 @@ export component ToolbarIconButton inherits IconButton {
     // App-bar actions are visually quiet until hovered, pressed, or active.
     // Primary actions still use IconButton's primary branch.
     ghost: true;
+    // A click acts on what the toolbar is for, which keeps the keyboard.
+    // Desktop toolkits do so for toolbars (gtk_widget_set_focus_on_click).
+    leaves-keys: true;
 }
 
 // A toolbar's button in a look's slot, where the look draws a head of its own

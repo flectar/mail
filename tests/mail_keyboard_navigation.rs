@@ -129,6 +129,8 @@ slint::slint! {
         in property <int> list-row-below: -1;
         in property <int> list-row-above: -1;
         in property <int> list-shown;
+        // Where the keys went last.
+        out property <string> keys-place: view.keys-place;
         callback selected(int);
         callback closed();
         callback acted(int, string);
@@ -2735,4 +2737,48 @@ fn a_begun_reply_stays_in_another_layout() {
     ui.global::<EmailReader>().set_message_id(3);
     mail.settle();
     assert!(!card(), "under another message");
+}
+
+impl Mail {
+    fn start_in(&self, message: bool) {
+        self.ui.invoke_focus_list();
+        self.settle();
+        if message {
+            key(self.ui.window(), slint::platform::Key::F6);
+            self.settle();
+        }
+        assert_eq!(self.ui.get_keys_place(), place(message));
+    }
+
+    /// Whether the next key goes to the message, or else to the list.
+    fn key_goes_to(&self, message: bool, what: &str) {
+        let selected = Rc::new(Cell::new(0));
+        let count = selected.clone();
+        self.ui.on_selected(move |_| count.set(count.get() + 1));
+        key(self.ui.window(), slint::platform::Key::DownArrow);
+        self.settle();
+        assert_eq!(selected.get(), i32::from(!message), "{what}");
+        assert_eq!(self.ui.get_keys_place(), place(message), "{what}");
+        // A shortcut works as well.
+        key(self.ui.window(), "a");
+        assert_eq!(self.done().len(), 1, "{what}");
+    }
+}
+
+fn place(message: bool) -> &'static str {
+    if message { "message" } else { "list" }
+}
+
+/// A click above the message acts and leaves the keys where they were (#2154).
+#[test]
+fn a_click_above_the_message_leaves_the_keys() {
+    let mail = Mail::new();
+    for message in [false, true] {
+        for label in ["Archive message", "Mark as unread", "Move to trash"] {
+            mail.start_in(message);
+            mail.click(label);
+            assert_eq!(mail.done().len(), 1, "{label}");
+            mail.key_goes_to(message, label);
+        }
+    }
 }
