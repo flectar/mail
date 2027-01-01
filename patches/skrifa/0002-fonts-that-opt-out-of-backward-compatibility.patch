@@ -1,0 +1,330 @@
+diff --git a/crates/skrifa/src/outline/glyf/hint/engine/mod.rs b/crates/skrifa/src/outline/glyf/hint/engine/mod.rs
+index b934579..c31464f 100644
+--- a/crates/skrifa/src/outline/glyf/hint/engine/mod.rs
++++ b/crates/skrifa/src/outline/glyf/hint/engine/mod.rs
+@@ -27,7 +27,7 @@ use super::{
+     error::{HintError, HintErrorKind},
+     graphics::{GraphicsState, RetainedGraphicsState},
+     math,
+-    program::ProgramState,
++    program::{Program, ProgramState},
+     storage::Storage,
+     value_stack::ValueStack,
+     zone::Zone,
+@@ -88,6 +88,22 @@ impl<'a> Engine<'a> {
+         }
+     }
+ 
++    /// Returns true while a glyph program moves points along the horizontal
++    /// axis of native ClearType.
++    ///
++    /// ClearType has sixteen horizontal positions per pixel, and the
++    /// interpreter has one. The interpreter approximates the finer grid by
++    /// leaving the affected distances unrounded.
++    #[inline]
++    fn native_cleartype_x(&self) -> bool {
++        self.graphics.native_cleartype
++            && self.program.initial == Program::Glyph
++            && self.graphics.target.is_smooth()
++            && !self.graphics.backward_compatibility
++            && self.graphics.proj_vector.y == 0
++            && self.graphics.freedom_vector.y == 0
++    }
++
+     pub fn backward_compatibility(&self) -> bool {
+         self.graphics.backward_compatibility
+     }
+diff --git a/crates/skrifa/src/outline/glyf/hint/engine/outline.rs b/crates/skrifa/src/outline/glyf/hint/engine/outline.rs
+index 6f03844..5d8a79b 100644
+--- a/crates/skrifa/src/outline/glyf/hint/engine/outline.rs
++++ b/crates/skrifa/src/outline/glyf/hint/engine/outline.rs
+@@ -12,6 +12,21 @@ use super::{
+     math, Engine, F26Dot6, HintErrorKind, OpResult,
+ };
+ 
++/// Scales the control value cut-in for the horizontal axis of native
++/// ClearType.
++///
++/// A ClearType pixel holds sixteen positions rather than one.
++fn native_cleartype_cutin(cutin: F26Dot6) -> F26Dot6 {
++    F26Dot6::from_bits(cutin.to_bits() >> 4)
++}
++
++/// Scales the minimum distance for the horizontal axis of native ClearType.
++///
++/// The smallest stem ClearType draws is half a pixel.
++fn native_cleartype_min_distance(min_distance: F26Dot6) -> F26Dot6 {
++    F26Dot6::from_bits(min_distance.to_bits() >> 1)
++}
++
+ impl Engine<'_> {
+     /// Flip point.
+     ///
+@@ -303,6 +318,7 @@ impl Engine<'_> {
+     /// See <https://learn.microsoft.com/en-us/typography/opentype/spec/tt_instructions#move-direct-absolute-point>
+     /// and <https://gitlab.freedesktop.org/freetype/freetype/-/blob/57617782464411201ce7bbc93b086c1b4d7d84a5/src/truetype/ttinterp.c#L5487>
+     pub(super) fn op_mdap(&mut self, opcode: u8) -> OpResult {
++        let native_cleartype_x = self.native_cleartype_x();
+         let gs = &mut self.graphics;
+         let p = self.value_stack.pop_usize()?;
+         if !gs.is_pedantic && !gs.in_bounds([(gs.zp0, p)]) {
+@@ -310,7 +326,7 @@ impl Engine<'_> {
+             gs.rp1 = p;
+             return Ok(());
+         }
+-        let distance = if (opcode & 1) != 0 {
++        let distance = if (opcode & 1) != 0 && !native_cleartype_x {
+             let cur_dist = gs.project(gs.zp0().point(p)?, Default::default());
+             gs.round(cur_dist) - cur_dist
+         } else {
+@@ -343,6 +359,7 @@ impl Engine<'_> {
+     /// See <https://learn.microsoft.com/en-us/typography/opentype/spec/tt_instructions#move-indirect-absolute-point>
+     /// and <https://gitlab.freedesktop.org/freetype/freetype/-/blob/57617782464411201ce7bbc93b086c1b4d7d84a5/src/truetype/ttinterp.c#L5526>
+     pub(super) fn op_miap(&mut self, opcode: u8) -> OpResult {
++        let native_cleartype_x = self.native_cleartype_x();
+         let gs = &mut self.graphics;
+         let cvt_entry = self.value_stack.pop_usize()?;
+         let point_ix = self.value_stack.pop_usize()?;
+@@ -359,11 +376,18 @@ impl Engine<'_> {
+         }
+         let original_distance = gs.project(gs.zp0().point(point_ix)?, Default::default());
+         if (opcode & 1) != 0 {
++            let control_value_cutin = if native_cleartype_x {
++                native_cleartype_cutin(gs.control_value_cutin)
++            } else {
++                gs.control_value_cutin
++            };
+             let delta = (distance.wrapping_sub(original_distance)).abs();
+-            if delta > gs.control_value_cutin {
++            if delta > control_value_cutin {
+                 distance = original_distance;
+             }
+-            distance = gs.round(distance);
++            if !native_cleartype_x {
++                distance = gs.round(distance);
++            }
+         }
+         gs.move_point(gs.zp0, point_ix, distance.wrapping_sub(original_distance))?;
+         gs.rp0 = point_ix;
+@@ -396,6 +420,7 @@ impl Engine<'_> {
+     /// See <https://learn.microsoft.com/en-us/typography/opentype/spec/tt_instructions#move-direct-relative-point>
+     /// and <https://gitlab.freedesktop.org/freetype/freetype/-/blob/57617782464411201ce7bbc93b086c1b4d7d84a5/src/truetype/ttinterp.c#L5610>
+     pub(super) fn op_mdrp(&mut self, opcode: u8) -> OpResult {
++        let native_cleartype_x = self.native_cleartype_x();
+         let gs = &mut self.graphics;
+         let p = self.value_stack.pop_usize()?;
+         if !gs.is_pedantic && !gs.in_bounds([(gs.zp1, p), (gs.zp0, gs.rp0)]) {
+@@ -427,14 +452,18 @@ impl Engine<'_> {
+             };
+         }
+         // round flag
+-        let mut distance = if (opcode & 4) != 0 {
++        let mut distance = if (opcode & 4) != 0 && !native_cleartype_x {
+             gs.round(original_distance)
+         } else {
+             original_distance
+         };
+         // minimum distance flag
+         if (opcode & 8) != 0 {
+-            let min_distance = gs.min_distance;
++            let min_distance = if native_cleartype_x {
++                native_cleartype_min_distance(gs.min_distance)
++            } else {
++                gs.min_distance
++            };
+             if original_distance >= F26Dot6::ZERO {
+                 if distance < min_distance {
+                     distance = min_distance;
+@@ -487,6 +516,7 @@ impl Engine<'_> {
+     /// See <https://learn.microsoft.com/en-us/typography/opentype/spec/tt_instructions#move-indirect-relative-point>
+     /// and <https://gitlab.freedesktop.org/freetype/freetype/-/blob/57617782464411201ce7bbc93b086c1b4d7d84a5/src/truetype/ttinterp.c#L5731>
+     pub(super) fn op_mirp(&mut self, opcode: u8) -> OpResult {
++        let native_cleartype_x = self.native_cleartype_x();
+         let gs = &mut self.graphics;
+         let n = (self.value_stack.pop()? + 1) as usize;
+         let p = self.value_stack.pop_usize()?;
+@@ -537,18 +567,31 @@ impl Engine<'_> {
+         // control value cutin and round
+         let mut distance = if (opcode & 4) != 0 {
+             if gs.zp0 == gs.zp1 {
++                let control_value_cutin = if native_cleartype_x {
++                    native_cleartype_cutin(gs.control_value_cutin)
++                } else {
++                    gs.control_value_cutin
++                };
+                 delta = cvt_distance.wrapping_sub(original_distance).abs();
+-                if delta > gs.control_value_cutin {
++                if delta > control_value_cutin {
+                     cvt_distance = original_distance;
+                 }
+             }
+-            gs.round(cvt_distance)
++            if native_cleartype_x {
++                cvt_distance
++            } else {
++                gs.round(cvt_distance)
++            }
+         } else {
+             cvt_distance
+         };
+         // minimum distance test
+         if (opcode & 8) != 0 {
+-            let min_distance = gs.min_distance;
++            let min_distance = if native_cleartype_x {
++                native_cleartype_min_distance(gs.min_distance)
++            } else {
++                gs.min_distance
++            };
+             if original_distance >= F26Dot6::ZERO {
+                 if distance < min_distance {
+                     distance = min_distance
+diff --git a/crates/skrifa/src/outline/glyf/hint/engine/round.rs b/crates/skrifa/src/outline/glyf/hint/engine/round.rs
+index 9dea4a7..d85792f 100644
+--- a/crates/skrifa/src/outline/glyf/hint/engine/round.rs
++++ b/crates/skrifa/src/outline/glyf/hint/engine/round.rs
+@@ -23,8 +23,15 @@ impl Engine<'_> {
+     /// See <https://learn.microsoft.com/en-us/typography/opentype/spec/tt_instructions#round-value>
+     /// and <https://gitlab.freedesktop.org/freetype/freetype/-/blob/57617782464411201ce7bbc93b086c1b4d7d84a5/src/truetype/ttinterp.c#L3143>
+     pub(super) fn op_round(&mut self) -> OpResult {
++        // ClearType rounds to its own finer horizontal grid, which the
++        // interpreter approximates by not rounding at all.
++        let native_cleartype_x = self.native_cleartype_x();
+         let n1 = self.value_stack.pop_f26dot6()?;
+-        let n2 = self.graphics.round(n1);
++        let n2 = if native_cleartype_x {
++            n1
++        } else {
++            self.graphics.round(n1)
++        };
+         self.value_stack.push(n2.to_bits())
+     }
+ }
+diff --git a/crates/skrifa/src/outline/glyf/hint/graphics.rs b/crates/skrifa/src/outline/glyf/hint/graphics.rs
+index 58fd0fe..f4d6aea 100644
+--- a/crates/skrifa/src/outline/glyf/hint/graphics.rs
++++ b/crates/skrifa/src/outline/glyf/hint/graphics.rs
+@@ -151,10 +151,12 @@ impl GraphicsState<'_> {
+         let scale = self.scale;
+         let ppem = self.ppem;
+         let mode = self.target;
++        let native_cleartype = self.native_cleartype;
+         self.retained = RetainedGraphicsState {
+             scale,
+             ppem,
+             target: mode,
++            native_cleartype,
+             ..Default::default()
+         }
+     }
+@@ -262,6 +264,9 @@ pub struct RetainedGraphicsState {
+     pub is_rotated: bool,
+     /// True if a non-uniform scale is being applied.
+     pub is_stretched: bool,
++    /// True if fonts that opt out of backward compatibility keep fractional
++    /// horizontal positions, as on Windows.
++    pub native_cleartype: bool,
+ }
+ 
+ impl RetainedGraphicsState {
+@@ -297,6 +302,7 @@ impl Default for RetainedGraphicsState {
+             ppem: 0,
+             is_rotated: false,
+             is_stretched: false,
++            native_cleartype: false,
+         }
+     }
+ }
+diff --git a/crates/skrifa/src/outline/glyf/hint/instance.rs b/crates/skrifa/src/outline/glyf/hint/instance.rs
+index 9675233..974107a 100644
+--- a/crates/skrifa/src/outline/glyf/hint/instance.rs
++++ b/crates/skrifa/src/outline/glyf/hint/instance.rs
+@@ -39,6 +39,7 @@ impl HintInstance {
+         scale: i32,
+         ppem: i32,
+         target: Target,
++        native_cleartype: bool,
+         coords: &[F2Dot14],
+     ) -> Result<(), HintError> {
+         self.setup(outlines, scale, coords);
+@@ -53,7 +54,8 @@ impl HintInstance {
+         let glyph = Zone::default();
+         let mut stack_buf = vec![0; self.max_stack];
+         let value_stack = ValueStack::new(&mut stack_buf, false);
+-        let graphics = RetainedGraphicsState::new(scale, ppem, target);
++        let mut graphics = RetainedGraphicsState::new(scale, ppem, target);
++        graphics.native_cleartype = native_cleartype;
+         let mut engine = Engine::new(
+             outlines,
+             ProgramState::new(outlines.fpgm, outlines.prep, &[], Program::Font),
+@@ -261,7 +263,7 @@ mod tests {
+         // ppem * 64 / upem
+         let scale = 67109;
+         instance
+-            .reconfigure(&outlines, scale, ppem, Default::default(), &coords)
++            .reconfigure(&outlines, scale, ppem, Default::default(), false, &coords)
+             .unwrap();
+         let expected = [
+             778, 10, 731, 0, 731, 10, 549, 10, 0, 0, 0, -10, 0, -10, -256, -10, 0, 0, 0, 0, 0, 0,
+diff --git a/crates/skrifa/src/outline/hint.rs b/crates/skrifa/src/outline/hint.rs
+index 063506031d..2418e53950 100644
+--- a/crates/skrifa/src/outline/hint.rs
++++ b/crates/skrifa/src/outline/hint.rs
+@@ -333,7 +333,8 @@ impl HintingInstance {
+ 
+     /// As [`reconfigure`](Self::reconfigure), and says whether a TrueType font
+     /// is hinted as on Windows, where its `gasp` table chooses the symmetric
+-    /// rendering and not the options.
++    /// rendering and not the options, and where it may opt out of backward
++    /// compatibility.
+     #[doc(hidden)]
+     pub fn reconfigure_for<'a>(
+         &mut self,
+@@ -369,12 +370,21 @@ impl HintingInstance {
+                     .to_bits()
+                         + 32)
+                         >> 6;
++                    // Programs that put a glyph's parts in place run as elsewhere.
++                    let native_cleartype = windows && !outlines.require_interpreter();
+                     let target = if windows {
+-                        self.target.on_windows(glyf, rounded_ppem)
++                        self.target.on_windows(glyf, rounded_ppem, native_cleartype)
+                     } else {
+                         self.target
+                     };
+-                    hint_instance.reconfigure(glyf, scale, rounded_ppem, target, &self.coords)?;
++                    hint_instance.reconfigure(
++                        glyf,
++                        scale,
++                        rounded_ppem,
++                        target,
++                        native_cleartype,
++                        &self.coords,
++                    )?;
+                     self.kind = HinterKind::Glyf(hint_instance);
+                 }
+                 OutlineCollectionKind::Cff(cff) => {
+@@ -560,7 +570,12 @@ impl Target {
+     /// doubles the ones that are wider than a row.
+     ///
+     /// See <https://learn.microsoft.com/en-us/typography/opentype/spec/gasp>.
+-    fn on_windows(self, glyf: &super::glyf::Outlines, ppem: i32) -> Self {
++    fn on_windows(
++        self,
++        glyf: &super::glyf::Outlines,
++        ppem: i32,
++        native_cleartype: bool,
++    ) -> Self {
+         let Self::Smooth {
+             mode,
+             preserve_linear_metrics,
+@@ -585,7 +600,9 @@ impl Target {
+         Self::Smooth {
+             mode,
+             symmetric_rendering,
+-            preserve_linear_metrics,
++            // Only a font that opts out moves points horizontally. Its
++            // program may count on that when it places them vertically.
++            preserve_linear_metrics: preserve_linear_metrics && !native_cleartype,
+         }
+     }
+ 

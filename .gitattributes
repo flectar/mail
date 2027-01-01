@@ -10,6 +10,7 @@ crates/smithay-clipboard/** linguist-vendored -whitespace
 crates/cosmic-text/** linguist-vendored -whitespace
 crates/fontique/** linguist-vendored -whitespace
 crates/vello/** linguist-vendored -whitespace
+crates/skrifa/** linguist-vendored -whitespace
 crates/jmap-client/** linguist-vendored -whitespace
 crates/web_atoms/** linguist-vendored -whitespace
 crates/winit/** linguist-vendored -whitespace

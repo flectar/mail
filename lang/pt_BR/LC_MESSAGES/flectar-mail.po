@@ -5600,6 +5600,16 @@ msgstr ""
 
 #: ui/calendars.slint
 msgid ""
+"The calendars on this account's server, and those other people share with "
+"it. New events go to the default one, and events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+"Os calendários no servidor desta conta e os que outras pessoas compartilham "
+"com ela. Novos eventos vão para o padrão, e eventos que estão apenas em "
+"calendários que não sincronizam permanecem no servidor."
+
+#: ui/calendars.slint
+msgid ""
 "The calendars on this account's server. New events go to the default one, "
 "and events only in calendars that don't sync stay on the server."
 msgstr ""
@@ -5860,7 +5870,8 @@ msgstr "Conectar calendário do Outlook"
 msgid "Add CalDAV calendar"
 msgstr "Adicionar calendário CalDAV"
 
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
+#: ui/components/account-calendars.slint ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Invitations for events you create here are sent from {}."
 msgstr "Convites de eventos criados aqui são enviados de {}."
 
@@ -7305,6 +7316,10 @@ msgid ""
 msgstr ""
 "Ainda não há calendários. Conecte o Google Agenda, o Outlook ou qualquer "
 "servidor CalDAV nas Configurações."
+
+#: ui/components/calendar.slint
+msgid "Shared by {}"
+msgstr "Compartilhado por {}"
 
 #: ui/components/calendar.slint
 msgid "Read only"
@@ -15709,10 +15724,6 @@ msgstr "Configurações CardDAV"
 msgid "https://contacts.example.com/"
 msgstr "https://contacts.example.com/"
 
-#: ui/dialogs/settings-dialog.slint
-msgid "Edit mail account"
-msgstr "Editar conta de e-mail"
-
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Connect a mail account"
 msgstr "Conectar uma conta de e-mail"
@@ -19806,6 +19817,9 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Restaurar"
+
+#~ msgid "Edit mail account"
+#~ msgstr "Editar conta de e-mail"
 
 #~ msgid "OAuth app credentials"
 #~ msgstr "Credenciais de aplicativo OAuth"

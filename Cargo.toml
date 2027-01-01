@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/flectar-mail-core", "crates/flectar-spell", "crates/macos-sandbox", "crates/renderer-probe"]
-exclude = ["crates/blitz-dom", "crates/blitz-paint", "crates/cosmic-text", "crates/flectar-mail-ui", "crates/fontique", "crates/i-slint-backend-android-activity", "crates/i-slint-backend-winit", "crates/i-slint-compiler", "crates/i-slint-core", "crates/i-slint-renderer-software", "crates/jmap-client", "crates/slint", "crates/smithay-clipboard", "crates/spellbook", "crates/vello", "crates/vtable", "crates/web_atoms", "crates/winit"]
+exclude = ["crates/blitz-dom", "crates/blitz-paint", "crates/cosmic-text", "crates/flectar-mail-ui", "crates/fontique", "crates/i-slint-backend-android-activity", "crates/i-slint-backend-winit", "crates/i-slint-compiler", "crates/i-slint-core", "crates/i-slint-renderer-software", "crates/jmap-client", "crates/slint", "crates/skrifa", "crates/smithay-clipboard", "crates/spellbook", "crates/vello", "crates/vtable", "crates/web_atoms", "crates/winit"]
 resolver = "3"
 
 [workspace.dependencies]
@@ -42,6 +42,9 @@ vtable = { path = "crates/vtable" }
 fontique = { path = "crates/fontique" }
 # Vello drops Calibri's letters on the GPU; see patches/vello/README.md.
 vello = { path = "crates/vello" }
+# Letters in messages came out with doubled strokes on Windows, as fonts there
+# choose by size how their edges are smoothed; see patches/skrifa/README.md.
+skrifa = { path = "crates/skrifa" }
 # jmap-client makes its own HTTP clients, which can't take the app's proxy and
 # TLS settings; see patches/jmap-client/README.md.
 jmap-client = { path = "crates/jmap-client" }

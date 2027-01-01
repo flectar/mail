@@ -61,6 +61,17 @@ source is <https://github.com/linebender/vello>. Its bitmap strike fix, source
 checksum, and removal condition are documented in
 [`patches/vello/README.md`](patches/vello/README.md).
 
+## skrifa
+
+Flectar Mail reads and hints the fonts of messages with skrifa, copyright ©
+the Fontations project's authors and used under its `MIT` option. The locally
+patched `skrifa` 0.44.0 crate retains its license texts in
+[`crates/skrifa/LICENSE-MIT`](crates/skrifa/LICENSE-MIT) and
+[`crates/skrifa/LICENSE-APACHE`](crates/skrifa/LICENSE-APACHE). The upstream
+source is <https://github.com/googlefonts/fontations>. Its patches, source
+checksum, and removal condition are documented in
+[`patches/skrifa/README.md`](patches/skrifa/README.md).
+
 ## winit
 
 Slint's winit backend opens and drives windows through the locally patched
@@ -159,7 +170,7 @@ Apache-2.0. Published packages and checksums are pinned in `Cargo.lock`.
 
 ## Unicode CLDR calendar time zones
 
-The bundled Windows/IANA timezone mapping is derived from Unicode CLDR 48,
+The bundled Windows/IANA timezone mapping is derived from Unicode CLDR,
 copyright © Unicode, Inc., under the Unicode License v3. Its pinned source,
 reproduction script and complete license are retained in
 [`crates/flectar-mail-core/src/calendar/data`](crates/flectar-mail-core/src/calendar/data).

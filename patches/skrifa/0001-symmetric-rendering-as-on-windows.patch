@@ -1,0 +1,97 @@
+diff --git a/crates/skrifa/src/outline/hint.rs b/crates/skrifa/src/outline/hint.rs
+index 61e90c1..0635060 100644
+--- a/crates/skrifa/src/outline/hint.rs
++++ b/crates/skrifa/src/outline/hint.rs
+@@ -8,7 +8,7 @@ use super::{
+     OutlineCollectionKind, OutlineGlyph, OutlineGlyphCollection, OutlineKind, OutlinePen, Size,
+ };
+ use crate::alloc::{boxed::Box, vec::Vec};
+-use raw::types::Fixed;
++use raw::{tables::gasp::GaspRangeBehavior, types::Fixed, TableProvider};
+ 
+ /// Configuration settings for a hinting instance.
+ #[derive(Clone, Default, Debug)]
+@@ -327,6 +327,21 @@ impl HintingInstance {
+         size: Size,
+         location: impl Into<LocationRef<'a>>,
+         options: impl Into<HintingOptions>,
++    ) -> Result<(), DrawError> {
++        self.reconfigure_for(cfg!(windows), outlines, size, location, options)
++    }
++
++    /// As [`reconfigure`](Self::reconfigure), and says whether a TrueType font
++    /// is hinted as on Windows, where its `gasp` table chooses the symmetric
++    /// rendering and not the options.
++    #[doc(hidden)]
++    pub fn reconfigure_for<'a>(
++        &mut self,
++        windows: bool,
++        outlines: &OutlineGlyphCollection,
++        size: Size,
++        location: impl Into<LocationRef<'a>>,
++        options: impl Into<HintingOptions>,
+     ) -> Result<(), DrawError> {
+         self.size = size;
+         self.coords.clear();
+@@ -354,13 +369,12 @@ impl HintingInstance {
+                     .to_bits()
+                         + 32)
+                         >> 6;
+-                    hint_instance.reconfigure(
+-                        glyf,
+-                        scale,
+-                        rounded_ppem,
+-                        self.target,
+-                        &self.coords,
+-                    )?;
++                    let target = if windows {
++                        self.target.on_windows(glyf, rounded_ppem)
++                    } else {
++                        self.target
++                    };
++                    hint_instance.reconfigure(glyf, scale, rounded_ppem, target, &self.coords)?;
+                     self.kind = HinterKind::Glyf(hint_instance);
+                 }
+                 OutlineCollectionKind::Cff(cff) => {
+@@ -540,6 +554,41 @@ impl Target {
+         )
+     }
+ 
++    /// This target with the symmetric rendering DirectWrite chooses for the
++    /// font at this size. A font moves its horizontal strokes to whole rows
++    /// where it hears that they aren't smoothed from top to bottom, and
++    /// doubles the ones that are wider than a row.
++    ///
++    /// See <https://learn.microsoft.com/en-us/typography/opentype/spec/gasp>.
++    fn on_windows(self, glyf: &super::glyf::Outlines, ppem: i32) -> Self {
++        let Self::Smooth {
++            mode,
++            preserve_linear_metrics,
++            ..
++        } = self
++        else {
++            return self;
++        };
++        let range = glyf.font.gasp().ok().filter(|gasp| gasp.version() >= 1);
++        let range = range.and_then(|gasp| {
++            let ranges = gasp.gasp_ranges().iter();
++            ranges
++                .copied()
++                .find(|range| ppem <= i32::from(range.range_max_ppem()))
++        });
++        let symmetric_rendering = match range {
++            Some(range) => range
++                .range_gasp_behavior()
++                .contains(GaspRangeBehavior::GASP_SYMMETRIC_SMOOTHING),
++            None => ppem > 20,
++        };
++        Self::Smooth {
++            mode,
++            symmetric_rendering,
++            preserve_linear_metrics,
++        }
++    }
++
+     pub(crate) fn preserve_linear_metrics(&self) -> bool {
+         matches!(
+             self,

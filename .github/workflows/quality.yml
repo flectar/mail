@@ -128,6 +128,8 @@ jobs:
         run: python3 scripts/verify-fontique.py
       - name: Verify the Vello bitmap strike fix
         run: python3 scripts/verify-vello.py
+      - name: Verify the skrifa patches
+        run: python3 scripts/verify-skrifa.py
       - name: Verify the winit patches
         run: python3 scripts/verify-winit.py
       - name: Verify the jmap-client patches
@@ -163,6 +165,7 @@ jobs:
           python3 scripts/test-app-store-signing-setup.py
           python3 scripts/test-ios-app-store.py
           python3 scripts/test-check-required-checks.py
+          python3 scripts/test-contribution-terms.py
           python3 scripts/test-store-listing.py
           python3 scripts/test-google-play.py
           python3 scripts/test-earlier-play-bundle.py
