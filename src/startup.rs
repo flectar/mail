@@ -1230,6 +1230,18 @@ pub(crate) fn spawn_core_event_listener(
                     pending.calendar_changed = true;
                     true
                 }
+                Ok(CoreEvent::AnsweredDateGone { event_id, summary }) => {
+                    let mut pending = pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    pending.overruled.push(crate::undo::Overruled {
+                        event_id,
+                        title: summary.unwrap_or_default(),
+                        outcome: crate::undo::Overruling::Unanswered,
+                    });
+                    pending.calendar_changed = true;
+                    true
+                }
                 Ok(CoreEvent::ContactsUpdated { .. }) => {
                     pending
                         .lock()

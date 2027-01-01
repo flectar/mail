@@ -1641,7 +1641,7 @@ impl Cycle<'_> {
                 .await
             }
             Session::Jmap { client } => {
-                crate::jmap::calendars::answer(
+                let given = crate::jmap::calendars::answer(
                     self.db,
                     self.bus,
                     client,
@@ -1649,7 +1649,9 @@ impl Cycle<'_> {
                     &row,
                     &answer,
                 )
-                .await
+                .await?;
+                self.tell_of_answer(&row, given);
+                Ok(())
             }
             // Its calendars only read for now, so answers go by mail (see
             // `crate::AnswerRoute`).
@@ -1660,7 +1662,7 @@ impl Cycle<'_> {
                 transport,
                 google_token: None,
             } => {
-                super::push::put_partstat(
+                let given = super::push::put_partstat(
                     self.db,
                     transport,
                     &row,
@@ -1669,9 +1671,27 @@ impl Cycle<'_> {
                     &answer.partstat,
                     answer.occurrence,
                 )
-                .await
+                .await?;
+                self.tell_of_answer(&row, given);
+                Ok(())
             }
         }
+    }
+
+    /// Tell that the answer to a date of `row` wasn't `given`, as its series
+    /// no longer has that date.
+    fn tell_of_answer(&self, row: &repo::calendar::SyncRow, given: bool) {
+        if given {
+            return;
+        }
+        tracing::warn!(
+            event_id = row.event.id,
+            "the date answered is no longer in its series"
+        );
+        self.bus.emit(CoreEvent::AnsweredDateGone {
+            event_id: row.event.id,
+            summary: row.event.summary.clone(),
+        });
     }
 
     /// Give an event's calendar server the reminders chosen for it, when
@@ -3706,6 +3726,80 @@ mod tests {
                     assert!(!conflict, "{case}");
                 }
             }
+        }
+    }
+
+    /// An answer to a date that the organizer took out of its series isn't
+    /// saved, which the user hears of, and the date stays out of the series.
+    /// One to a date that the series has goes up (#2185).
+    #[tokio::test]
+    async fn an_answer_to_a_date_taken_out_of_its_series_does_not_put_it_back() {
+        const RULE: &str = "RRULE:FREQ=DAILY;COUNT=5";
+        const INVITED: &str = "RRULE:FREQ=DAILY;COUNT=5\r\n\
+            ORGANIZER:mailto:boss@example.com\r\nATTENDEE:mailto:me@test.dev";
+        const TAKEN_OUT: &str = "RRULE:FREQ=DAILY;COUNT=5\r\nEXDATE:20270802T090000Z\r\n\
+            ORGANIZER:mailto:boss@example.com\r\nATTENDEE:mailto:me@test.dev";
+        for taken_out in [false, true] {
+            let served = Served::new().await;
+            let (server, cycle) = (&served.server, served.cycle());
+            server.rewrite(RULE, if taken_out { TAKEN_OUT } else { INVITED });
+            let mut lists = HashMap::new();
+            cycle.run(&mut lists, Check::Asked).await.unwrap();
+            let answer = |conn: &mut rusqlite::Connection| {
+                let (event_id, starts_at): (i64, i64) = conn.query_row(
+                    "SELECT id, starts_at FROM calendar_events WHERE ical_uid = 'work@server'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                let payload = serde_json::json!({
+                    "eventId": event_id, "partstat": "DECLINED", "attendee": "me@test.dev",
+                    "notify": true, "occurrence": starts_at + 86_400_000,
+                });
+                repo::actions::enqueue(conn, 1, ANSWER_KIND, None, None, &payload, None)?;
+                Ok(event_id)
+            };
+            let event_id = served.db.write(answer).await.unwrap();
+            let mut events = served.bus.subscribe();
+            cycle.run(&mut lists, Check::Asked).await.unwrap();
+
+            let puts = server.puts.lock().unwrap().clone();
+            assert_eq!(puts.len(), usize::from(!taken_out), "{puts:?}");
+            const OWN: &str = "RECURRENCE-ID:20270802T090000Z";
+            assert!(puts.iter().all(|put| put.contains(OWN)), "{puts:?}");
+            let (state, copy, error) = served
+                .db
+                .read(|conn| {
+                    let state: String = conn.query_row(
+                        "SELECT state FROM pending_actions WHERE kind = ?1",
+                        [ANSWER_KIND],
+                        |row| row.get(0),
+                    )?;
+                    let copy: String =
+                        conn.query_row("SELECT ical_raw FROM calendar_events", [], |row| {
+                            row.get(0)
+                        })?;
+                    let error = repo::caldav::list_connections(conn)?.remove(0).last_error;
+                    Ok((state, copy, error))
+                })
+                .await
+                .unwrap();
+            assert_eq!(state, "done", "taken out: {taken_out}");
+            assert_eq!(error, None, "taken out: {taken_out}");
+            assert!(!taken_out || !copy.contains(OWN), "{copy}");
+            let mut told = Vec::new();
+            while let Ok(event) = events.try_recv() {
+                if let CoreEvent::AnsweredDateGone { event_id, .. } = event {
+                    told.push(event_id);
+                }
+            }
+            assert_eq!(
+                told,
+                if taken_out {
+                    vec![event_id]
+                } else {
+                    Vec::new()
+                }
+            );
         }
     }
 

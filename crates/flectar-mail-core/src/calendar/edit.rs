@@ -707,7 +707,7 @@ pub(crate) fn moved_with_series(
 /// Whether the series `series`, of the calendar `raw`, has an occurrence
 /// that starts at `original` as the series has it: one its rule makes, and
 /// that it doesn't leave out.
-fn repeats_at(raw: &str, series: &IcsEvent, original: i64) -> bool {
+pub(super) fn repeats_at(raw: &str, series: &IcsEvent, original: i64) -> bool {
     let Some(rule) = series.rrule.as_deref() else {
         return false;
     };

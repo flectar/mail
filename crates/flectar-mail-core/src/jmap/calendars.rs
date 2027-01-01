@@ -1270,10 +1270,12 @@ fn with_answer(copy: &str, queued: &QueuedAnswer) -> Option<String> {
 /// was decided (see [`QueuedAnswer::schedule`]), and when it refuses to,
 /// the answer goes without, and this app tells them by mail (see
 /// [`crate::calendar_mail`]). An answer given while the events changed
-/// meanwhile waits for the next sync to bring them, and one to an event or
-/// an occurrence the server no longer has, or that doesn't list the user,
-/// has nothing to answer. The event is read back after it (see
-/// [`read_back`]), so that the next answer goes in the state it left.
+/// meanwhile waits for the next sync to bring them, and one to an event the
+/// server no longer has, or that doesn't list the user, has nothing to
+/// answer. The event is read back after it (see [`read_back`]), so that the
+/// next answer goes in the state it left. Whether the server's event has
+/// what was answered: nothing goes up for an occurrence taken out of its
+/// series.
 pub(crate) async fn answer(
     db: &Db,
     bus: &EventBus,
@@ -1281,7 +1283,7 @@ pub(crate) async fn answer(
     connection_id: i64,
     row: &SyncRow,
     queued: &QueuedAnswer,
-) -> Result<()> {
+) -> Result<bool> {
     let remote = remote_account(c).ok_or_else(not_offered)?;
     let event_id = row.event.id;
     let (connection, events) = db
@@ -1300,22 +1302,27 @@ pub(crate) async fn answer(
         return Err(CoreError::Offline);
     };
     let Some((remote_id, object, current)) = events.series else {
-        return Ok(());
+        return Ok(true);
     };
     let current = current.ok_or_else(unreadable)?;
+    if let Some(occurrence) = queued.occurrence
+        && crate::calendar::lacks_occurrence(&current, occurrence)
+    {
+        return Ok(false);
+    }
     let Some(answered) = with_answer(&current, queued) else {
-        return Ok(());
+        return Ok(true);
     };
     let server: Map<String, Value> = serde_json::from_str(&object)?;
     // Nothing changed on the server since `current`, so nothing conflicts.
     let edit = changes::edits(&current, &answered, &current, &server, &row.ical_uid)
         .map_err(|error| CoreError::Jmap(error.to_string()))?;
     let Edit::Patch(patch) = edit else {
-        return Ok(());
+        return Ok(true);
     };
     // Answered so already.
     if patch.is_empty() {
-        return Ok(());
+        return Ok(true);
     }
     if !changes::answer_only(&patch, &server, &queued.attendee) {
         return Err(CoreError::Jmap(
@@ -1355,7 +1362,7 @@ pub(crate) async fn answer(
             }
             Some(error) => {
                 return match error["type"].as_str() {
-                    Some("notFound") => Ok(()),
+                    Some("notFound") => Ok(true),
                     _ => Err(CoreError::Jmap(reason(error))),
                 };
             }
@@ -1379,7 +1386,8 @@ pub(crate) async fn answer(
         bus.emit(CoreEvent::CalendarMailOwed);
     }
     // Another answer waiting goes next in the state the answer left.
-    read_back(db, bus, c, &remote, connection, "an answered invitation").await
+    read_back(db, bus, c, &remote, connection, "an answered invitation").await?;
+    Ok(true)
 }
 
 /// Gives the server of the connection `connection_id` the reminders chosen

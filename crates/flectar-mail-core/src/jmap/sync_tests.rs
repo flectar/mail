@@ -13384,6 +13384,58 @@ async fn jmap_answers_go_up_alone_for_the_server_to_tell_the_organizer() {
     mock.task.abort();
 }
 
+/// An answer to a date that the organizer took out of its series leaves the
+/// server's event as it is (#2185).
+#[tokio::test]
+async fn jmap_answers_to_dates_taken_out_of_their_series_do_not_put_them_back() {
+    let (_dir, ctx, _config) = fixture().await;
+    let mut weekly = invitation("e1", "Weekly sync");
+    weekly["recurrenceRule"] = json!({"@type": "RecurrenceRule", "frequency": "weekly"});
+    weekly["recurrenceOverrides"] = json!({"2026-12-28T09:00:00": {"excluded": true}});
+    let (server, calendars) =
+        calendars_server(vec![writable_calendar("work", "Work", 1)], vec![weekly]);
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    let before = calendars.lock().unwrap().events.clone();
+    let id = event_id(&ctx, "Weekly sync").await;
+    let row = event_row(&ctx, id).await;
+    // The second week's, which is gone, and the third week's.
+    for (occurrence, given) in [(1_798_444_800_000, false), (1_799_049_600_000, true)] {
+        let queued = crate::caldav::task::QueuedAnswer {
+            event_id: id,
+            partstat: "DECLINED".into(),
+            attendee: "me@test.dev".into(),
+            comment: None,
+            notify: true,
+            meeting: None,
+            calendar_id: None,
+            occurrence: Some(occurrence),
+            schedule: true,
+        };
+        let answered = super::super::calendars::answer(
+            &ctx.calendar_db,
+            &ctx.bus,
+            &mock.connected,
+            connection,
+            &row,
+            &queued,
+        );
+        assert_eq!(answered.await.unwrap(), given);
+        assert_eq!(
+            mock.calls("CalendarEvent/set").len(),
+            usize::from(given),
+            "{occurrence}"
+        );
+        if !given {
+            assert_eq!(calendars.lock().unwrap().events, before);
+        }
+    }
+    let left = calendars.lock().unwrap().events[0]["recurrenceOverrides"].clone();
+    assert_eq!(left["2026-12-28T09:00:00"], json!({"excluded": true}));
+    mock.task.abort();
+}
+
 /// Tells the mock's server that a reminder of `occurrence` of the event
 /// `id` (0 when it doesn't repeat) was dismissed at `at`, or snoozed until
 /// `until`, as the account's calendar task does. Whether its copy changed.

@@ -420,7 +420,8 @@ async fn answers_refused(
 /// RECURRENCE-ID) the answer goes on that occurrence's own VEVENT (RFC 6638
 /// appendix B.7). A server that schedules (RFC 6638 §3.2.2.3) then tells the
 /// organizer. When the copy changed on the server meanwhile, the next pull
-/// brings it and the answer is tried again.
+/// brings it and the answer is tried again. Whether the copy has what was
+/// answered: nothing goes up for an occurrence the organizer took out.
 pub async fn put_partstat(
     db: &Db,
     t: &dyn Transport,
@@ -429,10 +430,13 @@ pub async fn put_partstat(
     attendee: &str,
     partstat: &str,
     occurrence: Option<i64>,
-) -> Result<()> {
+) -> Result<bool> {
     let (Some(href), Some(raw)) = (row.caldav_href.as_deref(), row.ical_raw.as_deref()) else {
         return Err(super::err("the server's copy of the event isn't here yet"));
     };
+    if occurrence.is_some_and(|original| crate::calendar::lacks_occurrence(raw, original)) {
+        return Ok(false);
+    }
     let body = match occurrence {
         Some(original) => crate::calendar::with_occurrence_partstat(
             raw,
@@ -474,7 +478,8 @@ pub async fn put_partstat(
             &body,
         )
     })
-    .await
+    .await?;
+    Ok(true)
 }
 
 /// Give the user's copy of an event on a CalDAV server the reminders chosen
