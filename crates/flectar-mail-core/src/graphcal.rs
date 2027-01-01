@@ -1019,8 +1019,9 @@ fn keep_graph_exception(
 }
 
 /// Apply one queued occurrence action to the real Graph instance, including
-/// changes queued before create. A missing master/instance waits, never counts
-/// as a successful no-op.
+/// changes queued before create. A missing master/instance waits, and never
+/// counts as a successful no-op before a sync since then has finished. After
+/// one, the deletion of an occurrence Outlook doesn't have is done.
 pub(crate) async fn change_occurrence(
     db: &Db,
     token: &str,
@@ -1095,11 +1096,12 @@ pub(crate) async fn change_occurrence(
                                 .is_some_and(|synced| synced > at))
                         })
                         .await?;
-                    return Err(if pulled {
-                        CoreError::Other("Outlook no longer contains this occurrence; reopen the series to review the change".into())
-                    } else {
-                        CoreError::Offline
-                    });
+                    return match (&queued.change, pulled) {
+                        (_, false) => Err(CoreError::Offline),
+                        // Deleted there as well, it has nothing left to do.
+                        (None, true) => Ok(false),
+                        (Some(_), true) => Err(CoreError::Other("Outlook no longer contains this occurrence; reopen the series to review the change".into())),
+                    };
                 }
             }
         }

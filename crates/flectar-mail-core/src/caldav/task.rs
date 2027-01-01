@@ -4365,6 +4365,85 @@ mod tests {
         }
     }
 
+    /// A date deleted here that Outlook doesn't have either is done once a
+    /// sync has finished, and waits until then (#2184).
+    #[tokio::test]
+    async fn graph_dates_deleted_on_both_sides_are_done_after_a_complete_pull() {
+        use crate::graph::test_server::{MockGraph, Response};
+        use serde_json::json;
+        for status in [200, 404] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
+            let (cfg, mut action, master, _) = queued_graph_occurrence_fixture(&db, false, 0).await;
+            let calendar_id = master.event.calendar_id.unwrap();
+            let connection_id = cfg.id;
+            action.payload["change"] = serde_json::Value::Null;
+            let (id, payload) = (action.id, action.payload.to_string());
+            db.write(move |conn| {
+                conn.execute(
+                    "UPDATE pending_actions SET payload = ?2 WHERE id = ?1",
+                    rusqlite::params![id, payload],
+                )?;
+                // A sync from before the deletion says nothing of it.
+                repo::caldav::set_sync_state(conn, calendar_id, None, None, 1)
+            })
+            .await
+            .unwrap();
+            let credentials: CredentialStoreHandle = std::sync::Arc::new(MemoryStore::default());
+            let tokens = TokenProvider::new(
+                credentials.clone(),
+                std::sync::Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+            );
+            let bus = EventBus::new();
+            let cycle = Cycle {
+                db: &db,
+                mail_db: &db,
+                bus: &bus,
+                tokens: &tokens,
+                credentials: &credentials,
+                account_id: 1,
+                metered: false,
+                in_front: true,
+            };
+            let body = if status == 404 {
+                json!({"error": {"code": "ErrorItemNotFound", "message": "not found"}})
+            } else {
+                json!({"value": []})
+            };
+            let answer = || Response {
+                status,
+                body: body.clone(),
+            };
+            let mut mock = MockGraph::start(vec![answer(), answer()]).await;
+            let token = mock.token.clone();
+            let work = vec![(cfg, Session::Graph { token }, Vec::new())];
+            let result = cycle.change_occurrence(&work, &action).await;
+            assert!(
+                matches!(result, Err(CoreError::Offline)),
+                "HTTP {status} before a sync: {result:?}"
+            );
+            db.write(move |conn| {
+                let now = crate::models::now_ms();
+                repo::caldav::set_sync_state(conn, calendar_id, None, None, now)
+            })
+            .await
+            .unwrap();
+            let result = cycle.change_occurrence(&work, &action).await;
+            assert!(
+                matches!(result, Ok(false)),
+                "HTTP {status} after a sync: {result:?}"
+            );
+            let told = db
+                .read(move |conn| Ok(repo::caldav::get_connection(conn, connection_id)?))
+                .await
+                .unwrap()
+                .unwrap()
+                .last_error;
+            assert_eq!(told, None, "HTTP {status}");
+            mock.finish().await;
+        }
+    }
+
     #[tokio::test]
     async fn graph_missing_instances_wait_for_a_complete_pull_then_exhaust_bounded_retries() {
         use crate::graph::test_server::{MockGraph, Response};
