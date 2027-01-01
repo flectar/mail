@@ -479,8 +479,11 @@ fn read(body: &str) -> String {
 #[test]
 #[ignore = "needs PDFium"]
 fn a_box_without_height_leaves_no_text() {
-    let hidden = "<div style='max-height:0;overflow:hidden'>Preview</div><p>Shown</p>";
-    assert_eq!(read(hidden), "Shown");
+    // At the very top it would be left out as part of the page before, and without
+    // a box in it Blitz draws nothing.
+    let hidden = "<p>Before</p><div style='max-height:0;overflow:hidden'><div>Preview</div></div>\
+        <p>Shown</p>";
+    assert_eq!(read(hidden), "Before Shown");
 }
 
 #[test]
