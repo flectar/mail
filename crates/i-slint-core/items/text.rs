@@ -1498,6 +1498,7 @@ impl Item for TextInput {
                     return KeyEventResult::EventIgnored;
                 }
 
+                self.align_to_text(&self.text(), self_rc);
                 // save real anchor/cursor for undo/redo
                 let (real_cursor, real_anchor) = {
                     let text = self.text();
@@ -2222,6 +2223,8 @@ impl TextInput {
         self_rc: &ItemRc,
         trigger_callbacks: TextChangeNotify,
     ) {
+        // The change handler may not have run yet, as for undo
+        self.align_to_text(&self.text(), self_rc);
         let text: String = self.text().into();
         if text.is_empty() {
             return;
@@ -2346,6 +2349,7 @@ impl TextInput {
             return;
         }
 
+        self.align_to_text(&self.text(), self_rc);
         let (real_cursor, real_anchor) = {
             let text = self.text();
             (self.cursor_position(&text), self.anchor_position(&text))

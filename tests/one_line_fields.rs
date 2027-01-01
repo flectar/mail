@@ -618,3 +618,74 @@ fn a_new_edit_ends_what_can_be_redone() {
         assert_eq!(text(&ui), "c");
     }
 }
+
+/// The app empties a field and takes the keyboard out of it in one go, which
+/// puts the unfinished word into the empty text.
+#[test]
+fn undo_forgets_a_text_the_app_replaced_as_the_field_was_left() {
+    let (ui, _) = shown_harness();
+    focused(&ui, "Name");
+    type_keys(&ui, "ab");
+    press(&ui, Key::LeftArrow);
+    type_keys(&ui, "X");
+    compose(&ui, "ㅎ");
+    ui.set_name("".into());
+    focused(&ui, "Subject");
+    slint::platform::update_timers_and_animations();
+    assert_eq!(ui.get_name(), "ㅎ");
+
+    focused(&ui, "Name");
+    for _ in 0..4 {
+        undo(&ui);
+        assert_eq!(ui.get_name(), "");
+    }
+    redo(&ui);
+    assert_eq!(ui.get_name(), "ㅎ");
+}
+
+slint::slint! {
+    #[edition = "1.19"]
+    export component Emptying inherits Window {
+        out property <string> content: field.text;
+        forward-focus: field;
+
+        field := TextInput {
+            key-pressed(event) => {
+                if event.text == "q" { self.text = ""; }
+                reject
+            }
+        }
+    }
+}
+
+/// A field empties itself as it is told of a key, and still takes the key.
+#[test]
+fn undo_forgets_a_text_replaced_as_a_key_comes() {
+    slint::platform::set_platform(Box::new(Headless::default())).unwrap();
+    let ui = Emptying::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(300, 200));
+    ui.show().unwrap();
+    let key = |text: SharedString| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+        slint::platform::update_timers_and_animations();
+    };
+    key("a".into());
+    key("b".into());
+    key(Key::LeftArrow.into());
+    key("X".into());
+    key("q".into());
+    assert_eq!(ui.get_content(), "q");
+    for _ in 0..3 {
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Control.into(),
+        });
+        key("z".into());
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Control.into(),
+        });
+        assert_eq!(ui.get_content(), "");
+    }
+}

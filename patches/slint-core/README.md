@@ -448,6 +448,12 @@ in, so the place was too far in front, and a password field that counts its dots
 up to there failed within a letter of the word. Slint's main branch counts like
 that on 1 January 2027.
 
+`0083-an-edit-after-the-text-was-set.patch` looks before every edit whether the
+app has set the text, as Undo and Redo did already. An edit right after it hid
+that from them, and Undo failed at the steps of the text from before. No field
+of the app is known to get there. Slint's main branch doesn't look on 1 January
+2027.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
