@@ -6362,7 +6362,7 @@ export component SettingsDialog inherits Rectangle {
             InputShield { clicked => { root.account_form_open = false; } }
 
             account-panel := FormCard {
-                name: root.account_editing ? @tr("Edit {}", root.account_email) : root.account_gmail ? GmailAppPassword.title : @tr("Connect a mail account");
+                name: root.account_editing ? @tr("Edit {}", UiDirection.address-label(root.account_email)) : root.account_gmail ? GmailAppPassword.title : @tr("Connect a mail account");
                 open: root.account_form_open;
                 typing: root.asks_account_password;
                 // Adding Gmail puts its own fields in place of the others as
