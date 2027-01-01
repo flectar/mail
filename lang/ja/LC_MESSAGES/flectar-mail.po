@@ -4744,9 +4744,9 @@ msgctxt "a stored file's details, before the properties its server keeps"
 msgid "WebDAV properties:"
 msgstr "WebDAV プロパティ："
 
-#: ui/app.slint ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/tray.slint
-#: ui/views/onboarding-view.slint
+#: ui/app.slint ui/components/news-card.slint
+#: ui/components/workspace-navigation.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint ui/tray.slint ui/views/onboarding-view.slint
 msgid "Flectar Mail"
 msgstr "Flectar Mail"
 
@@ -5505,6 +5505,16 @@ msgstr ""
 
 #: ui/calendars.slint
 msgid ""
+"The calendars on this account's server, and those other people share with "
+"it. New events go to the default one, and events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+"このアカウントのサーバーにあるカレンダーと、他の人がこのアカウントと共有して"
+"いるカレンダーです。新しい予定はデフォルトのカレンダーに保存され、同期しない"
+"カレンダーにのみある予定はサーバーに残ります。"
+
+#: ui/calendars.slint
+msgid ""
 "The calendars on this account's server. New events go to the default one, "
 "and events only in calendars that don't sync stay on the server."
 msgstr ""
@@ -5761,7 +5771,8 @@ msgstr "Outlook カレンダーを接続"
 msgid "Add CalDAV calendar"
 msgstr "CalDAV カレンダーを追加"
 
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
+#: ui/components/account-calendars.slint ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Invitations for events you create here are sent from {}."
 msgstr "ここで作成した予定の招待は {} から送信されます。"
 
@@ -5977,9 +5988,10 @@ msgstr ""
 "Mail には、直前に送信したメールをサーバーが受け付けたかどうかが表示されます。"
 
 #: ui/components/account-mail-preferences.slint
-#: ui/components/gmail-app-password.slint ui/dialogs/settings-dialog.slint
-#: ui/remote-images.slint ui/shared-mailboxes.slint
-#: ui/views/contacts-view.slint ui/views/onboarding-view.slint
+#: ui/components/gmail-app-password.slint ui/components/news-card.slint
+#: ui/dialogs/settings-dialog.slint ui/remote-images.slint
+#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
+#: ui/views/onboarding-view.slint
 msgid "Email address"
 msgstr "メールアドレス"
 
@@ -7194,6 +7206,10 @@ msgstr ""
 "CalDAV サーバーを接続してください。"
 
 #: ui/components/calendar.slint
+msgid "Shared by {}"
+msgstr "共有元：{}"
+
+#: ui/components/calendar.slint
 msgid "Read only"
 msgstr "読み取り専用"
 
@@ -7724,7 +7740,8 @@ msgstr[0] "写真 {n}枚、{0}"
 msgid "Save signature"
 msgstr "署名を保存"
 
-#: ui/components/composer-actions.slint ui/quick-reply.slint
+#: ui/components/composer-actions.slint ui/components/news-card.slint
+#: ui/quick-reply.slint
 msgid "Sending…"
 msgstr "送信中…"
 
@@ -8982,6 +8999,74 @@ msgstr "幅を狭める"
 #: ui/components/mail-table.slint
 msgid "Hide column"
 msgstr "列を非表示"
+
+#: ui/components/news-card.slint
+msgid "Confirm your address"
+msgstr "アドレスの確認"
+
+#: ui/components/news-card.slint
+msgid "See what's new"
+msgstr "新機能をご覧ください"
+
+#: ui/components/news-card.slint
+msgid "Choose one of your addresses"
+msgstr "自分のアドレスから選択"
+
+#: ui/components/news-card.slint
+msgid "Enter an email address such as {}"
+msgstr "{} のような形式でメールアドレスを入力してください"
+
+#: ui/components/news-card.slint
+msgid "flectar.com couldn't be reached. Try again in a moment."
+msgstr ""
+"flectar.com に接続できませんでした。しばらくしてからもう一度お試しください。"
+
+#: ui/components/news-card.slint
+msgid "Check your inbox"
+msgstr "受信トレイを確認してください"
+
+#: ui/components/news-card.slint
+msgid "News in your inbox"
+msgstr "最新情報を受信トレイにお届け"
+
+#: ui/components/news-card.slint
+msgid "A link is on its way to {}. Open it to start getting the news."
+msgstr ""
+"{} にリンクを送信しました。リンクを開くと、最新情報が届くようになります。"
+
+#: ui/components/news-card.slint
+msgid "New features and releases. No account needed."
+msgstr "新機能やリリースをお知らせします。アカウントは不要です。"
+
+#: ui/components/news-card.slint
+msgctxt "news by email"
+msgid "Subscribe"
+msgstr "購読する"
+
+#: ui/components/news-card.slint
+msgid "Go to inbox"
+msgstr "受信トレイに移動"
+
+#: ui/components/news-card.slint
+msgid "Use another address"
+msgstr "別のアドレスを使用"
+
+#: ui/components/news-card.slint
+msgid "Nothing there yet? Look in the spam folder too."
+msgstr "まだ届いていませんか？迷惑メールフォルダーも確認してください。"
+
+#: ui/components/news-card.slint
+msgid "Only this address is sent. Unsubscribe any time."
+msgstr "送信されるのはこのアドレスだけです。いつでも配信停止できます。"
+
+#: ui/components/news-card.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "Privacy policy"
+msgstr "プライバシーポリシー"
+
+#: ui/components/news-card.slint
+msgid "It goes to {} once you've opened the link sent there."
+msgstr "{} に送信されたリンクを開いた後は、そのアドレスに届きます。"
 
 #: ui/components/notice-toast.slint
 msgid "Open draft"
@@ -13667,10 +13752,6 @@ msgstr ""
 "情報 バージョン クレジット 貢献者 ライセンス Flectar about version credits "
 "contributors license"
 
-#: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
-msgid "Privacy policy"
-msgstr "プライバシーポリシー"
-
 #: ui/dialogs/settings-dialog.slint
 msgid "Withdraw consent…"
 msgstr "同意を取り消す…"
@@ -13680,6 +13761,12 @@ msgid "updates new version release download check"
 msgstr ""
 "アップデート 更新 新しいバージョン リリース ダウンロード 確認 update updates "
 "version new version release download check"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "news newsletter email subscribe unsubscribe"
+msgstr ""
+"最新情報 お知らせ ニュース ニュースレター メール 購読 登録 配信停止 news "
+"newsletter email subscribe unsubscribe"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Search settings"
@@ -15424,10 +15511,6 @@ msgstr "CardDAV 設定"
 #: ui/dialogs/settings-dialog.slint
 msgid "https://contacts.example.com/"
 msgstr "https://contacts.example.com/"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Edit mail account"
-msgstr "メールアカウントを編集"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Connect a mail account"
@@ -19450,6 +19533,9 @@ msgstr "他のアプリの写真、ファイル、リンクを新しいメール
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "元に戻す"
+
+#~ msgid "Edit mail account"
+#~ msgstr "メールアカウントを編集"
 
 #~ msgid "OAuth app credentials"
 #~ msgstr "OAuth アプリの認証情報"

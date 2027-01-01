@@ -752,6 +752,9 @@ impl Window {
             crate::platform::WindowEvent::Resized { size } => {
                 self.0.set_window_item_geometry(size.to_euclid());
                 self.0.window_adapter().renderer().resize(size.to_physical(self.scale_factor()))?;
+                // The application can still see what had the focus. The next frame creates the
+                // elements for the new size first, and drops those it no longer has.
+                crate::properties::ChangeTracker::run_change_handlers_for_system_change();
                 self.0.scroll_focus_item_into_visible(crate::items::ScrollBehavior::Instant);
                 WindowEventDispatchResult::Accepted
             }

@@ -4688,9 +4688,9 @@ msgctxt "a stored file's details, before the properties its server keeps"
 msgid "WebDAV properties:"
 msgstr "WebDAV 속성:"
 
-#: ui/app.slint ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/tray.slint
-#: ui/views/onboarding-view.slint
+#: ui/app.slint ui/components/news-card.slint
+#: ui/components/workspace-navigation.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint ui/tray.slint ui/views/onboarding-view.slint
 msgid "Flectar Mail"
 msgstr "Flectar Mail"
 
@@ -5441,6 +5441,16 @@ msgstr ""
 
 #: ui/calendars.slint
 msgid ""
+"The calendars on this account's server, and those other people share with "
+"it. New events go to the default one, and events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+"이 계정 서버의 캘린더 및 다른 사람이 이 계정과 공유한 캘린더입니다. 새 일정"
+"은 기본 캘린더에 저장되며, 동기화하지 않는 캘린더에만 있는 일정은 서버에 남습"
+"니다."
+
+#: ui/calendars.slint
+msgid ""
 "The calendars on this account's server. New events go to the default one, "
 "and events only in calendars that don't sync stay on the server."
 msgstr ""
@@ -5698,7 +5708,8 @@ msgstr "Outlook 캘린더 연결"
 msgid "Add CalDAV calendar"
 msgstr "CalDAV 캘린더 추가"
 
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
+#: ui/components/account-calendars.slint ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Invitations for events you create here are sent from {}."
 msgstr "여기서 만든 일정의 초대는 {} 주소로 보냅니다."
 
@@ -5909,9 +5920,10 @@ msgstr ""
 "허용 여부를 결정하며, 여기서 마지막 메일의 수락 여부를 확인할 수 있습니다."
 
 #: ui/components/account-mail-preferences.slint
-#: ui/components/gmail-app-password.slint ui/dialogs/settings-dialog.slint
-#: ui/remote-images.slint ui/shared-mailboxes.slint
-#: ui/views/contacts-view.slint ui/views/onboarding-view.slint
+#: ui/components/gmail-app-password.slint ui/components/news-card.slint
+#: ui/dialogs/settings-dialog.slint ui/remote-images.slint
+#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
+#: ui/views/onboarding-view.slint
 msgid "Email address"
 msgstr "이메일 주소"
 
@@ -7113,6 +7125,10 @@ msgstr ""
 "결하십시오."
 
 #: ui/components/calendar.slint
+msgid "Shared by {}"
+msgstr "공유자: {}"
+
+#: ui/components/calendar.slint
 msgid "Read only"
 msgstr "읽기 전용"
 
@@ -7638,7 +7654,8 @@ msgstr[0] "사진 {n}장, {0}"
 msgid "Save signature"
 msgstr "서명 저장"
 
-#: ui/components/composer-actions.slint ui/quick-reply.slint
+#: ui/components/composer-actions.slint ui/components/news-card.slint
+#: ui/quick-reply.slint
 msgid "Sending…"
 msgstr "보내는 중…"
 
@@ -8894,6 +8911,72 @@ msgstr "좁게"
 #: ui/components/mail-table.slint
 msgid "Hide column"
 msgstr "열 숨기기"
+
+#: ui/components/news-card.slint
+msgid "Confirm your address"
+msgstr "이메일 주소 인증"
+
+#: ui/components/news-card.slint
+msgid "See what's new"
+msgstr "새로운 기능 보기"
+
+#: ui/components/news-card.slint
+msgid "Choose one of your addresses"
+msgstr "내 주소 중에서 선택"
+
+#: ui/components/news-card.slint
+msgid "Enter an email address such as {}"
+msgstr "이메일 주소를 입력하십시오. 예: {}"
+
+#: ui/components/news-card.slint
+msgid "flectar.com couldn't be reached. Try again in a moment."
+msgstr "flectar.com에 연결하지 못했습니다. 잠시 후 다시 시도하십시오."
+
+#: ui/components/news-card.slint
+msgid "Check your inbox"
+msgstr "받은편지함을 확인하십시오"
+
+#: ui/components/news-card.slint
+msgid "News in your inbox"
+msgstr "새 소식을 받은편지함으로"
+
+#: ui/components/news-card.slint
+msgid "A link is on its way to {}. Open it to start getting the news."
+msgstr "{} 주소로 링크를 보냈습니다. 링크를 열면 새 소식을 받을 수 있습니다."
+
+#: ui/components/news-card.slint
+msgid "New features and releases. No account needed."
+msgstr "새로운 기능과 출시 소식입니다. 계정은 필요 없습니다."
+
+#: ui/components/news-card.slint
+msgctxt "news by email"
+msgid "Subscribe"
+msgstr "구독"
+
+#: ui/components/news-card.slint
+msgid "Go to inbox"
+msgstr "받은편지함으로 이동"
+
+#: ui/components/news-card.slint
+msgid "Use another address"
+msgstr "다른 주소 사용"
+
+#: ui/components/news-card.slint
+msgid "Nothing there yet? Look in the spam folder too."
+msgstr "아직 오지 않았다면 스팸함도 확인하십시오."
+
+#: ui/components/news-card.slint
+msgid "Only this address is sent. Unsubscribe any time."
+msgstr "이 주소만 전송됩니다. 언제든지 구독을 해지할 수 있습니다."
+
+#: ui/components/news-card.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "Privacy policy"
+msgstr "개인정보 처리방침"
+
+#: ui/components/news-card.slint
+msgid "It goes to {} once you've opened the link sent there."
+msgstr "{} 주소로 보낸 링크를 열면 그 주소로 새 소식이 옵니다."
 
 #: ui/components/notice-toast.slint
 msgid "Open draft"
@@ -13490,10 +13573,6 @@ msgstr ""
 msgid "about version credits contributors license flectar"
 msgstr "앱 정보 버전 만든 사람 기여자 라이선스 Flectar"
 
-#: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
-msgid "Privacy policy"
-msgstr "개인정보 처리방침"
-
 #: ui/dialogs/settings-dialog.slint
 msgid "Withdraw consent…"
 msgstr "동의 철회…"
@@ -13501,6 +13580,10 @@ msgstr "동의 철회…"
 #: ui/dialogs/settings-dialog.slint
 msgid "updates new version release download check"
 msgstr "업데이트 새 버전 출시 다운로드 확인"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "news newsletter email subscribe unsubscribe"
+msgstr "새 소식 뉴스 뉴스레터 이메일 구독 구독 해지 수신 거부"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Search settings"
@@ -15218,10 +15301,6 @@ msgstr "CardDAV 설정"
 #: ui/dialogs/settings-dialog.slint
 msgid "https://contacts.example.com/"
 msgstr "https://contacts.example.com/"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Edit mail account"
-msgstr "메일 계정 편집"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Connect a mail account"
@@ -19213,6 +19292,9 @@ msgstr "다른 앱의 사진, 파일, 링크를 새 메일로 보낼 수 있습�
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "이전 크기로 복원"
+
+#~ msgid "Edit mail account"
+#~ msgstr "메일 계정 편집"
 
 #~ msgid "OAuth app credentials"
 #~ msgstr "OAuth 앱 인증 정보"

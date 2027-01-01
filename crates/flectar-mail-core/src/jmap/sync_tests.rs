@@ -12137,13 +12137,14 @@ async fn send_dates(
         .write(|conn| crate::caldav::task::keep_waiting_occurrences(conn, 1).map(|_| ()))
         .await
         .unwrap();
+    let place = mock.place();
     let mut changed = Vec::new();
     for date in dates {
         let row = event_row(ctx, date.event_id).await;
         let sent = super::super::calendars::change_occurrence(
             &ctx.calendar_db,
             &ctx.bus,
-            &mock.place(),
+            &place,
             connection,
             &row,
             date,

@@ -4855,9 +4855,9 @@ msgctxt "a stored file's details, before the properties its server keeps"
 msgid "WebDAV properties:"
 msgstr "Vlastnosti WebDAV:"
 
-#: ui/app.slint ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/tray.slint
-#: ui/views/onboarding-view.slint
+#: ui/app.slint ui/components/news-card.slint
+#: ui/components/workspace-navigation.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint ui/tray.slint ui/views/onboarding-view.slint
 msgid "Flectar Mail"
 msgstr "Flectar Mail"
 
@@ -5638,6 +5638,16 @@ msgstr ""
 
 #: ui/calendars.slint
 msgid ""
+"The calendars on this account's server, and those other people share with "
+"it. New events go to the default one, and events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+"Kalendáře na serveru tohoto účtu a ty, které s tímto účtem sdílejí ostatní. "
+"Nové události se ukládají do výchozího kalendáře a události v kalendářích, "
+"které se nesynchronizují, zůstávají pouze na serveru."
+
+#: ui/calendars.slint
+msgid ""
 "The calendars on this account's server. New events go to the default one, "
 "and events only in calendars that don't sync stay on the server."
 msgstr ""
@@ -5900,7 +5910,8 @@ msgstr "Připojit Kalendář Outlook"
 msgid "Add CalDAV calendar"
 msgstr "Přidat kalendář CalDAV"
 
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
+#: ui/components/account-calendars.slint ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Invitations for events you create here are sent from {}."
 msgstr "Pozvánky na události vytvořené zde se odesílají z {}."
 
@@ -6111,9 +6122,10 @@ msgstr ""
 "poslední zprávu."
 
 #: ui/components/account-mail-preferences.slint
-#: ui/components/gmail-app-password.slint ui/dialogs/settings-dialog.slint
-#: ui/remote-images.slint ui/shared-mailboxes.slint
-#: ui/views/contacts-view.slint ui/views/onboarding-view.slint
+#: ui/components/gmail-app-password.slint ui/components/news-card.slint
+#: ui/dialogs/settings-dialog.slint ui/remote-images.slint
+#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
+#: ui/views/onboarding-view.slint
 msgid "Email address"
 msgstr "E-mailová adresa"
 
@@ -7345,6 +7357,10 @@ msgstr ""
 "libovolný server CalDAV."
 
 #: ui/components/calendar.slint
+msgid "Shared by {}"
+msgstr "Sdílí {}"
+
+#: ui/components/calendar.slint
 msgid "Read only"
 msgstr "Jen pro čtení"
 
@@ -7886,7 +7902,8 @@ msgstr[2] "{n} fotografií, {0}"
 msgid "Save signature"
 msgstr "Uložit podpis"
 
-#: ui/components/composer-actions.slint ui/quick-reply.slint
+#: ui/components/composer-actions.slint ui/components/news-card.slint
+#: ui/quick-reply.slint
 msgid "Sending…"
 msgstr "Odesílání…"
 
@@ -9161,6 +9178,73 @@ msgstr "Užší"
 #: ui/components/mail-table.slint
 msgid "Hide column"
 msgstr "Skrýt sloupec"
+
+#: ui/components/news-card.slint
+msgid "Confirm your address"
+msgstr "Potvrďte svou adresu"
+
+#: ui/components/news-card.slint
+msgid "See what's new"
+msgstr "Podívejte se, co je nového"
+
+#: ui/components/news-card.slint
+msgid "Choose one of your addresses"
+msgstr "Zvolit jednu ze svých adres"
+
+#: ui/components/news-card.slint
+msgid "Enter an email address such as {}"
+msgstr "Zadejte e-mailovou adresu, například {}"
+
+#: ui/components/news-card.slint
+msgid "flectar.com couldn't be reached. Try again in a moment."
+msgstr "flectar.com se nepodařilo kontaktovat. Zkuste to za chvíli znovu."
+
+#: ui/components/news-card.slint
+msgid "Check your inbox"
+msgstr "Podívejte se do doručené pošty"
+
+#: ui/components/news-card.slint
+msgid "News in your inbox"
+msgstr "Novinky do vaší schránky"
+
+#: ui/components/news-card.slint
+msgid "A link is on its way to {}. Open it to start getting the news."
+msgstr ""
+"Na adresu {} byl odeslán odkaz. Otevřete ho a novinky vám začnou chodit."
+
+#: ui/components/news-card.slint
+msgid "New features and releases. No account needed."
+msgstr "Nové funkce a nová vydání. Účet není potřeba."
+
+#: ui/components/news-card.slint
+msgctxt "news by email"
+msgid "Subscribe"
+msgstr "Odebírat"
+
+#: ui/components/news-card.slint
+msgid "Go to inbox"
+msgstr "Přejít do doručené pošty"
+
+#: ui/components/news-card.slint
+msgid "Use another address"
+msgstr "Použít jinou adresu"
+
+#: ui/components/news-card.slint
+msgid "Nothing there yet? Look in the spam folder too."
+msgstr "Zatím nic nepřišlo? Podívejte se i do spamu."
+
+#: ui/components/news-card.slint
+msgid "Only this address is sent. Unsubscribe any time."
+msgstr "Odešle se jen tato adresa. Odhlásit se můžete kdykoli."
+
+#: ui/components/news-card.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "Privacy policy"
+msgstr "Zásady ochrany osobních údajů"
+
+#: ui/components/news-card.slint
+msgid "It goes to {} once you've opened the link sent there."
+msgstr "Chodí na adresu {}, pokud jste otevřeli odkaz, který na ni přišel."
 
 #: ui/components/notice-toast.slint
 msgid "Open draft"
@@ -13878,10 +13962,6 @@ msgstr ""
 msgid "about version credits contributors license flectar"
 msgstr "o aplikaci verze autoři přispěvatelé licence flectar"
 
-#: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
-msgid "Privacy policy"
-msgstr "Zásady ochrany osobních údajů"
-
 #: ui/dialogs/settings-dialog.slint
 msgid "Withdraw consent…"
 msgstr "Odvolat souhlas…"
@@ -13889,6 +13969,10 @@ msgstr "Odvolat souhlas…"
 #: ui/dialogs/settings-dialog.slint
 msgid "updates new version release download check"
 msgstr "aktualizace nová verze vydání stáhnout kontrola"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "news newsletter email subscribe unsubscribe"
+msgstr "novinky zprávy newsletter zpravodaj e-mail odebírat odběr odhlásit se"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Search settings"
@@ -15664,10 +15748,6 @@ msgstr "Nastavení CardDAV"
 #: ui/dialogs/settings-dialog.slint
 msgid "https://contacts.example.com/"
 msgstr "https://contacts.example.com/"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Edit mail account"
-msgstr "Upravit poštovní účet"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Connect a mail account"
@@ -19754,11 +19834,15 @@ msgstr "Sdílet do Flectar Mail"
 
 #: ui/whats-new.slint
 msgid "Send photos, files and links from other apps as a new message."
-msgstr "Odesílejte fotky, soubory a odkazy z jiných aplikací jako novou zprávu."
+msgstr ""
+"Odesílejte fotky, soubory a odkazy z jiných aplikací jako novou zprávu."
 
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Obnovit"
+
+#~ msgid "Edit mail account"
+#~ msgstr "Upravit poštovní účet"
 
 #~ msgid "OAuth app credentials"
 #~ msgstr "Přihlašovací údaje aplikace OAuth"

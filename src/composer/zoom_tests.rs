@@ -631,13 +631,30 @@ fn two_quick_keys_keep_the_last_choice() {
     let runtime = reading.inbox.runtime.handle();
     crate::compose_zoom::install(app, &reading.inbox.state, runtime);
     assert_eq!(saved(&reading), 100);
+    // Both of the runtime's threads are busy until the saves are counted, as
+    // they could be done before.
+    let (busy, both) = std::sync::mpsc::channel();
+    let threads = [(); 2].map(|()| {
+        let (free, wait) = std::sync::mpsc::channel::<()>();
+        let busy = busy.clone();
+        runtime.spawn(async move {
+            busy.send(()).unwrap();
+            let _ = wait.recv();
+        });
+        free
+    });
+    for _ in &threads {
+        both.recv().unwrap();
+    }
     let tasks = runtime.metrics().num_alive_tasks();
     for _ in 0..2 {
         app.global::<ComposeZoom>().invoke_change("zoom-in".into());
     }
     let waiting = runtime.metrics().num_alive_tasks() - tasks;
     assert_eq!(waiting, 2, "saved while the key waited");
-    wait_for_saves(&reading, tasks);
+    let others = tasks - threads.len();
+    drop(threads);
+    wait_for_saves(&reading, others);
     assert_eq!(saved(&reading), 144);
 }
 

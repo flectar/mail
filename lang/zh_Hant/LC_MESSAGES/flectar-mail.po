@@ -4604,9 +4604,9 @@ msgctxt "a stored file's details, before the properties its server keeps"
 msgid "WebDAV properties:"
 msgstr "WebDAV 屬性："
 
-#: ui/app.slint ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/tray.slint
-#: ui/views/onboarding-view.slint
+#: ui/app.slint ui/components/news-card.slint
+#: ui/components/workspace-navigation.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint ui/tray.slint ui/views/onboarding-view.slint
 msgid "Flectar Mail"
 msgstr "Flectar Mail"
 
@@ -5333,6 +5333,19 @@ msgid ""
 msgstr "與此信箱一併共用的行事曆。僅存在於未同步行事曆中的活動會留在伺服器上。"
 
 #: ui/calendars.slint
+#, fuzzy
+#| msgid ""
+#| "The calendars on this account's server. New events go to the default one, "
+#| "and events only in calendars that don't sync stay on the server."
+msgid ""
+"The calendars on this account's server, and those other people share with "
+"it. New events go to the default one, and events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+"此帳號伺服器上的行事曆。新活動會新增到預設行事曆中，而僅存在於未同步行事曆中"
+"的活動會保留在伺服器上。"
+
+#: ui/calendars.slint
 msgid ""
 "The calendars on this account's server. New events go to the default one, "
 "and events only in calendars that don't sync stay on the server."
@@ -5586,7 +5599,8 @@ msgstr "連線 Outlook 行事曆"
 msgid "Add CalDAV calendar"
 msgstr "新增 CalDAV 行事曆"
 
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
+#: ui/components/account-calendars.slint ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Invitations for events you create here are sent from {}."
 msgstr "您在此建立的活動邀請將由 {} 寄出。"
 
@@ -5788,9 +5802,10 @@ msgstr ""
 "受；Flectar Mail 會顯示它是否接受了上一封訊息。"
 
 #: ui/components/account-mail-preferences.slint
-#: ui/components/gmail-app-password.slint ui/dialogs/settings-dialog.slint
-#: ui/remote-images.slint ui/shared-mailboxes.slint
-#: ui/views/contacts-view.slint ui/views/onboarding-view.slint
+#: ui/components/gmail-app-password.slint ui/components/news-card.slint
+#: ui/dialogs/settings-dialog.slint ui/remote-images.slint
+#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
+#: ui/views/onboarding-view.slint
 msgid "Email address"
 msgstr "電子郵件地址"
 
@@ -6956,6 +6971,12 @@ msgstr ""
 "尚無行事曆。請在設定中連線 Google 行事曆、Outlook 或任何 CalDAV 伺服器。"
 
 #: ui/components/calendar.slint
+#, fuzzy
+#| msgid "Read by {}"
+msgid "Shared by {}"
+msgstr "已由 {} 讀取"
+
+#: ui/components/calendar.slint
 msgid "Read only"
 msgstr "唯讀"
 
@@ -7492,7 +7513,8 @@ msgstr[0] "{n} 張相片，{0}"
 msgid "Save signature"
 msgstr "儲存簽名"
 
-#: ui/components/composer-actions.slint ui/quick-reply.slint
+#: ui/components/composer-actions.slint ui/components/news-card.slint
+#: ui/quick-reply.slint
 msgid "Sending…"
 msgstr "正在傳送…"
 
@@ -8747,6 +8769,91 @@ msgstr "縮窄"
 #: ui/components/mail-table.slint
 msgid "Hide column"
 msgstr "隱藏欄位"
+
+#: ui/components/news-card.slint
+msgid "Confirm your address"
+msgstr ""
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Add what's new to them"
+msgid "See what's new"
+msgstr "為現有聯絡人補上新增的資訊"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Choose another address…"
+msgid "Choose one of your addresses"
+msgstr "選擇其他地址…"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Enter a date such as {}"
+msgid "Enter an email address such as {}"
+msgstr "請輸入日期，例如 {}"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "One file couldn't be downloaded. Try again later."
+#| msgid_plural "{n} files couldn't be downloaded. Try again later."
+msgid "flectar.com couldn't be reached. Try again in a moment."
+msgstr "{n} 個檔案無法下載。請稍後再試。"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Check now"
+msgid "Check your inbox"
+msgstr "立即檢查"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Opening your mailbox…"
+msgid "News in your inbox"
+msgstr "正在開啟您的信箱…"
+
+#: ui/components/news-card.slint
+msgid "A link is on its way to {}. Open it to start getting the news."
+msgstr ""
+
+#: ui/components/news-card.slint
+msgid "New features and releases. No account needed."
+msgstr ""
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Subscribe"
+msgctxt "news by email"
+msgid "Subscribe"
+msgstr "訂閱"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Go to {}"
+msgid "Go to inbox"
+msgstr "前往 {}"
+
+#: ui/components/news-card.slint
+#, fuzzy
+#| msgid "Choose another address…"
+msgid "Use another address"
+msgstr "選擇其他地址…"
+
+#: ui/components/news-card.slint
+msgid "Nothing there yet? Look in the spam folder too."
+msgstr ""
+
+#: ui/components/news-card.slint
+msgid "Only this address is sent. Unsubscribe any time."
+msgstr ""
+
+#: ui/components/news-card.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "Privacy policy"
+msgstr "隱私權政策"
+
+#: ui/components/news-card.slint
+msgid "It goes to {} once you've opened the link sent there."
+msgstr ""
 
 #: ui/components/notice-toast.slint
 msgid "Open draft"
@@ -13241,10 +13348,6 @@ msgstr ""
 msgid "about version credits contributors license flectar"
 msgstr "關於 版本 製作群 貢獻者 授權 Flectar"
 
-#: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
-msgid "Privacy policy"
-msgstr "隱私權政策"
-
 #: ui/dialogs/settings-dialog.slint
 msgid "Withdraw consent…"
 msgstr "撤回同意…"
@@ -13252,6 +13355,10 @@ msgstr "撤回同意…"
 #: ui/dialogs/settings-dialog.slint
 msgid "updates new version release download check"
 msgstr "更新 新版本 發行 下載 檢查"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "news newsletter email subscribe unsubscribe"
+msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Search settings"
@@ -14885,10 +14992,6 @@ msgstr "CardDAV 設定"
 #: ui/dialogs/settings-dialog.slint
 msgid "https://contacts.example.com/"
 msgstr "https://contacts.example.com/"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Edit mail account"
-msgstr "編輯郵件帳號"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Connect a mail account"
@@ -18781,6 +18884,9 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "還原"
+
+#~ msgid "Edit mail account"
+#~ msgstr "編輯郵件帳號"
 
 #~ msgid "OAuth app credentials"
 #~ msgstr "OAuth 應用程式認證資訊"

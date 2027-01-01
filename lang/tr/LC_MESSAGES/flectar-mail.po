@@ -4752,9 +4752,9 @@ msgctxt "a stored file's details, before the properties its server keeps"
 msgid "WebDAV properties:"
 msgstr "WebDAV özellikleri:"
 
-#: ui/app.slint ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/tray.slint
-#: ui/views/onboarding-view.slint
+#: ui/app.slint ui/components/news-card.slint
+#: ui/components/workspace-navigation.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint ui/tray.slint ui/views/onboarding-view.slint
 msgid "Flectar Mail"
 msgstr "Flectar Mail"
 
@@ -5522,6 +5522,16 @@ msgstr ""
 
 #: ui/calendars.slint
 msgid ""
+"The calendars on this account's server, and those other people share with "
+"it. New events go to the default one, and events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+"Bu hesabın sunucusundaki takvimler ve başkalarının bu hesapla paylaştığı "
+"takvimler. Yeni etkinlikler varsayılan takvime gider; yalnızca eşitlenmeyen "
+"takvimlerdeki etkinlikler sunucuda kalır."
+
+#: ui/calendars.slint
+msgid ""
 "The calendars on this account's server. New events go to the default one, "
 "and events only in calendars that don't sync stay on the server."
 msgstr ""
@@ -5780,7 +5790,8 @@ msgstr "Outlook takvimini bağla"
 msgid "Add CalDAV calendar"
 msgstr "CalDAV takvimi ekle"
 
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
+#: ui/components/account-calendars.slint ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Invitations for events you create here are sent from {}."
 msgstr ""
 "Burada oluşturduğun etkinliklerin davetiyeleri {} adresinden gönderilir."
@@ -5992,9 +6003,10 @@ msgstr ""
 "etmediğini gösterir."
 
 #: ui/components/account-mail-preferences.slint
-#: ui/components/gmail-app-password.slint ui/dialogs/settings-dialog.slint
-#: ui/remote-images.slint ui/shared-mailboxes.slint
-#: ui/views/contacts-view.slint ui/views/onboarding-view.slint
+#: ui/components/gmail-app-password.slint ui/components/news-card.slint
+#: ui/dialogs/settings-dialog.slint ui/remote-images.slint
+#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
+#: ui/views/onboarding-view.slint
 msgid "Email address"
 msgstr "E-posta adresi"
 
@@ -7220,6 +7232,10 @@ msgstr ""
 "sunucusunu bağla."
 
 #: ui/components/calendar.slint
+msgid "Shared by {}"
+msgstr "Paylaşan: {}"
+
+#: ui/components/calendar.slint
 msgid "Read only"
 msgstr "Yalnızca okuma"
 
@@ -7749,7 +7765,8 @@ msgstr[1] "{n} fotoğraf, {0}"
 msgid "Save signature"
 msgstr "İmzayı kaydet"
 
-#: ui/components/composer-actions.slint ui/quick-reply.slint
+#: ui/components/composer-actions.slint ui/components/news-card.slint
+#: ui/quick-reply.slint
 msgid "Sending…"
 msgstr "Gönderiliyor…"
 
@@ -9016,6 +9033,76 @@ msgstr "Daha dar"
 #: ui/components/mail-table.slint
 msgid "Hide column"
 msgstr "Sütunu gizle"
+
+#: ui/components/news-card.slint
+msgid "Confirm your address"
+msgstr "Adresini onayla"
+
+#: ui/components/news-card.slint
+msgid "See what's new"
+msgstr "Yeniliklere göz at"
+
+#: ui/components/news-card.slint
+msgid "Choose one of your addresses"
+msgstr "Adreslerinden birini seç"
+
+#: ui/components/news-card.slint
+msgid "Enter an email address such as {}"
+msgstr "{} gibi bir e-posta adresi gir"
+
+#: ui/components/news-card.slint
+msgid "flectar.com couldn't be reached. Try again in a moment."
+msgstr "flectar.com'a ulaşılamadı. Kısa süre sonra yeniden dene."
+
+#: ui/components/news-card.slint
+msgid "Check your inbox"
+msgstr "Gelen kutuna bak"
+
+#: ui/components/news-card.slint
+msgid "News in your inbox"
+msgstr "Haberler gelen kutunda"
+
+#: ui/components/news-card.slint
+msgid "A link is on its way to {}. Open it to start getting the news."
+msgstr ""
+"{} adresine bir bağlantı gönderildi. Haberleri almaya başlamak için "
+"bağlantıyı aç."
+
+#: ui/components/news-card.slint
+msgid "New features and releases. No account needed."
+msgstr "Yeni özellikler ve sürümler. Hesap gerekmez."
+
+#: ui/components/news-card.slint
+msgctxt "news by email"
+msgid "Subscribe"
+msgstr "Abone ol"
+
+#: ui/components/news-card.slint
+msgid "Go to inbox"
+msgstr "Gelen Kutusu'na git"
+
+#: ui/components/news-card.slint
+msgid "Use another address"
+msgstr "Başka bir adres kullan"
+
+#: ui/components/news-card.slint
+msgid "Nothing there yet? Look in the spam folder too."
+msgstr "Henüz bir şey yok mu? Spam klasörüne de bak."
+
+#: ui/components/news-card.slint
+msgid "Only this address is sent. Unsubscribe any time."
+msgstr ""
+"Yalnızca bu adres gönderilir. İstediğin zaman abonelikten çıkabilirsin."
+
+#: ui/components/news-card.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "Privacy policy"
+msgstr "Gizlilik politikası"
+
+#: ui/components/news-card.slint
+msgid "It goes to {} once you've opened the link sent there."
+msgstr ""
+"{} adresine gönderilen bağlantıyı açtıktan sonra haberler o adrese gelir."
 
 #: ui/components/notice-toast.slint
 msgid "Open draft"
@@ -13692,10 +13779,6 @@ msgstr ""
 msgid "about version credits contributors license flectar"
 msgstr "hakkında sürüm emeği geçenler lisans flectar"
 
-#: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
-msgid "Privacy policy"
-msgstr "Gizlilik politikası"
-
 #: ui/dialogs/settings-dialog.slint
 msgid "Withdraw consent…"
 msgstr "Onayı geri çek…"
@@ -13703,6 +13786,10 @@ msgstr "Onayı geri çek…"
 #: ui/dialogs/settings-dialog.slint
 msgid "updates new version release download check"
 msgstr "güncellemeler yeni sürüm yayın indirme denetleme"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "news newsletter email subscribe unsubscribe"
+msgstr "haberler yenilikler bülten e-posta abone ol abonelikten çık"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Search settings"
@@ -15458,10 +15545,6 @@ msgstr "CardDAV ayarları"
 #: ui/dialogs/settings-dialog.slint
 msgid "https://contacts.example.com/"
 msgstr "https://kisiler.ornek.com/"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Edit mail account"
-msgstr "E-posta hesabını düzenle"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Connect a mail account"
@@ -19510,6 +19593,9 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Önceki boyuta getir"
+
+#~ msgid "Edit mail account"
+#~ msgstr "E-posta hesabını düzenle"
 
 #~ msgid "OAuth app credentials"
 #~ msgstr "OAuth uygulama kimlik bilgileri"

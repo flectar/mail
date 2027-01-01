@@ -547,6 +547,14 @@ otherwise, and in an answer to an Arabic message that is the "R" of "Re:".
 `set_text_direction()` takes a function that is asked about each paragraph and
 each value of `@tr`.
 
+`0072-change-handlers-as-a-window-resizes.patch` runs the change handlers once
+as soon as a window has its new size. The next frame creates the elements for
+that size before it runs the handlers, and an `if` that no longer holds drops
+its element there, with the focus. winit's Linux backends deliver the size and
+the frame in one go, so a handler came too late to see what had the focus. A
+window that is resized from a change handler, or while its properties are
+evaluated, leaves the handlers for the next round, and none runs inside itself.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
