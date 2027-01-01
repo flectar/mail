@@ -207,6 +207,7 @@ mod repeated_ends;
 mod retained_model;
 mod rich_compose;
 mod saved_searches;
+mod screen_sharing;
 mod sender_contact;
 mod sender_name;
 mod sender_picker;
@@ -2695,6 +2696,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // saved list width and window frame. Full settings validation still
     // happens during normal background startup.
     window_chrome::prepare(window_frame);
+    screen_sharing::prepare(startup_presentation.hide_from_screen_sharing);
     // In GPU mode the window looks for a GPU again as it is created.
     #[cfg(desktop)]
     gpu_start::calling();
@@ -2730,6 +2732,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.global::<SidebarPane>().set_chosen(width as f32);
     }
     window_chrome::register(&app, &runtime);
+    screen_sharing::register(&app);
     // The window comes back at the size and place it had (#254).
     #[cfg(desktop)]
     {
@@ -6270,6 +6273,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             let error = failure.message;
                             let diagnostic_id = startup_diagnostic_id(&error);
                             tracing::error!(%diagnostic_id, error = %error, "mail core startup failed");
+                            screen_sharing::launch_failed();
                             app.set_startup_diagnostic_id(diagnostic_id.clone().into());
                             // The damaged mail database is named: no
                             // retry opens it. A launch goes on without the

@@ -3533,6 +3533,10 @@ msgid "Could not unblock: {}"
 msgstr ""
 
 #: ui/app.slint
+msgid "Flectar Mail couldn't be hidden from screen sharing."
+msgstr ""
+
+#: ui/app.slint
 msgid "Could not save the choice: {}"
 msgstr ""
 
@@ -4734,6 +4738,7 @@ msgstr ""
 #: ui/components/workspace-navigation.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/menu-bar.slint
+#: ui/reader-window.slint
 #: ui/tray.slint
 #: ui/views/onboarding-view.slint
 msgid "Flectar Mail"
@@ -13505,6 +13510,16 @@ msgid "Download location"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Hide from screen sharing"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Keeps Flectar Mail out of screenshots, recordings and remote control too. "
+"Your system doesn't guarantee this."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid ""
 "general theme appearance palette app icon dock taskbar launcher language "
 "time clock 12-hour 24-hour workspace layout window frameless title bar "
@@ -14086,6 +14101,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Remove from Windows"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Privacy"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -15072,10 +15091,6 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Meet the people who have contributed on GitHub"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Privacy"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

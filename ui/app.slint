@@ -90,6 +90,8 @@ export { InvitationSettings } from "invitation-settings.slint";
 export { SwipeSettings } from "swipe-settings.slint";
 export { TouchFeedback } from "touch-feedback.slint";
 export { LinkTracking } from "link-tracking.slint";
+export { ScreenSharing } from "screen-sharing.slint";
+import { ScreenSharing } from "screen-sharing.slint";
 export { LinkWarning } from "link-warning.slint";
 import { LinkWarning } from "link-warning.slint";
 export { StoreDamage } from "store-damage.slint";
@@ -1098,6 +1100,7 @@ export global I18n {
         if (key == "Unblocked {}.") { return @tr("Unblocked {}.", argument); }
         if (key == "Could not block: {}") { return @tr("Could not block: {}", argument); }
         if (key == "Could not unblock: {}") { return @tr("Could not unblock: {}", argument); }
+        if (key == "Flectar Mail couldn't be hidden from screen sharing.") { return @tr("Flectar Mail couldn't be hidden from screen sharing."); }
         if (key == "Could not save the choice: {}") { return @tr("Could not save the choice: {}", argument); }
         if (key == "{} conversations ignored.") { return @tr("Conversation ignored." | "{0} conversations ignored." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
         if (key == "Replies to this message are ignored.") { return @tr("Replies to this message are ignored."); }
@@ -1419,7 +1422,10 @@ export component ComposerWindow inherits Window {
     // Minimized: the composer keeps no pixels until it is shown again.
     in-out property <bool> render-suspended: false;
 
-    title: ComposerUi.subject != "" ? ComposerUi.subject : ComposerText.mode-title(ComposerUi.mode);
+    out property <string> name: ScreenSharing.hidden ? @tr("Flectar Mail")
+        : ComposerUi.subject != "" ? ComposerUi.subject : ComposerText.mode-title(ComposerUi.mode);
+    // The title shows in the taskbar, which the system shares with the screen.
+    title: root.name;
     icon: AppIcon.logo(AppIcon.variant);
     default-font-family: Typeface.family;
     default-font-size: root.interface-text-size;

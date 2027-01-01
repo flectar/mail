@@ -1313,6 +1313,8 @@ fn copy_appearance(app: &AppWindow, window: &ComposerWindow) {
     crate::window_chrome::follow_theme(window.window());
     window.set_theme(app.get_theme_mode());
     window.set_interface_text_size(app.get_interface_text_size());
+    let hidden = app.global::<ScreenSharing>().get_hidden();
+    window.global::<ScreenSharing>().set_hidden(hidden);
 }
 
 impl Composers {
@@ -7336,6 +7338,37 @@ mod tests {
             _runtime: runtime,
             _dir: dir,
         }
+    }
+
+    /// The name shows in the taskbar, which others see on a shared screen.
+    #[test]
+    fn a_window_hidden_from_screen_sharing_is_not_named_by_its_subject() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.set_compose_in_window(true);
+        let sharing = app.global::<ScreenSharing>();
+        let name = |number: usize| {
+            let host = composers.sessions.borrow()[number].host().unwrap();
+            let HostRef::Window(window) = host else {
+                panic!("the message is in the main window");
+            };
+            window.global::<ComposerUi>().set_subject("Plans".into());
+            window.get_name()
+        };
+        app.invoke_open_compose("first@example.com".into());
+        assert_eq!(name(0), "Plans");
+        sharing.set_hidden(true);
+        appearance_changed(&app);
+        assert_eq!(name(0), "Flectar Mail");
+        app.invoke_open_compose("second@example.com".into());
+        assert_eq!(name(1), "Flectar Mail");
+        sharing.set_hidden(false);
+        appearance_changed(&app);
+        assert_eq!([name(0), name(1)], ["Plans", "Plans"]);
     }
 
     /// With "Write in a new window" on, each new message and each draft

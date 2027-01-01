@@ -1,7 +1,7 @@
 //! Bridge to FlectarActivity: animationsRemoved for the Reduce motion
 //! setting, takesSwipeFrom for the swipes that are Android's own,
-//! navigationHasButtons for the ground its buttons stand on, and feel for what
-//! a finger feels.
+//! navigationHasButtons for the ground its buttons stand on, feel for what a
+//! finger feels, and hideFromScreenSharing for that switch.
 use jni::{
     JavaVM,
     objects::{GlobalRef, JObject, JValue, JValueOwned},
@@ -58,6 +58,17 @@ pub fn install(app: &slint::android::AndroidApp) -> Result<(), String> {
         if let Err(error) = call("feel", "(I)V", &[JValue::Int(what)], |answer| answer.v()) {
             tracing::warn!(%error, "could not let the finger feel it");
         }
+    });
+    flectar_mail::platform::configure_screen_sharing(|hidden, keep| {
+        ask(
+            "hideFromScreenSharing",
+            "(ZZ)Z",
+            &[JValue::Bool(hidden.into()), JValue::Bool(keep.into())],
+        )
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not switch screen sharing");
+            false
+        })
     });
     Ok(())
 }

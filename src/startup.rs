@@ -1603,6 +1603,7 @@ fn apply_device_settings(app: &AppWindow, settings: &Settings) {
         app,
         crate::window_chrome::WindowFrame::parse(&settings.window_frame),
     );
+    crate::screen_sharing::apply(app, settings.hide_from_screen_sharing);
     crate::app_icon::apply(app, settings.app_icon);
     app.set_workspace_list_pane_width(normalized_workspace_list_pane_width(
         settings.workspace_list_pane_width,

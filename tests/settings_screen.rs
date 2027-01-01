@@ -6,8 +6,8 @@ use flectar_mail::{
     AccountRow, AgentAccess, Ai, AppWindow, CalendarDescription, CalendarEditorCalendars,
     CalendarEditorForm, CalendarEditorTarget, CalendarSubscriptionRow, CalendarSubscriptions,
     ComposerUi, EmailRow, InstalledFonts, LocalizedMessage, MailListEntry, MailListNavigation,
-    MailNavigationTarget, MotionSettings, SearchChoice, SwipeSettings, SystemNotifications, TabRow,
-    TabsUi,
+    MailNavigationTarget, MotionSettings, ScreenSharing, SearchChoice, SwipeSettings,
+    SystemNotifications, TabRow, TabsUi,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
@@ -1224,6 +1224,66 @@ fn a_search_lists_what_it_found_on_every_general_tab() {
     draw();
     assert_eq!(tab_chosen(&app, "Appearance"), Some(true));
     assert!(!shown(&app, "Undo send"));
+    app.hide().unwrap();
+}
+
+/// The switch is there, and in the search, only where the system can hide a
+/// window. It goes back when the app says that the system refused.
+#[test]
+fn a_system_that_can_hide_windows_has_a_switch_for_it() {
+    const SWITCH: &str = "Hide from screen sharing";
+    let (app, window) = window(1320, 1600);
+    app.on_settings_search_matches(|haystack, query| {
+        let query = query.to_string().trim().to_lowercase();
+        query.is_empty() || haystack.to_string().to_lowercase().contains(&query)
+    });
+    let draw = show(&window, &app);
+    app.set_settings_tab("General".into());
+    app.set_settings_general_tab(3);
+    app.invoke_open_settings();
+    draw();
+    assert!(shown(&app, "Language and time"));
+    assert!(!shown(&app, SWITCH));
+    search_settings(&app, "screen sharing");
+    draw();
+    assert!(!shown(&app, SWITCH));
+
+    let sharing = app.global::<ScreenSharing>();
+    sharing.set_offered(true);
+    draw();
+    assert!(shown(&app, SWITCH));
+    assert!(!shown(&app, "Language and time"));
+    // Remote images are found by this word as before.
+    search_settings(&app, "privacy");
+    draw();
+    assert!(shown(&app, SWITCH));
+    assert!(shown(&app, "Remote images"));
+
+    search_settings(&app, "");
+    draw();
+    assert!(!checked(&switch(&app, SWITCH)), "off at first");
+    let refuses = Rc::new(Cell::new(false));
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    let (weak, refused, log) = (app.as_weak(), refuses.clone(), chosen.clone());
+    sharing.on_choose(move |hidden| {
+        log.borrow_mut().push(hidden);
+        if refused.get() {
+            let app = weak.unwrap();
+            app.global::<ScreenSharing>().set_hidden(false);
+        }
+    });
+    let press = || {
+        switch(&app, SWITCH).accessible_action(&AccessibilityAction::Default);
+        draw();
+    };
+    press();
+    assert!(checked(&switch(&app, SWITCH)));
+    press();
+    assert!(!checked(&switch(&app, SWITCH)));
+    refuses.set(true);
+    press();
+    assert!(!checked(&switch(&app, SWITCH)));
+    assert_eq!(*chosen.borrow(), [true, false, true]);
     app.hide().unwrap();
 }
 

@@ -4025,6 +4025,11 @@ impl CoreMailSource {
             .await
     }
 
+    pub async fn set_hide_from_screen_sharing(&self, hidden: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.hide_from_screen_sharing = hidden)
+            .await
+    }
+
     pub async fn reorder_account(
         &self,
         source_id: i64,
