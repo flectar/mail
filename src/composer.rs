@@ -54,6 +54,9 @@ mod signature_search;
 mod suggestions;
 mod template_from_message;
 mod text_field;
+mod zoom;
+#[cfg(all(test, desktop))]
+mod zoom_tests;
 pub(crate) use answered::{
     Archived, answer_keys, is_offered, not_archived, offer as offer_archive, open_answer_archives,
     sent, takes,
@@ -217,6 +220,10 @@ pub(super) struct ComposeSession {
     quote: RefCell<Option<ComposeQuote>>,
     /// Draws the original read-only while it is shown, as the reader does.
     quote_renderer: RefCell<Option<GpuEmailRenderer>>,
+    /// The zoom the original was last painted at.
+    quote_zoom: Cell<f32>,
+    /// The zoom changed while the window was out of sight.
+    zoomed_away: Cell<bool>,
     /// The original could not be drawn, even as text; it is not tried again
     /// until it changes.
     quote_unavailable: Cell<bool>,
@@ -589,6 +596,19 @@ pub(super) fn appearance_changed(app: &AppWindow) {
             }
         }
     });
+}
+
+/// Messages being written show at another zoom, which the main window has already.
+pub(super) fn zoom_changed() {
+    let sessions = with_composers(|composers| composers.sessions.borrow().clone());
+    for session in sessions.unwrap_or_default() {
+        #[cfg(desktop)]
+        if let Host::Window(window) = &*session.host.borrow() {
+            let factor = crate::compose_zoom::factor();
+            window.global::<ComposeZoom>().set_factor(factor);
+        }
+        session.zoomed();
+    }
 }
 
 /// The day or the date formats changed: the date and time fields of the
@@ -1066,6 +1086,7 @@ pub(super) fn main_window_suspended(suspended: bool) {
                 session.render_quote(&host);
             } else if host.ui().get_open() {
                 session.apply_document(&host);
+                session.back_in_sight(&host);
             }
         }
     });
@@ -1279,7 +1300,6 @@ fn copy_composer(from: &ComposerUi<'_>, to: &ComposerUi<'_>) {
     to.set_active_image_size(from.get_active_image_size());
     to.set_active_image_alt(from.get_active_image_alt());
     to.set_active_image_width(from.get_active_image_width());
-    to.set_active_image_shown_width(from.get_active_image_shown_width());
     to.set_active_layout(from.get_active_layout());
     to.set_quote(from.get_quote());
     to.set_quote_left_out(from.get_quote_left_out());
@@ -1476,6 +1496,8 @@ impl Composers {
             kept: kept::Kept::default(),
             quote: RefCell::default(),
             quote_renderer: RefCell::default(),
+            quote_zoom: Cell::new(1.0),
+            zoomed_away: Cell::new(false),
             quote_unavailable: Cell::new(false),
             left_out_quote: RefCell::default(),
             edited_quote: RefCell::default(),
@@ -2927,9 +2949,12 @@ impl ComposeSession {
         let Some(app) = composers.app.upgrade() else {
             return;
         };
-        let width = ui.get_editor_width();
-        let viewport = ui.get_editor_viewport_height();
-        let scale = view.window.scale_factor();
+        // Laid out in less room and painted larger, as the text above it is.
+        let zoom = crate::compose_zoom::factor();
+        let shown_width = ui.get_editor_width();
+        let width = shown_width / zoom;
+        let viewport = ui.get_editor_viewport_height() / zoom;
+        let scale = view.window.scale_factor() * zoom;
         let mut slot = self.quote_renderer.borrow_mut();
         if slot.is_none() {
             let mut renderer = GpuEmailRenderer::default();
@@ -2979,9 +3004,12 @@ impl ComposeSession {
         let Some(renderer) = slot.as_mut() else {
             return;
         };
+        // With less room to lay it out in, it may be made smaller by as much.
+        renderer.set_least_fit(crate::renderer::MIN_EMAIL_ZOOM / zoom);
+        self.quote_zoom.set(zoom);
         // Content laid out wider, even zoomed out, is scaled down to the
         // editor's width whole rather than squeezed sideways.
-        let top = ui.get_editor_scroll_y() - ui.get_quote_top();
+        let top = (ui.get_editor_scroll_y() - ui.get_quote_top()) / zoom;
         match renderer.render_scaled_to_width(top, width, viewport, scale) {
             Ok(Some(rendered)) => {
                 // Tiles come normalized to the laid-out width.
@@ -2990,14 +3018,16 @@ impl ComposeSession {
                     .into_iter()
                     .map(|tile| ComposeEditorTile {
                         image: tile.image,
-                        y: tile.y * width,
-                        height: tile.height * width,
+                        y: tile.y * shown_width,
+                        height: tile.height * shown_width,
                     })
                     .collect::<Vec<_>>();
                 show_tiles(ui.get_quote_tiles(), tiles, |model| {
                     ui.set_quote_tiles(model)
                 });
-                ui.set_quote_height(width * rendered.height as f32 / rendered.width.max(1) as f32);
+                ui.set_quote_height(
+                    shown_width * rendered.height as f32 / rendered.width.max(1) as f32,
+                );
             }
             Ok(None) => {}
             Err(error) => ui.set_notice(
@@ -3361,6 +3391,7 @@ impl ComposeSession {
             self.render_quote(&host);
         } else if host.ui().get_open() {
             self.apply_document(&host);
+            self.back_in_sight(&host);
         }
     }
 
@@ -3674,6 +3705,7 @@ impl ComposeSession {
         if let Some(composers) = self.composers() {
             answer_keys(&host.global(), &composers.app);
         }
+        crate::compose_zoom::attach(&host.global());
         let weak = self.reference();
         ui.on_schedule_send(move || {
             if let Some(session) = weak.upgrade() {
@@ -4303,6 +4335,7 @@ impl ComposeSession {
                 &mut self.editor.borrow_mut(),
             );
         }
+        ui.set_view_keeps("".into());
         ui.set_view_stays_at(ui.get_editor_caret_y());
         ui.set_view_shift(ui.get_editor_caret_y() - caret_y);
         ui.set_view_stays(true);
@@ -7266,7 +7299,7 @@ mod tests {
         setup_on(current_thread())
     }
 
-    fn current_thread() -> tokio::runtime::Runtime {
+    pub(super) fn current_thread() -> tokio::runtime::Runtime {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build();
@@ -7286,8 +7319,8 @@ mod tests {
         (setup, received)
     }
 
-    fn setup_with(
-        platform: Windows,
+    pub(super) fn setup_with(
+        platform: impl Platform + 'static,
         documents: Arc<dyn documents::DocumentProvider>,
         runtime: tokio::runtime::Runtime,
     ) -> Setup {

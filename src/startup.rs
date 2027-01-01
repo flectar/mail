@@ -1553,6 +1553,7 @@ pub(crate) fn apply_presentation(app: &AppWindow, settings: &Settings, change: S
         app.global::<crate::MotionSettings>()
             .set_preference(settings.reduce_motion.as_str().into());
         crate::text_size::apply(app, settings.interface_text_size);
+        crate::compose_zoom::apply(app, settings.compose_zoom);
     }
     let formats_changed = app.get_time_format().as_str() != settings.time_format.as_str()
         || app.get_first_weekday().as_str() != settings.first_weekday.as_str();
@@ -2906,6 +2907,7 @@ mod warm_start_tests {
         let here = Settings {
             reduce_motion: ReduceMotion::On,
             interface_text_size: InterfaceTextSize::Large,
+            compose_zoom: 144,
             notifications_enabled: false,
             notification_open_in_window: true,
             single_key_shortcuts: false,
@@ -2930,6 +2932,7 @@ mod warm_start_tests {
         assert!(!app.global::<crate::LinkTracking>().get_remove());
         assert_eq!(app.global::<crate::MotionSettings>().get_preference(), "on");
         assert_eq!(app.global::<crate::InterfaceText>().get_size(), "large");
+        assert_eq!(app.global::<crate::ComposeZoom>().get_factor(), 1.44);
         assert!(!app.get_notifications_enabled());
         assert!(app.get_notification_open_in_window());
         assert!(!app.global::<crate::Shortcuts>().get_single_keys());

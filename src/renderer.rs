@@ -8,6 +8,7 @@ mod embedded;
 mod emoji_pictures;
 mod interaction;
 mod layout_block;
+mod place;
 mod quotes;
 #[cfg(test)]
 mod regression;
@@ -80,7 +81,9 @@ const SCROLL_STEP_BUDGET: Duration = Duration::from_millis(8);
 const MAX_EMAIL_SURFACE_HEIGHT: f32 = 100_000.0;
 const LIMITED_SURFACE: &str =
     "Large message surface limited. Reader or plain text view contains the complete text.";
-const MIN_EMAIL_ZOOM: f32 = 0.5;
+pub(crate) const MIN_EMAIL_ZOOM: f32 = 0.5;
+/// The largest display scale, a phone's 4, for a message below a reply at 200%.
+const MAX_SCALE: f32 = 8.0;
 // Building a Vello scene for highly fragmented email markup can exhaust or
 // reset some graphics drivers before wgpu can return a recoverable error.
 // The software renderer uses the same bounded tile cache without submitting
@@ -347,6 +350,8 @@ pub struct GpuEmailRenderer {
     pub left_end: Option<(i32, flectar_mail_core::repeated_text::RepeatedEnd)>,
     pub zoom: f32,
     pub auto_fit: bool,
+    /// How small `auto_fit` makes a message that is wider than its room.
+    least_fit: f32,
     fit_viewport: Option<(f32, f32)>,
     pub layout_width: f32,
     pub notice: Option<String>,
@@ -441,6 +446,7 @@ impl GpuEmailRenderer {
             left_end: None,
             zoom: 1.0,
             auto_fit: false,
+            least_fit: MIN_EMAIL_ZOOM,
             fit_viewport: None,
             layout_width: 520.0,
             notice: None,
@@ -1265,6 +1271,15 @@ impl GpuEmailRenderer {
         }
     }
 
+    /// How small automatic fitting makes a message that is wider than its room.
+    pub(crate) fn set_least_fit(&mut self, least: f32) {
+        if self.least_fit != least {
+            self.least_fit = least;
+            self.fit_viewport = None;
+            self.dirty = true;
+        }
+    }
+
     /// Zoom a message that is wider than the reader, which is `fit` large, out
     /// to its width. `full` is the size it's measured at for that, at 100%.
     /// Returns it when the message shows with that layout, so that only
@@ -1307,7 +1322,7 @@ impl GpuEmailRenderer {
         // stylesheet above. Keep this lower bound only for genuinely authored
         // fixed-width designs, so those layouts cannot make the body illegible.
         // Any residual overflow from a fixed design remains reachable.
-        let zoom = (width / natural.max(1.0)).clamp(MIN_EMAIL_ZOOM, 1.0);
+        let zoom = (width / natural.max(1.0)).clamp(self.least_fit, 1.0);
         // The view stays as large, so it shows more of a message zoomed out.
         self.visible_scroll_y *= self.zoom / zoom;
         self.visible_height *= self.zoom / zoom;
@@ -2355,7 +2370,7 @@ struct LaidOut {
 fn layout_size(width: f32, height: f32, scale: f32, zoom: f32) -> (u32, u32, u32, u32, u32) {
     let logical_width = (width / zoom).max(1.0);
     let logical_height = (height / zoom).max(1.0);
-    let scale = scale.clamp(0.5, 4.0) * zoom;
+    let scale = scale.clamp(0.5, MAX_SCALE) * zoom;
     (
         device_pixels(logical_width * scale),
         device_pixels(logical_height * scale),

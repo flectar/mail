@@ -51,6 +51,7 @@ mod compose_controller;
 mod compose_editor;
 mod compose_paste;
 mod compose_quote;
+mod compose_zoom;
 mod composer;
 mod contact_import;
 mod contacts;
@@ -8651,6 +8652,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     label_keys::register(&app, &state);
     label_keys::attach(&ReaderRef::main(&app), &state);
     text_encoding::install(&app, &state, &runtime);
+    compose_zoom::install(&app, &state, &runtime);
     quick_reply::install(&app, &state, &runtime);
     remote_images::install(
         &app,

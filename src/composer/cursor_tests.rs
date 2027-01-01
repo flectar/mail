@@ -14,12 +14,15 @@ pub(super) struct Writing {
     pub(super) session: Rc<ComposeSession>,
     pub(super) host: HostRef,
     field: ItemRc,
-    _setup: Setup,
+    pub(super) _setup: Setup,
 }
 
 impl Writing {
     pub(super) fn new(text: &str) -> Self {
-        let setup = setup();
+        Self::on(setup(), text)
+    }
+
+    pub(super) fn on(setup: Setup, text: &str) -> Self {
         setup.app.set_compose_in_window(true);
         setup.app.invoke_open_compose("first@example.com".into());
         let session = setup.composers.sessions.borrow()[0].clone();
@@ -103,22 +106,26 @@ impl Writing {
 
     /// Where the text starts in the message's view. The field itself is moved about, for its
     /// cursor to be where the one that shows is.
-    fn top(&self) -> f32 {
+    pub(super) fn top(&self) -> f32 {
         -self.host.ui().get_editor_scroll_y()
     }
 
     /// Where the line with the cursor is in the view.
-    fn caret(&self) -> f32 {
+    pub(super) fn caret(&self) -> f32 {
         self.top() + self.host.ui().get_editor_caret_y()
     }
 
     /// Drops as many pictures on the message as `count` says.
-    fn drop_pictures(&self, count: usize) {
+    pub(super) fn drop_pictures(&self, count: usize) {
+        self.drop_pictures_of(count, (40, 20));
+    }
+
+    pub(super) fn drop_pictures_of(&self, count: usize, (width, height): (u32, u32)) {
         let folder = self._setup._dir.path();
         let files = (0..count)
             .map(|index| {
                 let path = folder.join(format!("{index}.png"));
-                image::RgbaImage::from_pixel(40, 20, image::Rgba([220, 40, 30, 255]))
+                image::RgbaImage::from_pixel(width, height, image::Rgba([220, 40, 30, 255]))
                     .save(&path)
                     .unwrap();
                 documents::ImportedDocument::source(path)
