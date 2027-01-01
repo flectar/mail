@@ -393,7 +393,7 @@ pub(super) fn apply_background_mail_page(
                 app.invoke_mark_opened(id);
             }
             Some(_) => {}
-            None => app.invoke_show_mail_list(beside.0.unwrap_or(-1), beside.1.unwrap_or(-1)),
+            None => app.invoke_return_to_mail_list(beside.0.unwrap_or(-1), beside.1.unwrap_or(-1)),
         }
     } else {
         refresh_rows_only(app, state, runtime);
