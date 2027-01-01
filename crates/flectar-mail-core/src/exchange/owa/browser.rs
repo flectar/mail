@@ -336,7 +336,7 @@ fn not_understood() -> CoreError {
 
 fn clock_wrong() -> CoreError {
     CoreError::Exchange(format!(
-        "by this computer's clock, the sign-in at {SERVICE} has already ended. Check the date and time."
+        "the sign-in at {SERVICE} has expired by this computer's clock. Check the date and time."
     ))
 }
 

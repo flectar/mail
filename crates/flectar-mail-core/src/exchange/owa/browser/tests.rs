@@ -47,6 +47,8 @@ enum Does {
     /// It asks with the first token, then goes to the page to sign in at for a
     /// while, and asks with the second one.
     SignsInAnew(String, String),
+    /// The same in a second tab, while the first goes on with the first token.
+    SignsInBeside(String, String),
     Unreachable,
     /// The user closes the window.
     IsClosed,
@@ -230,6 +232,27 @@ async fn behave(mut stream: tokio::io::DuplexStream, does: Does, slow_to_close: 
                         tell(&mut stream, at("https://outlook.cloud.microsoft/mail/")).await;
                         tell(&mut stream, asks(old, 2)).await;
                         tell(&mut stream, asks(new, 3)).await;
+                    }
+                    Does::SignsInBeside(old, new) => {
+                        let beside = |what: &str, url: &str| {
+                            json!({ "method": what, "params": { "targetInfo": {
+                                "targetId": "second", "type": "page", "url": url,
+                            } } })
+                        };
+                        tell(&mut stream, at("https://outlook.cloud.microsoft/mail/")).await;
+                        tell(&mut stream, asks(old, 1)).await;
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        tell(&mut stream, beside("Target.targetCreated", SIGN_IN_PAGE)).await;
+                        for id in 2..8 {
+                            tokio::time::sleep(Duration::from_millis(150)).await;
+                            tell(&mut stream, asks(old, id)).await;
+                        }
+                        let back = beside(
+                            "Target.targetInfoChanged",
+                            "https://outlook.cloud.microsoft/mail/",
+                        );
+                        tell(&mut stream, back).await;
+                        tell(&mut stream, asks(new, 9)).await;
                     }
                     Does::WaitsForUser => tell(&mut stream, at(SIGN_IN_PAGE)).await,
                     Does::ShowsOutlook => {
@@ -673,6 +696,20 @@ async fn the_window_stays_while_the_user_signs_in_anew() {
     serve(&new, 200).await;
     // Three times as long as a page may go on with the old token.
     let f = quick(vec![Does::SignsInAnew(old, new.clone())]);
+    let account = f.account();
+    account.sign_in().await.unwrap();
+    assert_eq!(account.session(None).await.unwrap().token(), new);
+}
+
+#[tokio::test]
+async fn the_window_stays_while_the_user_signs_in_in_a_second_tab() {
+    let (old, new) = (
+        token("ana", 60, "first tab"),
+        token("ana", 60, "second tab"),
+    );
+    serve(&old, 401).await;
+    serve(&new, 200).await;
+    let f = quick(vec![Does::SignsInBeside(old, new.clone())]);
     let account = f.account();
     account.sign_in().await.unwrap();
     assert_eq!(account.session(None).await.unwrap().token(), new);
