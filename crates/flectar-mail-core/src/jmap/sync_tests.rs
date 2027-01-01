@@ -10901,6 +10901,174 @@ async fn jmap_deletions_go_unless_the_event_changed_there() {
     mock.task.abort();
 }
 
+/// A series is deleted for good although its copy here held what its server
+/// doesn't have, such as a date whose change was refused (#2183). One that
+/// did change there still comes back.
+#[tokio::test]
+async fn jmap_series_whose_copy_here_differs_are_deleted_for_good() {
+    const SECOND: i64 = 1_798_444_800_000;
+    #[derive(Clone, Copy, Debug)]
+    enum Here {
+        DateChanged,
+        DateDeleted,
+        DateAnswered,
+        Answered,
+    }
+    for here in [
+        Here::DateChanged,
+        Here::DateDeleted,
+        Here::DateAnswered,
+        Here::Answered,
+    ] {
+        for changed_there in [false, true] {
+            let case = format!("{here:?}, changed there: {changed_there}");
+            let (_dir, ctx, _config) = fixture().await;
+            let mut weekly = invitation("e1", "Standup");
+            weekly["recurrenceRule"] = json!({"@type": "RecurrenceRule", "frequency": "weekly"});
+            let (server, calendars) = calendars_server(
+                vec![writable_calendar("work", "Work", 1)],
+                vec![weekly.clone()],
+            );
+            let mock = server.start().await;
+            let connection = calendars_offered(&ctx, &mock).await;
+            calendar_sync(&ctx, &mock, connection).await;
+            let id = event_id(&ctx, "Standup").await;
+            let before = event_row(&ctx, id).await.ical_raw.unwrap();
+            match here {
+                Here::DateChanged | Here::DateDeleted => {
+                    let title = matches!(here, Here::DateChanged).then_some("Outside");
+                    let date = change_dates(&ctx, id, &[(SECOND, title)]).await.remove(0);
+                    let copy = date.applied(&before, "e1@calendar.example", false);
+                    let copy = copy.unwrap_or_else(|| panic!("{case} {before}"));
+                    written_here(&ctx, id, copy).await;
+                    dates_failed(&ctx, id).await;
+                }
+                Here::DateAnswered | Here::Answered => {
+                    let copy = match here {
+                        Here::Answered => {
+                            crate::calendar::with_partstat(&before, "me@test.dev", "ACCEPTED")
+                        }
+                        _ => crate::calendar::with_occurrence_partstat(
+                            &before,
+                            SECOND,
+                            "me@test.dev",
+                            "DECLINED",
+                            1,
+                        ),
+                    };
+                    written_here(&ctx, id, copy.unwrap()).await;
+                }
+            }
+            assert_ne!(event_row(&ctx, id).await.ical_raw.unwrap(), before);
+            delete_here(&ctx, id, false).await;
+            if changed_there {
+                weekly["title"] = json!("Retro");
+                calendars.lock().unwrap().put_event(weekly);
+            }
+            let mut told = ctx.bus.subscribe();
+            let synced = calendar_upload(&ctx, &mock, connection).await;
+            assert_eq!(synced.calendar_error, None, "{case}");
+            let there = calendars.lock().unwrap().events.len();
+            let told = overruled(&mut told);
+            let shown = events_here(&ctx).await;
+            if changed_there {
+                assert_eq!(there, 1, "{case}");
+                // So does the date that was deleted, and the change of one
+                // stays in a copy.
+                let date = matches!(here, Here::DateChanged | Here::DateDeleted);
+                let kept = usize::from(matches!(here, Here::DateChanged));
+                let back = (id, Some("Standup".to_owned()), false);
+                assert_eq!(told.first(), Some(&back), "{case} {told:?}");
+                assert_eq!(told.len(), 1 + usize::from(date), "{case} {told:?}");
+                let retro = ("Retro".to_owned(), true, false);
+                assert!(shown.contains(&retro), "{case} {shown:?}");
+                assert_eq!(shown.len(), 1 + kept, "{case} {shown:?}");
+            } else {
+                assert_eq!(there, 0, "{case}");
+                assert!(told.is_empty(), "{case} {told:?}");
+                assert!(shown.is_empty(), "{case} {shown:?}");
+            }
+            mock.task.abort();
+        }
+    }
+}
+
+/// A series is deleted while the change of one of its dates, or the answer
+/// to one, is on its way. What its server then has is no change of someone
+/// else's.
+#[tokio::test]
+async fn jmap_series_deleted_while_a_date_goes_up_are_deleted_for_good() {
+    use crate::caldav::task::QueuedAnswer;
+    const SECOND: i64 = 1_798_444_800_000;
+    const SET: &str = "CalendarEvent/set";
+    for answers in [false, true] {
+        let (_dir, ctx, _config) = fixture().await;
+        let mut weekly = invitation("e1", "Standup");
+        weekly["recurrenceRule"] = json!({"@type": "RecurrenceRule", "frequency": "weekly"});
+        if !answers {
+            weekly = calendar_event("e1", &["work"], "Standup");
+            weekly["recurrenceRule"] = json!({"@type": "RecurrenceRule", "frequency": "weekly"});
+        }
+        let (server, calendars) =
+            calendars_server(vec![writable_calendar("work", "Work", 1)], vec![weekly]);
+        let holds = server.holds.clone();
+        let mock = server.start().await;
+        let connection = calendars_offered(&ctx, &mock).await;
+        calendar_sync(&ctx, &mock, connection).await;
+        let id = event_id(&ctx, "Standup").await;
+        *holds.lock().unwrap() = Some(SET);
+        let goes_up = async {
+            if answers {
+                let queued = QueuedAnswer {
+                    event_id: id,
+                    partstat: "DECLINED".into(),
+                    attendee: "me@test.dev".into(),
+                    comment: None,
+                    notify: true,
+                    meeting: None,
+                    calendar_id: None,
+                    occurrence: Some(SECOND),
+                    schedule: true,
+                };
+                let row = event_row(&ctx, id).await;
+                super::super::calendars::answer(
+                    &ctx.calendar_db,
+                    &ctx.bus,
+                    &mock.connected,
+                    connection,
+                    &row,
+                    &queued,
+                )
+                .await
+                .unwrap();
+            } else {
+                let dates = change_dates(&ctx, id, &[(SECOND, Some("Outside"))]).await;
+                assert_eq!(send_dates(&ctx, &mock, connection, &dates).await, [true]);
+                dates_done(&ctx, id).await;
+            }
+        };
+        let deleted = async {
+            while mock.calls(SET).is_empty() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            delete_here(&ctx, id, false).await;
+            *holds.lock().unwrap() = None;
+        };
+        tokio::join!(goes_up, deleted);
+        let there = calendars.lock().unwrap().events.clone();
+        let date = &there[0]["recurrenceOverrides"]["2026-12-28T09:00:00"];
+        assert!(date.is_object(), "it went up, answers: {answers} {there:?}");
+        let mut told = ctx.bus.subscribe();
+        calendar_upload(&ctx, &mock, connection).await;
+        let told = overruled(&mut told);
+        assert!(told.is_empty(), "answers: {answers} {told:?}");
+        let left = calendars.lock().unwrap().events.clone();
+        assert!(left.is_empty(), "answers: {answers} {left:?}");
+        assert!(events_here(&ctx).await.is_empty(), "answers: {answers}");
+        mock.task.abort();
+    }
+}
+
 /// An import whose undo is on its way, as the file is imported again.
 #[tokio::test]
 async fn jmap_events_brought_back_while_they_are_deleted_go_up_anew() {
@@ -11572,6 +11740,30 @@ async fn dates_failed(ctx: &SyncCtx, id: i64) {
             )?;
             Ok(())
         })
+        .await
+        .unwrap();
+}
+
+/// The change of a date of the event `id` is on its server.
+async fn dates_done(ctx: &SyncCtx, id: i64) {
+    ctx.calendar_db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE pending_actions SET state = 'done'
+                 WHERE kind = 'cal_occurrence' AND json_extract(payload, '$.eventId') = ?1",
+                [id],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+/// The copy of the event `id` here reads `copy`, as once a date of it was
+/// changed or answered.
+async fn written_here(ctx: &SyncCtx, id: i64, copy: String) {
+    ctx.calendar_db
+        .write(move |conn| repo::calendar::set_ical_raw(conn, id, &copy))
         .await
         .unwrap();
 }

@@ -1457,7 +1457,13 @@ pub fn mark_dirty(conn: &Connection, event_id: i64) -> Result<()> {
 }
 
 /// Tombstone: hidden from every listing, deleted on the server at next push.
+/// In a JMAP calendar it keeps what the server has of the event now, which
+/// tells whether the server changed it before the deletion gets there. The
+/// copy here may differ from that, as by a date whose change the server
+/// refused. An event with an edit waiting to go up has the copy that edit
+/// was made over already.
 pub fn mark_deleted(conn: &Connection, event_id: i64) -> Result<()> {
+    super::jmap_calendars::keep_server_copy(conn, event_id)?;
     conn.execute(
         "UPDATE calendar_events SET deleted = 1, status = 'CANCELLED' WHERE id = ?1",
         params![event_id],

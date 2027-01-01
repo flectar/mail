@@ -1245,6 +1245,22 @@ async fn read_back(
     }
 }
 
+/// `copy`, a copy of an invitation, with the answer `queued` in it. None
+/// where it doesn't list the user.
+fn with_answer(copy: &str, queued: &QueuedAnswer) -> Option<String> {
+    let (attendee, partstat) = (&queued.attendee, &queued.partstat);
+    match queued.occurrence {
+        Some(occurrence) => crate::calendar::with_occurrence_partstat(
+            copy,
+            occurrence,
+            attendee,
+            partstat,
+            now_ms(),
+        ),
+        None => crate::calendar::with_partstat(copy, attendee, partstat),
+    }
+}
+
 /// Gives the server of the connection `connection_id` the user's answer to
 /// the invitation of `row`, as `queued` says: the participationStatus of
 /// the participant the user answers as, in the server's event or in the
@@ -1287,17 +1303,7 @@ pub(crate) async fn answer(
         return Ok(());
     };
     let current = current.ok_or_else(unreadable)?;
-    let answered = match queued.occurrence {
-        Some(occurrence) => crate::calendar::with_occurrence_partstat(
-            &current,
-            occurrence,
-            &queued.attendee,
-            &queued.partstat,
-            now_ms(),
-        ),
-        None => crate::calendar::with_partstat(&current, &queued.attendee, &queued.partstat),
-    };
-    let Some(answered) = answered else {
+    let Some(answered) = with_answer(&current, queued) else {
         return Ok(());
     };
     let server: Map<String, Value> = serde_json::from_str(&object)?;
@@ -1356,10 +1362,20 @@ pub(crate) async fn answer(
             None => break,
         }
     }
+    let (account_id, given) = (row.event.account_id, queued.clone());
+    db.write(move |conn| {
+        let tx = conn.transaction()?;
+        repo::jmap_calendars::answered_while_deleted(&tx, event_id, |copy| {
+            with_answer(copy, &given)
+        })?;
+        if owed {
+            crate::calendar_mail::owe(&tx, account_id, &OwedMail::Reply(given))?;
+        }
+        tx.commit()?;
+        Ok(())
+    })
+    .await?;
     if owed {
-        let (account_id, mail) = (row.event.account_id, OwedMail::Reply(queued.clone()));
-        db.write(move |conn| crate::calendar_mail::owe(conn, account_id, &mail))
-            .await?;
         bus.emit(CoreEvent::CalendarMailOwed);
     }
     // Another answer waiting goes next in the state the answer left.
