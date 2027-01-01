@@ -247,7 +247,10 @@ async fn the_size_and_envelope_are_checked_before_discovery() {
     let result = prepare(db.clone(), account, mail, |_| {
         panic!("unexpected store access")
     });
-    assert_eq!(result.err(), Some(Unsupported));
+    assert_eq!(
+        result.err(),
+        Some(super::super::DecryptionError::SignedData)
+    );
 
     let account = scope(&db, id).await.unwrap();
     let data = message(info(&certificate(mail), true));

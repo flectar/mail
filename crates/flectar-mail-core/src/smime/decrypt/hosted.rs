@@ -78,7 +78,7 @@ fn authenticated_mail() {
         assert!(!view.confirms("other@example.test"));
         assert_eq!(view.to, "team@example.test");
         assert_eq!(view.cc, "list@example.test");
-        let (_, encoded) = envelope::ciphertext(&raw).unwrap();
+        let encoded = envelope::opaque(&raw).unwrap().cms;
         assert_eq!(
             encoded.starts_with(&[0x30, 0x80]),
             name.starts_with("stream-")

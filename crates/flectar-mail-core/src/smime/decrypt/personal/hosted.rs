@@ -109,7 +109,7 @@ async fn installed_certificates() {
     println!("Opened the original with both the archived, expired certificate and its renewal");
 
     // A provider failure and a bad content tag have the same outcome.
-    let (_, encoded) = envelope::ciphertext(&raw).unwrap();
+    let encoded = envelope::opaque(&raw).unwrap().cms;
     let message = parse(&raw).unwrap();
     let cert = fs::read(dir.join("old.der")).unwrap();
     let wrapped = select(message.recipients.value(), &cert).unwrap();

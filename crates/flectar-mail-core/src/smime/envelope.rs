@@ -22,19 +22,34 @@ fn encrypted(hint: &str) -> bool {
     hint.eq_ignore_ascii_case("enveloped-data") || hint.eq_ignore_ascii_case("authEnveloped-data")
 }
 
-// The parameter is only a hint. The CMS content type decides whether
-// this is authenticated encryption, even when smime-type is absent.
-pub(super) fn ciphertext(raw: &[u8]) -> Result<(Message<'_>, Vec<u8>)> {
+pub(super) struct Opaque<'a> {
+    pub headers: Message<'a>,
+    pub cms: Vec<u8>,
+    pub signed_hint: bool,
+}
+
+// The stored type may have lost its parameters. Read the original before
+// deciding whether to suggest the signature command or look for a key.
+pub(super) fn opaque(raw: &[u8]) -> Result<Opaque<'_>> {
     if raw.len() > MAX_MESSAGE {
         return Err(Failure::Limit);
     }
     let (outer, body) = split(raw)?;
     let kind = outer.content_type().ok_or(Failure::Unsupported)?;
-    if !pkcs7_mime(kind) || parameter(kind, "smime-type")?.is_some_and(|t| !encrypted(t)) {
+    if !pkcs7_mime(kind) {
         return Err(Failure::Unsupported);
     }
-    let encoded = payload(&outer, body)?;
-    Ok((outer, encoded))
+    let signed_hint = match parameter(kind, "smime-type")? {
+        None => false,
+        Some(t) if encrypted(t) => false,
+        Some(t) if t.eq_ignore_ascii_case("signed-data") => true,
+        _ => return Err(Failure::Unsupported),
+    };
+    Ok(Opaque {
+        cms: payload(&outer, body)?,
+        headers: outer,
+        signed_hint,
+    })
 }
 
 pub(super) fn read(raw: &[u8]) -> Result<Envelope<'_>> {

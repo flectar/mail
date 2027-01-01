@@ -92,6 +92,7 @@ fn problem(error: DecryptionError) -> &'static str {
         DecryptionError::Unavailable => "unavailable",
         DecryptionError::NotRecipient => "missing",
         DecryptionError::AccountMismatch => "address",
+        DecryptionError::SignedData => "signed",
         DecryptionError::LegacyEnvelope
         | DecryptionError::Unsupported
         | DecryptionError::WrongUsage => "unsupported",

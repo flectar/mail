@@ -1373,6 +1373,7 @@ fn smime_private_views_leave_with_their_account() {
     for (phase, expected) in [
         ("opening", "Opening the encrypted message"),
         ("changed", "This message or account has changed"),
+        ("signed", "Choose “Check S/MIME signature”"),
         ("read", "the sender isn't confirmed"),
     ] {
         other.set_encrypted(SmimeReader {
@@ -1556,10 +1557,27 @@ fn smime_decodes_encapsulated_mail_in_both_readers() {
         inbox.runtime.handle(),
         documents::default_provider(),
     );
-    let opaque = include_str!("../crates/flectar-mail-core/src/smime/examples/chain.eml");
-    keep_original(&inbox, 1, opaque);
+    // A named .p7m without a separate body can be the whole message.
+    // A stored media type need not include the original's smime-type.
+    write(
+        &inbox,
+        "INSERT INTO attachments (message_id,filename,mime_type,size)
+         VALUES (1,'report.p7m','application/pkcs7-mime',80);
+         UPDATE messages SET has_attachments=1 WHERE id=1;",
+    );
+    let opaque = include_str!("../crates/flectar-mail-core/src/smime/examples/chain.eml")
+        .replace("smime.p7m", "report.p7m");
+    keep_original(&inbox, 1, &opaque);
     in_both_readers(&inbox, &row, &[1], |reader, _| {
         let view = reader.global::<MessageSource>();
+        assert!(view.get_may_be_signed() && view.get_may_be_encrypted());
+        if view.get_decrypt_available() {
+            view.invoke_decrypt_smime();
+            until(&inbox, &events, || view.get_encrypted().phase != "finding");
+            let result = view.get_encrypted();
+            assert_eq!(result.phase, "signed");
+            assert!(result.text.is_empty() && result.choices.row_count() == 0);
+        }
         view.invoke_check_smime();
         until(&inbox, &events, || !view.get_loading());
         assert_eq!(view.get_report().result, "match");

@@ -8528,6 +8528,12 @@ msgid "This message is too large or complex to open."
 msgstr ""
 
 #: ui/components/encrypted-message.slint
+msgid ""
+"This message isn't encrypted. Choose “Check S/MIME signature” to check "
+"it."
+msgstr ""
+
+#: ui/components/encrypted-message.slint
 msgid "Flectar Mail can't open this kind of encryption yet."
 msgstr ""
 

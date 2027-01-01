@@ -233,7 +233,9 @@ source view or leaving the message cancels the wait and drops the choice.
 
 The [smime-type parameter](https://www.rfc-editor.org/rfc/rfc8551.html#section-3.2.2)
 is optional. For an opaque part without it, the menu offers both checking
-and opening where available. Automated access treats the message as
+and opening where available. If the original contains SignedData, the
+open command points to the signature check before looking for a key.
+Automated access treats an opaque message without a hint as
 encrypted. A separately named document beside the message's own text
 doesn't set either flag.
 

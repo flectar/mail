@@ -13,6 +13,7 @@ use der::{
     oid::db::{
         rfc5911::{
             ID_AES_128_GCM, ID_AES_256_GCM, ID_CT_AUTH_ENVELOPED_DATA, ID_DATA, ID_ENVELOPED_DATA,
+            ID_SIGNED_DATA,
         },
         rfc5912::{ID_MGF_1, ID_P_SPECIFIED, ID_RSAES_OAEP, ID_SHA_256, RSA_ENCRYPTION},
     },
@@ -32,6 +33,8 @@ pub enum DecryptionError {
     Limit,
     Malformed,
     Unsupported,
+    /// The outer CMS type is SignedData. No signature has been checked.
+    SignedData,
     /// Older EnvelopedData. Never retry without the content check.
     LegacyEnvelope,
     WrongUsage,
@@ -170,10 +173,12 @@ struct Message {
 // RFC 5652 §2. Keep the streamed containers in BER and the original entries
 // of the recipient SET intact. Never sort or deduplicate possible matches.
 fn parse(raw: &[u8]) -> Result<Message> {
-    let (headers, encoded) = envelope::ciphertext(raw)?;
-    let mut outer = SliceReader::new_with_encoding_rules(&encoded, EncodingRules::Ber)?;
+    let opaque = envelope::opaque(raw)?;
+    let mut outer = SliceReader::new_with_encoding_rules(&opaque.cms, EncodingRules::Ber)?;
     let content = outer.sequence(|r| -> Result<_> {
         match ObjectIdentifier::decode(r)? {
+            ID_SIGNED_DATA => return Err(DecryptionError::SignedData),
+            _ if opaque.signed_hint => return Err(DecryptionError::Unsupported),
             ID_CT_AUTH_ENVELOPED_DATA => (),
             ID_ENVELOPED_DATA => return Err(DecryptionError::LegacyEnvelope),
             _ => return Err(DecryptionError::Unsupported),
@@ -215,7 +220,7 @@ fn parse(raw: &[u8]) -> Result<Message> {
         return Err(DecryptionError::Unsupported);
     }
     Ok(Message {
-        headers: headers.into_owned(),
+        headers: opaque.headers.into_owned(),
         recipients,
         algorithm,
         nonce,

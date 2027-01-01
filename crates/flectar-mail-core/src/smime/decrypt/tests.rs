@@ -504,12 +504,31 @@ fn unsupported_envelopes_never_request_the_private_key() {
 }
 
 #[test]
+fn signed_data_points_to_the_signature_check_before_any_key_operation() {
+    let identity = selected();
+    let signed = include_str!("../examples/opaque.eml");
+    let bare = signed.replace("; smime-type=signed-data", "");
+    for raw in [signed, &bare] {
+        assert_eq!(
+            decrypt(raw.as_bytes(), &identity).err(),
+            Some(DecryptionError::SignedData)
+        );
+    }
+
+    // A type hint alone must neither identify SignedData nor permit
+    // decryption of a message whose actual type conflicts with the hint.
+    let envelope = encoded(&message(info(&identity.certificate, true)));
+    let mut conflicting = b"Content-Type: application/pkcs7-mime; smime-type=signed-data\r\nContent-Transfer-Encoding: binary\r\n\r\n".to_vec();
+    conflicting.extend(envelope::opaque(&envelope).unwrap().cms);
+    assert_eq!(decrypt(&conflicting, &identity).err(), Some(Unsupported));
+    assert_eq!(identity.calls.get(), 0);
+}
+
+#[test]
 fn the_mime_envelope_and_the_size_limits_apply_before_unlocking() {
     let identity = selected();
     let repeated = b"Content-Type: application/pkcs7-mime; smime-type=enveloped-data; smime-type=signed-data\nContent-Transfer-Encoding: base64\n\nYQ==";
     assert_eq!(decrypt(repeated, &identity).err(), Some(Malformed));
-    let signed = include_bytes!("../examples/opaque.eml");
-    assert_eq!(decrypt(signed, &identity).err(), Some(Unsupported));
     let oversized = vec![b'x'; crate::smime::MAX_HEADERS + 1];
     assert_eq!(decrypt(&oversized, &identity).err(), Some(Limit));
     assert_eq!(select(&[], &oversized).err(), Some(Limit));

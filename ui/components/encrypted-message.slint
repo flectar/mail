@@ -69,6 +69,7 @@ export component EncryptedMessage inherits FocusScope {
             : root.phase == "busy" ? @tr("Windows is still using a key. Wait for it to finish. If it doesn't finish, restart Flectar Mail.")
             : root.phase == "unavailable" ? @tr("The key isn't available. If it's on a card, insert it and try again. Keys that ask for a PIN can't be used yet.")
             : root.phase == "limit" ? @tr("This message is too large or complex to open.")
+            : root.phase == "signed" ? @tr("This message isn't encrypted. Choose “Check S/MIME signature” to check it.")
             : root.phase == "unsupported" ? @tr("Flectar Mail can't open this kind of encryption yet.")
             : root.phase == "nested" ? @tr("There's another encrypted message inside. Flectar Mail can't open it.")
             : root.phase == "timeout" ? @tr("Opening the message took too long. Try again.")
