@@ -1603,6 +1603,135 @@ fn a_move_out_of_an_old_list_leaves_what_went_elsewhere() {
     mail.app.hide().unwrap();
 }
 
+/// Answers the question over the mail with its button `label`, which closes it.
+fn answer(mail: &Mailbox, label: &str) {
+    use i_slint_core::accessibility::{
+        AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
+    };
+    use i_slint_core::{item_tree::ItemRc, window::WindowInner};
+
+    mail.later(1);
+    assert!(mail.app.get_dialog_open());
+    let window = WindowInner::from_pub(mail.app.window());
+    let mut button = None;
+    ItemRc::new_root(window.component()).visit_descendants(|item| {
+        let shown = item.accessible_string_property(AccessibleStringProperty::Label);
+        let actions = item.supported_accessibility_actions();
+        // The dialog comes after the reader, whose button can have the name too.
+        // Its hidden buttons only measure the labels.
+        if shown.is_some_and(|shown| shown == label)
+            && item.is_visible()
+            && actions.contains(SupportedAccessibilityAction::Default)
+        {
+            button = Some(item.clone());
+        }
+        std::ops::ControlFlow::<()>::Continue(())
+    });
+    button
+        .unwrap()
+        .accessible_action(&AccessibilityAction::Default);
+    assert!(!mail.app.get_dialog_open());
+}
+
+/// The open conversation can be gone by the time the question about it is
+/// answered, and the next one open in its place.
+#[test]
+fn deleting_for_good_takes_the_conversation_it_asked_about() {
+    let mail = Mailbox::new(two_threads(), Duration::from_secs(60));
+    mail.write("INSERT INTO folders (id,account_id,path,role) VALUES (9,1,'Trash','trash')");
+    mail.write("UPDATE messages SET folder_id = 9 WHERE id >= 28");
+    let (weak, held) = (mail.app.as_weak(), Rc::clone(&mail.state));
+    let handle = mail.runtime.handle().clone();
+    mail.app.on_message_action(move |action| {
+        perform_selected_action(&weak.unwrap(), &held, &handle, &action).unwrap();
+    });
+    let (weak, held) = (mail.app.as_weak(), Rc::clone(&mail.state));
+    let handle = mail.runtime.handle().clone();
+    mail.app.on_message_action_for_email(move |id, action| {
+        let _ = perform_mail_list_action(&weak.unwrap(), &held, &handle, id, &action, false);
+    });
+    let confirm = || {
+        answer(&mail, "Delete permanently");
+        for _ in 0..400 {
+            mail.app.invoke_drain_action_updates();
+            if !mail_work::actions_pending(&mail.state.borrow()) {
+                break;
+            }
+            mail.runtime
+                .block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+        }
+        mail.settle();
+        let core = mail.core.file_core();
+        let queued = core.db.read(|conn| {
+            let sql = "SELECT message_id FROM pending_actions WHERE kind = 'delete_permanently'";
+            let mut query = conn.prepare(sql)?;
+            let ids = query.query_map([], |row| row.get::<_, i64>(0))?;
+            Ok(ids.collect::<Result<Vec<_>, _>>()?)
+        });
+        mail.runtime.block_on(queued).unwrap()
+    };
+    mail.choose(Scope::Account {
+        account_id: 1,
+        mailbox: StandardMailbox::Trash,
+    });
+    mail.settle();
+    assert_eq!(row_ids(&mail.state), [30, 29, 28]);
+    mail.app.invoke_select_email(30);
+    mail.settle();
+
+    mail.app
+        .invoke_confirm_trash_deletion("selected".into(), -1);
+    mail.write("DELETE FROM messages WHERE id = 30");
+    mail.write("DELETE FROM threads WHERE id = 30");
+    mail_work::refresh(&mail.app, &mail.state, mail.runtime.handle(), true, &[]).unwrap();
+    mail.settle();
+    assert_eq!(mail.state.borrow().selected_id, Some(29));
+    assert!(confirm().is_empty());
+
+    // The same answer deletes the one it is about, also while the reader still
+    // waits to show it.
+    mail.app
+        .invoke_confirm_trash_deletion("selected".into(), -1);
+    assert_eq!(confirm(), [29]);
+    mail.app.hide().unwrap();
+}
+
+/// The list can show another Trash by the time the question is answered. The
+/// app goes to it at once, and the window shows it once it is read.
+#[test]
+fn emptying_trash_takes_the_one_it_asked_about() {
+    let mail = Mailbox::new(two_threads(), Duration::from_secs(60));
+    let emptied = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&emptied);
+    mail.app.on_empty_trash(move |id| log.borrow_mut().push(id));
+    let ask = |id| mail.app.invoke_confirm_trash_deletion("empty".into(), id);
+    let one = Scope::Account {
+        account_id: 1,
+        mailbox: StandardMailbox::Trash,
+    };
+    let every = Scope::Unified(StandardMailbox::Trash);
+
+    mail.choose(one);
+    mail.settle();
+    ask(-1);
+    mail.choose(every);
+    answer(&mail, "Empty Trash");
+    assert_eq!(emptied.take(), [1]);
+
+    ask(-1);
+    mail.settle();
+    mail.choose(one);
+    mail.settle();
+    answer(&mail, "Empty Trash");
+    assert_eq!(emptied.take(), [0]);
+    // From the sidebar the account comes along.
+    ask(1);
+    mail.choose(every);
+    answer(&mail, "Empty Trash");
+    assert_eq!(emptied.take(), [1]);
+    mail.app.hide().unwrap();
+}
+
 /// The first words of a message that is still loading would pass for all of it on paper.
 #[test]
 fn a_message_prints_once_its_body_is_here() {

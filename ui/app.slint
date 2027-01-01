@@ -1577,6 +1577,12 @@ export component AppWindow inherits Window {
     callback toggle_mail_group(string);
     callback toggle_thread_expanded(int);
     callback empty_trash(int);
+    // The row of the open conversation, or of the message of it that is marked
+    // in the list, and the account whose Trash the list is, 0 for every
+    // account's. -1 for none. What is on screen can still be the one before
+    // for a moment.
+    callback open_mail_row() -> int;
+    callback open_trash() -> int;
     // Mark everything a mailbox lists as read, by its scope key (#234).
     callback mark_all_read(string);
     // Trash asks first when it would cancel scheduled sends. The question
@@ -2676,10 +2682,14 @@ export component AppWindow inherits Window {
         root.mark-all-read-open = true;
     }
 
+    // The list can change while the question waits. So the open conversation,
+    // "selected", and the Trash of the list, without an id, are settled as it
+    // is asked.
     public function confirm-trash-deletion(kind: string, id: int) {
-        root.trash-delete-kind = kind;
-        root.trash-delete-id = id;
-        root.trash-delete-open = true;
+        root.trash-delete-kind = kind == "selected" ? "row" : kind;
+        root.trash-delete-id = kind == "selected" ? root.open_mail_row()
+            : kind == "empty" && id < 0 ? root.open_trash() : id;
+        root.trash-delete-open = kind != "empty" || root.trash-delete-id >= 0;
     }
     private property <string> folder-dialog-item-kind: "folder";
     private property <string> folder-dialog-mode: "create";
@@ -4216,12 +4226,12 @@ export component AppWindow inherits Window {
         title: root.trash-delete-kind == "empty" ? @tr("Empty Trash?") : @tr("Delete permanently?");
         subject: "";
         description: root.trash-delete-kind == "empty"
-            ? root.trash-delete-id == 0 || (root.trash-delete-id < 0 && root.selected_scope == "Unified Trash")
+            ? root.trash-delete-id == 0
                 ? @tr("Permanently delete all messages in Trash across every connected account?")
                 : @tr("Permanently delete all messages in this account’s Trash?")
             : root.trash-delete-kind == "bulk"
                 ? @tr("Permanently delete the selected conversations from Trash?")
-            : root.trash-delete-id < -1 || (root.trash-delete-kind == "selected" && MailLimitsUi.selected-one-message)
+            : root.trash-delete-id < -1
                 ? @tr("Permanently delete this message from Trash?")
                 : @tr("Permanently delete this conversation from Trash?");
         detail: @tr("This action cannot be undone.");
@@ -4234,8 +4244,7 @@ export component AppWindow inherits Window {
         confirmed => {
             if root.trash-delete-kind == "empty" { root.empty_trash(root.trash-delete-id); }
             else if root.trash-delete-kind == "bulk" { root.bulk_message_action("delete_permanently"); }
-            else if root.trash-delete-kind == "row" { root.message_action_for_email(root.trash-delete-id, "delete_permanently"); }
-            else { root.message_action("delete_permanently"); }
+            else { root.message_action_for_email(root.trash-delete-id, "delete_permanently"); }
         }
     }
 
