@@ -6,7 +6,7 @@ use cms::{
     content_info::{CmsVersion, ContentInfo},
     der::{
         Any, AnyRef, Decode, Encode, EncodingRules, Reader, SliceReader, Tag, TagNumber, Tagged,
-        asn1::{ContextSpecific, ObjectIdentifier, OctetString},
+        asn1::{ContextSpecific, ObjectIdentifier},
         oid::db::{rfc5911::*, rfc5912::*, rfc8410::ID_ED_25519},
     },
     signed_data::{SignedAttributes, SignerIdentifier, SignerInfo},
@@ -42,9 +42,9 @@ pub(super) fn check(encoded: &[u8], detached: Option<Vec<u8>>) -> Result<Checked
         if ObjectIdentifier::decode(r)? != ID_DATA {
             return Err(Failure::Unsupported);
         }
-        let embedded = ContextSpecific::<OctetString>::decode_explicit(r, TagNumber(0))?;
+        let embedded = super::octets::content(r, der::TagMode::Explicit)?;
         match (embedded, detached) {
-            (Some(content), None) => Ok(content.value.into_bytes().into_vec()),
+            (Some(content), None) => Ok(content),
             (None, Some(bytes)) => Ok(bytes),
             // Never let an opaque signature vouch for a detached part.
             _ => Err(Failure::Malformed),
@@ -114,7 +114,7 @@ pub(super) fn check(encoded: &[u8], detached: Option<Vec<u8>>) -> Result<Checked
     })
 }
 
-fn field(input: &mut SliceReader<'_>, tag: Tag, limit: usize) -> Result<Any> {
+pub(super) fn field(input: &mut SliceReader<'_>, tag: Tag, limit: usize) -> Result<Any> {
     let header = cms::der::Header::peek(input)?;
     header.tag().assert_eq(tag)?;
     if u32::from(header.length()) as usize > limit {
@@ -125,7 +125,7 @@ fn field(input: &mut SliceReader<'_>, tag: Tag, limit: usize) -> Result<Any> {
 
 // Bound nesting and collection lengths before decoding owned ASN.1 sets.
 // The outer MIME size limit alone wouldn't bound the cost of sorting a set.
-fn bounded_der(input: &[u8], depth: usize) -> Result<()> {
+pub(super) fn bounded_der(input: &[u8], depth: usize) -> Result<()> {
     if depth > 16 {
         return Err(Failure::Limit);
     }
@@ -339,7 +339,7 @@ fn verify(signer: &SignerInfo, cert: &Certificate, input: &Input<'_>) -> Result<
         .as_bytes()
         .ok_or(Failure::Malformed)?;
     if spki.algorithm.oid == RSA_ENCRYPTION {
-        check_rsa_key(key)?;
+        rsa_modulus_len(key)?;
     }
     signature::UnparsedPublicKey::new(algorithm, key)
         .verify(&input.bytes, signer.signature.as_bytes())
@@ -354,10 +354,10 @@ fn verify(signer: &SignerInfo, cert: &Certificate, input: &Input<'_>) -> Result<
     Ok(binding)
 }
 
-fn check_rsa_key(key: &[u8]) -> Result<()> {
+pub(super) fn rsa_modulus_len(key: &[u8]) -> Result<usize> {
     use der::asn1::UintRef;
     let mut reader = SliceReader::new(key)?;
-    reader.sequence(|r| -> Result<_> {
+    let len = reader.sequence(|r| -> Result<_> {
         let n = UintRef::decode(r)?;
         let e = u64::decode(r).map_err(|_| Failure::Unsupported)?;
         // ring's verification limits, with modulus size rounded up to bytes.
@@ -368,10 +368,10 @@ fn check_rsa_key(key: &[u8]) -> Result<()> {
         {
             return Err(Failure::Unsupported);
         }
-        Ok(())
+        Ok(n.as_bytes().len())
     })?;
     reader.finish()?;
-    Ok(())
+    Ok(len)
 }
 
 const CMS_ALGORITHM_PROTECT: ObjectIdentifier =
