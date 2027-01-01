@@ -442,6 +442,12 @@ release that has them.
 edited. The place of an undone edit could be gone by then, and Redo failed there.
 Slint's main branch doesn't have this on 1 January 2027.
 
+`0082-a-selection-behind-a-composed-word.patch` works out where a selection made
+backwards ends while a word is composed at its start. The word wasn't counted
+in, so the place was too far in front, and a password field that counts its dots
+up to there failed within a letter of the word. Slint's main branch counts like
+that on 1 January 2027.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
