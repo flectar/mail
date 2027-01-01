@@ -3176,7 +3176,9 @@ fn newer_than_copy(copy: &StoredTimes, sequence: i64, dtstamp: Option<i64>) -> b
 /// them in a time zone known by its Windows name alone, which were read on
 /// this device's clock before (see [`StoredTimes`]). What names a date of a
 /// series by such a time follows, in the copy and in the changes still to go
-/// up. A reminder stays as it was answered, and shows again at the right time.
+/// up. The server's copy under an edit still to go up stays as it was, so
+/// that the new names are no change of the server. A reminder stays as it was
+/// answered, and shows again at the right time.
 ///
 /// An event whose time was changed here and waits to go up keeps it, or only
 /// its length when its start is still the copy's on this clock. So does
@@ -3247,7 +3249,11 @@ pub(crate) fn reread_windows_times(conn: &Connection) -> Result<()> {
         if copy.is_some() || (read.starts_at, ends_now) != (starts_at, ends_at) {
             conn.execute(
                 "UPDATE calendar_events SET starts_at = ?2, ends_at = ?3,
-                    ical_raw = COALESCE(?4, ical_raw)
+                    ical_raw = COALESCE(?4, ical_raw),
+                    server_raw = CASE WHEN ?4 IS NOT NULL AND caldav_href IS NOT NULL
+                                           AND edited_fields <> 0
+                                      THEN COALESCE(server_raw, ical_raw)
+                                      ELSE server_raw END
                  WHERE id = ?1",
                 params![id, read.starts_at, ends_now, copy],
             )?;

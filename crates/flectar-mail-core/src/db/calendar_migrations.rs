@@ -2391,4 +2391,43 @@ mod tests {
             .unwrap();
         assert_eq!(named, at("20270104T180000Z"));
     }
+
+    #[test]
+    fn dates_named_anew_are_no_change_of_the_server() {
+        let mut conn = before_windows_times();
+        let here = at("20270105T100000");
+        let copy = |name: &str| {
+            calendar_with(&[(
+                name,
+                &format!(
+                    "DTSTART;TZID=Pacific Standard Time:20270105T100000\r\n\
+                     RRULE:FREQ=WEEKLY;COUNT=4\r\nEXDATE:{}",
+                    chrono::DateTime::from_timestamp_millis(at("20270112T100000"))
+                        .unwrap()
+                        .format("%Y%m%dT%H%M%SZ")
+                ),
+            )])
+        };
+        let rows = [
+            ("title", "dirty = 1, edited_fields = 1", true),
+            ("answer", "dirty = 1", false),
+            ("still", "dirty = 0", false),
+        ];
+        for (name, columns, _) in &rows {
+            let columns = format!("{columns}, starts_at = {here}, rrule = 'FREQ=WEEKLY;COUNT=4'");
+            store(&conn, name, &copy(name), &columns);
+        }
+        upgrade_to(&mut conn, WINDOWS_TIMES).unwrap();
+        for (name, _, kept) in rows {
+            let (own, server): (String, Option<String>) = conn
+                .query_row(
+                    "SELECT ical_raw, server_raw FROM calendar_events WHERE ical_uid = ?1",
+                    [name],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert!(own.contains("EXDATE:20270112T180000Z"), "{own}");
+            assert_eq!(server, kept.then(|| copy(name)), "{name}");
+        }
+    }
 }
