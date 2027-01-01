@@ -856,8 +856,24 @@ mod tests {
             }
         })
         .await;
-        walk.abort();
         assert!(stored.is_ok());
+        // It is noted right after the others are stored.
+        let noted = async {
+            let count = "SELECT COUNT(*) FROM sync_failures WHERE message_id = 3";
+            while ctx
+                .db
+                .read(move |conn| Ok(conn.query_row(count, [], |row| row.get::<_, i64>(0))?))
+                .await
+                .unwrap()
+                == 0
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(30), noted)
+            .await
+            .expect("the failure is noted");
+        walk.abort();
         let (retry_at, kept): (Option<i64>, i64) = ctx
             .db
             .read(|conn| {
