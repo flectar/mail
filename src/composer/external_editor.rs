@@ -117,15 +117,14 @@ pub(super) fn install(
             if let Some(app) = weak_for_edit.upgrade()
                 && app.global::<ExternalEditor>().get_command().as_str() != raw
             {
-                app.global::<ExternalEditor>().set_command(raw.clone().into());
+                app.global::<ExternalEditor>()
+                    .set_command(raw.clone().into());
             }
             *pending_for_edit.borrow_mut() = Some(raw);
             let persist = Rc::clone(&persist_for_edit);
-            debounce_for_edit.start(
-                slint::TimerMode::SingleShot,
-                SAVE_DEBOUNCE,
-                move || persist(),
-            );
+            debounce_for_edit.start(slint::TimerMode::SingleShot, SAVE_DEBOUNCE, move || {
+                persist()
+            });
         });
 
         let debounce_for_flush = Rc::clone(&debounce);
@@ -368,8 +367,10 @@ impl ComposeSession {
             return;
         };
         if self.lacks_text() {
-            host.ui()
-                .set_notice(UiMessage::plain("The original message is still loading."), false);
+            host.ui().set_notice(
+                UiMessage::plain("The original message is still loading."),
+                false,
+            );
             return;
         }
 
@@ -802,7 +803,10 @@ mod tests {
         assert_eq!(from_editor_file(&on_disk), body);
 
         assert_eq!(from_editor_file("Line 1\r\nLine 2\r\n"), "Line 1\nLine 2");
-        assert_eq!(from_editor_file("No trailing newline"), "No trailing newline");
+        assert_eq!(
+            from_editor_file("No trailing newline"),
+            "No trailing newline"
+        );
     }
 
     #[test]
@@ -903,10 +907,7 @@ mod tests {
             ),
         )
         .unwrap();
-        apply(
-            &setup.app,
-            &format!("sh \"{}\" %f", script.display()),
-        );
+        apply(&setup.app, &format!("sh \"{}\" %f", script.display()));
 
         ui.invoke_open_external_editor();
         assert!(ui.get_external_editor_open());
@@ -920,7 +921,10 @@ mod tests {
 
         pump_until(&setup._runtime, &events, || !ui.get_external_editor_open());
 
-        assert!(!temp_path.exists(), "temporary file should be deleted on exit");
+        assert!(
+            !temp_path.exists(),
+            "temporary file should be deleted on exit"
+        );
         let seen = std::fs::read_to_string(&capture).unwrap();
         assert_eq!(seen, "Hello\n\nOn Tue, Alice wrote:\n> Original line\n");
         assert!(ui.get_plain_text());
@@ -932,7 +936,10 @@ mod tests {
 
         // Undoing reverts the external edit, then quote inlining, then plain-text switch.
         session.history("undo");
-        assert_eq!(ui.get_body().as_str(), "Hello\n\nOn Tue, Alice wrote:\n> Original line");
+        assert_eq!(
+            ui.get_body().as_str(),
+            "Hello\n\nOn Tue, Alice wrote:\n> Original line"
+        );
         session.history("undo");
         assert_eq!(ui.get_quote().as_str(), "reply");
         session.history("undo");
@@ -960,7 +967,9 @@ mod tests {
         assert!(ui.get_external_editor_open());
 
         // Fast clean exit enters detached mode and keeps the temp file alive.
-        pump_until(&setup._runtime, &events, || ui.get_external_editor_detached());
+        pump_until(&setup._runtime, &events, || {
+            ui.get_external_editor_detached()
+        });
         let temp_path = session
             .external_editor
             .borrow()
@@ -996,7 +1005,9 @@ mod tests {
         // that exits 0 immediately while the editor opens the file afterward.
         apply(&setup.app, "true %f");
         ui.invoke_open_external_editor();
-        pump_until(&setup._runtime, &events, || ui.get_external_editor_detached());
+        pump_until(&setup._runtime, &events, || {
+            ui.get_external_editor_detached()
+        });
 
         let temp_path = session
             .external_editor

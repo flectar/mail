@@ -1781,7 +1781,10 @@ mod tests {
         ]);
         let current = state(defaults, Saved::new());
         // Both keep Ctrl+E in their own contexts.
-        assert_eq!(keys_of(&current.keys, "edit-as-new"), [keys(&["Control", "E"])]);
+        assert_eq!(
+            keys_of(&current.keys, "edit-as-new"),
+            [keys(&["Control", "E"])]
+        );
         assert_eq!(
             keys_of(&current.keys, EXTERNAL_EDITOR),
             [keys(&["Control", "E"])]
@@ -1789,7 +1792,10 @@ mod tests {
 
         STATE.set(Some(current));
         // Plain letters and composer formatting keys are refused.
-        assert_eq!(check(EXTERNAL_EDITOR, &press("e")), Outcome::Refused("typing"));
+        assert_eq!(
+            check(EXTERNAL_EDITOR, &press("e")),
+            Outcome::Refused("typing")
+        );
         assert_eq!(
             check(EXTERNAL_EDITOR, &control("b")),
             Outcome::Refused("writing")
