@@ -259,6 +259,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
             icon: LocalMailUi.can-send ? Icons.compose-filled : Icons.person-add-filled;
             has-icon: true;
             primary: true;
+            // What it opens can be a window of its own, and mail keeps the keys.
+            focus-on-click: false;
             clicked => {
                 if LocalMailUi.can-send {
                     root.compose();

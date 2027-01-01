@@ -914,6 +914,8 @@ export component FloatingActionButton inherits IconButton {
     border-radius: self.width / 2;
     icon-size: 22px;
     primary: true;
+    // What it opens can be a window of its own, and the page keeps the keys.
+    leaves-keys: true;
     tooltip-above: true;
     face-shadow-blur: 12px;
     face-shadow-offset-y: 4px;

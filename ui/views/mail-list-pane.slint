@@ -27,6 +27,7 @@ import { ReaderUi, ReaderWindows } from "../reader-ui.slint";
 import { MessageSource } from "../message-source.slint";
 import { AfterRemoval } from "../after-removal.slint";
 import { MessageFiles } from "../message-files.slint";
+import { FormFocus } from "../form-focus.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { MailLimits, MailLimitsUi } from "../mail-limits.slint";
 import { SavedSearchUi } from "../saved-searches.slint";
@@ -333,7 +334,11 @@ component MailGroupHeader inherits PressSurface {
     }
     header-hit := TouchArea {
         mouse-cursor: ControlMetrics.press-cursor;
-        clicked => { header-keyboard.focus(); header-keyboard.pointer-activated(); root.toggled(root.group-key); }
+        clicked => {
+            if !FormFocus.leave-keys() { header-keyboard.focus(); }
+            header-keyboard.pointer-activated();
+            root.toggled(root.group-key);
+        }
     }
 }
 

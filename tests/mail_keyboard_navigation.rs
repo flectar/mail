@@ -2805,6 +2805,56 @@ fn place(message: bool) -> &'static str {
     if message { "message" } else { "list" }
 }
 
+/// New email can open a window of its own, and the list or the message has the
+/// keys once the person is back. So the button in the folders and the round one
+/// leave them alone (#2154).
+#[test]
+fn a_click_on_new_email_leaves_the_keys() {
+    let mail = Mail::new();
+    for message in [false, true] {
+        mail.start_in(message);
+        mail.click("New email");
+        assert_eq!(mail.done(), ["compose"]);
+        mail.key_goes_to(message, &format!("New email, message: {message}"));
+    }
+    mail.ui.set_compact(true);
+    mail.settle();
+    mail.ui.invoke_focus_list();
+    mail.settle();
+    mail.click("New email");
+    assert_eq!(mail.done(), ["compose"]);
+    // The arrow keys open nothing in a list that has the window to itself.
+    key(mail.ui.window(), slint::platform::Key::DownArrow);
+    mail.settle();
+    assert!(mail.ui.get_list_ring(), "the round one");
+    key(mail.ui.window(), "a");
+    assert_eq!(mail.done().len(), 1, "the round one");
+}
+
+/// A click on a date folds its messages, and the arrow keys go on in the list.
+/// By keyboard the date keeps them.
+#[test]
+fn a_click_on_a_date_leaves_the_keys() {
+    let mail = Mail::new();
+    let mut rows = vec![header("today")];
+    rows.extend((1..=6).map(message));
+    rows[2].email.selected = true;
+    mail.ui.set_entries(ModelRc::new(VecModel::from(rows)));
+    mail.settle();
+    let date = "Today, 0 messages";
+    mail.start_in(false);
+    mail.click(date);
+    mail.key_goes_to(false, "a date");
+    mail.start_in(false);
+    mail.press_button(date, By::Keyboard);
+    let selected = Rc::new(Cell::new(0));
+    let count = selected.clone();
+    mail.ui.on_selected(move |_| count.set(count.get() + 1));
+    key(mail.ui.window(), slint::platform::Key::DownArrow);
+    mail.settle();
+    assert_eq!(selected.get(), 0, "the date keeps them");
+}
+
 /// A click above the message acts and leaves the keys where they were (#2154).
 #[test]
 fn a_click_above_the_message_leaves_the_keys() {
