@@ -226,6 +226,39 @@ fn unreadable_neighbors_count_but_do_not_prevent_selection() {
     assert_eq!(identity.calls.get(), 1);
 }
 
+#[test]
+fn a_key_agreement_group_counts_as_one_recipient_entry() {
+    use cms::enveloped_data::{
+        KeyAgreeRecipientIdentifier, KeyAgreeRecipientInfo, OriginatorIdentifierOrKey,
+        RecipientEncryptedKey, RecipientKeyIdentifier,
+    };
+    use der::oid::db::rfc5753::DH_SINGLE_PASS_STD_DH_SHA_256_KDF_SCHEME;
+
+    let id = |n| SubjectKeyIdentifier(OctetString::new(vec![n]).unwrap());
+    let group = RecipientInfo::Kari(KeyAgreeRecipientInfo {
+        version: CmsVersion::V3,
+        originator: OriginatorIdentifierOrKey::SubjectKeyIdentifier(id(0)),
+        ukm: None,
+        key_enc_alg: algorithm(DH_SINGLE_PASS_STD_DH_SHA_256_KDF_SCHEME, None),
+        recipient_enc_keys: (1..=129)
+            .map(|n| RecipientEncryptedKey {
+                rid: KeyAgreeRecipientIdentifier::RKeyId(RecipientKeyIdentifier {
+                    subject_key_identifier: id(n),
+                    date: None,
+                    other: None,
+                }),
+                enc_key: OctetString::new(vec![b'x'; 24]).unwrap(),
+            })
+            .collect(),
+    })
+    .to_der()
+    .unwrap();
+    assert_eq!(signature::bounded_der(&group, 0), Err(Failure::Limit));
+    let identity = selected();
+    let ours = info(&identity.certificate, false).to_der().unwrap();
+    assert!(select(&[group, ours].concat(), &identity.certificate).is_ok());
+}
+
 // Indefinite-length ContentInfo, explicit wrapper, AuthEnvelopedData,
 // recipient SET and encrypted content. Individual recipients stay DER.
 fn streamed(data: &AuthEnvelopedData, entries: &[u8]) -> Vec<u8> {
@@ -276,6 +309,52 @@ fn a_stream_must_end_before_the_private_operation() {
     definite[marker + 1] = 12;
     definite.drain(marker + 14..marker + 16);
     assert_eq!(decrypt(&definite, &identity).err(), Some(Unsupported));
+    assert_eq!(identity.calls.get(), 0);
+}
+
+#[test]
+fn constructed_pieces_are_refused_before_the_private_operation() {
+    let identity = selected();
+    let entry = info(&identity.certificate, false);
+    let mut data = message(entry.clone());
+    let recipients = entry.to_der().unwrap();
+    let raw = streamed(&data, &recipients);
+    let start = raw
+        .windows(4)
+        .position(|w| w == [0xa0, 0x80, 4, 10])
+        .unwrap()
+        + 2;
+    let mut nested = raw.clone();
+    // An empty primitive piece, then a definite-length constructed piece
+    // around the original one. The ciphertext itself is unchanged.
+    nested.splice(start..start, [4, 0, 0x24, 12]);
+    assert_eq!(decrypt(&nested, &identity).err(), Some(Unsupported));
+    let mut deep = raw.clone();
+    deep.splice(start + 12..start + 12, [0, 0].repeat(65));
+    deep.splice(start..start, [0x24, 0x80].repeat(65));
+    assert_eq!(decrypt(&deep, &identity).err(), Some(Limit));
+
+    let mut mac = raw.clone();
+    let tag = mac.len() - 6 - 18;
+    assert_eq!(&mac[tag..tag + 2], &[4, 16]);
+    mac.splice(tag..tag, [0x24, 18]);
+    assert_eq!(decrypt(&mac, &identity).err(), Some(Unsupported));
+    let params = &mut data.auth_encrypted_content_info.content_enc_alg.parameters;
+    let mut nonce = params.as_ref().unwrap().value().to_vec();
+    nonce.splice(..0, [0x24, 14]);
+    *params = Some(Any::new(Tag::Sequence, nonce).unwrap());
+    assert_eq!(
+        decrypt(&streamed(&data, &recipients), &identity).err(),
+        Some(Unsupported)
+    );
+
+    for extra in [[0, 0], [5, 0]] {
+        let mut bad = raw.clone();
+        // Insert before the end of EncryptedContentInfo, inside its
+        // wrapper but after the end of the ciphertext.
+        bad.splice(tag - 2..tag - 2, extra);
+        assert_eq!(decrypt(&bad, &identity).err(), Some(Malformed));
+    }
     assert_eq!(identity.calls.get(), 0);
 }
 

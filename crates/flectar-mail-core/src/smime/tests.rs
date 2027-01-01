@@ -427,6 +427,23 @@ fn streamed_content_can_have_several_pieces() {
 }
 
 #[test]
+fn nested_signed_content_is_unsupported_before_checking_the_signature() {
+    let mut encoded = envelope::read(include_bytes!("examples/ber.eml"))
+        .unwrap()
+        .cms;
+    let start = encoded
+        .windows(ENTITY.len())
+        .position(|w| w == ENTITY)
+        .unwrap();
+    // Wrap the existing primitive piece without changing the signed bytes.
+    encoded.splice(start - 2..start - 2, [0x24, (ENTITY.len() + 2) as u8]);
+    assert!(matches!(
+        signature::check(&encoded, None),
+        Err(Failure::Unsupported)
+    ));
+}
+
+#[test]
 #[ignore = "needs the RFC 9788 messages and OpenSSL output described in smime/README.md"]
 fn rfc9788_examples_match_openssl() {
     let dir = std::path::PathBuf::from(std::env::var_os("FLECTAR_SMIME_SAMPLES").unwrap());

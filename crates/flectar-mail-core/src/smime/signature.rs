@@ -6,7 +6,7 @@ use cms::{
     content_info::{CmsVersion, ContentInfo},
     der::{
         Any, AnyRef, Decode, Encode, EncodingRules, Reader, SliceReader, Tag, TagNumber, Tagged,
-        asn1::{ContextSpecific, ObjectIdentifier, OctetString},
+        asn1::{ContextSpecific, ObjectIdentifier},
         oid::db::{rfc5911::*, rfc5912::*, rfc8410::ID_ED_25519},
     },
     signed_data::{SignedAttributes, SignerIdentifier, SignerInfo},
@@ -42,9 +42,9 @@ pub(super) fn check(encoded: &[u8], detached: Option<Vec<u8>>) -> Result<Checked
         if ObjectIdentifier::decode(r)? != ID_DATA {
             return Err(Failure::Unsupported);
         }
-        let embedded = ContextSpecific::<OctetString>::decode_explicit(r, TagNumber(0))?;
+        let embedded = super::octets::content(r, der::TagMode::Explicit)?;
         match (embedded, detached) {
-            (Some(content), None) => Ok(content.value.into_bytes().into_vec()),
+            (Some(content), None) => Ok(content),
             (None, Some(bytes)) => Ok(bytes),
             // Never let an opaque signature vouch for a detached part.
             _ => Err(Failure::Malformed),

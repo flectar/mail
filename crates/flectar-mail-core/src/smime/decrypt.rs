@@ -62,7 +62,8 @@ impl From<Failure> for DecryptionError {
 pub enum KeyError {
     Cancelled,
     /// The selected identity or operation is unavailable, independently
-    /// of the input (for example a removed token).
+    /// of the input. Reserve this for known cases such as a removed
+    /// token. Unknown provider errors and out-of-range input are Failed.
     Unavailable,
     Failed,
 }
@@ -170,21 +171,8 @@ fn parse(encoded: &[u8]) -> Result<Message> {
             return Err(DecryptionError::Unsupported);
         }
         let (algorithm, nonce) = r.sequence(gcm)?;
-        // The owned decoder joins constructed OCTET STRING chunks. The same
-        // allocation becomes the output buffer after authentication.
-        let ciphertext = ContextSpecific::<OctetString>::decode_implicit(r, TagNumber(0))
-            .map_err(|error| match error.kind() {
-                // der supports indefinite strings of primitive segments,
-                // but not definite constructed or recursively chunked ones.
-                ErrorKind::Noncanonical { .. } | ErrorKind::IndefiniteLength => {
-                    DecryptionError::Unsupported
-                }
-                _ => error.into(),
-            })?
-            .ok_or(DecryptionError::Malformed)?
-            .value
-            .into_bytes()
-            .into_vec();
+        let ciphertext =
+            super::octets::content(r, der::TagMode::Implicit)?.ok_or(DecryptionError::Malformed)?;
         Ok((algorithm, nonce, ciphertext))
     })?;
     // Never silently ignore attributes or supply empty AAD in their place.
@@ -271,8 +259,12 @@ fn select(recipients: &[u8], certificate: &[u8]) -> Result<OctetString> {
         .map(|(_, id)| id);
     let mut found = None;
     for entry in entries(recipients)? {
-        // Charge unreadable entries to the limits too. RFC 5652 §6.2
-        // allows different recipient mechanisms in the same envelope.
+        // Only key transport uses an untagged SEQUENCE (RFC 5652 §6.2).
+        // Key agreement can carry many keys inside one entry. The outer
+        // size and count limits have already charged every mechanism.
+        if entry.first() != Some(&0x30) {
+            continue;
+        }
         match signature::bounded_der(entry, 0) {
             Ok(()) => (),
             Err(Failure::Limit) => return Err(DecryptionError::Limit),

@@ -6,6 +6,7 @@ mod content;
 mod decrypt;
 mod envelope;
 mod ess;
+mod octets;
 mod signature;
 mod signer;
 mod trust;
