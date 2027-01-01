@@ -61,17 +61,7 @@ pub(super) fn describe(
     {
         return Err(Failure::WrongUsage);
     }
-    let names = tbs
-        .get_extension::<SubjectAltName>()?
-        .map(|(_, names)| names);
-    let (mut addresses, international_address) = mailboxes(names)?;
-    if addresses.is_empty() && !international_address {
-        for field in tbs.subject().iter().filter(|a| a.oid == EMAIL_ADDRESS) {
-            if let Ok(email) = field.value.decode_as::<Ia5StringRef<'_>>() {
-                add(&mut addresses, email.as_str())?;
-            }
-        }
-    }
+    let (addresses, international_address) = addresses(&checked.certificate)?;
     let validity = tbs.validity();
     let preview = super::content::preview(&checked.signed)?;
     let leaf = checked.certificate.to_der()?;
@@ -93,6 +83,22 @@ pub(super) fn describe(
         preview,
         signed: checked.signed,
     })
+}
+
+pub(super) fn addresses(cert: &Certificate) -> Result<(Vec<String>, bool)> {
+    let tbs = cert.tbs_certificate();
+    let names = tbs
+        .get_extension::<SubjectAltName>()?
+        .map(|(_, names)| names);
+    let (mut addresses, international_address) = mailboxes(names)?;
+    if addresses.is_empty() && !international_address {
+        for field in tbs.subject().iter().filter(|a| a.oid == EMAIL_ADDRESS) {
+            if let Ok(email) = field.value.decode_as::<Ia5StringRef<'_>>() {
+                add(&mut addresses, email.as_str())?;
+            }
+        }
+    }
+    Ok((addresses, international_address))
 }
 
 fn mailboxes(names: Option<SubjectAltName>) -> Result<(Vec<String>, bool)> {

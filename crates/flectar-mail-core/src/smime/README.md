@@ -180,6 +180,41 @@ recipient can create a new encrypted message, so a separate signature
 check is necessary for any claim about the sender. Keep the decrypted
 bytes in the requesting view and out of storage, indexing and logs.
 
+### Choosing a Windows certificate
+
+On Windows, `Core::prepare_smime_decryption` reads one original and
+looks in the current user's [personal store](https://learn.microsoft.com/en-us/windows/win32/seccrypto/system-store-locations).
+Only a certificate matching an envelope recipient and an address on that
+account is offered. The sign-in address qualifies, as do selectable
+addresses the provider lists or a successful submission has confirmed.
+Wildcards, pending and rejected aliases and addresses taken from message
+headers cannot add a choice. The address comparison follows the same
+certificate fields as for signatures. A missing match says only that no
+usable entry was found.
+
+The [store](https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/nf-wincrypt-certopenstore)
+is read-only. Discovery reads public certificates and
+[provider information](https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/ns-wincrypt-crypt_key_prov_info)
+for user CNG keys. It stops at 4,096 store entries or 64 distinct matches.
+The caller must show the address, dates and SHA-256 fingerprint and ask
+which certificate to use, even for one match. Drop the request when
+leaving the message.
+
+`DecryptionRequest::open` consumes the choice. It checks the account and
+address again and finds the exact same certificate in a newly opened
+store. Only then can [Windows acquire the key](https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/nf-wincrypt-cryptacquirecertificateprivatekey)
+and [unwrap the content key](https://learn.microsoft.com/en-us/windows/win32/api/ncrypt/nf-ncrypt-ncryptdecrypt).
+Both calls require silent operation. Keys requiring a PIN prompt and
+legacy providers are out of scope. The private key stays with its provider.
+The reader has no command to use this API yet.
+
+The manual certificate workflow has a separate Windows option. It
+installs an expired certificate and a renewal for the same non-exportable
+key on the hosted runner, removes one while the choice is open and
+checks the personal store and user key file metadata after cleanup.
+
+### Testing authenticated mail
+
 The ordinary tests open [NIST's GCM-AES128 example 2](https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Standards-and-Guidelines/documents/examples/AES_GCM.pdf)
 in one piece and in a stream using the published test key.
 The manual certificate workflow also creates six encrypted messages

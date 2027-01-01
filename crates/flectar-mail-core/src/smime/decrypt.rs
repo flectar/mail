@@ -22,6 +22,11 @@ use spki::AlgorithmIdentifierOwned;
 use x509_cert::{Certificate, ext::pkix::SubjectKeyIdentifier};
 use zeroize::Zeroizing;
 
+#[cfg(any(windows, test))]
+mod personal;
+#[cfg(windows)]
+pub use personal::{DecryptionRequest, PersonalCertificate};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecryptionError {
     Limit,
@@ -103,6 +108,14 @@ impl Decrypted {
 pub fn decrypt(raw: &[u8], identity: &dyn DecryptionIdentity) -> Result<Decrypted> {
     let message = parse(&envelope::ciphertext(raw)?)?;
     let wrapped = select(message.recipients.value(), identity.certificate_der())?;
+    open(message, &wrapped, identity)
+}
+
+fn open(
+    message: Message,
+    wrapped: &OctetString,
+    identity: &dyn DecryptionIdentity,
+) -> Result<Decrypted> {
     let mut buffer = Zeroizing::new(vec![0; wrapped.as_bytes().len()]);
     let count = identity
         .unwrap_oaep_sha256(wrapped.as_bytes(), &mut buffer)
@@ -230,9 +243,14 @@ fn entries(recipients: &[u8]) -> Result<Vec<&[u8]>> {
     Ok(entries)
 }
 
+fn select(recipients: &[u8], certificate: &[u8]) -> Result<OctetString> {
+    let (cert, len) = encryption_certificate(certificate)?;
+    recipient_key(&decode_recipients(recipients)?, &cert, len)
+}
+
 // Historical mail can still be read after certificate expiration (RFC 9787
 // §9.2). This doesn't authorize the certificate for sending new messages.
-fn select(recipients: &[u8], certificate: &[u8]) -> Result<OctetString> {
+fn encryption_certificate(certificate: &[u8]) -> Result<(Certificate, usize)> {
     if certificate.len() > 64 * 1024 {
         return Err(DecryptionError::Limit);
     }
@@ -254,10 +272,18 @@ fn select(recipients: &[u8], certificate: &[u8]) -> Result<OctetString> {
         .as_bytes()
         .ok_or(DecryptionError::Malformed)?;
     let len = signature::rsa_modulus_len(key)?;
-    let ski = tbs
-        .get_extension::<SubjectKeyIdentifier>()?
-        .map(|(_, id)| id);
-    let mut found = None;
+    Ok((cert, len))
+}
+
+// Decode the set just once even when several personal certificates are
+// available. Keep each original encoding for the strict check on a match.
+struct Recipient<'a> {
+    encoded: &'a [u8],
+    info: KeyTransRecipientInfo,
+}
+
+fn decode_recipients(recipients: &[u8]) -> Result<Vec<Recipient<'_>>> {
+    let mut decoded = Vec::new();
     for entry in entries(recipients)? {
         // Only key transport uses an untagged SEQUENCE (RFC 5652 §6.2).
         // Key agreement can carry many keys inside one entry. The outer
@@ -273,6 +299,25 @@ fn select(recipients: &[u8], certificate: &[u8]) -> Result<OctetString> {
         let Ok(info) = KeyTransRecipientInfo::from_der(entry) else {
             continue;
         };
+        decoded.push(Recipient {
+            encoded: entry,
+            info,
+        });
+    }
+    Ok(decoded)
+}
+
+fn recipient_key(
+    recipients: &[Recipient<'_>],
+    cert: &Certificate,
+    len: usize,
+) -> Result<OctetString> {
+    let tbs = cert.tbs_certificate();
+    let ski = tbs
+        .get_extension::<SubjectKeyIdentifier>()?
+        .map(|(_, id)| id);
+    let mut found = None;
+    for Recipient { encoded, info } in recipients {
         let expected = match &info.rid {
             RecipientIdentifier::IssuerAndSerialNumber(id)
                 if tbs.issuer() == &id.issuer && tbs.serial_number() == &id.serial_number =>
@@ -286,7 +331,7 @@ fn select(recipients: &[u8], certificate: &[u8]) -> Result<OctetString> {
             }
             _ => continue,
         };
-        if info.version != expected || info.to_der()? != entry || found.is_some() {
+        if info.version != expected || info.to_der()? != *encoded || found.is_some() {
             return Err(DecryptionError::Malformed);
         }
         found = Some(info);
@@ -296,7 +341,7 @@ fn select(recipients: &[u8], certificate: &[u8]) -> Result<OctetString> {
     if info.enc_key.as_bytes().len() != len {
         return Err(DecryptionError::Malformed);
     }
-    Ok(info.enc_key)
+    Ok(info.enc_key.clone())
 }
 
 // RFC 3560 §3 and RFC 4055 §4.1. Omitted algorithms default to SHA-1.

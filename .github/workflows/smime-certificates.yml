@@ -2,6 +2,11 @@ name: S/MIME certificate checks
 
 on:
   workflow_dispatch:
+    inputs:
+      personal:
+        description: Test a temporary identity in the Windows runner's personal store
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -44,3 +49,7 @@ jobs:
           else
             python3 scripts/test-smime-certificates.py
           fi
+      - name: Check selection and removal of a Windows personal certificate
+        if: runner.os == 'Windows' && inputs.personal
+        shell: pwsh
+        run: ./scripts/test-smime-windows-identity.ps1
