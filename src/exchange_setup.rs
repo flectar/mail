@@ -325,7 +325,7 @@ pub(super) fn reconnect_device(
     app.set_account_setup_in_progress(true);
     app.set_sync_status(UiMessage::detail(
         "Signing in as {}…",
-        display::address(&principal),
+        display::address(principal),
     ));
     let updates = ui_tasks.clone();
     runtime.spawn(async move {

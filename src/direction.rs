@@ -201,7 +201,7 @@ mod tests {
         );
         assert_eq!(
             recipients("ada@example.com, ליאור <lior@example.com>"),
-            "ada@example.com, \u{2068}\u{2068}ליאור\u{2069} <lior@example.com>\u{2069}"
+            "ada@example.com, \u{2068}ליאור\u{2069} <lior@example.com>"
         );
         // One alone goes its own way.
         assert_eq!(join(&["ליאור", ""], " · "), "ליאור");

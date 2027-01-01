@@ -1,0 +1,166 @@
+diff --git a/ui/components/calendar-description.slint b/ui/components/calendar-description.slint
+index 85a32fc1e8..a1d7377dbd 100644
+--- a/ui/components/calendar-description.slint
++++ b/ui/components/calendar-description.slint
+@@ -157,12 +157,13 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
+         border-radius: LayoutMetrics.corner-radius;
+         background: AppTheme.input-bg;
+         clip: true;
++        // It reaches to the border, where its bar stands clear of the text.
+         scroll := ScrollView {
+-            x: 8px; y: 8px; width: parent.width - 16px; height: parent.height - 16px;
+-            content-width: self.visible-width;
++            x: 8px; y: 8px; width: parent.width - 8px; height: parent.height - 16px;
++            content-width: self.visible-width - 8px;
+             content-height: max(self.visible-height, CalendarDescription.content-height * 1px + 8px);
+             horizontal-scrollbar-policy: always-off;
+-            private property <float> logical-width: self.visible-width / 1px;
++            private property <float> logical-width: self.content-width / 1px;
+             private property <float> logical-height: self.visible-height / 1px;
+             private property <float> logical-y: max(0px, -self.content-y) / 1px;
+             // The first layout is not a property change.
+@@ -176,7 +177,7 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
+             changed logical-height => { CalendarDescription.viewport-height = self.logical-height; CalendarDescription.repaint(); }
+             changed logical-y => { CalendarDescription.scroll-y = self.logical-y; CalendarDescription.repaint(); }
+             Text {
+-                x: 0px; y: 0px; width: scroll.visible-width; height: self.preferred-height;
++                x: 0px; y: 0px; width: scroll.content-width; height: self.preferred-height;
+                 visible: CalendarDescription.text == "" && CalendarDescription.preedit == "";
+                 text: @tr("Add a description"); color: AppTheme.placeholder; font-size: TypeScale.body;
+                 horizontal-alignment: CalendarDescription.active-align == "center" ? center
+@@ -184,7 +185,7 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
+                 vertical-alignment: top;
+             }
+             for tile in CalendarDescription.tiles : Image {
+-                x: 0px; y: tile.y * 1px; width: scroll.visible-width; height: tile.height * 1px;
++                x: 0px; y: tile.y * 1px; width: scroll.content-width; height: tile.height * 1px;
+                 source: tile.image; image-fit: fill; accessible-role: none;
+                 // Lets go of the last tile's pixels while out of view, too.
+                 changed source => { }
+@@ -194,7 +195,7 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
+                 // the interface starts.
+                 x: (CalendarDescription.caret-x * 1px - root.input-caret-x) * (UiDirection.right-to-left ? -1 : 1);
+                 y: CalendarDescription.caret-y * 1px - root.input-caret-y;
+-                width: scroll.visible-width;
++                width: scroll.content-width;
+                 height: max(scroll.visible-height,CalendarDescription.content-height * 1px);
+                 // Its lines have the sides of the lines shown, so that it stays near
+                 // them and a screen reader finds it by touch. Where the writer chose the
+@@ -264,7 +265,7 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
+                 }
+             }
+             TextPressArea {
+-                width: scroll.visible-width;
++                width: scroll.content-width;
+                 height: max(scroll.visible-height,CalendarDescription.content-height * 1px);
+                 preedit-text: input.preedit-text;
+                 commit-preedit => {
+diff --git a/ui/components/controls.slint b/ui/components/controls.slint
+index 3f51818c90..b1ddf7092c 100644
+--- a/ui/components/controls.slint
++++ b/ui/components/controls.slint
+@@ -67,17 +67,19 @@ export component TextEdit inherits Rectangle {
+             overflow: elide;
+         }
+ 
+-        // Longer text scrolls inside the field, and the caret stays in view.
++        // Longer text scrolls inside the field, and the caret stays in view. The
++        // view reaches into the margin, where its bar stands clear of the text.
+         editor-scroll := ScrollView {
++            private property <length> bar-room: root.flat ? 14px : face.text-inset;
+             x: root.flat ? 0px : face.text-inset;
+             y: 10px;
+-            width: parent.width - (root.flat ? 0px : 2 * face.text-inset);
++            width: parent.width - 2 * self.x + self.bar-room;
+             height: parent.height - 20px;
+-            content-width: self.visible-width;
++            content-width: self.visible-width - self.bar-room;
+             content-height: editor.height;
+ 
+             editor := TextInput {
+-                width: editor-scroll.visible-width;
++                width: editor-scroll.content-width;
+                 height: max(editor-scroll.visible-height, self.preferred-height);
+                 text <=> root.text;
+                 horizontal-alignment: !root.code ? start : UiDirection.right-to-left ? right : left;
+diff --git a/ui/dialogs/calendar-details-dialog.slint b/ui/dialogs/calendar-details-dialog.slint
+index 01fc387743..3bfc660d43 100644
+--- a/ui/dialogs/calendar-details-dialog.slint
++++ b/ui/dialogs/calendar-details-dialog.slint
+@@ -586,13 +586,13 @@ export component CalendarDetailsDialog inherits Rectangle {
+         }
+ 
+         // The view reaches past the details on the sides, where a finger
+-        // scrolls them too, and the details end a little above its bottom, so
+-        // that the focus rings of their links and buttons aren't cut off.
++        // scrolls them too and its bar stands clear of them, and the details
++        // end a little above its bottom, so that the focus rings of their
++        // links and buttons aren't cut off.
+         details-scroll := ScrollView {
+-            private property <length> end-room: root.compact ? 24px : LayoutMetrics.focus-ring-width + 1px;
+             x: 0px;
+             y: details-header.height + 16px;
+-            width: parent.width - 24px + self.end-room;
++            width: parent.width;
+             height: max(0px, details-answers.y - details-answers.above - self.y);
+             content-width: self.visible-width;
+             horizontal-scrollbar-policy: always-off;
+@@ -601,7 +601,7 @@ export component CalendarDetailsDialog inherits Rectangle {
+                 width: details-scroll.visible-width;
+                 padding: 0px;
+                 padding-left: 24px;
+-                padding-right: details-scroll.end-room;
++                padding-right: 24px;
+                 padding-bottom: LayoutMetrics.focus-ring-width + 1px;
+                 spacing: 8px;
+                 alignment: start;
+diff --git a/ui/dialogs/import-dialog.slint b/ui/dialogs/import-dialog.slint
+index 479ffb29c9..d15c8f94b3 100644
+--- a/ui/dialogs/import-dialog.slint
++++ b/ui/dialogs/import-dialog.slint
+@@ -417,13 +417,13 @@ component MailRow inherits Rectangle {
+     }
+ }
+ 
+-// What a step lists. On phones, where the import is a page, it reaches the
+-// screen's sides, so that a finger beside the rows scrolls them too. On a page
+-// too low for a few rows the card scrolls with all of them in it.
++// What a step lists. It reaches the page's sides, so that a finger beside the
++// rows scrolls them too and the bar stands clear of them. On a page too low for
++// a few rows the card scrolls with all of them in it.
+ component StepScroll inherits Rectangle {
+     in property <bool> compact;
+     // The page's margin.
+-    private property <length> beside: root.compact ? 22px : 0px;
++    private property <length> beside: 22px;
+     vertical-stretch: 1;
+     min-height: min(144px, rows.preferred-height);
+     preferred-height: rows.preferred-height;
+diff --git a/ui/views/files-view.slint b/ui/views/files-view.slint
+index 973220324a..f65d4b6025 100644
+--- a/ui/views/files-view.slint
++++ b/ui/views/files-view.slint
+@@ -1186,10 +1186,13 @@ export component FilesView inherits Rectangle {
+                     FormTitle { text: @tr("Connect storage"); color: AppTheme.heading; size: TypeScale.title; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                     ToolbarIconButton { compact: root.compact; icon: Icons.x; icon-color: AppTheme.secondary; tooltip-text: @tr("Close"); clicked => { root.setup = false; } }
+                 }
+-                ScrollView { vertical-stretch: 1; min-height: 72px; preferred-height: storage-form.preferred-height; content-width: self.visible-width; content-height: storage-form.preferred-height;
++                // The view reaches the card's sides, where its bar stands clear of the form.
++                Rectangle {
++                    vertical-stretch: 1; min-height: 72px; preferred-height: storage-form.preferred-height;
++                    ScrollView { x: -16px; width: parent.width + 32px; height: parent.height; content-width: self.visible-width; content-height: storage-form.preferred-height;
+             storage-form := VerticalBox {
+                 width: parent.visible-width; height: self.preferred-height;
+-                alignment: start; padding: 0px; spacing: 10px;
++                alignment: start; padding: 0px; padding-left: 16px; padding-right: 16px; spacing: 10px;
+                 Text { text: @tr("Account"); color: AppTheme.secondary; }
+                 for account in root.account-model : FilesSidebarItem {
+                     label: UiDirection.address-label(account.email); selected: FilesUi.selected-account-id == account.id;
+@@ -1224,6 +1227,7 @@ export component FilesView inherits Rectangle {
+                     LineEdit { text <=> FilesUi.endpoint; input-label: @tr("Storage URL"); placeholder-text: FilesUi.webdav ? "https://mail.example.com/dav/file/username/" : "https://mail.example.com"; enabled: !FilesUi.busy; horizontal-stretch: 1; }
+                 }
+             }
++                    }
+                 }
+                 if root.connection-attempted && FilesUi.status != "" : Text { text: FilesUi.status; color: AppTheme.secondary; wrap: word-wrap; }
+                 storage-answers := FormAnswers {
