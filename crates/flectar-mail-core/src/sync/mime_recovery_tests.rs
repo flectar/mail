@@ -12,6 +12,9 @@ const TEXT_PLAN: &str = "(\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"7
 enum Behavior {
     /// Every message has a text it sends.
     Plain,
+    /// As `Plain`, but after the fixture's connection a request for message 2
+    /// is refused until its folder is opened once more.
+    Left,
     Broken,
     Denied,
     Reauth,
@@ -200,6 +203,7 @@ async fn fixture_in(ctx: SyncCtx, behavior: Behavior) -> (Fixture, Option<Sessio
             let mut held = Vec::new();
             let mut ends = Vec::new();
             let mut pictures = 0;
+            let mut opened = 0;
             loop {
                 let mut line = String::new();
                 if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
@@ -228,6 +232,7 @@ async fn fixture_in(ctx: SyncCtx, behavior: Behavior) -> (Fixture, Option<Sessio
                         response.push_str("* CAPABILITY IMAP4rev1\r\n");
                     }
                     "SELECT" => {
+                        opened += 1;
                         let validity = if connection > 0 && matches!(behavior, Behavior::Reset) {
                             8
                         } else {
@@ -235,10 +240,24 @@ async fn fixture_in(ctx: SyncCtx, behavior: Behavior) -> (Fixture, Option<Sessio
                         };
                         response =
                             format!("* 3 EXISTS\r\n* OK [UIDVALIDITY {validity}] namespace\r\n");
+                        if matches!(behavior, Behavior::Plain | Behavior::Left) {
+                            response.push_str("* OK [UIDNEXT 4] next\r\n");
+                        }
                     }
                     "UID" => {
                         assert_eq!(parts[2], "FETCH");
                         let requested = uids(parts[3]);
+                        if matches!(behavior, Behavior::Left)
+                            && connection > 0
+                            && opened < 2
+                            && requested.contains(&2)
+                        {
+                            stream
+                                .write_all(format!("{tag} NO [EXPUNGEISSUED] gone\r\n").as_bytes())
+                                .await
+                                .unwrap();
+                            continue;
+                        }
                         if line.contains("BODYSTRUCTURE") && matches!(behavior, Behavior::Denied) {
                             stream
                                 .write_all(format!("{tag} NO [NOPERM] denied\r\n").as_bytes())
@@ -339,7 +358,8 @@ async fn fixture_in(ctx: SyncCtx, behavior: Behavior) -> (Fixture, Option<Sessio
                                     ));
                                     continue;
                                 }
-                                if uid == 2 && !matches!(behavior, Behavior::Plain) {
+                                if uid == 2 && !matches!(behavior, Behavior::Plain | Behavior::Left)
+                                {
                                     response
                                         .push_str("* 2 FETCH (UID 2 BODYSTRUCTURE (BOGUS))\r\n");
                                     break;
@@ -1014,6 +1034,75 @@ async fn the_next_round_of_texts_goes_on_with_the_connection() {
     let connections = two_rounds(|_, _| ()).await;
     assert_eq!(connections.len(), 1, "{connections:?}");
     assert_eq!(opened(&connections[0]), 2, "{connections:?}");
+}
+
+/// Downloads the text of each of `uids` in a round of its own on one
+/// connection, and returns how often each round opened the folder.
+async fn opened_by_round(behavior: Behavior, uids: &[i64]) -> Vec<usize> {
+    let (f, _) = fixture(behavior).await;
+    let (_settings, rx) = watch::channel(f.config.settings.clone());
+    let mut connection = None;
+    let mut rounds = Vec::new();
+    for &uid in uids {
+        let before = f.commands.lock().unwrap().len();
+        let id = f.ids[usize::try_from(uid).unwrap().min(f.ids.len()) - 1];
+        let chunk = BodyChunk {
+            folder_id: f.folder.id,
+            folder_name: f.folder.path.clone(),
+            uid_validity: f.folder.uidvalidity,
+            items: vec![(id, uid)],
+        };
+        let persisted = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        connection = body_worker(
+            f.ctx.clone(),
+            f.config.clone(),
+            connection,
+            Arc::new(tokio::sync::Mutex::new([chunk].into())),
+            persisted.clone(),
+            rx.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(connection.is_some());
+        let here = uid <= f.ids.len() as i64;
+        assert_eq!(
+            persisted.load(std::sync::atomic::Ordering::Relaxed),
+            u64::from(here),
+            "{uid}"
+        );
+        let commands = f.commands.lock().unwrap();
+        rounds.push(
+            commands[before..]
+                .iter()
+                .filter(|(_, command)| command.split_whitespace().nth(1) == Some("SELECT"))
+                .count(),
+        );
+    }
+    connection.unwrap().sign_off().await;
+    rounds
+}
+
+/// The next round goes on in the folder that is still open, and opens it again
+/// only for mail that came after that.
+#[tokio::test]
+async fn the_next_round_of_texts_leaves_its_folder_open() {
+    assert_eq!(
+        opened_by_round(Behavior::Plain, &[3, 1, 2, 4]).await,
+        [1, 0, 0, 1]
+    );
+}
+
+/// A server that doesn't say what the next UID is may not show what came since.
+#[tokio::test]
+async fn the_next_round_of_texts_opens_a_folder_without_a_next_uid_again() {
+    assert_eq!(opened_by_round(Behavior::Broken, &[1, 3]).await, [1, 1]);
+}
+
+/// A server can turn down a request that names mail which left a folder since
+/// it was opened.
+#[tokio::test]
+async fn a_refusal_in_a_folder_still_open_is_asked_once_more() {
+    assert_eq!(opened_by_round(Behavior::Left, &[1, 2, 3]).await, [1, 1, 0]);
 }
 
 /// A connection for texts closes after its round when something else in the

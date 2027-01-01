@@ -5105,9 +5105,11 @@ async fn bring_new_mail(
         brought.count += u32::try_from(new.len()).unwrap_or(u32::MAX);
         brought.unseen +=
             u32::try_from(new.iter().filter(|h| !h.flags.seen).count()).unwrap_or(u32::MAX);
-        let open = closed
-            .is_none()
-            .then(|| (folder.path.clone(), selected.uid_validity));
+        let open = closed.is_none().then(|| OpenFolder {
+            name: folder.path.clone(),
+            uid_validity: selected.uid_validity,
+            uid_next: None,
+        });
         store_new_mail(ctx, config, session, folder, open, new, notify_min_uid).await?;
         // The exact UID batch was scanned successfully. Advance even when
         // messages disappeared between SEARCH and FETCH, or every row was
@@ -5143,14 +5145,14 @@ async fn bring_new_mail(
 }
 
 /// Stores the headers of `new` mail in `folder` and tells of it. Then come the
-/// texts that rules wait for, unless the connection is gone: `open` names the
-/// folder that is open, with its UIDVALIDITY.
+/// texts that rules wait for, unless the connection is gone: `open` is the
+/// folder that is open.
 async fn store_new_mail(
     ctx: &SyncCtx,
     config: &AccountConfig,
     session: &mut Session,
     folder: &Folder,
-    open: Option<(String, Option<i64>)>,
+    open: Option<OpenFolder>,
     new: Vec<FetchedHeader>,
     notify_min_uid: Option<u32>,
 ) -> Result<()> {
@@ -5259,7 +5261,11 @@ async fn bring_told_mail(
         creates_keywords: false,
         permanent_keywords: Vec::new(),
     };
-    let here = Some((inbox.path.clone(), uid_validity));
+    let here = Some(OpenFolder {
+        name: inbox.path.clone(),
+        uid_validity,
+        uid_next: None,
+    });
     store_new_mail(ctx, config, session, inbox, here, new, notify_min_uid).await?;
     let folder_id = inbox.id;
     ctx.db
@@ -6246,13 +6252,13 @@ async fn extend_history(
 /// rules wait for (#238), as Thunderbird downloads new mail's bodies when its
 /// filters need them. The background download walks the history and could
 /// reach new mail only much later. Storing a body goes on with its rules.
-/// `selected` names the folder that is open, with its UIDVALIDITY, if known.
+/// `selected` is the folder that is open, if known.
 async fn fetch_waiting_bodies(
     ctx: &SyncCtx,
     config: &AccountConfig,
     session: &mut Session,
     folder: &Folder,
-    mut selected: Option<(String, Option<i64>)>,
+    mut selected: Option<OpenFolder>,
 ) -> Result<()> {
     let folder_id = folder.id;
     let items = ctx
@@ -8125,6 +8131,27 @@ async fn run_backfill_pool(
 struct BodyConnection {
     session: Session,
     permit: BulkPermit,
+    /// The folder that is still open on it, if its next UID is known.
+    selected: Option<OpenFolder>,
+}
+
+/// The folder that is open on a connection.
+struct OpenFolder {
+    name: String,
+    uid_validity: Option<i64>,
+    /// The next UID when it was opened. The server may not show mail from
+    /// there on until the folder is opened again.
+    uid_next: Option<i64>,
+}
+
+impl OpenFolder {
+    fn has(&self, chunk: &BodyChunk) -> bool {
+        self.name == chunk.folder_name
+            && self.uid_validity == chunk.uid_validity
+            && self
+                .uid_next
+                .is_none_or(|next| chunk.items.iter().all(|(_, uid)| *uid < next))
+    }
 }
 
 impl BodyConnection {
@@ -8406,9 +8433,13 @@ async fn body_worker(
 ) -> Result<Option<BodyConnection>> {
     let account_id = config.id;
     let pace = ctx.pace.account(account_id);
-    let (session, permit) = match connection {
-        Some(connection) => (Some(connection.session), connection.permit),
-        None => (None, pace.bulk().await),
+    let (session, permit, mut selected) = match connection {
+        Some(connection) => (
+            Some(connection.session),
+            connection.permit,
+            connection.selected,
+        ),
+        None => (None, pace.bulk().await, None),
     };
     if let Some(pause) = pace.paused() {
         if let Some(session) = session {
@@ -8433,8 +8464,8 @@ async fn body_worker(
         },
     };
     let mut keep = true;
-    // Each round opens its folder anew, so that it sees what came meanwhile.
-    let mut selected: Option<(String, Option<i64>)> = None;
+    // Whether the folder is open since the round before.
+    let mut still_open = selected.is_some();
     loop {
         if settings_rx.has_changed().unwrap_or(false) {
             break;
@@ -8442,7 +8473,20 @@ async fn body_worker(
         let chunk = queue.lock().await.pop_front();
         let Some(chunk) = chunk else { break };
         let chunk_started = std::time::Instant::now();
-        match fetch_body_chunk(&ctx, &config, &mut session, &mut selected, &chunk).await {
+        let mut fetched =
+            fetch_body_chunk(&ctx, &config, &mut session, &mut selected, &chunk).await;
+        if std::mem::take(&mut still_open)
+            && matches!(
+                fetched,
+                Err(BodyChunkError::Reconnect(CoreError::ImapRefused(_)))
+            )
+        {
+            // Some of the mail may have left the folder since, for which a
+            // server can turn the whole request down (RFC 2180 section 4.1.2).
+            selected = None;
+            fetched = fetch_body_chunk(&ctx, &config, &mut session, &mut selected, &chunk).await;
+        }
+        match fetched {
             Ok(n) => {
                 persisted.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
                 if n > 0 {
@@ -8542,7 +8586,11 @@ async fn body_worker(
             }
         }
     }
-    let connection = BodyConnection { session, permit };
+    let connection = BodyConnection {
+        session,
+        permit,
+        selected: selected.filter(|folder| folder.uid_next.is_some()),
+    };
     if keep && !settings_rx.has_changed().unwrap_or(true) && !pace.bulk_wanted() {
         return Ok(Some(connection));
     }
@@ -8557,7 +8605,7 @@ async fn fetch_body_chunk(
     ctx: &SyncCtx,
     config: &AccountConfig,
     session: &mut Session,
-    selected: &mut Option<(String, Option<i64>)>,
+    selected: &mut Option<OpenFolder>,
     chunk: &BodyChunk,
 ) -> std::result::Result<u64, BodyChunkError> {
     // The main actor can rename/reset a folder while this background queue is
@@ -8581,10 +8629,7 @@ async fn fetch_body_chunk(
         return Ok(0);
     }
 
-    let selected_matches = selected.as_ref().is_some_and(|(name, uid_validity)| {
-        name == &chunk.folder_name && *uid_validity == chunk.uid_validity
-    });
-    if !selected_matches {
+    if !selected.as_ref().is_some_and(|folder| folder.has(chunk)) {
         // Whatever was open is closed now: by this SELECT, or by its failure
         // (RFC 9051 6.3.2). Until it opens the chunk's folder, no chunk may
         // skip its own SELECT.
@@ -8615,7 +8660,11 @@ async fn fetch_body_chunk(
             );
             return Ok(0);
         }
-        *selected = Some((chunk.folder_name.clone(), mailbox.uid_validity));
+        *selected = Some(OpenFolder {
+            name: chunk.folder_name.clone(),
+            uid_validity: mailbox.uid_validity,
+            uid_next: mailbox.uid_next,
+        });
     }
 
     let (planned, mut failures) = prepare_body_fetches(ctx, session, chunk.folder_id, &chunk.items)
