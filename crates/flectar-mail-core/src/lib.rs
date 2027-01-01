@@ -14649,6 +14649,9 @@ impl Core {
             // Changes still waiting to go up for that occurrence go
             // with this one, to where it moved, instead of undoing it.
             let waiting = repo::actions::take_waiting_occurrences(conn, event_id, own.moved)?;
+            // One on its way can't be taken back. When its server refuses it,
+            // the change queued here goes over it, instead of it over the edit.
+            let goes_up = repo::actions::occurrence_goes_up(conn, event_id, own.moved)?;
             let metadata_changed = own.change.editor.is_some();
             let queued = caldav::task::QueuedOccurrence {
                 event_id,
@@ -14663,7 +14666,7 @@ impl Core {
                         false,
                     ),
             };
-            let waited = !waiting.is_empty();
+            let waited = goes_up || !waiting.is_empty();
             let queued = queued.after(
                 waiting
                     .into_iter()

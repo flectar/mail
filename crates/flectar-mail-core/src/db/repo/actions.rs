@@ -797,6 +797,19 @@ pub fn take_waiting_occurrences(
     Ok(payloads)
 }
 
+/// Whether a change of the occurrence `occurrence` (a RECURRENCE-ID) of event
+/// `event_id` is on its way to the server now.
+pub fn occurrence_goes_up(conn: &Connection, event_id: i64, occurrence: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pending_actions
+             WHERE kind = 'cal_occurrence' AND state = 'inflight'
+               AND json_extract(payload, '$.eventId') = ?1
+               AND json_extract(payload, '$.occurrence') = ?2)",
+        params![event_id, occurrence],
+        |row| row.get(0),
+    )?)
+}
+
 /// The next change after the action `id` of the same occurrence that still has
 /// to go up, by its id and payload. None when `id` is of another kind.
 pub fn next_occurrence_change(

@@ -2423,6 +2423,61 @@ async fn save_all_updates_the_selected_exception_and_its_pending_metadata() {
     );
 }
 
+/// A date is changed, and then all dates from that one while its first change
+/// is on its way. What was saved last goes up after it, where the series has
+/// that date then, and so isn't lost when the server refuses the first one
+/// (#2187).
+#[tokio::test]
+async fn save_all_queues_the_date_again_while_its_first_change_goes_up() {
+    let raw = EVENT.replace(
+        "SUMMARY:Appointment",
+        "SUMMARY:Appointment\r\nRRULE:FREQ=DAILY;COUNT=3",
+    );
+    for moves in [0, 3_600_000] {
+        let (_temp, core, id) = core(&raw).await;
+        let before = listed(&core, id).await;
+        let mut args = unchanged_edit(&before);
+        args.occurrence = before.recurrence_id;
+        args.summary = "First".into();
+        args.location = Some("Room 1".into());
+        core.update_event(args.clone()).await.unwrap();
+        let claimed = core.calendar_db.write(|conn| {
+            let id: i64 = conn.query_row(
+                "SELECT id FROM pending_actions WHERE kind = 'cal_occurrence'",
+                [],
+                |row| row.get(0),
+            )?;
+            repo::actions::try_claim(conn, id)
+        });
+        assert!(claimed.await.unwrap());
+        args.series = true;
+        args.summary = "Final".into();
+        args.starts_at += moves;
+        args.ends_at = args.ends_at.map(|end| end + moves);
+        core.update_event(args).await.unwrap();
+
+        let changes = core
+            .calendar_db
+            .read(|conn| {
+                Ok(conn
+                    .prepare(
+                        "SELECT state, payload FROM pending_actions
+                         WHERE kind = 'cal_occurrence' ORDER BY id",
+                    )?
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<rusqlite::Result<Vec<(String, String)>>>()?)
+            })
+            .await
+            .unwrap();
+        let states: Vec<_> = changes.iter().map(|(state, _)| state.as_str()).collect();
+        assert_eq!(states, ["inflight", "pending"], "moved by {moves}");
+        let [first, last] = [0, 1]
+            .map(|change| serde_json::from_str::<serde_json::Value>(&changes[change].1).unwrap());
+        assert_eq!(last["change"]["summary"], "Final", "{last}");
+        assert_eq!(last["occurrence"], first["occurrence"], "moved by {moves}");
+    }
+}
+
 #[tokio::test]
 async fn series_move_retargets_other_pending_edits_and_deletions() {
     let raw = EVENT.replace(
