@@ -32,16 +32,24 @@ pub(crate) struct StoredTimes {
 
 /// The dates of a repeating event, by the start that was stored for it.
 struct Series {
-    rule: String,
-    starts_at: i64,
-    length: i64,
-    /// The calendar with the series alone, without the dates it leaves out.
-    /// They and the cancelled ones have a name as well.
-    all_dates: String,
+    dates: Dates,
     clock: SeriesClock,
     /// How far the clock it was read on was from UTC at its start. None for
     /// this device's.
     ahead: Option<i64>,
+}
+
+enum Dates {
+    Rule {
+        rule: String,
+        starts_at: i64,
+        length: i64,
+        /// The calendar with the series alone, without the dates it leaves
+        /// out. They and the cancelled ones have a name as well.
+        calendar: String,
+    },
+    /// Those of a copy that has some of them without their series.
+    Alone(Vec<i64>),
 }
 
 /// Whether `line` is in a zone known by its Windows name alone.
@@ -111,20 +119,29 @@ impl StoredTimes {
             return None;
         }
         let here = read_here(component, event);
-        let series = event
-            .rrule
-            .clone()
+        let dates = match &event.rrule {
+            Some(rule) => Some(Dates::Rule {
+                rule: rule.clone(),
+                starts_at: event.starts_at_ms,
+                length: event.ends_at_ms.map_or(0, |end| end - event.starts_at_ms),
+                calendar: all_dates(&parts, component),
+            }),
+            None if whole.is_none() => Some(Dates::Alone(
+                own.iter()
+                    .filter_map(|(_, event)| event.recurrence_id_ms)
+                    .collect(),
+            )),
+            None => None,
+        };
+        let series = dates
             // Stored right on another clock than this device's, its dates are
             // right as well.
             .filter(|_| !event.all_day && (here || event.starts_at_ms != stored))
-            .and_then(|rule| {
+            .and_then(|dates| {
                 let clock = SeriesClock::of(component, &zones);
                 let wall = clock.wall(event.starts_at_ms)?;
                 Some(Series {
-                    rule,
-                    starts_at: event.starts_at_ms,
-                    length: event.ends_at_ms.map_or(0, |end| end - event.starts_at_ms),
-                    all_dates: all_dates(&parts, component),
+                    dates,
                     ahead: (!here).then(|| wall.and_utc().timestamp_millis() - stored),
                     clock,
                 })
@@ -196,18 +213,26 @@ fn all_dates(parts: &CalendarParts, series: &Component) -> String {
 
 impl Series {
     fn name_now(&self, was: i64) -> Option<i64> {
-        let names: Vec<i64> = expand(
-            &self.rule,
-            self.starts_at,
-            self.length,
-            false,
-            Some(&self.all_dates),
-            was - 2 * DAY_MS,
-            was + 2 * DAY_MS,
-        )?
-        .into_iter()
-        .map(|occurrence| occurrence.original)
-        .collect();
+        let names: Vec<i64> = match &self.dates {
+            Dates::Alone(names) => names.clone(),
+            Dates::Rule {
+                rule,
+                starts_at,
+                length,
+                calendar,
+            } => expand(
+                rule,
+                *starts_at,
+                *length,
+                false,
+                Some(calendar),
+                was - 2 * DAY_MS,
+                was + 2 * DAY_MS,
+            )?
+            .into_iter()
+            .map(|occurrence| occurrence.original)
+            .collect(),
+        };
         if names.iter().any(|name| name.abs_diff(was) < SAME_MS) {
             return None;
         }

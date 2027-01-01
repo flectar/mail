@@ -2361,4 +2361,34 @@ mod tests {
             .collect();
         assert_eq!(times(&conn), now);
     }
+
+    #[test]
+    fn a_waiting_answer_to_a_lone_date_names_it_as_its_copy_does() {
+        let mut conn = before_windows_times();
+        let dates = [
+            "RECURRENCE-ID;TZID=Pacific Standard Time:20270104T100000\r\n\
+             DTSTART;TZID=Pacific Standard Time:20270105T100000",
+            "RECURRENCE-ID;TZID=Pacific Standard Time:20270111T100000\r\n\
+             DTSTART;TZID=Pacific Standard Time:20270112T100000",
+        ];
+        let raw = calendar_with(&dates.map(|times| ("date", times)));
+        let here = at("20270105T100000");
+        store(&conn, "date", &raw, &format!("starts_at = {here}"));
+        conn.execute(
+            "INSERT INTO pending_actions (account_id, kind, payload, created_at)
+             SELECT 1, 'cal_answer', json_object('eventId', id, 'occurrence', ?1), 1
+             FROM calendar_events",
+            [at("20270104T100000")],
+        )
+        .unwrap();
+        upgrade_to(&mut conn, WINDOWS_TIMES).unwrap();
+        let named: i64 = conn
+            .query_row(
+                "SELECT json_extract(payload, '$.occurrence') FROM pending_actions",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(named, at("20270104T180000Z"));
+    }
 }
