@@ -526,7 +526,7 @@ enum WinitWindowOrNone {
         #[cfg(muda)]
         context_menu_muda_adapter: RefCell<Option<crate::muda::MudaAdapter>>,
         #[cfg(target_os = "ios")]
-        keyboard_curve_sampler: super::ios::KeyboardCurveSampler,
+        keyboard_tracker: super::ios::KeyboardTracker,
         #[cfg(target_os = "ios")]
         _color_scheme_observer: Option<super::ios::TraitChangeObserver>,
         #[cfg(target_os = "ios")]
@@ -1080,8 +1080,7 @@ impl WinitWindowAdapter {
             .dispatch_event_with_result(WindowEvent::ScaleFactorChanged { scale_factor })?;
 
         #[cfg(target_os = "ios")]
-        let (content_view, keyboard_curve_self) =
-            (crate::ios::content_view(&winit_window), self.self_weak.clone());
+        let content_view = crate::ios::content_view(&winit_window);
 
         #[cfg(target_os = "ios")]
         crate::ios::attach_window_to_scene(&content_view);
@@ -1119,19 +1118,9 @@ impl WinitWindowAdapter {
             #[cfg(muda)]
             context_menu_muda_adapter: None.into(),
             #[cfg(target_os = "ios")]
-            keyboard_curve_sampler: super::ios::KeyboardCurveSampler::new(
+            keyboard_tracker: super::ios::KeyboardTracker::new(
                 &content_view,
-                move |rect| {
-                    if let Some(this) = keyboard_curve_self.upgrade() {
-                        use i_slint_core::api::{LogicalPosition, LogicalSize};
-
-                        this.window().set_virtual_keyboard(
-                            LogicalPosition::new(rect.origin.x as _, rect.origin.y as _),
-                            LogicalSize::new(rect.size.width as _, rect.size.height as _),
-                            i_slint_core::InternalToken,
-                        );
-                    }
-                },
+                self.self_weak.clone(),
             ),
             #[cfg(target_os = "ios")]
             _color_scheme_observer: crate::ios::install_color_scheme_observer(
@@ -1326,17 +1315,33 @@ impl WinitWindowAdapter {
         self.winit_window_or_none.borrow().as_window()
     }
 
+    /// Tells the window which part of it the on-screen keyboard covers in the
+    /// next frame.
     #[cfg(target_os = "ios")]
-    pub(crate) fn with_keyboard_curve_sampler<R>(
-        &self,
-        f: impl FnOnce(&super::ios::KeyboardCurveSampler) -> R,
-    ) -> Option<R> {
-        let winit_window_or_none = self.winit_window_or_none.borrow();
-        if let WinitWindowOrNone::HasWindow { keyboard_curve_sampler, .. } = &*winit_window_or_none
-        {
-            Some(f(keyboard_curve_sampler))
-        } else {
-            None
+    pub(crate) fn follow_keyboard(&self) {
+        use i_slint_core::api::{LogicalPosition, LogicalSize};
+
+        let covered_part = match &*self.winit_window_or_none.borrow() {
+            WinitWindowOrNone::HasWindow { keyboard_tracker, .. } => {
+                keyboard_tracker.covered_part()
+            }
+            WinitWindowOrNone::None(_) => None,
+        };
+        if let Some(part) = covered_part {
+            self.window().set_virtual_keyboard(
+                LogicalPosition::new(part.origin.x as _, part.origin.y as _),
+                LogicalSize::new(part.size.width as _, part.size.height as _),
+                i_slint_core::InternalToken,
+            );
+        }
+    }
+
+    /// Whether `follow_keyboard` has more to tell in the next frame.
+    #[cfg(target_os = "ios")]
+    pub(crate) fn keyboard_moves(&self) -> bool {
+        match &*self.winit_window_or_none.borrow() {
+            WinitWindowOrNone::HasWindow { keyboard_tracker, .. } => keyboard_tracker.moves(),
+            WinitWindowOrNone::None(_) => false,
         }
     }
 
@@ -2796,6 +2801,21 @@ impl WindowAdapterInternal for WinitWindowAdapter {
     }
 
     fn input_method_request(&self, request: corelib::window::InputMethodRequest) {
+        #[cfg(target_os = "ios")]
+        if let WinitWindowOrNone::HasWindow { keyboard_tracker, .. } =
+            &*self.winit_window_or_none.borrow()
+        {
+            match request {
+                corelib::window::InputMethodRequest::Enable(..) => {
+                    keyboard_tracker.set_text_is_edited(true)
+                }
+                corelib::window::InputMethodRequest::Disable => {
+                    keyboard_tracker.set_text_is_edited(false)
+                }
+                _ => {}
+            }
+        }
+
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(winit_window) = self.winit_window_or_none.borrow().as_window() {
             #[cfg(target_os = "macos")]

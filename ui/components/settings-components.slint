@@ -5,6 +5,7 @@ import { MailboxRole, SidebarViewChoice, SidebarVisibility } from "../models.sli
 import { SidebarViewsUi } from "../sidebar-views.slint";
 import { Select } from "select.slint";
 import { IconButton, LineEdit } from "controls.slint";
+import { FittingSize } from "fitting-size.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { TypeScale } from "../typography.slint";
 import { SidebarRowSurface, SidebarStyle } from "sidebar-row.slint";
@@ -38,7 +39,7 @@ export component SettingsNavItem inherits SidebarRowSurface {
     on-accent: SettingsMetrics.accent-selection;
 
     Image {
-        x: SidebarStyle.icon-left;
+        x: SidebarMetrics.page-icon-left;
         y: (parent.height - self.height) / 2;
         width: SidebarStyle.icon-size;
         height: SidebarStyle.icon-size;
@@ -49,7 +50,7 @@ export component SettingsNavItem inherits SidebarRowSurface {
         accessible-role: none;
     }
     Text {
-        x: SidebarStyle.icon-left + SidebarStyle.label-offset;
+        x: SidebarMetrics.page-icon-left + SidebarStyle.label-offset;
         width: max(0px, parent.width - self.x - 6px);
         height: parent.height;
         text: root.text;
@@ -554,10 +555,10 @@ export component SettingsLinkRow inherits Rectangle {
         height: parent.height - 14px;
         spacing: 1px;
         // One whose longest word is a little wider than the row gets smaller.
-        link-title := Text { height: max(18px, self.preferred-height); text: root.text; color: root.body-text; font-size: TypeScale.body * clamp((root.width - 83px) / max(1px, link-words.min-width), 0.8, 1); font-weight: 600; wrap: word-wrap; }
+        link-title := Text { height: max(18px, self.preferred-height); text: root.text; color: root.body-text; font-size: link-size.fitted; font-weight: 600; wrap: word-wrap; }
         link-description := Text { height: max(16px, self.preferred-height); text: root.description; color: root.muted-text; font-size: TypeScale.caption; wrap: word-wrap; }
     }
-    link-words := Text { x: 0px; y: 0px; visible: false; text: root.text; font-size: TypeScale.body; font-weight: 600; wrap: word-wrap; accessible-role: none; }
+    link-size := FittingSize { text: root.text; size: TypeScale.body; weight: 600; room: root.width - 83px; least: 0.8; wraps: true; }
     if root.external : Image {
         x: parent.width - 27px;
         y: (parent.height - self.height) / 2;

@@ -43,14 +43,15 @@ export component QuestionAnswers inherits VerticalLayout {
     // The one that confirms comes before Cancel, as they are seen.
     out property <bool> confirm-first: root.stacked;
 
-    // A label may be as long as a site's name, so they ask for no width.
+    // A label may be as long as a site's name, so they ask for no width. On a
+    // phone each is as wide as in the default one's semibold.
     Rectangle {
         visible: false;
         min-width: 0px;
         height: 0px;
-        confirm := Text { text: root.confirm-label; font-size: TypeScale.body; }
-        alternative := Text { text: root.alternative-label; font-size: TypeScale.body; }
-        cancel := Text { text: root.cancel-label; font-size: TypeScale.body; }
+        confirm := Text { text: root.confirm-label; font-size: TypeScale.body; font-weight: root.phone ? 600 : 400; }
+        alternative := Text { text: root.alternative-label; font-size: TypeScale.body; font-weight: root.phone ? 600 : 400; }
+        cancel := Text { text: root.cancel-label; font-size: TypeScale.body; font-weight: root.phone ? 600 : 400; }
     }
 
     if !root.stacked : GridLayout {
