@@ -1187,8 +1187,8 @@ export component FilesView inherits Rectangle {
             flat: true;
             storage-column := VerticalBox {
                 padding: 16px; spacing: 12px;
-                HorizontalBox { height: 40px; vertical-stretch: 0; padding: 0px;
-                    FormTitle { text: @tr("Connect storage"); color: AppTheme.heading; size: TypeScale.title; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                HorizontalBox { height: max(40px, storage-heading.preferred-height); vertical-stretch: 0; padding: 0px;
+                    storage-heading := FormTitle { text: @tr("Connect storage"); color: AppTheme.heading; size: TypeScale.title; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; }
                     ToolbarIconButton { compact: root.compact; icon: Icons.x; icon-color: AppTheme.secondary; tooltip-text: @tr("Close"); clicked => { root.setup = false; } }
                 }
                 // The view reaches the card's sides, where its bar stands clear of the form.

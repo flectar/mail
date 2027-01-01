@@ -40,9 +40,10 @@ export component LineInput inherits TextInput {
     single-line: true;
     vertical-alignment: center;
 
-    // The place nearest to `place` where the text shows a caret at `caret`.
+    // The place nearest to `place` where the text shows a caret at `caret`. It
+    // can be a pixel less, as the width of a text is rounded up.
     pure function showing(caret: length, place: length) -> length {
-        clamp(place, -caret, root.view-width - root.caret-room - caret)
+        clamp(place, 1px - caret, root.view-width - root.caret-room - caret)
     }
 
     function scroll-to(caret: length) {

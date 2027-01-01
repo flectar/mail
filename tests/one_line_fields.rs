@@ -66,6 +66,11 @@ impl Platform for Headless {
     fn clipboard_text(&self, _: Clipboard) -> Option<String> {
         Some(self.0.borrow().clone())
     }
+
+    // A picture could be taken just as the cursor has blinked away.
+    fn cursor_flash_cycle(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
 }
 
 fn shown_harness() -> (FieldsHarness, Rc<RefCell<String>>) {
@@ -440,7 +445,7 @@ fn a_word_being_composed_counts_where_it_stands() {
         let end = "Re: ".len() + word.trim_end().len();
         let (caret, _) = caret_at(&ui, &field, end, TextCursorAffinity::PreviousCharacter);
         assert!(
-            drawn.is_some_and(|drawn| (drawn - caret).abs() < 2.),
+            caret > -0.01 && drawn.is_some_and(|drawn| (drawn - caret).abs() < 2.),
             "from right to left {right_to_left}, in front of {after:?}, \
              the caret is drawn at {drawn:?} and the word ends at {caret}"
         );

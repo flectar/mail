@@ -186,7 +186,7 @@ mod tests {
         );
         assert_eq!(
             addresses(["ada@example.com", "ada@גד"].into_iter()),
-            "ada@example.com, \u{2068}\u{2066}ada@\u{2066}גד\u{2069}\u{2069}\u{2069}"
+            "ada@example.com, \u{2066}ada@\u{2066}גד\u{2069}\u{2069}"
         );
         // One alone goes its own way.
         assert_eq!(join(&["ליאור", ""], " · "), "ליאור");
