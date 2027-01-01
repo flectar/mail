@@ -1614,6 +1614,83 @@ async fn recurring_occurrences_inherit_fields_from_same_page_series_master() {
 }
 
 #[tokio::test]
+async fn occurrences_of_an_all_day_series_are_all_day() {
+    let (_temp, core) = core().await;
+    let day = |id: &str, kind: &str, start: &str, end: &str| {
+        json!({
+            "id": id,
+            "type": kind,
+            "seriesMasterId": "holiday",
+            "iCalUId": format!("{id}@calendar.example"),
+            "changeKey": "version-1",
+            "start": {"dateTime": start, "timeZone": "UTC"},
+            "end": {"dateTime": end, "timeZone": "UTC"},
+        })
+    };
+    // As Graph sends them: only the master says that the series is all-day.
+    let occurrence = day(
+        "occurrence",
+        "occurrence",
+        "2026-12-31T00:00:00",
+        "2027-01-01T00:00:00",
+    );
+    // One that says otherwise for itself keeps its hours.
+    let mut timed = day(
+        "timed",
+        "exception",
+        "2027-12-31T18:00:00",
+        "2027-12-31T20:00:00",
+    );
+    timed["isAllDay"] = false.into();
+    let master = json!({
+        "id": "holiday",
+        "type": "seriesMaster",
+        "subject": "New Year's Eve",
+        "isAllDay": true,
+        "start": {"dateTime": "2012-12-31T00:00:00", "timeZone": "UTC"},
+        "end": {"dateTime": "2013-01-01T00:00:00", "timeZone": "UTC"},
+    });
+    // A later change to the occurrence comes without its master.
+    let mut renamed = occurrence.clone();
+    renamed["changeKey"] = "version-2".into();
+    renamed["subject"] = "New Year's Eve party".into();
+    let mut mock = MockGraph::start(vec![
+        Response::json(json!({
+            "value": [occurrence, timed, master],
+            "@odata.deltaLink": "https://graph.microsoft.com/v1.0/delta/first",
+        })),
+        Response::json(json!({
+            "value": [renamed],
+            "@odata.deltaLink": "https://graph.microsoft.com/v1.0/delta/second",
+        })),
+    ])
+    .await;
+    for title in ["New Year's Eve", "New Year's Eve party"] {
+        sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1", &[])
+            .await
+            .unwrap();
+        let events = core
+            .calendar_db
+            .read(|conn| repo::calendar::list_range(conn, 0, i64::MAX / 2))
+            .await
+            .unwrap();
+        assert_eq!(events.len(), 2);
+        let on = |starts_at: i64| {
+            events
+                .iter()
+                .find(|event| event.starts_at == starts_at)
+                .unwrap()
+        };
+        let all_day = on(ms("2026-12-31T00:00:00Z"));
+        assert_eq!(all_day.summary.as_deref(), Some(title));
+        assert!(all_day.all_day, "{title}: the series is all-day");
+        assert_eq!(all_day.ends_at, Some(ms("2027-01-01T00:00:00Z")));
+        assert!(!on(ms("2027-12-31T18:00:00Z")).all_day);
+    }
+    assert_eq!(mock.finish().await.len(), 2);
+}
+
+#[tokio::test]
 async fn recurring_occurrences_inherit_from_series_master_on_later_page() {
     let (_temp, core) = core().await;
     let occ_v1 = json!({

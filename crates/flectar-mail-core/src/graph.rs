@@ -1098,6 +1098,7 @@ pub(crate) struct DeltaFields {
     pub meeting: bool,
     pub reminder: bool,
     pub categories: bool,
+    pub all_day: bool,
 }
 
 /// One attendee of a delta event.
@@ -1328,6 +1329,7 @@ fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
                 || v.get("isOnlineMeeting").and_then(|v| v.as_bool()) == Some(false),
             reminder: has("isReminderOn"),
             categories: has("categories"),
+            all_day: has("isAllDay"),
         },
         id,
     })
