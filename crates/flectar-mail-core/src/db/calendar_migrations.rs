@@ -2303,4 +2303,62 @@ mod tests {
             assert_eq!(copy, series(name, more));
         }
     }
+
+    #[test]
+    fn a_waiting_change_of_the_end_alone_keeps_the_length() {
+        const MINUTE: i64 = 60_000;
+        let mut conn = before_windows_times();
+        let here = at("20270105T100000");
+        let moved = at("20270107T123000Z");
+        let right = at("20270105T180000Z");
+        // (name, its end in the copy, columns, start, minutes)
+        let rows = [
+            (
+                "longer",
+                None,
+                format!("dirty = 1, edited_fields = 8, starts_at = {here}"),
+                right,
+            ),
+            (
+                "moved",
+                None,
+                format!("dirty = 1, edited_fields = 8, starts_at = {moved}"),
+                moved,
+            ),
+            (
+                "all day",
+                None,
+                format!("dirty = 1, edited_fields = 8, all_day = 1, starts_at = {here}"),
+                here,
+            ),
+            // That change has gone up already, as the version before wrote it.
+            (
+                "sent",
+                Some("DTEND:20270105T113000Z"),
+                format!("starts_at = {here}"),
+                right,
+            ),
+        ];
+        for (name, end, columns, _) in &rows {
+            let raw = calendar_with(&[(
+                name,
+                &format!(
+                    "DTSTART;TZID=Pacific Standard Time:20270105T100000\r\n{}",
+                    end.unwrap_or("DTEND;TZID=Pacific Standard Time:20270105T110000")
+                ),
+            )]);
+            store(&conn, name, &raw, columns);
+        }
+        conn.execute(
+            "UPDATE calendar_events SET ends_at = starts_at + ?1",
+            [90 * MINUTE],
+        )
+        .unwrap();
+        upgrade_to(&mut conn, WINDOWS_TIMES).unwrap();
+        let now: Vec<_> = rows
+            .iter()
+            .map(|(name, _, _, start)| ((*name).to_owned(), *start, Some(start + 90 * MINUTE)))
+            .collect();
+        assert_eq!(times(&conn), now);
+    }
 }

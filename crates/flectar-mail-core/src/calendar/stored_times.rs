@@ -24,6 +24,7 @@ pub(crate) struct StoredTimes {
     pub(crate) ends_at: Option<i64>,
     /// Whether the time stored is the copy's on this device's clock.
     pub(crate) read_here: bool,
+    pub(crate) all_day: bool,
     pub(crate) sequence: i64,
     pub(crate) dtstamp_ms: Option<i64>,
     series: Option<Series>,
@@ -132,6 +133,7 @@ impl StoredTimes {
             starts_at: event.starts_at_ms,
             ends_at: event.ends_at_ms,
             read_here: here,
+            all_day: event.all_day,
             sequence: event.sequence,
             dtstamp_ms: event.dtstamp_ms,
             series,
@@ -140,14 +142,16 @@ impl StoredTimes {
 
     /// When the event ends now, which was stored from `starts_at` to
     /// `ends_at`: where the copy has it, or as long after its start as it was
-    /// when `changed` says that the copy doesn't know its length.
+    /// when `changed` says that the copy doesn't know its length. So it is
+    /// when the copy has it end before it starts, after a change of the end
+    /// alone that went up by the other clock.
     pub(crate) fn end_now(
         &self,
         starts_at: i64,
         ends_at: Option<i64>,
         changed: bool,
     ) -> Option<i64> {
-        if changed {
+        if changed || self.ends_at.is_some_and(|end| end < self.starts_at) {
             ends_at.map(|end| self.starts_at + (end - starts_at))
         } else {
             self.ends_at

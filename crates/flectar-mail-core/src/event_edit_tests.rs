@@ -5020,3 +5020,28 @@ async fn a_waiting_change_of_a_stored_date_in_a_windows_zone_goes_to_that_date()
         .collect();
     assert_eq!(waiting, [at("20270112T180000Z"), at("20270119T180000Z")]);
 }
+
+#[tokio::test]
+async fn a_longer_meeting_waiting_to_go_up_keeps_its_start_in_a_windows_zone() {
+    let (_temp, core, id) = core(&in_windows_zone("")).await;
+    // Made half an hour longer before the names of Windows were known.
+    let start = calendar::parse_dt("20270105T100000").unwrap().0;
+    core.calendar_db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE calendar_events SET starts_at = ?2, ends_at = ?3, dirty = 1,
+                    edited_fields = 8 WHERE id = ?1",
+                [id, start, start + 5_400_000],
+            )?;
+            repo::calendar::reread_windows_times(conn)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        lines_sent(&core, id, &["DTSTART", "DTEND"]).await,
+        [
+            "DTSTART;TZID=Pacific Standard Time:20270105T100000",
+            "DTEND;TZID=Pacific Standard Time:20270105T113000",
+        ]
+    );
+}
