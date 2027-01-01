@@ -35,7 +35,11 @@ pub enum DecryptionError {
     /// Older EnvelopedData. Never retry without the content check.
     LegacyEnvelope,
     WrongUsage,
+    /// Fetching the original failed before certificate discovery.
+    OriginalUnavailable,
     NotRecipient,
+    /// A certificate matches the message but has no address on this account.
+    AccountMismatch,
     Cancelled,
     Unavailable,
     Failed,

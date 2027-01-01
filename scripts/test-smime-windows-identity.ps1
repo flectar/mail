@@ -13,9 +13,9 @@ if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or
 function Get-PersonalInventory {
     $reader = [X509Store]::new([StoreName]::My, [StoreLocation]::CurrentUser)
     try {
-        $reader.Open([OpenFlags]::ReadOnly)
+        $reader.Open([OpenFlags]::ReadOnly -bor [OpenFlags]::IncludeArchived)
         foreach ($cert in $reader.Certificates) {
-            $cert.GetCertHashString([HashAlgorithmName]::SHA256)
+            "$($cert.GetCertHashString([HashAlgorithmName]::SHA256)) $($cert.Archived)"
             $cert.Dispose()
         }
     } finally { $reader.Dispose() }
@@ -32,6 +32,25 @@ function Get-InventorySnapshot {
     (Get-PersonalInventory | Sort-Object) -join "`n"
 }
 
+function Remove-TrialIdentity {
+    try {
+        if ($old) { $store.Remove($old) }
+        if ($renewal) { $store.Remove($renewal) }
+    } finally {
+        $store.Dispose()
+        if ($old) { $old.Dispose() }
+        if ($renewal) { $renewal.Dispose() }
+        if ($rsa) { $rsa.Dispose() }
+        if ($key) { $key.Delete() }
+        Remove-Item -LiteralPath $dir -Recurse -Force
+        Remove-Item Env:MAIL_IDENTITY_DIR
+    }
+    if ([CngKey]::Exists($label) -or $initial -cne (Get-InventorySnapshot)) {
+        throw 'The initial inventory was not restored'
+    }
+    Write-Output 'Personal certificate and user key inventories restored.'
+}
+
 $label = 'MailTrial-' + [Guid]::NewGuid().ToString('N')
 $dir = Join-Path $env:RUNNER_TEMP $label
 $initial = Get-InventorySnapshot
@@ -39,7 +58,7 @@ if ([CngKey]::Exists($label)) { throw 'Expected an unused key name' }
 $null = New-Item -ItemType Directory -Path $dir
 $env:MAIL_IDENTITY_DIR = $dir
 $store = [X509Store]::new([StoreName]::My, [StoreLocation]::CurrentUser)
-$key = $rsa = $old = $renewal = $null
+$key = $rsa = $old = $renewal = $trial = $failure = $null
 try {
     $options = [CngKeyCreationParameters]::new()
     $options.Provider = [CngProvider]::MicrosoftSoftwareKeyStorageProvider
@@ -61,9 +80,19 @@ try {
     $now = [DateTimeOffset]::UtcNow
     $old = $req.CreateSelfSigned($now.AddDays(-2), $now.AddDays(-1))
     $renewal = $req.CreateSelfSigned($now.AddMinutes(-5), $now.AddDays(1))
-    $store.Open([OpenFlags]::ReadWrite)
+    $store.Open([OpenFlags]::ReadWrite -bor [OpenFlags]::IncludeArchived)
     $store.Add($old)
     $store.Add($renewal)
+    # Change the copy in the store, not the detached certificate.
+    $fingerprint = $old.GetCertHashString([HashAlgorithmName]::SHA256)
+    foreach ($cert in $store.Certificates) {
+        try {
+            if ($cert.GetCertHashString([HashAlgorithmName]::SHA256) -ceq $fingerprint) {
+                $cert.Archived = $true
+            }
+        } finally { $cert.Dispose() }
+    }
+    if ("$fingerprint True" -cnotin (Get-PersonalInventory)) { throw 'The old certificate was not archived' }
     [File]::WriteAllBytes("$dir/old.der", $old.RawData)
     [File]::WriteAllBytes("$dir/renewal.der", $renewal.RawData)
     [File]::WriteAllText("$dir/content.eml", "Content-Type: text/plain`r`n`r`nOnly a test.`r`n")
@@ -89,21 +118,22 @@ try {
     [File]::WriteAllText("$dir/removed", '')
     if (-not $trial.WaitForExit(90000) -or $trial.ExitCode -ne 0) { throw 'The personal certificate test failed' }
     if ($before -cne (Get-InventorySnapshot)) { throw 'The application changed the remaining identity' }
+} catch {
+    $failure = $_
+    throw
 } finally {
     try {
-        if ($old) { $store.Remove($old) }
-        if ($renewal) { $store.Remove($renewal) }
-    } finally {
-        $store.Dispose()
-        if ($old) { $old.Dispose() }
-        if ($renewal) { $renewal.Dispose() }
-        if ($rsa) { $rsa.Dispose() }
-        if ($key) { $key.Delete() }
-        Remove-Item -LiteralPath $dir -Recurse -Force
-        Remove-Item Env:MAIL_IDENTITY_DIR
+        try {
+            if ($trial -and -not $trial.HasExited) {
+                $trial.Kill($true)
+                $trial.WaitForExit()
+            }
+        } finally {
+            if ($trial) { $trial.Dispose() }
+            Remove-TrialIdentity
+        }
+    } catch {
+        if (-not $failure) { throw }
+        Write-Warning "Cleanup also failed: $($_.Exception.Message)"
     }
-    if ([CngKey]::Exists($label) -or $initial -cne (Get-InventorySnapshot)) {
-        throw 'The initial inventory was not restored'
-    }
-    Write-Output 'Personal certificate and user key inventories restored.'
 }

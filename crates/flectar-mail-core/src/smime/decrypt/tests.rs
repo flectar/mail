@@ -261,7 +261,7 @@ fn a_key_agreement_group_counts_as_one_recipient_entry() {
 
 // Indefinite-length ContentInfo, explicit wrapper, AuthEnvelopedData,
 // recipient SET and encrypted content. Individual recipients stay DER.
-fn streamed(data: &AuthEnvelopedData, entries: &[u8]) -> Vec<u8> {
+pub(super) fn streamed(data: &AuthEnvelopedData, entries: &[u8]) -> Vec<u8> {
     let mut out = vec![0x30, 0x80];
     out.extend(ID_CT_AUTH_ENVELOPED_DATA.to_der().unwrap());
     out.extend([0xa0, 0x80, 0x30, 0x80]);

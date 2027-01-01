@@ -3,14 +3,11 @@
 //! and the one private operation both prohibit interactive prompts.
 
 use super::super::{DecryptionError, DecryptionIdentity, KeyError, Result};
+use super::{Provider, windows_key_result};
 use std::ptr::{null, null_mut};
 use windows_sys::{
     Win32::{
-        Foundation::{
-            CRYPT_E_NOT_FOUND, ERROR_NO_MORE_FILES, GetLastError, NTE_BAD_KEYSET,
-            NTE_BAD_PUBLIC_KEY, NTE_DEVICE_NOT_FOUND, NTE_DEVICE_NOT_READY, NTE_NO_KEY,
-            NTE_SILENT_CONTEXT, SCARD_W_REMOVED_CARD,
-        },
+        Foundation::{CRYPT_E_NOT_FOUND, ERROR_NO_MORE_FILES, GetLastError},
         Security::Cryptography::*,
     },
     core::w,
@@ -32,6 +29,7 @@ impl Store {
                 0,
                 CERT_SYSTEM_STORE_CURRENT_USER
                     | CERT_STORE_OPEN_EXISTING_FLAG
+                    | CERT_STORE_ENUM_ARCHIVED_FLAG
                     | CERT_STORE_READONLY_FLAG,
                 w!("MY").cast(),
             )
@@ -67,10 +65,7 @@ impl Store {
             // SAFETY: this live context owns the encoded bytes until the
             // next advance or drop. The borrow prevents both.
             let cert = unsafe { &*self.current };
-            if cert.pbCertEncoded.is_null()
-                || !(1..=64 * 1024).contains(&cert.cbCertEncoded)
-                || !Self::user_key(cert)?
-            {
+            if cert.pbCertEncoded.is_null() || !(1..=64 * 1024).contains(&cert.cbCertEncoded) {
                 continue;
             }
             // SAFETY: the length in the context is in bytes.
@@ -81,7 +76,8 @@ impl Store {
         }
     }
 
-    fn user_key(cert: &CERT_CONTEXT) -> Result<bool> {
+    // Missing or unreadable metadata disqualifies just this certificate.
+    fn provider(cert: &CERT_CONTEXT) -> Option<Provider> {
         let mut size = 0;
         // SAFETY: only query the size of the stored provider information.
         // Never request a key handle or try to repair a missing association.
@@ -94,16 +90,11 @@ impl Store {
             )
         } == 0
         {
-            // SAFETY: read immediately after failure.
-            return if unsafe { GetLastError() } == CRYPT_E_NOT_FOUND as u32 {
-                Ok(false)
-            } else {
-                Err(DecryptionError::Unavailable)
-            };
+            return None;
         }
         let unit = size_of::<CRYPT_KEY_PROV_INFO>();
         if !(unit..=64 * 1024).contains(&(size as usize)) {
-            return Err(DecryptionError::Limit);
+            return None;
         }
         let mut info = vec![CRYPT_KEY_PROV_INFO::default(); (size as usize).div_ceil(unit)];
         // SAFETY: the buffer is aligned and includes room for trailing data.
@@ -117,10 +108,15 @@ impl Store {
             )
         } == 0
             || (size as usize) < unit
+            || info[0].dwFlags & CRYPT_MACHINE_KEYSET != 0
         {
-            return Err(DecryptionError::Unavailable);
+            return None;
         }
-        Ok(info[0].dwProvType == 0 && info[0].dwFlags & CRYPT_MACHINE_KEYSET == 0)
+        Some(if info[0].dwProvType == 0 {
+            Provider::Cng
+        } else {
+            Provider::Legacy
+        })
     }
 }
 
@@ -136,10 +132,12 @@ impl Drop for Store {
     }
 }
 
-pub(super) fn visit(visitor: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
+pub(super) fn visit(visitor: &mut dyn FnMut(&[u8], Provider) -> Result<()>) -> Result<()> {
     let mut store = Store::open()?;
-    while let Some((_, der)) = store.next()? {
-        visitor(der)?;
+    while let Some((cert, der)) = store.next()? {
+        if let Some(provider) = Store::provider(cert) {
+            visitor(der, provider)?;
+        }
     }
     Ok(())
 }
@@ -160,7 +158,7 @@ impl DecryptionIdentity for Installed<'_> {
         // identifier cannot substitute for the selected certificate.
         let mut store = Store::open().map_err(|_| KeyError::Unavailable)?;
         while let Some((cert, der)) = store.next().map_err(|_| KeyError::Unavailable)? {
-            if der == self.0 {
+            if der == self.0 && Store::provider(cert) == Some(Provider::Cng) {
                 return unwrap(cert, wrapped, output);
             }
         }
@@ -191,17 +189,8 @@ fn unwrap(
             &mut owned,
         )
     };
-    if acquired == 0 {
-        // SAFETY: this is the acquisition result, before submission of
-        // any ciphertext. Unknown failures get no separate diagnostic.
-        return Err(match unsafe { GetLastError() } as i32 {
-            CRYPT_E_NOT_FOUND | NTE_BAD_KEYSET | NTE_NO_KEY | NTE_BAD_PUBLIC_KEY
-            | NTE_SILENT_CONTEXT | NTE_DEVICE_NOT_FOUND | NTE_DEVICE_NOT_READY
-            | SCARD_W_REMOVED_CARD => KeyError::Unavailable,
-            _ => KeyError::Failed,
-        });
-    }
-    if owned == 0 {
+    // No bytes from the message have been given to the provider yet.
+    if acquired == 0 || owned == 0 {
         return Err(KeyError::Unavailable);
     }
     if spec != CERT_NCRYPT_KEY_SPEC {
@@ -230,8 +219,5 @@ fn unwrap(
     };
     // SAFETY: exactly one caller-owned CNG handle, released on either outcome.
     unsafe { NCryptFreeObject(key) };
-    if status != 0 {
-        return Err(KeyError::Failed);
-    }
-    Ok(count as usize)
+    windows_key_result(status, count)
 }

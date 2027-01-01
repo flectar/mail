@@ -24,6 +24,11 @@ async fn installed_certificates() {
     let path = original.to_str().unwrap().to_owned();
     core.db
         .write(move |conn| {
+            // A missing POP3 original cannot cause a network request.
+            conn.execute(
+                "UPDATE accounts SET mail_protocol = 'pop3' WHERE id = 1",
+                [],
+            )?;
             conn.execute(
                 "UPDATE messages SET raw_path = ?1 WHERE id = ?2",
                 rusqlite::params![path, row],
@@ -33,10 +38,14 @@ async fn installed_certificates() {
         .await
         .unwrap();
 
+    assert_eq!(
+        core.prepare_smime_decryption(row).await.err(),
+        Some(DecryptionError::OriginalUnavailable)
+    );
     fs::copy(dir.join("serial.eml"), &original).unwrap();
     assert_eq!(
         core.prepare_smime_decryption(row).await.err(),
-        Some(DecryptionError::NotRecipient)
+        Some(DecryptionError::AccountMismatch)
     );
     core.db
         .write(|conn| {
@@ -61,7 +70,7 @@ async fn installed_certificates() {
         assert!(request.open(selected).await.unwrap().mime() == expected);
     }
     assert!(core.message_original(row).await.unwrap() == raw);
-    println!("Opened the original with both the expired certificate and its renewal");
+    println!("Opened the original with both the archived, expired certificate and its renewal");
 
     // A provider failure and a bad content tag have the same outcome.
     let encoded = envelope::ciphertext(&raw).unwrap();

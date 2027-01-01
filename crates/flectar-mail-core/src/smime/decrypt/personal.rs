@@ -1,14 +1,13 @@
 //! Prepare an explicit, one-message choice using public certificates only.
 //! The private provider is never exposed to the caller of the picker.
 use super::{
-    DecryptionError::{Limit, NotRecipient, Unavailable},
-    Message, OctetString, Result, decode_recipients, encryption_certificate, envelope, parse,
-    recipient_key, signer,
+    DecryptionError::{
+        AccountMismatch, Limit, NotRecipient, OriginalUnavailable, Unavailable, Unsupported,
+    },
+    KeyError, Message, OctetString, Result, decode_recipients, encryption_certificate, envelope,
+    parse, recipient_key, signer,
 };
-use crate::{
-    db::{Db, repo::sender_identities},
-    models::{SenderDeliveryStatus, SenderIdentitySource},
-};
+use crate::db::{Db, repo::sender_identities};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
@@ -16,6 +15,27 @@ use std::collections::HashSet;
 mod hosted;
 #[cfg(windows)]
 mod windows;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Provider {
+    Cng,
+    Legacy,
+}
+
+// Only a request for user interaction is independent of the encrypted
+// input at this stage. Never distinguish other private operation errors.
+fn windows_key_result(status: i32, written: u32) -> std::result::Result<usize, KeyError> {
+    #[cfg(windows)]
+    use windows_sys::Win32::Foundation::NTE_SILENT_CONTEXT;
+    #[cfg(not(windows))]
+    const NTE_SILENT_CONTEXT: i32 = 0x8009_0022u32 as i32;
+
+    match status {
+        0 => Ok(written as usize),
+        NTE_SILENT_CONTEXT => Err(KeyError::Unavailable),
+        _ => Err(KeyError::Failed),
+    }
+}
 
 /// Details of one matching certificate. The selection is its complete
 /// SHA-256 fingerprint, never its position, a display name or an address.
@@ -52,6 +72,17 @@ struct Scope {
     addresses: HashSet<String>,
 }
 
+// rfc822Name carries the ASCII form of an international domain (RFC 5280
+// §7.5). The certificate parser accepts only ASCII mailbox names.
+fn address_key(address: &str) -> Option<String> {
+    let (local, domain) = address.trim().rsplit_once('@')?;
+    if local.is_empty() || local == "*" || !local.is_ascii() {
+        return None;
+    }
+    let domain = idna::domain_to_ascii_strict(domain).ok()?;
+    Some(format!("{}@{domain}", local.to_ascii_lowercase()))
+}
+
 async fn scope(db: &Db, row: i64) -> Result<Scope> {
     db.read(move |conn| {
         let tx = conn.transaction()?;
@@ -77,21 +108,19 @@ async fn scope(db: &Db, row: i64) -> Result<Scope> {
         if size.is_some_and(|n| n > crate::smime::MAX_MESSAGE as i64) {
             return Ok(None);
         }
-        let mut addresses = HashSet::from([owner.login.to_ascii_lowercase()]);
+        let mut addresses = HashSet::from_iter(address_key(&owner.login));
         for identity in sender_identities::list(&tx, owner.account_id)? {
-            if identity.is_selectable()
-                && identity.delivery_status != SenderDeliveryStatus::Rejected
-                && (identity.source == SenderIdentitySource::Provider
-                    || identity.delivery_status == SenderDeliveryStatus::Confirmed)
-            {
-                addresses.insert(identity.email.to_ascii_lowercase());
+            // An outgoing server's delivery status says nothing about
+            // mail received at an address the person has approved.
+            if identity.is_selectable() {
+                addresses.extend(address_key(&identity.email));
             }
         }
         tx.commit()?;
         Ok(Some(Scope { owner, addresses }))
     })
     .await
-    .map_err(|_| Unavailable)?
+    .map_err(|_| OriginalUnavailable)?
     .ok_or(Limit)
 }
 
@@ -104,7 +133,7 @@ impl crate::Core {
         let raw = self
             .message_original(message_id)
             .await
-            .map_err(|_| Unavailable)?;
+            .map_err(|_| OriginalUnavailable)?;
         let db = self.db.clone();
         tokio::task::spawn_blocking(move || prepare(db, account, &raw, windows::visit))
             .await
@@ -116,7 +145,7 @@ fn prepare(
     db: Db,
     account: Scope,
     raw: &[u8],
-    visit: impl FnOnce(&mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()>,
+    visit: impl FnOnce(&mut dyn FnMut(&[u8], Provider) -> Result<()>) -> Result<()>,
 ) -> Result<DecryptionRequest> {
     let message = parse(&envelope::ciphertext(raw)?)?;
     let recipients = decode_recipients(message.recipients.value())?;
@@ -125,7 +154,7 @@ fn prepare(
     }
     let mut choices: Vec<PersonalCertificate> = Vec::new();
     let mut missing = NotRecipient;
-    visit(&mut |der| {
+    visit(&mut |der, provider| {
         // Unrelated certificates in a personal store can have arbitrary
         // purposes and algorithms. One such entry must not hide another.
         let Ok((cert, len)) = encryption_certificate(der) else {
@@ -134,13 +163,21 @@ fn prepare(
         let Ok((addresses, _)) = signer::addresses(&cert) else {
             return Ok(());
         };
+        let wrapped = recipient_key(&recipients, &cert, len);
         let Some(address) = addresses
             .into_iter()
             .find(|email| account.addresses.contains(&email.to_ascii_lowercase()))
         else {
+            if wrapped.is_ok() && missing == NotRecipient {
+                missing = AccountMismatch;
+            }
             return Ok(());
         };
-        let wrapped = match recipient_key(&recipients, &cert, len) {
+        let wrapped = match wrapped {
+            Ok(_) if provider == Provider::Legacy => {
+                missing = Unsupported;
+                return Ok(());
+            }
             Ok(key) => key,
             Err(NotRecipient) => return Ok(()),
             Err(error) => {
