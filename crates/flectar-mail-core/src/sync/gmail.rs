@@ -273,7 +273,7 @@ impl GmailApi {
 
     /// The messages `ids` from the folder of all mail, by id, as far as it
     /// has them.
-    async fn from_all_mail(&self, ids: &[String]) -> HashMap<String, Value> {
+    async fn all_mail_has(&self, ids: &[String]) -> HashMap<String, Value> {
         let mut from = self.all_mail.lock().await;
         let PagesFrom {
             all_mail, again, ..
@@ -626,7 +626,7 @@ impl GmailApi {
         let mut here = HashMap::new();
         // The first page comes with its previews.
         if page_token.is_some() {
-            here = self.from_all_mail(&ids).await;
+            here = self.all_mail_has(&ids).await;
         }
         let missing: Vec<String> = ids
             .iter()

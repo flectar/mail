@@ -788,7 +788,7 @@ fn fields(conn: &mut Connection, account_id: i64, id: &str) -> Result<Fields> {
             "message_id"
         };
         let mut rows = conn.prepare(&format!("SELECT * FROM {table} WHERE {key} = ?1"))?;
-        let names: Vec<String> = rows.column_names().into_iter().map(str::to_owned).collect();
+        let names: Vec<String> = rows.column_names().map(str::to_owned).collect();
         let mut rows = rows.query([local])?;
         while let Some(row) = rows.next()? {
             for (at, name) in names.iter().enumerate() {
