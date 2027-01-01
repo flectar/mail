@@ -185,6 +185,7 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     ui.set_selected_text("".into());
     ui.set_has_selection(false);
     ui.set_remote_images_shown(false);
+    ui.set_large_pictures(false);
 }
 
 /// Ask again for a body that couldn't be downloaded. The reader shows it
@@ -590,6 +591,7 @@ pub(super) fn apply_email(
         let missing_images = renderer.missing_image_counts();
         reader.set_failed_images(missing_images.failed);
         reader.set_limited_images(missing_images.limited);
+        ui.set_large_pictures(cfg!(target_os = "macos") && renderer.has_large_pictures());
         reader.set_notice(renderer.notice.clone().unwrap_or_default().into());
         reader.set_revision(renderer.metadata_revision as i32);
         drop(renderer);
@@ -809,6 +811,7 @@ pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEm
     let missing_images = renderer.missing_image_counts();
     reader.set_failed_images(missing_images.failed);
     reader.set_limited_images(missing_images.limited);
+    ui.set_large_pictures(cfg!(target_os = "macos") && renderer.has_large_pictures());
     publish_reader_items(host, &renderer);
     publish_quote(host, &renderer);
     reader.set_images(ModelRc::new(VecModel::from(renderer.image_placeholders())));

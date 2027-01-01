@@ -140,6 +140,20 @@ fn a_hidden_window_drops_its_mail_view_and_brings_it_back() {
     render();
     assert!(app.get_view_releasable());
     assert_eq!(at_rest.get(), 1);
+    // Large pictures keep it on a Mac. When their message goes while the window
+    // is hidden, the wait for letting go of the view starts again.
+    shown.set_large_pictures(true);
+    render();
+    app.hide().unwrap();
+    slint::platform::update_timers_and_animations();
+    assert!(!app.get_view_releasable());
+    assert_eq!(at_rest.get(), 1);
+    shown.set_large_pictures(false);
+    slint::platform::update_timers_and_animations();
+    assert!(app.get_view_releasable());
+    assert_eq!(at_rest.get(), 2);
+    app.show().unwrap();
+    render();
     // Back to the original of a language that is always translated.
     translation.set_always(true);
     translation.set_state("offer".into());
