@@ -433,11 +433,15 @@ fn follow_window(hwnd: HWND, message: u32, lparam: LPARAM) {
 #[cfg_attr(test, allow(dead_code))]
 pub(super) fn hide_from_screen_sharing(hidden: bool) -> bool {
     let windows = STATE.with(|state| state.windows.borrow().clone());
-    windows
-        .into_iter()
+    let mut all = true;
+    for hwnd in windows {
         // SAFETY: querying a live window.
-        .filter(|hwnd| unsafe { IsWindowVisible(*hwnd) } != 0)
-        .fold(true, |all, hwnd| hide(hwnd, hidden) && all)
+        if unsafe { IsWindowVisible(hwnd) } != 0 {
+            // The others follow also after one that Windows refused.
+            all &= hide(hwnd, hidden);
+        }
+    }
+    all
 }
 
 /// Before version 2004, Windows takes `WDA_EXCLUDEFROMCAPTURE` as
