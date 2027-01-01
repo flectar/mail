@@ -4619,3 +4619,46 @@ fn percent_padding_in_a_cell_lays_out_alike_from_any_width() {
         }
     }
 }
+
+#[test]
+fn a_measured_table_keeps_its_cells_in_their_places() {
+    const TEXT: &str = "Four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty";
+    // A line measures the block in it, and the table around measures the line.
+    let block = format!(
+        "<div style='display:inline-block;max-width:300px'><table width='100%'><tr><td><p>{TEXT}</p></td></tr></table></div>"
+    );
+    let inside = format!("<table width='100%'><tr><td>{block}</td></tr></table>");
+    let twice =
+        format!("<table width='100%'><tr><td style='padding:10px'>{inside}</td></tr></table>");
+    let boxes = |r: &mut GpuEmailRenderer, width: u32| -> Vec<String> {
+        r.render_cpu_if_needed(width, 900, 1.0).unwrap();
+        assert_eq!(
+            r.layout_width, width as f32,
+            "nothing is wider than the reader"
+        );
+        let document = &r.email.as_ref().unwrap().document;
+        let nodes = document.query_selector_all("div, table, td, p").unwrap();
+        nodes
+            .iter()
+            .map(|&id| {
+                let layout = document.get_node(id).unwrap().final_layout();
+                format!("{:?} {:?}", layout.location, layout.size)
+            })
+            .collect()
+    };
+    for html in [&block, &inside, &twice] {
+        let html = format!("<body>{html}</body>");
+        for width in [520, 700] {
+            let opened = boxes(&mut renderer(&html), width);
+            for other in [520, 700, width - 1, width + 1] {
+                let mut kept = renderer(&html);
+                boxes(&mut kept, other);
+                assert_eq!(
+                    boxes(&mut kept, width),
+                    opened,
+                    "{other} to {width}: {html}"
+                );
+            }
+        }
+    }
+}

@@ -134,6 +134,9 @@ pub struct LayoutData {
     /// Temporary table-cell style used only during layout; authored paint styles stay intact.
     pub(crate) style_override: Option<style::servo_arc::Arc<style::properties::ComputedValues>>,
     pub cache: Cache,
+    /// Whether a box inside was laid out since for another size, so that the
+    /// layout in `cache` no longer says where the boxes inside are.
+    pub(crate) layout_outdated: bool,
     pub unrounded_layout: Layout,
     pub final_layout: Layout,
     pub scroll_offset: crate::Point<f64>,
@@ -152,6 +155,7 @@ impl LayoutData {
         Self {
             style_override: None,
             cache: Cache::new(),
+            layout_outdated: false,
             unrounded_layout: Layout::new(),
             final_layout: Layout::new(),
             scroll_offset: crate::Point::ZERO,

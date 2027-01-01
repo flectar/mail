@@ -63,5 +63,6 @@
 0064-shared-style-attributes.patch
 0065-small-nodes.patch
 0066-cell-padding-in-percent.patch
+0080-layouts-after-a-measurement.patch
 0082-images-say-how-wide-they-are-decoded.patch
 0090-svg-images-load-nothing.patch
