@@ -7058,6 +7058,7 @@ msgstr ""
 
 #: ui/components/calendar-editor-extras.slint
 #: ui/components/sidebar.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Categories"
 msgstr ""
 
@@ -13395,6 +13396,10 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Show the Categories section"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Include Spam and Trash in account unread counts"
 msgstr ""
 
@@ -13921,6 +13926,10 @@ msgstr ""
 msgid ""
 "Choose when the sidebar shows each mailbox, in every account. The Inbox "
 "always shows, and so does the mailbox you have open."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Hiding it changes only the sidebar. Mail stays in its categories."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

@@ -665,7 +665,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         label: MailboxWords.name(MailboxRole.important);
                         count: entry.mailbox.count;
                         can-mark-all-read: entry.mailbox.count != "" && entry.mailbox.count != "0";
-                        left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
+                        left-padding: SidebarStyle.icon-left + (entry.stands_alone ? 0px : SidebarStyle.branch-indent);
                         scope: "Important";
                         mail-drop-enabled: true;
                         icon: Icons.tag-filled;
@@ -691,7 +691,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         label: MailboxWords.name(MailboxRole.other);
                         count: entry.mailbox.count;
                         can-mark-all-read: entry.mailbox.count != "" && entry.mailbox.count != "0";
-                        left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
+                        left-padding: SidebarStyle.icon-left + (entry.stands_alone ? 0px : SidebarStyle.branch-indent);
                         scope: "Other";
                         mail-drop-enabled: true;
                         icon: Icons.tag-filled;
@@ -717,7 +717,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         label: MailboxWords.label-name(entry.label);
                         count: entry.label.count;
                         can-mark-all-read: entry.label.count != "" && entry.label.count != "0";
-                        left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
+                        left-padding: SidebarStyle.icon-left + (entry.stands_alone ? 0px : SidebarStyle.branch-indent);
                         scope: "Category:" + entry.label.id;
                         mail-drop-enabled: true;
                         icon: Icons.tag-filled;

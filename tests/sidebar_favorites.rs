@@ -285,3 +285,51 @@ fn folders_are_dragged_to_the_favorites_with_the_mouse_alone() {
     }
     assert_eq!(dropped(), []);
 }
+
+/// A category whose section is hidden keeps its row while its mail is listed,
+/// without the heading it is under otherwise (#2067).
+#[test]
+fn a_category_without_its_heading_is_in_line_with_the_mailboxes() {
+    let software = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(software.clone()))).unwrap();
+    let ui = FavoritesHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    use SidebarRowKind as Kind;
+    let category = SidebarRow {
+        kind: Kind::Category,
+        ..label(4, "News")
+    };
+    let rows = [
+        row(Kind::Important, -1, "", ""),
+        row(Kind::Other, -1, "", ""),
+        category,
+    ];
+    let model = Rc::new(VecModel::from(rows.to_vec()));
+    ui.set_rows(ModelRc::from(model.clone()));
+    ui.window().set_size(slint::PhysicalSize::new(1200, 700));
+    ui.show().unwrap();
+    let sidebar = Sidebar { software, ui };
+    // Where the icon of each row starts.
+    let starts = || {
+        sidebar.draw();
+        let mut pixels = vec![Rgb8Pixel::default(); 1200 * 700];
+        sidebar.software.request_redraw();
+        sidebar.software.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, 1200);
+        });
+        ["Important", "Other", "News"].map(|name| {
+            let middle = sidebar.point(name, 0.5).y as usize;
+            (15..200)
+                .find(|x| {
+                    (middle - 6..middle + 6).any(|y| pixels[y * 1200 + x] != pixels[y * 1200 + 14])
+                })
+                .unwrap_or_else(|| panic!("{name} has an icon"))
+        })
+    };
+    let under_the_heading = starts();
+    for (index, mut row) in rows.into_iter().enumerate() {
+        row.stands_alone = true;
+        model.set_row_data(index, row);
+    }
+    assert_eq!(starts(), under_the_heading.map(|start| start - 16));
+}
