@@ -137,7 +137,11 @@ fn add(addresses: &mut Vec<String>, email: &str) -> Result<()> {
     Ok(())
 }
 
-fn compare(headers: &Message<'_>, name: HeaderName<'static>, addresses: &[String]) -> Address {
+pub(super) fn compare(
+    headers: &Message<'_>,
+    name: HeaderName<'static>,
+    addresses: &[String],
+) -> Address {
     let mut values = headers.header_values(name);
     let Some(value) = values.next() else {
         return Address::Missing;

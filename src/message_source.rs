@@ -394,6 +394,23 @@ pub(super) fn opened(reader: &ReaderRef, id: i64) -> bool {
     stays
 }
 
+/// Detached windows keep their own rows. Clear private views while the
+/// account of each selected row is still known, before removing any tabs.
+pub(super) fn account_removed(app: &AppWindow, state: &RefCell<InboxState>, account: i64) {
+    crate::reader_host::for_each_reader(app, |reader| {
+        if !reader
+            .global::<MessageSource>()
+            .get_encrypted()
+            .phase
+            .is_empty()
+            && crate::reader_host::row(state, reader.key())
+                .is_none_or(|row| row.account_id == account)
+        {
+            hide(reader);
+        }
+    });
+}
+
 /// Never restore a certificate choice or private text from a hidden
 /// window or tab. Other source views keep their usual lifetime.
 pub(super) fn leave_private(reader: &ReaderRef) {
@@ -441,6 +458,10 @@ mod tests {
                 ..Default::default()
             });
         };
+        show();
+        crate::window_controller::minimized_changed(&inbox.app, true);
+        assert!(!ui.get_shown() && ui.get_encrypted().text.is_empty());
+        crate::window_controller::minimized_changed(&inbox.app, false);
         show();
         crate::mail_view_model::leave_mail(&inbox.app, &mut inbox.state.borrow_mut());
         assert!(!ui.get_shown() && ui.get_encrypted().text.is_empty());

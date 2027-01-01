@@ -144,6 +144,9 @@ pub(super) fn text_shown(host: &ReaderRef, html: &str) -> Option<String> {
 /// Source and fallback text are owned by the caller and remain readable.
 pub(super) fn clear_reader_projection(host: &ReaderRef) {
     let ui = host.ui();
+    let source = host.global::<MessageSource>();
+    source.set_may_be_signed(false);
+    source.set_may_be_encrypted(false);
     let send_later = host.send_later();
     send_later.set_open_send_time(Default::default());
     send_later.set_open_send_error(Default::default());
@@ -349,7 +352,14 @@ pub(super) fn apply_email(
     let ui = host.ui();
     let address = flectar_mail_core::link_safety::shown_email(&email.address);
     ui.set_selected_sender(shown_sender(&email.sender).into());
+    if ui.get_selected_address().as_str() != address {
+        crate::message_source::leave_private(host);
+    }
     ui.set_selected_address(address.into());
+    let hints = flectar_mail_core::mime::smime_parts(&email.attachments);
+    let source = host.global::<MessageSource>();
+    source.set_may_be_signed(hints.signed);
+    source.set_may_be_encrypted(hints.encrypted);
     ui.set_selected_subject(email.subject.clone().into());
     ui.set_selected_time(message_time(email.date_ms, &Local::now()).into());
     ui.set_selected_to(email.to.clone().into());

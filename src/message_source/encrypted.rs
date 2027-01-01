@@ -68,12 +68,12 @@ pub(super) fn attach(reader: &ReaderRef, env: &Rc<Env>) {
                     })
                     .await
                     .map_err(|_| "failed")?
+                    .map(Box::new)
                     .map(Answer::Read)
                     .map_err(|error| match error {
                         Failure::Encrypted => "nested",
                         Failure::Limit => "limit",
-                        Failure::Mismatch => "mismatch",
-                        _ => "preview",
+                        _ => "failed",
                     })
                 })
                 .await
@@ -92,15 +92,16 @@ fn problem(error: DecryptionError) -> &'static str {
         DecryptionError::Unavailable => "unavailable",
         DecryptionError::NotRecipient => "missing",
         DecryptionError::AccountMismatch => "address",
-        DecryptionError::LegacyEnvelope => "legacy",
-        DecryptionError::Unsupported | DecryptionError::WrongUsage => "unsupported",
+        DecryptionError::LegacyEnvelope
+        | DecryptionError::Unsupported
+        | DecryptionError::WrongUsage => "unsupported",
         DecryptionError::Malformed | DecryptionError::Failed => "failed",
     }
 }
 
 enum Answer {
     Choose(Box<Pending>),
-    Read(OpenedMail),
+    Read(Box<OpenedMail>),
 }
 
 fn show_phase(reader: &ReaderRef, phase: &str) {
@@ -164,7 +165,9 @@ fn run(
                     ..Default::default()
                 });
             }
-            Ok(Answer::Read(view)) => ui.set_encrypted(display(&view)),
+            Ok(Answer::Read(view)) => {
+                ui.set_encrypted(display(&view, &reader.ui().get_selected_address()))
+            }
             Err("") => hide(&reader),
             Err(reason) => show_phase(&reader, reason),
         }
@@ -210,6 +213,8 @@ fn choice(certificate: &PersonalCertificate) -> SmimeChoice {
     };
     SmimeChoice {
         address: certificate.address.as_str().into(),
+        issuer: certificate.issuer.as_str().into(),
+        serial: certificate.serial.as_str().into(),
         fingerprint: certificate.fingerprint.as_str().into(),
         label: certificate
             .fingerprint
@@ -225,20 +230,30 @@ fn choice(certificate: &PersonalCertificate) -> SmimeChoice {
     }
 }
 
-fn display(view: &OpenedMail) -> SmimeReader {
+fn display(view: &OpenedMail, shown: &str) -> SmimeReader {
     SmimeReader {
         phase: "read".into(),
         text: view.text.as_str().into(),
         partial: view.partial,
         attachments: view.attachments.join("\n").into(),
         signed: view.signature.is_some(),
-        certificate_status: view
+        confirmed: view.confirms(shown),
+        unconfirmed: view.unconfirmed,
+        signer: view
             .signature
-            .map(smime::certificate_status)
+            .as_ref()
+            .map(|s| smime::describe(s, chrono::Utc::now().timestamp()))
             .unwrap_or_default(),
-        signed_from: view.signed_from.as_str().into(),
-        signed_to: view.signed_to.as_str().into(),
-        signed_cc: view.signed_cc.as_str().into(),
+        subject: view.subject.as_str().into(),
+        date: view.date.as_str().into(),
+        outer_from: view.outer_from.as_str().into(),
+        inner_from: view.from.as_str().into(),
+        from_differs: view.from_differs,
+        from_listed: view.from_listed,
+        inner_to: view.to.as_str().into(),
+        inner_cc: view.cc.as_str().into(),
+        omitted: view.omitted as i32,
+        incomplete: view.incomplete,
         ..Default::default()
     }
 }

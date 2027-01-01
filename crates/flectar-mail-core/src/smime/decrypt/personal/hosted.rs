@@ -95,15 +95,22 @@ async fn installed_certificates() {
     fs::write(&original, &raw).unwrap();
     for selected in [&old, &renewal] {
         let request = core.prepare_smime_decryption(row).await.unwrap();
-        assert_eq!(request.certificates().len(), 2);
+        let [first, second] = request.certificates() else {
+            panic!("expected both certificates")
+        };
+        assert_eq!(first.fingerprint, renewal);
+        assert_eq!(second.fingerprint, old);
+        assert!(first.not_after > second.not_after);
+        assert!(!first.issuer.is_empty() && !first.serial.is_empty());
+        assert_ne!(first.serial, second.serial);
         assert!(request.open(selected).await.unwrap().mime() == expected);
     }
     assert!(core.message_original(row).await.unwrap() == raw);
     println!("Opened the original with both the archived, expired certificate and its renewal");
 
     // A provider failure and a bad content tag have the same outcome.
-    let encoded = envelope::ciphertext(&raw).unwrap();
-    let message = parse(&encoded).unwrap();
+    let (_, encoded) = envelope::ciphertext(&raw).unwrap();
+    let message = parse(&raw).unwrap();
     let cert = fs::read(dir.join("old.der")).unwrap();
     let wrapped = select(message.recipients.value(), &cert).unwrap();
     for field in [message.tag.as_ref(), wrapped.as_bytes()] {

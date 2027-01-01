@@ -6963,6 +6963,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .map(AccountRemovalUpdate::removed_accounts)
                 .unwrap_or_default();
             for account_id in removed_account_ids {
+                message_source::account_removed(&app, &ui_task_state, account_id);
                 // Tabs look up the account's mailboxes before they are dropped.
                 app.global::<TabsUi>()
                     .invoke_account_removed(account_id.to_string().into());

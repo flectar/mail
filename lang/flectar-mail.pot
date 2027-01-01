@@ -236,6 +236,7 @@ msgstr ""
 #: ui/components/account-status.slint
 #: ui/components/composer-actions.slint
 #: ui/components/email-composer.slint
+#: ui/components/encrypted-message.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/folder-refusals.slint
 #: ui/translation.slint
@@ -8517,7 +8518,9 @@ msgid ""
 msgstr ""
 
 #: ui/components/encrypted-message.slint
-msgid "The certificate or its key isn't available. It may need a card or a PIN."
+msgid ""
+"The key isn't available. If it's on a card, insert it and try again. Keys "
+"that ask for a PIN can't be used yet."
 msgstr ""
 
 #: ui/components/encrypted-message.slint
@@ -8525,12 +8528,7 @@ msgid "This message is too large or complex to open."
 msgstr ""
 
 #: ui/components/encrypted-message.slint
-msgid ""
-"This message uses an older form of encryption that Flectar Mail can't open."
-msgstr ""
-
-#: ui/components/encrypted-message.slint
-msgid "Flectar Mail can't open this message with S/MIME."
+msgid "Flectar Mail can't open this kind of encryption yet."
 msgstr ""
 
 #: ui/components/encrypted-message.slint
@@ -8538,20 +8536,11 @@ msgid "There's another encrypted message inside. Flectar Mail can't open it."
 msgstr ""
 
 #: ui/components/encrypted-message.slint
-msgid ""
-"The signature inside the message doesn't match. The contents aren't shown."
-msgstr ""
-
-#: ui/components/encrypted-message.slint
-msgid "Flectar Mail couldn't check or display the contents of this message."
-msgstr ""
-
-#: ui/components/encrypted-message.slint
 msgid "Opening the message took too long. Try again."
 msgstr ""
 
 #: ui/components/encrypted-message.slint
-msgid "Flectar Mail couldn't open this message or check its contents."
+msgid "Flectar Mail couldn't open this message."
 msgstr ""
 
 #: ui/components/encrypted-message.slint
@@ -8569,7 +8558,7 @@ msgid "Show email"
 msgstr ""
 
 #: ui/components/encrypted-message.slint
-msgid "The sender hasn't been confirmed."
+msgid "The From addresses inside and outside this message differ."
 msgstr ""
 
 #. The first {} is the start date and the second is the end date.
@@ -8584,6 +8573,14 @@ msgid "The certificate has expired."
 msgstr ""
 
 #: ui/components/encrypted-message.slint
+msgid "Issuer: {}"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "Serial number: {}"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
 #: ui/message-source.slint
 msgid "Certificate fingerprint (SHA-256)"
 msgstr ""
@@ -8593,23 +8590,58 @@ msgstr ""
 msgid "Open message"
 msgstr ""
 
-#. The signed part is the content covered by the signature.
 #: ui/components/encrypted-message.slint
 #: ui/message-source.slint
-msgid "The signed part matches its signature."
-msgstr ""
-
-#. The following fields belong to the signed contents only.
-#: ui/components/encrypted-message.slint
-msgid "Signed From: {}"
+msgid "Anyone can make a certificate with any address in it."
 msgstr ""
 
 #: ui/components/encrypted-message.slint
-msgid "Signed To: {}"
+msgid "The certificate lists the From address in the signed part."
 msgstr ""
 
 #: ui/components/encrypted-message.slint
-msgid "Signed Cc: {}"
+msgid "The From address in the signed part couldn't be confirmed."
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "Hide certificate details"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "Show certificate details"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "From outside the message: {}"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "From in the signed part: {}"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "From in the encrypted message: {}"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "To: {}"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+#: ui/dialogs/import-dialog.slint
+msgid "Cc: {}"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "Some addresses couldn't be displayed."
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "{} more addresses"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "Date: {}"
 msgstr ""
 
 #: ui/components/encrypted-message.slint
@@ -12234,10 +12266,6 @@ msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "Copies when sending from {}"
-msgstr ""
-
-#: ui/dialogs/import-dialog.slint
-msgid "Cc: {}"
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
@@ -17085,6 +17113,22 @@ msgid "Certificate trust and revocation not checked."
 msgstr ""
 
 #: ui/message-source.slint
+msgid "The signature couldn't be confirmed, so the sender isn't confirmed."
+msgstr ""
+
+#: ui/message-source.slint
+msgid "This message isn't signed, so the sender isn't confirmed."
+msgstr ""
+
+#: ui/message-source.slint
+msgid "Signed by {}."
+msgstr ""
+
+#: ui/message-source.slint
+msgid "The signature doesn't match the sender shown above."
+msgstr ""
+
+#: ui/message-source.slint
 msgid ""
 "A part inside this message may be signed. Flectar Mail can't check that part "
 "yet."
@@ -17108,6 +17152,11 @@ msgid ""
 "servers change messages on the way."
 msgstr ""
 
+#. The signed part is the content covered by the signature.
+#: ui/message-source.slint
+msgid "The signed part matches its signature."
+msgstr ""
+
 #: ui/message-source.slint
 msgid "The certificate has expired since."
 msgstr ""
@@ -17123,10 +17172,6 @@ msgstr ""
 
 #: ui/message-source.slint
 msgid "This time is outside the certificate's validity period."
-msgstr ""
-
-#: ui/message-source.slint
-msgid "Anyone can make a certificate with any address in it."
 msgstr ""
 
 #. {} is one or more email addresses, separated by commas.

@@ -1553,16 +1553,20 @@ to 32 MiB. Mobile builds don't offer S/MIME or OpenPGP.
 Choose **Open encrypted S/MIME message** in the message's menu.
 Flectar Mail gets the original if needed and lists matching personal
 certificates on this computer. The certificate must list an address on
-the receiving account. Check the address, dates and fingerprint, then
-choose **Open message**. An expired certificate may still open older mail.
+the receiving account. Check the address, dates, issuer and serial number
+or compare the SHA-256 fingerprint, then choose **Open message**. An
+expired certificate may still open older mail.
 
 **Opening a message doesn't confirm who sent it.** If the contents are
-signed, the reader checks the signature separately and shows the addresses
-inside the signed part. The addresses above the message stay as received.
+signed, the reader checks the signature separately. It compares the
+certificate with the sender shown above the message and any signed From
+address. The subject, addresses and date inside the message appear
+separately. You can still read the text if the signature can't be confirmed.
 
-The reader shows plain text and attachment names. Choose **Show email**
-to leave this view. The opened text stays out of replies, forwards and
-drafts. Saving the original still saves the encrypted message.
+The reader shows plain text and attachment names. The opened text can't
+be copied and stays out of replies, forwards and drafts. Choose **Show
+email** to leave this view. Saving the original still saves the encrypted
+message.
 
 This works with AES-GCM messages up to 32 MiB and a Windows CNG key
 that can use RSA-OAEP with SHA-256 without a prompt. Older encryption

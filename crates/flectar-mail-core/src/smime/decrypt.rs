@@ -101,20 +101,23 @@ pub trait DecryptionIdentity {
 
 /// Sensitive data for the requesting view only. Deliberately no Debug,
 /// Clone or serialization. The owned buffer is wiped on drop.
-pub struct Decrypted(Zeroizing<Vec<u8>>);
+pub struct Decrypted {
+    bytes: Zeroizing<Vec<u8>>,
+    pub(super) outer: mail_parser::Message<'static>,
+}
 
 impl Decrypted {
     /// The complete inner MIME entity. Neither the sender nor the outer
     /// headers are authenticated by the content encryption.
     pub fn mime(&self) -> &[u8] {
-        &self.0
+        &self.bytes
     }
 }
 
 /// Open an original message on a blocking worker, only on explicit request.
 /// Check every public parameter before asking for access to the private key.
 pub fn decrypt(raw: &[u8], identity: &dyn DecryptionIdentity) -> Result<Decrypted> {
-    let message = parse(&envelope::ciphertext(raw)?)?;
+    let message = parse(raw)?;
     let wrapped = select(message.recipients.value(), identity.certificate_der())?;
     open(message, &wrapped, identity)
 }
@@ -149,10 +152,14 @@ fn open(
             0..,
         )
         .map_err(|_| DecryptionError::Failed)?;
-    Ok(Decrypted(bytes))
+    Ok(Decrypted {
+        bytes,
+        outer: message.headers,
+    })
 }
 
 struct Message {
+    headers: mail_parser::Message<'static>,
     recipients: Any,
     algorithm: &'static aead::Algorithm,
     nonce: aead::Nonce,
@@ -162,8 +169,9 @@ struct Message {
 
 // RFC 5652 §2. Keep the streamed containers in BER and the original entries
 // of the recipient SET intact. Never sort or deduplicate possible matches.
-fn parse(encoded: &[u8]) -> Result<Message> {
-    let mut outer = SliceReader::new_with_encoding_rules(encoded, EncodingRules::Ber)?;
+fn parse(raw: &[u8]) -> Result<Message> {
+    let (headers, encoded) = envelope::ciphertext(raw)?;
+    let mut outer = SliceReader::new_with_encoding_rules(&encoded, EncodingRules::Ber)?;
     let content = outer.sequence(|r| -> Result<_> {
         match ObjectIdentifier::decode(r)? {
             ID_CT_AUTH_ENVELOPED_DATA => (),
@@ -207,6 +215,7 @@ fn parse(encoded: &[u8]) -> Result<Message> {
         return Err(DecryptionError::Unsupported);
     }
     Ok(Message {
+        headers: headers.into_owned(),
         recipients,
         algorithm,
         nonce,

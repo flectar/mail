@@ -232,6 +232,8 @@ async fn two_matching_certificates_are_distinct_choices_even_after_renewal() {
     let choices = request.certificates();
     assert_eq!(choices.len(), 2);
     assert_ne!(choices[0].fingerprint, choices[1].fingerprint);
+    assert!(choices[0].not_after >= choices[1].not_after);
+    assert!(!choices[0].issuer.is_empty() && !choices[0].serial.is_empty());
     let fingerprint = format!("{:X}", Sha256::digest(&old));
     let (_, selected) = request.select(&fingerprint).await.unwrap();
     assert_eq!(selected.der, old);

@@ -232,11 +232,21 @@ source view or leaving the message cancels the wait and drops the choice.
 address before using the key and again after preparing the view. A stale
 result is discarded. The view uses the same bounded plain text and file
 names as the signature reader. It stops at another encrypted layer. A
-failed inner signature check withholds the preview. The signed From, To
-and Cc values are shown separately when present. They never replace the
-outer fields or confirm the sender. Inside encryption the reader omits
-[compatibility copies of protected headers](https://www.rfc-editor.org/rfc/rfc9788.html#section-4.5.3)
-only in text parts marked with `hp-legacy-display=1`.
+[signature that can't be confirmed](https://www.rfc-editor.org/rfc/rfc9787.html#section-6.4)
+leaves authenticated content readable with a warning. A signed attachment
+makes no claim about the containing message.
+
+The [sender comparison](https://www.rfc-editor.org/rfc/rfc8550.html#section-3)
+requires a trusted issuer, a signature bound to the certificate, a single
+original From listed on it, and agreement with the displayed address and
+any inner From and Sender addresses. Revocation is reported separately.
+The original headers stay in place. The reader shows the subject, From,
+To, Cc and date inside the message even without a signature. It
+[warns about a different From](https://www.rfc-editor.org/rfc/rfc9788.html#section-4.4.2).
+Up to 20 addresses appear with a count of the rest and a warning about
+unreadable addresses. It omits [compatibility copies](https://www.rfc-editor.org/rfc/rfc9788.html#section-4.5.3)
+only in parts marked with `hp-legacy-display=1`. A plain part without a
+blank separator stays intact.
 
 The opened text has its own view with no links, clipboard actions or raw
 MIME. It never enters the ordinary message model or the original's save

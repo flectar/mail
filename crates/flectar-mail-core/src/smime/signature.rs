@@ -23,7 +23,7 @@ pub(super) struct Checked {
     pub signing_time: Option<i64>,
 }
 
-pub(super) fn check(encoded: &[u8], detached: Option<Vec<u8>>) -> Result<Checked> {
+fn signed_data(encoded: &[u8]) -> Result<ContentInfo> {
     let outer = ContentInfo::from_ber(encoded)?;
     match outer.content_type {
         ID_SIGNED_DATA => (),
@@ -31,14 +31,11 @@ pub(super) fn check(encoded: &[u8], detached: Option<Vec<u8>>) -> Result<Checked
         _ => return Err(Failure::Unsupported),
     }
     outer.content.tag().assert_eq(Tag::Sequence)?;
-    let mut fields =
-        SliceReader::new_with_encoding_rules(outer.content.value(), EncodingRules::Ber)?;
-    CmsVersion::decode(&mut fields)?;
-    let algorithms = field(&mut fields, Tag::Set, 128)?;
-    if algorithms.value().is_empty() {
-        return Err(Failure::NoSignature);
-    }
-    let signed = fields.sequence(|r| -> Result<_> {
+    Ok(outer)
+}
+
+fn entity(fields: &mut SliceReader<'_>, detached: Option<Vec<u8>>) -> Result<Vec<u8>> {
+    fields.sequence(|r| -> Result<_> {
         if ObjectIdentifier::decode(r)? != ID_DATA {
             return Err(Failure::Unsupported);
         }
@@ -49,7 +46,30 @@ pub(super) fn check(encoded: &[u8], detached: Option<Vec<u8>>) -> Result<Checked
             // Never let an opaque signature vouch for a detached part.
             _ => Err(Failure::Malformed),
         }
-    })?;
+    })
+}
+
+// Only for display inside an already authenticated envelope. Recover the
+// very same id-data bytes, without making any claim about their signer.
+pub(super) fn attached(encoded: &[u8]) -> Result<Vec<u8>> {
+    let outer = signed_data(encoded)?;
+    let mut fields =
+        SliceReader::new_with_encoding_rules(outer.content.value(), EncodingRules::Ber)?;
+    CmsVersion::decode(&mut fields)?;
+    field(&mut fields, Tag::Set, 128)?;
+    entity(&mut fields, None)
+}
+
+pub(super) fn check(encoded: &[u8], detached: Option<Vec<u8>>) -> Result<Checked> {
+    let outer = signed_data(encoded)?;
+    let mut fields =
+        SliceReader::new_with_encoding_rules(outer.content.value(), EncodingRules::Ber)?;
+    CmsVersion::decode(&mut fields)?;
+    let algorithms = field(&mut fields, Tag::Set, 128)?;
+    if algorithms.value().is_empty() {
+        return Err(Failure::NoSignature);
+    }
+    let signed = entity(&mut fields, detached)?;
     if Tag::peek(&fields)? != TagNumber(0).context_specific(true) {
         return Err(Failure::MissingCertificate);
     }

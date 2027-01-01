@@ -5,8 +5,8 @@ use super::{
         AccountMismatch, Changed, Limit, NotRecipient, OriginalUnavailable, Unavailable,
         Unsupported,
     },
-    KeyError, Message, OctetString, Result, decode_recipients, encryption_certificate, envelope,
-    parse, recipient_key, signer,
+    KeyError, Message, OctetString, Result, decode_recipients, encryption_certificate, parse,
+    recipient_key, signer,
 };
 use crate::db::{Db, repo::sender_identities};
 use sha2::{Digest, Sha256};
@@ -43,6 +43,8 @@ fn windows_key_result(status: i32, written: u32) -> std::result::Result<usize, K
 pub struct PersonalCertificate {
     pub address: String,
     pub fingerprint: String,
+    pub issuer: String,
+    pub serial: String,
     pub not_before: i64,
     pub not_after: i64,
     der: Vec<u8>,
@@ -148,7 +150,7 @@ fn prepare(
     raw: &[u8],
     visit: impl FnOnce(&mut dyn FnMut(&[u8], Provider) -> Result<()>) -> Result<()>,
 ) -> Result<DecryptionRequest> {
-    let message = parse(&envelope::ciphertext(raw)?)?;
+    let message = parse(raw)?;
     let recipients = decode_recipients(message.recipients.value())?;
     if recipients.is_empty() {
         return Err(NotRecipient);
@@ -193,10 +195,16 @@ fn prepare(
         if choices.len() == 64 {
             return Err(Limit);
         }
-        let validity = cert.tbs_certificate().validity();
+        let tbs = cert.tbs_certificate();
+        let validity = tbs.validity();
         choices.push(PersonalCertificate {
             address,
             fingerprint,
+            issuer: crate::mime::without_bidi_controls(&tbs.issuer().to_string())
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect(),
+            serial: tbs.serial_number().to_string(),
             not_before: validity.not_before.to_unix_duration().as_secs() as i64,
             not_after: validity.not_after.to_unix_duration().as_secs() as i64,
             der: der.to_vec(),
@@ -207,7 +215,11 @@ fn prepare(
     if choices.is_empty() {
         return Err(missing);
     }
-    choices.sort_unstable_by(|a, b| a.fingerprint.cmp(&b.fingerprint));
+    choices.sort_unstable_by(|a, b| {
+        b.not_after
+            .cmp(&a.not_after)
+            .then_with(|| a.fingerprint.cmp(&b.fingerprint))
+    });
     Ok(DecryptionRequest {
         db,
         owner: account.owner,

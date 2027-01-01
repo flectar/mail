@@ -162,7 +162,11 @@ impl Preview {
             let legacy = encrypted && legacy_display(part);
             match &part.body {
                 PartType::Text(text) => {
-                    let text = if legacy { after_headers(text)? } else { text };
+                    let text = if legacy {
+                        after_headers(text).unwrap_or(text)
+                    } else {
+                        text
+                    };
                     let end = text.floor_char_boundary(PREVIEW_BYTES - self.text.len());
                     let format = mime::flowed::Format::of(part.content_type());
                     self.append(&format.read(&text[..end]));

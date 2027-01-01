@@ -24,7 +24,7 @@ fn encrypted(hint: &str) -> bool {
 
 // The parameter is only a hint. The CMS content type decides whether
 // this is authenticated encryption, even when smime-type is absent.
-pub(super) fn ciphertext(raw: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn ciphertext(raw: &[u8]) -> Result<(Message<'_>, Vec<u8>)> {
     if raw.len() > MAX_MESSAGE {
         return Err(Failure::Limit);
     }
@@ -33,7 +33,8 @@ pub(super) fn ciphertext(raw: &[u8]) -> Result<Vec<u8>> {
     if !pkcs7_mime(kind) || parameter(kind, "smime-type")?.is_some_and(|t| !encrypted(t)) {
         return Err(Failure::Unsupported);
     }
-    payload(&outer, body)
+    let encoded = payload(&outer, body)?;
+    Ok((outer, encoded))
 }
 
 pub(super) fn read(raw: &[u8]) -> Result<Envelope<'_>> {

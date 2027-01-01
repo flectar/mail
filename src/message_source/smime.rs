@@ -43,7 +43,7 @@ pub(super) fn show(ui: &MessageSource<'_>, checked: Result<Box<Signature>, Failu
     let report = match checked {
         Ok(mut signature) => {
             let preview = signature.preview.take();
-            let mut report = describe(*signature, chrono::Utc::now().timestamp());
+            let mut report = describe(&signature, chrono::Utc::now().timestamp());
             if let Some(preview) = preview {
                 ui.set_text(preview.text.into());
                 ui.set_partial(preview.partial);
@@ -91,7 +91,7 @@ pub(super) fn certificate_status(status: CertificateStatus) -> SharedString {
     .into()
 }
 
-fn describe(signature: Signature, now: i64) -> SmimeReport {
+pub(super) fn describe(signature: &Signature, now: i64) -> SmimeReport {
     let formats = date_format::current();
     let local = |seconds| {
         chrono::DateTime::from_timestamp(seconds, 0).map(|d| d.with_timezone(&chrono::Local))
@@ -104,13 +104,13 @@ fn describe(signature: Signature, now: i64) -> SmimeReport {
     let (raw, raw_partial) = shown_text(&signature.signed);
     let from_unsupported = signature.from == Address::Unsupported;
     let sender_unsupported = signature.sender == Address::Unsupported;
-    let address = |field| match field {
-        Address::Single { email, listed } => (SharedString::from(email), listed),
+    let address = |field: &Address| match field {
+        Address::Single { email, listed } => (SharedString::from(email.as_str()), *listed),
         _ => Default::default(),
     };
     let has_sender = signature.sender != Address::Missing;
-    let (from_address, from_listed) = address(signature.from);
-    let (sender_address, sender_listed) = address(signature.sender);
+    let (from_address, from_listed) = address(&signature.from);
+    let (sender_address, sender_listed) = address(&signature.sender);
     let validity = signature.not_before..=signature.not_after;
     SmimeReport {
         result: "match".into(),
@@ -397,7 +397,7 @@ mod tests {
     fn expiry_today_is_separate_from_the_date_claimed_by_the_signer() {
         let report = |signing_time| {
             describe(
-                Signature {
+                &Signature {
                     certificate_status: CertificateStatus::NotChecked,
                     from: Address::Missing,
                     sender: Address::Missing,

@@ -21,6 +21,13 @@ export component EncryptedMessage inherits FocusScope {
     callback focused(bool);
     callback choose(string);
     callback close();
+    callback retry();
+    private property <bool> show-certificate;
+    private property <bool> retryable: root.phase == "changed" || root.phase == "original"
+        || root.phase == "timeout" || root.phase == "busy" || root.phase == "unavailable";
+    accessible-role: groupbox;
+    accessible-live-region: polite;
+    accessible-label: title.text + ". " + (root.phase == "read" ? warning.text : root.notice());
     private property <string> phase: root.mail.phase;
     // A user can also try this command on an ordinary message.
     private property <bool> envelope: root.phase == "read" || root.phase == "choose" || root.phase == "opening";
@@ -29,6 +36,7 @@ export component EncryptedMessage inherits FocusScope {
     changed has-focus => { root.focused(self.has-focus); }
     init => { root.focus(); }
     changed phase => {
+        root.show-certificate = false;
         scroll.content-y = 0px;
         root.focus();
     }
@@ -59,15 +67,12 @@ export component EncryptedMessage inherits FocusScope {
             : root.phase == "missing" ? @tr("No usable personal certificate for this message was found on this device.")
             : root.phase == "address" ? @tr("A certificate matches this message, but it doesn't list an address on this account.")
             : root.phase == "busy" ? @tr("Windows is still using a key. Wait for it to finish. If it doesn't finish, restart Flectar Mail.")
-            : root.phase == "unavailable" ? @tr("The certificate or its key isn't available. It may need a card or a PIN.")
+            : root.phase == "unavailable" ? @tr("The key isn't available. If it's on a card, insert it and try again. Keys that ask for a PIN can't be used yet.")
             : root.phase == "limit" ? @tr("This message is too large or complex to open.")
-            : root.phase == "legacy" ? @tr("This message uses an older form of encryption that Flectar Mail can't open.")
-            : root.phase == "unsupported" ? @tr("Flectar Mail can't open this message with S/MIME.")
+            : root.phase == "unsupported" ? @tr("Flectar Mail can't open this kind of encryption yet.")
             : root.phase == "nested" ? @tr("There's another encrypted message inside. Flectar Mail can't open it.")
-            : root.phase == "mismatch" ? @tr("The signature inside the message doesn't match. The contents aren't shown.")
-            : root.phase == "preview" ? @tr("Flectar Mail couldn't check or display the contents of this message.")
             : root.phase == "timeout" ? @tr("Opening the message took too long. Try again.")
-            : @tr("Flectar Mail couldn't open this message or check its contents.");
+            : @tr("Flectar Mail couldn't open this message.");
     }
 
     header := HorizontalLayout {
@@ -82,7 +87,7 @@ export component EncryptedMessage inherits FocusScope {
             image-fit: contain;
             colorize: AppTheme.secondary;
         }
-        Text {
+        title := Text {
             wrap: word-wrap;
             min-width: 0px;
             vertical-alignment: center;
@@ -105,7 +110,8 @@ export component EncryptedMessage inherits FocusScope {
         y: header.y + header.height + 8px;
         width: parent.width - 2 * root.inset;
         height: root.phase == "read" ? self.preferred-height : 0px;
-        text: root.phase == "read" ? @tr("The sender hasn't been confirmed.") : "";
+        text: MessageSource.opened-status(root.mail)
+            + (root.mail.from-differs ? "\n" + @tr("The From addresses inside and outside this message differ.") : "");
         color: AppTheme.heading;
         font-size: TypeScale.body;
         font-weight: 600;
@@ -129,6 +135,13 @@ export component EncryptedMessage inherits FocusScope {
                 text: root.notice();
                 color: AppTheme.heading;
             }
+            if root.retryable : HorizontalLayout {
+                Button {
+                    text: @tr("Try again");
+                    clicked => { root.retry(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
             for item in root.mail.choices : Rectangle {
                 height: details.preferred-height;
                 border-width: 1px;
@@ -149,6 +162,8 @@ export component EncryptedMessage inherits FocusScope {
                         color: AppTheme.secondary;
                         font-size: TypeScale.secondary;
                     }
+                    issuer := Line { text: @tr("Issuer: {}", item.issuer); font-size: TypeScale.secondary; }
+                    serial := Line { text: @tr("Serial number: {}", item.serial); font-size: TypeScale.secondary; }
                     Line {
                         text: @tr("Certificate fingerprint (SHA-256)");
                         color: AppTheme.secondary;
@@ -159,7 +174,7 @@ export component EncryptedMessage inherits FocusScope {
                         padding-top: 6px;
                         Button {
                             text: @tr("Open message");
-                            accessible-description: item.address + ". " + dates.text + ". " + item.label;
+                            accessible-description: item.address + ". " + dates.text + ". " + issuer.text + ". " + serial.text + ". " + item.label;
                             horizontal-stretch: 0;
                             primary: true;
                             clicked => { root.choose(item.fingerprint); }
@@ -171,24 +186,70 @@ export component EncryptedMessage inherits FocusScope {
 
             if root.mail.signed : VerticalLayout {
                 spacing: 6px;
-                Line {
-                    text: @tr("The signed part matches its signature.") + " "
-                        + MessageSource.certificate-details(root.mail.certificate-status);
+                if root.mail.signer.certificate-status != "accepted" && root.mail.signer.certificate-status != "unknown" : Line {
+                    text: @tr("Anyone can make a certificate with any address in it.");
                 }
-                // The following fields belong to the signed contents only.
-                if root.mail.signed-from != "" : Line { text: @tr("Signed From: {}", root.mail.signed-from); }
-                if root.mail.signed-to != "" : Line { text: @tr("Signed To: {}", root.mail.signed-to); }
-                if root.mail.signed-cc != "" : Line { text: @tr("Signed Cc: {}", root.mail.signed-cc); }
+                if !root.mail.confirmed || root.show-certificate || root.mail.signer.international-address
+                    || root.mail.signer.addresses != root.mail.signer.from-address : Line {
+                    text: MessageSource.address-details(root.mail.signer);
+                }
+                if root.mail.inner-from != "" && (!root.mail.confirmed || root.show-certificate) : Line {
+                    text: root.mail.from-listed ? @tr("The certificate lists the From address in the signed part.")
+                        : @tr("The From address in the signed part couldn't be confirmed.");
+                }
+                HorizontalLayout {
+                    Button {
+                        text: root.show-certificate ? @tr("Hide certificate details") : @tr("Show certificate details");
+                        clicked => { root.show-certificate = !root.show-certificate; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if root.show-certificate : Line {
+                    text: MessageSource.certificate-record(root.mail.signer);
+                    font-size: TypeScale.secondary;
+                }
             }
-            if root.phase == "read" : VerticalLayout {
-                spacing: 14px;
-                Rectangle { height: 1px; background: AppTheme.border; }
-                if root.mail.partial : Line { text: @tr("Only the start of this message is shown."); color: AppTheme.secondary; }
-                Line { text: root.mail.text == "" ? @tr("This message has no text.") : root.mail.text; }
-                if root.mail.attachments != "" : VerticalLayout {
-                    spacing: 6px;
-                    Line { text: @tr("Attachments (names only)"); font-weight: 600; }
-                    Line { text: root.mail.attachments; }
+
+            // Keep protected fields separate from the outside headers. A
+            // message may supply every field here even without a signature.
+            if root.phase == "read" : Rectangle {
+                height: contents.preferred-height;
+                background: AppTheme.control-bg;
+                border-radius: LayoutMetrics.container-radius;
+                border-width: 1px;
+                border-color: AppTheme.border;
+                contents := VerticalLayout {
+                    padding: 14px;
+                    spacing: 10px;
+                    if root.mail.subject != "" : Line {
+                        text: root.mail.subject;
+                        color: AppTheme.heading;
+                        font-weight: 600;
+                        font-size: TypeScale.subtitle;
+                    }
+                    if root.mail.from-differs && root.mail.outer-from != "" : Line {
+                        text: @tr("From outside the message: {}", root.mail.outer-from);
+                    }
+                    if root.mail.inner-from != "" : Line {
+                        text: root.mail.signed ? @tr("From in the signed part: {}", root.mail.inner-from)
+                            : @tr("From in the encrypted message: {}", root.mail.inner-from);
+                    }
+                    if root.mail.inner-to != "" : Line { text: @tr("To: {}", root.mail.inner-to); }
+                    if root.mail.inner-cc != "" : Line { text: @tr("Cc: {}", root.mail.inner-cc); }
+                    if root.mail.incomplete : Line { text: @tr("Some addresses couldn't be displayed."); }
+                    if root.mail.omitted > 0 : Line { text: @tr("{} more addresses", root.mail.omitted); }
+                    if root.mail.date != "" : Line { text: @tr("Date: {}", root.mail.date); }
+                    if root.mail.subject != "" || root.mail.inner-from != "" || root.mail.inner-to != "" || root.mail.inner-cc != "" || root.mail.date != "" : Rectangle {
+                        height: 1px;
+                        background: AppTheme.border;
+                    }
+                    if root.mail.partial : Line { text: @tr("Only the start of this message is shown."); color: AppTheme.secondary; }
+                    Line { text: root.mail.text == "" ? @tr("This message has no text.") : root.mail.text; }
+                    if root.mail.attachments != "" : VerticalLayout {
+                        spacing: 6px;
+                        Line { text: @tr("Attachments (names only)"); font-weight: 600; }
+                        Line { text: root.mail.attachments; }
+                    }
                 }
             }
         }
