@@ -1112,9 +1112,16 @@ mod reminders {
             until,
         };
         let place = Place::of(c).unwrap();
-        calendars::acknowledge(&ctx.calendar_db, &place, connection, &row, &queued)
-            .await
-            .unwrap()
+        calendars::acknowledge(
+            &ctx.calendar_db,
+            &ctx.bus,
+            &place,
+            connection,
+            &row,
+            &queued,
+        )
+        .await
+        .unwrap()
     }
 
     async fn reminds(
@@ -1126,9 +1133,16 @@ mod reminders {
     ) -> bool {
         let row = event_row(ctx, id).await;
         let place = Place::of(c).unwrap();
-        calendars::remind(&ctx.calendar_db, &place, connection, &row, minutes)
-            .await
-            .unwrap()
+        calendars::remind(
+            &ctx.calendar_db,
+            &ctx.bus,
+            &place,
+            connection,
+            &row,
+            minutes,
+        )
+        .await
+        .unwrap()
     }
 
     fn alert(offset: &str) -> Value {

@@ -142,7 +142,7 @@ pub async fn sync_connection(
                     continue;
                 }
                 Ok(Said::Here(state)) => {
-                    sync_calendar(db, t, account_id, &cal, principal.as_deref(), state).await
+                    sync_calendar(db, bus, t, account_id, &cal, principal.as_deref(), state).await
                 }
                 Err(error) => Err(error),
             };
@@ -175,6 +175,7 @@ pub async fn sync_connection(
 /// server said of the calendar in this cycle, if anything.
 async fn sync_calendar(
     db: &Db,
+    bus: &EventBus,
     t: &dyn Transport,
     account_id: i64,
     calendar: &Calendar,
@@ -383,15 +384,18 @@ async fn sync_calendar(
 
     if !removed.is_empty() {
         changed_any = true;
-        db.write(move |conn| {
-            let tx = conn.transaction()?;
-            for href in &removed {
-                repo::calendar::delete_by_href(&tx, calendar_id, href)?;
-            }
-            tx.commit()?;
-            Ok(())
-        })
-        .await?;
+        let deleted = db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let mut deleted = Vec::new();
+                for href in &removed {
+                    deleted.extend(repo::calendar::delete_by_href(&tx, calendar_id, href)?);
+                }
+                tx.commit()?;
+                Ok(deleted)
+            })
+            .await?;
+        super::gone_dates::tell_deleted(bus, deleted);
     }
 
     let synced_at = now_ms();

@@ -1206,13 +1206,26 @@ pub(crate) fn spawn_core_event_listener(
                     summary,
                     kept,
                 }) => {
+                    use crate::undo::Overruling::{Kept, Restored};
                     let mut pending = pending
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     pending.overruled.push(crate::undo::Overruled {
                         event_id,
                         title: summary.unwrap_or_default(),
-                        kept,
+                        outcome: if kept { Kept } else { Restored },
+                    });
+                    pending.calendar_changed = true;
+                    true
+                }
+                Ok(CoreEvent::ChangedSeriesDeleted { event_id, summary }) => {
+                    let mut pending = pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    pending.overruled.push(crate::undo::Overruled {
+                        event_id,
+                        title: summary.unwrap_or_default(),
+                        outcome: crate::undo::Overruling::Deleted,
                     });
                     pending.calendar_changed = true;
                     true

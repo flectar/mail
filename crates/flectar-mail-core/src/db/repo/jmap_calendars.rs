@@ -21,6 +21,7 @@
 
 use super::caldav;
 use super::calendar::{self, SyncRow};
+use crate::caldav::gone_dates::{DeletedSeries, keep_deleted};
 use crate::calendar::parse_ics;
 use crate::error::{CoreError, Result};
 use crate::events::NewEventInfo;
@@ -721,8 +722,21 @@ fn apply_carried(conn: &Connection, connection: &JmapConnection) -> Result<bool>
 /// Settles the events a switch handed to the connection, once its first
 /// listing finished: those it found by their UIDs are its own now, and the
 /// others go, as the server no longer has them, but for changes made here
-/// meanwhile, which go up as new events. Whether any went.
-pub fn settle_switched(conn: &Connection, connection_id: i64) -> Result<bool> {
+/// meanwhile, which go up as new events, and changed dates of a series, which
+/// stay in copies. Whether any went, and those series.
+pub fn settle_switched(
+    conn: &Connection,
+    connection_id: i64,
+) -> Result<(bool, Vec<DeletedSeries>)> {
+    let series: Vec<i64> = conn
+        .prepare(
+            "SELECT id FROM calendar_events
+             WHERE switched_to = ?1 AND calendar_id IS NULL AND rrule IS NOT NULL
+               AND dirty = 0 AND deleted = 0",
+        )?
+        .query_map([connection_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let kept = keep_deleted(conn, &series)?;
     let gone = conn.execute(
         "DELETE FROM calendar_events
          WHERE switched_to = ?1 AND calendar_id IS NULL AND dirty = 0 AND deleted = 0",
@@ -732,7 +746,7 @@ pub fn settle_switched(conn: &Connection, connection_id: i64) -> Result<bool> {
         "UPDATE calendar_events SET switched_to = NULL WHERE switched_to = ?1",
         [connection_id],
     )?;
-    Ok(gone > 0)
+    Ok((gone > 0, kept))
 }
 
 /// Whether the account's server is noted as [`stand_by`] would leave it.
@@ -965,6 +979,8 @@ pub struct CalendarsPut {
     /// The calendars whose default alerts changed, so that the events
     /// taking them read differently.
     pub new_defaults: HashSet<String>,
+    /// The series that went with dates changed here, which are kept.
+    pub deleted: Vec<DeletedSeries>,
 }
 
 /// Stores calendars the server sent, and removes those it no longer has.
@@ -1153,6 +1169,7 @@ pub fn put_calendars(
         settle.uid(uid)?;
     }
     put.changed |= settle.settled.changed;
+    put.deleted = settle.settled.deleted;
     if !leaving_ids.is_empty() {
         for calendar_id in leaving_ids {
             caldav::forget_calendar(conn, calendar_id)?;
@@ -1458,6 +1475,8 @@ pub struct Settled {
     pub changed: bool,
     /// The events that show for the first time, when they were asked for.
     pub added: Vec<NewEventInfo>,
+    /// The deleted series of which dates changed here stay in copies.
+    pub deleted: Vec<DeletedSeries>,
 }
 
 /// Stores events the server sent and removes those it `destroyed`, then
@@ -1545,13 +1564,13 @@ pub fn prune(
 
 /// Settles the rows of the events of `calendar_id` that are in other
 /// calendars too, after the user showed or hid it here: an event shows in
-/// a calendar that shows, when it is in one. Whether a row moved.
-pub fn rehome(conn: &Connection, calendar_id: i64) -> Result<bool> {
+/// a calendar that shows, when it is in one.
+pub fn rehome(conn: &Connection, calendar_id: i64) -> Result<Settled> {
     let Some(calendar) = caldav::get_calendar(conn, calendar_id)? else {
-        return Ok(false);
+        return Ok(Settled::default());
     };
     let Some(connection) = get(conn, calendar.connection_id)? else {
-        return Ok(false);
+        return Ok(Settled::default());
     };
     let uids: HashSet<String> = stored_events(conn, connection.id)?
         .into_iter()
@@ -1564,7 +1583,7 @@ pub fn rehome(conn: &Connection, calendar_id: i64) -> Result<bool> {
     for uid in &uids {
         settle.uid(uid)?;
     }
-    Ok(settle.settled.changed)
+    Ok(settle.settled)
 }
 
 /// Marks those of `events` that are private events in someone else's
@@ -1710,12 +1729,14 @@ pub fn row_events(
 
 /// Gives the row `event_id` the server's copy of its event back over the
 /// change made here, which goes, as when the server's copy won over an
-/// edit or a deletion here.
+/// edit or a deletion here. The row's own dates changed here have to be kept
+/// or ended by then, as its text goes first. What this gives are other series
+/// of the UID that went.
 pub fn take_server_copy(
     conn: &Connection,
     connection: &JmapConnection,
     event_id: i64,
-) -> Result<()> {
+) -> Result<Vec<DeletedSeries>> {
     // Without the copy it showed, the row takes the server's anew.
     conn.execute(
         "UPDATE calendar_events
@@ -1729,8 +1750,12 @@ pub fn take_server_copy(
 
 /// Settles the events of the UID of the row `event_id` again, as when the
 /// server's copy changed: a row with no change waiting to go up takes the
-/// server's copy.
-pub fn settle_row(conn: &Connection, connection: &JmapConnection, event_id: i64) -> Result<()> {
+/// server's copy. Gives the series that went with dates changed here.
+pub fn settle_row(
+    conn: &Connection,
+    connection: &JmapConnection,
+    event_id: i64,
+) -> Result<Vec<DeletedSeries>> {
     let uid: Option<String> = conn
         .query_row(
             "SELECT ical_uid FROM calendar_events WHERE id = ?1",
@@ -1739,10 +1764,11 @@ pub fn settle_row(conn: &Connection, connection: &JmapConnection, event_id: i64)
         )
         .optional()?;
     let Some(uid) = uid else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let mut settle = Settle::new(conn, connection, HashSet::new(), HashSet::new(), false)?;
-    settle.uid(&uid)
+    settle.uid(&uid)?;
+    Ok(settle.settled.deleted)
 }
 
 /// The row `event_id` as it is now, with what the server has of its event
@@ -2046,17 +2072,23 @@ impl<'a> Settle<'a> {
         }
 
         // Rows no event shows in any more: those of events the server
-        // destroyed go as such, the others as when their calendar goes. A
-        // calendar about to go takes its own rows along.
+        // destroyed go as such, the others as when their calendar goes. Dates
+        // changed here are kept of both. A calendar about to go takes its own
+        // rows along.
         for row in free {
             if self.leaving.contains(&row.calendar_id) {
                 continue;
             }
             match &row.href {
                 Some(href) if self.gone.contains(href) => {
-                    calendar::delete_by_href(conn, row.calendar_id, href)?
+                    let deleted = calendar::delete_by_href(conn, row.calendar_id, href)?;
+                    self.settled.deleted.extend(deleted);
                 }
-                _ => calendar::forget_event(conn, row.id)?,
+                _ => {
+                    let kept = keep_deleted(conn, &[row.id])?;
+                    self.settled.deleted.extend(kept);
+                    calendar::forget_event(conn, row.id)?;
+                }
             }
             self.settled.changed = true;
         }
@@ -2742,11 +2774,11 @@ mod tests {
         assert_eq!(rows(&conn, "u1"), [shown(id, "a", "e1", "Retro")]);
         let a = local(&conn, &connection, "a");
         caldav::set_calendar_enabled(&conn, a, false).unwrap();
-        assert!(rehome(&conn, a).unwrap());
+        assert!(rehome(&conn, a).unwrap().changed);
         assert_eq!(rows(&conn, "u1"), [shown(id, "b", "e1", "Retro")]);
         caldav::set_calendar_enabled(&conn, a, true).unwrap();
-        assert!(rehome(&conn, a).unwrap());
-        assert!(!rehome(&conn, a).unwrap());
+        assert!(rehome(&conn, a).unwrap().changed);
+        assert!(!rehome(&conn, a).unwrap().changed);
         assert_eq!(rows(&conn, "u1"), [shown(id, "a", "e1", "Retro")]);
         // So does the server's order, when it changes.
         let reordered = [calendar("a", 3, true), calendar("b", 2, true)];

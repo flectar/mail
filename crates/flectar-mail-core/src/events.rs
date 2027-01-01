@@ -209,6 +209,13 @@ pub enum CoreEvent {
         summary: Option<String>,
         kept: bool,
     },
+    /// The calendar server deleted a series of which a date was changed here,
+    /// or moved it to a calendar that doesn't show here. The change stays in
+    /// a conflict copy.
+    ChangedSeriesDeleted {
+        event_id: i64,
+        summary: Option<String>,
+    },
     /// CardDAV pull or push changed the unified contact directory.
     ContactsUpdated {
         account_id: i64,
