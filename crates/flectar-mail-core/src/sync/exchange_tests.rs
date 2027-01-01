@@ -636,11 +636,12 @@ async fn a_first_sync_keeps_the_folders_that_hold_mail_and_their_mail() {
     // Mail from before the worker started is caught up on silently.
     assert!(fixture.announced().is_empty());
 
-    // With nothing changed, a pass asks for changes alone.
+    // With nothing changed, a pass asks for the folders' values and for
+    // changes alone.
     let before = mailbox.operations().len();
     let pass = fixture.pass().await;
     assert!(pass.inbox_current && !pass.more, "{pass:?}");
-    let mut expected = vec!["SyncFolderHierarchy".to_owned()];
+    let mut expected = vec!["SyncFolderHierarchy".to_owned(), "GetFolder".to_owned()];
     expected.extend(std::iter::repeat_n("SyncFolderItems".to_owned(), 7));
     assert_eq!(since(&mailbox, before), expected);
 }
