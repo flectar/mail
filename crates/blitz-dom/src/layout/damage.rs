@@ -458,6 +458,7 @@ pub(crate) fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) 
                 | DisplayInside::TableRow
                 | DisplayInside::TableCell
         ) && (old.get_position() != new.get_position()
+            || old.get_margin() != new.get_margin()
             || old.get_padding() != new.get_padding()
             || old.get_border() != new.get_border()
             || old.get_inherited_table() != new.get_inherited_table()
