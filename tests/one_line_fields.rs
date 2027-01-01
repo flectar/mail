@@ -65,6 +65,10 @@ impl Platform for Headless {
     fn clipboard_text(&self, _: Clipboard) -> Option<String> {
         Some(self.0.borrow().clone())
     }
+
+    fn set_clipboard_text(&self, text: &str, _: Clipboard) {
+        *self.0.borrow_mut() = text.into();
+    }
 }
 
 fn shown_harness() -> (FieldsHarness, Rc<RefCell<String>>) {
@@ -440,11 +444,144 @@ fn a_pasted_password_keeps_all_but_its_line_breaks() {
 }
 
 fn paste(ui: &FieldsHarness) {
-    let control = SharedString::from(Key::Control);
+    press_with(ui, &[Key::Control], "v");
+}
+
+fn press_with(ui: &FieldsHarness, modifiers: &[Key], key: impl Into<SharedString>) {
     let window = ui.window();
-    window.dispatch_event(WindowEvent::KeyPressed {
-        text: control.clone(),
-    });
-    press(ui, "v");
-    window.dispatch_event(WindowEvent::KeyReleased { text: control });
+    for modifier in modifiers {
+        window.dispatch_event(WindowEvent::KeyPressed {
+            text: (*modifier).into(),
+        });
+    }
+    press(ui, key);
+    for modifier in modifiers {
+        window.dispatch_event(WindowEvent::KeyReleased {
+            text: (*modifier).into(),
+        });
+    }
+}
+
+fn undo(ui: &FieldsHarness) {
+    press_with(ui, &[Key::Control], "z");
+}
+
+fn redo(ui: &FieldsHarness) {
+    press_with(ui, &[Key::Control, Key::Shift], "z");
+}
+
+/// Selects the letters from `start` to `end`, with the cursor at `end`.
+fn select(ui: &FieldsHarness, start: usize, end: usize) {
+    press(ui, Key::Home);
+    for _ in 0..start {
+        press(ui, Key::RightArrow);
+    }
+    for _ in start..end {
+        press_with(ui, &[Key::Shift], Key::RightArrow);
+    }
+}
+
+/// The password has this text, its cursor is at `cursor` and the selection's
+/// other end at `anchor`.
+#[track_caller]
+fn password_is(ui: &FieldsHarness, field: &ItemRc, text: &str, anchor: usize, cursor: usize) {
+    let input = field.downcast::<TextInput>().unwrap();
+    let input = input.as_pin_ref();
+    assert_eq!(ui.get_password(), text);
+    assert_eq!(
+        (
+            input.anchor_position_byte_offset(),
+            input.cursor_position_byte_offset()
+        ),
+        (anchor as i32, cursor as i32),
+        "in {text:?}"
+    );
+}
+
+/// An undone step leaves the cursor where the text changed, which a field
+/// that counts its dots up to there depends on (#2213).
+#[test]
+fn a_replaced_password_comes_back() {
+    let (ui, clipboard) = shown_harness();
+    let field = focused(&ui, "Password");
+    for (password, start, end) in [
+        ("secret", 0, 6),
+        ("secret", 2, 4),
+        ("secret", 3, 6),
+        ("ä€😀", 0, 3),
+        ("aä€😀z", 1, 4),
+        ("ä€😀ä", 2, 3),
+    ] {
+        for new in ["x", "€", "a longer one, ä"] {
+            for pasted in [false, true] {
+                let at = |letter| {
+                    let mut letters = password.char_indices().map(|(at, _)| at);
+                    letters.nth(letter).unwrap_or(password.len())
+                };
+                let (from, to) = (at(start), at(end));
+                let without = format!("{}{}", &password[..from], &password[to..]);
+                let replaced = format!("{}{new}{}", &password[..from], &password[to..]);
+                let behind = from + new.len();
+
+                ui.set_password("".into());
+                slint::platform::update_timers_and_animations();
+                type_keys(&ui, password);
+                select(&ui, start, end);
+                password_is(&ui, &field, password, from, to);
+                if pasted {
+                    *clipboard.borrow_mut() = new.into();
+                    paste(&ui);
+                } else {
+                    type_keys(&ui, new);
+                }
+                password_is(&ui, &field, &replaced, behind, behind);
+                for _ in 0..2 {
+                    undo(&ui);
+                    password_is(&ui, &field, &without, from, from);
+                    undo(&ui);
+                    password_is(&ui, &field, password, from, to);
+                    undo(&ui);
+                    password_is(&ui, &field, "", 0, 0);
+                    redo(&ui);
+                    password_is(&ui, &field, password, password.len(), password.len());
+                    redo(&ui);
+                    password_is(&ui, &field, &without, from, from);
+                    redo(&ui);
+                    password_is(&ui, &field, &replaced, behind, behind);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_password_shown_or_hidden_in_between_comes_back() {
+    let (ui, clipboard) = shown_harness();
+    let field = focused(&ui, "Password");
+    let switch = |button| {
+        labelled(&ui, button, false).accessible_action(&AccessibilityAction::Default);
+        focused(&ui, "Password");
+        slint::platform::update_timers_and_animations();
+    };
+    type_keys(&ui, "sä€ret");
+    press_with(&ui, &[Key::Control], "a");
+    type_keys(&ui, "x");
+    switch("Show password");
+    undo(&ui);
+    password_is(&ui, &field, "", 0, 0);
+    // An empty field hides the next password.
+    undo(&ui);
+    password_is(&ui, &field, "sä€ret", 0, 9);
+    switch("Show password");
+
+    // Only a password that shows can be cut.
+    select(&ui, 1, 3);
+    press_with(&ui, &[Key::Control], "x");
+    password_is(&ui, &field, "sret", 1, 1);
+    assert_eq!(*clipboard.borrow(), "ä€");
+    switch("Hide password");
+    undo(&ui);
+    password_is(&ui, &field, "sä€ret", 1, 6);
+    redo(&ui);
+    password_is(&ui, &field, "sret", 1, 1);
 }

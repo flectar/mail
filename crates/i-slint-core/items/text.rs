@@ -2852,9 +2852,9 @@ impl TextInput {
                     .concat();
                 self.set_text_internal(text.into());
 
-                self.anchor_position_byte_offset.set(last.anchor as i32);
+                self.anchor_position_byte_offset.set(last.pos as i32);
                 self.set_cursor_position(
-                    last.cursor as i32,
+                    last.pos as i32,
                     true,
                     TextChangeNotify::TriggerCallbacks,
                     window_adapter,
@@ -2898,9 +2898,10 @@ impl TextInput {
                 text.insert_str(last.pos, &last.text);
                 self.set_text_internal(text.into());
 
-                self.anchor_position_byte_offset.set(last.anchor as i32);
+                let end = last.pos + last.text.len();
+                self.anchor_position_byte_offset.set(end as i32);
                 self.set_cursor_position(
-                    last.cursor as i32,
+                    end as i32,
                     true,
                     TextChangeNotify::TriggerCallbacks,
                     window_adapter,
@@ -2913,9 +2914,9 @@ impl TextInput {
                     .concat();
                 self.set_text_internal(text.into());
 
-                self.anchor_position_byte_offset.set(last.anchor as i32);
+                self.anchor_position_byte_offset.set(last.pos as i32);
                 self.set_cursor_position(
-                    last.cursor as i32,
+                    last.pos as i32,
                     true,
                     TextChangeNotify::TriggerCallbacks,
                     window_adapter,
