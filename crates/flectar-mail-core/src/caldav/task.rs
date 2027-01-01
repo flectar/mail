@@ -21,6 +21,8 @@ use crate::db::repo;
 use crate::db::repo::caldav::ConnectionConfig;
 use crate::error::{CoreError, Result};
 use crate::events::{CoreEvent, EventBus};
+use crate::exchangecal;
+use crate::jmap::calendars as jmap;
 use crate::jmap::client::ConnectedClient;
 use crate::models::{CalendarConnectionKind, MailProtocol, Provider, now_ms};
 use crate::net::metered::Metered;
@@ -971,6 +973,107 @@ impl Lists {
     }
 }
 
+/// The server of an account's mail, which has its calendars too.
+#[derive(Clone)]
+enum Server {
+    /// Where its account is.
+    Jmap {
+        base_url: String,
+        remote: String,
+    },
+    Exchange,
+}
+
+impl Server {
+    /// `None` when it has no calendars.
+    fn of(mail: &MailSession) -> Option<Self> {
+        match mail {
+            MailSession::Jmap(client) => Some(Self::Jmap {
+                base_url: client.base_url.clone(),
+                remote: jmap::remote_account(client)?,
+            }),
+            MailSession::Exchange(_) => Some(Self::Exchange),
+        }
+    }
+}
+
+/// What a server is to tell the changes since.
+#[derive(Clone, PartialEq, Eq)]
+enum Since {
+    Jmap(jmap::States),
+    Exchange(Vec<exchangecal::AtState>),
+}
+
+/// What a server said when it was asked for changes before anything else.
+enum Answer {
+    Jmap(Result<jmap::Asked>),
+    /// The calendars as they are now, if none has news.
+    Exchange(Result<Option<Vec<exchangecal::AtState>>>),
+}
+
+/// A server asked for changes before anything else (see
+/// [`Cycle::ask_first`]).
+struct Asked {
+    connection_id: i64,
+    server: Server,
+    since: Since,
+    answer: Answer,
+}
+
+impl Asked {
+    /// Where the calendars are now, if nothing is new.
+    fn without_news(&self) -> Option<Since> {
+        match &self.answer {
+            Answer::Jmap(Ok(answer)) if answer.nothing_new() => Some(self.since.clone()),
+            Answer::Exchange(Ok(Some(calendars))) => Some(Since::Exchange(calendars.clone())),
+            _ => None,
+        }
+    }
+}
+
+/// The account's only calendar connection and what `server` is to tell the
+/// changes since, when nothing else is to do for it (see
+/// [`Cycle::ask_first`]).
+fn calm(
+    conn: &rusqlite::Connection,
+    account_id: i64,
+    server: &Server,
+) -> Result<Option<(i64, Since)>> {
+    let mut enabled = repo::caldav::account_connections(conn, account_id)?
+        .into_iter()
+        .filter(|connection| connection.enabled);
+    let (Some(connection), None) = (enabled.next(), enabled.next()) else {
+        return Ok(None);
+    };
+    if connection.last_error.is_some() {
+        return Ok(None);
+    }
+    let now = now_ms();
+    if !repo::actions::due_calendar(conn, account_id, now, 1)?.is_empty()
+        || crate::calendar_mail::due(conn, account_id)?
+        || !repo::actions::waiting_occurrences(conn, account_id)?.is_empty()
+        || !repo::calendar::dirty_rows(conn, account_id)?.is_empty()
+    {
+        return Ok(None);
+    }
+    let since = match (server, connection.kind) {
+        (Server::Jmap { base_url, remote }, CalendarConnectionKind::Jmap) => {
+            // It is asked from time to time whom it schedules for.
+            let knows_scheduling = repo::caldav::scheduling(conn, connection.id)?
+                .is_some_and(|(_, checked_at)| now - checked_at < SCHEDULING_REFRESH_MS);
+            if !knows_scheduling {
+                return Ok(None);
+            }
+            jmap::synced_to(conn, connection.id, base_url, remote)?.map(Since::Jmap)
+        }
+        (Server::Exchange, CalendarConnectionKind::Exchange) => {
+            exchangecal::all_synced(conn, connection.id)?.map(Since::Exchange)
+        }
+        _ => None,
+    };
+    Ok(since.map(|since| (connection.id, since)))
+}
+
 /// Whether the event of `action` is one of `held`, in a calendar its server
 /// doesn't find now: the action waits until the calendar is back or gone.
 fn is_held(held: &HashSet<i64>, action: &repo::actions::PendingAction) -> bool {
@@ -984,6 +1087,13 @@ impl Cycle<'_> {
     /// follow at once: a connection is back, and changes waited for it.
     async fn run(&self, lists: &mut HashMap<i64, Lists>, check: Check) -> Result<bool> {
         let account_id = self.account_id;
+        let mut asked = self.ask_first(lists).await?;
+        if let Some(asked) = &asked
+            && let Some(ends) = asked.without_news()
+            && self.rest(asked, ends).await?
+        {
+            return Ok(false);
+        }
         let enabled: Vec<ConnectionConfig> = self
             .db
             .read(move |conn| repo::caldav::account_connections(conn, account_id))
@@ -1212,7 +1322,11 @@ impl Cycle<'_> {
                     // Until the list is here, every check asks for it.
                     list.refreshed_at = None;
                 }
-                self.sync_connection(cfg, session, pushes, &self_email, refresh, &mut list.known)
+                let asked = asked
+                    .take_if(|asked| asked.connection_id == cfg.id)
+                    .map(|asked| asked.answer);
+                let known = &mut list.known;
+                self.sync_connection(cfg, session, pushes, &self_email, refresh, known, asked)
             },
         ))
         .await;
@@ -1382,6 +1496,83 @@ impl Cycle<'_> {
                 let offline = CoreError::Offline.to_string();
                 repo::actions::expedite_offline_calendar(conn, account_id, &offline, now)?;
                 Ok(!repo::actions::due_calendar(conn, account_id, now, 1)?.is_empty())
+            })
+            .await
+    }
+
+    /// Asks for changes before anything else, if nothing else is to do: the
+    /// account has one connection, whose server the mail just signed in to, it
+    /// synced last time, and nothing waits to go up. Most cycles end with that.
+    async fn ask_first(&self, lists: &mut HashMap<i64, Lists>) -> Result<Option<Asked>> {
+        let (Some(mail), 1) = (&self.mail, lists.len()) else {
+            return Ok(None);
+        };
+        let Some(server) = Server::of(mail) else {
+            return Ok(None);
+        };
+        let (account_id, at) = (self.account_id, server.clone());
+        let calm = self
+            .db
+            .read(move |conn| calm(conn, account_id, &at))
+            .await?;
+        let Some((connection_id, since)) = calm else {
+            return Ok(None);
+        };
+        let Some(list) = lists.get_mut(&connection_id) else {
+            return Ok(None);
+        };
+        // The list of an Exchange mailbox's calendars is read from time to
+        // time. A JMAP server tells of theirs with their events.
+        let list_due = matches!(server, Server::Exchange)
+            && list
+                .refreshed_at
+                .is_none_or(|at| listing::clock() - at >= COLLECTION_REFRESH_SECS * 1_000);
+        if list_due || list.more || list.wait.again_at().is_some() {
+            return Ok(None);
+        }
+        list.sent.clear();
+        let answer = match (mail, &since) {
+            (MailSession::Jmap(client), Since::Jmap(since)) => {
+                let changes = jmap::changes_since(client, since.clone());
+                Answer::Jmap(large_step(changes).await)
+            }
+            (MailSession::Exchange(client), Since::Exchange(calendars)) => {
+                let news = exchangecal::without_news(client, calendars);
+                Answer::Exchange(large_step(news).await)
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(Asked {
+            connection_id,
+            server,
+            since,
+            answer,
+        }))
+    }
+
+    /// Records a cycle that found nothing new and left the calendars at
+    /// `ends`, unless something changed here since the server was asked.
+    /// Returns whether it did.
+    async fn rest(&self, asked: &Asked, ends: Since) -> Result<bool> {
+        let (account_id, server) = (self.account_id, asked.server.clone());
+        let was = Some((asked.connection_id, asked.since.clone()));
+        self.db
+            .write_telling(move |conn| {
+                let tx = conn.transaction()?;
+                let now = calm(&tx, account_id, &server)?;
+                let Some((connection_id, _)) = now.as_ref().filter(|_| now == was) else {
+                    return Ok((false, false));
+                };
+                match ends {
+                    Since::Jmap(_) => {
+                        repo::jmap_calendars::synced(&tx, *connection_id, now_ms())?;
+                    }
+                    Since::Exchange(calendars) => exchangecal::keep_states(&tx, calendars)?,
+                }
+                gc_finished_actions(&tx, now_ms() - repo::actions::KEEP_FINISHED_MS)?;
+                tx.commit()?;
+                // Only the time of the sync is new.
+                Ok((true, false))
             })
             .await
     }
@@ -1963,6 +2154,7 @@ impl Cycle<'_> {
 
     /// One connection's pushes and pull. Also reports whether its calendar
     /// list was refreshed.
+    #[allow(clippy::too_many_arguments)]
     async fn sync_connection(
         &self,
         cfg: &ConnectionConfig,
@@ -1971,6 +2163,7 @@ impl Cycle<'_> {
         self_email: &str,
         refresh_list: bool,
         known: &mut Known,
+        asked: Option<Answer>,
     ) -> Result<(Synced, bool)> {
         match session {
             Session::Dav {
@@ -2092,12 +2285,25 @@ impl Cycle<'_> {
                 synced.changed |= recolored;
                 Ok((synced, listed))
             }
-            Session::Jmap { client } => Ok((
-                crate::jmap::calendars::sync(self.db, self.bus, client, cfg.id, pushes, self_email)
-                    .await?,
-                false,
-            )),
+            Session::Jmap { client } => {
+                let asked = match asked {
+                    Some(Answer::Jmap(asked)) => Some(asked),
+                    _ => None,
+                };
+                let synced =
+                    jmap::sync_from(self.db, self.bus, client, cfg.id, pushes, self_email, asked)
+                        .await?;
+                Ok((synced, false))
+            }
             Session::Exchange { client } => {
+                // It isn't asked again right after it said no.
+                if let Some(Answer::Exchange(Err(error))) = asked
+                    && exchangecal::stops_all(&error)
+                {
+                    let mut synced = Synced::default();
+                    exchangecal::stop(&mut synced, error);
+                    return Ok((synced, false));
+                }
                 // Exchange keeps the user's answer to a meeting apart from
                 // its guest list, which names them by any of their
                 // addresses.
@@ -3802,6 +4008,7 @@ mod tests {
                     "me@test.dev",
                     false,
                     &mut Known::default(),
+                    None,
                 )
                 .await
                 .unwrap()
@@ -3849,6 +4056,7 @@ mod tests {
                     "me@test.dev",
                     false,
                     &mut Known::default(),
+                    None,
                 )
                 .await
                 .unwrap();
@@ -4038,6 +4246,7 @@ mod tests {
                 "me@test.dev",
                 false,
                 &mut Known::default(),
+                None,
             )
             .await
             .unwrap()
@@ -4080,6 +4289,7 @@ mod tests {
                 "me@test.dev",
                 false,
                 &mut Known::default(),
+                None,
             )
             .await
             .unwrap()
@@ -4310,6 +4520,7 @@ mod tests {
                 "me@test.dev",
                 false,
                 &mut Known::default(),
+                None,
             )
             .await
             .unwrap()
