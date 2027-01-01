@@ -905,6 +905,8 @@ struct InboxState {
     query: String,
     search_filter: String,
     inbox_count: usize,
+    /// The sidebar's numbers are those the last run saved.
+    numbers_are_saved: bool,
     page: usize,
     next_cursor: Option<MailCursor>,
     /// Where the rows start when the list's earlier rows aren't loaded: a
@@ -1964,6 +1966,7 @@ impl InboxState {
             sidebar_animation: Rc::new(SidebarAnimation::default()),
             folder_filter: String::new(),
             inbox_count: 0,
+            numbers_are_saved: false,
             messages: Vec::new(),
             conversation_owner_id: None,
             conversation_messages: Vec::new(),
@@ -2098,10 +2101,60 @@ impl InboxState {
         }
     }
 
+    /// Takes the mailboxes of the store's first page, which come without their
+    /// numbers and without those across accounts. What the last run saved
+    /// stays until [`InboxState::set_mail_metadata`] has the real ones: each
+    /// number with its mailbox, and the totals if the mail view still shows
+    /// `saved_accounts`.
+    fn set_first_mailboxes(&mut self, mut mailboxes: Vec<MailboxEntry>, saved_accounts: &[i64]) {
+        let key = |row: &MailboxEntry| (row.account_id, row.folder_id, row.scope, row.is_account);
+        let saved: HashMap<_, _> = self.mailboxes.iter().map(|row| (key(row), row)).collect();
+        for row in &mut mailboxes {
+            // A later folder can get the number of one that is gone, so its
+            // name has to be the same as well.
+            if let Some(saved) = saved
+                .get(&key(row))
+                .filter(|saved| saved.label == row.label)
+            {
+                row.count = saved.count;
+                row.spam_trash_overlap = saved.spam_trash_overlap;
+            }
+        }
+        if self.shown_accounts() != saved_accounts {
+            self.inbox_count = 0;
+            self.unified_mailboxes.clear();
+        }
+        self.set_mailboxes(mailboxes);
+        self.numbers_are_saved = true;
+    }
+
+    /// Takes the saved numbers away when the real ones can't be read.
+    fn drop_saved_numbers(&mut self) {
+        if std::mem::take(&mut self.numbers_are_saved) {
+            self.inbox_count = 0;
+            for row in self.mailboxes.iter_mut().chain(&mut self.unified_mailboxes) {
+                row.count = 0;
+                row.spam_trash_overlap = 0;
+            }
+        }
+    }
+
+    /// The ids of the connected accounts the mail view shows, sorted.
+    fn shown_accounts(&self) -> Vec<i64> {
+        let mut ids: Vec<i64> = self
+            .mail_accounts()
+            .iter()
+            .map(|account| account.id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
     /// Takes the sidebar's mailboxes and badges from fresh metadata.
     /// Returns whether the end of the list says something else now.
     fn set_mail_metadata(&mut self, metadata: MailMetadata) -> bool {
         let note = self.server_only_note();
+        self.numbers_are_saved = false;
         self.set_mailboxes(metadata.mailboxes);
         self.unified_mailboxes = metadata.unified_mailboxes;
         self.sidebar_badges = metadata.sidebar_badges;
@@ -6501,6 +6554,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     {
                         let mut state = startup_state.borrow_mut();
                         state.core = Some(core.clone());
+                        let saved_accounts = state.shown_accounts();
                         // The first page already shows the saved profile's
                         // accounts; the scope and sidebar follow them too.
                         if let Some(settings) = settings.as_ref() {
@@ -6535,14 +6589,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             page.filter(|page| page.account_count > 0 || local_mail.is_some())
                         {
                             state.using_core = true;
-                            if state.scope == Scope::UNIFIED_INBOX {
-                                state.inbox_count = page.messages.len();
-                            }
                             state.messages = page.messages;
                             state.list_order = page.order;
                             state.labels = Rc::new(page.labels);
-                            state.set_mailboxes(page.mailboxes);
-                            state.unified_mailboxes = page.unified_mailboxes;
+                            state.set_first_mailboxes(page.mailboxes, &saved_accounts);
                             state.next_cursor = page.next_cursor;
                             // Preparing the first HTML body can be much more
                             // expensive than projecting the mailbox rows. Let
@@ -6664,6 +6714,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     }
                     Err(error) => {
                         tracing::warn!(%error, "mailbox totals unavailable");
+                        startup_state.borrow_mut().drop_saved_numbers();
                         refresh_list_metadata(&app, &startup_state);
                     }
                 },
