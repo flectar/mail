@@ -779,7 +779,7 @@ pub fn take_waiting_occurrences(
          WHERE kind = 'cal_occurrence' AND state = 'pending'
            AND json_extract(payload, '$.eventId') = ?1
            AND json_extract(payload, '$.occurrence') = ?2
-         ORDER BY created_at ASC, id ASC",
+         ORDER BY id",
     )?;
     let waiting = statement
         .query_map(params![event_id, occurrence], |row| {
@@ -914,7 +914,7 @@ fn occurrences_of(
     let mut statement = conn.prepare(&format!(
         "SELECT a.id, a.payload FROM pending_actions a
          WHERE json_extract(a.payload, '$.eventId') = ?1 AND ({which})
-         ORDER BY a.created_at ASC, a.id ASC"
+         ORDER BY a.id"
     ))?;
     let changes = statement
         .query_map([event_id], |row| {
@@ -978,7 +978,7 @@ pub fn waiting_occurrences(conn: &Connection, account_id: i64) -> Result<Vec<ser
         "SELECT payload FROM pending_actions
          WHERE account_id = ?1 AND kind = 'cal_occurrence'
            AND state IN ('pending', 'inflight')
-         ORDER BY created_at ASC, id ASC",
+         ORDER BY id",
     )?;
     let payloads = statement
         .query_map(params![account_id], |row| {
