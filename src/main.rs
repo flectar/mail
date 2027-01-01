@@ -10390,6 +10390,17 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         });
     });
     memory::watch_pressure(&runtime);
+    let pictures_renderer = Rc::downgrade(&email_renderer);
+    let pictures_state = Rc::downgrade(&state);
+    window_controller::on_open_pictures(move || {
+        let open = pictures_renderer
+            .upgrade()
+            .map_or(0, |renderer| renderer.borrow().decoded_picture_bytes());
+        let kept = pictures_state
+            .upgrade()
+            .map_or(0, |state| state.borrow().kept.decoded_picture_bytes());
+        open + kept
+    });
     let idle_renderer = Rc::downgrade(&email_renderer);
     let idle_state = Rc::downgrade(&state);
     let idle_runtime = runtime.clone();

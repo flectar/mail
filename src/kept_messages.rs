@@ -169,6 +169,13 @@ impl KeptMessages {
     }
 
     /// Under memory pressure keep only the tiles in view.
+    pub(crate) fn decoded_picture_bytes(&self) -> usize {
+        self.kept
+            .iter()
+            .map(|message| message.renderer.decoded_picture_bytes())
+            .sum()
+    }
+
     pub(crate) fn release_caches(&mut self, until: std::time::Instant) {
         for message in &mut self.kept {
             if message.renderer.release_caches(until) {

@@ -1306,6 +1306,9 @@ impl WinitWindowAdapter {
 
         let renderer = self.renderer();
         let outcome = renderer.render(self.window());
+        if std::env::var_os("FLECTAR_RENDER_TIMINGS").is_some() {
+            eprintln!("BACK drawn");
+        }
         // A timeout or an error ends the wait as well, so that the window can't stay invisible.
         #[cfg(target_os = "macos")]
         if !matches!(outcome, Ok(DrawOutcome::Occluded | DrawOutcome::Skipped)) {

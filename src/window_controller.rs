@@ -53,6 +53,8 @@ struct Lifecycle {
     ends_after: Cell<Option<(UnsavedForm, Ending)>>,
     /// The main window, for secondary-window lifecycle hooks.
     main_window: RefCell<Option<slint::Weak<AppWindow>>>,
+    /// Test only: the bytes of the decoded pictures in the open message.
+    open_pictures: RefCell<Option<Box<dyn Fn() -> usize>>>,
     /// When the last click on the tray icon that counted arrived.
     last_tray_click: Cell<Option<Instant>>,
 }
@@ -437,7 +439,15 @@ fn release_hidden(app: &AppWindow) {
         return;
     }
     // A menu that was open goes with the view it belongs to.
-    if app.get_view_releasable() && !crate::popup_back::popup_open(app.window()) {
+    let pictures = LIFECYCLE.with(|lifecycle| {
+        lifecycle.open_pictures.borrow().as_ref().map_or(0, |bytes| bytes())
+    });
+    let keep = back_way() == "keep" && pictures >= 2 << 20;
+    back_mark(&format!("hidden for long, keep {keep}, decoded pictures {pictures}"));
+    if !keep
+        && app.get_view_releasable()
+        && !crate::popup_back::popup_open(app.window())
+    {
         // Rows that came or went since the window hid move the list first, so
         // that the place it is left at counts them.
         instantiate(app);
@@ -512,7 +522,29 @@ pub(super) fn window_closed() {
     LIFECYCLE.with(|lifecycle| lifecycle.hidden_release.restart());
 }
 
+/// Test only: how the window comes back. Nothing is today's way, and "old" the
+/// same without the plain addresses. "first" builds the view before the window
+/// shows, "hold" does so and keeps the open message, and "keep" lets go of the
+/// caches alone when the open message holds decoded pictures of 2 MB or more.
+pub(crate) fn back_way() -> &'static str {
+    static WAY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        std::env::var("FLECTAR_BACK").unwrap_or_default()
+    });
+    &WAY
+}
+
+pub(super) fn on_open_pictures(bytes: impl Fn() -> usize + 'static) {
+    LIFECYCLE.with(|lifecycle| *lifecycle.open_pictures.borrow_mut() = Some(Box::new(bytes)));
+}
+
+fn back_mark(what: &str) {
+    if crate::renderer::render_timings_enabled() {
+        eprintln!("BACK {what}");
+    }
+}
+
 pub(super) fn show_from_tray(app: &AppWindow) {
+    back_mark("called");
     LIFECYCLE.with(|lifecycle| lifecycle.quit_after_composers.set(false));
     #[cfg(target_os = "macos")]
     macos::set_dock_icon_visible(true);
@@ -526,7 +558,16 @@ pub(super) fn show_from_tray(app: &AppWindow) {
             crate::gpu_start::showing(app);
         }
     }
-    if let Err(error) = app.show() {
+    let first = matches!(back_way(), "first" | "hold");
+    if first {
+        app.invoke_suspend_rendering(false);
+        back_mark("painting on");
+        restore_view(app);
+        back_mark("view restored");
+    }
+    let shown = app.show();
+    back_mark("shown");
+    if let Err(error) = shown {
         tracing::warn!(%error, "could not restore window");
         #[cfg(desktop)]
         crate::gpu_start::abandoned();
@@ -541,8 +582,12 @@ pub(super) fn show_from_tray(app: &AppWindow) {
     });
     restore_window_state(app, maximized, fullscreen);
     crate::composer::tell_what_came_back(app);
-    restore_view(app);
-    app.invoke_suspend_rendering(false);
+    if !first {
+        restore_view(app);
+        back_mark("view restored");
+        app.invoke_suspend_rendering(false);
+        back_mark("painting on");
+    }
     app.window().request_redraw();
     crate::whats_new::window_opened(app);
     for hook in LIFECYCLE.with(|lifecycle| lifecycle.first_show.take()) {

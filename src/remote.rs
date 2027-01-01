@@ -89,7 +89,7 @@ pub fn resource_key(id: usize, url: &str) -> (usize, u64) {
 pub(crate) fn plain_data_address(src: &str) -> Option<&str> {
     let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"+/=;,:-._".contains(&byte);
     let data = src.strip_prefix("data:")?;
-    (!data.starts_with('/') && data.bytes().all(plain)).then_some(src)
+    (crate::window_controller::back_way() != "old" && !data.starts_with('/') && data.bytes().all(plain)).then_some(src)
 }
 
 fn record(ledger: &ResourceLedger, id: usize, url: &str, state: ResourceState) {

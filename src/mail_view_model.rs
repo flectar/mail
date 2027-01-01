@@ -706,7 +706,11 @@ pub(super) fn render_current(
         OPENING.set(None);
         let mut state = state.borrow_mut();
         mail_work::stop_keeping(&state);
-        state.email_renderer.borrow_mut().clear();
+        let hold =
+            app.get_view_released() && crate::window_controller::back_way() == "hold";
+        if !hold {
+            state.email_renderer.borrow_mut().clear();
+        }
         release_unselected_bodies(&mut state.messages, None);
         // The window comes back to the message of the conversation it left.
         if app.get_view_released()

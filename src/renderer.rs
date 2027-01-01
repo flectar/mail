@@ -886,6 +886,23 @@ impl GpuEmailRenderer {
         self.forget_device_tiles();
     }
 
+    /// The memory of the message's decoded pictures.
+    pub fn decoded_picture_bytes(&self) -> usize {
+        let mut bytes = 0;
+        if let Some(email) = &self.email {
+            email.document.visit(|_, node| {
+                if let Some(image) = node
+                    .element_data()
+                    .and_then(|element| element.raster_image_data())
+                {
+                    let strips = image.strips.iter();
+                    bytes += strips.map(|strip| strip.data.data().len()).sum::<usize>();
+                }
+            });
+        }
+        bytes
+    }
+
     /// Under memory pressure: keep the document and the tiles on screen, and
     /// drop the overscan tiles, the painter with its image cache, and the paint
     /// cache. Until `until` no overscan is painted, as WebKit keeps its tiles
