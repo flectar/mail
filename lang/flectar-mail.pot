@@ -2402,6 +2402,10 @@ msgid "The server kept its default calendar."
 msgstr ""
 
 #: ui/app.slint
+msgid "the server doesn't allow it"
+msgstr ""
+
+#: ui/app.slint
 msgid "Updating download settings…"
 msgstr ""
 
@@ -11264,6 +11268,16 @@ msgstr ""
 msgid ""
 "Sync is paused for this calendar. Changes wait until you turn it back on in "
 "Settings."
+msgstr ""
+
+#: ui/dialogs/calendar-event-dialog.slint
+msgid "The calendars of {} are read-only, so new events can't be saved to them."
+msgstr ""
+
+#: ui/dialogs/calendar-event-dialog.slint
+msgid ""
+"The calendars of these accounts are read-only, so new events can't be saved "
+"to them:"
 msgstr ""
 
 #: ui/dialogs/calendar-event-dialog.slint

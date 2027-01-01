@@ -811,6 +811,8 @@ export global I18n {
         if (key == "Could not stop syncing the calendar: {}") { return @tr("Could not stop syncing the calendar: {}", argument); }
         if (key == "Could not make the calendar the default: {}") { return @tr("Could not make the calendar the default: {}", argument); }
         if (key == "The server kept its default calendar.") { return @tr("The server kept its default calendar."); }
+        // Why a change of a calendar failed, at the end of "Could not rename the calendar: {}" and its like.
+        if (key == "the server doesn't allow it") { return @tr("the server doesn't allow it"); }
         // What an account downloads ahead of time (#253).
         if (key == "Updating download settings…") { return @tr("Updating download settings…"); }
         if (key == "Download settings updated.") { return @tr("Download settings updated."); }
