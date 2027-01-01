@@ -2805,6 +2805,19 @@ fn place(message: bool) -> &'static str {
     if message { "message" } else { "list" }
 }
 
+impl Mail {
+    /// The pointer over a row, whose buttons show then.
+    fn point_at(&self, label: &str) {
+        let item = self.named(label).unwrap_or_else(|| panic!("no {label}"));
+        let place = item.map_to_window(item.geometry().center());
+        let position = slint::LogicalPosition::new(place.x, place.y);
+        self.ui
+            .window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        self.settle();
+    }
+}
+
 /// New email can open a window of its own, and the list or the message has the
 /// keys once the person is back. So the button in the folders and the round one
 /// leave them alone (#2154).
@@ -2853,6 +2866,55 @@ fn a_click_on_a_date_leaves_the_keys() {
     key(mail.ui.window(), slint::platform::Key::DownArrow);
     mail.settle();
     assert_eq!(selected.get(), 0, "the date keeps them");
+}
+
+/// The cursor can be on a row out of view, without its ring. Once a button of
+/// another row was clicked, Delete doesn't take that one, and the arrow keys go
+/// on from the row that was clicked.
+#[test]
+fn a_rows_button_leaves_no_row_to_delete_unseen() {
+    let mail = Mail::new();
+    let ui = &mail.ui;
+    ui.set_layout_mode("minimal".into());
+    ui.set_entries(ModelRc::new(VecModel::from_iter((1..=20).map(message))));
+    ui.set_reader_empty(true);
+    mail.settle();
+    for (button, done, next) in [
+        ("Star message", "star 4", "archive 4"),
+        ("Mark as unread", "mark_unread 4", "archive 4"),
+        ("Archive", "archive 4", "archive 5"),
+        ("Move to trash", "trash 4", "archive 5"),
+    ] {
+        // The message was opened, and the list shows again.
+        ui.invoke_focus_list();
+        key(ui.window(), slint::platform::Key::Home);
+        key(ui.window(), slint::platform::Key::Return);
+        mail.settle();
+        ui.set_page("list".into());
+        mail.settle();
+        assert!(!ui.get_list_ring(), "{button}");
+        mail.done();
+        let row = "Sender 4, Message 4, Keyboard test";
+        mail.point_at(row);
+        mail.click(button);
+        assert_eq!(mail.done(), [done]);
+        key(ui.window(), slint::platform::Key::Delete);
+        key(ui.window(), "a");
+        mail.settle();
+        assert_eq!(mail.done(), [""; 0], "{button}");
+        if button == "Archive" || button == "Move to trash" {
+            let rows = (1..=20).filter(|id| *id != 4).map(message);
+            ui.set_entries(ModelRc::new(VecModel::from_iter(rows)));
+            mail.settle();
+        }
+        key(ui.window(), slint::platform::Key::DownArrow);
+        mail.settle();
+        assert!(ui.get_list_ring(), "{button}");
+        key(ui.window(), "a");
+        assert_eq!(mail.done(), [next], "{button}");
+        ui.set_entries(ModelRc::new(VecModel::from_iter((1..=20).map(message))));
+        mail.settle();
+    }
 }
 
 /// A click above the message acts and leaves the keys where they were (#2154).
