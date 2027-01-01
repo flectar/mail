@@ -1,0 +1,85 @@
+import { AppTheme, ControlMetrics, LayoutMetrics, MailListMetrics, MotionSettings } from "../design-system.slint";
+import { Icons } from "../look.slint";
+import { TypeScale } from "../typography.slint";
+import { ActionTooltip, ActionTooltipSource } from "tooltip-bubble.slint";
+
+// How many messages a conversation has, on its row in the mail list. It opens
+// and closes them there, but not where it counts the unsent ones alone.
+export component ThreadCount inherits Rectangle {
+    in property <int> count;
+    in property <bool> counts-unsent;
+    in property <bool> expanded;
+    // The look fills the row with the accent.
+    in property <bool> on-accent;
+    // A finger needs more room than the number takes. The row ends this far
+    // above it.
+    in property <bool> touch;
+    in property <length> room-above;
+    // A column of a table has no room for a second sign.
+    in property <bool> plain;
+    out property <length> text-width: number.preferred-width;
+    out property <length> text-height: number.preferred-height;
+    callback toggled();
+
+    private property <color> ink: root.on-accent ? MailListMetrics.selected-ink : AppTheme.accent-text;
+
+    border-radius: LayoutMetrics.corner-base * 1.1;
+    background: root.on-accent ? MailListMetrics.selected-chip-fill : AppTheme.accent-soft;
+    accessible-role: none;
+
+    HorizontalLayout {
+        alignment: center;
+        spacing: root.counts-unsent ? 3px : 2px;
+        cross-axis-alignment: center;
+
+        if root.counts-unsent && !root.plain : Image {
+            width: 11px;
+            height: 11px;
+            source: Icons.reply;
+            colorize: root.on-accent ? root.ink : AppTheme.accent;
+            image-fit: contain;
+            accessible-role: none;
+        }
+        number := Text {
+            text: root.count;
+            color: root.ink;
+            font-size: TypeScale.caption;
+            font-weight: 700;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        if !root.counts-unsent : Image {
+            width: 11px;
+            height: 11px;
+            source: root.expanded ? Icons.chevron-down : Icons.chevron-right;
+            colorize: root.on-accent ? root.ink : AppTheme.accent;
+            image-fit: contain;
+            accessible-role: none;
+        }
+    }
+    if !root.counts-unsent : Rectangle {
+        accessible-role: button;
+        accessible-label: root.expanded ? @tr("Collapse conversation") : @tr("Expand conversation");
+        accessible-expandable: true;
+        accessible-expanded: root.expanded;
+        accessible-action-default => { root.toggled(); }
+        border-radius: root.border-radius;
+        background: hit.pressed ? root.ink.with-alpha(0.16) : hit.has-hover ? root.ink.with-alpha(0.08) : transparent;
+        animate background { duration: 120ms; easing: ease-out; enabled: MotionSettings.enabled; }
+
+        hit := TouchArea {
+            x: (parent.width - self.width) / 2;
+            y: root.touch ? max(-root.room-above, (parent.height - self.height) / 2) : 0px;
+            width: root.touch ? max(parent.width, LayoutMetrics.touch-target) : parent.width;
+            height: root.touch ? LayoutMetrics.touch-target : parent.height;
+            mouse-cursor: ControlMetrics.press-cursor;
+            clicked => { root.toggled(); }
+        }
+        ActionTooltipSource {
+            shown: hit.has-hover && !root.touch && !ActionTooltip.keyboard;
+            text: root.expanded ? @tr("Collapse conversation") : @tr("Expand conversation");
+            pointer-x: hit.mouse-x;
+            pointer-y: hit.mouse-y;
+        }
+    }
+}

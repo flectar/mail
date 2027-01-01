@@ -7,6 +7,7 @@ import { ColumnRoom, ListColumn, ListColumnsUi } from "../list-columns.slint";
 import { Icons } from "../look.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { EmailRow } from "../models.slint";
+import { ThreadCount } from "thread-count.slint";
 import { TypeScale } from "../typography.slint";
 
 // The mail list as a table (#1270): its head, and the cells of a row, which
@@ -382,8 +383,9 @@ export component MailTableRow inherits HorizontalLayout {
     in property <string> account;
     // The look fills the row with the accent.
     in property <bool> on-accent;
-    in property <bool> thread-expanded: false;
-    in property <bool> is-thread-child: false;
+    in property <bool> thread-expanded;
+    in property <bool> is-thread-child;
+    in property <bool> touch;
     callback star();
     callback toggle-thread();
 
@@ -517,48 +519,17 @@ export component MailTableRow inherits HorizontalLayout {
                 image-fit: contain;
                 accessible-role: none;
             }
-            if root.mail.message_count > 1 && !root.is-thread-child : Rectangle {
-                width: max(32px, table-thread-pill.preferred-width);
-                height: max(20px, table-thread-count.preferred-height + 2px);
-                border-radius: LayoutMetrics.corner-base * 1.1;
-                background: table-thread-hit.has-hover
-                    ? (root.on-accent ? MailListMetrics.selected-chip-fill : AppTheme.accent.with-alpha(0.22))
-                    : (root.on-accent ? MailListMetrics.selected-chip-fill : AppTheme.accent-soft);
-                accessible-role: button;
-                accessible-label: root.thread-expanded
-                    ? @tr("Collapse conversation ({} messages)", root.mail.message_count)
-                    : @tr("Expand conversation ({} messages)", root.mail.message_count);
-                accessible-expandable: true;
-                accessible-expanded: root.thread-expanded;
-                accessible-action-default => { root.toggle-thread(); }
-
-                table-thread-hit := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.toggle-thread(); }
-                }
-
-                table-thread-pill := HorizontalLayout {
-                    padding-left: 6px;
-                    padding-right: 5px;
-                    spacing: 2px;
-                    cross-axis-alignment: center;
-
-                    table-thread-count := Text {
-                        text: root.mail.message_count;
-                        color: root.on-accent ? root.ink : AppTheme.accent-text;
-                        font-size: TypeScale.caption;
-                        font-weight: 700;
-                        accessible-role: none;
-                    }
-                    Image {
-                        width: 10px;
-                        height: 10px;
-                        source: root.thread-expanded ? Icons.chevron-down : Icons.chevron-right;
-                        colorize: root.on-accent ? root.ink : AppTheme.accent-text;
-                        image-fit: contain;
-                        accessible-role: none;
-                    }
-                }
+            if root.mail.message_count > 1 && !root.is-thread-child : ThreadCount {
+                width: max(24px, self.text-width + 12px) + (root.mail.counts_unsent ? 0px : 12px);
+                height: max(20px, self.text-height + 2px);
+                count: root.mail.message_count;
+                counts-unsent: root.mail.counts_unsent;
+                expanded: root.thread-expanded;
+                on-accent: root.on-accent;
+                touch: root.touch;
+                room-above: (root.height - self.height) / 2;
+                plain: true;
+                toggled => { root.toggle-thread(); }
             }
         }
     }
