@@ -486,6 +486,20 @@ async fn hidden_browsers_run_one_at_a_time() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_check_that_waits_for_other_browsers_does_not_stand_still() {
+    let f = fixture(vec![asks("ana", "1")]);
+    let others = f.sign_ins.shared.hidden.clone().lock_owned().await;
+    let account = f.account();
+    let check = progress::watched(1, account.session(None));
+    let others = async move {
+        tokio::time::sleep(Duration::from_secs(25 * 60)).await;
+        drop(others);
+    };
+    let (session, ()) = tokio::join!(check, others);
+    session.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn no_browser_starts_without_a_network() {
     let f = fixture(vec![asks("ana", "1")]);
     lock(&f.browsers.reachable).extend([false, false, true]);

@@ -21,6 +21,7 @@ use crate::config::Paths;
 use crate::error::{CoreError, Result};
 use crate::models::AccountConfig;
 use crate::net::proxy::{self, Chosen, Owner, ProxyKind};
+use crate::sync::progress;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use installed::{FoundBrowser, Kind};
@@ -637,10 +638,15 @@ impl Account {
             let reachable = self.browsers.reachable(self.owner).await;
             reachable.then_some(alone)
         };
-        let _alone = tokio::select! {
-            ready = ready => ready.ok_or(CoreError::Offline)?,
-            () = self.stop.notified() => return Err(CoreError::NeedsReauth),
+        let ready = async {
+            tokio::select! {
+                ready = ready => ready.ok_or(CoreError::Offline),
+                () = self.stop.notified() => Err(CoreError::NeedsReauth),
+            }
         };
+        // Each of the browsers before this one has an end, and no check stands
+        // still for waiting its turn.
+        let _alone = progress::own_limits(ready).await?;
         // The user may have asked for a window meanwhile.
         if let Some(ready) = self.at_hand(rejected) {
             return ready;
