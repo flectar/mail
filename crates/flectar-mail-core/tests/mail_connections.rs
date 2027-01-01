@@ -2047,6 +2047,58 @@ async fn account_setup_tries_the_part_before_the_at_as_username() {
     );
 }
 
+/// An account that only receives mail gets its outgoing server later, in
+/// Settings. That server needs to know no more commands than for a new account.
+#[tokio::test]
+async fn an_edited_account_takes_a_server_that_knows_only_what_a_sign_in_needs() {
+    for (login, commands) in [(LoginMethod::Automatic, 3), (LoginMethod::Login, 5)] {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui_with_credentials(
+            Paths::for_tests(temp.path()),
+            Arc::new(DevelopmentFileCredentialStore::new(
+                temp.path().join("test-credentials.json"),
+            )),
+        )
+        .await
+        .unwrap();
+        let (incoming_port, imap_task) = imap_server(false, false).await;
+        let mut args = AddPasswordAccountArgs {
+            email: "user@example.com".into(),
+            display_name: None,
+            username: "bridge-user".into(),
+            password: "bridge-password".into(),
+            mail_protocol: MailProtocol::Imap,
+            jmap_url: String::new(),
+            ews_url: String::new(),
+            incoming_host: "127.0.0.1".into(),
+            incoming_port,
+            smtp_host: String::new(),
+            smtp_port: 0,
+            smtp_password: None,
+            connection: settings(ConnectionSecurity::Tls),
+        };
+        let added = core.add_account_password(args.clone()).await.unwrap();
+        imap_task.await.unwrap();
+
+        let (incoming_port, imap_task) = imap_server(false, false).await;
+        let (smtp_port, smtp_task) = smtp_offering(true, "AUTH PLAIN LOGIN").await;
+        args.incoming_port = incoming_port;
+        args.smtp_host = "127.0.0.1".into();
+        args.smtp_port = smtp_port;
+        args.connection.smtp_login = login;
+        // Left blank, as the form does for an account that has one.
+        args.password = String::new();
+        let edited = core.add_account_password(args).await.unwrap();
+        imap_task.await.unwrap();
+        assert_eq!(edited.id, added.id);
+        let config = core.list_account_configs().await.unwrap().remove(0);
+        assert_eq!(config.smtp_port, smtp_port);
+        let received = smtp_task.await.unwrap();
+        assert_eq!(received.len(), commands, "{login:?}: {received:?}");
+        assert_eq!(received.last().unwrap(), "QUIT");
+    }
+}
+
 #[tokio::test]
 async fn imap_mailbox_failure_prevents_saving_account() {
     use flectar_mail_core::{

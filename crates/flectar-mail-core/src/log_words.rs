@@ -80,6 +80,20 @@ const KINDS_AFTER_A_NAME: &[(&str, &str)] = &[
     (" asked to wait: ", "rate_limited"),
 ];
 
+/// The SMTP commands that `smtp` names before a refusal, as in "AUTH LOGIN:
+/// permanent error (502)" and "SMTP STARTTLS failed: 502".
+const SMTP_COMMANDS: &[&str] = &[
+    "EHLO",
+    "STARTTLS",
+    "AUTH PLAIN",
+    "AUTH LOGIN",
+    "AUTH XOAUTH2",
+    "AUTH",
+    "MAIL FROM",
+    "RCPT TO",
+    "DATA",
+];
+
 /// What errors and servers say that helps to tell what went wrong, compared
 /// without regard to case. None of them names anyone or anything of a user's.
 const PHRASES: &[&str] = &[
@@ -471,6 +485,7 @@ pub fn known(text: &str) -> String {
 
     let mut found = phrases(rest);
     found.extend(numbers(rest));
+    found.extend(smtp_command(rest));
     found.sort_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
     let mut reached = 0;
     let said_kind = !words.is_empty();
@@ -548,6 +563,28 @@ fn phrases(text: &str) -> Vec<Found> {
     found
 }
 
+/// The SMTP command that failed, which stands right before the kind of error
+/// or before "failed" ([`SMTP_COMMANDS`]).
+fn smtp_command(text: &str) -> Option<Found> {
+    let end = [
+        ": permanent error (",
+        ": transient error (",
+        ": response error",
+        ": network error",
+        ": internal client error",
+        " failed: ",
+    ]
+    .iter()
+    .filter_map(|after| text.find(after))
+    .min()?;
+    let command = SMTP_COMMANDS.iter().find(|command| {
+        text[..end]
+            .strip_suffix(**command)
+            .is_some_and(|before| before.ends_with([' ', '(']))
+    })?;
+    Some((end - command.len(), end, (*command).to_owned()))
+}
+
 /// The numbers that say what went wrong: a system's error, an HTTP status, an
 /// SMTP reply and its enhanced code (RFC 3463), and an error of Microsoft's
 /// sign-in. Any other number stays out.
@@ -593,7 +630,10 @@ fn numbers(text: &str) -> Vec<Found> {
                         .strip_prefix(' ')
                         .is_some_and(|after| after.starts_with(reason))
                 });
-            let is_smtp = before.ends_with("error (") && after.starts_with(')');
+            let is_smtp = before.ends_with("error (") && after.starts_with(')')
+                || ["EHLO failed: ", "STARTTLS failed: "]
+                    .iter()
+                    .any(|refused| before.ends_with(refused));
             if is_http {
                 found.push((start, at, format!("HTTP {digits}")));
             } else if is_smtp {
@@ -663,6 +703,22 @@ mod tests {
             (
                 "smtp error: smtp.example.com:465: permanent error (535): 5.7.8 Username and Password not accepted for ana@example.com",
                 "smtp, permanent error, reply 535, 5.7.8, username and password not accepted",
+            ),
+            (
+                "smtp error: smtp.example.com:465: AUTH LOGIN: permanent error (502): Unimplemented",
+                "smtp, AUTH LOGIN, permanent error, reply 502",
+            ),
+            (
+                "auth failed: smtp.example.com rejected the username ana or its password (AUTH PLAIN: permanent error (535): 5.7.8 no)",
+                "auth, AUTH PLAIN, permanent error, reply 535, 5.7.8",
+            ),
+            (
+                "smtp error: SMTP EHLO failed: 502 smtp.example.com has no EHLO",
+                "smtp, EHLO, reply 502",
+            ),
+            (
+                "smtp error: smtp.example.com:465: permanent error (554): EHLO: no",
+                "smtp, permanent error, reply 554",
             ),
             (
                 "network error: error sending request for url (https://mail.example.com/?token=s3cret): connection closed before message completed",
