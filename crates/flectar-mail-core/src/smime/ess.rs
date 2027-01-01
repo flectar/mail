@@ -38,6 +38,22 @@ struct IssuerSerial {
     serial: SerialNumber,
 }
 
+pub(super) fn identifier(cert: &Certificate) -> der::Result<Any> {
+    let tbs = cert.tbs_certificate();
+    let hash = digest::digest(&digest::SHA256, &cert.to_der()?);
+    Any::encode_from(&SigningCertificateV2 {
+        certs: vec![CertificateId {
+            algorithm: None, // SHA-256 is the DEFAULT.
+            hash: OctetString::new(hash.as_ref())?,
+            issuer_serial: Some(IssuerSerial {
+                issuer: vec![GeneralName::DirectoryName(tbs.issuer().clone())],
+                serial: tbs.serial_number().clone(),
+            }),
+        }],
+        policies: None,
+    })
+}
+
 pub(super) fn check(value: &Any, cert: &Certificate) -> Result<Binding> {
     let ids = value.decode_as::<SigningCertificateV2>()?;
     let first = ids.certs.first().ok_or(Failure::Malformed)?;

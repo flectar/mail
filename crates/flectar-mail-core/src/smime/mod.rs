@@ -1,6 +1,6 @@
 //! Desktop S/MIME (#263). A signature match with a key from the message
-//! is never evidence of a trusted sender. Only an explicit decryption
-//! request can invoke the selected identity's private key provider.
+//! is never evidence of a trusted sender. Only an explicit signing or
+//! decryption request can invoke the selected identity's private key provider.
 
 mod content;
 mod decrypt;
@@ -10,6 +10,7 @@ mod octets;
 mod opened;
 mod signature;
 mod signer;
+pub mod signing;
 mod trust;
 
 pub use decrypt::{Decrypted, DecryptionError, DecryptionIdentity, KeyError, decrypt};

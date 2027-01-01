@@ -49,6 +49,17 @@ pub(super) fn mail_usage(cert: &Certificate) -> Result<Option<KeyUsage>> {
     Ok(tbs.get_extension::<KeyUsage>()?.map(|(_, usage)| usage))
 }
 
+pub(super) fn signing_usage(cert: &Certificate) -> Result<Option<KeyUsage>> {
+    let usage = mail_usage(cert)?;
+    if usage
+        .as_ref()
+        .is_some_and(|k| !k.digital_signature() && !k.non_repudiation())
+    {
+        return Err(Failure::WrongUsage);
+    }
+    Ok(usage)
+}
+
 pub(super) fn describe(
     headers: &Message<'_>,
     checked: Checked,
@@ -56,13 +67,7 @@ pub(super) fn describe(
     preview: impl FnOnce(&[u8]) -> Result<Option<super::Preview>>,
 ) -> Result<Signature> {
     let tbs = checked.certificate.tbs_certificate();
-    let usage = mail_usage(&checked.certificate)?;
-    if usage
-        .as_ref()
-        .is_some_and(|k| !k.digital_signature() && !k.non_repudiation())
-    {
-        return Err(Failure::WrongUsage);
-    }
+    let usage = signing_usage(&checked.certificate)?;
     let (addresses, international_address) = addresses(&checked.certificate)?;
     let validity = tbs.validity();
     let preview = preview(&checked.signed)?;
@@ -166,7 +171,7 @@ pub(super) fn ascii_domain(domain: &str) -> Option<Cow<'_, str>> {
     Some(Cow::Owned(ascii))
 }
 
-fn header_mailbox(value: &str) -> Option<String> {
+pub(super) fn header_mailbox(value: &str) -> Option<String> {
     let (local, domain) = value.rsplit_once('@')?;
     if value.len() > 255 || !local.is_ascii() {
         return None;

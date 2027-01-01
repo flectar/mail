@@ -149,7 +149,7 @@ fn parameter<'a>(kind: &'a ContentType<'_>, name: &str) -> Result<Option<&'a str
     Ok(value)
 }
 
-fn split(raw: &[u8]) -> Result<(Message<'_>, &[u8])> {
+pub(super) fn split(raw: &[u8]) -> Result<(Message<'_>, &[u8])> {
     let mut offset = 0;
     for line in raw.split_inclusive(|&b| b == b'\n') {
         offset += line.len();
