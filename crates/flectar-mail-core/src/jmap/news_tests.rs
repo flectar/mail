@@ -48,16 +48,17 @@ async fn pass(
     let (_wake, mut send_rx) = mpsc::channel(1);
     let checks = FolderChecks::default();
     let now = now_ms();
-    let pass = sync_pass(
+    let pass = large_step(sync_pass(
         ctx,
         config,
         Some(connected.into()),
+        None,
         kept,
         &mut send_rx,
         &checks,
         now,
         now,
-    );
+    ));
     let done = tokio::time::timeout(Duration::from_secs(20), pass);
     Ok(done.await.expect("the pass ends")?.0)
 }
@@ -389,4 +390,114 @@ async fn set_email_state(ctx: &SyncCtx, state: &'static str) {
         })
         .await
         .unwrap();
+}
+
+/// A whole check of the account's mail, as the worker makes one over a
+/// connection that it keeps.
+async fn check(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    connected: Arc<ConnectedClient>,
+    kept: &mut Kept,
+) -> (Arc<ConnectedClient>, PassEnd) {
+    let (_changes, mut settings) = watch::channel(config.settings.clone());
+    let account_id = config.id;
+    let started = now_ms();
+    let (_, start) = begin_pass(ctx, account_id, &mut settings, move |conn| {
+        Start::read(conn, account_id)
+    })
+    .await;
+    assert!(start.is_some());
+    let (_wake, mut send_rx) = mpsc::channel(1);
+    let checks = FolderChecks::default();
+    let pass = large_step(sync_pass(
+        ctx,
+        config,
+        Some(connected),
+        start,
+        kept,
+        &mut send_rx,
+        &checks,
+        started,
+        started,
+    ));
+    let done = tokio::time::timeout(Duration::from_secs(20), pass);
+    done.await.expect("the pass ends").unwrap()
+}
+
+/// Each job wakes the store's thread and the account's worker. A check that
+/// finds nothing new has one before it asks the server and one after.
+#[cfg(desktop)]
+#[tokio::test]
+async fn a_check_without_news_takes_two_jobs_of_the_store() {
+    let (_dir, ctx, config, mock, _log) = caught_up_with_log().await;
+    let mut kept = Kept::default();
+    let connected = settled(&ctx, &config, mock.connected, &mut kept).await;
+    set_state(&ctx, 1, "idle").await;
+    let calendar_jobs = ctx.calendar_db.jobs();
+    let before = ctx.db.jobs();
+    let (connected, end) = check(&ctx, &config, connected, &mut kept).await;
+    assert_eq!(ctx.db.jobs() - before, 2);
+    assert_eq!(ctx.calendar_db.jobs(), calendar_jobs);
+    assert!(!end.more);
+    assert_eq!(end.at_rest, Some(crate::sync::engine::sync_interval(5)));
+    assert!(ctx.pace.account(1).hidden_check().is_none());
+
+    // The senders are due, so the account isn't at rest before they came.
+    kept.identities_synced_at = None;
+    let (_, end) = check(&ctx, &config, connected, &mut kept).await;
+    assert_eq!(end.at_rest, None);
+    assert!(ctx.pace.account(1).hidden_check().is_some());
+    mock.task.abort();
+}
+
+/// What someone does while a check waits for its answer goes out with it, and
+/// stays as they left it.
+#[tokio::test]
+async fn what_is_done_during_a_check_is_kept() {
+    use super::filing_tests::{INBOX, PROJECT, TRASH, act, filed, here};
+    for (kind, target, place) in [
+        (ActionKind::MarkRead, None, INBOX),
+        (ActionKind::Move, Some(PROJECT), PROJECT),
+        (ActionKind::Trash, None, TRASH),
+    ] {
+        let pause = Pause::at("Email/changes");
+        let server = MockJmap {
+            pause: Some(pause.clone()),
+            ..MockJmap::default()
+        };
+        let (_dir, ctx, config, mock) = filed(server, &[("E1", &[INBOX])]).await;
+        let places = mock.places.clone();
+        let mut kept = Kept::default();
+        let connected = settled(&ctx, &config, mock.connected, &mut kept).await;
+        let (connected, end) = check(&ctx, &config, connected, &mut kept).await;
+        assert!(end.at_rest.is_some(), "{kind:?}, before");
+
+        let change = async {
+            act(&ctx, "E1", kind, (target, None)).await;
+        };
+        let checked = check(&ctx, &config, connected, &mut kept);
+        let (connected, end) = pause.during(checked, change).await;
+        assert!(end.at_rest.is_none(), "{kind:?}");
+        // The next ones bring back what the server made of it.
+        let connected = pass(&ctx, &config, connected, &mut kept).await.unwrap();
+        pass(&ctx, &config, connected, &mut kept).await.unwrap();
+        let there = places.lock().unwrap()["E1"].clone();
+        assert_eq!(there["mailboxIds"], json!({place: true}), "{kind:?}");
+        assert_eq!(here(&ctx, "E1").await, [place], "{kind:?}");
+        let read = ctx.db.read(|conn| {
+            let waits = repo::actions::has_due(conn, 1, now_ms())?;
+            let message = repo::messages::by_jmap_id(conn, 1, "E1")?.unwrap();
+            let read = "SELECT is_read FROM messages WHERE id = ?1";
+            let read: bool = conn.query_row(read, [message.id], |row| row.get(0))?;
+            Ok((waits, read))
+        });
+        let (waits, read) = read.await.unwrap();
+        assert!(!waits, "{kind:?}");
+        if kind == ActionKind::MarkRead {
+            assert!(read);
+            assert_eq!(there["keywords"]["$seen"], true);
+        }
+        mock.task.abort();
+    }
 }
