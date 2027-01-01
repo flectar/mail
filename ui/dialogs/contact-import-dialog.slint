@@ -19,6 +19,9 @@ export component ContactImportDialog inherits Rectangle {
     // Nothing to save: no new contacts, and those already saved stay as
     // they are.
     private property <bool> idle: ContactImport.new-count == 0 && root.choice == 0;
+    private property <string> already-saved: ContactImport.shared
+        ? @tr("Contacts already shared with you")
+        : @tr("Contacts you already have");
 
     visible: ContactImport.stage != "";
     background: AppTheme.scrim;
@@ -97,7 +100,9 @@ export component ContactImportDialog inherits Rectangle {
             }
             if ContactImport.duplicate-count > 0 : Text {
                 height: self.preferred-height;
-                text: @tr("{n} contact you already have" | "{n} contacts you already have" % ContactImport.duplicate-count);
+                text: ContactImport.shared
+                    ? @tr("{n} contact already shared with you" | "{n} contacts already shared with you" % ContactImport.duplicate-count)
+                    : @tr("{n} contact you already have" | "{n} contacts you already have" % ContactImport.duplicate-count);
                 color: AppTheme.body;
                 font-size: TypeScale.secondary;
                 wrap: word-wrap;
@@ -114,14 +119,14 @@ export component ContactImportDialog inherits Rectangle {
                 spacing: 6px;
                 Text {
                     height: self.preferred-height;
-                    text: @tr("Contacts you already have");
+                    text: root.already-saved;
                     color: AppTheme.title;
                     font-size: TypeScale.secondary;
                     font-weight: 600;
                     wrap: word-wrap;
                 }
                 SettingsSelect {
-                    accessible-label: @tr("Contacts you already have");
+                    accessible-label: root.already-saved;
                     enabled: !root.working;
                     choices: [
                         @tr("Leave them as they are"),

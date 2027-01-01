@@ -1856,6 +1856,8 @@ export component AppWindow inherits Window {
     in-out property <[ContactValueRow]> contact-phones;
     in property <bool> contact-read-only;
     in property <string> contact-source;
+    // Someone else shares the address book it is in.
+    in property <bool> contact-in-shared-address-book;
     in property <ContactSyncState> contact-sync;
     in property <string> contact-sync-detail;
     in property <image> contact-photo;
@@ -4365,8 +4367,10 @@ export component AppWindow inherits Window {
         open <=> root.contact-delete-open;
         title: root.contact_is_suggested ? @tr("Remove this suggestion?") : @tr("Delete this contact?");
         subject: root.contact_name;
-        description: @tr("This action cannot be undone.");
-        detail: "";
+        description: root.contact-in-shared-address-book
+            ? @tr("This contact will be removed from the shared address book.")
+            : @tr("This action cannot be undone.");
+        detail: root.contact-in-shared-address-book ? @tr("This action cannot be undone.") : "";
         confirm-label: root.contact_is_suggested ? @tr("Remove") : @tr("Delete");
         icon: Icons.trash;
         dialog-border-color: root.border;

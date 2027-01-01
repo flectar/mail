@@ -13198,9 +13198,14 @@ impl Core {
             .await
     }
 
-    /// What importing a vCard file would do: how many of its contacts are
-    /// new, already saved, or unreadable, or why it can't be imported.
-    pub async fn preview_contact_import(&self, file: Vec<u8>) -> Result<ContactImportPreview> {
+    /// What importing a vCard file for `new` would do: how many of its
+    /// contacts are new, already saved, or unreadable, and where the new ones
+    /// go, or why it can't be imported.
+    pub async fn preview_contact_import(
+        &self,
+        file: Vec<u8>,
+        new: Option<NewContactsFor>,
+    ) -> Result<ContactImportPreview> {
         let imported = match read_contact_file(file).await? {
             Ok(imported) => imported,
             Err(problem) => {
@@ -13212,8 +13217,16 @@ impl Core {
         };
         self.db
             .read(move |conn| {
+                let (new_contacts_for, destination) = match new {
+                    Some(new) => repo::contact_entries::destination(conn, new)?.unzip(),
+                    None => (None, None),
+                };
+                let among = repo::contact_entries::among(conn, new_contacts_for)?;
                 let mut preview = ContactImportPreview {
                     unreadable: imported.unreadable,
+                    destination,
+                    new_contacts_for,
+                    shared_in: among != repo::contact_entries::Among::Own,
                     ..Default::default()
                 };
                 let mut earlier = carddav::import::EarlierCards::default();
@@ -13221,8 +13234,8 @@ impl Core {
                     // A card repeating an earlier one of the file finds it
                     // saved by the time the import reaches it.
                     let repeated = earlier.repeats(card);
-                    let own = repo::contact_entries::Among::Own;
-                    if repeated || repo::contact_entries::duplicate_of(conn, card, own)?.is_some() {
+                    if repeated || repo::contact_entries::duplicate_of(conn, card, among)?.is_some()
+                    {
                         preview.duplicates += 1;
                     } else {
                         preview.new += 1;
@@ -13234,13 +13247,13 @@ impl Core {
     }
 
     /// Save the contacts of a vCard file. New contacts go to the address
-    /// book of `account_id` where it has one that takes them, and are saved
-    /// on this device otherwise. `duplicates` says what happens to contacts
-    /// already saved.
+    /// book that [`Self::contact_destination`] names for `new`, and are saved
+    /// on this device where there is none. `duplicates` says what happens to
+    /// contacts already saved, among whoever's they go to.
     pub async fn import_contacts(
         &self,
         file: Vec<u8>,
-        account_id: Option<i64>,
+        new: Option<NewContactsFor>,
         duplicates: ImportedDuplicates,
     ) -> Result<ContactImportOutcome> {
         let imported = read_contact_file(file)
@@ -13254,18 +13267,30 @@ impl Core {
                     unreadable: imported.unreadable,
                     ..Default::default()
                 };
+                let destination = match new {
+                    Some(new) => repo::contact_entries::destination(&tx, new)?,
+                    None => None,
+                };
+                let whose = destination.map(|(whose, _)| whose);
+                let among = repo::contact_entries::among(&tx, whose)?;
+                let theirs = whose.and_then(|whose| whose.shared_by);
                 let add = |tx: &rusqlite::Connection, card: &carddav::vcard::Card| -> Result<()> {
                     let id = repo::contact_entries::store(tx, None, card)?;
-                    if let Some(account_id) = account_id
-                        && !repo::carddav::attach_new_contact(tx, account_id, id)?
+                    let Some(NewContactsFor { account_id, .. }) = new else {
+                        return Ok(());
+                    };
+                    if let Some(theirs) = theirs
+                        && repo::jmap_contacts::attach_new_contact_to(tx, theirs, id)?
                     {
+                        return Ok(());
+                    }
+                    if !repo::carddav::attach_new_contact(tx, account_id, id)? {
                         repo::jmap_contacts::attach_new_contact(tx, account_id, id)?;
                     }
                     Ok(())
                 };
                 for card in &imported.cards {
-                    let own = repo::contact_entries::Among::Own;
-                    let saved = repo::contact_entries::duplicate_of(&tx, card, own)?;
+                    let saved = repo::contact_entries::duplicate_of(&tx, card, among)?;
                     let Some(saved_id) = saved else {
                         add(&tx, card)?;
                         outcome.added += 1;
@@ -35338,14 +35363,14 @@ mod contact_import_tests {
     #[tokio::test]
     async fn a_file_tells_what_importing_it_adds_then_imports_it() {
         let (_temp, core) = core().await;
-        let preview = core.preview_contact_import(file()).await.unwrap();
+        let preview = core.preview_contact_import(file(), None).await.unwrap();
         assert_eq!(
             preview,
             ContactImportPreview {
                 new: 2,
                 duplicates: 1,
                 unreadable: 1,
-                problem: None
+                ..Default::default()
             }
         );
         let outcome = core
@@ -35368,7 +35393,7 @@ mod contact_import_tests {
             .collect::<Vec<_>>();
         assert_eq!(names, ["Ada Lovelace", "Grace Hopper"]);
         // Every contact of the file is saved now.
-        let again = core.preview_contact_import(file()).await.unwrap();
+        let again = core.preview_contact_import(file(), None).await.unwrap();
         assert_eq!((again.new, again.duplicates), (0, 3));
     }
 
@@ -35450,6 +35475,12 @@ mod contact_import_tests {
         assert_eq!(copy.email, "alex@people.example");
     }
 
+    /// Contacts for the account itself.
+    const FOR_ACCOUNT: NewContactsFor = NewContactsFor {
+        account_id: 1,
+        shared_by: None,
+    };
+
     async fn core_with_book() -> (tempfile::TempDir, Core) {
         let (temp, core) = core().await;
         core.db
@@ -35475,7 +35506,7 @@ mod contact_import_tests {
         let outcome = core
             .import_contacts(
                 TEXT_UID_CARD.as_bytes().repeat(2),
-                Some(1),
+                Some(FOR_ACCOUNT),
                 ImportedDuplicates::Add,
             )
             .await
@@ -35485,7 +35516,11 @@ mod contact_import_tests {
         // A later file matches the saved UID alone.
         let other = TEXT_UID_CARD.replace("alex@", "other@");
         let outcome = core
-            .import_contacts(other.into_bytes(), Some(1), ImportedDuplicates::Add)
+            .import_contacts(
+                other.into_bytes(),
+                Some(FOR_ACCOUNT),
+                ImportedDuplicates::Add,
+            )
             .await
             .unwrap();
         assert_eq!(outcome.added, 1);
@@ -35508,7 +35543,7 @@ mod contact_import_tests {
     #[tokio::test]
     async fn new_contacts_join_the_address_book_of_the_account_chosen() {
         let (_temp, core) = core_with_book().await;
-        core.import_contacts(file(), Some(1), ImportedDuplicates::Skip)
+        core.import_contacts(file(), Some(FOR_ACCOUNT), ImportedDuplicates::Skip)
             .await
             .unwrap();
         let uploads = core
@@ -35525,6 +35560,122 @@ mod contact_import_tests {
         assert_eq!(uploads, 2);
     }
 
+    /// Someone else's address book may take the account's new contacts over
+    /// CardDAV, which lists it among the account's own.
+    #[tokio::test]
+    async fn an_import_finds_its_contacts_in_a_shared_carddav_address_book() {
+        let (_temp, core) = core_with_book().await;
+        core.db
+            .write(|conn| {
+                conn.execute("UPDATE carddav_addressbooks SET shared_in = 1", [])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        for known in [(2, 1), (0, 3)] {
+            let preview = core
+                .preview_contact_import(file(), Some(FOR_ACCOUNT))
+                .await
+                .unwrap();
+            assert_eq!((preview.new, preview.duplicates), known);
+            assert!(preview.shared_in);
+            let outcome = core
+                .import_contacts(file(), Some(FOR_ACCOUNT), ImportedDuplicates::Skip)
+                .await
+                .unwrap();
+            assert_eq!((outcome.added, outcome.skipped), known);
+        }
+    }
+
+    #[tokio::test]
+    async fn contacts_imported_for_someone_go_to_their_address_book() {
+        use crate::jmap::others::Sharer;
+        use repo::jmap_contacts::{self as contacts, Book, SharersAccount};
+        let (_temp, core) = core().await;
+        let theirs = core
+            .db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                let own = contacts::open(conn, 1, "own")?;
+                let mira = SharersAccount {
+                    sharer: Sharer {
+                        remote_account_id: "m".into(),
+                        owner: ShareOwner {
+                            name: "Mira Novak".into(),
+                            address: None,
+                        },
+                    },
+                    remote_name: None,
+                };
+                contacts::keep_others(conn, 1, &[mira])?;
+                let theirs = contacts::other(conn, 1, "m")?.unwrap();
+                for (id, name) in [(own.id, "Personal"), (theirs.id, "Suppliers")] {
+                    let book = Book {
+                        remote_id: "b".into(),
+                        name: name.into(),
+                        sort_order: 0,
+                        is_default: true,
+                        is_subscribed: true,
+                        may_write: true,
+                    };
+                    contacts::put_books(conn, id, &[book])?;
+                }
+                Ok(theirs.id)
+            })
+            .await
+            .unwrap();
+        let for_mira = NewContactsFor {
+            shared_by: Some(theirs),
+            ..FOR_ACCOUNT
+        };
+        // What is new, and whose the contacts are to be.
+        let tells = async |new| {
+            let preview = core
+                .preview_contact_import(file(), Some(new))
+                .await
+                .unwrap();
+            let whose = preview.new_contacts_for.unwrap();
+            assert_eq!(preview.shared_in, whose.shared_by.is_some());
+            (preview.new, preview.destination.unwrap(), whose)
+        };
+        let imported = async |new, duplicates| {
+            core.import_contacts(file(), Some(new), duplicates)
+                .await
+                .unwrap()
+        };
+        let whose = async || {
+            let contacts = saved(&core).await.into_iter();
+            let whose = contacts.map(|contact| contact.details.shared_by);
+            whose.collect::<Vec<_>>()
+        };
+        let suppliers = "Suppliers · Mira Novak".to_owned();
+        assert_eq!(tells(for_mira).await, (2, suppliers.clone(), for_mira));
+        imported(for_mira, ImportedDuplicates::Skip).await;
+        assert_eq!(whose().await, [Some(theirs); 2]);
+        // Among hers they are saved by now, and take what the file adds.
+        assert_eq!(tells(for_mira).await, (0, suppliers.clone(), for_mira));
+        let merged = imported(for_mira, ImportedDuplicates::Merge).await;
+        assert_eq!((merged.added, merged.merged), (0, 1));
+        // The user's own are others, whatever she has, and hers are.
+        let personal = "Personal".to_owned();
+        assert_eq!(tells(FOR_ACCOUNT).await, (2, personal.clone(), FOR_ACCOUNT));
+        imported(FOR_ACCOUNT, ImportedDuplicates::Skip).await;
+        assert_eq!(whose().await, [Some(theirs), Some(theirs), None, None]);
+        assert_eq!(tells(for_mira).await, (0, suppliers, for_mira));
+        // Once her address book takes none, they are to be the user's.
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE jmap_address_books SET may_write = 0 WHERE name = 'Suppliers'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(tells(for_mira).await, (0, personal, FOR_ACCOUNT));
+    }
+
     /// A file says on purpose that a name has no parts. Clients that show N
     /// alone would show no name for a contact made here.
     #[tokio::test]
@@ -35532,7 +35683,7 @@ mod contact_import_tests {
         let (_temp, core) = core_with_book().await;
         let card =
             "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:acme\r\nFN:Acme Widgets\r\nN:;;;;\r\nEND:VCARD\r\n";
-        core.import_contacts(card.into(), Some(1), ImportedDuplicates::Skip)
+        core.import_contacts(card.into(), Some(FOR_ACCOUNT), ImportedDuplicates::Skip)
             .await
             .unwrap();
         let mut made_here = carddav::vcard::parse(card).unwrap();
@@ -35578,7 +35729,7 @@ mod contact_import_tests {
     async fn a_file_too_large_is_refused_before_reading() {
         let (_temp, core) = core().await;
         let preview = core
-            .preview_contact_import(vec![b' '; carddav::import::MAX_FILE_BYTES + 1])
+            .preview_contact_import(vec![b' '; carddav::import::MAX_FILE_BYTES + 1], None)
             .await
             .unwrap();
         assert_eq!(preview.problem, Some(ContactFileProblem::TooLarge));

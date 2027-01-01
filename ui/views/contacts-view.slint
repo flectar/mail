@@ -933,7 +933,13 @@ export component ContactsView inherits Rectangle {
                         }
                         if root.conflict : VerticalLayout {
                             spacing: 8px;
-                            Text { text: @tr("This contact changed on the server. Choose which complete version to keep."); wrap: word-wrap; color: root.body-text; }
+                            Text {
+                                text: root.read-only
+                                    ? @tr("This contact is read-only right now, so your changes can't be saved to its address book.")
+                                    : @tr("This contact changed on the server. Choose which complete version to keep.");
+                                wrap: word-wrap;
+                                color: root.body-text;
+                            }
                             VerticalLayout {
                                 spacing: 8px;
                                 Button { height: max(LayoutMetrics.medium-control-height, self.label-height + 8px); wrap-label: true; text: @tr("Keep my version"); enabled: !root.read-only; clicked => { root.resolve-conflict(true); } }

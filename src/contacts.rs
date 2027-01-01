@@ -550,6 +550,7 @@ pub(crate) fn clear_contact_form(app: &AppWindow) {
     app.set_contact_id(0);
     app.set_contact_read_only(false);
     app.set_contact_source("".into());
+    app.set_contact_in_shared_address_book(false);
     app.set_contact_sync(crate::ContactSyncState::Local);
     app.set_contact_sync_detail("".into());
     app.set_contact_has_photo(false);
@@ -640,6 +641,7 @@ fn apply_contact_form(app: &AppWindow, contact: &ContactRecord) {
     app.set_contact_id(i32::try_from(contact.id).unwrap_or(i32::MAX));
     app.set_contact_read_only(contact.details.read_only);
     app.set_contact_source(contact.details.source.clone().unwrap_or_default().into());
+    app.set_contact_in_shared_address_book(contact.details.shared_in);
     let (sync, detail) = contact_sync_state(&contact.details.sync);
     app.set_contact_sync(sync);
     app.set_contact_sync_detail(detail.into());
@@ -805,6 +807,7 @@ fn refresh_changed_form(app: &AppWindow, directory: &mut ContactDirectoryState) 
         Some(Ok(Some(contact))) => {
             app.set_contact_read_only(contact.details.read_only);
             app.set_contact_source(contact.details.source.unwrap_or_default().into());
+            app.set_contact_in_shared_address_book(contact.details.shared_in);
             let (sync, detail) = contact_sync_state(&contact.details.sync);
             app.set_contact_sync(sync);
             app.set_contact_sync_detail(detail.into());
@@ -1282,6 +1285,25 @@ mod tests {
                 (0, typed.into())
             );
         }
+    }
+
+    /// The question before one is deleted says that it goes for everyone.
+    #[test]
+    fn a_contact_in_a_shared_address_book_is_told_apart() {
+        let (app, state, stored, _draw) = shown_contacts();
+        let told = |shared_in: bool| {
+            stored.borrow_mut()[0].details.shared_in = shared_in;
+            load(&app, &state, &stored);
+            app.get_contact_in_shared_address_book()
+        };
+        assert!(!told(false));
+        assert!(told(true));
+        // Also once it changes while the form has changes.
+        app.set_contact_notes("Met in Turin".into());
+        assert!(!told(false));
+        assert!(told(true));
+        open_new_contact(&app, &mut state.borrow_mut(), Some(FOR_ACCOUNT));
+        assert!(!app.get_contact_in_shared_address_book());
     }
 
     #[test]

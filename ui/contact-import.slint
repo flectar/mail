@@ -9,6 +9,8 @@ export global ContactImport {
     in property <int> new-count;
     in property <int> duplicate-count;
     in property <int> unreadable-count;
+    // Those already saved are in someone else's address book.
+    in property <bool> shared;
     // The address book new contacts go to, or "" when they stay on this
     // device.
     in property <string> destination;

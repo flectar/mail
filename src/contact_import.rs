@@ -22,9 +22,9 @@ struct Controller {
     runtime: tokio::runtime::Handle,
     documents: Arc<dyn documents::DocumentProvider>,
     staging: PathBuf,
-    /// The file the dialog is about, read once, and the account whose
-    /// address book its new contacts go to.
-    reviewed: RefCell<Option<(Vec<u8>, Option<i64>)>>,
+    /// The file the dialog is about, read once, and whose address book its
+    /// new contacts go to.
+    reviewed: RefCell<Option<(Vec<u8>, Option<NewContactsFor>)>>,
 }
 
 fn with_controller(f: impl FnOnce(&Rc<Controller>)) {
@@ -60,12 +60,10 @@ pub(super) fn install(
     ui.on_export(|| with_controller(|controller| controller.export()));
 }
 
-/// A picked file, what importing it would do, and the address book its new
-/// contacts would go to.
+/// A picked file, and what importing it would do.
 struct ReadFile {
     file: Vec<u8>,
     preview: ContactImportPreview,
-    destination: Option<String>,
 }
 
 /// What importing does with contacts already saved, as the dialog's choice
@@ -121,13 +119,8 @@ impl Controller {
             return;
         };
         // New contacts go where a new contact would: the address book of
-        // the account in view.
-        let account = self
-            .contacts
-            .borrow()
-            .scope
-            .strip_prefix("Account:")
-            .and_then(|id| id.parse::<i64>().ok());
+        // whose section is in view.
+        let new = self.contacts.borrow().section();
         let import = self.documents.import_with(documents::DocumentDialog {
             title: translated(&app, &UiMessage::plain("Import contacts")).to_string(),
             filter: Some((
@@ -143,33 +136,15 @@ impl Controller {
                 return Ok(None);
             };
             let file = read_file(document.path(), MAX_FILE_BYTES).await?;
-            let preview = core.preview_contact_import(file.clone()).await?;
-            let destination = match account {
-                Some(account_id) => {
-                    let new = NewContactsFor {
-                        account_id,
-                        shared_by: None,
-                    };
-                    core.contact_destination(new).await?
-                }
-                None => None,
-            };
-            Ok(Some(ReadFile {
-                file,
-                preview,
-                destination,
-            }))
+            let preview = core.preview_contact_import(file.clone(), new).await?;
+            Ok(Some(ReadFile { file, preview }))
         });
         let this = Rc::clone(self);
         documents::run_request(&self.runtime, request, move |result| {
             let Some(app) = this.app.upgrade() else {
                 return;
             };
-            let ReadFile {
-                file,
-                preview,
-                destination,
-            } = match result {
+            let ReadFile { file, preview } = match result {
                 Ok(Some(read)) => read,
                 Ok(None) => return,
                 Err(error) => {
@@ -188,10 +163,9 @@ impl Controller {
             ui.set_new_count(i32::try_from(preview.new).unwrap_or(i32::MAX));
             ui.set_duplicate_count(i32::try_from(preview.duplicates).unwrap_or(i32::MAX));
             ui.set_unreadable_count(i32::try_from(preview.unreadable).unwrap_or(i32::MAX));
-            ui.set_destination(destination.clone().unwrap_or_default().into());
-            // Without an address book that takes them, they stay here.
-            let account = account.filter(|_| destination.is_some());
-            *this.reviewed.borrow_mut() = Some((file, account));
+            ui.set_destination(preview.destination.unwrap_or_default().into());
+            ui.set_shared(preview.shared_in);
+            *this.reviewed.borrow_mut() = Some((file, preview.new_contacts_for));
             ui.set_stage("review".into());
         });
     }
@@ -204,7 +178,7 @@ impl Controller {
         if ui.get_stage() != "review" {
             return;
         }
-        let Some((file, account)) = self.reviewed.borrow_mut().take() else {
+        let Some((file, new)) = self.reviewed.borrow_mut().take() else {
             ui.set_stage("".into());
             return;
         };
@@ -213,9 +187,8 @@ impl Controller {
             return;
         };
         ui.set_stage("working".into());
-        let request: documents::DocumentFuture<_> = Box::pin(async move {
-            core.import_contacts(file, account, duplicates(choice)).await
-        });
+        let request: documents::DocumentFuture<_> =
+            Box::pin(async move { core.import_contacts(file, new, duplicates(choice)).await });
         let weak = self.app.clone();
         documents::run_request(&self.runtime, request, move |result| {
             let Some(app) = weak.upgrade() else {
@@ -309,8 +282,8 @@ mod tests {
         let preview = |new, duplicates, problem| ContactImportPreview {
             new,
             duplicates,
-            unreadable: 0,
             problem,
+            ..Default::default()
         };
         assert!(review_notice(&preview(0, 0, Some(ContactFileProblem::TooLarge))).is_some());
         assert!(review_notice(&preview(0, 0, Some(ContactFileProblem::TooManyContacts))).is_some());

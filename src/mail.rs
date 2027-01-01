@@ -4139,9 +4139,10 @@ impl CoreMailSource {
     pub async fn preview_contact_import(
         &self,
         file: Vec<u8>,
+        new: Option<NewContactsFor>,
     ) -> Result<flectar_mail_core::models::ContactImportPreview, String> {
         self.core
-            .preview_contact_import(file)
+            .preview_contact_import(file, new)
             .await
             .map_err(|error| error.to_string())
     }
@@ -4149,11 +4150,11 @@ impl CoreMailSource {
     pub async fn import_contacts(
         &self,
         file: Vec<u8>,
-        account_id: Option<i64>,
+        new: Option<NewContactsFor>,
         duplicates: flectar_mail_core::models::ImportedDuplicates,
     ) -> Result<flectar_mail_core::models::ContactImportOutcome, String> {
         self.core
-            .import_contacts(file, account_id, duplicates)
+            .import_contacts(file, new, duplicates)
             .await
             .map_err(|error| error.to_string())
     }

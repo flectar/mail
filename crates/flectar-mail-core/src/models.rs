@@ -2295,7 +2295,7 @@ pub enum ContactFileProblem {
 }
 
 /// What importing a contacts file would do, or why it can't.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContactImportPreview {
     /// Contacts not saved yet.
     pub new: usize,
@@ -2304,6 +2304,14 @@ pub struct ContactImportPreview {
     pub duplicates: usize,
     /// Cards with nothing to call the contact by, or that are malformed.
     pub unreadable: usize,
+    /// The address book that takes the new ones, by name. `None` keeps them
+    /// on this device.
+    pub destination: Option<String>,
+    /// Whose that is, which the import is for.
+    pub new_contacts_for: Option<NewContactsFor>,
+    /// Whether the address book is someone else's, so that the contacts
+    /// already saved are those in it (see [`ContactDetails::shared_in`]).
+    pub shared_in: bool,
     pub problem: Option<ContactFileProblem>,
 }
 

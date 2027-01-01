@@ -56,12 +56,16 @@ and lack UIDs or names. `carddav::import` turns each card into a vCard 3.0 or
 4.0 document like the others. Quoted-printable values are decoded to UTF-8,
 vCard 2.1's bare types become `TYPE` parameters, a missing UID is generated,
 and a missing FN is taken from N, the organization, an email address or a
-phone number. Every other property is kept. A card counts as already saved
-when an entry has its UID or any of its email addresses. The user chooses
-whether such cards are left out, merged into that entry (addresses, numbers
-and tags it lacks, and fields it leaves empty), or saved again as copies with
-new UIDs. New entries join the address book of the account in view when it
-has one that takes them. Export writes every entry's document into one file.
+phone number. Every other property is kept. New entries join the address book of
+the account in view, or of whoever shares the contacts in view, when it has one
+that takes them. A card counts as already saved when an entry has its UID or any
+of its email addresses. It's looked for where it goes when that is someone
+else's (`ContactDetails::shared_in`): among the contacts of that person or shared
+mailbox, or in that address book of a CardDAV server. Else it's looked for among
+all but those in someone else's address books (`contact_entries::among`). The
+user chooses whether such cards are left out, merged into that entry (addresses,
+numbers and tags it lacks, and fields it leaves empty), or saved again as copies
+with new UIDs. Export writes every entry's document into one file.
 
 ## Synchronization
 

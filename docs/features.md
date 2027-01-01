@@ -1506,8 +1506,11 @@ export them there as a vCard file and choose **Import contacts…** in the menu
 next to the contacts search. Flectar Mail reads vCard 2.1, 3.0 and 4.0 files,
 tells how many contacts are new and how many you already have, and lets you
 leave the ones you have as they are, add what's new to them, or import them
-again as copies. With an account's contacts open, new contacts go to its
-address book. **Export contacts…** saves every contact to one vCard file.
+again as copies. With the contacts of an account open, or of someone who shares
+theirs, new ones go to their address book. When that is someone else's, a shared
+mailbox's too, the file is compared with the contacts there alone, so people you
+have yourself count as new. **Export contacts…** saves every contact to one vCard
+file.
 
 To check for changes now on a phone, pull the calendar, your contacts or your
 files down from the top of the list. The calendar checks your calendars with
