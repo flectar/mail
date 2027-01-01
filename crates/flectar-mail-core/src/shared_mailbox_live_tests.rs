@@ -1,4 +1,4 @@
-//! The calendars and address books of shared mailboxes, and calendars shared
+//! The calendars and address books of shared mailboxes, and those shared
 //! without mail, against a real Stalwart or Cyrus (#1294). Opt-in, as the
 //! other tests with one: each needs disposable accounts of one on loopback,
 //! named by the environment, and never runs in CI. Never point them at
@@ -7,11 +7,16 @@
 use super::tests::{jmap_account, shared_ids};
 use super::*;
 use crate::jmap::client::{self, Answer, ConnectedClient};
+use base64::Engine as _;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 const HOUR: i64 = 60 * 60_000;
+/// A PNG image of one pixel, in base64.
+const PHOTO: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 /// Midnight UTC a week from now, the day of the tests' events: no one hears of
 /// a meeting that is over.
 static DAY: LazyLock<i64> = LazyLock::new(|| (now_ms() / (24 * HOUR) + 7) * 24 * HOUR);
@@ -107,15 +112,29 @@ impl Person {
             .cloned()
     }
 
-    /// The names of the account's contacts.
-    async fn contacts(&self) -> Vec<String> {
+    /// The cards of the account's contacts, by their names.
+    async fn cards(&self) -> BTreeMap<String, Value> {
         let found = self.call("ContactCard/query", json!({})).await;
         let cards = json!({"ids": found["ids"]});
         let cards = self.call("ContactCard/get", cards).await;
         let name = |card: &Value| card["name"]["full"].as_str().unwrap_or_default().to_owned();
-        let mut names: Vec<String> = cards["list"].as_array().unwrap().iter().map(name).collect();
-        names.sort();
-        names
+        let cards = cards["list"].as_array().unwrap().iter();
+        cards.map(|card| (name(card), card.clone())).collect()
+    }
+
+    /// The names of the account's contacts.
+    async fn contacts(&self) -> Vec<String> {
+        self.cards().await.into_keys().collect()
+    }
+
+    /// Has the account's inbox open for `reader` to read.
+    async fn share_inbox(&self, reader: &Self) {
+        let mailboxes = self.call("Mailbox/get", json!({"ids": null})).await;
+        let mut mailboxes = mailboxes["list"].as_array().unwrap().iter();
+        let inbox = mailboxes.find(|mailbox| mailbox["role"] == "inbox");
+        let inbox = inbox.unwrap()["id"].as_str().unwrap();
+        let rights = json!({"mayReadItems": true});
+        self.share("Mailbox/set", inbox, reader, rights).await;
     }
 
     /// The mailto: address the server schedules by for the account's owner.
@@ -138,6 +157,17 @@ fn event(calendar: &str, title: &str, hour: i64, more: Value) -> Value {
     let more = more.as_object().unwrap().clone();
     event.as_object_mut().unwrap().extend(more);
     event
+}
+
+/// A card in the address book `book`.
+fn card(book: &str, name: &str, more: Value) -> Value {
+    let mut card = json!({
+        "@type": "Card", "version": "1.0", "uid": format!("{name}@live.test"),
+        "addressBookIds": {book: true}, "name": {"@type": "Name", "full": name}
+    });
+    let more = more.as_object().unwrap().clone();
+    card.as_object_mut().unwrap().extend(more);
+    card
 }
 
 /// The rights to read a calendar, and `more`.
@@ -349,22 +379,10 @@ async fn real_server_shares_calendars_and_address_books_with_mail() {
     owner.create("CalendarEvent/set", standup).await;
     let dentist = event(&calendar, "Dentist", 11, json!({"privacy": "private"}));
     owner.create("CalendarEvent/set", dentist).await;
-    let ada = json!({
-        "@type": "Card", "version": "1.0", "uid": "ada@live.test", "addressBookIds": {&book: true},
-        "name": {"@type": "Name", "full": "Ada"},
-        "emails": {"e1": {"@type": "EmailAddress", "address": "ada@example.test"}}
-    });
+    let address = json!({"@type": "EmailAddress", "address": "ada@example.test"});
+    let ada = card(&book, "Ada", json!({"emails": {"e1": address}}));
     owner.create("ContactCard/set", ada).await;
-    let mailboxes = owner.call("Mailbox/get", json!({"ids": null})).await;
-    let mailboxes = mailboxes["list"].as_array().unwrap();
-    let inbox = mailboxes
-        .iter()
-        .find(|mailbox| mailbox["role"] == "inbox")
-        .unwrap();
-    let inbox = inbox["id"].as_str().unwrap();
-    owner
-        .share("Mailbox/set", inbox, &me, json!({"mayReadItems": true}))
-        .await;
+    owner.share_inbox(&me).await;
 
     // The mail alone brings neither.
     let directory = tempfile::tempdir().unwrap();
@@ -749,6 +767,268 @@ async fn real_server_shares_a_calendar_without_mail() {
     core.remove_account(account).await.unwrap();
 }
 
+/// An address book that someone shares without their mail is listed by whose
+/// it is, and syncs beside the user's own once they turn it on. It lets them
+/// do what its owner lets them, comes along when they switch from CardDAV and
+/// when its owner's mailbox opens or goes, and goes once it is no longer
+/// shared. The accounts are those of the test above.
+#[tokio::test]
+#[ignore = "needs two disposable Stalwart or Cyrus accounts on loopback"]
+async fn real_server_shares_an_address_book_without_mail() {
+    let url = server();
+    let (user, password) = (
+        var("FLECTAR_CONTACTS_TEST_USER"),
+        var("FLECTAR_CONTACTS_TEST_PASSWORD"),
+    );
+    let me = Person::sign_in(&url, &user, &password, None).await;
+    let owner = Person::sign_in(
+        &url,
+        &var("FLECTAR_CONTACTS_TEST_OTHER_USER"),
+        &var("FLECTAR_CONTACTS_TEST_OTHER_PASSWORD"),
+        None,
+    )
+    .await;
+    let book = owner
+        .create("AddressBook/set", json!({"name": "Suppliers"}))
+        .await;
+    let photo = base64::engine::general_purpose::STANDARD
+        .decode(PHOTO)
+        .unwrap();
+    let uploaded = owner.0.upload(photo.clone(), "image/png").await.unwrap();
+    let logo = json!({
+        "@type": "Media", "kind": "photo", "mediaType": "image/png", "blobId": uploaded.blob_id()
+    });
+    let acme = json!({
+        "kind": "org", "created": "2020-01-02T03:04:05Z", "media": {"m1": logo}
+    });
+    for (name, more) in [("Ada", json!({})), ("Acme", acme)] {
+        let card = card(&book, name, more);
+        owner.create("ContactCard/set", card).await;
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let (core, account) = jmap_account(&directory, &url, (&user, &password), None).await;
+    core.resume_signed_in(account).await.unwrap();
+    let list = async |of: Option<ContactsOf>| {
+        core.list_contact_record_page(String::new(), of, false, false, None, 100)
+            .await
+            .unwrap()
+    };
+    let sharer = async || {
+        let sharers = list(None).await.sharers;
+        assert!(sharers.len() < 2, "{sharers:?}");
+        sharers.into_iter().next()
+    };
+    let contact = async |name: &str| {
+        let mut contacts = list(None).await.records.into_iter();
+        contacts.find(|contact| contact.name == name)
+    };
+    once(&core, account, "the user's own came", async || {
+        let offered = core.list_jmap_contacts().await.unwrap();
+        offered.into_iter().find(|own| own.account_id == account)
+    })
+    .await;
+    assert_eq!(sharer().await, None);
+
+    // Whether it syncs is the server's to say until the user does. Cyrus
+    // tells no address of whoever shares address books alone.
+    let share = async |rights: Value| owner.share("AddressBook/set", &book, &me, rights).await;
+    share(json!({"mayRead": true})).await;
+    let mut listed = core.jmap_address_books(account).await.unwrap().others;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    let listed = listed.remove(0);
+    eprintln!("the server calls them {:?}", listed.owner);
+    let address = (!owner.on_cyrus()).then(|| var("FLECTAR_CONTACTS_TEST_OTHER_USER"));
+    assert_eq!(listed.owner.address, address);
+    let [suppliers] = &listed.books[..] else {
+        panic!("{listed:?}");
+    };
+    assert_eq!((&suppliers.id, &*suppliers.name), (&book, "Suppliers"));
+    assert!(suppliers.shared && !suppliers.is_default, "{suppliers:?}");
+    assert!(!suppliers.may_write && !suppliers.may_delete);
+    let on_at_first = owner.on_cyrus();
+    assert_eq!(suppliers.is_subscribed, on_at_first);
+    let there = listed.remote_account_id.clone();
+    if !on_at_first {
+        let id = book.clone();
+        let subscribed = true;
+        let turn_on = AddressBookChange::Subscribe { id, subscribed };
+        core.change_jmap_address_books(account, Some(there.clone()), turn_on)
+            .await
+            .unwrap();
+    }
+
+    // To be read alone, nothing can be changed, and nothing is the user's.
+    let theirs = once(&core, account, "their contacts came", async || {
+        sharer().await.filter(|theirs| theirs.count == 2)
+    })
+    .await;
+    assert_eq!((&theirs.owner, theirs.account_id), (&listed.owner, account));
+    let source = format!("Suppliers · {}", listed.owner.name);
+    let ada = contact("Ada").await.unwrap();
+    assert_eq!(ada.details.source.as_ref(), Some(&source));
+    assert_eq!(ada.details.shared_by, Some(theirs.id));
+    assert!(ada.details.read_only);
+    let logo = contact("Acme").await.unwrap().details.photo_hash;
+    let logo = core.contact_photo(logo.unwrap()).await.unwrap();
+    assert_eq!(logo, Some(photo));
+    let own = list(Some(ContactsOf::Account(account))).await.records;
+    assert!(own.is_empty(), "{own:?}");
+    let new = NewContactsFor {
+        account_id: account,
+        shared_by: Some(theirs.id),
+    };
+    let goes_to = async || core.contact_destination(new).await.unwrap();
+    assert_ne!(goes_to().await.as_ref(), Some(&source));
+
+    // With the right to write, what the user adds in it goes up, an edit
+    // changes only what it says, and what they delete goes.
+    share(json!({"mayRead": true, "mayWrite": true})).await;
+    once(&core, account, "contacts may be added", async || {
+        (goes_to().await.as_ref() == Some(&source)).then_some(())
+    })
+    .await;
+    let mut grace = ada.clone();
+    (grace.id, grace.name, grace.account_ids) = (0, "Grace".into(), vec![account]);
+    grace.details = ContactDetails {
+        shared_by: Some(theirs.id),
+        ..ContactDetails::default()
+    };
+    core.save_contact(grace).await.unwrap();
+    let zuse = format!(
+        "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:zuse@live.test\r\nKIND:org\r\nFN:Zuse\r\n\
+         PHOTO:data:image/png;base64,{PHOTO}\r\nEND:VCARD\r\n"
+    );
+    core.import_contacts(zuse.into(), Some(new), ImportedDuplicates::Skip)
+        .await
+        .unwrap();
+    let cards = once(&core, account, "contacts went up", async || {
+        let cards = owner.cards().await;
+        (cards.contains_key("Grace") && cards.contains_key("Zuse")).then_some(cards)
+    })
+    .await;
+    assert_eq!(cards["Zuse"]["kind"], "org", "{:#}", cards["Zuse"]);
+    assert!(cards["Zuse"]["media"].is_object(), "{:#}", cards["Zuse"]);
+    assert_eq!(me.contacts().await, [""; 0]);
+    let mut acme = once(&core, account, "they may be changed", async || {
+        let acme = contact("Acme").await;
+        acme.filter(|acme| !acme.details.read_only)
+    })
+    .await;
+    acme.notes = "Pays late".into();
+    core.save_contact(acme).await.unwrap();
+    let after = once(&core, account, "an edit went up", async || {
+        let acme = owner.cards().await.remove("Acme").unwrap();
+        acme["notes"].is_object().then_some(acme)
+    })
+    .await;
+    for kept in ["kind", "created", "uid"] {
+        assert_eq!(after[kept], cards["Acme"][kept], "{after:#}");
+    }
+    assert!(after["media"].is_object(), "{after:#}");
+    let grace = once(&core, account, "the server's came back", async || {
+        let grace = contact("Grace").await;
+        grace.filter(|grace| grace.details.sync == ContactSync::Synced)
+    })
+    .await;
+    core.delete_contact(grace.id, grace.details.revision)
+        .await
+        .unwrap();
+    once(&core, account, "a contact was deleted", async || {
+        (owner.contacts().await == ["Acme", "Ada", "Zuse"]).then_some(())
+    })
+    .await;
+
+    // A CardDAV server lists it among the user's own, on or off. The switch
+    // from there turns it on, and what this device has of its contacts stays.
+    let switch_from_carddav = async || {
+        core.connect_carddav(ConnectCardDavArgs {
+            account_id: account,
+            url: format!("{url}/"),
+            username: user.clone(),
+            password: password.clone(),
+        })
+        .await
+        .unwrap();
+        let mut ada = once(&core, account, "they came over CardDAV", async || {
+            let here = list(None).await;
+            // A list read just as JMAP gives way may still have its contacts.
+            let all = here.sharers.is_empty()
+                && here.records.iter().all(|one| {
+                    one.account_ids == [account]
+                        && one.details.source.is_some()
+                        && one.details.shared_by.is_none()
+                });
+            let mut contacts = here.records.into_iter();
+            contacts.find(|one| all && one.name == "Ada")
+        })
+        .await;
+        ada.is_favorite = true;
+        core.save_contact(ada).await.unwrap();
+        if !on_at_first {
+            let off = json!({"update": {&book: {"isSubscribed": false}}});
+            me.call_in(&there, "AddressBook/set", off).await;
+        }
+        core.use_jmap_contacts(account).await.unwrap();
+    };
+    switch_from_carddav().await;
+    let theirs = once(&core, account, "they came back over JMAP", async || {
+        sharer().await.filter(|theirs| theirs.count == 3)
+    })
+    .await;
+    assert_eq!(theirs.owner, listed.owner);
+    let names = async || {
+        let contacts = list(None).await.records.into_iter();
+        let mut names: Vec<String> = contacts.map(|contact| contact.name).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names().await, ["Acme", "Ada", "Zuse"]);
+    let before = contact("Ada").await.unwrap();
+    assert!(before.is_favorite);
+
+    // Its owner's mailbox brings them itself while it is here, and does so
+    // after such a switch too.
+    owner.share_inbox(&me).await;
+    let shared = once(&core, account, "their mailbox came", async || {
+        shared_mailbox(&core, account).await
+    })
+    .await;
+    eprintln!("it is {:?}", shared_ids(&core, account).await);
+    let in_it = async |what: &str| {
+        once(&core, account, what, async || {
+            let ada = contact("Ada").await;
+            ada.filter(|ada| ada.account_ids == [shared])
+        })
+        .await
+    };
+    let ada = in_it("their contacts went to it").await;
+    assert_eq!(ada.details.shared_by, None);
+    assert_eq!((ada.id, ada.is_favorite), (before.id, true));
+    assert_eq!(sharer().await, None);
+    switch_from_carddav().await;
+    assert!(in_it("they came back to it").await.is_favorite);
+    assert_eq!(names().await, ["Acme", "Ada", "Zuse"]);
+    assert_eq!(sharer().await, None);
+    core.remove_account(shared).await.unwrap();
+    once(&core, account, "they came back without it", async || {
+        sharer().await.filter(|theirs| theirs.count == 3)
+    })
+    .await;
+    assert_eq!(names().await, ["Acme", "Ada", "Zuse"]);
+
+    // What is no longer shared leaves.
+    share(Value::Null).await;
+    once(&core, account, "their contacts left", async || {
+        sharer().await.is_none().then_some(())
+    })
+    .await;
+    assert_eq!(names().await, [""; 0]);
+    let listed = core.jmap_address_books(account).await.unwrap().others;
+    assert!(listed.is_empty(), "{listed:?}");
+    core.remove_account(account).await.unwrap();
+}
+
 /// A team's calendar comes with its mailbox, shows what a member adds from
 /// another app at once, pushed, and has meetings in the team's name. So it
 /// does beside the user's own once they remove the mailbox here. It needs a
@@ -829,5 +1109,67 @@ async fn real_server_pushes_a_teams_events() {
     assert_eq!(owner.address.as_deref(), Some(&*team));
     let retro = pushed(&calendar, "Retro").await;
     assert!(retro.editable && !retro.private);
+    core.remove_account(account).await.unwrap();
+}
+
+/// A team's address book starts off. Once the user, a member, turns it on,
+/// it shows what another app adds in it at once, pushed, though its mailbox
+/// isn't here. It needs what the test above does.
+#[tokio::test]
+#[ignore = "needs a disposable Stalwart with a group on loopback"]
+async fn real_server_pushes_a_teams_contacts() {
+    let url = server();
+    let (user, password, team) = (
+        var("FLECTAR_CONTACTS_TEST_USER"),
+        var("FLECTAR_CONTACTS_TEST_PASSWORD"),
+        var("FLECTAR_SHARED_MAILBOX_TEST_ADDRESS"),
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let (core, account) = jmap_account(&directory, &url, (&user, &password), None).await;
+    core.resume_signed_in(account).await.unwrap();
+    let shared = once(&core, account, "the team's mailbox came", async || {
+        shared_mailbox(&core, account).await
+    })
+    .await;
+    core.remove_account(shared).await.unwrap();
+    let theirs = once(&core, account, "the team's was listed", async || {
+        let listed = core.jmap_address_books(account).await.ok()?;
+        listed.others.into_iter().next()
+    })
+    .await;
+    assert_eq!(theirs.owner.address.as_deref(), Some(&*team));
+    let [book] = &theirs.books[..] else {
+        panic!("{theirs:?}");
+    };
+    assert!(!book.is_subscribed && book.may_write, "{book:?}");
+    let there = Some(theirs.remote_account_id.clone());
+    let turn_on = AddressBookChange::Subscribe {
+        id: book.id.clone(),
+        subscribed: true,
+    };
+    core.change_jmap_address_books(account, there.clone(), turn_on)
+        .await
+        .unwrap();
+
+    // Whatever the first syncs still had to do is done by then, and the next
+    // check is minutes away.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let member = Person::sign_in(&url, &user, &password, there.as_deref()).await;
+    let ada = card(&book.id, "Ada", json!({}));
+    member.create("ContactCard/set", ada).await;
+    let added = Instant::now();
+    let ada = loop {
+        let contacts = core.list_contact_records(String::new(), 100).await.unwrap();
+        if let Some(ada) = contacts.into_iter().find(|contact| contact.name == "Ada") {
+            break ada;
+        }
+        assert!(
+            added.elapsed() < Duration::from_secs(30),
+            "it wasn't pushed"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    eprintln!("it showed after {:?}", added.elapsed());
+    assert!(ada.details.shared_by.is_some() && !ada.details.read_only);
     core.remove_account(account).await.unwrap();
 }

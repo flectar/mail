@@ -430,3 +430,8 @@ Before release, test against a disposable Nextcloud address book:
    by `FLECTAR_CONTACTS_TEST_URL`, `FLECTAR_CONTACTS_TEST_USER`,
    `FLECTAR_CONTACTS_TEST_PASSWORD`, `FLECTAR_CONTACTS_TEST_OTHER_USER` and
    `FLECTAR_CONTACTS_TEST_OTHER_PASSWORD`.
+9. Run `real_server_shares_an_address_book_without_mail` on both servers, each
+   with two new accounts named the same way, of which the second shares with the
+   first. On Stalwart, also run `real_server_pushes_a_teams_contacts`, with the
+   first account in a group whose address `FLECTAR_SHARED_MAILBOX_TEST_ADDRESS`
+   names.
