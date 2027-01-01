@@ -286,6 +286,59 @@ async fn a_folder_left_out_from_the_start_shows_its_older_mail_once_opened() {
     }
 }
 
+/// The user opens a folder left out while the Inbox gets much new mail from a
+/// slow server, which takes more than one cycle. The folder is checked once,
+/// after the Inbox, also if the server doesn't open it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_opened_imap_folder_is_checked_after_much_new_mail_in_the_inbox() {
+    for name in ["Lists", "Refused"] {
+        let server = imap_server(&["INBOX", name]).await;
+        server.receive("INBOX", "hello", 1);
+        let profile = tempfile::tempdir().unwrap();
+        app(profile.path(), async move |core| {
+            let account_id = add_account(core, MailProtocol::Imap, server.port).await;
+            complete(core, account_id, &["INBOX"], &sorted(&["hello"])).await;
+            let folder = folder_id(core, name).await;
+            core.set_folder_synced(folder, false).await.unwrap();
+            for _ in 0..2 {
+                core.sync_accounts(Some(&[account_id])).await.unwrap();
+            }
+
+            for number in 1..=650 {
+                server.receive("INBOX", &format!("new-{number:03}"), 0);
+            }
+            let mut expected = server.subjects();
+            server.receive(name, "list-1", 0);
+            if name == "Lists" {
+                expected = server.subjects();
+            }
+            server.forget_log();
+            let slow = [(); 2].map(|()| {
+                server.hold(|line| line.contains(" INBOX UID FETCH ") && line.contains("SUBJECT"))
+            });
+            core.check_folder(folder).await.unwrap();
+            // A cycle reads the Inbox for two seconds at most.
+            for held in slow {
+                held.reached().await;
+                tokio::time::sleep(std::time::Duration::from_millis(2_500)).await;
+                held.release();
+            }
+            let opens = format!(" SELECT \"{name}\"");
+            let opened = || {
+                let log = server.log();
+                log.iter().filter(|line| line.contains(&opens)).count()
+            };
+            until("the check of the folder", async || opened() > 0).await;
+            complete(core, account_id, &["INBOX"], &expected).await;
+            for _ in 0..2 {
+                core.sync_accounts(Some(&[account_id])).await.unwrap();
+            }
+            assert_eq!(opened(), 1);
+        })
+        .await;
+    }
+}
+
 /// The user selects all mail while the app downloads the last part of the
 /// shorter history, and quits before the download sees the new setting.
 #[tokio::test(flavor = "multi_thread")]

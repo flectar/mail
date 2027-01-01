@@ -165,11 +165,17 @@ struct CycleEnd {
     /// What the wait needs, of a cycle that already brought the account to
     /// rest.
     rest: Option<AtRest>,
+    /// It ended before it came to the folders after the Inbox.
+    cut_short: bool,
 }
 
 impl CycleEnd {
     fn more(more: bool) -> Self {
-        Self { more, rest: None }
+        Self {
+            more,
+            rest: None,
+            cut_short: false,
+        }
     }
 }
 
@@ -1883,8 +1889,9 @@ async fn run_actor(
             start,
         ))
         .await;
-        // A cycle that failed checks them in the next one.
-        if cycle_result.is_err() {
+        // A cycle that failed, or didn't come to them, checks them in the next
+        // one.
+        if cycle_result.as_ref().map_or(true, |end| end.cut_short) {
             folder_checks
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3059,7 +3066,10 @@ async fn run_cycle(
     // remaining bounded action/Inbox work in an immediate normal pass.
     if foreground_only || action_slice.due_remaining || inbox_forward_remaining || retries_remaining
     {
-        return Ok(CycleEnd::more(true));
+        return Ok(CycleEnd {
+            cut_short: true,
+            ..CycleEnd::more(true)
+        });
     }
 
     let mut left_inbox = false;
@@ -3122,7 +3132,10 @@ async fn run_cycle(
         left_inbox = true;
     }
     if rest.is_some() {
-        return Ok(CycleEnd { more: false, rest });
+        return Ok(CycleEnd {
+            rest,
+            ..CycleEnd::more(false)
+        });
     }
     if !list_status
         && left_inbox
