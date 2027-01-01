@@ -24,6 +24,13 @@ pub(super) const TRIM_DELAY: Duration = Duration::from_millis(250);
 /// How long the window must stay hidden before it lets go of its mail view. A
 /// window shown again sooner still has it.
 const HIDDEN_RELEASE_DELAY: Duration = Duration::from_secs(60);
+/// A message with large pictures, which take long to come back, stays for this
+/// long on Linux. Elsewhere it stays for as long as the window is hidden.
+const LARGE_PICTURES_RELEASE_DELAY: Option<Duration> = if cfg!(linux_desktop) {
+    Some(Duration::from_secs(60 * 60))
+} else {
+    None
+};
 /// Coalesces the burst of startup updates applied while the window is hidden.
 const HIDDEN_TRIM_DELAY: Duration = Duration::from_secs(1);
 
@@ -36,6 +43,7 @@ struct Lifecycle {
     minimized_release: Timer,
     hidden_trim: Timer,
     hidden_release: Timer,
+    large_pictures_release: Timer,
     /// The last minimized state reported by the platform.
     minimized: Cell<bool>,
     /// Rendering was suspended because the window stayed minimized.
@@ -362,10 +370,14 @@ pub(super) fn prepare_for_tray(app: &AppWindow) {
         mailto_links::open_pending_soon(app);
     }
     app.invoke_suspend_rendering(true);
+    // The hour counts from here, also when one ran out in a window that failed
+    // to hide.
+    app.set_large_pictures_may_go(false);
     slint::Timer::single_shot(TRIM_DELAY, release_free_memory);
     #[cfg(target_os = "macos")]
     schedule_dock_icon_sync(app.as_weak());
     let app = app.as_weak();
+    let large_pictures_app = app.clone();
     LIFECYCLE.with(|lifecycle| {
         lifecycle.hidden_release.start(
             slint::TimerMode::SingleShot,
@@ -377,6 +389,25 @@ pub(super) fn prepare_for_tray(app: &AppWindow) {
             },
         );
     });
+    if let Some(delay) = LARGE_PICTURES_RELEASE_DELAY {
+        LIFECYCLE.with(|lifecycle| {
+            lifecycle.large_pictures_release.start(
+                slint::TimerMode::SingleShot,
+                delay,
+                move || {
+                    let Some(app) = large_pictures_app.upgrade() else {
+                        return;
+                    };
+                    // What else keeps the view still does. Once that ends, the
+                    // view goes as it does without large pictures.
+                    app.set_large_pictures_may_go(true);
+                    if app.get_view_releasable() {
+                        release_hidden(&app);
+                    }
+                },
+            );
+        });
+    }
 }
 
 /// Whether the macOS Dock icon should hide: only when the user chose it,
@@ -463,7 +494,11 @@ fn release_hidden(app: &AppWindow) {
 /// Bring back the view `release_hidden` let go of. It takes the keys, unless
 /// they are with something outside it, such as a tab or a dialog.
 fn restore_view(app: &AppWindow) {
-    LIFECYCLE.with(|lifecycle| lifecycle.hidden_release.stop());
+    LIFECYCLE.with(|lifecycle| {
+        lifecycle.hidden_release.stop();
+        lifecycle.large_pictures_release.stop();
+    });
+    app.set_large_pictures_may_go(false);
     if !app.get_view_released() {
         return;
     }
@@ -1228,6 +1263,16 @@ mod tests {
         assert!(!tray_click_counts(&last, after(700), double_click));
     }
 
+    thread_local! {
+        /// How far `skip` has moved the clock of the timers.
+        static SKIPPED: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+    }
+
+    fn skip(minutes: u64) {
+        SKIPPED.set(SKIPPED.get() + Duration::from_secs(60 * minutes));
+        slint::platform::update_timers_and_animations();
+    }
+
     /// The app's window, showing mail. The second one draws it.
     fn mail_window() -> (
         crate::AppWindow,
@@ -1237,14 +1282,17 @@ mod tests {
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
         use slint::platform::{Platform, WindowAdapter};
         use std::rc::Rc;
-        struct Headless(Rc<MinimalSoftwareWindow>);
+        struct Headless(Rc<MinimalSoftwareWindow>, Instant);
         impl Platform for Headless {
+            fn duration_since_start(&self) -> Duration {
+                self.1.elapsed() + SKIPPED.get()
+            }
             fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
                 Ok(self.0.clone())
             }
         }
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+        slint::platform::set_platform(Box::new(Headless(window.clone(), Instant::now()))).unwrap();
         let app = crate::AppWindow::new().unwrap();
         app.window().set_size(slint::PhysicalSize::new(1320, 800));
         app.set_connected_accounts(slint::ModelRc::new(slint::VecModel::from(vec![
@@ -1571,6 +1619,62 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// A message with large pictures stays for an hour on Linux, counted from
+    /// the last time the window was closed, and elsewhere for good.
+    #[test]
+    fn large_pictures_stay_in_a_hidden_window() {
+        use slint::ComponentHandle;
+        let (app, window) = mail_window();
+        let reader = app.global::<crate::ReaderUi>();
+        let close = || {
+            super::prepare_for_tray(&app);
+            app.hide().unwrap();
+            slint::platform::update_timers_and_animations();
+        };
+        let open = || {
+            super::restore_view(&app);
+            app.show().unwrap();
+            for _ in 0..3 {
+                draw(&app, &window);
+            }
+        };
+        // As the app does when something that kept the view ends.
+        app.on_view_at_rest(|| {
+            super::LIFECYCLE.with(|lifecycle| lifecycle.hidden_release.restart());
+        });
+        reader.set_large_pictures(true);
+        draw(&app, &window);
+        close();
+        skip(59);
+        assert!(!app.get_view_released());
+        open();
+        close();
+        skip(59);
+        assert!(!app.get_view_released());
+        skip(1);
+        assert_eq!(app.get_view_released(), cfg!(linux_desktop));
+        open();
+        assert!(!app.get_view_released());
+
+        // What keeps other mail keeps this too. When that ends, the view goes
+        // after the usual minute.
+        close();
+        app.global::<crate::Notice>().set_shown(true);
+        skip(60);
+        assert!(!app.get_view_released());
+        app.global::<crate::Notice>().set_shown(false);
+        slint::platform::update_timers_and_animations();
+        skip(1);
+        assert_eq!(app.get_view_released(), cfg!(linux_desktop));
+        open();
+
+        // Without them it goes after a minute.
+        reader.set_large_pictures(false);
+        close();
+        skip(1);
+        assert!(app.get_view_released());
     }
 
     /// The mail view takes the keys when it comes back, but not from
