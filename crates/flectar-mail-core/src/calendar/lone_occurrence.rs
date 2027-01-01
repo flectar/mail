@@ -434,4 +434,12 @@ mod tests {
             assert_eq!(kept.same(named(name)), same, "{name} and {kept:?}");
         }
     }
+
+    #[test]
+    fn a_kept_occurrence_is_in_the_zone_windows_names() {
+        let kept = kept("20261116", ";TZID=Tokyo Standard Time:20261116T080000");
+        // Still the 15th in UTC, where another hour may be meant.
+        assert_eq!(kept.same(named(":20261115T230000Z")), Some(Same::Start));
+        assert_eq!(kept.same(named(":20261115T220000Z")), Some(Same::Day));
+    }
 }
