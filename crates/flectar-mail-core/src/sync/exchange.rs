@@ -31,6 +31,7 @@ mod search;
 mod values;
 
 use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
+use crate::caldav::task::MailSession;
 use crate::db::repo::{
     self,
     ews::{KeptMessage, PlacedFolder, Removed, SyncedFolder, TreeFolder},
@@ -206,14 +207,14 @@ struct Signal {
 /// The two Exchange transports share the offline store, scheduling and
 /// message ingestion. Each exclusively owns its wire format and credentials.
 pub(crate) enum Mailbox {
-    Ews(Box<Client>),
+    Ews(Arc<Client>),
     Graph(Mail),
 }
 
 impl Mailbox {
     pub(crate) async fn open(ctx: &SyncCtx, config: &AccountConfig) -> Result<Self> {
         match config.mail_protocol {
-            MailProtocol::Exchange => Ok(Self::Ews(Box::new(connect(ctx, config).await?))),
+            MailProtocol::Exchange => Ok(Self::Ews(Arc::new(connect(ctx, config).await?))),
             MailProtocol::Graph => Ok(Self::Graph(graph_mail(ctx, config).await?)),
             _ => Err(CoreError::Auth("Invalid Exchange account settings".into())),
         }
@@ -628,6 +629,10 @@ async fn actor(
                     && !config.is_shared_mailbox()
                 {
                     crate::exchangecal::keep(&ctx, &config).await;
+                }
+                if let Mailbox::Ews(client) = &session.client {
+                    let signed_in = MailSession::Exchange(client.clone());
+                    ctx.calendars.mail_checked(config.id, signed_in).await;
                 }
                 // Folders checked that have more to read go on in the next
                 // pass, which comes at once while any folder has more.
