@@ -49,6 +49,9 @@ const HEADER_CHUNK: usize = 200;
 /// that exist. A gap among them costs nothing, but the headers of mail marked
 /// as deleted come along.
 const UNSEARCHED_MOST: u32 = 50;
+/// How many messages that are gone from the server one job of the store
+/// removes. What the user does goes in between (#2202).
+const GONE_CHUNK: usize = 200;
 /// How many times in all new Inbox mail the scan left to the failure ledger
 /// may fail before a check leaves it to the history worker, so a message the
 /// server can't send doesn't keep closing the connection new mail comes on.
@@ -4389,7 +4392,8 @@ pub(crate) async fn discover_folders(
 /// Compares a folder without new mail with the server: asks all there is to
 /// ask first, and then stores it in one transaction, which wakes the store's
 /// thread and the worker once a folder. Returns `false`, with nothing stored,
-/// if there is nothing to compare or the folder changed here meanwhile.
+/// if there is nothing to compare or the folder changed here meanwhile, and
+/// with only [much mail](Compared::MuchGone) removed if that is gone.
 #[allow(clippy::too_many_arguments)]
 async fn compare_folder(
     ctx: &SyncCtx,
@@ -4464,25 +4468,29 @@ async fn compare_folder(
                     && row.backfill_cursor.is_some()
             });
             let Some(row) = same else {
-                return Ok((None, false));
+                return Ok((Err(Vec::new()), false));
             };
             if let Some(highest) = highest
                 && repo::messages::max_uid_in_folder(&tx, folder_id)? != highest
             {
-                return Ok((None, false));
+                return Ok((Err(Vec::new()), false));
             }
             let changes = tx.total_changes();
             let mut threads = Vec::new();
             let stored = store_flags(&tx, &before, &remote_flags, &mut threads)?;
             if since.is_some() && stored.search && remote_uids.is_none() {
-                return Ok((None, false));
+                return Ok((Err(Vec::new()), false));
             }
             let mut left = kept.left || stored.left;
             let mut missing = Vec::new();
             if let Some(uids) = remote_uids {
-                let compared = remove_gone(&tx, &before, uids, &mut threads)?;
-                left |= compared.left;
-                missing = compared.missing;
+                match remove_gone(&tx, &before, &uids, true, &mut threads)? {
+                    Compared::Missing(uids, more) => {
+                        missing = uids;
+                        left |= more;
+                    }
+                    Compared::MuchGone(gone) => return Ok((Err(gone), false)),
+                }
             }
             let mod_sequence = mod_sequence.filter(|_| !left);
             let mut tells = tx.total_changes() != changes;
@@ -4501,11 +4509,15 @@ async fn compare_folder(
             }
             tx.commit()?;
             let stored = (threads, missing, counted, row.backfill_done, mod_sequence);
-            Ok((Some(stored), tells))
+            Ok((Ok(stored), tells))
         })
         .await?;
-    let Some((thread_ids, missing, counted, backfill_done, mod_sequence)) = compared else {
-        return Ok(false);
+    let (thread_ids, missing, counted, backfill_done, mod_sequence) = match compared {
+        Ok(stored) => stored,
+        Err(gone) => {
+            remove_in_portions(ctx, folder, gone).await?;
+            return Ok(false);
+        }
     };
     if !thread_ids.is_empty() {
         ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
@@ -5431,6 +5443,23 @@ async fn settle_unlinked_mail(
     for folder in synced {
         relink_waiting_mail(ctx, config, session, folder, since).await?;
     }
+    // Most of it goes in jobs of its own, as in `remove_in_portions`.
+    let mut waiting = ctx
+        .db
+        .read(move |conn| repo::messages::unrelinked_imap_mail(conn, account_id))
+        .await?;
+    waiting.truncate(waiting.len().saturating_sub(GONE_CHUNK));
+    for chunk in waiting.chunks(GONE_CHUNK) {
+        let chunk = chunk.to_vec();
+        let dropped = ctx.db.write(move |conn| {
+            let tx = conn.transaction()?;
+            let dropped = repo::messages::drop_unrelinked_of(&tx, account_id, &chunk)?;
+            tx.commit()?;
+            Ok(dropped)
+        });
+        let (thread_ids, stale_paths) = dropped.await?;
+        mail_dropped(ctx, thread_ids, stale_paths).await;
+    }
     let (thread_ids, stale_paths) = ctx
         .db
         .write(move |conn| {
@@ -5440,13 +5469,18 @@ async fn settle_unlinked_mail(
             Ok(dropped)
         })
         .await?;
+    mail_dropped(ctx, thread_ids, stale_paths).await;
+    Ok(())
+}
+
+/// Removes the files of dropped mail and tells of its conversations.
+async fn mail_dropped(ctx: &SyncCtx, thread_ids: Vec<i64>, stale_paths: Vec<String>) {
     for path in stale_paths {
         let _ = tokio::fs::remove_file(path).await;
     }
     if !thread_ids.is_empty() {
         ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
     }
-    Ok(())
 }
 
 /// Links waiting messages to the folder's mail received since `since` that
@@ -6621,18 +6655,26 @@ async fn reconcile_mailbox(
     session: &mut Session,
     folder: &Folder,
 ) -> Result<bool> {
-    let remote_uids = imap::uid_search_undeleted(session).await?;
-    let compared = folder.clone();
-    let (changed, Compared { missing, left }) = ctx
-        .db
-        .write(move |conn| {
+    let mut may_wait = true;
+    let (changed, missing, left) = loop {
+        // Each time anew: mail that came while much was removed isn't among
+        // what the server had before.
+        let remote_uids = imap::uid_search_undeleted(session).await?;
+        let compared = folder.clone();
+        let job = ctx.db.write(move |conn| {
             let tx = conn.transaction()?;
-            let mut changed_threads = Vec::new();
-            let compared = remove_gone(&tx, &compared, remote_uids, &mut changed_threads)?;
+            let mut changed = Vec::new();
+            let found = remove_gone(&tx, &compared, &remote_uids, may_wait, &mut changed)?;
             tx.commit()?;
-            Ok((changed_threads, compared))
-        })
-        .await?;
+            Ok((changed, found))
+        });
+        match job.await? {
+            (changed, Compared::Missing(missing, left)) => break (changed, missing, left),
+            (_, Compared::MuchGone(gone)) => remove_in_portions(ctx, folder, gone).await?,
+        }
+        // What is left by now has work of its own queued, or is new.
+        may_wait = false;
+    };
 
     if !changed.is_empty() {
         ctx.bus.emit(CoreEvent::MailUpdated {
@@ -6644,33 +6686,79 @@ async fn reconcile_mailbox(
 }
 
 /// What [`remove_gone`] found.
-struct Compared {
-    /// The server's messages that are missing here, a batch of them at most.
-    missing: Vec<u32>,
-    /// Whether some were left: more that are missing, or one that a change
-    /// made here is still on its way for.
-    left: bool,
+enum Compared {
+    /// The server's messages that are missing here, a batch of them at most,
+    /// and whether some were left: more that are missing, or one that a change
+    /// made here is still on its way for. What was gone is removed.
+    Missing(Vec<u32>, bool),
+    /// More than [`GONE_CHUNK`] messages are gone, by their ids and UIDs, and
+    /// nothing was changed.
+    MuchGone(Vec<(i64, i64)>),
+}
+
+/// Removes the messages `gone` from `folder` in jobs of [`GONE_CHUNK`], each
+/// with its conversations, so that the store is right after each. The folder
+/// has to be compared again after it, which also makes good a stop midway:
+/// nothing notes here that the folder is up to date.
+async fn remove_in_portions(ctx: &SyncCtx, folder: &Folder, gone: Vec<(i64, i64)>) -> Result<()> {
+    for portion in gone.chunks(GONE_CHUNK) {
+        let (portion, folder) = (portion.to_vec(), folder.clone());
+        let changed = ctx
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                // The UIDs of a folder made anew say nothing about these.
+                let same = repo::folders::get(&tx, folder.id)?
+                    .is_some_and(|now| now.uidvalidity == folder.uidvalidity);
+                if !same {
+                    return Ok(None);
+                }
+                let mut threads = Vec::new();
+                remove_each(&tx, &folder, &portion, &mut threads)?;
+                tx.commit()?;
+                Ok(Some(threads))
+            })
+            .await?;
+        let Some(thread_ids) = changed else {
+            break;
+        };
+        if !thread_ids.is_empty() {
+            ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
+        }
+    }
+    Ok(())
 }
 
 /// Removes the messages of `folder` that aren't among the server's, and adds
-/// the threads they were in.
+/// the threads they were in. If that is much and `may_wait`, it is left to
+/// [`remove_in_portions`].
 fn remove_gone(
     conn: &Connection,
     folder: &Folder,
-    remote_uids: Vec<u32>,
+    remote_uids: &[u32],
+    may_wait: bool,
     changed_threads: &mut Vec<i64>,
 ) -> Result<Compared> {
     let folder_id = folder.id;
     let cursor = folder.backfill_cursor.unwrap_or(i64::MAX);
     let remote: HashSet<i64> = remote_uids.iter().map(|uid| i64::from(*uid)).collect();
     let local = repo::messages::uids_in_folder(conn, folder_id)?;
+    let gone: Vec<(i64, i64)> = local
+        .iter()
+        .copied()
+        .filter(|(_, uid)| *uid >= cursor && !remote.contains(uid))
+        .collect();
+    if may_wait && gone.len() > GONE_CHUNK {
+        return Ok(Compared::MuchGone(gone));
+    }
     let local_uids: HashSet<i64> = local.iter().map(|(_, uid)| *uid).collect();
     let retried = repo::sync_failures::header_uids(conn, folder_id)?;
     // Bound recovery to already-scanned history and one batch per pass. The
     // live and history workers own everything outside it, and the failure
     // ledger the UIDs it tries again by itself.
     let missing: Vec<u32> = remote_uids
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|uid| {
             let uid = i64::from(*uid);
             uid >= cursor
@@ -6680,39 +6768,51 @@ fn remove_gone(
         })
         .take(HEADER_CHUNK)
         .collect();
-    let mut waits = missing.len() == HEADER_CHUNK;
+    let mut left = missing.len() == HEADER_CHUNK;
     repo::sync_failures::forget_copies(conn, folder_id, |uid| remote.contains(&uid))?;
+    left |= remove_each(conn, folder, &gone, changed_threads)?;
+    Ok(Compared::Missing(missing, left))
+}
+
+/// Removes the messages `gone` from `folder`, each as its id and UID, and adds
+/// the threads they were in. Returns whether one stayed that a change made here
+/// is still on its way for.
+fn remove_each(
+    conn: &Connection,
+    folder: &Folder,
+    gone: &[(i64, i64)],
+    changed_threads: &mut Vec<i64>,
+) -> Result<bool> {
     let mut left: Vec<String> = Vec::new();
-    for (id, uid) in local {
-        if uid >= cursor
-            && !remote.contains(&uid)
-            && let Some(row) = repo::messages::get_row(conn, id)?
-        {
-            // Skip if a pending action is mid-flight for it (a local move
-            // produces exactly this state).
-            if repo::actions::has_pending_for_message(conn, id)? {
-                waits = true;
-                continue;
-            }
-            if !repo::messages::detach_edited_draft(conn, id)? {
-                repo::messages::delete(conn, id)?;
-            }
-            left.extend(row.message_id);
-            if let Some(tid) = row.thread_id {
-                repo::threads::recompute(conn, tid)?;
-                if !changed_threads.contains(&tid) {
-                    changed_threads.push(tid);
-                }
+    let mut waits = false;
+    for &(id, uid) in gone {
+        // It may have moved or got another UID since it was listed.
+        let Some(row) = repo::messages::get_row(conn, id)?
+            .filter(|row| row.folder_id == Some(folder.id) && row.uid == Some(uid))
+        else {
+            continue;
+        };
+        // Skip if a pending action is mid-flight for it (a local move
+        // produces exactly this state).
+        if repo::actions::has_pending_for_message(conn, id)? {
+            waits = true;
+            continue;
+        }
+        if !repo::messages::detach_edited_draft(conn, id)? {
+            repo::messages::delete(conn, id)?;
+        }
+        left.extend(row.message_id);
+        if let Some(tid) = row.thread_id {
+            repo::threads::recompute(conn, tid)?;
+            if !changed_threads.contains(&tid) {
+                changed_threads.push(tid);
             }
         }
     }
     // Mail that is elsewhere on the server too, or here under a new UID, is
     // fetched from there at the end of the cycle.
     repo::sync_failures::want_copies(conn, folder.account_id, &left)?;
-    Ok(Compared {
-        missing,
-        left: waits,
-    })
+    Ok(waits)
 }
 
 /// Fetches mail of `folder` that a comparison missed here. It is a list
