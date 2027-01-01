@@ -1,0 +1,57 @@
+name: A window that comes back, measured
+on:
+  push:
+    branches: [tmp/mac-back4]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  back:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - {name: new-photo, msg: photo, look: "", on: xcode-27}
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 80
+    env:
+      PYTHONUTF8: "1"
+      HIDDEN: "75"
+      MSG: ${{ matrix.msg }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: back-mac
+          path: back
+          run-id: "53133421775"
+          github-token: ${{ github.token }}
+      - if: matrix.look == 'apple'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: hour-look-mac
+          path: look
+          run-id: "53149359253"
+          github-token: ${{ github.token }}
+      - name: Measure
+        run: |
+          python3 -m venv /tmp/v && /tmp/v/bin/pip install --disable-pip-version-check -q pillow==11.3.0
+          /tmp/v/bin/python photos.py photos
+          mkdir beta2; gh release download v0.1.0-beta.2 -R flectar/mail -p '*macos-arm64.zip' -D beta2
+          for x in beta2 back; do mkdir -p a/$x; ditto -x -k "$(find $x -name '*.zip' | head -1)" a/$x; done; ls -d a/*/*.app
+          at() { ls -d a/$1/*.app; }
+          n=$(at back)
+          if [ "${{ matrix.look }}" = apple ]; then export FLECTAR_LOOK=apple; l="$n/Contents/Frameworks/libflectar-mail-look.dylib"
+            cp look/libflectar_mail.dylib "$l"; chmod 0755 "$l"; codesign --force --sign - "$l"; codesign --force --options runtime --entitlements app.entitlements --sign - "$n"; codesign --verify --deep --strict "$n"; fi
+          ROUNDS=6 python3 -I mac-states.py returns out/returns "beta2=$(at beta2)" "back+keep=$n"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: back-${{ matrix.name }}
+          path: out
+          retention-days: 14
