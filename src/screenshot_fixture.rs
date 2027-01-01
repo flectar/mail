@@ -318,6 +318,7 @@ fixture_row!(CalendarConnectionRow {
     calendar_count,
     enabled,
     error,
+    error_detail,
     switches_to_jmap
 });
 fixture_row!(MailProfileRow {
