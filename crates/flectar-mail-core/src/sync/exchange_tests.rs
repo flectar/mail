@@ -148,6 +148,7 @@ impl<T> Fixture<T> {
             &self.ctx,
             &self.config,
             &mut self.session,
+            None,
             scope,
             self.live_since,
             checks,
@@ -946,6 +947,90 @@ async fn a_pass_without_news_writes_nothing() {
     mailbox.add_item(Mail::message("m-2", "f-projects", "Budget", &ago(0)));
     fixture.pass().await;
     assert!(fixture.message_id("m-2").await.is_some());
+}
+
+impl Fixture {
+    async fn start(&self) -> PassStart {
+        let account_id = self.config.id;
+        let read = self
+            .ctx
+            .db
+            .read(move |conn| PassStart::read(conn, account_id));
+        read.await.unwrap()
+    }
+
+    /// A pass that goes on from `start`, and whether it left the account at
+    /// rest.
+    async fn pass_from(&mut self, start: PassStart) -> bool {
+        let pass = sync_mail(
+            &self.ctx,
+            &self.config,
+            &mut self.session,
+            Some(start),
+            &Scope::Check(Changes::default()),
+            self.live_since,
+            &HashSet::new(),
+            &mut self.counted,
+        )
+        .await
+        .unwrap();
+        assert!(pass.inbox_complete && !pass.more, "{pass:?}");
+        let rest = rest(&self.ctx, &self.config, now_ms()).await.unwrap();
+        rest.is_some()
+    }
+}
+
+/// Each job wakes the store's thread and the account's worker. A check that
+/// finds nothing new has one before it asks the server and one after.
+#[cfg(desktop)]
+#[tokio::test]
+async fn a_check_without_news_takes_two_jobs_of_the_store() {
+    let mailbox = Mailbox::new();
+    mailbox.add_folder("f-projects", ROOT, "Projects");
+    mailbox.add_item(Mail::message("m-1", "f-inbox", "Lunch", &ago(2)));
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    fixture.pass().await;
+    let before = fixture.ctx.db.jobs();
+    let start = fixture.start().await;
+    assert!(fixture.pass_from(start).await);
+    assert_eq!(fixture.ctx.db.jobs() - before, 2);
+
+    // A folder made since comes with its mail.
+    mailbox.add_folder("f-trips", ROOT, "Trips");
+    mailbox.add_item(Mail::message("m-2", "f-trips", "Tickets", &ago(0)));
+    let start = fixture.start().await;
+    fixture.pass_from(start).await;
+    assert!(fixture.message_id("m-2").await.is_some());
+}
+
+/// What someone does after a check began to ask the server keeps the account
+/// from resting, so the check's end still sends it.
+#[tokio::test]
+async fn what_is_done_during_a_check_is_kept() {
+    for kind in [ActionKind::MarkRead, ActionKind::Move, ActionKind::Trash] {
+        let mailbox = Mailbox::new();
+        mailbox.add_folder("f-projects", ROOT, "Projects");
+        mailbox.add_item(Mail::message("m-1", "f-inbox", "Lunch", &ago(2)));
+        let mut fixture = fixture(&mailbox).await;
+        fixture.pass().await;
+        fixture.pass().await;
+        let start = fixture.start().await;
+        let message = fixture.message_id("m-1").await.unwrap();
+        let folder = match kind {
+            ActionKind::Move => Some(fixture.folder_id("Projects").await),
+            _ => None,
+        };
+        fixture.act(message, kind, folder).await;
+        let left = fixture.messages().await;
+        assert!(!fixture.pass_from(start).await, "{kind:?}");
+        fixture.actions().await;
+        assert!(fixture.unfinished().await.is_empty(), "{kind:?}");
+        fixture.pass().await;
+        assert_eq!(fixture.messages().await, left, "{kind:?}");
+        let start = fixture.start().await;
+        assert!(fixture.pass_from(start).await, "{kind:?}");
+    }
 }
 
 /// A listing that starts over while a pass without news asks about the other

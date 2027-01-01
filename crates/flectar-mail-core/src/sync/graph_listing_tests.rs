@@ -543,6 +543,7 @@ impl Fixture<MockGraph> {
             &self.ctx,
             &self.config,
             &mut self.session,
+            None,
             &Scope::Everything,
             self.live_since,
             &HashSet::new(),
