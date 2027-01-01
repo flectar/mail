@@ -454,6 +454,14 @@ that from them, and Undo failed at the steps of the text from before. No field
 of the app is known to get there. Slint's main branch doesn't look on 1 January
 2027.
 
+`0084-a-press-beside-a-composed-word.patch` finds the letter under the mouse
+while a word is composed in front of it. The word was counted in, so the cursor
+went too far behind. A hidden password failed there, when a letter was begun
+while the mouse button was held and the mouse then moved. A hidden password
+also no longer fails at any other place within a letter or behind its end, nor
+at a selection that an input method gives within its own word. Slint's main
+branch has neither on 1 January 2027.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 

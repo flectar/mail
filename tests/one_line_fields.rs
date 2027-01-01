@@ -689,3 +689,93 @@ fn undo_forgets_a_text_replaced_as_a_key_comes() {
         assert_eq!(ui.get_content(), "");
     }
 }
+
+/// The mouse button is held in front of "abcd" as a letter is composed there,
+/// and the mouse goes on to behind the b.
+#[track_caller]
+fn drag_past_a_composed_letter(label: &str) {
+    let (ui, _) = shown_harness();
+    let field = focused(&ui, label);
+    type_keys(&ui, "abcd");
+    let place = |letters: &str| {
+        let input = field.downcast::<TextInput>().unwrap();
+        let adapter = WindowInner::from_pub(ui.window()).window_adapter();
+        let rect = adapter.renderer().text_input_cursor_rect_for_byte_offset(
+            input.as_pin_ref(),
+            &field,
+            letters.len(),
+            TextCursorAffinity::NextCharacter,
+        );
+        let origin = field.map_to_window(field.geometry().origin);
+        LogicalPosition::new(origin.x + rect.origin.x, origin.y + rect.center().y)
+    };
+    let button = PointerEventButton::Left;
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: place(""),
+        button,
+    });
+    compose(&ui, "ㅎ");
+    let position = place("ㅎab");
+    for _ in 0..2 {
+        ui.window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        slint::platform::update_timers_and_animations();
+        let input = field.downcast::<TextInput>().unwrap();
+        let input = input.as_pin_ref();
+        assert_eq!(input.preedit_text(), "ㅎ");
+        assert_eq!(input.anchor_position_byte_offset(), 0);
+        // From then on the letter shows behind the cursor.
+        assert_eq!(input.cursor_position_byte_offset(), 2);
+    }
+    ui.window()
+        .dispatch_event(WindowEvent::PointerReleased { position, button });
+}
+
+#[test]
+fn a_drag_past_a_composed_letter_in_a_password() {
+    drag_past_a_composed_letter("Password");
+}
+
+#[test]
+fn a_drag_past_a_composed_letter_in_a_text_that_shows() {
+    drag_past_a_composed_letter("Name");
+}
+
+#[test]
+fn a_place_within_a_letter_of_a_password_is_behind_it() {
+    let (ui, _) = shown_harness();
+    let field = focused(&ui, "Password");
+    type_keys(&ui, "aä€");
+    let input = field.downcast::<TextInput>().unwrap();
+    let adapter = WindowInner::from_pub(ui.window()).window_adapter();
+    let at = |place| {
+        let rect = adapter.renderer().text_input_cursor_rect_for_byte_offset(
+            input.as_pin_ref(),
+            &field,
+            place,
+            TextCursorAffinity::NextCharacter,
+        );
+        rect.origin.x
+    };
+    assert!(at(1) < at(3) && at(3) < at(6));
+    assert_eq!(at(2), at(3));
+    assert_eq!((at(4), at(5)), (at(6), at(6)));
+    assert_eq!(at(20), at(6));
+
+    // Nor does a selection that an input method gives within its own word.
+    for selected in [1..2, 1..20] {
+        let event = InternalKeyEvent {
+            event_type: KeyEventType::UpdateComposition,
+            preedit_text: "ㅎ".into(),
+            preedit_selection: Some(selected),
+            ..InternalKeyEvent::default()
+        };
+        ui.window().dispatch_event(WindowEvent::internal(event));
+        slint::platform::update_timers_and_animations();
+        let shown = input.as_pin_ref().visual_representation();
+        let end = shown.text.len();
+        assert_eq!(shown.text.chars().count(), 4);
+        assert_eq!(shown.selection_range, end..end);
+        assert_eq!(shown.cursor_position, Some(end));
+    }
+}
