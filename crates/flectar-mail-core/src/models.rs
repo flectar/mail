@@ -2113,6 +2113,21 @@ pub struct JmapAddressBooks {
     pub has_default: bool,
     /// By their `sortOrder`, then by name.
     pub books: Vec<JmapAddressBook>,
+    /// Those of anyone who shares some with the user, by whose they are, but
+    /// for anyone whose own contacts are on this device.
+    pub others: Vec<SharedAddressBooks>,
+}
+
+/// The address books that someone shares with the user of a JMAP account.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedAddressBooks {
+    /// The account on the server that holds them. An address book's id is
+    /// one of that account's, and those of two accounts may be the same.
+    pub remote_account_id: String,
+    pub owner: ShareOwner,
+    /// As [`JmapAddressBooks::books`].
+    pub books: Vec<JmapAddressBook>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]

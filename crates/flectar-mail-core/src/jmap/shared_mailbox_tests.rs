@@ -77,7 +77,7 @@ pub(super) async fn opened(mock: &Mock, account: client::SessionAccount<'_>) -> 
 }
 
 /// The names of the saved contacts.
-async fn names(ctx: &SyncCtx) -> Vec<String> {
+pub(super) async fn names(ctx: &SyncCtx) -> Vec<String> {
     saved_contacts(ctx)
         .await
         .into_iter()
@@ -165,8 +165,19 @@ async fn mailbox_on_a_server() -> (tempfile::TempDir, SyncCtx, Mock, AccountConf
     (dir, ctx, mock, config)
 }
 
-/// Starts its worker, which runs while the second value is kept.
-fn start_worker(ctx: &SyncCtx, config: AccountConfig) -> (tokio::task::JoinHandle<()>, impl Sized) {
+/// A worker at work, what takes requests to sync its contacts now, and what it
+/// runs on while that is kept: the senders of its commands and settings.
+pub(super) type AtWork = (
+    tokio::task::JoinHandle<()>,
+    mpsc::Sender<oneshot::Sender<()>>,
+    (
+        mpsc::Sender<SyncCmd>,
+        watch::Sender<crate::models::AccountSettings>,
+    ),
+);
+
+/// Starts the account's worker.
+pub(super) fn start_worker(ctx: &SyncCtx, config: AccountConfig) -> AtWork {
     let (commands, rx) = mpsc::channel(4);
     let (contacts, contacts_rx) = mpsc::channel(1);
     let (changes, settings) = watch::channel(config.settings.clone());
@@ -184,7 +195,7 @@ fn start_worker(ctx: &SyncCtx, config: AccountConfig) -> (tokio::task::JoinHandl
             mpsc::channel::<()>(1).1,
         ),
     ));
-    (worker, (commands, contacts, changes))
+    (worker, contacts, (commands, changes))
 }
 
 /// The worker of a shared mailbox, which signs in as the account that opens
@@ -193,7 +204,7 @@ fn start_worker(ctx: &SyncCtx, config: AccountConfig) -> (tokio::task::JoinHandl
 async fn a_shared_mailbox_brings_its_calendars_and_contacts() {
     let (_dir, ctx, mock, config) = mailbox_on_a_server().await;
     let mut nudges = ctx.calendars.watch(1).await;
-    let (worker, _kept) = start_worker(&ctx, config);
+    let (worker, _contacts, _kept) = start_worker(&ctx, config);
     // The calendar task takes over from the nudge.
     tokio::time::timeout(Duration::from_secs(20), nudges.recv())
         .await
@@ -228,7 +239,7 @@ async fn a_shared_mailbox_tells_the_push_of_its_sign_in_that_it_got_through() {
     crate::db::testutil::store_settings(&ctx.db, &config).await;
     let _listener = ctx.push_hubs.listen(&ctx, 2);
     let mut checks = ctx.push_hubs.checks(2);
-    let (worker, _kept) = start_worker(&ctx, config);
+    let (worker, _contacts, _kept) = start_worker(&ctx, config);
     tokio::time::timeout(Duration::from_secs(20), checks.wait())
         .await
         .expect("the hub never hears of it");
@@ -449,9 +460,7 @@ async fn changes_go_to_the_shared_account() {
     let press = crate::models::AddressBookChange::Create {
         name: "Press".into(),
     };
-    contacts::change_address_books(&mock.connected, &press)
-        .await
-        .unwrap();
+    change_books(&ctx, &mock.connected, press).await.unwrap();
     // What comes after an upload is read back.
     calendar_sync(&ctx, &mock, connection).await;
     assert!(sync_contacts(&ctx, &mock).await);
@@ -787,7 +796,7 @@ async fn defaults_of_a_shared_mailbox_are_a_teams_to_choose() {
         contacts_there.lock().unwrap().may_not_create = !may_create;
         let mock = server.start().await;
         let calendars = managed_calendars(&ctx, &mock).await;
-        let books = contacts::address_books(&mock.connected).await.unwrap();
+        let books = managed_books(&ctx, &mock.connected).await;
         for (kind, creates, has_default) in [
             ("calendars", calendars.may_create, calendars.has_default),
             ("address books", books.may_create, books.has_default),
@@ -829,7 +838,7 @@ async fn calendars_of_a_shared_mailbox_are_someone_elses() {
     // The account's settings warn that deleting one takes it from others.
     let listed = managed_calendars(&ctx, &mock).await;
     assert!(listed.calendars.iter().all(|calendar| calendar.shared));
-    let books = contacts::address_books(&mock.connected).await.unwrap();
+    let books = managed_books(&ctx, &mock.connected).await;
     assert!(books.books.iter().all(|book| book.shared));
 
     // The user's own are theirs alone until they share one.

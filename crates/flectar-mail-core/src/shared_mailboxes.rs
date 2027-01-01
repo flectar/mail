@@ -545,8 +545,9 @@ impl Core {
             .emit(crate::events::CoreEvent::CalendarUpdated { account_id });
         self.bus
             .emit(crate::events::CoreEvent::ContactsUpdated { account_id });
-        self.find_shared_calendars(std::slice::from_ref(&mailbox.jmap_url))
-            .await;
+        let server = std::slice::from_ref(&mailbox.jmap_url);
+        self.find_shared_calendars(server).await;
+        self.find_shared_contacts(server).await;
         if let Err(error) = self.finish_removal(account_id).await {
             tracing::warn!(account_id, %error, "something of an unshared mailbox stays for now");
         }

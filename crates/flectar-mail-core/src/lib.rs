@@ -4536,6 +4536,9 @@ impl Core {
             for mailbox in &opened {
                 self.sync_baseline.changed(mailbox.id);
             }
+            // What others share there may have come with this account until now.
+            self.find_shared_contacts(std::slice::from_ref(&jmap_server))
+                .await;
             // A JMAP server's calendars go with it when the account reads its
             // mail another way. Those of a new JMAP server or account take
             // their place once its mail finds them offered.
@@ -6353,9 +6356,14 @@ impl Core {
 
     pub async fn remove_account(&self, account_id: i64) -> Result<()> {
         self.credentials.ask_again();
-        let config = self
+        let (config, carddav) = self
             .db
-            .read(move |conn| repo::accounts::get_config(conn, account_id))
+            .read(move |conn| {
+                Ok((
+                    repo::accounts::get_config(conn, account_id)?,
+                    repo::carddav::get_config(conn, account_id)?,
+                ))
+            })
             .await?;
         // A JMAP shared mailbox removed here isn't added again by itself
         // while its server shares it.
@@ -6372,7 +6380,7 @@ impl Core {
             .map(|mailbox| mailbox.id)
             .collect();
         going.push(account_id);
-        // Where the calendars that go with it came from.
+        // Where the calendars and contacts that go with it came from.
         let mut servers: Vec<String> = self
             .calendar_db
             .read(move |conn| repo::caldav::account_connections(conn, account_id))
@@ -6381,6 +6389,7 @@ impl Core {
             .map(|connection| connection.base_url)
             .collect();
         servers.extend(config.map(|config| config.jmap_url));
+        servers.extend(carddav.map(|carddav| carddav.base_url));
         self.note_removals(going.clone()).await?;
         self.queue_scheduled_changes(going.clone()).await?;
         for &account_id in &going {
@@ -6389,6 +6398,7 @@ impl Core {
         // Told before the keyring is asked, which may wait for the user.
         self.bus.emit(CoreEvent::SendPermissionsChanged);
         self.find_shared_calendars(&servers).await;
+        self.find_shared_contacts(&servers).await;
         // The accounts are gone from here on. An error says that something
         // is left of them, which the next launch deletes.
         let mut finished = Ok(());
@@ -6420,6 +6430,34 @@ impl Core {
             if servers.iter().any(on_site) {
                 self.nudge(Some(offer.account_id), || SyncCmd::RunActions)
                     .await;
+            }
+        }
+    }
+
+    /// Has the accounts whose JMAP server is on the site of one of `servers`
+    /// look for contacts that others share with them, for the reasons that
+    /// [`Self::find_shared_calendars`] does for calendars, with a CardDAV
+    /// server in place of the CalDAV one (see [`jmap::contacts::ContactSync`]).
+    async fn find_shared_contacts(&self, servers: &[String]) {
+        let accounts = self
+            .db
+            .read(|conn| repo::jmap_contacts::servers(conn))
+            .await;
+        let accounts = match accounts {
+            Ok(accounts) => accounts,
+            Err(error) => {
+                tracing::warn!(%error, "shared contacts wait for the next check");
+                return;
+            }
+        };
+        let handles = self.handles.read().await;
+        for (account_id, server) in accounts {
+            if servers
+                .iter()
+                .any(|theirs| jmap::others::same_site(&server, theirs))
+                && let Some(handle) = handles.get(&account_id)
+            {
+                let _ = handle.sync_contacts();
             }
         }
     }
@@ -13354,6 +13392,7 @@ impl Core {
             args.password,
         )
         .await?;
+        let server = base_url.clone();
         let config = repo::carddav::CardDavConfig {
             account_id,
             kind: CardDavKind::Generic,
@@ -13400,6 +13439,7 @@ impl Core {
         };
         self.spawn_card_task(account_id).await;
         self.nudge_card(Some(account_id)).await;
+        self.find_shared_contacts(&[server]).await;
         self.check_opened_mailboxes(account_id).await?;
         Ok(books)
     }
@@ -13442,12 +13482,14 @@ impl Core {
         if let Some(handle) = self.card_handles.write().await.remove(&account_id) {
             handle.abort();
         }
-        self.db
+        let server = self
+            .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
+                let config = repo::carddav::get_config(&tx, account_id)?;
                 repo::carddav::disconnect(&tx, account_id)?;
                 tx.commit()?;
-                Ok(())
+                Ok(config.map(|config| config.base_url))
             })
             .await?;
         let _ =
@@ -13455,6 +13497,7 @@ impl Core {
                 .await;
         self.tokens.forget_graph_contacts(account_id).await;
         self.bus.emit(CoreEvent::ContactsUpdated { account_id });
+        self.find_shared_contacts(server.as_slice()).await;
         self.check_opened_mailboxes(account_id).await
     }
 
@@ -13466,9 +13509,10 @@ impl Core {
             .await
     }
 
-    /// Turns the contacts of a JMAP account's server on or off on this
-    /// device. Off, they stay as they are and changes made here wait, as
-    /// with a CardDAV connection that is off.
+    /// Turns the contacts of a JMAP account's server, and those that others
+    /// share with the account there, on or off on this device. Off, they stay
+    /// as they are and changes made here wait, as with a CardDAV connection
+    /// that is off.
     pub async fn set_jmap_contacts_enabled(&self, account_id: i64, enabled: bool) -> Result<()> {
         let found = self
             .db
@@ -13487,7 +13531,9 @@ impl Core {
     /// CardDAV sync uploads the changes waiting, and disconnecting keeps the
     /// contacts on this device, where the server's cards link them again by
     /// UID instead of showing them twice. A change that still didn't upload
-    /// waits beside the server's card for the user to choose.
+    /// waits beside the server's card for the user to choose. Address books
+    /// that others share on the same server, which CardDAV had among the
+    /// account's own, are turned on there under whose they are.
     pub async fn use_jmap_contacts(&self, account_id: i64) -> Result<()> {
         /// How long the last CardDAV sync may take before the switch goes on
         /// without it.
@@ -13512,11 +13558,12 @@ impl Core {
     }
 
     /// The address books of a JMAP account's contacts, as its server has
-    /// them now, for the user to manage.
+    /// them now, and those that others share with it there, for the user to
+    /// manage.
     pub async fn jmap_address_books(&self, account_id: i64) -> Result<JmapAddressBooks> {
         self.credentials.ask_again();
         let connected = self.jmap_contacts_client(account_id).await?;
-        jmap::contacts::address_books(&connected).await
+        jmap::contacts::address_books(&self.db, account_id, &connected).await
     }
 
     /// Makes `change` to a JMAP account's address books on its server, and
@@ -13539,7 +13586,12 @@ impl Core {
             change => change,
         };
         let connected = self.jmap_contacts_client(account_id).await?;
-        let books = jmap::contacts::change_address_books(&connected, &change).await?;
+        let (changed, books) =
+            jmap::contacts::change_address_books(&self.db, account_id, &connected, None, &change)
+                .await?;
+        if changed {
+            self.bus.emit(CoreEvent::ContactsUpdated { account_id });
+        }
         self.nudge_card(Some(account_id)).await;
         Ok(books)
     }

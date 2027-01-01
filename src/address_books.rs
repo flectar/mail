@@ -242,6 +242,7 @@ mod tests {
                 may_delete: false,
                 shared: true,
             }],
+            others: Vec::new(),
         };
         let rows = rows(&books);
         assert_eq!(rows.len(), 1);

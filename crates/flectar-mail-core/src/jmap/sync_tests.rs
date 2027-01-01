@@ -301,6 +301,8 @@ struct MockJmap {
     /// While set, every method for the data besides mail fails, which tells
     /// nothing of it.
     data_down: Arc<AtomicBool>,
+    /// While set, Principal/get alone fails.
+    principals_down: Arc<AtomicBool>,
     /// The state of the Session, another one once something in it changes.
     session_state: Arc<std::sync::Mutex<&'static str>>,
     /// How the server tells who owns the shared account, if it does.
@@ -322,6 +324,8 @@ struct Someone {
     principal: Option<Value>,
     /// The calendars they share. None when it's something else.
     calendars: Option<MockCalendars>,
+    /// The same of their contacts.
+    contacts: Option<MockContacts>,
     /// While set, the server can't say anything of their account.
     down: bool,
     /// While set, the server refuses requests for their account or their
@@ -434,6 +438,7 @@ impl Default for MockJmap {
             withheld: Arc::default(),
             session_withholds: false,
             data_down: Arc::default(),
+            principals_down: Arc::default(),
             session_state: Arc::new(std::sync::Mutex::new("session-0")),
             owner: None,
             sharing: Sharing::default(),
@@ -640,7 +645,7 @@ impl MockJmap {
             } else {
                 String::new()
             };
-            // POST /upload/{accountId} HTTP/1.1
+            // POST /upload/{accountId} HTTP/1.1, or a download as above
             let account = line.split(['/', ' ']).nth(3).unwrap_or_default().to_owned();
             let mut length = 0;
             loop {
@@ -686,6 +691,9 @@ impl MockJmap {
                     "limit": "maxConcurrentRequests"
                 })
                 .to_string()
+            } else if download && self.has_elsewhere(&account, &blob) {
+                status = "404 Not Found";
+                json!({"type": "about:blank", "status": 404}).to_string()
             } else if download {
                 downloads.lock().unwrap().push(blob.clone());
                 let original = self.originals.lock().unwrap().get(&blob).cloned();
@@ -856,6 +864,20 @@ impl MockJmap {
         }
     }
 
+    /// Whether `blob` is a photo in the account of someone who shares their
+    /// contacts, and that isn't `account`.
+    fn has_elsewhere(&self, account: &str, blob: &str) -> bool {
+        let shows = |card: &Value| {
+            let photos = card["media"].as_object().into_iter().flatten();
+            photos.into_iter().any(|(_, photo)| photo["blobId"] == blob)
+        };
+        let sharing = self.sharing.lock().unwrap();
+        sharing.iter().any(|(theirs, someone)| {
+            let contacts = someone.contacts.as_ref();
+            theirs != account && contacts.is_some_and(|contacts| contacts.cards.iter().any(shows))
+        })
+    }
+
     /// Whether a request is for the account or the principal of someone who
     /// is `so`.
     fn is_for(&self, request: &[u8], so: fn(&Someone) -> bool) -> bool {
@@ -886,6 +908,19 @@ impl MockJmap {
             Ok(())
         };
         if method.starts_with("AddressBook/") || method.starts_with("ContactCard/") {
+            let account = args["accountId"].as_str().unwrap();
+            if let Some(someone) = self.sharing.lock().unwrap().get_mut(account) {
+                if someone.down {
+                    return Err(json!({"type": "serverFail"}));
+                }
+                return match &mut someone.contacts {
+                    Some(contacts) => contacts.answer(method, args),
+                    None => Err(json!({"type": "accountNotSupportedByMethod"})),
+                };
+            }
+            if !["mail-account", "own-account"].contains(&account) {
+                return Err(json!({"type": "accountNotFound"}));
+            }
             has("contacts")?;
             let contacts = self.contacts.as_ref().expect("the server offers contacts");
             return contacts.lock().unwrap().answer(method, args);
@@ -1264,7 +1299,9 @@ impl MockJmap {
                     "mail-account"
                 };
                 assert_eq!(args["accountId"], own);
-                if self.data_down.load(Ordering::SeqCst) {
+                if self.data_down.load(Ordering::SeqCst)
+                    || self.principals_down.load(Ordering::SeqCst)
+                {
                     return Err(json!({"type": "serverFail"}));
                 }
                 let owner = match self.owner {
@@ -1820,6 +1857,8 @@ struct MockContacts {
     may_not_create: bool,
     /// The SetError AddressBook/set answers every change with.
     refuse_books: Option<Value>,
+    /// While set, AddressBook/set fails as a whole, as it may for now.
+    busy: bool,
     /// The name of a contact the server can't take: it turns down a call
     /// that sets it whole.
     refuse_call: Option<&'static str>,
@@ -1839,11 +1878,16 @@ impl MockContacts {
     }
 
     /// They stop sharing it: the address book is gone for the user, and
-    /// again no change tells of its cards.
+    /// again no change tells of its cards. On Stalwart, one that is also in
+    /// another address book goes on naming both.
     fn unshare(&mut self, id: &str) {
         self.books.retain(|book| book["id"] != id);
-        self.cards
-            .retain(|card| card["addressBookIds"].get(id).is_none());
+        let shared = &self.books;
+        self.cards.retain(|card| {
+            let is_in = |book: &str| card["addressBookIds"].get(book).is_some();
+            let mut others = shared.iter().filter_map(|book| book["id"].as_str());
+            !is_in(id) || others.any(is_in)
+        });
         self.book_log.push((id.to_owned(), Change::Destroyed));
     }
 
@@ -2120,6 +2164,9 @@ impl MockContacts {
             return self.set(args);
         }
         if method == "AddressBook/set" {
+            if self.busy {
+                return Err(json!({"type": "serverUnavailable"}));
+            }
             return Ok(self.set_books(args));
         }
         let (objects, log, forgotten) = if method.starts_with("AddressBook/") {
@@ -8355,15 +8402,27 @@ fn named<'a>(
     books.books.iter().find(|book| book.name == name).unwrap()
 }
 
+/// The address books that the user of the account can manage on its server.
+async fn managed_books(ctx: &SyncCtx, c: &ConnectedClient) -> crate::models::JmapAddressBooks {
+    super::super::contacts::address_books(&ctx.db, 1, c)
+        .await
+        .unwrap()
+}
+
+/// Makes `change` to the account's own address books.
 async fn change_books(
-    mock: &Mock,
+    ctx: &SyncCtx,
+    c: &ConnectedClient,
     change: crate::models::AddressBookChange,
 ) -> crate::error::Result<crate::models::JmapAddressBooks> {
-    super::super::contacts::change_address_books(&mock.connected, &change).await
+    super::super::contacts::change_address_books(&ctx.db, 1, c, None, &change)
+        .await
+        .map(|(_, books)| books)
 }
 
 #[tokio::test]
 async fn address_books_list_as_the_server_has_them() {
+    let (_dir, ctx, _config) = fixture().await;
     let mut team = address_book("team", "Team", true);
     team["sortOrder"] = json!(1);
     team["shareWith"] = json!({"p2": {
@@ -8378,9 +8437,7 @@ async fn address_books_list_as_the_server_has_them() {
     );
     server.lock().unwrap().may_not_create = true;
     let mock = mock.start().await;
-    let listed = super::super::contacts::address_books(&mock.connected)
-        .await
-        .unwrap();
+    let listed = managed_books(&ctx, &mock.connected).await;
     // By their order, then by name in any case.
     assert_eq!(book_names(&listed), ["archive", "Personal", "Team"]);
     assert!(!listed.may_create && listed.has_default);
@@ -8396,13 +8453,12 @@ async fn address_books_list_as_the_server_has_them() {
 /// choose.
 #[tokio::test]
 async fn address_books_may_have_no_default() {
+    let (_dir, ctx, _config) = fixture().await;
     let mut personal = address_book("personal", "Personal", true);
     personal.as_object_mut().unwrap().remove("isDefault");
     let (mock, _server) = contacts_server(vec![personal], Vec::new());
     let mock = mock.start().await;
-    let listed = super::super::contacts::address_books(&mock.connected)
-        .await
-        .unwrap();
+    let listed = managed_books(&ctx, &mock.connected).await;
     assert!(!listed.has_default);
     assert!(!named(&listed, "Personal").is_default);
 }
@@ -8425,13 +8481,12 @@ async fn address_book_changes_go_to_the_server_and_contacts_follow() {
     let mock = mock.start().await;
     let sync = || super::super::contacts::sync(&ctx, 1, &mock.connected);
     assert!(sync().await);
-    let listed = super::super::contacts::address_books(&mock.connected)
-        .await
-        .unwrap();
+    let listed = managed_books(&ctx, &mock.connected).await;
     assert!(listed.may_create);
 
     let listed = change_books(
-        &mock,
+        &ctx,
+        &mock.connected,
         Create {
             name: "Clients".into(),
         },
@@ -8447,7 +8502,8 @@ async fn address_book_changes_go_to_the_server_and_contacts_follow() {
     );
 
     let listed = change_books(
-        &mock,
+        &ctx,
+        &mock.connected,
         Rename {
             id: "team".into(),
             name: "Team A".into(),
@@ -8468,12 +8524,12 @@ async fn address_book_changes_go_to_the_server_and_contacts_follow() {
 
     // The default takes new contacts. A server may keep its default, as it
     // does for an address book it doesn't have, and says nothing then.
-    let listed = change_books(&mock, MakeDefault { id: "team".into() })
+    let listed = change_books(&ctx, &mock.connected, MakeDefault { id: "team".into() })
         .await
         .unwrap();
     assert!(named(&listed, "Team A").is_default);
     assert!(!named(&listed, "Personal").is_default);
-    let kept = change_books(&mock, MakeDefault { id: "gone".into() })
+    let kept = change_books(&ctx, &mock.connected, MakeDefault { id: "gone".into() })
         .await
         .unwrap();
     assert_eq!(kept, listed);
@@ -8497,7 +8553,13 @@ async fn address_book_changes_go_to_the_server_and_contacts_follow() {
         id: "team".into(),
         subscribed: false,
     };
-    assert!(!named(&change_books(&mock, hidden).await.unwrap(), "Team A").is_subscribed);
+    assert!(
+        !named(
+            &change_books(&ctx, &mock.connected, hidden).await.unwrap(),
+            "Team A"
+        )
+        .is_subscribed
+    );
     sync().await;
     assert_eq!(
         saved_contacts(&ctx).await,
@@ -8510,12 +8572,12 @@ async fn address_book_changes_go_to_the_server_and_contacts_follow() {
         id: "team".into(),
         subscribed: true,
     };
-    change_books(&mock, shown).await.unwrap();
+    change_books(&ctx, &mock.connected, shown).await.unwrap();
     sync().await;
     assert_eq!(saved_contacts(&ctx).await.len(), 3);
 
     // Deleted with the contacts that were only in it.
-    let listed = change_books(&mock, Delete { id: "team".into() })
+    let listed = change_books(&ctx, &mock.connected, Delete { id: "team".into() })
         .await
         .unwrap();
     assert_eq!(book_names(&listed), ["Clients", "Personal"]);
@@ -8537,11 +8599,14 @@ async fn address_book_changes_go_to_the_server_and_contacts_follow() {
         id: "personal".into(),
         name: "Mine".into(),
     };
-    let error = change_books(&mock, renamed).await.unwrap_err();
+    let error = change_books(&ctx, &mock.connected, renamed)
+        .await
+        .unwrap_err();
     assert!(error.to_string().contains("Not yours to change"), "{error}");
     server.lock().unwrap().refuse_books = Some(json!({"type": "forbidden"}));
     let error = change_books(
-        &mock,
+        &ctx,
+        &mock.connected,
         Create {
             name: "More".into(),
         },
@@ -8559,7 +8624,9 @@ async fn address_book_changes_go_to_the_server_and_contacts_follow() {
         id: "personal".into(),
         subscribed: false,
     };
-    let error = change_books(&mock, hidden).await.unwrap_err();
+    let error = change_books(&ctx, &mock.connected, hidden)
+        .await
+        .unwrap_err();
     assert!(
         error.to_string().contains("always keeps it synced"),
         "{error}"
@@ -9302,7 +9369,7 @@ async fn real_server_takes_contacts_and_address_books_both_ways() {
     let (_dir, ctx, _config) = fixture().await;
 
     // A new account has its default address book alone, which Cyrus keeps.
-    let listed = contacts::address_books(&c).await.unwrap();
+    let listed = managed_books(&ctx, &c).await;
     assert!(listed.may_create && listed.has_default, "{listed:?}");
     let [personal] = &listed.books[..] else {
         panic!("not a new account: {listed:?}")
@@ -9439,9 +9506,10 @@ async fn real_server_takes_contacts_and_address_books_both_ways() {
     );
 
     // A new address book takes new contacts once it's the default.
-    let listed = contacts::change_address_books(
+    let listed = change_books(
+        &ctx,
         &c,
-        &Create {
+        Create {
             name: "Team".into(),
         },
     )
@@ -9450,9 +9518,10 @@ async fn real_server_takes_contacts_and_address_books_both_ways() {
     let team = named(&listed, "Team").clone();
     assert!(team.is_subscribed && !team.is_default);
     assert!(team.may_write && team.may_delete && !team.shared);
-    let listed = contacts::change_address_books(
+    let listed = change_books(
+        &ctx,
         &c,
-        &MakeDefault {
+        MakeDefault {
             id: team.id.clone(),
         },
     )
@@ -9474,7 +9543,7 @@ async fn real_server_takes_contacts_and_address_books_both_ways() {
         id: team.id.clone(),
         name: "Team A".into(),
     };
-    contacts::change_address_books(&c, &renamed).await.unwrap();
+    change_books(&ctx, &c, renamed).await.unwrap();
     assert!(contacts::sync(&ctx, 1, &c).await);
     assert_eq!(
         saved_contacts(&ctx).await,
@@ -9487,9 +9556,10 @@ async fn real_server_takes_contacts_and_address_books_both_ways() {
     // Unsubscribed, its contacts hide here, and subscribed again, they come
     // back, unless the server keeps the user subscribed to their own
     // address books, as Cyrus does.
-    contacts::change_address_books(
+    change_books(
+        &ctx,
         &c,
-        &MakeDefault {
+        MakeDefault {
             id: personal.id.clone(),
         },
     )
@@ -9500,15 +9570,13 @@ async fn real_server_takes_contacts_and_address_books_both_ways() {
         subscribed: false,
     };
     if cyrus {
-        let error = contacts::change_address_books(&c, &hidden)
-            .await
-            .unwrap_err();
+        let error = change_books(&ctx, &c, hidden).await.unwrap_err();
         assert!(
             error.to_string().contains("always keeps it synced"),
             "{error}"
         );
     } else {
-        let listed = contacts::change_address_books(&c, &hidden).await.unwrap();
+        let listed = change_books(&ctx, &c, hidden).await.unwrap();
         assert!(!named(&listed, "Team A").is_subscribed);
         assert!(contacts::sync(&ctx, 1, &c).await);
         assert_eq!(
@@ -9519,18 +9587,17 @@ async fn real_server_takes_contacts_and_address_books_both_ways() {
             id: team.id.clone(),
             subscribed: true,
         };
-        contacts::change_address_books(&c, &shown_again)
-            .await
-            .unwrap();
+        change_books(&ctx, &c, shown_again).await.unwrap();
         assert!(contacts::sync(&ctx, 1, &c).await);
     }
     assert_eq!(saved_contacts(&ctx).await.len(), 2);
 
     // Deleted, it takes its contacts along.
     let bob = contact(&ctx, "Bob").await.id;
-    let listed = contacts::change_address_books(
+    let listed = change_books(
+        &ctx,
         &c,
-        &Delete {
+        Delete {
             id: team.id.clone(),
         },
     )
@@ -9664,7 +9731,7 @@ async fn real_server_contacts_switch_from_carddav_without_copies() {
         .await
         .unwrap();
     assert!(sent.ok(), "{sent:?}");
-    let listed = contacts::address_books(&c).await.unwrap();
+    let listed = managed_books(&ctx, &c).await;
     let made = elsewhere(
         &c,
         "ContactCard/set",
@@ -9989,12 +10056,12 @@ async fn wakes_tell_whether_contacts_sync() {
     tokio::pin!(deadline);
     let (hub, mut listener) = super::super::push::stand_in();
     // The worker of account "a" follows its mail, contacts and calendars,
-    // and the calendars that "c" shares with it. "b" is another account of
-    // the same sign-in, such as a shared mailbox, which has a worker of its
-    // own.
+    // the calendars that "c" shares with it, and the contacts that "d" does.
+    // "b" is another account of the same sign-in, such as a shared mailbox,
+    // which has a worker of its own.
     let interest = Interest {
         mail: Some("a".into()),
-        contacts: Some("a".into()),
+        contacts: vec!["a".into(), "d".into()],
         calendars: vec!["a".into(), "c".into()],
     };
     let pass_started = tokio::time::Instant::now();
@@ -10031,6 +10098,8 @@ async fn wakes_tell_whether_contacts_sync() {
     changed(json!({"a": {"ContactCard": "s1", "AddressBook": "s2"}}));
     assert_eq!(wake!(Some(&mut listener)), Wake::Contacts);
     changed(json!({"a": {"ContactCard": "s3"}, "b": {"Email": "s4"}}));
+    assert_eq!(wake!(Some(&mut listener)), Wake::Contacts);
+    changed(json!({"d": {"AddressBook": "s3", "Email": "s4"}}));
     assert_eq!(wake!(Some(&mut listener)), Wake::Contacts);
     changed(json!({"a": {"ContactCard": "s5", "Email": "s6"}}));
     assert_eq!(wake!(Some(&mut listener)), Wake::Sync { contacts: true });
@@ -13144,6 +13213,8 @@ mod mail_live_tests;
 mod mute_tests;
 #[path = "others_calendars_tests.rs"]
 mod others_calendars_tests;
+#[path = "others_contacts_tests.rs"]
+mod others_contacts_tests;
 #[path = "refused_tests.rs"]
 mod refused_tests;
 #[path = "rights_tests.rs"]
