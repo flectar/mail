@@ -510,6 +510,13 @@ what stands beside the sidebar reads that.
   as for a message's text, Rust calls `input_method::text_pressed` once the press
   has moved the cursor and `input_method::show_keyboard_again` when the finger
   lifts.
+- What a finger holds answers after the phone's own time, which people can choose
+  on Android. Ask `TouchFeedback.left-to-hold` for the rest of it as a press comes
+  and call `TouchFeedback.held` as the thing answers, so that the finger feels it.
+  A swipe or a pull that acts once it has gone far enough calls `begun` and
+  `armed`. Nothing else is felt, since
+  [too much of it](https://developer.apple.com/design/human-interface-guidelines/playing-haptics)
+  tells people nothing.
 
 ## Looks
 
@@ -847,10 +854,12 @@ and the names from a `model-titles` list or beside a `dot` stay as they are. On 
 Mac it is an `NSMenu`, where the app's menu would open or, for a select, over its
 field. A select, a menu's button and every button with `opens-menu: true` open on
 the press there (`ControlMetrics.menus-on-press`), so one press can open a menu,
-move to an entry and choose it. They leave the cursor in the text it is in, since
-an iPhone's keyboard goes away with it. On iOS it is the `UIMenu` of a clear
-button in that place, which the app presses. iOS lets it do so since 17.4, and
-before that the look draws its menus.
+move to an entry and choose it. A finger that rests on one in a page that scrolls
+may still want to scroll, so that menu opens as the finger lifts
+(`TouchFeedback.opens-at-press`). These controls leave the cursor in the text it
+is in, since an iPhone's keyboard goes away with it. On iOS it is the `UIMenu` of
+a clear button in that place, which the app presses. iOS lets it do so since
+17.4, and before that the look draws its menus.
 
 `src/look/apple/alerts.rs` asks a question with an `NSAlert`, a sheet of the
 window, or with a `UIAlertController`. A question that has a step before its
