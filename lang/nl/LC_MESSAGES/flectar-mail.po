@@ -5602,18 +5602,14 @@ msgstr ""
 "in agenda's staan die niet synchroniseren, blijven op de server."
 
 #: ui/calendars.slint
-#, fuzzy
-#| msgid ""
-#| "The calendars on this account's server. New events go to the default one, "
-#| "and events only in calendars that don't sync stay on the server."
 msgid ""
 "The calendars on this account's server, and those other people share with "
 "it. New events go to the default one, and events only in calendars that "
 "don't sync stay on the server."
 msgstr ""
-"De agenda's op de server van dit account. Nieuwe afspraken gaan naar de "
-"standaardagenda en afspraken die alleen in agenda's staan die niet "
-"synchroniseren, blijven op de server."
+"De agenda's op de server van dit account en de agenda's die anderen ermee "
+"delen. Nieuwe afspraken gaan naar de standaardagenda en afspraken die alleen "
+"in agenda's staan die niet synchroniseren, blijven op de server."
 
 #: ui/calendars.slint
 msgid ""
@@ -7332,10 +7328,8 @@ msgstr ""
 "server in Instellingen."
 
 #: ui/components/calendar.slint
-#, fuzzy
-#| msgid "Read by {}"
 msgid "Shared by {}"
-msgstr "Gelezen door {}"
+msgstr "Gedeeld door {}"
 
 #: ui/components/calendar.slint
 msgid "Read only"

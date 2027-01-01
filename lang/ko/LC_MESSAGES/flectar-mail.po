@@ -5440,17 +5440,14 @@ msgstr ""
 "서버에 남습니다."
 
 #: ui/calendars.slint
-#, fuzzy
-#| msgid ""
-#| "The calendars on this account's server. New events go to the default one, "
-#| "and events only in calendars that don't sync stay on the server."
 msgid ""
 "The calendars on this account's server, and those other people share with "
 "it. New events go to the default one, and events only in calendars that "
 "don't sync stay on the server."
 msgstr ""
-"이 계정 서버의 캘린더입니다. 새 일정은 기본 캘린더에 저장되며, 동기화하지 않"
-"는 캘린더에만 있는 일정은 서버에 남습니다."
+"이 계정 서버의 캘린더 및 다른 사람이 이 계정과 공유한 캘린더입니다. 새 일정"
+"은 기본 캘린더에 저장되며, 동기화하지 않는 캘린더에만 있는 일정은 서버에 남습"
+"니다."
 
 #: ui/calendars.slint
 msgid ""
@@ -7128,10 +7125,8 @@ msgstr ""
 "결하십시오."
 
 #: ui/components/calendar.slint
-#, fuzzy
-#| msgid "Read by {}"
 msgid "Shared by {}"
-msgstr "{} 님이 읽었습니다"
+msgstr "공유자: {}"
 
 #: ui/components/calendar.slint
 msgid "Read only"

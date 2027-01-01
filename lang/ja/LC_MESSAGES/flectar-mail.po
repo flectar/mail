@@ -5504,17 +5504,14 @@ msgstr ""
 "ある予定はサーバーに残ります。"
 
 #: ui/calendars.slint
-#, fuzzy
-#| msgid ""
-#| "The calendars on this account's server. New events go to the default one, "
-#| "and events only in calendars that don't sync stay on the server."
 msgid ""
 "The calendars on this account's server, and those other people share with "
 "it. New events go to the default one, and events only in calendars that "
 "don't sync stay on the server."
 msgstr ""
-"このアカウントのサーバーにあるカレンダーです。新しい予定はデフォルトのカレン"
-"ダーに保存され、同期しないカレンダーにのみある予定はサーバーに残ります。"
+"このアカウントのサーバーにあるカレンダーと、他の人がこのアカウントと共有して"
+"いるカレンダーです。新しい予定はデフォルトのカレンダーに保存され、同期しない"
+"カレンダーにのみある予定はサーバーに残ります。"
 
 #: ui/calendars.slint
 msgid ""
@@ -7209,10 +7206,8 @@ msgstr ""
 "CalDAV サーバーを接続してください。"
 
 #: ui/components/calendar.slint
-#, fuzzy
-#| msgid "Read by {}"
 msgid "Shared by {}"
-msgstr "{} が開封"
+msgstr "共有元：{}"
 
 #: ui/components/calendar.slint
 msgid "Read only"

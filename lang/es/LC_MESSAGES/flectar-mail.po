@@ -5610,18 +5610,14 @@ msgstr ""
 "calendarios que no se sincronizan se quedan en el servidor."
 
 #: ui/calendars.slint
-#, fuzzy
-#| msgid ""
-#| "The calendars on this account's server. New events go to the default one, "
-#| "and events only in calendars that don't sync stay on the server."
 msgid ""
 "The calendars on this account's server, and those other people share with "
 "it. New events go to the default one, and events only in calendars that "
 "don't sync stay on the server."
 msgstr ""
-"Los calendarios del servidor de esta cuenta. Los eventos nuevos van al "
-"predeterminado, y los que solo están en calendarios que no se sincronizan se "
-"quedan en el servidor."
+"Los calendarios del servidor de esta cuenta y los que otras personas "
+"comparten con ella. Los eventos nuevos van al predeterminado, y los que solo "
+"están en calendarios que no se sincronizan se quedan en el servidor."
 
 #: ui/calendars.slint
 msgid ""
@@ -7341,10 +7337,8 @@ msgstr ""
 "servidor CalDAV en Ajustes."
 
 #: ui/components/calendar.slint
-#, fuzzy
-#| msgid "Read by {}"
 msgid "Shared by {}"
-msgstr "Leído por {}"
+msgstr "Compartido por {}"
 
 #: ui/components/calendar.slint
 msgid "Read only"

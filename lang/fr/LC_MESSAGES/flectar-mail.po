@@ -5658,18 +5658,15 @@ msgstr ""
 "uniquement dans des agendas non synchronisés restent sur le serveur."
 
 #: ui/calendars.slint
-#, fuzzy
-#| msgid ""
-#| "The calendars on this account's server. New events go to the default one, "
-#| "and events only in calendars that don't sync stay on the server."
 msgid ""
 "The calendars on this account's server, and those other people share with "
 "it. New events go to the default one, and events only in calendars that "
 "don't sync stay on the server."
 msgstr ""
-"Les agendas sur le serveur de ce compte. Les nouveaux événements vont dans "
-"l'agenda par défaut, et les événements présents uniquement dans des agendas "
-"non synchronisés restent sur le serveur."
+"Les agendas sur le serveur de ce compte et ceux que d'autres personnes "
+"partagent avec celui-ci. Les nouveaux événements vont dans l'agenda par "
+"défaut, et les événements présents uniquement dans des agendas non "
+"synchronisés restent sur le serveur."
 
 #: ui/calendars.slint
 msgid ""
@@ -7401,10 +7398,8 @@ msgstr ""
 "serveur CalDAV dans les Paramètres."
 
 #: ui/components/calendar.slint
-#, fuzzy
-#| msgid "Read by {}"
 msgid "Shared by {}"
-msgstr "Lu par {}"
+msgstr "Partagé par {}"
 
 #: ui/components/calendar.slint
 msgid "Read only"

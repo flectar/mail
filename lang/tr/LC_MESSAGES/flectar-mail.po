@@ -5521,17 +5521,14 @@ msgstr ""
 "etkinlikler sunucuda kalır."
 
 #: ui/calendars.slint
-#, fuzzy
-#| msgid ""
-#| "The calendars on this account's server. New events go to the default one, "
-#| "and events only in calendars that don't sync stay on the server."
 msgid ""
 "The calendars on this account's server, and those other people share with "
 "it. New events go to the default one, and events only in calendars that "
 "don't sync stay on the server."
 msgstr ""
-"Bu hesabın sunucusundaki takvimler. Yeni etkinlikler varsayılan takvime "
-"gider; yalnızca eşitlenmeyen takvimlerdeki etkinlikler sunucuda kalır."
+"Bu hesabın sunucusundaki takvimler ve başkalarının bu hesapla paylaştığı "
+"takvimler. Yeni etkinlikler varsayılan takvime gider; yalnızca eşitlenmeyen "
+"takvimlerdeki etkinlikler sunucuda kalır."
 
 #: ui/calendars.slint
 msgid ""
@@ -7235,10 +7232,8 @@ msgstr ""
 "sunucusunu bağla."
 
 #: ui/components/calendar.slint
-#, fuzzy
-#| msgid "Read by {}"
 msgid "Shared by {}"
-msgstr "{} tarafından okundu"
+msgstr "Paylaşan: {}"
 
 #: ui/components/calendar.slint
 msgid "Read only"

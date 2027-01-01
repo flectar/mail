@@ -5318,17 +5318,13 @@ msgid ""
 msgstr "随此邮箱共享的日历。仅存在于未同步日历中的活动会保留在服务器上。"
 
 #: ui/calendars.slint
-#, fuzzy
-#| msgid ""
-#| "The calendars on this account's server. New events go to the default one, "
-#| "and events only in calendars that don't sync stay on the server."
 msgid ""
 "The calendars on this account's server, and those other people share with "
 "it. New events go to the default one, and events only in calendars that "
 "don't sync stay on the server."
 msgstr ""
-"此账户服务器上的日历。新活动会添加到默认日历中，而仅存在于未同步日历中的活动"
-"会保留在服务器上。"
+"此账户服务器上的日历，以及其他人共享给此账户的日历。新活动会添加到默认日历"
+"中，而仅存在于未同步日历中的活动会保留在服务器上。"
 
 #: ui/calendars.slint
 msgid ""
@@ -6951,10 +6947,8 @@ msgid ""
 msgstr "还没有日历。请在设置中连接 Google 日历、Outlook 或任意 CalDAV 服务器。"
 
 #: ui/components/calendar.slint
-#, fuzzy
-#| msgid "Read by {}"
 msgid "Shared by {}"
-msgstr "{} 已读"
+msgstr "由 {} 共享"
 
 #: ui/components/calendar.slint
 msgid "Read only"

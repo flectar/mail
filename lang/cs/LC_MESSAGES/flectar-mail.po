@@ -5637,18 +5637,14 @@ msgstr ""
 "kalendářích, které se nesynchronizují, zůstávají pouze na serveru."
 
 #: ui/calendars.slint
-#, fuzzy
-#| msgid ""
-#| "The calendars on this account's server. New events go to the default one, "
-#| "and events only in calendars that don't sync stay on the server."
 msgid ""
 "The calendars on this account's server, and those other people share with "
 "it. New events go to the default one, and events only in calendars that "
 "don't sync stay on the server."
 msgstr ""
-"Kalendáře na serveru tohoto účtu. Nové události se ukládají do výchozího "
-"kalendáře a události v kalendářích, které se nesynchronizují, zůstávají "
-"pouze na serveru."
+"Kalendáře na serveru tohoto účtu a ty, které s tímto účtem sdílejí ostatní. "
+"Nové události se ukládají do výchozího kalendáře a události v kalendářích, "
+"které se nesynchronizují, zůstávají pouze na serveru."
 
 #: ui/calendars.slint
 msgid ""
@@ -7361,10 +7357,8 @@ msgstr ""
 "libovolný server CalDAV."
 
 #: ui/components/calendar.slint
-#, fuzzy
-#| msgid "Read by {}"
 msgid "Shared by {}"
-msgstr "Přečteno uživatelem {}"
+msgstr "Sdílí {}"
 
 #: ui/components/calendar.slint
 msgid "Read only"
