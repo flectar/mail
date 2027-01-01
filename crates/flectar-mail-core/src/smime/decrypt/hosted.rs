@@ -38,7 +38,9 @@ impl DecryptionIdentity for Historical {
             .output()
             .unwrap();
         let key = Zeroizing::new(result.stdout);
-        assert!(result.status.success());
+        if !result.status.success() || key.len() > output.len() {
+            return Err(KeyError::Failed);
+        }
         output[..key.len()].copy_from_slice(&key);
         Ok(key.len())
     }
@@ -60,22 +62,33 @@ fn authenticated_mail() {
     for name in [
         "serial-128",
         "identifier-128",
+        "stream-128",
         "serial-256",
         "identifier-256",
+        "stream-256",
     ] {
         let raw = fs::read(identity.folder.join(format!("{name}.eml"))).unwrap();
         let opened = decrypt(&raw, &identity).unwrap();
         assert!(opened.mime() == expected);
         let encoded = envelope::ciphertext(&raw).unwrap();
+        assert_eq!(
+            encoded.starts_with(&[0x30, 0x80]),
+            name.starts_with("stream-")
+        );
         let message = parse(&encoded).unwrap();
-        let start = encoded
-            .windows(message.ciphertext.len())
-            .position(|window| window == message.ciphertext)
-            .unwrap();
+        let wrapped = select(message.recipients.value(), &identity.certificate).unwrap();
+        let offset = |bytes: &[u8]| {
+            encoded
+                .windows(bytes.len())
+                .position(|w| w == bytes)
+                .unwrap()
+        };
         for offset in [
-            start,
-            start + message.ciphertext.len() - 1,
-            encoded.len() - 1,
+            offset(&message.ciphertext[..16]),
+            offset(message.ciphertext.last_chunk::<16>().unwrap()) + 15,
+            offset(message.tag.as_ref()),
+            offset(message.nonce.as_ref()),
+            offset(wrapped.as_bytes()),
         ] {
             let mut changed = encoded.clone();
             changed[offset] ^= 1;
@@ -84,6 +97,6 @@ fn authenticated_mail() {
                 Some(DecryptionError::Failed)
             );
         }
-        println!("{name} matched the signed original and refused all three changed messages");
+        println!("{name} matched the signed original and refused all five changed messages");
     }
 }

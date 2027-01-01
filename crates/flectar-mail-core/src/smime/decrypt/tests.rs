@@ -11,8 +11,7 @@ use std::cell::Cell;
 
 use DecryptionError::*;
 
-// Use only public certificates from the hosted signature examples. The
-// placeholders below exercise parsing without performing any private operation.
+// Public certificates from the hosted signature examples. No private operation.
 fn certificate(raw: &[u8]) -> Vec<u8> {
     let encoded = envelope::read(raw).unwrap().cms;
     let signed = ContentInfo::from_der(&encoded)
@@ -29,6 +28,7 @@ struct Selected {
     certificate: Vec<u8>,
     calls: Cell<usize>,
     answer: std::result::Result<usize, KeyError>,
+    published_key: Option<[u8; 16]>,
 }
 
 impl DecryptionIdentity for Selected {
@@ -43,6 +43,10 @@ impl DecryptionIdentity for Selected {
     ) -> std::result::Result<usize, KeyError> {
         self.calls.set(self.calls.get() + 1);
         assert_eq!(wrapped.len(), output.len());
+        if let Some(key) = self.published_key {
+            output[..key.len()].copy_from_slice(&key);
+            return Ok(key.len());
+        }
         self.answer
     }
 }
@@ -52,6 +56,7 @@ fn selected() -> Selected {
         certificate: certificate(include_bytes!("../examples/cades.eml")),
         calls: Cell::new(0),
         answer: Err(KeyError::Cancelled),
+        published_key: None,
     }
 }
 
@@ -146,6 +151,9 @@ fn only_the_selected_identity_is_asked_once() {
         let data = encoded(&message(info(&identity.certificate, by_key)));
         assert_eq!(decrypt(&data, &identity).err(), Some(Cancelled));
         assert_eq!(identity.calls.get(), 1);
+        identity.answer = Err(KeyError::Unavailable);
+        assert_eq!(decrypt(&data, &identity).err(), Some(Unavailable));
+        assert_eq!(identity.calls.get(), 2);
         for answer in [Err(KeyError::Failed), Ok(0), Ok(32), Ok(usize::MAX)] {
             identity.calls.set(0);
             identity.answer = answer;
@@ -166,10 +174,6 @@ fn require_one_recipient_and_a_mail_encryption_certificate() {
             select(&entry.repeat(2), &identity.certificate).err(),
             Some(Malformed)
         );
-        assert_eq!(
-            select(&entry.repeat(129), &identity.certificate).err(),
-            Some(Limit)
-        );
         let mut wrong = info(&identity.certificate, by_key);
         wrong.version = CmsVersion::V1;
         assert_eq!(
@@ -187,6 +191,139 @@ fn require_one_recipient_and_a_mail_encryption_certificate() {
     let data = message(info(&identity.certificate, false));
     assert_eq!(decrypt(&encoded(&data), &identity).err(), Some(WrongUsage));
     assert_eq!(identity.calls.get(), 0);
+}
+
+#[test]
+fn unreadable_neighbors_count_but_do_not_prevent_selection() {
+    let identity = selected();
+    let cert = &identity.certificate;
+    let other = certificate(include_bytes!("../examples/other.eml"));
+    let mut neighbor = info(&other, false);
+    neighbor.version = CmsVersion::V1;
+    let wrong_version = neighbor.to_der().unwrap();
+    let good = info(cert, true).to_der().unwrap();
+    // The outer length is valid, but this is not a KeyTransRecipientInfo.
+    let unreadable = [0x30, 0x03, 0x02, 0x01, 0x00];
+    let entries = [unreadable.as_slice(), &wrong_version, &good, &unreadable].concat();
+    assert!(select(&entries, cert).is_ok());
+    assert_eq!(select(&unreadable, cert).err(), Some(NotRecipient));
+    let truncated = [good.as_slice(), &[0x30, 0x02, 0x00]].concat();
+    assert_eq!(select(&truncated, cert).err(), Some(Malformed));
+
+    let data = message(info(cert, true));
+    let mut list = info(&other, false).to_der().unwrap().repeat(1023);
+    list.extend(&good);
+    assert!(list.len() < 512 * 1024);
+    assert_eq!(
+        decrypt(&streamed(&data, &list), &identity).err(),
+        Some(Cancelled)
+    );
+    list.extend(unreadable);
+    assert_eq!(
+        decrypt(&streamed(&data, &list), &identity).err(),
+        Some(Limit)
+    );
+    assert_eq!(identity.calls.get(), 1);
+}
+
+// Indefinite-length ContentInfo, explicit wrapper, AuthEnvelopedData,
+// recipient SET and encrypted content. Individual recipients stay DER.
+fn streamed(data: &AuthEnvelopedData, entries: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x30, 0x80];
+    out.extend(ID_CT_AUTH_ENVELOPED_DATA.to_der().unwrap());
+    out.extend([0xa0, 0x80, 0x30, 0x80]);
+    out.extend(data.version.to_der().unwrap());
+    out.extend([0x31, 0x80]);
+    out.extend(entries);
+    out.extend([0, 0, 0x30, 0x80]);
+    let encrypted = &data.auth_encrypted_content_info;
+    out.extend(encrypted.content_type.to_der().unwrap());
+    out.extend(encrypted.content_enc_alg.to_der().unwrap());
+    out.extend([0xa0, 0x80]);
+    for chunk in encrypted
+        .encrypted_content
+        .as_ref()
+        .unwrap()
+        .as_bytes()
+        .chunks(13)
+    {
+        out.extend(OctetStringRef::new(chunk).unwrap().to_der().unwrap());
+    }
+    out.extend([0; 4]);
+    out.extend(data.mac.to_der().unwrap());
+    out.extend([0; 6]);
+    binary(&out)
+}
+
+#[test]
+fn a_stream_must_end_before_the_private_operation() {
+    let identity = selected();
+    let entry = info(&identity.certificate, false);
+    let data = message(entry.clone());
+    let bytes = streamed(&data, &entry.to_der().unwrap());
+    let mut trailing = bytes.clone();
+    trailing.push(0);
+    for raw in [&bytes[..bytes.len() - 2], &trailing] {
+        assert_eq!(decrypt(raw, &identity).err(), Some(Malformed));
+    }
+    // The same chunks in a definite-length constructed OCTET STRING are
+    // valid BER but unsupported by the decoder.
+    let mut definite = bytes;
+    let marker = definite
+        .windows(4)
+        .position(|w| w == [0xa0, 0x80, 4, 10])
+        .unwrap();
+    definite[marker + 1] = 12;
+    definite.drain(marker + 14..marker + 16);
+    assert_eq!(decrypt(&definite, &identity).err(), Some(Unsupported));
+    assert_eq!(identity.calls.get(), 0);
+}
+
+#[test]
+fn published_gcm_example_opens_in_one_piece_or_streamed() {
+    // NIST GCM-AES128 example 2, no additional data, pages 2–3.
+    // https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Standards-and-Guidelines/documents/examples/AES_GCM.pdf
+    let words = |s: &str| {
+        s.split_ascii_whitespace()
+            .flat_map(|w| u32::from_str_radix(w, 16).unwrap().to_be_bytes())
+            .collect::<Vec<_>>()
+    };
+    let mut identity = selected();
+    identity.published_key = Some(0xfeffe992_8665731c_6d6a8f94_67308308_u128.to_be_bytes());
+    let nonce = words("CAFEBABE FACEDBAD DECAF888");
+    let plaintext = words(
+        "D9313225 F88406E5 A55909C5 AFF5269A 86A7A953 1534F7DA 2E4C303D 8A318A72
+                           1C3C0C95 95680953 2FCF0E24 49A6B525 B16AEDF5 AA0DE657 BA637B39 1AAFD255",
+    );
+    let ciphertext = words("42831EC2 21777424 4B7221B7 84D0D49C E3AA212F 2C02A4E0 35C17E23 29ACA12E
+                            21D514B2 5466931C 7D8F6A5A AC84AA05 1BA30B39 6A0AAC97 3D58E091 473F5985");
+    let tag = words("4D5C2AF3 27CD64A6 2CF35ABD 2BA6FAB4");
+    let entry = info(&identity.certificate, false);
+    let mut data = message(entry.clone());
+    let encrypted = &mut data.auth_encrypted_content_info;
+    let mut params = OctetStringRef::new(&nonce).unwrap().to_der().unwrap();
+    params.extend(16u8.to_der().unwrap());
+    encrypted.content_enc_alg.parameters = Some(Any::new(Tag::Sequence, params).unwrap());
+    encrypted.encrypted_content = Some(OctetString::new(ciphertext.clone()).unwrap());
+    data.mac = OctetString::new(tag.clone()).unwrap();
+
+    let ordinary = encoded(&data);
+    let stream = streamed(&data, &entry.to_der().unwrap());
+    for raw in [&ordinary, &stream] {
+        assert_eq!(decrypt(raw, &identity).unwrap().mime(), plaintext);
+        for field in [nonce.as_slice(), &ciphertext[..8], &tag] {
+            let mut changed = raw.clone();
+            let offset = changed
+                .windows(field.len())
+                .position(|w| w == field)
+                .unwrap();
+            changed[offset] ^= 1;
+            assert_eq!(decrypt(&changed, &identity).err(), Some(Failed));
+        }
+    }
+    // A different public example of the same length, NIST SP 800-38A §F.1.1.
+    identity.published_key = Some(0x2b7e1516_28aed2a6_abf71588_09cf4f3c_u128.to_be_bytes());
+    assert_eq!(decrypt(&ordinary, &identity).err(), Some(Failed));
 }
 
 #[test]
@@ -282,7 +419,7 @@ fn unsupported_envelopes_never_request_the_private_key() {
     };
     assert_eq!(
         decrypt(&binary(&old.to_der().unwrap()), &identity).err(),
-        Some(Unsupported)
+        Some(LegacyEnvelope)
     );
     assert_eq!(identity.calls.get(), 0);
 }

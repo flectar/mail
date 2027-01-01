@@ -7,15 +7,18 @@ use cms::{
     enveloped_data::{KeyTransRecipientInfo, RecipientIdentifier},
 };
 use der::{
-    AnyRef, Decode, Encode, Reader, SliceReader, Tag, TagNumber, Tagged,
-    asn1::{ContextSpecific, ObjectIdentifier, OctetString, OctetStringRef},
+    Any, Decode, Encode, EncodingRules, ErrorKind, Header, Reader, SliceReader, Tag, TagNumber,
+    Tagged,
+    asn1::{ContextSpecific, ObjectIdentifier, OctetString, OctetStringRef, SequenceRef},
     oid::db::{
-        rfc5911::{ID_AES_128_GCM, ID_AES_256_GCM, ID_CT_AUTH_ENVELOPED_DATA, ID_DATA},
+        rfc5911::{
+            ID_AES_128_GCM, ID_AES_256_GCM, ID_CT_AUTH_ENVELOPED_DATA, ID_DATA, ID_ENVELOPED_DATA,
+        },
         rfc5912::{ID_MGF_1, ID_P_SPECIFIED, ID_RSAES_OAEP, ID_SHA_256, RSA_ENCRYPTION},
     },
 };
 use ring::aead;
-use spki::{AlgorithmIdentifierOwned, AlgorithmIdentifierRef};
+use spki::AlgorithmIdentifierOwned;
 use x509_cert::{Certificate, ext::pkix::SubjectKeyIdentifier};
 use zeroize::Zeroizing;
 
@@ -24,17 +27,23 @@ pub enum DecryptionError {
     Limit,
     Malformed,
     Unsupported,
+    /// Older EnvelopedData. Never retry without the content check.
+    LegacyEnvelope,
     WrongUsage,
     NotRecipient,
     Cancelled,
+    Unavailable,
     Failed,
 }
 
 type Result<T> = std::result::Result<T, DecryptionError>;
 
 impl From<der::Error> for DecryptionError {
-    fn from(_: der::Error) -> Self {
-        Self::Malformed
+    fn from(error: der::Error) -> Self {
+        match error.kind() {
+            ErrorKind::NestingDepth => Self::Limit,
+            _ => Self::Malformed,
+        }
     }
 }
 
@@ -52,6 +61,9 @@ impl From<Failure> for DecryptionError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyError {
     Cancelled,
+    /// The selected identity or operation is unavailable, independently
+    /// of the input (for example a removed token).
+    Unavailable,
     Failed,
 }
 
@@ -64,6 +76,8 @@ pub trait DecryptionIdentity {
     /// Request authorization here. Use RSA-OAEP with SHA-256, MGF1-SHA-256
     /// and an empty label. Write into the supplied modulus-sized buffer
     /// and return the actual byte count. The private key stays in the provider.
+    /// Clear temporary copies wherever the provider permits it. Report every
+    /// unwrap failure as `Failed` without logging the reason (RFC 8017 §7.1.2).
     fn unwrap_oaep_sha256(
         &self,
         wrapped: &[u8],
@@ -86,14 +100,14 @@ impl Decrypted {
 /// Open an original message on a blocking worker, only on explicit request.
 /// Check every public parameter before asking for access to the private key.
 pub fn decrypt(raw: &[u8], identity: &dyn DecryptionIdentity) -> Result<Decrypted> {
-    let encoded = envelope::ciphertext(raw)?;
-    let message = parse(&encoded)?;
-    let wrapped = select(message.recipients, identity.certificate_der())?;
+    let message = parse(&envelope::ciphertext(raw)?)?;
+    let wrapped = select(message.recipients.value(), identity.certificate_der())?;
     let mut buffer = Zeroizing::new(vec![0; wrapped.as_bytes().len()]);
     let count = identity
         .unwrap_oaep_sha256(wrapped.as_bytes(), &mut buffer)
         .map_err(|error| match error {
             KeyError::Cancelled => DecryptionError::Cancelled,
+            KeyError::Unavailable => DecryptionError::Unavailable,
             KeyError::Failed => DecryptionError::Failed,
         })?;
     // Give the same failure for all private operation and content errors.
@@ -103,7 +117,7 @@ pub fn decrypt(raw: &[u8], identity: &dyn DecryptionIdentity) -> Result<Decrypte
     let key = aead::UnboundKey::new(message.algorithm, &buffer[..count])
         .map_err(|_| DecryptionError::Failed)?;
     drop(buffer);
-    let mut bytes = Zeroizing::new(message.ciphertext.to_vec());
+    let mut bytes = Zeroizing::new(message.ciphertext);
     aead::LessSafeKey::new(key)
         .open_in_place_separate_tag(
             message.nonce,
@@ -116,85 +130,116 @@ pub fn decrypt(raw: &[u8], identity: &dyn DecryptionIdentity) -> Result<Decrypte
     Ok(Decrypted(bytes))
 }
 
-struct Message<'a> {
-    recipients: &'a [u8],
+struct Message {
+    recipients: Any,
     algorithm: &'static aead::Algorithm,
     nonce: aead::Nonce,
-    ciphertext: &'a [u8],
+    ciphertext: Vec<u8>,
     tag: aead::Tag,
 }
 
-// Borrow the large fields. In particular, keep the original recipient SET
-// so a decoder can't collapse two matches or sort an unbounded collection.
-fn parse(encoded: &[u8]) -> Result<Message<'_>> {
-    let content = AnyRef::from_der(encoded)?.sequence(|r| -> Result<_> {
-        if ObjectIdentifier::decode(r)? != ID_CT_AUTH_ENVELOPED_DATA {
-            return Err(DecryptionError::Unsupported);
+// RFC 5652 §2. Keep the streamed containers in BER and the original entries
+// of the recipient SET intact. Never sort or deduplicate possible matches.
+fn parse(encoded: &[u8]) -> Result<Message> {
+    let mut outer = SliceReader::new_with_encoding_rules(encoded, EncodingRules::Ber)?;
+    let content = outer.sequence(|r| -> Result<_> {
+        match ObjectIdentifier::decode(r)? {
+            ID_CT_AUTH_ENVELOPED_DATA => (),
+            ID_ENVELOPED_DATA => return Err(DecryptionError::LegacyEnvelope),
+            _ => return Err(DecryptionError::Unsupported),
         }
-        Ok(ContextSpecific::<AnyRef>::decode_explicit(r, TagNumber(0))?
-            .ok_or(DecryptionError::Malformed)?
-            .value)
-    })?;
-    content.sequence(|r| -> Result<_> {
-        if CmsVersion::decode(r)? != CmsVersion::V0 || Tag::peek(r)? != Tag::Set {
-            // No originatorInfo in this key transport profile.
-            return Err(DecryptionError::Unsupported);
-        }
-        let recipients = AnyRef::decode(r)?.value();
-        if recipients.is_empty() {
-            return Err(DecryptionError::Malformed);
-        }
-        if recipients.len() > 512 * 1024 {
-            return Err(DecryptionError::Limit);
-        }
-        let (algorithm, nonce, ciphertext) = r.sequence(|r| -> Result<_> {
-            if ObjectIdentifier::decode(r)? != ID_DATA {
-                return Err(DecryptionError::Unsupported);
-            }
-            let (algorithm, nonce) = gcm(AlgorithmIdentifierRef::decode(r)?)?;
-            let ciphertext = ContextSpecific::<&OctetStringRef>::decode_implicit(r, TagNumber(0))?
+        Ok(
+            ContextSpecific::<&SequenceRef>::decode_explicit(r, TagNumber(0))?
                 .ok_or(DecryptionError::Malformed)?
                 .value
-                .as_bytes();
-            Ok((algorithm, nonce, ciphertext))
-        })?;
-        // Never silently ignore attributes or supply empty AAD in their place.
-        if Tag::peek(r)? != Tag::OctetString {
+                .as_bytes(),
+        )
+    })?;
+    outer.finish()?;
+    let mut fields = SliceReader::new_with_encoding_rules(content, EncodingRules::Ber)?;
+    if CmsVersion::decode(&mut fields)? != CmsVersion::V0 || Tag::peek(&fields)? != Tag::Set {
+        // No originatorInfo in this key transport profile.
+        return Err(DecryptionError::Unsupported);
+    }
+    let recipients = signature::field(&mut fields, Tag::Set, 512 * 1024)?;
+    if recipients.value().is_empty() {
+        return Err(DecryptionError::Malformed);
+    }
+    let (algorithm, nonce, ciphertext) = fields.sequence(|r| -> Result<_> {
+        if ObjectIdentifier::decode(r)? != ID_DATA {
             return Err(DecryptionError::Unsupported);
         }
-        let mac = <&OctetStringRef>::decode(r)?;
-        let tag = aead::Tag::try_from(mac.as_bytes()).map_err(|_| DecryptionError::Malformed)?;
-        if !r.is_finished() {
-            return Err(DecryptionError::Unsupported);
-        }
-        Ok(Message {
-            recipients,
-            algorithm,
-            nonce,
-            ciphertext,
-            tag,
-        })
+        let (algorithm, nonce) = r.sequence(gcm)?;
+        // The owned decoder joins constructed OCTET STRING chunks. The same
+        // allocation becomes the output buffer after authentication.
+        let ciphertext = ContextSpecific::<OctetString>::decode_implicit(r, TagNumber(0))
+            .map_err(|error| match error.kind() {
+                // der supports indefinite strings of primitive segments,
+                // but not definite constructed or recursively chunked ones.
+                ErrorKind::Noncanonical { .. } | ErrorKind::IndefiniteLength => {
+                    DecryptionError::Unsupported
+                }
+                _ => error.into(),
+            })?
+            .ok_or(DecryptionError::Malformed)?
+            .value
+            .into_bytes()
+            .into_vec();
+        Ok((algorithm, nonce, ciphertext))
+    })?;
+    // Never silently ignore attributes or supply empty AAD in their place.
+    let header = Header::peek(&fields)?;
+    if header.tag() != Tag::OctetString || header.is_constructed() {
+        return Err(DecryptionError::Unsupported);
+    }
+    let mac = <&OctetStringRef>::decode(&mut fields)?;
+    let tag = aead::Tag::try_from(mac.as_bytes()).map_err(|_| DecryptionError::Malformed)?;
+    if !fields.is_finished() {
+        return Err(DecryptionError::Unsupported);
+    }
+    Ok(Message {
+        recipients,
+        algorithm,
+        nonce,
+        ciphertext,
+        tag,
     })
 }
 
 // RFC 5084 §3.2. The omitted tag length is 12, whereas ring requires 16.
-fn gcm(id: AlgorithmIdentifierRef<'_>) -> Result<(&'static aead::Algorithm, aead::Nonce)> {
-    let algorithm = match id.oid {
+fn gcm(fields: &mut SliceReader<'_>) -> Result<(&'static aead::Algorithm, aead::Nonce)> {
+    let algorithm = match ObjectIdentifier::decode(fields)? {
         ID_AES_128_GCM => &aead::AES_128_GCM,
         ID_AES_256_GCM => &aead::AES_256_GCM,
         _ => return Err(DecryptionError::Unsupported),
     };
-    id.parameters
-        .ok_or(DecryptionError::Malformed)?
-        .sequence(|r| -> Result<_> {
-            let nonce = <&OctetStringRef>::decode(r)?;
-            let nonce = aead::Nonce::try_assume_unique_for_key(nonce.as_bytes())
-                .map_err(|_| DecryptionError::Unsupported)?;
-            if r.is_finished() || usize::from(u8::decode(r)?) != algorithm.tag_len() {
-                return Err(DecryptionError::Unsupported);
-            }
-            Ok((algorithm, nonce))
-        })
+    fields.sequence(|r| -> Result<_> {
+        if Header::peek(r)?.is_constructed() {
+            return Err(DecryptionError::Unsupported);
+        }
+        let nonce = <&OctetStringRef>::decode(r)?;
+        let nonce = aead::Nonce::try_assume_unique_for_key(nonce.as_bytes())
+            .map_err(|_| DecryptionError::Unsupported)?;
+        if r.is_finished() || usize::from(u8::decode(r)?) != algorithm.tag_len() {
+            return Err(DecryptionError::Unsupported);
+        }
+        Ok((algorithm, nonce))
+    })
+}
+
+// Count all entries before decoding any of them. A bad outer length leaves
+// no reliable start for the next entry, even for an unrelated recipient.
+fn entries(recipients: &[u8]) -> Result<Vec<&[u8]>> {
+    let mut fields = SliceReader::new(recipients)?;
+    let mut entries = Vec::new();
+    while !fields.is_finished() {
+        let entry = fields.tlv_bytes()?;
+        if entries.len() == 1024 || entry.len() > 64 * 1024 {
+            return Err(DecryptionError::Limit);
+        }
+        entries.push(entry);
+    }
+    Ok(entries)
 }
 
 // Historical mail can still be read after certificate expiration (RFC 9787
@@ -224,34 +269,35 @@ fn select(recipients: &[u8], certificate: &[u8]) -> Result<OctetString> {
     let ski = tbs
         .get_extension::<SubjectKeyIdentifier>()?
         .map(|(_, id)| id);
-    signature::bounded_der(recipients, 0)?;
-    let mut fields = SliceReader::new(recipients)?;
     let mut found = None;
-    while !fields.is_finished() {
-        let entry = fields.tlv_bytes()?;
-        if entry.len() > 64 * 1024 {
-            return Err(DecryptionError::Limit);
+    for entry in entries(recipients)? {
+        // Charge unreadable entries to the limits too. RFC 5652 §6.2
+        // allows different recipient mechanisms in the same envelope.
+        match signature::bounded_der(entry, 0) {
+            Ok(()) => (),
+            Err(Failure::Limit) => return Err(DecryptionError::Limit),
+            Err(_) => continue,
         }
-        // Other recipient mechanisms may coexist with RSA key transport.
-        if matches!(entry.first(), Some(0xa1..=0xa4)) {
+        let Ok(info) = KeyTransRecipientInfo::from_der(entry) else {
             continue;
-        }
-        let info = KeyTransRecipientInfo::from_der(entry)?;
-        if info.to_der()? != entry {
-            return Err(DecryptionError::Malformed);
-        }
-        let matches = match (&info.rid, info.version) {
-            (RecipientIdentifier::IssuerAndSerialNumber(id), CmsVersion::V0) => {
-                tbs.issuer() == &id.issuer && tbs.serial_number() == &id.serial_number
-            }
-            (RecipientIdentifier::SubjectKeyIdentifier(id), CmsVersion::V2) => {
-                !id.0.as_bytes().is_empty() && ski.as_ref() == Some(id)
-            }
-            _ => return Err(DecryptionError::Malformed),
         };
-        if matches && found.replace(info).is_some() {
+        let expected = match &info.rid {
+            RecipientIdentifier::IssuerAndSerialNumber(id)
+                if tbs.issuer() == &id.issuer && tbs.serial_number() == &id.serial_number =>
+            {
+                CmsVersion::V0
+            }
+            RecipientIdentifier::SubjectKeyIdentifier(id)
+                if !id.0.as_bytes().is_empty() && ski.as_ref() == Some(id) =>
+            {
+                CmsVersion::V2
+            }
+            _ => continue,
+        };
+        if info.version != expected || info.to_der()? != entry || found.is_some() {
             return Err(DecryptionError::Malformed);
         }
+        found = Some(info);
     }
     let info = found.ok_or(DecryptionError::NotRecipient)?;
     oaep(&info.key_enc_alg)?;

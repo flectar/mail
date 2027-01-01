@@ -165,7 +165,7 @@ extendedKeyUsage=emailProtection""", "-startdate", date(-3), "-enddate", date(-1
         options = ["-keyopt", "rsa_padding_mode:oaep", "-keyopt", "rsa_oaep_md:sha256",
                    "-keyopt", "rsa_mgf1_md:sha256"]
         for bits in (128, 256):
-            for name, mode in (("serial", []), ("identifier", ["-keyid"])):
+            for name, mode in (("serial", []), ("identifier", ["-keyid"]), ("stream", ["-stream"])):
                 message = str(out / f"{name}-{bits}.eml")
                 openssl("cms", "-encrypt", "-binary", "-outform", "SMIME", "-in", "normal.eml",
                         "-out", message, f"-aes-{bits}-gcm", *mode,
@@ -174,7 +174,7 @@ extendedKeyUsage=emailProtection""", "-startdate", date(-3), "-enddate", date(-1
                         "-recip", "old.pem", "-inkey", "old.key", "-out", "checked.bin")
                 assert Path("checked.bin").read_bytes() == original
         Path("old.key").replace(out / "old.key")
-        print("OpenSSL opened all four messages for the historical recipient", flush=True)
+        print("OpenSSL opened all six messages for the historical recipient", flush=True)
         test = "smime::decrypt::hosted::authenticated_mail"
         result = sp.run(["cargo", "test", "--locked", "-p", "flectar-mail-core", "--lib",
                          test, "--", "--ignored", "--exact", "--nocapture"],

@@ -114,7 +114,7 @@ pub(super) fn check(encoded: &[u8], detached: Option<Vec<u8>>) -> Result<Checked
     })
 }
 
-fn field(input: &mut SliceReader<'_>, tag: Tag, limit: usize) -> Result<Any> {
+pub(super) fn field(input: &mut SliceReader<'_>, tag: Tag, limit: usize) -> Result<Any> {
     let header = cms::der::Header::peek(input)?;
     header.tag().assert_eq(tag)?;
     if u32::from(header.length()) as usize > limit {

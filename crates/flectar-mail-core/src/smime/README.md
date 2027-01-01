@@ -146,15 +146,22 @@ operation. An implementation must bind both to the same selection and
 ask for authorization only at that operation. The reader has no key
 picker yet. Checking a signature never requests a private key.
 
+Many systems still use an older S/MIME format without the content
+check by default. This step doesn't open those messages.
+
 - The same limits on message size and headers apply. The outer MIME
   entity must carry [AuthEnvelopedData](https://www.rfc-editor.org/rfc/rfc8551.html#section-3.4)
   in base64 or binary. The CMS type decides, even without `smime-type`.
-  This first implementation accepts definite-length DER for `id-data`
-  without originator information or attributes.
+  A `.p7m` name alone on `application/octet-stream` is insufficient.
+  The outer containers and encrypted content can use [streamed BER](https://www.rfc-editor.org/rfc/rfc5652.html#section-2).
+  Constructed ciphertext needs an indefinite length and primitive pieces.
+  Only `id-data` without originator information or attributes is accepted.
 - The [recipient](https://www.rfc-editor.org/rfc/rfc5652.html#section-6.2.1)
   must match exactly one key transport entry by issuer and serial number
-  or subject key identifier. The recipient set has at most 128 entries
-  in 512 KiB, with up to 64 KiB per entry or certificate. The public key
+  or subject key identifier. Each entry uses DER. The recipient set has
+  at most 1,024 entries in 512 KiB, with up to 64 KiB per entry or
+  certificate. Unreadable entries with valid outer lengths still count
+  toward the limits. Two matching entries stop the operation. The public key
   must use `rsaEncryption`. The nesting and RSA size limits match those
   for signatures. When present, [key usage and extended key usage](https://www.rfc-editor.org/rfc/rfc8550.html#section-4.4.4)
   must permit key encipherment and mail respectively. [Expired certificates](https://www.rfc-editor.org/rfc/rfc9787.html#section-9.2)
@@ -168,16 +175,19 @@ picker yet. Checking a signature never requests a private key.
 
 The core releases the complete inner MIME entity only after
 [authentication succeeds](https://www.rfc-editor.org/rfc/rfc5083.html#section-2).
-It wipes its buffers for the unwrapped key and plaintext on drop. A
+It wipes its own buffers for the unwrapped key and plaintext on drop. A
 recipient can create a new encrypted message, so a separate signature
 check is necessary for any claim about the sender. Keep the decrypted
 bytes in the requesting view and out of storage, indexing and logs.
 
-The manual certificate workflow also creates four encrypted messages
+The ordinary tests open [NIST's GCM-AES128 example 2](https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Standards-and-Guidelines/documents/examples/AES_GCM.pdf)
+in one piece and in a stream using the published test key.
+The manual certificate workflow also creates six encrypted messages
 on GitHub, each containing a signed example and addressed to two
 recipients. The test selects the expired certificate, compares the
-recovered bytes with the original and checks that altered content and
-tags fail. OpenSSL supplies the test provider and independent comparison.
+recovered bytes with the original and checks that changes to the content,
+tag, nonce or wrapped key fail. OpenSSL supplies the test provider and
+independent comparison.
 
 ## Examples
 
