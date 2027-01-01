@@ -231,6 +231,16 @@ fn choice(certificate: &PersonalCertificate) -> SmimeChoice {
 }
 
 fn display(view: &OpenedMail, shown: &str) -> SmimeReader {
+    let date = view
+        .date
+        .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0))
+        .map(|date| {
+            date_format::current().date_time(
+                DateStyle::Medium,
+                date.with_timezone(&chrono::Local).naive_local(),
+            )
+        })
+        .unwrap_or_default();
     SmimeReader {
         phase: "read".into(),
         text: view.text.as_str().into(),
@@ -239,17 +249,25 @@ fn display(view: &OpenedMail, shown: &str) -> SmimeReader {
         signed: view.signature.is_some(),
         confirmed: view.confirms(shown),
         unconfirmed: view.unconfirmed,
+        nested_signature: view.nested_signature,
         signer: view
             .signature
             .as_ref()
             .map(|s| smime::describe(s, chrono::Utc::now().timestamp()))
             .unwrap_or_default(),
         subject: view.subject.as_str().into(),
-        date: view.date.as_str().into(),
+        date: date.into(),
         outer_from: view.outer_from.as_str().into(),
         inner_from: view.from.as_str().into(),
         from_differs: view.from_differs,
         from_listed: view.from_listed,
+        sender_differs: view.different_sender.is_some(),
+        inner_sender: match &view.different_sender {
+            Some(flectar_mail_core::smime::Address::Single { email, .. }) => {
+                flectar_mail_core::link_safety::shown_email(email).into()
+            }
+            _ => Default::default(),
+        },
         inner_to: view.to.as_str().into(),
         inner_cc: view.cc.as_str().into(),
         omitted: view.omitted as i32,

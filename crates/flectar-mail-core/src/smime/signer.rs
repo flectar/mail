@@ -137,6 +137,29 @@ fn add(addresses: &mut Vec<String>, email: &str) -> Result<()> {
     Ok(())
 }
 
+// RFC 9598 §§3–5. An ASCII local part uses rfc822Name even with an
+// international domain. Compare A-labels before any display formatting.
+// Reject other mappings (including characters UTS #46 would drop).
+fn header_mailbox(value: &str) -> Option<String> {
+    let (local, domain) = value.rsplit_once('@')?;
+    if value.len() > 255 || !local.is_ascii() {
+        return None;
+    }
+    let ascii = idna::domain_to_ascii_strict(domain).ok()?;
+    for label in domain.split('.').filter(|label| !label.is_ascii()) {
+        let (unicode, valid) = idna::domain_to_unicode(label);
+        if valid.is_err() || !unicode.eq_ignore_ascii_case(label) {
+            return None;
+        }
+    }
+    let email = if domain.is_ascii() {
+        value.to_owned()
+    } else {
+        format!("{local}@{ascii}")
+    };
+    mailbox(&email).then_some(email)
+}
+
 pub(super) fn compare(
     headers: &Message<'_>,
     name: HeaderName<'static>,
@@ -152,11 +175,11 @@ pub(super) fn compare(
     if values.next().is_some() {
         return Address::Ambiguous;
     }
-    let Some(email) = one.address().filter(|s| mailbox(s)) else {
+    let Some(email) = one.address().and_then(header_mailbox) else {
         return Address::Unsupported;
     };
     Address::Single {
-        email: email.to_owned(),
-        listed: addresses.iter().any(|a| a.eq_ignore_ascii_case(email)),
+        listed: addresses.iter().any(|a| a.eq_ignore_ascii_case(&email)),
+        email,
     }
 }

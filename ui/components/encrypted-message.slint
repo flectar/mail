@@ -111,7 +111,8 @@ export component EncryptedMessage inherits FocusScope {
         width: parent.width - 2 * root.inset;
         height: root.phase == "read" ? self.preferred-height : 0px;
         text: MessageSource.opened-status(root.mail)
-            + (root.mail.from-differs ? "\n" + @tr("The From addresses inside and outside this message differ.") : "");
+            + (root.mail.from-differs ? "\n" + @tr("The From addresses inside and outside this message differ.") : "")
+            + (root.mail.outer-from != "" ? "\n" + @tr("From outside the message: {}", root.mail.outer-from) : "");
         color: AppTheme.heading;
         font-size: TypeScale.body;
         font-weight: 600;
@@ -210,6 +211,11 @@ export component EncryptedMessage inherits FocusScope {
                 }
             }
 
+            if root.mail.sender-differs : Line {
+                text: root.mail.inner-sender != "" ? @tr("Sender inside the message: {}", root.mail.inner-sender)
+                    : @tr("The Sender address inside this message couldn't be compared.");
+            }
+
             // Keep protected fields separate from the outside headers. A
             // message may supply every field here even without a signature.
             if root.phase == "read" : Rectangle {
@@ -227,9 +233,6 @@ export component EncryptedMessage inherits FocusScope {
                         font-weight: 600;
                         font-size: TypeScale.subtitle;
                     }
-                    if root.mail.from-differs && root.mail.outer-from != "" : Line {
-                        text: @tr("From outside the message: {}", root.mail.outer-from);
-                    }
                     if root.mail.inner-from != "" : Line {
                         text: root.mail.signed ? @tr("From in the signed part: {}", root.mail.inner-from)
                             : @tr("From in the encrypted message: {}", root.mail.inner-from);
@@ -237,7 +240,9 @@ export component EncryptedMessage inherits FocusScope {
                     if root.mail.inner-to != "" : Line { text: @tr("To: {}", root.mail.inner-to); }
                     if root.mail.inner-cc != "" : Line { text: @tr("Cc: {}", root.mail.inner-cc); }
                     if root.mail.incomplete : Line { text: @tr("Some addresses couldn't be displayed."); }
-                    if root.mail.omitted > 0 : Line { text: @tr("{} more addresses", root.mail.omitted); }
+                    if root.mail.omitted > 0 : Line {
+                        text: @tr("{n} more address in To or Cc" | "{n} more addresses in To or Cc" % root.mail.omitted);
+                    }
                     if root.mail.date != "" : Line { text: @tr("Date: {}", root.mail.date); }
                     if root.mail.subject != "" || root.mail.inner-from != "" || root.mail.inner-to != "" || root.mail.inner-cc != "" || root.mail.date != "" : Rectangle {
                         height: 1px;

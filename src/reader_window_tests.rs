@@ -1193,7 +1193,37 @@ fn smime_opens_one_message_in_the_requesting_window() {
         assert!(view.get_encrypted().text.is_empty());
         assert!(!view.get_encrypted().signed);
         assert_eq!(view.get_encrypted().choices.row_count(), 0);
-        view.invoke_decrypt_smime();
+        if id == 3 && reader.key() != ReaderKey::Main {
+            // Retry in the separate reader must repeat discovery for this
+            // message, including the choice even though it has one key.
+            use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
+            use i_slint_core::item_tree::ItemRc;
+            use i_slint_core::items::AccessibleRole;
+            view.set_encrypted(SmimeReader {
+                phase: "timeout".into(),
+                ..Default::default()
+            });
+            view.set_shown(true);
+            slint::platform::update_timers_and_animations();
+            let tree = i_slint_core::window::WindowInner::from_pub(reader.window());
+            let retry = ItemRc::new_root(tree.component())
+                .visit_descendants(|item| {
+                    if item.accessible_role() == AccessibleRole::Button
+                        && item
+                            .accessible_string_property(AccessibleStringProperty::Label)
+                            .as_deref()
+                            == Some("Try again")
+                    {
+                        return std::ops::ControlFlow::Break(item.clone());
+                    }
+                    std::ops::ControlFlow::Continue(())
+                })
+                .expect("Try again after a timeout");
+            retry.accessible_action(&AccessibilityAction::Default);
+            assert_eq!(view.get_encrypted().phase, "finding");
+        } else {
+            view.invoke_decrypt_smime();
+        }
         until(&inbox, &events, || view.get_encrypted().phase != "finding");
         let choices = view.get_encrypted();
         assert_eq!(choices.phase, "choose");
@@ -1406,6 +1436,12 @@ fn smime_status_always_distinguishes_the_signature_from_the_sender() {
         view.invoke_opened_status(mail.clone())
             .contains("isn't signed")
     );
+    mail.nested_signature = true;
+    assert_eq!(
+        view.invoke_opened_status(mail.clone()),
+        "No S/MIME signature covers the whole message."
+    );
+    mail.nested_signature = false;
     mail.unconfirmed = true;
     assert!(
         view.invoke_opened_status(mail.clone())
@@ -1413,19 +1449,25 @@ fn smime_status_always_distinguishes_the_signature_from_the_sender() {
     );
     mail.unconfirmed = false;
     mail.signed = true;
-    mail.signer.addresses = "pat@example.test".into();
+    mail.signer.first_address = "pat@example.test".into();
+    mail.signer.addresses = "pat@example.test, team@example.test".into();
     mail.signer.from_address = "jo@example.test".into();
-    for status in ["accepted", "rejected"] {
+    for (status, start) in [
+        ("accepted", "Signed by"),
+        ("unknown", "Signed by"),
+        ("rejected", "The certificate is for"),
+        ("unbound", "The certificate is for"),
+    ] {
         mail.signer.certificate_status = status.into();
         let text = view.invoke_opened_status(mail.clone());
-        assert!(!text.contains("Signed by"));
-        assert!(text.contains("doesn't match"));
+        assert!(text.starts_with(&format!("{start} pat@example.test, not ")));
+        assert!(!text.contains("team@example.test"));
         assert!(
             view.invoke_address_details(mail.signer.clone())
-                .contains("pat@example.test")
+                .contains("team@example.test")
         );
     }
-    mail.signer.from_address = mail.signer.addresses.clone();
+    mail.signer.from_address = mail.signer.first_address.clone();
     mail.signer.from_listed = true;
     mail.signer.certificate_status = "unknown".into();
     mail.confirmed = true;

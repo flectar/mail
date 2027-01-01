@@ -17,12 +17,14 @@ pub struct OpenedMail {
     /// returning. The From and Sender comparisons refer to the original.
     pub signature: Option<Signature>,
     pub unconfirmed: bool,
+    pub nested_signature: bool,
     pub subject: String,
-    pub date: String,
+    pub date: Option<i64>,
     pub outer_from: String,
     pub from: String,
     pub from_differs: bool,
     pub from_listed: bool,
+    pub different_sender: Option<Address>,
     pub to: String,
     pub cc: String,
     pub omitted: usize,
@@ -37,6 +39,9 @@ impl Drop for OpenedMail {
         self.subject.zeroize();
         self.date.zeroize();
         self.outer_from.zeroize();
+        if let Some(Address::Single { email, .. }) = &mut self.different_sender {
+            email.zeroize();
+        }
         self.from.zeroize();
         self.to.zeroize();
         self.cc.zeroize();
@@ -51,34 +56,44 @@ impl OpenedMail {
     /// RFC 8550 §3 and RFC 9787 §6.4. The system must accept the bound
     /// certificate for mail. A match with a different author is insufficient.
     pub fn confirms(&self, shown: &str) -> bool {
-        self.consistent && self.signature.as_ref().is_some_and(|s| {
-            matches!(s.certificate_status, CertificateStatus::Accepted | CertificateStatus::RevocationUnknown)
-                && matches!(&s.from, Address::Single { email, listed: true } if email.eq_ignore_ascii_case(shown))
-        })
+        self.consistent
+            && self.signature.as_ref().is_some_and(|s| {
+                matches!(
+                    s.certificate_status,
+                    CertificateStatus::Accepted | CertificateStatus::RevocationUnknown
+                ) && matches!(&s.from, Address::Single { email, listed: true }
+                    if crate::link_safety::shown_email(email).eq_ignore_ascii_case(shown))
+            })
     }
 }
 
 impl Decrypted {
     pub fn preview(self) -> Result<OpenedMail> {
-        read_with(self.mime(), &self.outer, trust::local)
+        read_with(self.mime(), &self.outer, |envelope| {
+            check_envelope(envelope, trust::local, |_| Ok(None))
+        })
     }
 }
 
 fn read_with(
     raw: &[u8],
     outer: &Message<'_>,
-    policy: impl FnOnce(&[u8], &[Vec<u8>]) -> CertificateStatus,
+    verify: impl FnOnce(envelope::Envelope<'_>) -> Result<Signature>,
 ) -> Result<OpenedMail> {
     // The content authentication check has already succeeded. An unusable
     // signature changes the attribution, not the readability (RFC 9787 §6.4).
-    let (mut signature, signed) = match envelope::read(raw) {
-        Ok(envelope) => match check_envelope(envelope, policy, |_| Ok(None)) {
+    let envelope = envelope::read(raw);
+    let nested_signature = matches!(envelope, Err(Failure::NestedSignature));
+    let (mut signature, signed) = match envelope {
+        Ok(envelope) => match verify(envelope) {
             Ok(mut result) => {
                 let bytes = Zeroizing::new(std::mem::take(&mut result.signed));
                 (Some(result), Some(bytes))
             }
-            Err(error @ (Failure::Limit | Failure::Encrypted)) => return Err(error),
+            Err(Failure::Encrypted) => return Err(Failure::Encrypted),
             Err(_) => {
+                // A limit on a signer or chain only withholds attribution.
+                // The content still goes through its own size and MIME checks.
                 let envelope = envelope::read(raw)?;
                 let bytes = match envelope.detached {
                     Some(bytes) => bytes,
@@ -136,40 +151,48 @@ fn read_with(
                 if email.eq_ignore_ascii_case(other))
     };
     let from_differs = !agrees(&inner);
+    let different_sender = std::iter::once(&inner_sender)
+        .chain(signature.iter().map(|s| &s.sender))
+        .find(|address| !agrees(address))
+        .cloned();
     let consistent = !from_differs
         && agrees(&sender)
-        && agrees(&inner_sender)
-        && signature
-            .as_ref()
-            .is_some_and(|s| agrees(&s.from) && agrees(&s.sender));
+        && different_sender.is_none()
+        && signature.as_ref().is_some_and(|s| agrees(&s.from));
+    let outer_from = match &from {
+        Address::Single { email, .. } if from_differs => crate::link_safety::shown_email(email),
+        _ => String::new(),
+    };
     if let Some(s) = &mut signature {
         s.from = from;
         s.sender = sender;
     }
-    let mut list = AddressList::default();
+    let mut authors = AddressList::default();
+    let mut recipients = AddressList::default();
     Ok(OpenedMail {
         text,
         partial,
         attachments,
         unconfirmed: signed.is_some() && signature.is_none(),
+        nested_signature,
         signature,
         subject: crate::mime::without_bidi_controls(headers.subject().unwrap_or_default())
             .chars()
             .filter(|c| !c.is_control())
             .collect(),
-        date: headers.date().map(|d| d.to_rfc822()).unwrap_or_default(),
-        outer_from: if from_differs {
-            AddressList::default().read(outer, HeaderName::From)
-        } else {
-            String::new()
-        },
-        from: list.read(headers, HeaderName::From),
+        date: headers.date().filter(|d| d.is_valid()).and_then(|d| {
+            chrono::NaiveDate::from_ymd_opt(d.year.into(), d.month.into(), d.day.into())
+                .map(|_| d.to_timestamp())
+        }),
+        outer_from,
+        from: authors.read(headers, HeaderName::From),
         from_differs,
         from_listed: matches!(inner, Address::Single { listed: true, .. }),
-        to: list.read(headers, HeaderName::To),
-        cc: list.read(headers, HeaderName::Cc),
-        omitted: list.omitted,
-        incomplete: list.incomplete,
+        different_sender,
+        to: recipients.read(headers, HeaderName::To),
+        cc: recipients.read(headers, HeaderName::Cc),
+        omitted: recipients.omitted,
+        incomplete: authors.incomplete || authors.omitted > 0 || recipients.incomplete,
         consistent,
     })
 }
@@ -186,12 +209,10 @@ impl AddressList {
         let mut text = String::new();
         for header in message.header_values(name) {
             let Some(list) = header.as_address() else {
-                self.incomplete = true;
+                self.incomplete |= !header.is_empty();
                 continue;
             };
-            let mut entries = list.iter().peekable();
-            self.incomplete |= entries.peek().is_none();
-            for entry in entries {
+            for entry in list.iter() {
                 let Some(address) = entry.address().filter(|s| {
                     s.len() <= 255
                         && !s.chars().any(char::is_control)
@@ -208,7 +229,9 @@ impl AddressList {
                 if !text.is_empty() {
                     text.push('\n');
                 }
-                text.push_str(&crate::mime::without_bidi_controls(address));
+                text.push_str(&crate::mime::without_bidi_controls(
+                    &crate::link_safety::shown_email(address),
+                ));
             }
         }
         text
@@ -222,8 +245,8 @@ mod tests {
     const OUTER: &[u8] = b"From: Pat <pat@example.test>\r\nSubject: [...]\r\n\r\n";
 
     fn read(raw: &[u8]) -> Result<OpenedMail> {
-        read_with(raw, &content::parse(OUTER)?.unwrap(), |_, _| {
-            CertificateStatus::NotChecked
+        read_with(raw, &content::parse(OUTER)?.unwrap(), |envelope| {
+            check_envelope(envelope, |_, _| CertificateStatus::NotChecked, |_| Ok(None))
         })
     }
 
@@ -244,8 +267,8 @@ mod tests {
                 CertificateStatus::RevocationUnknown,
                 CertificateStatus::Rejected,
             ] {
-                let body = read_with(mail, &content::parse(outer).unwrap().unwrap(), |_, _| {
-                    status
+                let body = read_with(mail, &content::parse(outer).unwrap().unwrap(), |envelope| {
+                    check_envelope(envelope, |_, _| status, |_| Ok(None))
                 })
                 .unwrap();
                 let sig = body.signature.as_ref().unwrap();
@@ -261,13 +284,99 @@ mod tests {
         }
     }
 
+    // Supply the verifier's result to exercise the header comparisons
+    // independently of the platform trust store.
+    fn with_signer(outer: &str, headers: &str, address: &str) -> OpenedMail {
+        let original = format!("From: {outer}\r\n\r\n");
+        let outer = content::parse(original.as_bytes()).unwrap().unwrap();
+        read_with(include_bytes!("examples/cades.eml"), &outer, |_| {
+            Ok(Signature {
+                from: Address::Missing,
+                sender: Address::Missing,
+                addresses: vec![address.into()],
+                international_address: false,
+                fingerprint: String::new(),
+                certificate_status: CertificateStatus::Accepted,
+                not_before: 0,
+                not_after: 1,
+                signing_time: None,
+                signed: format!("{headers}\r\n\r\nNote").into_bytes(),
+                preview: None,
+            })
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn international_domains_are_compared_before_display() {
+        let ascii = "pat@xn--mller-kva.de";
+        let unicode = "pat@müller.de";
+        for (outer, inner) in [(ascii, unicode), (unicode, ascii)] {
+            let body = with_signer(outer, &format!("From: {inner}"), ascii);
+            assert!(body.from_listed && !body.from_differs);
+            assert_eq!(body.from, unicode);
+            assert!(body.confirms(unicode));
+            assert!(!body.confirms("pat@muller.de"));
+        }
+        // Cyrillic small-letter ie, and an invisible character that the
+        // display form can drop. Neither may establish a match.
+        for other in ["pat@müll\u{0435}r.de", "pat@mül\u{200b}ler.de"] {
+            let shown = crate::link_safety::shown_email(other);
+            let body = with_signer(other, &format!("From: {other}"), ascii);
+            assert!(!body.confirms(&shown));
+            assert!(!body.from_listed);
+            let body = with_signer(ascii, &format!("From: {other}"), ascii);
+            assert!(!body.confirms(unicode));
+        }
+    }
+
+    #[test]
+    fn two_authors_a_group_or_another_sender_cannot_confirm_the_author() {
+        let pat = "pat@example.test";
+        for fields in [
+            "From: pat@example.test\r\nFrom: jo@example.test",
+            "From: Team:pat@example.test, jo@example.test;",
+        ] {
+            let body = with_signer(pat, fields, pat);
+            assert_eq!(body.from, "pat@example.test\njo@example.test");
+            assert!(body.from_differs && !body.confirms(pat));
+        }
+        let body = with_signer(
+            pat,
+            "From: pat@example.test\r\nSender: jo@example.test",
+            pat,
+        );
+        assert!(body.from_listed && !body.from_differs && !body.confirms(pat));
+        assert!(
+            matches!(body.different_sender, Some(Address::Single { ref email, .. }) if email == "jo@example.test")
+        );
+    }
+
+    #[test]
+    fn a_limit_on_the_signer_does_not_hide_authenticated_text() {
+        for raw in [
+            include_bytes!("examples/cades.eml").as_slice(),
+            include_bytes!("examples/detached.eml"),
+        ] {
+            let body = read_with(raw, &content::parse(OUTER).unwrap().unwrap(), |_| {
+                Err(Failure::Limit)
+            })
+            .unwrap();
+            assert!(body.unconfirmed && body.text.contains("Project notes."));
+        }
+    }
+
     #[test]
     fn protected_headers_survive_a_hidden_subject_even_without_a_signature() {
         let body = read(b"From: jo@example.test\r\nSubject: =?utf-8?Q?Project_notes?=\r\n\
             To: team@example.test\r\nCc: list@example.test\r\nDate: Wed, 1 Jan 2025 10:00:00 +0100\r\n\
             Content-Type: text/plain; hp-legacy-display=1\r\n\r\nSubject: copy\r\n\r\nNote").unwrap();
         assert_eq!(body.subject, "Project notes");
-        assert!(body.date.contains("2025"));
+        assert_eq!(body.date, Some(1_735_722_000));
+        for date in ["45 Jan 2025", "29 Feb 2025"] {
+            let invalid = format!("Date: {date} 10:00:00 +0100\r\n\r\nNote");
+            assert!(read(invalid.as_bytes()).unwrap().date.is_none());
+        }
         assert!(body.from_differs);
         assert_eq!(body.outer_from, "pat@example.test");
         assert_eq!(body.from, "jo@example.test");
@@ -279,9 +388,10 @@ mod tests {
 
     #[test]
     fn addresses_are_optional_and_bounded() {
-        let empty = read(b"To:\r\nCc: a name\r\n\r\nNote").unwrap();
-        assert!(empty.incomplete && empty.to.is_empty());
+        let empty = read(b"To:\r\nCc: undisclosed-recipients:;\r\n\r\nNote").unwrap();
+        assert!(!empty.incomplete && empty.to.is_empty() && empty.cc.is_empty());
         assert_eq!(empty.text, "Note");
+        assert!(read(b"To: a name\r\n\r\nNote").unwrap().incomplete);
         let recipients = (0..4096)
             .map(|i| format!("p{i}@example.test"))
             .collect::<Vec<_>>()
@@ -290,6 +400,9 @@ mod tests {
         assert_eq!(body.to.lines().count(), 20);
         assert_eq!(body.omitted, 4096 - 20);
         assert_eq!(body.text, "Note");
+        let group = read(b"To: Team: pat@example.test, jo@example.test;\r\n\r\nNote").unwrap();
+        assert_eq!(group.to, "pat@example.test\njo@example.test");
+        assert!(!group.incomplete);
     }
 
     #[test]
@@ -302,6 +415,7 @@ mod tests {
         );
         let body = read(raw.as_bytes()).unwrap();
         assert!(body.signature.is_none() && !body.unconfirmed);
+        assert!(body.nested_signature);
         assert!(body.text.starts_with("Note"));
         assert!(body.attachments.iter().any(|n| n == "letter.eml"));
     }

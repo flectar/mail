@@ -50,11 +50,14 @@ transfer encoding. Neither view loads remote content. Each shows up to
   hash and, if supplied, its issuer and serial number. The older
   `SigningCertificate` uses SHA-1 and is unsupported.
 - The [address comparison](https://www.rfc-editor.org/rfc/rfc8550.html#section-3)
-  covers ASCII mailboxes in From and Sender separately. It prefers
+  checks From and Sender separately. It prefers
   `rfc822Name` and falls back to the subject's `emailAddress` when there is
-  no email name in the subject alternative names. The reader reports
-  [international mailboxes](https://www.rfc-editor.org/rfc/rfc9598.html)
-  it can't compare. Signing time is a claim made by the signer.
+  no email name in the subject alternative names. For an ASCII local part
+  the reader compares [international domains as ASCII labels](https://www.rfc-editor.org/rfc/rfc9598.html#section-4)
+  before formatting the address for display. It rejects mappings that
+  would drop or substitute characters. A [non-ASCII local part](https://www.rfc-editor.org/rfc/rfc9598.html#section-5)
+  still gives an unsupported comparison. Signing time is a claim made by
+  the signer.
 
 ## Library choice
 
@@ -249,8 +252,9 @@ any inner From and Sender addresses. Revocation is reported separately.
 The original headers stay in place. The reader shows the subject, From,
 To, Cc and date inside the message even without a signature. It
 [warns about a different From](https://www.rfc-editor.org/rfc/rfc9788.html#section-4.4.2).
-Up to 20 addresses appear with a count of the rest and a warning about
-unreadable addresses. It omits [compatibility copies](https://www.rfc-editor.org/rfc/rfc9788.html#section-4.5.3)
+Up to 20 recipients appear across To and Cc with a count of the rest.
+Empty groups need no warning. The reader flags unreadable addresses
+and omits [compatibility copies](https://www.rfc-editor.org/rfc/rfc9788.html#section-4.5.3)
 only in parts marked with `hp-legacy-display=1`. A plain part without a
 blank separator stays intact.
 

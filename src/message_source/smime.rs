@@ -92,6 +92,8 @@ pub(super) fn certificate_status(status: CertificateStatus) -> SharedString {
 }
 
 pub(super) fn describe(signature: &Signature, now: i64) -> SmimeReport {
+    use flectar_mail_core::link_safety::shown_email;
+
     let formats = date_format::current();
     let local = |seconds| {
         chrono::DateTime::from_timestamp(seconds, 0).map(|d| d.with_timezone(&chrono::Local))
@@ -105,12 +107,17 @@ pub(super) fn describe(signature: &Signature, now: i64) -> SmimeReport {
     let from_unsupported = signature.from == Address::Unsupported;
     let sender_unsupported = signature.sender == Address::Unsupported;
     let address = |field: &Address| match field {
-        Address::Single { email, listed } => (SharedString::from(email.as_str()), *listed),
+        Address::Single { email, listed } => (SharedString::from(shown_email(email)), *listed),
         _ => Default::default(),
     };
     let has_sender = signature.sender != Address::Missing;
     let (from_address, from_listed) = address(&signature.from);
     let (sender_address, sender_listed) = address(&signature.sender);
+    let addresses: Vec<_> = signature
+        .addresses
+        .iter()
+        .map(|email| shown_email(email))
+        .collect();
     let validity = signature.not_before..=signature.not_after;
     SmimeReport {
         result: "match".into(),
@@ -127,7 +134,11 @@ pub(super) fn describe(signature: &Signature, now: i64) -> SmimeReport {
         has_sender,
         sender_address,
         sender_listed,
-        addresses: signature.addresses.join(", ").into(),
+        first_address: addresses
+            .first()
+            .map(|email| email.as_str().into())
+            .unwrap_or_default(),
+        addresses: addresses.join(", ").into(),
         valid_from: date(signature.not_before),
         valid_until: date(signature.not_after),
         expired: now > signature.not_after,
@@ -391,6 +402,33 @@ mod tests {
         show(&view, Err(Failure::NoSignature));
         assert!(view.get_report().certificate_status.is_empty());
         assert!(view.invoke_signature_details().is_empty());
+    }
+
+    #[test]
+    fn a_matched_international_domain_reads_as_it_does_in_the_header() {
+        let address = "pat@xn--mller-kva.de";
+        let report = describe(
+            &Signature {
+                certificate_status: CertificateStatus::Accepted,
+                from: Address::Single {
+                    email: address.into(),
+                    listed: true,
+                },
+                sender: Address::Missing,
+                addresses: vec![address.into(), "team@example.test".into()],
+                international_address: false,
+                preview: None,
+                fingerprint: String::new(),
+                not_before: 1_000,
+                not_after: 2_000,
+                signing_time: None,
+                signed: vec![],
+            },
+            1_500,
+        );
+        assert_eq!(report.from_address, "pat@müller.de");
+        assert_eq!(report.first_address, report.from_address);
+        assert_eq!(report.addresses, "pat@müller.de, team@example.test");
     }
 
     #[test]

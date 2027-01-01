@@ -4,6 +4,7 @@ export struct SmimeReport {
     result: string,
     certificate-status: string,
     addresses: string,
+    first-address: string,
     from-address: string,
     from-listed: bool,
     from-unsupported: bool,
@@ -49,11 +50,14 @@ export struct SmimeReader {
     signed: bool,
     confirmed: bool,
     unconfirmed: bool,
+    nested-signature: bool,
     signer: SmimeReport,
     subject: string,
     date: string,
     outer-from: string,
     inner-from: string,
+    inner-sender: string,
+    sender-differs: bool,
     from-differs: bool,
     from-listed: bool,
     inner-to: string,
@@ -171,15 +175,18 @@ export global MessageSource {
     public pure function opened-status(mail: SmimeReader) -> string {
         if mail.phase != "read" { return ""; }
         if mail.unconfirmed { return @tr("The signature couldn't be confirmed, so the sender isn't confirmed."); }
+        if mail.nested-signature { return @tr("No S/MIME signature covers the whole message."); }
         if !mail.signed { return @tr("This message isn't signed, so the sender isn't confirmed."); }
         let status = mail.signer.certificate-status;
         if mail.confirmed {
             return @tr("Signed by {}.", mail.signer.from-address) + " " + certificate-details(status);
         }
-        let mismatch = !mail.signer.from-listed && mail.signer.from-address != "" && mail.signer.addresses != ""
+        let mismatch = !mail.signer.from-listed && mail.signer.from-address != "" && mail.signer.first-address != ""
             && !mail.signer.international-address;
-        let warning = mismatch ? @tr("The signature doesn't match the sender shown above.")
-            : @tr("The signature doesn't confirm who sent this message.");
+        let warning = !mismatch ? @tr("The signature doesn't confirm who sent this message.")
+            : status == "accepted" || status == "unknown"
+                ? @tr("Signed by {}, not by the sender shown above.", mail.signer.first-address)
+                : @tr("The certificate is for {}, not for the sender shown above.", mail.signer.first-address);
         return warning + " " + certificate-details(status);
     }
 

@@ -8561,6 +8561,10 @@ msgstr ""
 msgid "The From addresses inside and outside this message differ."
 msgstr ""
 
+#: ui/components/encrypted-message.slint
+msgid "From outside the message: {}"
+msgstr ""
+
 #. The first {} is the start date and the second is the end date.
 #: ui/components/encrypted-message.slint
 #: ui/message-source.slint
@@ -8612,7 +8616,11 @@ msgid "Show certificate details"
 msgstr ""
 
 #: ui/components/encrypted-message.slint
-msgid "From outside the message: {}"
+msgid "Sender inside the message: {}"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "The Sender address inside this message couldn't be compared."
 msgstr ""
 
 #: ui/components/encrypted-message.slint
@@ -8637,8 +8645,10 @@ msgid "Some addresses couldn't be displayed."
 msgstr ""
 
 #: ui/components/encrypted-message.slint
-msgid "{} more addresses"
-msgstr ""
+msgid "{n} more address in To or Cc"
+msgid_plural "{n} more addresses in To or Cc"
+msgstr[0] ""
+msgstr[1] ""
 
 #: ui/components/encrypted-message.slint
 msgid "Date: {}"
@@ -17125,7 +17135,11 @@ msgid "Signed by {}."
 msgstr ""
 
 #: ui/message-source.slint
-msgid "The signature doesn't match the sender shown above."
+msgid "Signed by {}, not by the sender shown above."
+msgstr ""
+
+#: ui/message-source.slint
+msgid "The certificate is for {}, not for the sender shown above."
 msgstr ""
 
 #: ui/message-source.slint

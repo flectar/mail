@@ -50,7 +50,7 @@ impl From<cms::der::Error> for Failure {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Address {
     Missing,
     Ambiguous,

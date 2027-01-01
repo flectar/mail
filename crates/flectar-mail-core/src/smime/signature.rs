@@ -56,7 +56,9 @@ pub(super) fn attached(encoded: &[u8]) -> Result<Vec<u8>> {
     let mut fields =
         SliceReader::new_with_encoding_rules(outer.content.value(), EncodingRules::Ber)?;
     CmsVersion::decode(&mut fields)?;
-    field(&mut fields, Tag::Set, 128)?;
+    // Skip the digest identifiers without allocating or interpreting them.
+    // Their verification limit doesn't apply to the authenticated text.
+    AnyRef::decode(&mut fields)?.tag().assert_eq(Tag::Set)?;
     entity(&mut fields, None)
 }
 
