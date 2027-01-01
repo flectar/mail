@@ -1294,6 +1294,69 @@ mod tests {
 
     #[cfg(all(desktop, unix))]
     #[test]
+    fn nothing_here_changes_a_text_that_is_in_the_editor() {
+        let (setup, _events) = super::super::tests::setup_that_waits();
+        let writing = super::super::cursor_tests::Writing::on(setup, "cat and cat");
+        let app = &writing._setup.app;
+        let (session, ui) = (&writing.session, writing.host.ui());
+        session.edit(|document| document.replace_unformatted(0..0, "A ", 0));
+        apply(app, "true %f");
+        ui.invoke_open_external_editor();
+        assert!(ui.get_external_editor_open());
+
+        session.history("undo");
+        session.edit_outside_field(|document| document.replace_unformatted(0..1, "B", 0));
+        let find = writing.host.global::<crate::FindInText>();
+        find.invoke_find("cat".into(), 0);
+        find.invoke_replace("cat".into(), "dog".into());
+        find.invoke_replace_all("cat".into(), "dog".into());
+        let revision = session.document.borrow().revision();
+        writing.translated(revision, 0..5, "Eine Katze");
+        assert_eq!(ui.get_translate_failure().as_str(), "changed");
+        session.improved(revision, 0..5, false, Ok(Ok("One cat".into())));
+        assert!(ui.notice_is(&UiMessage::plain(
+            "The text changed while the AI server worked, so it stays as it is.",
+        )));
+        assert!(!session.paste_html_now(&writing.host, "<b>bold</b>", PastedLayout::Merge));
+        let preferences = writing.host.preferences();
+        let choice = |email: &str| crate::SenderIdentityChoice {
+            email: email.into(),
+            label: email.into(),
+        };
+        preferences.set_composer_sender_identities(ModelRc::new(VecModel::from(vec![
+            choice("me@example.test"),
+            choice("sasha@example.test"),
+        ])));
+        preferences.set_composer_sender_email("me@example.test".into());
+        session.choose_sender(1);
+        assert_eq!(
+            preferences.get_composer_sender_email().as_str(),
+            "me@example.test"
+        );
+        session
+            .signatures
+            .replace(vec![super::super::tests::signature("<div>Alex</div>")]);
+        session.choose_signature(1);
+        assert_eq!(preferences.get_composer_signature_index(), 0);
+        assert_eq!(ui.get_body().as_str(), "A cat and cat");
+
+        // A picture is attached, for plain text has no place for it.
+        writing.drop_pictures(1);
+        assert_eq!(ui.get_body().as_str(), "A cat and cat");
+        assert_eq!(ui.get_attachments().row_count(), 1);
+        let picked = writing._setup._dir.path().join("picked.png");
+        image::RgbaImage::new(4, 4).save(&picked).unwrap();
+        session.place_images(Ok(vec![documents::ImportedDocument::source(picked)]));
+        assert_eq!(ui.get_body().as_str(), "A cat and cat");
+        assert_eq!(ui.get_attachments().row_count(), 2);
+
+        ui.invoke_finish_external_editor();
+        session.history("undo");
+        assert_eq!(ui.get_body().as_str(), "cat and cat");
+    }
+
+    #[cfg(all(desktop, unix))]
+    #[test]
     fn quitting_takes_what_the_editor_saved_last() {
         let (setup, _events) = super::super::tests::setup_that_waits();
         setup.app.invoke_open_compose("alice@example.test".into());

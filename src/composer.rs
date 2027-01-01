@@ -4640,6 +4640,9 @@ impl ComposeSession {
     /// the message's images and attachments past what a message carries. Returns whether it
     /// went in.
     fn paste_html_now(&self, host: &HostRef, html: &str, layout: PastedLayout) -> bool {
+        if self.is_edited_outside() {
+            return false;
+        }
         {
             let files = self
                 .files
@@ -4882,7 +4885,11 @@ impl ComposeSession {
                 return;
             }
         };
-        let followed = self.document.borrow().follow(revision, range);
+        let followed = if self.is_edited_outside() {
+            crate::rich_compose::Followed::Lost
+        } else {
+            self.document.borrow().follow(revision, range)
+        };
         let range = match followed {
             crate::rich_compose::Followed::Kept(range)
             | crate::rich_compose::Followed::Bordered(range) => range,
@@ -5035,7 +5042,11 @@ impl ComposeSession {
                 return;
             }
         };
-        let followed = self.document.borrow().follow(revision, range);
+        let followed = if self.is_edited_outside() {
+            crate::rich_compose::Followed::Lost
+        } else {
+            self.document.borrow().follow(revision, range)
+        };
         let range = match followed {
             crate::rich_compose::Followed::Kept(range)
             | crate::rich_compose::Followed::Bordered(range) => range,
@@ -5142,6 +5153,9 @@ impl ComposeSession {
     }
 
     fn history(&self, direction: &str) {
+        if self.is_edited_outside() {
+            return;
+        }
         let Some(host) = self.host() else {
             return;
         };
@@ -5772,8 +5786,10 @@ impl ComposeSession {
         }
         let mut attachments = Vec::new();
         for file in files {
-            // Plain text holds no pictures, so they're attached.
-            let image = (is_image_name(file.path()) && !self.plain_text.get())
+            // Plain text holds no pictures, so they're attached, as they are
+            // while an external editor has the text.
+            let takes_pictures = !self.plain_text.get() && !self.is_edited_outside();
+            let image = (is_image_name(file.path()) && takes_pictures)
                 .then(|| read_image_file(file.path(), self.remaining_image_budget()))
                 .flatten()
                 .and_then(|bytes| crate::rich_compose::InlineImage::from_file_bytes(bytes, ""));
@@ -5833,7 +5849,7 @@ impl ComposeSession {
     }
 
     /// Puts the pictures that were picked in the text at the caret, each after the one before.
-    fn place_images(&self, imported: Result<Vec<documents::ImportedDocument>, String>) {
+    fn place_images(self: &Rc<Self>, imported: Result<Vec<documents::ImportedDocument>, String>) {
         let Some(host) = self.host() else {
             return;
         };
@@ -5851,6 +5867,9 @@ impl ComposeSession {
                 return;
             }
         };
+        if self.is_edited_outside() {
+            return self.place_files(documents);
+        }
         for document in documents {
             let name = document.name().unwrap_or_default();
             let image = read_image_file(document.path(), self.remaining_image_budget())
@@ -6810,6 +6829,9 @@ impl ComposeSession {
     }
 
     fn choose_sender(&self, index: i32) {
+        if self.is_edited_outside() {
+            return;
+        }
         let Some(host) = self.host() else {
             return;
         };
@@ -7036,6 +7058,9 @@ impl ComposeSession {
     /// Only replace the exact unedited block this composer inserted. User
     /// edits are never discarded when switching identity or signature.
     fn choose_signature(&self, index: i32) {
+        if self.is_edited_outside() {
+            return;
+        }
         let Some(host) = self.host() else {
             return;
         };

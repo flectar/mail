@@ -149,7 +149,12 @@ impl Writing {
     }
 
     /// `translation` arrives for `range` of the text as it was at `revision`.
-    fn translated(&self, revision: u64, range: std::ops::Range<usize>, translation: &str) {
+    pub(super) fn translated(
+        &self,
+        revision: u64,
+        range: std::ops::Range<usize>,
+        translation: &str,
+    ) {
         let result = Ok(Ok(translation.to_owned()));
         let id = self.awaits_translation();
         self.session.after_unfinished_word(move |session| {

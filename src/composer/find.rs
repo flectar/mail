@@ -100,14 +100,15 @@ impl ComposeSession {
         self.show_found(move |_, document| Found::at(document.find(&sought, 0)));
     }
 
-    /// Changes the text as `replace` does, unless the message is on its way by then.
+    /// Changes the text as `replace` does, unless the message is on its way by then or an external
+    /// editor has it.
     fn show_replaced(
         self: &Rc<Self>,
         replace: impl FnOnce(&Self, &mut RichComposeDocument) -> Found + 'static,
     ) {
         self.show_found(move |session, document| {
             let is_sending = session.host().is_none_or(|host| host.ui().get_sending());
-            if is_sending {
+            if is_sending || session.is_edited_outside() {
                 Found::default()
             } else {
                 replace(session, document)
@@ -122,10 +123,14 @@ impl ComposeSession {
     ) {
         self.after_unfinished_word(move |session| {
             let mut found = Found::default();
-            session.edit_outside_field(|document| {
+            // Finding moves only the selection, also while an external
+            // editor has the text.
+            session.take_field_selection();
+            session.edit_now(|document| {
                 found = find(session, document);
                 document.selection()
             });
+            session.place_field_cursor();
             if let Some(host) = session.host() {
                 let ui = host.global::<FindInText>();
                 found.show(&ui);

@@ -1070,6 +1070,8 @@ export component EmailComposer inherits Rectangle {
 
                 if !root.signature-mode : ComposerFromRow {
                     compact: root.compact;
+                    // Another sender brings another signature into the text.
+                    enabled: !root.external-editor-open;
                     accounts: root.accounts;
                     selected-account-id <=> root.selected-account-id;
                     from-label <=> root.from-label;
