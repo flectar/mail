@@ -37,6 +37,10 @@ pub enum DecryptionError {
     WrongUsage,
     /// Fetching the original failed before certificate discovery.
     OriginalUnavailable,
+    /// The account, message or allowed address changed after discovery.
+    Changed,
+    /// A native key operation is still running in this or another window.
+    Busy,
     NotRecipient,
     /// A certificate matches the message but has no address on this account.
     AccountMismatch,
@@ -70,9 +74,9 @@ impl From<Failure> for DecryptionError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyError {
     Cancelled,
-    /// The selected identity or operation is unavailable, independently
-    /// of the input. Reserve this for known cases such as a removed
-    /// token. Unknown provider errors and out-of-range input are Failed.
+    /// The key could not be acquired before any ciphertext was submitted.
+    /// Once the provider receives ciphertext, only a required prompt
+    /// can give this answer. All other operation failures are Failed.
     Unavailable,
     Failed,
 }

@@ -2,7 +2,8 @@
 //! The private provider is never exposed to the caller of the picker.
 use super::{
     DecryptionError::{
-        AccountMismatch, Limit, NotRecipient, OriginalUnavailable, Unavailable, Unsupported,
+        AccountMismatch, Changed, Limit, NotRecipient, OriginalUnavailable, Unavailable,
+        Unsupported,
     },
     KeyError, Message, OctetString, Result, decode_recipients, encryption_certificate, envelope,
     parse, recipient_key, signer,
@@ -59,7 +60,7 @@ pub struct DecryptionRequest {
 
 // SQLite row numbers can be reused after deletion. Also compare the
 // account's sign-in address and the original's Message-ID when present.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Owner {
     row: i64,
     account_id: i64,
@@ -79,8 +80,8 @@ fn address_key(address: &str) -> Option<String> {
     if local.is_empty() || local == "*" || !local.is_ascii() {
         return None;
     }
-    let domain = idna::domain_to_ascii_strict(domain).ok()?;
-    Some(format!("{}@{domain}", local.to_ascii_lowercase()))
+    let domain = idna::domain_to_ascii(domain).ok()?;
+    (!domain.is_empty()).then(|| format!("{}@{domain}", local.to_ascii_lowercase()))
 }
 
 async fn scope(db: &Db, row: i64) -> Result<Scope> {
@@ -215,6 +216,17 @@ fn prepare(
     })
 }
 
+async fn recheck(db: &Db, owner: &Owner, address: &str) -> Result<()> {
+    let current = scope(db, owner.row).await.map_err(|_| Changed)?;
+    if *owner != current.owner || !current.addresses.contains(&address.to_ascii_lowercase()) {
+        return Err(Changed);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+static KEY_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
 impl DecryptionRequest {
     pub fn certificates(&self) -> &[PersonalCertificate] {
         &self.choices
@@ -226,14 +238,7 @@ impl DecryptionRequest {
             .into_iter()
             .find(|c| c.fingerprint == fingerprint)
             .ok_or(Unavailable)?;
-        let current = scope(&self.db, self.owner.row).await?;
-        if self.owner != current.owner
-            || !current
-                .addresses
-                .contains(&selected.address.to_ascii_lowercase())
-        {
-            return Err(Unavailable);
-        }
+        recheck(&self.db, &self.owner, &selected.address).await?;
         Ok((self.message, selected))
     }
 
@@ -241,8 +246,28 @@ impl DecryptionRequest {
     /// No default selection and no retry with a different key.
     #[cfg(windows)]
     pub async fn open(self, fingerprint: &str) -> Result<super::Decrypted> {
+        self.open_with(fingerprint, std::future::ready).await
+    }
+
+    /// Build a value for the reader, without displaying it. The message or
+    /// its account may disappear while an inner signature is being checked.
+    /// Drop the result if it no longer belongs to the requesting account.
+    #[cfg(windows)]
+    pub async fn open_with<T, F: Future<Output = T>>(
+        self,
+        fingerprint: &str,
+        read: impl FnOnce(super::Decrypted) -> F,
+    ) -> Result<T> {
+        let permit = KEY_SLOT
+            .try_acquire()
+            .map_err(|_| super::DecryptionError::Busy)?;
+        let (db, owner) = (self.db.clone(), self.owner.clone());
         let (message, selected) = self.select(fingerprint).await?;
-        tokio::task::spawn_blocking(move || {
+        let address = selected.address;
+        let opened = tokio::task::spawn_blocking(move || {
+            // A card can outlive the window's timeout. Keep the permit
+            // with the native operation until the provider returns.
+            let _permit = permit;
             super::open(
                 message,
                 &selected.wrapped,
@@ -250,7 +275,10 @@ impl DecryptionRequest {
             )
         })
         .await
-        .map_err(|_| super::DecryptionError::Failed)?
+        .map_err(|_| super::DecryptionError::Failed)??;
+        let value = read(opened).await;
+        recheck(&db, &owner, &address).await?;
+        Ok(value)
     }
 }
 

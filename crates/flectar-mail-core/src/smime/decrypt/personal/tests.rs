@@ -94,7 +94,7 @@ async fn reading_at_an_approved_address_does_not_depend_on_sending_from_it() {
     })
     .await
     .unwrap();
-    assert_eq!(pending.select(&fingerprint).await.err(), Some(Unavailable));
+    assert_eq!(pending.select(&fingerprint).await.err(), Some(Changed));
 }
 
 #[tokio::test]
@@ -132,17 +132,22 @@ async fn the_selection_is_for_one_original_and_one_account() {
         db.write(move |conn| Ok(conn.execute_batch(sql)?))
             .await
             .unwrap();
-        assert_eq!(request.select(&fingerprint).await.err(), Some(Unavailable));
+        assert_eq!(request.select(&fingerprint).await.err(), Some(Changed));
     }
     let request = pick(&db, id).await.unwrap();
     db.write(|conn| Ok(conn.execute_batch("UPDATE messages SET is_draft = 1")?))
         .await
         .unwrap();
-    assert_eq!(
-        request.select(&fingerprint).await.err(),
-        Some(OriginalUnavailable)
-    );
+    assert_eq!(request.select(&fingerprint).await.err(), Some(Changed));
     assert_eq!(pick(&db, id).await.err(), Some(OriginalUnavailable));
+    db.write(|conn| Ok(conn.execute_batch("UPDATE messages SET is_draft = 0")?))
+        .await
+        .unwrap();
+    let request = pick(&db, id).await.unwrap();
+    db.write(|conn| Ok(conn.execute_batch("DELETE FROM messages")?))
+        .await
+        .unwrap();
+    assert_eq!(request.select(&fingerprint).await.err(), Some(Changed));
 }
 
 #[test]
@@ -150,6 +155,11 @@ fn address_keys_match_the_ascii_domain_but_keep_the_whole_mailbox() {
     let key = address_key("Pat+Work@BÜCHER.example").unwrap();
     assert_eq!(key, "pat+work@xn--bcher-kva.example");
     assert_eq!(Some(key), address_key("PAT+WORK@xn--bcher-kva.example"));
+    for domain in ["ab--cd.example", "a_b.example"] {
+        let address = format!("pat@{domain}");
+        assert_eq!(address_key(&address), Some(address));
+    }
+    assert_eq!(address_key("pat@"), None);
     assert_eq!(address_key("πάτ@example.test"), None);
     assert_eq!(address_key("*@example.test"), None);
 }
