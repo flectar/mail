@@ -284,6 +284,22 @@ export component MailView inherits FocusScope {
         list-pane.focus-list(show-focus);
     }
 
+    // The open message has left the list and no other one opened. The list
+    // takes the keys that went to the reader, whose controls are gone. A
+    // message being written, a dialog or the search field keeps them.
+    in property <int> list-row-below: -1;
+    in property <int> list-row-above: -1;
+    in property <int> list-shown;
+    changed list-shown => {
+        list-pane.go-on-from(root.list-row-below, root.list-row-above);
+        if !FormFocus.page-has-focus() { root.focus-list(false); }
+    }
+    // As it was when a phone went to the message.
+    private property <int> list-shown-before;
+    // Counts the times the open message's row is to come into view.
+    in property <int> open-row-asked;
+    changed open-row-asked => { list-pane.follow-layout(); }
+
     function focus-reader() {
         if root.has_selected { reading-pane.focus-content(); }
     }
@@ -498,8 +514,10 @@ export component MailView inherits FocusScope {
         } else if !root.may-have-keys() {
             // They wait.
         } else if root.compact-page == "list" {
-            root.focus-list(false);
+            // Nobody asked for the list when it comes back by itself.
+            if root.list-shown == root.list-shown-before || !FormFocus.page-has-focus() { root.focus-list(false); }
         } else {
+            root.list-shown-before = root.list-shown;
             root.focus-reader();
         }
     }

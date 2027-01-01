@@ -25,6 +25,7 @@ import { LabelKeys } from "../label-keys.slint";
 import { KeyboardKeys } from "../components/kbd.slint";
 import { ReaderUi, ReaderWindows } from "../reader-ui.slint";
 import { MessageSource } from "../message-source.slint";
+import { AfterRemoval } from "../after-removal.slint";
 import { MessageFiles } from "../message-files.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { MailLimits, MailLimitsUi } from "../mail-limits.slint";
@@ -699,7 +700,11 @@ export component MailListPane inherits FocusScope {
             TabsUi.list-restore = -1px;
             root.forget-cursor();
         }
-        root.place-cursor(movement, step);
+        let goes-on = root.goes-on-at(movement);
+        root.row-below = -1;
+        root.row-above = -1;
+        if goes-on >= 0 { root.keyboard-email-id = goes-on; }
+        root.place-cursor(goes-on >= 0 ? "kept" : movement, step);
         if root.keyboard-email-id < 0 { return; }
         root.reveal-cursor();
         if preview && root.preview-on-navigation { root.select_email(root.keyboard-email-id); }
@@ -741,6 +746,29 @@ export component MailListPane inherits FocusScope {
         if root.keyboard-entry-index >= 0 && (open >= 0 || root.cursor-in-view) { root.reveal-cursor(); }
     }
 
+    // The open message has left the list, where it was between the rows `below`
+    // and `above`, and nothing opened. No row has the cursor until the next key
+    // that moves it, which goes on from there and shows it: Delete acts on the
+    // cursor's row, and nothing says which one that is before. A cursor with
+    // its ring stays.
+    public function go-on-from(below: int, above: int) {
+        let kept = root.listed(root.keyboard-email-id);
+        if kept && list-keyboard.focus-visible { return; }
+        root.row-below = kept ? root.keyboard-email-id : below;
+        root.row-above = kept ? root.keyboard-email-id : above;
+        root.keyboard-email-id = -1;
+        root.keyboard-entry-index = -1;
+    }
+    private property <int> row-below: -1;
+    private property <int> row-above: -1;
+    // Where the cursor goes on without a row of its own, or -1.
+    pure function goes-on-at(movement: string) -> int {
+        if root.keyboard-email-id >= 0 || root.open-message-id() >= 0 { return -1; }
+        let row = movement == "previous" ? root.row-above
+            : movement == "next" || movement == "current" ? root.row-below : -1;
+        return root.listed(row) ? row : -1;
+    }
+
     // Puts the cursor where another list had it, with or without its ring.
     public function take-cursor(id: int, ring: bool) {
         root.keyboard-email-id = id;
@@ -773,12 +801,15 @@ export component MailListPane inherits FocusScope {
             MailLimitsUi.refused(target.id, action);
             return;
         }
-        let last = MailListNavigation.target(root.list_entries, target.id, "next", 1).id == target.id;
-        root.message_action_for_email(target.id, action);
         // Move on as Rust does for the open conversation, so the next press
-        // acts on the next row. Permanent deletion waits for confirmation.
-        if at-cursor && action != "delete_permanently" {
-            root.move-cursor(last ? "previous" : "next", 1, true);
+        // acts on the next row. Back at the list, the cursor goes on and
+        // nothing opens. Permanent deletion waits for confirmation.
+        let opens = AfterRemoval.choice != "list";
+        let movement = "after:" + (opens ? AfterRemoval.choice : "next");
+        let alone = MailListNavigation.target(root.list_entries, target.id, movement, 1).id < 0;
+        root.message_action_for_email(target.id, action);
+        if at-cursor && !alone && action != "delete_permanently" {
+            root.move-cursor(movement, 1, opens);
         }
     }
 
@@ -1051,6 +1082,12 @@ export component MailListPane inherits FocusScope {
     // Shift with a key that moves the cursor checks from the anchor to where
     // the cursor lands, starting at the cursor. The open message stays.
     function check-range-moving(movement: string, step: int) {
+        if root.goes-on-at(movement) >= 0 {
+            root.move-cursor(movement, step, false);
+            root.anchor-at(root.keyboard-email-id);
+            root.check-range-to(root.keyboard-email-id);
+            return;
+        }
         let from = MailListNavigation.target(root.list_entries, root.keyboard-email-id, "current", 1);
         if from.id < 0 { return; }
         if !root.listed(root.range-anchor) { root.anchor-at(from.id); }
@@ -1149,6 +1186,8 @@ export component MailListPane inherits FocusScope {
     function reset-pagination() {
         root.keyboard-email-id = -1;
         root.keyboard-entry-index = -1;
+        root.row-below = -1;
+        root.row-above = -1;
         // Going to another mailbox drops a position meant for the last one.
         if !root.restore-view-shown() { TabsUi.list-restore = -1px; }
         root.scroll-to-top();

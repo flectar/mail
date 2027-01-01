@@ -37,7 +37,6 @@ mod tests {
         let d = get(&c).unwrap();
         assert!(d.notifications_enabled);
         assert_eq!(d.sync_interval_minutes, 5);
-        assert!(d.auto_advance);
         assert!(d.auto_labels_enabled);
         assert_eq!(d.mark_read, MarkRead::Immediately);
         assert!(!d.load_remote_images);
@@ -216,7 +215,6 @@ mod tests {
         assert_eq!(s.custom_theme, crate::models::CustomTheme::default());
         assert!(s.notifications_enabled);
         assert_eq!(s.sync_interval_minutes, 5);
-        assert!(s.auto_advance);
         assert!(s.auto_labels_enabled);
         assert!(s.ai_automation_rules.is_empty());
         assert!(s.mail_profiles.is_empty());

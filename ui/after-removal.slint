@@ -1,0 +1,7 @@
+// What the reader shows once the open message has left the list
+// (src/mail_navigation.rs), chosen in Settings.
+export global AfterRemoval {
+    // "next", "previous", "nextUnread" or "list".
+    in-out property <string> choice: "next";
+    callback choose(string);
+}

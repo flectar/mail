@@ -12971,6 +12971,22 @@ msgid "After 5 seconds"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Open the next message"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Open the previous message"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Open the next unread message"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Go back to the list"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 #: ui/shortcuts.slint
 msgid "Mark as read or unread"
 msgstr ""
@@ -13332,6 +13348,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Mark messages as read"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "After deleting or archiving"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -13868,6 +13888,12 @@ msgstr ""
 msgid ""
 "When an unread message you open counts as read. With a delay, messages you "
 "only pass over stay unread. Never leaves them for you to mark."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"What shows when the message you're reading leaves the list, also when you "
+"move it, snooze it or mark it as spam."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

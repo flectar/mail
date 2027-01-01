@@ -14,6 +14,7 @@ export { ReaderUi, ReaderWindows } from "reader-ui.slint";
 export { ReaderWindow } from "reader-window.slint";
 export { ZoomApi } from "components/zoom-controls.slint";
 export { ReadReceipts, ReturnedReceipt } from "read-receipts.slint";
+export { AfterRemoval } from "after-removal.slint";
 export { RefusedRecipients, RefusedForReason } from "refused-recipients.slint";
 export { FolderRoles, FolderRoleRow } from "folder-roles.slint";
 export { SharedMailboxes } from "shared-mailboxes.slint";
@@ -1521,6 +1522,8 @@ export component AppWindow inherits Window {
     background: RailMetrics.on-page ? RailMetrics.ground : root.page-bg;
 
     callback select_email(int);
+    // The message that opened counts as read, when the user's setting says.
+    callback mark-opened(int);
     callback select_thread_message(int);
     callback search_changed(string);
     callback set_search_filter(string);
@@ -2075,6 +2078,21 @@ export component AppWindow inherits Window {
         root.mail-folders-open = false;
     }
     callback product-changed(string);
+    // The open message has left the list and no other one opens. On a phone
+    // the list comes back. `below` and `above` are the rows next to where the
+    // message was, or -1.
+    public function show-mail-list(below: int, above: int) {
+        root.mail-compact-page = "list";
+        root.list-row-below = below;
+        root.list-row-above = above;
+        root.list-shown += 1;
+    }
+    // Brings the open message's row into view.
+    public function reveal-open-row() { root.open-row-asked += 1; }
+    private property <int> open-row-asked;
+    private property <int> list-row-below: -1;
+    private property <int> list-row-above: -1;
+    private property <int> list-shown;
     out property <string> mail-compact-page: "list";
     private property <bool> mail-folders-open: false;
     private property <bool> contacts-detail-visible: false;
@@ -3170,6 +3188,10 @@ export component AppWindow inherits Window {
             changed email-scroll-document-height => { ReaderUi.email-scroll-document-height = self.email-scroll-document-height; }
             changed email-banner-height => { ReaderUi.email-banner-height = self.email-banner-height; }
             compact-page <=> root.mail-compact-page;
+            list-row-below: root.list-row-below;
+            list-row-above: root.list-row-above;
+            list-shown: root.list-shown;
+            open-row-asked: root.open-row-asked;
             folders-open <=> root.mail-folders-open;
             loading: !root.startup_hydrated || root.mail_page_loading;
             replacing: root.mail_page_loading;

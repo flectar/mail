@@ -1099,6 +1099,148 @@ fn a_search_for_unread_mail_keeps_the_message_it_opened() {
     app.hide().unwrap();
 }
 
+/// What opens once the open message has left the list is the user's choice
+/// (#1272), however many left with it. Undo brings a row back and opens
+/// nothing.
+#[test]
+fn what_opens_after_a_message_leaves_is_as_chosen() {
+    let mail = Mailbox::new(two_threads(), Duration::from_secs(60));
+    let app = &mail.app;
+    let run = |statement: String| mail.write(Box::leak(statement.into_boxed_str()));
+    let refresh = |ids: &[i32]| {
+        mail_work::refresh(app, &mail.state, mail.runtime.handle(), true, ids).unwrap();
+        mail.settle();
+    };
+    let open = |id: i32| {
+        app.invoke_select_email(id);
+        mail.settle();
+        assert_eq!(mail.state.borrow().rendered_id, Some(id));
+    };
+    // Archives the open message, with `others`, and gives the one that opens.
+    let leave = |choice: &str, others: &[i32]| {
+        app.global::<AfterRemoval>().set_choice(choice.into());
+        let mut ids = others.to_vec();
+        ids.extend(mail.state.borrow().rendered_id);
+        let list = ids.iter().map(i32::to_string).collect::<Vec<_>>();
+        run(format!(
+            "UPDATE messages SET folder_id = 2 WHERE id IN ({})",
+            list.join(", ")
+        ));
+        refresh(&ids);
+        let state = mail.state.borrow();
+        assert_eq!(state.selected_id, state.rendered_id);
+        assert_eq!(app.get_has_selected(), state.selected_id.is_some());
+        state.selected_id
+    };
+    run("UPDATE threads SET unread_count = 1 WHERE id IN (15, 25)".into());
+    run("UPDATE messages SET is_read = 0 WHERE id IN (15, 25)".into());
+    let read = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&read);
+    app.on_mark_opened(move |id| log.borrow_mut().push(id));
+    mail.choose(Scope::UNIFIED_INBOX);
+    mail.settle();
+
+    open(20);
+    assert_eq!(leave("next", &[]), Some(19));
+    assert_eq!(leave("previous", &[]), Some(21));
+    // 15 and 25 are four rows away, one on each side.
+    assert_eq!(leave("nextUnread", &[]), Some(15));
+    assert_eq!(leave("nextUnread", &[]), Some(25));
+    assert_eq!(leave("nextUnread", &[]), Some(24));
+    assert_eq!(leave("next", &[23]), Some(22));
+    // Each counts as read, as if the user had chosen it.
+    assert_eq!(read.take(), [19, 21, 15, 25, 24, 22]);
+
+    assert_eq!(leave("list", &[]), None);
+    assert!(mail.state.borrow().preview_closed);
+    run("UPDATE messages SET folder_id = 1 WHERE id = 22".into());
+    refresh(&[]);
+    assert!(row_ids(&mail.state).contains(&22));
+    assert!(!app.get_has_selected());
+    // What opens because another device filed the open message does not.
+    open(14);
+    app.global::<AfterRemoval>().set_choice("next".into());
+    run("UPDATE messages SET folder_id = 2 WHERE id = 14".into());
+    refresh(&[]);
+    assert_eq!(mail.state.borrow().selected_id, Some(13));
+    assert!(read.take().is_empty());
+    // Nor does what opens behind another page.
+    app.set_active_view("settings".into());
+    mail_view_model::leave_mail(app, &mut mail.state.borrow_mut());
+    run("UPDATE messages SET folder_id = 2 WHERE id = 13".into());
+    refresh(&[13]);
+    assert_eq!(mail.state.borrow().selected_id, Some(12));
+    assert!(read.take().is_empty());
+    app.set_active_view("mail".into());
+
+    // A phone shows the message or the list.
+    app.window().set_size(slint::PhysicalSize::new(390, 800));
+    let show_message = |id: i32| {
+        open(id);
+        let tabs = app.global::<TabsUi>();
+        tabs.set_shown_conversation(true);
+        tabs.set_shown(tabs.get_shown() + 1);
+        mail.later(1);
+        assert_eq!(app.get_mail_compact_page(), "message");
+    };
+    show_message(18);
+    assert_eq!(leave("next", &[]), Some(17));
+    assert_eq!(app.get_mail_compact_page(), "message");
+    assert_eq!(leave("list", &[]), None);
+    assert_eq!(app.get_mail_compact_page(), "list");
+    // Nothing is left to open.
+    show_message(16);
+    let others = (1..=30).filter(|id| *id != 16).collect::<Vec<_>>();
+    assert_eq!(leave("next", &others), None);
+    assert_eq!(app.get_mail_compact_page(), "list");
+}
+
+/// The next unread message can be far from where the list is, which goes there.
+#[test]
+fn the_next_unread_message_comes_into_view() {
+    let mail = Mailbox::new(two_threads(), Duration::from_secs(60));
+    let app = &mail.app;
+    mail.write("UPDATE threads SET unread_count = id = 5");
+    mail.write("UPDATE messages SET is_read = id != 5");
+    mail.choose(Scope::UNIFIED_INBOX);
+    mail.settle();
+    let archive_open = |choice: &str, id: i32, statement: &'static str| {
+        app.global::<AfterRemoval>().set_choice(choice.into());
+        app.invoke_select_email(id);
+        mail.settle();
+        mail.write(statement);
+        mail_work::refresh(app, &mail.state, mail.runtime.handle(), true, &[id]).unwrap();
+        mail.settle();
+        mail.later(1);
+        let selected = mail.state.borrow().selected_id;
+        (selected, app.global::<TabsUi>().get_list_offset() > 0.0)
+    };
+    let archived = "UPDATE messages SET folder_id = 2 WHERE id = 30";
+    assert_eq!(archive_open("next", 30, archived), (Some(29), false));
+    let archived = "UPDATE messages SET folder_id = 2 WHERE id = 29";
+    assert_eq!(archive_open("nextUnread", 29, archived), (Some(5), true));
+    app.hide().unwrap();
+}
+
+/// A search for unread mail doesn't go back to the list for having shown its
+/// message.
+#[test]
+fn an_unread_message_stays_open_when_the_list_is_to_come_back() {
+    let mail = Mailbox::new(two_threads(), Duration::from_secs(60));
+    mail.app.global::<AfterRemoval>().set_choice("list".into());
+    mail.write("UPDATE messages SET is_read = id NOT BETWEEN 10 AND 14");
+    mail.search("is:unread");
+    mail.settle();
+    mail.app.invoke_select_email(12);
+    mail.settle();
+    mail.write("UPDATE messages SET is_read = 1 WHERE id = 12");
+    mail_work::refresh(&mail.app, &mail.state, mail.runtime.handle(), true, &[]).unwrap();
+    mail.settle();
+    assert_eq!(row_ids(&mail.state), newest_first(10..=14));
+    assert_eq!(mail.state.borrow().rendered_id, Some(12));
+    mail.app.hide().unwrap();
+}
+
 /// A long message takes a while to lay out, which its list doesn't wait for:
 /// that shows with what it says of the message, whose body follows.
 #[test]
