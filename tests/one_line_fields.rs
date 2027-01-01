@@ -467,7 +467,11 @@ fn undo(ui: &FieldsHarness) {
 }
 
 fn redo(ui: &FieldsHarness) {
-    press_with(ui, &[Key::Control, Key::Shift], "z");
+    if cfg!(windows) {
+        press_with(ui, &[Key::Control], "y");
+    } else {
+        press_with(ui, &[Key::Control, Key::Shift], "z");
+    }
 }
 
 /// Selects the letters from `start` to `end`, with the cursor at `end`.
