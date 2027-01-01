@@ -1,3 +1,5 @@
+import { TouchFeedback } from "../touch-feedback.slint";
+
 // What the finger on a text turns out to do.
 enum TextFinger {
     none,
@@ -37,6 +39,7 @@ export component TextPressArea inherits TouchArea {
     // it, as the keyboard opens.
     private property <Point> finger-origin;
     private property <PointerEvent> finger-press;
+    private property <duration> hold-time;
     private property <bool> just-tapped;
 
     pure function in-window(at: Point) -> Point {
@@ -59,11 +62,10 @@ export component TextPressArea inherits TouchArea {
 
     mouse-cursor: text;
 
-    // Slint holds a finger's press back for 100ms. Up to a long press, after 400ms
-    // on Android and 500ms elsewhere, the finger can still scroll. Android's then
-    // selects the word at the cursor as soon as the text has taken the press.
+    // Up to a long press the finger can still scroll. Android's then selects the
+    // word at the cursor as soon as the text has taken the press.
     Timer {
-        interval: Platform.os == OperatingSystemType.android ? 300ms : 400ms;
+        interval: root.hold-time;
         running: root.finger == TextFinger.rests;
         triggered => {
             root.finger = TextFinger.holds;
@@ -87,6 +89,7 @@ export component TextPressArea inherits TouchArea {
             root.finger-start = at;
             root.finger-origin = root.in-window(at);
             root.finger-press = event;
+            root.hold-time = TouchFeedback.left-to-hold(event, 0ms);
             root.finger = double-tap ? TextFinger.holds : TextFinger.rests;
             if double-tap {
                 root.press-with-finger();

@@ -4,6 +4,7 @@ import { ComposeAttachment, ComposeLink, ComposeMissing } from "../models.slint"
 import { Button } from "button.slint";
 import { IconButton, LineEdit, Switch, TextEdit } from "controls.slint";
 import { TypeScale } from "../typography.slint";
+import { TouchFeedback } from "../touch-feedback.slint";
 import { InstalledFonts } from "font-picker.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MenuMetrics } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
@@ -400,12 +401,12 @@ component BarButton inherits Rectangle {
     area := TouchArea {
         mouse-cursor: ControlMetrics.press-cursor;
         pointer-event(event) => {
-            if ControlMetrics.menus-on-press && root.has-menu && event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+            if ControlMetrics.menus-on-press && root.has-menu && TouchFeedback.opens-at-press(event) {
                 area.activate();
             }
         }
         clicked => {
-            if !(ControlMetrics.menus-on-press && root.has-menu) {
+            if !(ControlMetrics.menus-on-press && root.has-menu && TouchFeedback.opened-at-press) {
                 area.activate();
             }
         }
