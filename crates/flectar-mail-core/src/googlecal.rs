@@ -37,8 +37,8 @@ pub struct GoogleCalendar {
     pub color: Option<String>,
     pub primary: bool,
     pub read_only: bool,
-    /// Someone else's: the user's role there isn't owner, even if they may
-    /// change its events.
+    /// Someone else's: the user's role there isn't owner, which Google also
+    /// gives those who manage a calendar, even if they may change its events.
     pub shared_in: bool,
     /// Mirrors whether Google Calendar currently displays this calendar.
     pub selected: bool,
@@ -172,8 +172,8 @@ pub fn reconcile_calendars(
             conn,
             id,
             caldav::discovery::Rights {
-                writable: None,
                 shared_in: Some(calendar.shared_in),
+                ..Default::default()
             },
         )?;
         if calendar.primary {
@@ -691,7 +691,7 @@ fn parse_calendar(value: &serde_json::Value) -> Option<GoogleCalendar> {
             .map(|color| calendar_colors::google_drawn(color).to_owned()),
         primary,
         read_only: !matches!(access_role, "owner" | "writer"),
-        shared_in: access_role != "owner",
+        shared_in: !primary && access_role != "owner",
         selected,
     })
 }
@@ -964,6 +964,9 @@ mod tests {
         assert_eq!(listed(Some("reader")), (true, true));
         assert_eq!(listed(Some("freeBusyReader")), (true, true));
         assert_eq!(listed(None), (true, true));
+        // The primary calendar is the user's own, whatever the list says.
+        let primary = serde_json::json!({"id": "me@example.com", "primary": true});
+        assert!(!parse_calendar(&primary).unwrap().shared_in);
     }
 
     /// Google's pages draw other colors than its API says, and a calendar
