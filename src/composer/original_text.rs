@@ -620,7 +620,8 @@ impl ComposeSession {
         let now = chrono::Local::now().timestamp_millis();
         if self.goes_to_others(ui, &asked) {
             // Nobody has seen that yet. The next Send keeps the time.
-            ui.set_notice(UiMessage::detail("Replies go to {}", ui.get_to()), false);
+            let to = crate::direction::recipients(&ui.get_to());
+            ui.set_notice(UiMessage::detail("Replies go to {}", to), false);
             self.held_time.set(asked.send_at);
         } else if asked.send_at.is_some_and(|at| at <= now) {
             // The clock passed the time meanwhile.

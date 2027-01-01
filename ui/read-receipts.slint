@@ -47,7 +47,7 @@ export component ReceiptRequestBar {
     private property <string> sender: UiDirection.person-label(ReadReceipts.sender);
     private property <string> message: ReadReceipts.address == ""
         ? @tr("{} asked to be notified when you read this message.", root.sender)
-        : @tr("{} asked to be notified at {} when you read this message.", root.sender, UiDirection.address-label(ReadReceipts.address));
+        : @tr("{} asked to be notified at {} when you read this message.", root.sender, ReadReceipts.address);
     private property <length> button-height: root.compact ? 36px : 26px;
     private property <length> buttons-width: ignore.width + send.width + 8px;
     private property <length> text-left: LayoutMetrics.icon-size + 8px;

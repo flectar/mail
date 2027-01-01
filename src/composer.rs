@@ -6108,7 +6108,7 @@ impl ComposeSession {
             let left = placeholders::placeholders_in(&format!("{subject}\n{body}"));
             if !left.is_empty() && *self.placeholder_warning.borrow() != left {
                 ui.set_notice(
-                    UiMessage::detail("Fill in {} or send again.", left.join(", ")),
+                    UiMessage::detail("Fill in {} or send again.", crate::direction::list(&left)),
                     true,
                 );
                 *self.placeholder_warning.borrow_mut() = left;
@@ -6466,7 +6466,7 @@ impl ComposeSession {
         let inserted = if left.is_empty() {
             UiMessage::plain("Email template inserted.")
         } else {
-            UiMessage::detail("Fill in {} before sending.", left.join(", "))
+            UiMessage::detail("Fill in {} before sending.", crate::direction::list(&left))
         };
 
         let usage = composers.core().map(|core| {

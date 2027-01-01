@@ -256,7 +256,7 @@ fn outcome(chosen: &[ForwardedMessage], saved: &SavedMessages) -> Vec<Ended> {
         lines.push(UiMessage::arguments(
             "{} messages could not be fetched: {}",
             count,
-            missing.join(", "),
+            crate::direction::list(&missing),
         ));
     }
     if let Some(error) = &saved.stopped {

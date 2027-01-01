@@ -326,15 +326,14 @@ pub(super) fn message_details(
         )),
         reply_to_addresses: reply_to
             .map(|reply_to| {
-                reply_to
+                let shown = reply_to
                     .addresses
                     .iter()
                     .map(|address| shown_email(&address.email))
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                    .collect::<Vec<_>>();
+                crate::direction::addresses(shown.iter().map(String::as_str))
             })
-            .unwrap_or_default()
-            .into(),
+            .unwrap_or_default(),
         reply_to_warning: reply_to.is_some_and(|reply_to| reply_to.warning),
     }
 }

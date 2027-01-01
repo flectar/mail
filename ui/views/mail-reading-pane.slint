@@ -980,9 +980,9 @@ component ThreadMessageHeader inherits Rectangle {
             // and not it.
             text: root.details.reply_to_warning
                 // {} is one or more email addresses, separated by commas.
-                ? @tr("Replies go to another domain: {}", UiDirection.address-label(root.details.reply_to_addresses))
+                ? @tr("Replies go to another domain: {}", root.details.reply_to_addresses)
                 // {} is one or more email addresses, separated by commas.
-                : @tr("Reply to {}", UiDirection.address-label(root.details.reply_to_addresses));
+                : @tr("Reply to {}", root.details.reply_to_addresses);
             color: root.details.reply_to_warning ? AppTheme.destructive-text : root.secondary-text;
             font-size: TypeScale.secondary;
             font-weight: root.details.reply_to_warning ? 600 : 400;

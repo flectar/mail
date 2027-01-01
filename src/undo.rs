@@ -770,9 +770,7 @@ fn label_names(app: &AppWindow, state: &InboxState, labels: &[i64]) -> Vec<Strin
 
 /// What the notice says of labels put on mail (`added`) or taken off it.
 fn labels_message(added: bool, names: &[String]) -> UiMessage {
-    let shown = &names[..names.len().min(MAX_LABELS)];
-    let shown = shown.iter().map(String::as_str).collect::<Vec<_>>();
-    let mut shown = crate::direction::join(&shown, ", ");
+    let mut shown = crate::direction::list(&names[..names.len().min(MAX_LABELS)]);
     if names.len() > MAX_LABELS {
         shown.push_str("…");
     }

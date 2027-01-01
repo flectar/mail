@@ -582,10 +582,10 @@ What still takes a thought:
   parts would change places otherwise. Rust hands these to the interface as they
   are. It puts a line of several parts together with `direction::join`, a
   folder's place with `direction::path`, a list of people with
-  `direction::people` and one of addresses with `direction::addresses`. Only
-  what is shown has the marks. What is compared, copied, edited, printed or sent
-  has none, and takes `translated_unmarked` or `UiDirection.unmarked` for a
-  translated text.
+  `direction::people`, one of addresses with `direction::addresses` and any
+  other with `direction::list`. Only what is shown has the marks. What is
+  compared, copied, edited, printed or sent has none, and takes
+  `translated_unmarked` or `UiDirection.unmarked` for a translated text.
 - A subject reads the way of its own words. The "Re:" in front of them, a list's
   tag and the like don't count, as in
   [KMail](https://github.com/KDE/messagelib/blob/master/messageviewer/src/header/headerstyle_util.cpp).

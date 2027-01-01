@@ -14,31 +14,37 @@ export component LineInput inherits TextInput {
     // An Arabic subject starts at the far end of its line in an English window.
     // The word that an input method is at counts as well. A hidden password is
     // a line of dots, whatever its letters.
-    private property <bool> starts-far: UiDirection.starts-far(
-        root.input-type == InputType.password ? "•"
-        : UiDirection.with-word(root.text, root.cursor-position-byte-offset, root.preedit-text));
+    private property <bool> starts-far: root.goes-far(
+        UiDirection.with-word(root.text, root.cursor-position-byte-offset, root.preedit-text));
     private property <length> caret-room: 2px;
     private property <bool> shows-start: true;
     private property <length> scrolled: 0px;
     // An empty text measures as a space.
     private property <length> text-width: root.text == "" ? 0px : root.preferred-width;
-    // The text on each side of the caret, to know where the caret is when
-    // nothing tells it: while an input method is at a word, which is between
-    // them, and as the keyboard comes. The caret starts in front of the text.
-    private property <length> before-caret: 0px;
+    // The text behind the caret, to know where the caret is when nothing tells
+    // it: while an input method is at a word, which goes in front of that, and
+    // as the keyboard comes. The caret starts in front of the text.
     private property <length> behind-caret: root.text-width;
-    private property <length> word-x: root.starts-far ? root.preferred-width - root.before-caret : root.before-caret;
-    private property <length> caret-x: root.starts-far ? root.behind-caret : root.preferred-width - root.behind-caret;
+    private property <length> written-width: root.text-width;
+    private property <length> word-width: root.preedit-text == "" ? 0px : root.preferred-width - root.written-width;
+    private property <length> word-x: root.starts-far ? root.behind-caret
+        : root.preferred-width - root.word-width - root.behind-caret;
     private property <bool> window-active: WindowChrome.active;
-    // The word shows from its start, unless that hides the caret behind it.
+    // The word shows from its start, unless that hides the caret at its end.
     private property <length> composed-to: root.preedit-text == "" ? root.scrolled
-        : root.showing(root.caret-x, root.showing(root.word-x, root.scrolled));
+        : root.goes-far(root.preedit-text)
+        ? root.showing(root.word-x, root.showing(root.word-x + root.word-width, root.scrolled))
+        : root.showing(root.word-x + root.word-width, root.showing(root.word-x, root.scrolled));
 
     x: !root.shows-start ? min(0px, max(root.view-width - root.width, root.composed-to))
         : root.starts-far ? root.view-width - root.width : 0px;
     width: max(root.view-width, root.preferred-width + root.caret-room);
     single-line: true;
     vertical-alignment: center;
+
+    pure function goes-far(text: string) -> bool {
+        UiDirection.starts-far(root.input-type == InputType.password ? "•" : text)
+    }
 
     // The place nearest to `place` where the text shows a caret at `caret`. It
     // can be a pixel less, as the width of a text is rounded up.
@@ -58,16 +64,18 @@ export component LineInput inherits TextInput {
     }
 
     function scroll-to-caret() {
-        root.scroll-to(root.caret-x);
+        root.scroll-to(root.word-x);
     }
 
     cursor-position-changed(cursor) => {
         root.caret = cursor;
         if root.preedit-text == "" {
-            root.behind-caret = root.starts-far ? cursor.x : root.text-width - cursor.x;
-            // The caret takes some of the width itself.
-            root.before-caret = max(0px, root.text-width - root.behind-caret - root.caret-room);
+            root.written-width = root.text-width;
         }
+        // On Android it also comes while an input method is at a word, and
+        // tells where the word starts.
+        let word-x = root.goes-far(root.preedit-text) ? cursor.x - root.word-width : cursor.x;
+        root.behind-caret = root.starts-far ? word-x : root.written-width - word-x;
         root.scroll-to(cursor.x);
     }
 

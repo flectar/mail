@@ -132,7 +132,7 @@ async fn show_strip(app: &Weak<AppWindow>, core: &Core) -> Option<i64> {
             ui.set_account_id(i32::try_from(*account_id).unwrap_or_default());
             ui.set_detail(match strip_detail(email, reply, now_ms()) {
                 Some(detail) => translated(&app, &detail),
-                None => email.as_str().into(),
+                None => display::address(email).as_ref().into(),
             });
         } else {
             ui.set_account_id(0);
