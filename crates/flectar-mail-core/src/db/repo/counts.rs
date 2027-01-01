@@ -552,26 +552,47 @@ fn drafts_sql(messages: bool) -> String {
 /// `threads::list` lists them in either grouping (#665). Each answer stops
 /// at the first mail an index finds: a starred conversation's starred
 /// message outside Trash and Spam, a message in a Spam, Trash or Scheduled
-/// folder, or one of the few snoozes and scheduled sends. The index that finds
-/// the mail of a folder is named: with most mail in one folder, the planner
-/// goes through all of it in an index of the conversations, for each folder
-/// that is empty.
-fn non_empty_sql() -> String {
-    let in_folders = |role: &str| {
+/// folder, one in an Archive that isn't in the Inbox as well, or one of the few
+/// snoozes and scheduled sends. An Archive also holds the mail that is only on
+/// the server, which its list tells of, as far as the last check could count
+/// it: read mail over IMAP alone, unread mail over JMAP and Exchange too. The
+/// index that finds the mail of a folder is named: with most mail in one
+/// folder, the planner goes through all of it in an index of the
+/// conversations, for each folder that is empty.
+fn non_empty_sql(messages: bool) -> String {
+    // Archive leaves out what is also in the Inbox, of a conversation any
+    // message.
+    let in_inbox = in_any(&format!(
+        "SELECT f.id FROM folders f WHERE f.role = '{}'",
+        roles::INBOX
+    ));
+    let not_in_inbox = if messages {
+        format!("AND NOT {in_inbox}")
+    } else {
+        format!(
+            "AND NOT EXISTS (SELECT 1 FROM messages m
+                             WHERE m.thread_id = held.thread_id AND {in_inbox})"
+        )
+    };
+    let in_folders = |folders: &str, and: &str| {
         format!(
             "EXISTS (SELECT 1 FROM folders f
-                     CROSS JOIN messages m INDEXED BY idx_messages_folder_uid
-                             ON m.folder_id = f.id
-                     WHERE f.account_id = a.id AND f.role = '{role}'
-                       AND m.thread_id IS NOT NULL)
+                     CROSS JOIN messages {name} INDEXED BY idx_messages_folder_uid
+                             ON {name}.folder_id = f.id
+                     WHERE f.account_id = a.id AND f.{folders}
+                       AND {name}.thread_id IS NOT NULL {and})
              OR ((a.provider = 'gmail' OR a.mail_protocol = 'jmap') AND EXISTS (
                      SELECT 1 FROM folders f
                      CROSS JOIN message_folders mf ON mf.folder_id = f.id
-                     CROSS JOIN messages m ON m.id = mf.message_id
-                     WHERE f.account_id = a.id AND f.role = '{role}'
-                       AND m.thread_id IS NOT NULL))"
+                     CROSS JOIN messages {name} ON {name}.id = mf.message_id
+                     WHERE f.account_id = a.id AND f.{folders}
+                       AND {name}.thread_id IS NOT NULL {and}))",
+            // As the condition calls the message it is about.
+            name = if messages { "m" } else { "held" },
         )
     };
+    let in_role = |role: &str| in_folders(&format!("role = '{role}'"), "");
+    let archived = super::folders::ARCHIVED;
     format!(
         "SELECT a.id,
                 EXISTS (SELECT 1 FROM threads t INDEXED BY idx_threads_starred
@@ -588,11 +609,16 @@ fn non_empty_sql() -> String {
                           AND m.thread_id IS NOT NULL AND {SCHEDULED_SEND})
                     OR {},
                 {},
+                {},
                 {}
+                    OR EXISTS (SELECT 1 FROM folders f
+                               WHERE f.account_id = a.id AND f.id IN {archived}
+                                 AND (f.server_messages > 0 OR f.server_only_unseen > 0))
          FROM accounts a",
-        in_folders(roles::SCHEDULED),
-        in_folders(roles::SPAM),
-        in_folders(roles::TRASH),
+        in_role(roles::SCHEDULED),
+        in_role(roles::SPAM),
+        in_role(roles::TRASH),
+        in_folders(&format!("id IN {archived}"), &not_in_inbox),
         starred = not_in_trash_or_spam(),
     )
 }
@@ -628,7 +654,7 @@ pub fn mailbox_badge_counts(
         }
     }
 
-    let mut non_empty = conn.prepare(&with_ids(conn, non_empty_sql())?)?;
+    let mut non_empty = conn.prepare(&with_ids(conn, non_empty_sql(messages))?)?;
     let rows = non_empty.query_map([], |row| {
         Ok((
             row.get::<_, i64>(0)?,
@@ -638,6 +664,7 @@ pub fn mailbox_badge_counts(
                 scheduled: row.get(3)?,
                 spam: row.get(4)?,
                 trash: row.get(5)?,
+                archive: row.get(6)?,
             },
         ))
     })?;
@@ -1480,6 +1507,7 @@ pub(super) mod tests {
                         (View::Scheduled, non_empty.scheduled),
                         (View::Spam, non_empty.spam),
                         (View::Trash, non_empty.trash),
+                        (View::Done, non_empty.archive),
                     ] {
                         assert_eq!(
                             holds,
@@ -1510,7 +1538,7 @@ pub(super) mod tests {
         .unwrap();
         let held = compare(&conn);
         assert!(
-            held.chunks(5)
+            held.chunks(6)
                 .all(|views| !views[0] && views[3] && views[4]),
             "{held:?}"
         );
@@ -1527,6 +1555,19 @@ pub(super) mod tests {
              UPDATE message_folders SET folder_id = 17 WHERE folder_id IN (14, 15);",
         )
         .unwrap();
+        let held = compare(&conn);
+        assert!(
+            held.chunks(6)
+                .all(|views| views == [false, false, false, false, false, true]),
+            "only Archive holds mail now: {held:?}"
+        );
+
+        // And the archives into another folder, or out of their label.
+        conn.execute_batch(
+            "UPDATE messages SET folder_id = 8 WHERE folder_id = 3;
+             DELETE FROM message_folders WHERE folder_id = 17;",
+        )
+        .unwrap();
         assert!(
             compare(&conn).into_iter().all(|holds| !holds),
             "every mailbox is empty now"
@@ -1541,43 +1582,117 @@ pub(super) mod tests {
              WHERE id = (SELECT MIN(id) FROM messages WHERE account_id = 1);",
         )
         .unwrap();
-        // Account 1's Scheduled, of five mailboxes of two accounts, in each
+        // Account 1's Scheduled, of six mailboxes of two accounts, in each
         // grouping.
-        let scheduled = (0..20).map(|answer| answer % 10 == 2).collect::<Vec<_>>();
+        let scheduled = (0..24).map(|answer| answer % 12 == 2).collect::<Vec<_>>();
         assert_eq!(compare(&conn), scheduled);
+
+        // A conversation with a message back in the Inbox isn't in Archive,
+        // but its archived message is.
+        let archives = |conn: &Connection| {
+            let held = compare(conn);
+            held.into_iter().skip(5).step_by(6).collect::<Vec<_>>()
+        };
+        conn.execute_batch(
+            "INSERT INTO threads (id, account_id, subject_norm) VALUES (900, 1, 's');
+             INSERT INTO messages (thread_id, account_id, folder_id, subject, from_addr, date)
+             VALUES (900, 1, 3, 's', 'a@b.c', 1), (900, 1, 1, 's', 'a@b.c', 2);",
+        )
+        .unwrap();
+        crate::db::repo::threads::recompute(&conn, 900).unwrap();
+        assert_eq!(archives(&conn), [false, false, true, false]);
+
+        // Mail archived by date is in Archive too.
+        conn.execute_batch(
+            "UPDATE accounts SET settings_json = json_set(settings_json, '$.archivedByDate', 1)
+             WHERE id = 1;
+             INSERT INTO folders (id, account_id, path, parent_id) VALUES (19, 1, 'Archive/2026', 3);
+             UPDATE messages SET folder_id = 19 WHERE thread_id = 900;",
+        )
+        .unwrap();
+        assert_eq!(archives(&conn), [true, false, true, false]);
+    }
+
+    /// An Archive with no mail here holds what is only on the server, by
+    /// either of the numbers a check keeps. Trash and Spam go by what is here,
+    /// as their lists do.
+    #[test]
+    fn an_archive_holds_the_mail_that_is_only_on_the_server() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        conn.execute_batch(
+            "UPDATE accounts SET settings_json = json_set(settings_json, '$.archivedByDate', 1);
+             INSERT INTO folders (id, account_id, path, role, parent_id) VALUES
+             (11, 1, 'Trash', 'trash', NULL), (12, 1, 'Junk', 'spam', NULL),
+             (13, 1, 'Archive', 'archive', NULL), (14, 1, 'Archive/2024', NULL, 13),
+             (15, 1, 'Projects', NULL, NULL);",
+        )
+        .unwrap();
+        let held = |column: &str, folder: i64, count: i64| {
+            conn.execute_batch(&format!(
+                "UPDATE folders SET server_messages = 0, server_only_unseen = 0;
+                 UPDATE folders SET {column} = {count} WHERE id = {folder};"
+            ))
+            .unwrap();
+            [MailGrouping::Conversations, MailGrouping::Messages].map(|grouping| {
+                let badges = mailbox_badge_counts(&conn, grouping).unwrap();
+                let non_empty = badges[0].non_empty;
+                (non_empty.archive, non_empty.trash, non_empty.spam)
+            })
+        };
+        for column in ["server_messages", "server_only_unseen"] {
+            assert_eq!(held(column, 13, 0), [(false, false, false); 2], "{column}");
+            for archive in [13, 14] {
+                assert_eq!(
+                    held(column, archive, 3),
+                    [(true, false, false); 2],
+                    "{column} of folder {archive}"
+                );
+            }
+            for other in [11, 12, 15] {
+                assert_eq!(
+                    held(column, other, 3),
+                    [(false, false, false); 2],
+                    "{column} of folder {other}"
+                );
+            }
+        }
     }
 
     #[test]
     fn mailboxes_hold_mail_by_index_lookups() {
         let conn = varied_mailbox();
         conn.execute_batch("ANALYZE").unwrap();
-        let plan = conn
-            .prepare(&format!("EXPLAIN QUERY PLAN {}", non_empty_sql()))
-            .unwrap()
-            .query_map([], |row| row.get::<_, String>(3))
-            .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .unwrap()
-            .join("\n");
-        // Starred reads only the starred conversations, and Spam and Trash
-        // a folder's first message. Only the small tables are read through:
-        // the accounts, their folders, and the few snoozes and actions. The
-        // tree is the folders inside Spam and Trash, looked for once and not
-        // for each conversation.
-        assert!(plan.contains("idx_threads_starred"), "{plan}");
-        assert!(!plan.contains("CORRELATED LIST SUBQUERY"), "{plan}");
-        for line in plan.lines() {
-            let scanned = line
-                .strip_prefix("SCAN ")
-                .and_then(|scan| scan.split_whitespace().next());
-            assert!(
-                scanned.is_none_or(|table| ["a", "f", "tree", "s", "pa"].contains(&table)),
-                "{line} in\n{plan}"
-            );
+        for messages in [false, true] {
+            let sql = with_ids(&conn, non_empty_sql(messages)).unwrap();
+            let plan = conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map([], |row| row.get::<_, String>(3))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+                .join("\n");
+            // Starred reads only the starred conversations, and Spam, Trash
+            // and Archive a folder's first messages. Only the small tables are
+            // read through: the accounts, their folders, and the few snoozes
+            // and actions. The Inboxes are looked for once and not for each
+            // conversation.
+            assert!(plan.contains("idx_threads_starred"), "{plan}");
+            assert!(!plan.contains("CORRELATED LIST SUBQUERY"), "{plan}");
+            for line in plan.lines() {
+                let scanned = line
+                    .strip_prefix("SCAN ")
+                    .and_then(|scan| scan.split_whitespace().next());
+                assert!(
+                    scanned.is_none_or(|table| ["a", "f", "s", "pa"].contains(&table)),
+                    "{line} in\n{plan}"
+                );
+            }
         }
     }
 
-    /// An empty Trash, Spam or Scheduled is found out in a few steps, not by
+    /// An empty Trash, Spam, Scheduled or Archive is found out in a few steps, not by
     /// going through all the mail there is.
     #[test]
     fn an_empty_mailbox_does_not_read_the_other_mail() {
@@ -1585,7 +1700,8 @@ pub(super) mod tests {
         crate::db::testutil::seed_account(&conn);
         conn.execute_batch(
             "INSERT INTO folders (id, account_id, path, role) VALUES
-             (11, 1, 'Trash', 'trash'), (12, 1, 'Junk', 'spam'), (13, 1, 'Later', 'scheduled');
+             (11, 1, 'Trash', 'trash'), (12, 1, 'Junk', 'spam'), (13, 1, 'Later', 'scheduled'),
+             (14, 1, 'Archive', 'archive');
              WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
              INSERT INTO threads (id, account_id, subject_norm) SELECT i, 1, 'plans' FROM n;
              INSERT INTO messages (id, thread_id, account_id, folder_id, subject, from_addr, date)
@@ -1596,13 +1712,14 @@ pub(super) mod tests {
             if analyzed {
                 conn.execute_batch("ANALYZE").unwrap();
             }
-            let mut statement = conn.prepare(&non_empty_sql()).unwrap();
+            let sql = with_ids(&conn, non_empty_sql(false)).unwrap();
+            let mut statement = conn.prepare(&sql).unwrap();
             let held = statement
                 .query_row([], |row| {
-                    Ok([2, 3, 4, 5].map(|at| row.get::<_, bool>(at).unwrap()))
+                    Ok([2, 3, 4, 5, 6].map(|at| row.get::<_, bool>(at).unwrap()))
                 })
                 .unwrap();
-            assert_eq!(held, [false; 4]);
+            assert_eq!(held, [false; 5]);
             let steps = statement.get_status(rusqlite::StatementStatus::VmStep);
             assert!(steps < 1_000, "{steps} steps, analyzed: {analyzed}");
         }

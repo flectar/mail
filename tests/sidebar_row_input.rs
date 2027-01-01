@@ -189,6 +189,13 @@ slint::slint! {
             scope: "Sent";
             view: { role: MailboxRole.sent, visibility: SidebarVisibility.always, offers-if-not-empty: false };
         }
+        SidebarItem {
+            y: 200px;
+            width: parent.width;
+            label: "Starred";
+            scope: "Starred";
+            view: { role: MailboxRole.starred, visibility: SidebarVisibility.always, offers-if-not-empty: true, offers-never: true };
+        }
     }
 }
 
@@ -327,6 +334,24 @@ fn rows_take_taps_and_open_their_menus_on_right_click_or_hold() {
         [
             (MailboxRole::Spam, SidebarVisibility::IfNotEmpty),
             (MailboxRole::Sent, SidebarVisibility::UnderMore),
+        ]
+    );
+    // Starred has "Never" at the end, and no other mailbox has it.
+    chosen.borrow_mut().clear();
+    for y in [134.0, 214.0] {
+        click(ui.window(), 150.0, y, PointerEventButton::Right);
+        run_first_menu_item(ui.window());
+        for key in [Key::End, Key::Return] {
+            let window = ui.window();
+            window.dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+            window.dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        }
+    }
+    assert_eq!(
+        *chosen.borrow(),
+        [
+            (MailboxRole::Spam, SidebarVisibility::UnderMore),
+            (MailboxRole::Starred, SidebarVisibility::Never),
         ]
     );
 }
