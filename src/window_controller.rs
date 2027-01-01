@@ -447,6 +447,17 @@ fn release_hidden(app: &AppWindow) {
     }
     slint::platform::software_renderer::clear_rendering_caches();
     crate::memory::release_while_hidden();
+    // That work brought back pages that were trimmed when the window closed.
+    // The database frees its part on a thread of its own.
+    #[cfg(target_os = "windows")]
+    {
+        let app = app.as_weak();
+        slint::Timer::single_shot(TRIM_DELAY, move || {
+            if app.upgrade().is_some_and(|app| !app.window().is_visible()) {
+                crate::memory::trim_working_set();
+            }
+        });
+    }
 }
 
 /// Bring back the view `release_hidden` let go of. It takes the keys, unless
