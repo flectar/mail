@@ -717,7 +717,8 @@ mod tests {
         assert_eq!(began.elapsed().as_secs(), OPENED_MOST.as_secs());
     }
 
-    /// Message 2 of three has a BODYSTRUCTURE that can't be read.
+    /// Message 2 of three has a BODYSTRUCTURE that can't be read. The parser
+    /// passes over one without brackets inside, and fails at this one.
     fn answer(command: &str) -> Option<String> {
         let folder = "* LIST (\\All \\HasNoChildren) \"/\" \"[Gmail]/All Mail\"\r\n";
         if command.starts_with("LIST") {
@@ -741,7 +742,7 @@ mod tests {
                 let fields = fields.split_once(')').unwrap().0;
                 lines += &format!(
                     " X-GM-THRID 16 X-GM-LABELS () FLAGS (\\Seen) RFC822.SIZE 90 \
-                     BODYSTRUCTURE (\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" {size} 1 NIL NIL NIL) \
+                     BODYSTRUCTURE (\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"7BIT\" {size} 1 NIL NIL NIL) \
                      BODY[HEADER.FIELDS ({fields})] {{16}}\r\nSubject: One\r\n\r\n"
                 );
             }
