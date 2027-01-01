@@ -871,6 +871,8 @@ pub(super) fn render_current(
             if let Some(core) = &state.core
                 && let (earlier, [message, ..]) = conversation.messages.split_at_mut(opening_index)
                 && let Some(end) = core.repeated_ends.found(i64::from(message.id))
+                // One that wasn't here can have come since.
+                && end.missing_in.is_none()
                 && end.messages.iter().all(|quoted| {
                     !core.repeated_ends.was_unread(quoted.id)
                         && earlier.iter().any(|message| {

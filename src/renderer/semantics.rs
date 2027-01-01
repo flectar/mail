@@ -110,6 +110,7 @@ fn text_under(
         };
         if metadata(node)
             || without == Some(id)
+            || quotes::is_words_of_button(document, node)
             // Text right inside a section has no box of its own to be hidden.
             || (!closed_sections && details::hidden_by_closed_section(document, id))
             || (!visible(node)
@@ -236,7 +237,7 @@ impl GpuEmailRenderer {
                 }
                 items.push(crate::ReaderItem {
                     name: if repeated {
-                        (&*quotes::name()).into()
+                        (&*quotes::name(&email.document, section)).into()
                     } else {
                         subtree_text(&email.document, id).into()
                     },
@@ -785,9 +786,13 @@ struct CopiedLine {
 
 impl CopiedLine {
     fn new(document: &HtmlDocument, root: NodeId, mut copied: Range<usize>) -> Option<Self> {
+        let node = document.get_node(root)?;
+        if quotes::is_words_of_button(document, node) {
+            return None;
+        }
         let inline = text::inline(document, root)?;
         // A bullet or number inside its line is laid out as part of the text.
-        let element = document.get_node(root)?.element_data()?;
+        let element = node.element_data()?;
         if let Some(ListItemLayout {
             marker,
             position: ListItemLayoutPosition::Inside,

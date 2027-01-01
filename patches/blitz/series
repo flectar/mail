@@ -61,5 +61,6 @@
 0070-borders-that-touch-and-collapse.patch
 0071-hidden-parts-of-a-cell.patch
 0072-boxes-a-table-is-missing.patch
+0073-selected-text-without-a-control.patch
 0074-unhinted-text-on-apple.patch
 0090-svg-images-load-nothing.patch

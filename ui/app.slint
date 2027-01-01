@@ -241,7 +241,8 @@ export global I18n {
     // own, as browsers show one (the default summary of HTML's <details>).
     pure callback details-summary() -> string;
     // The name of the button that opens what a reply quotes at its end.
-    pure callback quoted-text() -> string;
+    // 0 repeats a message, 1 has one with changes, 2 one that isn't here.
+    pure callback quoted-text(kind: int) -> string;
     pure callback no-contact-history() -> string;
     pure callback contact-history-available() -> string;
     pure callback new-contact-entry() -> string;
@@ -395,7 +396,17 @@ export global I18n {
     details-summary() => {
         return @tr("title of a collapsible section in a message" => "Details");
     }
-    quoted-text() => { return @tr("Quoted text"); }
+    quoted-text(kind) => {
+        if kind == 1 {
+            // The name of a button that shows the quote below a reply.
+            return @tr("Quoted text with changes");
+        }
+        if kind == 2 {
+            // The name of a button that shows the quote below a reply.
+            return @tr("Quoted text that isn't in this conversation");
+        }
+        return @tr("Quoted text");
+    }
     no-contact-history() => { return @tr("No conversation history"); }
     contact-history-available() => { return @tr("Conversation history available"); }
     new-contact-entry() => { return @tr("New address-book entry"); }

@@ -5,7 +5,7 @@
 //! gets a default one, and find in page and links within the message open the
 //! sections that hide what they land on.
 
-use super::semantics::visible;
+use super::{quotes, semantics::visible};
 use blitz_dom::{BaseDocument, Node, NodeId, local_name, qual_name};
 use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
@@ -257,7 +257,10 @@ pub(super) fn searchable(document: &BaseDocument) -> Vec<Searchable> {
                 continue;
             }
         };
-        let Some(node) = document.get_node(id) else {
+        let Some(node) = document
+            .get_node(id)
+            .filter(|node| !quotes::is_words_of_button(document, node))
+        else {
             continue;
         };
         // A child of a `visibility: hidden` element may be visible again.
