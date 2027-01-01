@@ -86,6 +86,8 @@ pub(crate) fn resolve_calc_value(calc_ptr: *const (), parent_size: f32) -> f32 {
 /// the Taffy tree trait implementations. Derefs to [`BaseDocument`].
 pub(crate) struct LayoutPassState<'doc> {
     doc: &'doc mut BaseDocument,
+    /// Whether the box whose layout algorithm is running is only measured.
+    measuring: bool,
     /// The writing mode of the box whose layout algorithm is currently running (see
     /// `layout::writing_mode`). Child styles read during that algorithm are expressed in its axes.
     #[cfg(feature = "writing-mode")]
@@ -197,6 +199,7 @@ impl<'doc> LayoutPassState<'doc> {
                 doc.root_layout_wm(id)
             }),
             doc,
+            measuring: false,
             #[cfg(feature = "writing-mode")]
             root_id,
             #[cfg(feature = "writing-mode")]
@@ -241,13 +244,32 @@ impl LayoutPassState<'_> {
         inputs: taffy::tree::LayoutInput,
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::tree::LayoutOutput {
-        #[cfg(feature = "writing-mode")]
-        {
-            self.compute_child_layout_in_own_wm(node_id, inputs, block_ctx)
+        let measuring =
+            std::mem::replace(&mut self.measuring, inputs.run_mode == RunMode::ComputeSize);
+        if measuring && inputs.run_mode == RunMode::PerformLayout {
+            let parent = self.node_from_id(node_id).layout_parent.get();
+            self.outdate_layouts(parent);
         }
+        #[cfg(feature = "writing-mode")]
+        let output = self.compute_child_layout_in_own_wm(node_id, inputs, block_ctx);
         #[cfg(not(feature = "writing-mode"))]
-        {
-            self.compute_child_layout_in_current_wm(node_id, inputs, block_ctx)
+        let output = self.compute_child_layout_in_current_wm(node_id, inputs, block_ctx);
+        self.measuring = measuring;
+        output
+    }
+
+    /// Marks the kept layouts of a box and of those around it as outdated,
+    /// since boxes in it are laid out while it is only measured. A line does
+    /// that to find the baseline of a box in it, and a table to find its
+    /// width. The boxes inside then have places for the size measured, and a
+    /// layout kept from before wouldn't put them back.
+    fn outdate_layouts(&mut self, mut dom_id: Option<crate::NodeId>) {
+        while let Some(id) = dom_id {
+            let node = &mut self.nodes[id];
+            if let Some(data) = node.try_layout_data_mut() {
+                data.layout_outdated = true;
+            }
+            dom_id = node.layout_parent.get();
         }
     }
 
@@ -774,6 +796,8 @@ impl LayoutPassState<'_> {
                             ..inputs
                         };
                         let mut laid_out = if measuring {
+                            // The cells move even when their own layouts fit.
+                            table_wrapper.doc.outdate_layouts(Some(dom_node_id(node_id)));
                             table_wrapper.layout_grid(node_id, layout)
                         } else {
                             output
@@ -1061,10 +1085,11 @@ impl taffy::CacheTree for LayoutPassState<'_> {
         node_id: NodeId,
         inputs: &taffy::LayoutInput,
     ) -> Option<taffy::LayoutOutput> {
-        self.node_from_id_mut(node_id)
-            .try_layout_data_mut()?
-            .cache
-            .get(inputs)
+        let data = self.node_from_id_mut(node_id).try_layout_data_mut()?;
+        if data.layout_outdated && inputs.run_mode == RunMode::PerformLayout {
+            return None;
+        }
+        data.cache.get(inputs)
     }
 
     #[inline]
@@ -1074,9 +1099,11 @@ impl taffy::CacheTree for LayoutPassState<'_> {
         inputs: &taffy::LayoutInput,
         layout_output: taffy::LayoutOutput,
     ) {
-        self.node_from_id_mut(node_id)
-            .cache_mut()
-            .store(inputs, layout_output);
+        let data = self.node_from_id_mut(node_id).layout_data_mut();
+        if inputs.run_mode == RunMode::PerformLayout {
+            data.layout_outdated = false;
+        }
+        data.cache.store(inputs, layout_output);
     }
 
     #[inline]
