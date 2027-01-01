@@ -112,13 +112,20 @@ pub(crate) fn people<'a>(people: impl Iterator<Item = &'a str> + Clone) -> Share
     follow_interface(row.into())
 }
 
+/// Several names in a row, such as those of labels.
+pub(crate) fn list(names: impl IntoIterator<Item = impl AsRef<str>>) -> SharedString {
+    let names = names.into_iter().collect::<Vec<_>>();
+    join(&names.iter().map(AsRef::as_ref).collect::<Vec<_>>(), ", ")
+}
+
 /// Several addresses in a row.
 pub(crate) fn addresses<'a>(addresses: impl Iterator<Item = &'a str>) -> SharedString {
-    let labels = addresses.map(display::address).collect::<Vec<_>>();
-    join(
-        &labels.iter().map(|label| &**label).collect::<Vec<_>>(),
-        ", ",
-    )
+    list(addresses.map(display::address))
+}
+
+/// Everyone in a recipient field, as it names them.
+pub(crate) fn recipients(field: &str) -> SharedString {
+    list(crate::recipient_field::recipient_entries(field).map(person_label))
 }
 
 /// Someone by a name, an address, or a name with an address after it, as in
@@ -156,6 +163,10 @@ mod tests {
             addresses(["ada@example.com", "bo@example.com"].into_iter()),
             "ada@example.com, bo@example.com"
         );
+        assert_eq!(
+            recipients("\"Doe, Jane\" <jane@example.com>; bo@example.com,"),
+            "\"Doe, Jane\" <jane@example.com>, bo@example.com"
+        );
         for person in [
             "Ada",
             "ada@example.com",
@@ -187,6 +198,10 @@ mod tests {
         assert_eq!(
             addresses(["ada@example.com", "ada@גד"].into_iter()),
             "ada@example.com, \u{2066}ada@\u{2066}גד\u{2069}\u{2069}"
+        );
+        assert_eq!(
+            recipients("ada@example.com, ליאור <lior@example.com>"),
+            "ada@example.com, \u{2068}\u{2068}ליאור\u{2069} <lior@example.com>\u{2069}"
         );
         // One alone goes its own way.
         assert_eq!(join(&["ליאור", ""], " · "), "ליאור");

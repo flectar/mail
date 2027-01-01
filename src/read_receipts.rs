@@ -146,16 +146,11 @@ pub(super) fn project(reader: &ReaderRef, email: &MailMessage) {
         .map(|to| to.email.as_str())
         .collect::<Vec<_>>();
     let address = if elsewhere.is_empty() {
-        String::new()
+        slint::SharedString::default()
     } else {
-        request
-            .to
-            .iter()
-            .map(|to| to.email.as_str())
-            .collect::<Vec<_>>()
-            .join(", ")
+        crate::direction::addresses(request.to.iter().map(|to| to.email.as_str()))
     };
-    ui.set_address(address.into());
+    ui.set_address(address);
     ui.set_available(true);
 }
 

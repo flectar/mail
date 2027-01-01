@@ -5,8 +5,8 @@
 // those base sizes, in English and every finished translation.
 // Each text element must get the size its own content needs, no clipping
 // container may cut it, and a button's label must stay inside the button. A
-// button on a page that scrolls up and down must not leave its sides, and no
-// scroll bar may lie over a text.
+// button on a page that scrolls up and down must not leave its sides, and the
+// bar at the side of such a page must not lie over a text.
 // A text of the app's own must show whole, not end in an ellipsis. Names,
 // subjects and addresses may.
 // Compared with the English layout at the fallback size, a text must not
@@ -2447,9 +2447,10 @@ fn beside_page(button: &ItemRc) -> f32 {
     0.0
 }
 
-/// Where the bar of the item's scroll view is, if that shows one. The bar
-/// comes right after the content, inside the clip that hides it. It is 14px
-/// wide and lies over the content.
+/// Where the bar at the side of the nearest scroll view around the item is, if
+/// that shows one. In the default look, the only one this test shows, it comes
+/// right after the content, inside the clip that hides it. It is 14px wide and
+/// lies over the content.
 fn scroll_bar(item: &ItemRc) -> Option<LogicalRect> {
     let mut current = item.parent_item(ParentItemTraversalMode::StopAtPopups);
     while let Some(ancestor) = current {

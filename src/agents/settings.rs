@@ -489,10 +489,8 @@ fn folders_summary(folders: &[&FolderInfo], access: &AgentAccess, inbox: &str) -
     let names = |folders: &[&&FolderInfo]| {
         let names = folders
             .iter()
-            .map(|folder| crate::direction::path(&folder_name(&folder.names(), inbox)))
-            .collect::<Vec<_>>();
-        let names = names.iter().map(|name| name.as_str()).collect::<Vec<_>>();
-        crate::direction::join(&names, ", ")
+            .map(|folder| crate::direction::path(&folder_name(&folder.names(), inbox)));
+        crate::direction::list(names)
     };
     match (shown.len(), hidden.len()) {
         (0, _) => UiMessage::plain("No folders"),

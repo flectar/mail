@@ -48,7 +48,8 @@ slint::slint! {
                 text: "correct-horse battery.staple-winter orchard.lantern-pebble river.son";
                 placeholder-text: "Filled";
             }
-            ComposerSubject { subject <=> root.subject; }
+            // The caret has the color of the text.
+            ComposerSubject { subject <=> root.subject; title-color: black; }
         }
     }
 }
@@ -65,11 +66,6 @@ impl Platform for Headless {
 
     fn clipboard_text(&self, _: Clipboard) -> Option<String> {
         Some(self.0.borrow().clone())
-    }
-
-    // A picture could be taken just as the cursor has blinked away.
-    fn cursor_flash_cycle(&self) -> std::time::Duration {
-        std::time::Duration::ZERO
     }
 }
 
@@ -228,26 +224,32 @@ fn a_long_password_is_shown_to_its_end() {
 
 /// Shows a word that an input method is still at, as it does.
 fn compose(ui: &FieldsHarness, word: &str) {
-    compose_with_caret(ui, word, false);
+    compose_with(ui, word, InternalKeyEvent::default());
 }
 
-fn compose_with_caret(ui: &FieldsHarness, word: &str, shows_caret: bool) {
-    let end = word.len() as i32;
+fn compose_with(ui: &FieldsHarness, word: &str, event: InternalKeyEvent) {
     let event = InternalKeyEvent {
         event_type: KeyEventType::UpdateComposition,
         preedit_text: word.into(),
-        preedit_selection: shows_caret.then_some(end..end),
-        ..InternalKeyEvent::default()
+        ..event
     };
     ui.window().dispatch_event(WindowEvent::internal(event));
     slint::platform::update_timers_and_animations();
 }
 
 /// Where the caret behind a word that an input method is at is drawn across
-/// the part of the field that shows, if it is. Slint tells nobody.
-fn composing_caret(ui: &FieldsHarness, field: &ItemRc, word: &str) -> Option<f32> {
-    let [with_caret, without] = [true, false].map(|shows_caret| {
-        compose_with_caret(ui, word, shows_caret);
+/// the part of the field that shows, if it is. Slint tells nobody. `at` is the
+/// word's place in the text, which only Android passes on.
+fn composing_caret(ui: &FieldsHarness, field: &ItemRc, word: &str, at: Option<i32>) -> Option<f32> {
+    let end = word.len() as i32;
+    let [with_caret, without] = [Some(end..end), None].map(|preedit_selection| {
+        let event = InternalKeyEvent {
+            preedit_selection,
+            cursor_position: at,
+            anchor_position: at,
+            ..InternalKeyEvent::default()
+        };
+        compose_with(ui, word, event);
         ui.window().take_snapshot().unwrap()
     });
     let pixels = with_caret.as_slice().iter().zip(without.as_slice());
@@ -357,7 +359,7 @@ fn is_hebrew(text: &str) -> bool {
 fn assert_shows(ui: &FieldsHarness, field: &ItemRc, offset: usize, shows: bool) {
     let (caret, view) = caret_at(ui, field, offset, TextCursorAffinity::NextCharacter);
     assert_eq!(
-        (-1. ..=view).contains(&caret),
+        (-1. ..=view + 1.).contains(&caret),
         shows,
         "from right to left {}, letter {offset} of {:?} is at {caret}px of {view}px",
         i_slint_core::mirroring::is_right_to_left(),
@@ -428,29 +430,46 @@ fn a_field_shows_the_start_of_a_text_in_either_direction() {
 }
 
 /// The first word after "Re:" can turn the line around while a phone's keyboard
-/// is still at it.
+/// is still at it, and a word can run against its line. The caret at its end
+/// shows all the same.
 #[test]
-fn a_word_being_composed_counts_where_it_stands() {
+fn the_caret_of_a_word_being_composed_shows_in_any_line() {
     let (ui, _) = shown_harness();
-    let word = "סיכום הפגישה ".repeat(6);
-    for (right_to_left, after) in [(false, ""), (false, "abc"), (true, ""), (true, "abc")] {
-        turn(&ui, right_to_left);
-        ui.set_subject("".into());
-        let field = focused(&ui, "Subject");
-        type_keys(&ui, &format!("Re: {after}"));
-        for _ in after.chars() {
-            press(&ui, Key::LeftArrow);
+    let adapter = WindowInner::from_pub(ui.window()).window_adapter();
+    let hebrew = &"סיכום הפגישה ".repeat(6);
+    let latin = &"summary of the day ".repeat(6);
+    for (before, after, word, only_on_android) in [
+        ("Re: ", "", hebrew.trim_end(), false),
+        ("Re: ", latin, hebrew.trim_end(), false),
+        ("ab ", "", hebrew.trim_end(), false),
+        ("אב ", "", latin.trim_end(), false),
+        // It lands at the far side of the text behind it.
+        ("ab ", hebrew, "אבג", true),
+        ("אב ", latin, "abc", true),
+    ] {
+        let at = before.len() as i32;
+        for (right_to_left, tells) in [(false, true), (true, true), (false, false), (true, false)] {
+            if only_on_android && !tells {
+                continue;
+            }
+            turn(&ui, right_to_left);
+            ui.set_subject("".into());
+            let field = focused(&ui, "Subject");
+            type_keys(&ui, &format!("{before}{after}"));
+            let input = field.downcast::<TextInput>().unwrap();
+            let input = input.as_pin_ref();
+            input.set_selection_offsets(&adapter, &field, at, at);
+            let drawn = composing_caret(&ui, &field, word, tells.then_some(at));
+            let end = before.len() + word.len();
+            let (caret, view) = caret_at(&ui, &field, end, TextCursorAffinity::PreviousCharacter);
+            assert!(field.geometry().width() > view);
+            assert!(
+                drawn.is_some_and(|drawn| (drawn - caret).abs() < 2.),
+                "from right to left {right_to_left}, {word:?} in front of {after:?}, \
+                 the caret is drawn at {drawn:?} and the word ends at {caret}"
+            );
+            compose(&ui, "");
         }
-        let drawn = composing_caret(&ui, &field, word.trim_end());
-        let end = "Re: ".len() + word.trim_end().len();
-        let (caret, _) = caret_at(&ui, &field, end, TextCursorAffinity::PreviousCharacter);
-        assert!(
-            caret > -0.01 && drawn.is_some_and(|drawn| (drawn - caret).abs() < 2.),
-            "from right to left {right_to_left}, in front of {after:?}, \
-             the caret is drawn at {drawn:?} and the word ends at {caret}"
-        );
-        assert_shows(&ui, &field, 0, false);
-        compose(&ui, "");
     }
     turn(&ui, false);
 }

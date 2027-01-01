@@ -568,7 +568,7 @@ fn fill(
         ui.set_notice(
             UiMessage::detail(
                 "Files from links are never attached for you. Attach them yourself if you trust them: {}",
-                message.attachment_requests.join(", "),
+                crate::direction::list(&message.attachment_requests),
             ),
             false,
         );

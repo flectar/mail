@@ -562,7 +562,8 @@ method is at a word. After Backspace it is beside the letter that the next one
 deletes. Slint puts the cursor in front of the next letter of the text, which is
 at the far side of a word that goes the other way. This only acts on a paragraph
 with letters that go from right to left. Where a line wraps, the cursor still
-goes on below.
+goes on below. In every text the window of an input method opens where its word
+starts, also when the word begins a new line.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
