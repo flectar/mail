@@ -365,6 +365,61 @@ async fn a_refused_command_is_named_with_its_code() {
     }
 }
 
+/// Before the connection is encrypted the app reads the server's replies
+/// itself, and its errors name the step as well.
+#[tokio::test]
+async fn a_step_before_encryption_is_named_when_it_is_refused_or_cut_off() {
+    for (step, refusal) in [
+        ("greeting", Some("554 No service for me@example.test")),
+        ("EHLO", Some("502 Unimplemented for me@example.test")),
+        ("STARTTLS", Some("502 Unimplemented for me@example.test")),
+        ("greeting", None),
+        ("EHLO", None),
+        ("STARTTLS", None),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(tcp);
+            let mut command = "greeting".to_owned();
+            loop {
+                let answer = match command.split([' ', '\r']).next().unwrap_or_default() {
+                    word if word == step => match refusal {
+                        Some(refusal) => format!("{refusal}\r\n"),
+                        None => return,
+                    },
+                    "greeting" => "220 localhost ESMTP\r\n".to_owned(),
+                    _ => "250-localhost\r\n250 STARTTLS\r\n".to_owned(),
+                };
+                command.clear();
+                if stream.write_all(answer.as_bytes()).await.is_err()
+                    || stream.read_line(&mut command).await.unwrap_or(0) == 0
+                {
+                    return;
+                }
+            }
+        });
+        let mut config = account(port);
+        config.settings.connection.smtp_security = ConnectionSecurity::Starttls;
+        let to = ["alice@example.test".to_owned()];
+        let auth = SmtpAuth::Password("secret".into());
+        let error = send_raw(&config, &auth, "me@example.test", &to, &message(1))
+            .await
+            .unwrap_err()
+            .to_string();
+        let logged = crate::log_words::known(&error);
+        if let Some(refusal) = refusal {
+            let told = format!("SMTP {step} failed: {refusal}");
+            assert!(error.contains(&told), "{step}: {error}");
+            assert_eq!(logged, format!("smtp, {step}, reply {}", &refusal[..3]));
+        } else {
+            assert!(error.contains(&format!("SMTP {step}: ")), "{step}: {error}");
+            assert!(logged.starts_with(&format!("smtp, {step}")), "{logged}");
+        }
+    }
+}
+
 /// Google answers 534 in two lines when it asks for an app password. Account
 /// setup knows it by its words, and the text around them names no other cause.
 #[tokio::test]
