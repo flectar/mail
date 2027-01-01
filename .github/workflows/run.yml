@@ -1,0 +1,77 @@
+name: A window that comes back, measured
+on:
+  push:
+    branches: [tmp/mac-tray]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  back:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - {name: photo-1, msg: photo, steps: "returns:3"}
+          - {name: news-1, msg: news, steps: "returns:3"}
+          - {name: look, msg: photo, look: apple, steps: "returns:3"}
+          - {name: photo-2, msg: photo, steps: "returns:3"}
+          - {name: news-2, msg: news, steps: "returns:3"}
+          - {name: trace, msg: photo, steps: "trace:1"}
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: "1"
+      HIDDEN: "75"
+      MSG: ${{ matrix.msg }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: flectar-mail-macos-arm64
+          path: sunday
+          run-id: "52088039631"
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: main-mac-app
+          path: tray
+          run-id: "52943808237"
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: redraws-main-mac
+          path: redraws
+          run-id: "53058870665"
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: look-mac
+          path: look
+          run-id: "53093140564"
+          github-token: ${{ github.token }}
+      - name: Measure
+        run: |
+          python3 -m venv /tmp/v && /tmp/v/bin/pip install --disable-pip-version-check -q pillow==11.3.0
+          /tmp/v/bin/python photos.py photos
+          mkdir beta2; gh release download v0.1.0-beta.2 -R flectar/mail -p '*macos-arm64.zip' -D beta2
+          for x in beta2 sunday tray redraws; do mkdir -p a/$x; ditto -x -k "$(find $x -name '*.zip' | head -1)" a/$x; done; ls -d a/*/*.app
+          at() { ls -d a/$1/*.app; }
+          case "${{ matrix.name }}" in
+            look) export FLECTAR_LOOK=apple; n=$(at redraws); l="$n/Contents/Frameworks/libflectar-mail-look.dylib"
+              cp look/libflectar_mail.dylib "$l"; chmod 0755 "$l"; codesign --force --sign - "$l"; codesign --force --options runtime --entitlements app.entitlements --sign - "$n"; codesign --verify --deep --strict "$n"
+              set -- "beta2=$(at beta2)" "sunday=$(at sunday)" "redraws=$n" ;;
+            trace) set -- "beta2=$(at beta2)" "tray=$(at tray)" ;;
+            *) set -- "beta2=$(at beta2)" "sunday=$(at sunday)" "tray=$(at tray)" "redraws=$(at redraws)" ;;
+          esac
+          s='${{ matrix.steps }}'; ROUNDS=${s#*:} python3 -I mac-states.py ${s%:*} out/${s%:*} "$@"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: tray-${{ matrix.name }}
+          path: out
+          retention-days: 14
