@@ -693,7 +693,6 @@ pub struct MailPage {
     pub mailboxes: Vec<MailboxEntry>,
     pub next_cursor: Option<MailCursor>,
     pub account_count: usize,
-    pub unified_mailboxes: Vec<MailboxEntry>,
     /// The reader's conversation, when a refresh looked for it past these
     /// rows: see [`CoreMailSource::refresh_page`]. In a box, since a row is
     /// several times the size of the rest of a page and few pages have one.
@@ -1809,8 +1808,7 @@ impl CoreMailSource {
             None
         };
         let mailboxes = metadata
-            .as_ref()
-            .map(|metadata| metadata.mailboxes.clone())
+            .map(|metadata| metadata.mailboxes)
             .unwrap_or_else(|| mailbox_entries(accounts, folders, local_mail));
         let mut resolved = resolve_scope(scope, folders, &labels);
         // The mailbox of an account the profile leaves out shows the
@@ -1878,9 +1876,6 @@ impl CoreMailSource {
             mailboxes,
             next_cursor,
             account_count,
-            unified_mailboxes: metadata
-                .map(|metadata| metadata.unified_mailboxes)
-                .unwrap_or_default(),
             open_row,
         })
     }
