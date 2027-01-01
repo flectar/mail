@@ -24,17 +24,55 @@ pub(super) fn range(
     ids[start.min(end)..=start.max(end)].to_vec()
 }
 
+/// The row to go on to once a message has left the list: `below` and `above`
+/// are the rows around its place, the nearest first. `choice` is the one from
+/// Settings, by its name, and "list" has none. The nearest unread message is
+/// the one below when both are as far, and without any the choice is "next".
+pub(super) fn after_removal<T: Copy>(
+    choice: &str,
+    below: &[T],
+    above: &[T],
+    unread: impl Fn(T) -> bool,
+) -> Option<T> {
+    let next = || below.first().or(above.first()).copied();
+    match choice {
+        "list" => None,
+        "previous" => above.first().or(below.first()).copied(),
+        "nextUnread" => (0..below.len().max(above.len()))
+            .flat_map(|far| [below.get(far), above.get(far)])
+            .flatten()
+            .copied()
+            .find(|row| unread(*row))
+            .or_else(next),
+        _ => next(),
+    }
+}
+
 /// The message `movement` leads to. It starts at `current_id`, or at the open
 /// message when that one isn't in the list. Without either, "kept" is none,
 /// and all the others but "last" lead to the first message.
 ///
 /// "next" and "previous" go `step` rows on. Headers count as rows, so that a
 /// page is as long as it looks, but it always leads to another message.
+/// "after:" and a choice from Settings leads where [`after_removal`] goes on to
+/// when the message leaves.
 pub(super) fn target(
     entries: ModelRc<MailListEntry>,
     current_id: i32,
     movement: SharedString,
     step: i32,
+) -> MailNavigationTarget {
+    target_among(entries, current_id, movement, step, |_| false)
+}
+
+/// [`target`] in a list where the messages that `leaving` names are about to
+/// go, and are no unread ones to go on to.
+pub(super) fn target_among(
+    entries: ModelRc<MailListEntry>,
+    current_id: i32,
+    movement: SharedString,
+    step: i32,
+    leaving: impl Fn(i32) -> bool,
 ) -> MailNavigationTarget {
     let none = MailNavigationTarget {
         id: -1,
@@ -61,6 +99,16 @@ pub(super) fn target(
     }
     let current = current.or(selected);
     let step = step.max(1) as usize;
+    let after = |choice: &str| {
+        let index = current?;
+        let below = (index + 1..rows.len()).collect::<Vec<_>>();
+        let above = (0..index).rev().collect::<Vec<_>>();
+        after_removal(choice, &below, &above, |index| {
+            entries
+                .row_data(rows[index])
+                .is_some_and(|entry| entry.email.unread && !leaving(entry.email.id))
+        })
+    };
     let index = match movement.as_str() {
         "next" => current.map_or(0, |index| {
             let end = rows[index].saturating_add(step);
@@ -75,7 +123,13 @@ pub(super) fn target(
         "first" => 0,
         "last" => rows.len().saturating_sub(1),
         "kept" if current.is_none() => return none,
-        _ => current.unwrap_or(0),
+        movement => match movement.strip_prefix("after:") {
+            Some(choice) => match after(choice) {
+                Some(index) => index,
+                None => return none,
+            },
+            None => current.unwrap_or(0),
+        },
     };
     // A model can be backed by a dynamic source; tolerate a row disappearing
     // between the two reads instead of selecting an unrelated message.

@@ -4832,6 +4832,41 @@ pub fn default_plain_text_fixed_width() -> bool {
     cfg!(desktop)
 }
 
+/// What the reader shows once the open message has left the list: deleted,
+/// archived, moved, marked as spam or snoozed (#1272).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AfterRemoval {
+    /// The message below it.
+    #[default]
+    Next,
+    /// The message above it.
+    Previous,
+    /// The nearest unread message, below or above it.
+    NextUnread,
+    /// No message, and on a phone the list.
+    List,
+}
+
+impl AfterRemoval {
+    pub const ALL: [Self; 4] = [Self::Next, Self::Previous, Self::NextUnread, Self::List];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Next => "next",
+            Self::Previous => "previous",
+            Self::NextUnread => "nextUnread",
+            Self::List => "list",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|choice| choice.as_str() == value)
+    }
+}
+
 /// When an unread message the user opens counts as read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -5104,6 +5139,9 @@ pub struct Settings {
     /// When an unread message the user opens counts as read.
     #[serde(default)]
     pub mark_read: MarkRead,
+    /// What the reader shows once the open message has left the list.
+    #[serde(default)]
+    pub after_removal: AfterRemoval,
     /// How messages show when they open.
     #[serde(default)]
     pub message_view: MessageView,
@@ -5180,9 +5218,6 @@ pub struct Settings {
     pub sound_enabled: bool,
     #[serde(flatten)]
     pub background: BackgroundSettings,
-    /// After archiving from a conversation, open the next thread (vs. back to list).
-    #[serde(default = "default_true")]
-    pub auto_advance: bool,
     /// After selecting a thread with `x`, move the cursor to the next row. Off
     /// makes `x` toggle in place (Gmail-style), leaving the cursor put.
     #[serde(default = "default_true")]
@@ -5646,6 +5681,7 @@ impl Default for Settings {
             load_remote_images: false,
             remote_image_senders: Default::default(),
             mark_read: MarkRead::Immediately,
+            after_removal: AfterRemoval::Next,
             message_view: MessageView::Original,
             plain_text_fixed_width: default_plain_text_fixed_width(),
             download_directory: String::new(),
@@ -5667,7 +5703,6 @@ impl Default for Settings {
             sync_interval_minutes: default_sync_interval_minutes(),
             sound_enabled: true,
             background: BackgroundSettings::default(),
-            auto_advance: true,
             select_advance: true,
             auto_labels_enabled: true,
             ai_categorize: false,
@@ -6313,6 +6348,10 @@ mod tests {
             assert_eq!(MarkRead::parse(choice.as_str()), Some(choice));
             assert_eq!(serde_json::to_value(choice).unwrap(), choice.as_str());
         }
+        for choice in AfterRemoval::ALL {
+            assert_eq!(AfterRemoval::parse(choice.as_str()), Some(choice));
+            assert_eq!(serde_json::to_value(choice).unwrap(), choice.as_str());
+        }
         for choice in MessageView::ALL {
             assert_eq!(MessageView::parse(choice.as_str()), Some(choice));
             assert_eq!(serde_json::to_value(choice).unwrap(), choice.as_str());
@@ -6347,7 +6386,6 @@ mod tests {
         )
         .unwrap();
         assert!(s.notifications_enabled);
-        assert!(s.auto_advance);
         assert!(s.auto_labels_enabled);
         assert!(s.signature_list.is_empty());
         assert!(s.remote_image_senders.is_empty());

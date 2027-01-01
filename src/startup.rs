@@ -1519,6 +1519,8 @@ pub(crate) fn apply_settings(
     crate::composer::offer_archive(app, settings.send_and_archive);
     app.set_compose_text_size(settings.compose_text_size.as_str().into());
     app.set_mark_read(settings.mark_read.as_str().into());
+    app.global::<crate::AfterRemoval>()
+        .set_choice(settings.after_removal.as_str().into());
     app.global::<crate::ReadReceipts>()
         .set_policy(settings.read_receipts.as_str().into());
     crate::settings_controller::apply_link_tracking(app, settings.remove_link_tracking);
@@ -2579,18 +2581,24 @@ mod warm_start_tests {
     }
 
     #[test]
-    fn startup_applies_the_saved_read_receipts_choice() {
+    fn startup_applies_the_saved_choices_for_receipts_and_after_deleting() {
         let harness = Harness::new();
         let app = &harness.app;
         assert_eq!(app.global::<crate::ReadReceipts>().get_policy(), "never");
+        assert_eq!(app.global::<crate::AfterRemoval>().get_choice(), "next");
         let settings = Settings {
             read_receipts: flectar_mail_core::models::ReadReceiptPolicy::Ask,
+            after_removal: flectar_mail_core::models::AfterRemoval::NextUnread,
             ..Settings::default()
         };
 
         harness.apply(&settings, SettingsChange::Startup);
 
         assert_eq!(app.global::<crate::ReadReceipts>().get_policy(), "ask");
+        assert_eq!(
+            app.global::<crate::AfterRemoval>().get_choice(),
+            "nextUnread"
+        );
     }
 
     /// A backup restore shows every saved choice, and a data reset every

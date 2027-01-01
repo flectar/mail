@@ -3643,6 +3643,14 @@ impl CoreMailSource {
             .await
     }
 
+    pub async fn set_after_removal(
+        &self,
+        choice: flectar_mail_core::models::AfterRemoval,
+    ) -> Result<(), String> {
+        self.update_settings(move |settings| settings.after_removal = choice)
+            .await
+    }
+
     pub async fn set_message_view(
         &self,
         view: flectar_mail_core::models::MessageView,
