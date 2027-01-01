@@ -25,10 +25,10 @@ use flectar_mail::{
     FindInText, ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportProfileRow, ListColumn,
     ListColumnsUi, LocalMailUi, LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow,
     MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MessageDetails, MessagePerson,
-    MotionSettings, OperationRow, ProfileEditor, ProfileMemberRow, ProfileMenu, QuickReply,
-    ReaderUi, SidebarRow, SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility,
-    StorageUsageRow, SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow, UnsavedChanges, UnsavedForm,
-    WhatsNew,
+    MotionSettings, NewsProblem, OperationRow, ProductNews, ProfileEditor, ProfileMemberRow,
+    ProfileMenu, QuickReply, ReaderUi, SidebarRow, SidebarRowKind, SidebarViewChoice,
+    SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi, TabsUi,
+    ThreadMessageRow, UnsavedChanges, UnsavedForm, WhatsNew,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -589,6 +589,12 @@ fn apply_fixture(app: &AppWindow) {
     app.global::<AppIcon>().set_platform("linux".into());
     // Phones don't have the page of AI agents.
     app.global::<AgentAccess>().set_available(true);
+    // The HarmonyOS app doesn't offer the news.
+    app.global::<ProductNews>().set_offered(true);
+    app.global::<ProductNews>().set_own_addresses(model(vec![
+        "jamie.rivera@example.com".into(),
+        "jamie@studio.example".into(),
+    ]));
     // Settings' Sidebar card, each mailbox with one of its longer choices.
     app.global::<SidebarViewsUi>().set_views(model(
         [
@@ -966,6 +972,11 @@ fn reset(app: &AppWindow) {
     app.global::<SyncUi>().set_state("off".into());
     app.global::<SyncUi>().set_billing("".into());
     app.global::<SyncUi>().set_held_sign_ins(false);
+    let news = app.global::<ProductNews>();
+    news.set_problem(NewsProblem::None);
+    news.set_address("".into());
+    news.set_just_asked(false);
+    news.set_inbox_here(false);
     // The phone goes back to the message list.
     app.global::<TabsUi>().set_shown_conversation(false);
     app.global::<TabsUi>().set_shown(0);
@@ -1866,6 +1877,28 @@ fn states() -> Vec<State> {
                 app.global::<WhatsNew>().set_offered(true);
             }
             app.set_settings_tab(tab.into());
+            app.invoke_open_settings();
+        }));
+    }
+    // "settings About" offers the news. These are the card's other states, a
+    // refused address and one that was given, just now or before.
+    for (name, problem) in [
+        ("refused", NewsProblem::Address),
+        ("unreachable", NewsProblem::Unreachable),
+    ] {
+        states.push(state(&format!("settings About news {name}"), move |app| {
+            app.global::<ProductNews>().set_problem(problem);
+            app.set_settings_tab("About".into());
+            app.invoke_open_settings();
+        }));
+    }
+    for (name, just_asked) in [("sent", true), ("kept", false)] {
+        states.push(state(&format!("settings About news {name}"), move |app| {
+            let news = app.global::<ProductNews>();
+            news.set_address("jamie.rivera@example.com".into());
+            news.set_just_asked(just_asked);
+            news.set_inbox_here(true);
+            app.set_settings_tab("About".into());
             app.invoke_open_settings();
         }));
     }

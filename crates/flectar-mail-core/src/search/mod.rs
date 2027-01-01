@@ -69,6 +69,9 @@ pub struct ParsedQuery {
     /// whether or not the copy kept here has what the server matched, such as
     /// a body not fetched yet. Set by the caller.
     pub found: Vec<i64>,
+    /// `is:unread` matches read mail too, to find what a search still listed
+    /// before it was read. Set by the caller.
+    pub read_too: bool,
 }
 
 /// What an operator keeps: messages from or to an address, in a folder of a

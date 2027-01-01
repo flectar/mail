@@ -74,6 +74,7 @@ mod open_drafts;
 pub mod open_messages;
 pub mod pop3;
 mod prefetch;
+pub mod product_news;
 pub mod queue;
 mod read_receipts;
 pub mod remote_images;
@@ -288,11 +289,12 @@ const STALE_DRAFT_ATTACHMENTS_SQL: &str = "
     )
     RETURNING file_path";
 /// The accounts that own rows of the calendar store. Launch waits for it, and
-/// each part is read from an index that holds the account.
+/// each part is read from an index that holds the account, but the offers,
+/// of which a JMAP account has one. A calendar is of its connection's account.
 const CALENDAR_ROW_ACCOUNTS_SQL: &str = "
     SELECT account_id FROM calendar_events WHERE account_id != 0
-    UNION SELECT account_id FROM calendars WHERE account_id != 0
     UNION SELECT account_id FROM calendar_connections WHERE account_id != 0
+    UNION SELECT account_id FROM jmap_calendar_offers
     UNION SELECT account_id FROM pending_actions WHERE account_id != 0
     UNION SELECT account_id FROM message_calendars WHERE account_id != 0";
 /// The messages that rows of the calendar store name, some of them twice.
@@ -895,6 +897,17 @@ pub(crate) fn receive_only_error(config: &AccountConfig) -> CoreError {
         "{} only receives mail. Add an SMTP server to its settings to send from it.",
         config.email
     ))
+}
+
+/// Why this app's mail can't tell the guests of a meeting in `calendar` of
+/// it: the account, `config`, only receives mail, or the calendar is of
+/// someone whose mailbox isn't open here (see [`event_edit::no_one_told`]).
+/// None when it can.
+fn cannot_mail_guests(calendar: Option<&Calendar>, config: &AccountConfig) -> Option<CoreError> {
+    match calendar.and_then(|calendar| calendar.owner.as_ref()) {
+        Some(owner) => Some(event_edit::no_one_told(owner)),
+        None => (!config.sends_mail()).then(|| receive_only_error(config)),
+    }
 }
 
 /// The account `args` describe, a new one or account `id` being edited,
@@ -4335,8 +4348,10 @@ impl Core {
             )));
         }
 
-        // Who an edited account was to its server until now.
+        // Who an edited account was to its server until now, and where that
+        // was with JMAP.
         let mut before = None;
+        let mut jmap_server = String::new();
         // An edit keeps the account's own proxy, which the Network page of
         // Settings sets and the form doesn't show, and checks the servers
         // through it.
@@ -4349,6 +4364,7 @@ impl Core {
                     .await?
                 {
                     before = Some((config.username, config.jmap_account_id));
+                    jmap_server = config.jmap_url;
                     args.connection.proxy = config.settings.connection.proxy;
                     // So does its server timeout, set on its card (#252).
                     args.connection.server_timeout_secs =
@@ -4537,6 +4553,7 @@ impl Core {
                     Ok(true) => {
                         self.refresh_cal_task(id).await;
                         self.bus.emit(CoreEvent::CalendarUpdated { account_id: id });
+                        self.find_shared_calendars(&[jmap_server]).await;
                     }
                     Ok(false) => {}
                     Err(error) => {
@@ -5924,6 +5941,7 @@ impl Core {
                                 "SELECT account_id FROM calendar_events
                                  UNION SELECT account_id FROM calendars
                                  UNION SELECT account_id FROM calendar_connections
+                                 UNION SELECT account_id FROM jmap_calendar_offers
                                  UNION SELECT account_id FROM pending_actions
                                  UNION SELECT account_id FROM message_calendars",
                             )?;
@@ -6354,6 +6372,15 @@ impl Core {
             .map(|mailbox| mailbox.id)
             .collect();
         going.push(account_id);
+        // Where the calendars that go with it came from.
+        let mut servers: Vec<String> = self
+            .calendar_db
+            .read(move |conn| repo::caldav::account_connections(conn, account_id))
+            .await?
+            .into_iter()
+            .map(|connection| connection.base_url)
+            .collect();
+        servers.extend(config.map(|config| config.jmap_url));
         self.note_removals(going.clone()).await?;
         self.queue_scheduled_changes(going.clone()).await?;
         for &account_id in &going {
@@ -6361,6 +6388,7 @@ impl Core {
         }
         // Told before the keyring is asked, which may wait for the user.
         self.bus.emit(CoreEvent::SendPermissionsChanged);
+        self.find_shared_calendars(&servers).await;
         // The accounts are gone from here on. An error says that something
         // is left of them, which the next launch deletes.
         let mut finished = Ok(());
@@ -6368,6 +6396,32 @@ impl Core {
             finished = finished.and(self.finish_removal(account_id).await);
         }
         finished
+    }
+
+    /// Has the mail of the accounts whose JMAP server is on the site of one
+    /// of `servers` look for calendars that others share with them: this
+    /// device has those of someone there another way from now on, or had them
+    /// until now, with an account of theirs, a shared mailbox or a CalDAV
+    /// server (see [`jmap::calendars::offer_others`]).
+    async fn find_shared_calendars(&self, servers: &[String]) {
+        let offers = self
+            .calendar_db
+            .read(|conn| repo::jmap_calendars::offers(conn))
+            .await;
+        let offers = match offers {
+            Ok(offers) => offers,
+            Err(error) => {
+                tracing::warn!(%error, "shared calendars wait for the next mail check");
+                return;
+            }
+        };
+        for offer in offers {
+            let on_site = |server: &String| jmap::calendars::same_site(&offer.base_url, server);
+            if servers.iter().any(on_site) {
+                self.nudge(Some(offer.account_id), || SyncCmd::RunActions)
+                    .await;
+            }
+        }
     }
 
     /// The stores whose files SQLite has called damaged since the app
@@ -13663,16 +13717,22 @@ impl Core {
                 ))
             })
             .await?;
-        let mut own = own_addresses_of(
-            &self.db,
-            events
-                .iter()
-                .chain(masters.iter().map(|master| &master.event)),
-        )
-        .await?;
+        let mut own = EventOwners {
+            accounts: own_addresses_of(
+                &self.db,
+                events
+                    .iter()
+                    .chain(masters.iter().map(|master| &master.event)),
+            )
+            .await?,
+            calendars: HashMap::new(),
+        };
         for calendar in &calendars {
-            if let Some(own) = own.get_mut(&calendar.account_id)
-                && let Some(scheduling) = schedulings.get(&calendar.connection_id)
+            let scheduling = schedulings.get(&calendar.connection_id);
+            if let Some(owner) = event_edit::owner_in(calendar, scheduling) {
+                own.calendars.insert(calendar.id, owner);
+            } else if let Some(own) = own.accounts.get_mut(&calendar.account_id)
+                && let Some(scheduling) = scheduling
             {
                 event_edit::add_owner(own, calendar, scheduling);
             }
@@ -13747,6 +13807,9 @@ impl Core {
                 .calendar_id
                 .and_then(|id| calendars.iter().find(|calendar| calendar.id == id));
             let scheduling = calendar.and_then(|calendar| schedulings.get(&calendar.connection_id));
+            event.owner = calendar
+                .and_then(|calendar| calendar.owner.as_ref())
+                .map(|owner| owner.name.clone());
             event.answerable = event.invited
                 && event_edit::answerable(
                     event,
@@ -13755,8 +13818,7 @@ impl Core {
                     !not_alone.contains(&event.account_id),
                 );
             event.removable = event_edit::removable(event, calendar);
-            event.editable =
-                event_edit::allowed(event, calendar, own.get(&event.account_id), scheduling);
+            event.editable = event_edit::allowed(event, calendar, own.of(event), scheduling);
         }
         Ok(events)
     }
@@ -13767,7 +13829,9 @@ impl Core {
     /// server when it invites them, else by an invitation mail with an ICS
     /// (METHOD:REQUEST), drafted and queued through the normal send pipeline
     /// (undo window, offline queueing, sent-folder append all apply). See
-    /// [`guests_of`].
+    /// [`guests_of`]. A meeting in the calendar of someone whose mailbox
+    /// isn't open here is theirs, and made only when that server invites
+    /// its guests (see [`event_edit::no_one_told`]).
     pub async fn create_event(&self, args: CreateEventArgs) -> Result<CalendarEvent> {
         self.create_event_with_details(args, calendar::editor::EventEditorPatch::default())
             .await
@@ -13882,13 +13946,14 @@ impl Core {
                             .map(|calendar| calendar.id),
                     };
                     let (calendar, scheduling) = calendar_in(&tx, calendar_id)?;
+                    let own = event_edit::own_in(own, calendar.as_ref(), scheduling.as_ref());
                     event_edit::takes_guests(calendar.as_ref(), !attendees.is_empty())?;
                     let organizer_email = event_edit::organizer_in(
                         calendar.as_ref(),
                         scheduling.as_ref(),
                         &email,
                         !attendees.is_empty(),
-                    );
+                    )?;
                     let join_url = ev.join_url.clone().or_else(|| {
                         calendar::meeting_link_in(ev.location.as_deref(), ev.description.as_deref())
                     });
@@ -13930,9 +13995,9 @@ impl Core {
                     // nothing is saved without them (#252).
                     if !guests.is_empty()
                         && let Some(config) = &config
-                        && !config.sends_mail()
+                        && let Some(error) = cannot_mail_guests(calendar.as_ref(), config)
                     {
-                        return Err(receive_only_error(config));
+                        return Err(error);
                     }
                     tx.commit()?;
                     Ok((event_id, guests))
@@ -14053,7 +14118,9 @@ impl Core {
     /// for an event this app only knows from mail, or that its server keeps
     /// without telling anyone. An account that only receives mail then keeps
     /// the answer in its calendar (#252), and in a shared mailbox the user
-    /// can't send from, whose answers are its owner's, none is given.
+    /// can't send from, whose answers are its owner's, none is given. Nor is
+    /// it in the calendar of someone whose mailbox isn't open here: there
+    /// the user answers for them, which only its server can tell of.
     pub async fn rsvp_event(&self, args: RsvpEventArgs) -> Result<CalendarEvent> {
         self.answer_event(args, None).await
     }
@@ -14081,11 +14148,15 @@ impl Core {
                 let invited = repo::calendar::lone_occurrences::as_invited(conn, &row, answered)?;
                 // The calendar holding the server's copy, when there is one,
                 // or the series Exchange holds for an invitation from mail.
+                // What is in someone else's calendar is theirs to answer
+                // before it has gone up as well.
                 let held_series = repo::calendar::held_series(conn, event_id)?;
-                let held_in = row
-                    .event
-                    .calendar_id
-                    .filter(|_| row.caldav_href.is_some())
+                let calendar_id = row.event.calendar_id;
+                let theirs = calendar_in(conn, calendar_id)?
+                    .0
+                    .is_some_and(|calendar| calendar.owner.is_some());
+                let held_in = calendar_id
+                    .filter(|_| theirs || row.caldav_href.is_some())
                     .or(held_series.as_ref().map(|(_, calendar_id)| *calendar_id));
                 let (held_by, scheduling) = calendar_in(conn, held_in)?;
                 let default = repo::caldav::default_calendar(conn, row.event.account_id)?;
@@ -14123,7 +14194,13 @@ impl Core {
             return Err(CoreError::NotFound("account".into()));
         };
 
-        let answering = Answering::of(&account, &identities, &ev.attendees, scheduling.as_ref());
+        let owner = held_by
+            .as_ref()
+            .and_then(|calendar| calendar.owner.as_ref());
+        let answering = match owner {
+            Some(owner) => Answering::for_owner(owner, &ev.attendees, scheduling.as_ref())?,
+            None => Answering::of(&account, &identities, &ev.attendees, scheduling.as_ref()),
+        };
         let route = AnswerRoute::of(
             held_by.as_ref(),
             scheduling.as_ref(),
@@ -14143,6 +14220,9 @@ impl Core {
             && args.notify
             && route.mails()
         {
+            if let Some(owner) = owner {
+                return Err(event_edit::no_one_told(owner));
+            }
             if config.sends_mail() {
                 // An occurrence the calendar has without its series goes by
                 // the names its organizer knows.
@@ -14368,6 +14448,7 @@ impl Core {
                 ))
             })
             .await?;
+        let own = event_edit::own_in(own, calendar.as_ref(), scheduling.as_ref());
         if !event_edit::allowed(
             &existing,
             calendar.as_ref(),
@@ -14452,7 +14533,7 @@ impl Core {
         if notify_guests
             && let Some(account) = &account
             && let Some(config) = &config
-            && !config.sends_mail()
+            && let Some(error) = cannot_mail_guests(calendar.as_ref(), config)
         {
             let mut after = stored.clone();
             after.event.attendees = guests_after_edit(&existing.attendees, &args.attendees);
@@ -14474,11 +14555,15 @@ impl Core {
             )
             .is_empty()
             {
-                return Err(receive_only_error(config));
+                return Err(error);
             }
         }
         let saved = args.clone();
         let occurrence = args.occurrence.filter(|_| existing.rrule.is_some());
+        let retimed = args.series
+            && shown
+                .as_ref()
+                .is_some_and(|shown| shown.starts_at_ms != args.starts_at);
         let series = match (occurrence, shown) {
             (Some(occurrence), Some(shown)) if args.series => {
                 Self::series_edit_from(&stored, &args, occurrence, &shown, &details)
@@ -14521,6 +14606,16 @@ impl Core {
                 let before = &before_row.event;
                 let basic = repo::calendar::EditedFields::between(before, &args, &attendees);
                 repo::calendar::update_local_fields(&tx, &args, &attendees)?;
+                // Back at the time the copy here has, which the server's
+                // didn't have (see [`graphcal::apart`]).
+                let put_right = retimed && before.starts_at == args.starts_at;
+                if put_right {
+                    repo::calendar::mark_edited(
+                        &tx,
+                        event_id,
+                        repo::calendar::EditedFields::TIMES,
+                    )?;
+                }
                 if changes.any(repo::calendar::EditedFields::RECURRENCE)
                     && !basic.reschedules()
                     && !repo::calendar::keeps_sequence(before)
@@ -14530,10 +14625,18 @@ impl Core {
                         [event_id],
                     )?;
                 }
+                // Such an edit can change the time the server has the series
+                // at, and with it the names of its occurrences.
+                let renames = put_right
+                    || basic.any(repo::calendar::EditedFields::TIMES)
+                    || changes.any(repo::calendar::EditedFields::RECURRENCE);
+                if renames && let Some(copy) = graphcal::on_own_clock(&before_row) {
+                    repo::calendar::set_occurrence_copy(&tx, event_id, None, &copy)?;
+                }
                 event_editor::apply_in(&tx, event_id, None, &details)?;
                 let mode_changed = before.all_day != args.all_day;
                 if before.rrule.is_some()
-                    && basic.any(repo::calendar::EditedFields::TIMES)
+                    && renames
                     && let Some(raw) = before_row.ical_raw.as_deref()
                 {
                     let moved = calendar::edit::moved_with_series(
@@ -14561,7 +14664,9 @@ impl Core {
                         let mut queued: caldav::task::QueuedOccurrence =
                             serde_json::from_str(&payload)?;
                         let original = queued.occurrence;
-                        queued.occurrence = moved(original);
+                        // Named by the time the server had it at.
+                        let off = graphcal::off_clock(&before_row, original);
+                        queued.occurrence = moved(original - off);
                         if let Some(change) = &mut queued.change {
                             // Match follow_series: independently moved events
                             // keep their own time unless the value type changes.
@@ -14570,7 +14675,7 @@ impl Core {
                                     .starts_at
                                     .is_some_and(|at| at.abs_diff(original) < 60_000)
                             {
-                                change.starts_at = change.starts_at.map(&moved);
+                                change.starts_at = change.starts_at.map(|at| moved(at - off));
                             }
                             if change.length.is_some() && change.length == old_length {
                                 change.length = new_length;
@@ -14661,7 +14766,8 @@ impl Core {
     /// for the change), sent the meeting as its copy here now reads, the
     /// parts of it they are invited to (see [`calendar::invitation_for`]),
     /// from the address that organizes it. The mail's text describes
-    /// `about`.
+    /// `about`. None for a meeting in the calendar of someone whose mailbox
+    /// isn't open here (see [`event_edit::no_one_told`]).
     async fn mail_guests(
         &self,
         event_id: i64,
@@ -14670,6 +14776,12 @@ impl Core {
         server_schedules: bool,
     ) -> Result<()> {
         let (row, calendar, scheduling) = self.edit_context(event_id).await?;
+        if calendar
+            .as_ref()
+            .is_some_and(|calendar| calendar.owner.is_some())
+        {
+            return Ok(());
+        }
         let account_id = row.event.account_id;
         let (account, own) = self
             .db
@@ -14801,8 +14913,20 @@ impl Core {
             )(ms),
             None => ms + args.starts_at - shown_start,
         };
-        let starts_at = moved(existing.starts_at);
+        let saved_length = args.ends_at.map(|end| end - args.starts_at);
         let mode_changed = args.all_day != existing.all_day;
+        // An edit that sends the times sends those that were shown. Any other
+        // leaves them as the server has them.
+        let sends_times = args.starts_at != shown_start
+            || saved_length != shown_length
+            || mode_changed
+            || details.rrule.is_some();
+        let apart = if sends_times {
+            graphcal::apart(row, occurrence)
+        } else {
+            0
+        };
+        let starts_at = moved(existing.starts_at + apart);
         if !mode_changed
             && details.rrule.is_none()
             && let Some(raw) = raw
@@ -14813,7 +14937,6 @@ impl Core {
                 return None;
             }
         }
-        let saved_length = args.ends_at.map(|end| end - args.starts_at);
         let ends_at = if saved_length == shown_length {
             length
         } else {
@@ -14891,7 +15014,7 @@ impl Core {
     /// as it goes up, so that what names its occurrences moves with it here
     /// too (see [`calendar::edit::edited`]). With `own`, one of those
     /// occurrences then changes on its own as well (see
-    /// [`Self::series_edit_from`]).
+    /// [`Self::series_edit_from`]). The account's address is `email`.
     fn keep_series_copy(
         conn: &rusqlite::Connection,
         event_id: i64,
@@ -14900,6 +15023,14 @@ impl Core {
         tell: bool,
     ) -> Result<()> {
         let (row, calendar, scheduling) = edit_context_in(conn, event_id)?;
+        // Someone else's events have them in the user's place.
+        let email = match calendar
+            .as_ref()
+            .and_then(|calendar| calendar.owner.as_ref())
+        {
+            Some(owner) => owner.address.as_deref(),
+            None => email,
+        };
         let mut copy = caldav::push::edited_copy(&row, email)
             .ok_or_else(|| CoreError::NotFound("series".into()))?;
         if let Some(own) = own {
@@ -15157,8 +15288,10 @@ impl Core {
     /// (RFC 6638 section 3.2.1.3), and a JMAP one as it's asked to, unless
     /// the meeting is over (see [`event_edit::is_over`]). With `notify` they
     /// hear of it in any case, those no server tells by mail from here (see
-    /// [`guests_of`] and [`Self::mail_cancellation`]). CalDAV-backed rows become tombstones
-    /// deleted at the next push, purely local rows disappear immediately.
+    /// [`guests_of`] and [`Self::mail_cancellation`]), or the meeting stays
+    /// where they can't (see [`event_edit::no_one_told`]). CalDAV-backed rows
+    /// become tombstones deleted at the next push, purely local rows
+    /// disappear immediately.
     pub async fn delete_event(&self, event_id: i64, notify: bool) -> Result<()> {
         let (row, calendar, scheduling) = self.edit_context(event_id).await?;
         let ev = &row.event;
@@ -15179,6 +15312,7 @@ impl Core {
                 })
                 .await?;
             let account = account.ok_or_else(|| CoreError::NotFound("account".into()))?;
+            let own = event_edit::own_in(own, calendar.as_ref(), scheduling.as_ref());
             let attendees = guests_of(
                 &row,
                 calendar.as_ref(),
@@ -15187,6 +15321,12 @@ impl Core {
                 &own,
                 &account.email,
             );
+            let owner = calendar
+                .as_ref()
+                .and_then(|calendar| calendar.owner.as_ref());
+            if let Some(owner) = owner.filter(|_| !attendees.is_empty()) {
+                return Err(event_edit::no_one_told(owner));
+            }
             let meeting = calendar_mail::Cancelled {
                 attendees,
                 ..calendar_mail::Cancelled::of(ev, &row.ical_uid, row.sequence)
@@ -15381,6 +15521,8 @@ impl Core {
         }
 
         self.still_there(account_id).await?;
+        let mut servers = vec![url.clone()];
+        servers.extend(existing.as_ref().map(|before| before.base_url.clone()));
         let mut connection = repo::caldav::ConnectionConfig {
             id: editing.unwrap_or_default(),
             account_id,
@@ -15472,6 +15614,7 @@ impl Core {
         self.refresh_cal_task(account_id).await;
         self.nudge_cal(Some(account_id)).await;
         self.bus.emit(CoreEvent::CalendarUpdated { account_id });
+        self.find_shared_calendars(&servers).await;
         self.check_opened_mailboxes(account_id).await?;
         self.calendar_connection(connection_id).await
     }
@@ -15881,9 +16024,10 @@ impl Core {
             let _ = tokio::time::timeout(LAST_CALDAV_SYNC, calendars.sync_now()).await;
         }
         // As found after the last sync, which ran without the user.
-        let Syncing::Caldav(offer, connections) = self
+        let names = logins.clone();
+        let Syncing::Caldav(_, connections) = self
             .calendar_db
-            .read(move |conn| syncing(conn, &logins))
+            .read(move |conn| syncing(conn, &names))
             .await?
         else {
             return Ok(());
@@ -15891,37 +16035,56 @@ impl Core {
         for connection in &connections {
             self.delete_connection_password(connection).await?;
         }
-        self.calendar_db
+        let switched = self
+            .calendar_db
             .write(move |conn| {
                 let tx = conn.transaction()?;
+                // Another tap may have switched meanwhile, and what that
+                // carried over is still to be taken.
+                let Syncing::Caldav(offer, connections) = syncing(&tx, &logins)? else {
+                    return Ok(false);
+                };
                 jmap::calendars::take_over(&tx, &offer, &connections)?;
                 tx.commit()?;
-                Ok(())
+                Ok(true)
             })
             .await?;
+        if !switched {
+            return Ok(());
+        }
         self.refresh_cal_task(account_id).await;
         self.nudge_cal(Some(account_id)).await;
         self.bus.emit(CoreEvent::CalendarUpdated { account_id });
+        // The account's mail finds those that others share.
+        self.nudge(Some(account_id), || SyncCmd::RunActions).await;
         self.check_opened_mailboxes(account_id).await
     }
 
     /// The calendars of a JMAP account on its server, as it has them now,
-    /// for the user to manage.
+    /// for the user to manage, with those that others share with them whose
+    /// mailboxes aren't open here.
     pub async fn jmap_calendars(&self, account_id: i64) -> Result<JmapCalendars> {
         self.credentials.ask_again();
         let connected = self.jmap_calendars_client(account_id).await?;
-        jmap::calendars::calendars_to_manage(&self.calendar_db, &connected, account_id).await
+        jmap::calendars::Listing::read(&self.db, &self.calendar_db, account_id, &connected)
+            .await?
+            .managed(&self.calendar_db, account_id)
+            .await
     }
 
     /// Makes `change` to a JMAP account's calendars on its server, and
-    /// returns them as they are then. A color or a default chosen for a
-    /// calendar that syncs here applies here too, once the server took it.
-    /// The rest follows in a sync of the account's calendars, which this
-    /// starts: a calendar that comes or goes here does so then, which this
-    /// waits for a while, to return them as this device has them.
+    /// returns them as they are then: to the account's own, or to those of
+    /// `sharer`, the account there of someone who shares them with the user
+    /// (see [`SharedCalendars::remote_account_id`]). A color or a default
+    /// chosen for a calendar that syncs here applies here too, once the
+    /// server took it. The rest follows in a sync of the account's
+    /// calendars, which this starts: a calendar that comes or goes here does
+    /// so then, which this waits for a while, to return them as this device
+    /// has them.
     pub async fn change_jmap_calendars(
         &self,
         account_id: i64,
+        sharer: Option<&str>,
         change: CalendarChange,
     ) -> Result<JmapCalendars> {
         /// How long the sync that follows may take before the calendars
@@ -15940,6 +16103,9 @@ impl Core {
                 id,
                 color: calendar_color(&color)?,
             },
+            CalendarChange::MakeDefault { .. } if sharer.is_some() => {
+                return Err(not_by_default());
+            }
             change => change,
         };
         let connected = self.jmap_calendars_client(account_id).await?;
@@ -15949,31 +16115,31 @@ impl Core {
                 | CalendarChange::Subscribe { .. }
                 | CalendarChange::Delete { .. }
         );
-        let (changed, calendars) =
-            jmap::calendars::change_calendars(&self.calendar_db, &connected, account_id, change)
-                .await?;
+        let (changed, listing) = jmap::calendars::Listing::changed(
+            &self.db,
+            &self.calendar_db,
+            account_id,
+            &connected,
+            sharer,
+            change,
+        )
+        .await?;
         if changed {
             self.bus.emit(CoreEvent::CalendarUpdated { account_id });
+            // The account's mail hears the server's pushes for whoever's
+            // calendars sync here, which may have changed.
+            if sharer.is_some() && comes_or_goes {
+                self.nudge(Some(account_id), || SyncCmd::RunActions).await;
+            }
         }
         let task = self.cal_tasks.handle(account_id).await;
         match task {
             Some(task) if comes_or_goes => {
-                if tokio::time::timeout(SYNC_AFTER, task.sync_now())
-                    .await
-                    .is_ok()
-                    && let Ok(synced) = jmap::calendars::calendars_to_manage(
-                        &self.calendar_db,
-                        &connected,
-                        account_id,
-                    )
-                    .await
-                {
-                    return Ok(synced);
-                }
+                let _ = tokio::time::timeout(SYNC_AFTER, task.sync_now()).await;
             }
             _ => self.nudge_cal(Some(account_id)).await,
         }
-        Ok(calendars)
+        listing.managed(&self.calendar_db, account_id).await
     }
 
     /// A connection to the server of a JMAP account whose calendars sync
@@ -16037,15 +16203,10 @@ impl Core {
         drop(cleanup);
         self.refresh_cal_task(account_id).await;
         self.bus.emit(CoreEvent::CalendarUpdated { account_id });
-        // A JMAP account's server syncs its calendars again once no CalDAV
-        // server on its site does, which its mail finds out in a pass.
-        let jmap = self
-            .db
-            .read(move |conn| repo::accounts::get_config(conn, account_id))
-            .await?
-            .is_some_and(|config| config.mail_protocol == MailProtocol::Jmap);
-        if connection.kind == CalendarConnectionKind::Generic && jmap {
-            self.nudge(Some(account_id), || SyncCmd::RunActions).await;
+        // The JMAP servers on its site sync the calendars it had again, the
+        // account's own or someone else's, which mail finds out in a pass.
+        if connection.kind == CalendarConnectionKind::Generic {
+            self.find_shared_calendars(&[connection.base_url]).await;
         }
         self.check_opened_mailboxes(account_id).await
     }
@@ -16129,9 +16290,11 @@ impl Core {
         let account_id = self
             .calendar_db
             .write(move |conn| {
-                let connection = repo::caldav::get_connection(conn, connection_id)?
+                let tx = conn.transaction()?;
+                let connection = repo::caldav::get_connection(&tx, connection_id)?
                     .ok_or_else(|| CoreError::NotFound("calendar connection".into()))?;
-                repo::caldav::set_connection_enabled(conn, connection_id, enabled)?;
+                repo::caldav::set_connection_enabled(&tx, connection_id, enabled)?;
+                tx.commit()?;
                 Ok(connection.account_id)
             })
             .await?;
@@ -16205,21 +16368,25 @@ impl Core {
     pub async fn set_calendar_color(&self, calendar_id: i64, color: &str) -> Result<Calendar> {
         self.credentials.ask_again();
         let color = calendar_color(color)?;
-        let (calendar, connection) = self
+        let (calendar, connection, sharer) = self
             .calendar_db
             .read(move |conn| {
                 let calendar = repo::caldav::get_calendar(conn, calendar_id)?
                     .ok_or_else(|| CoreError::NotFound("calendar".into()))?;
                 let connection = repo::caldav::get_connection(conn, calendar.connection_id)?
                     .ok_or_else(|| CoreError::NotFound("calendar connection".into()))?;
-                Ok((calendar, connection))
+                let sharer = repo::jmap_calendars::get(conn, calendar.connection_id)?
+                    .and_then(|connection| connection.sharer())
+                    .map(|sharer| sharer.remote_account_id);
+                Ok((calendar, connection, sharer))
             })
             .await?;
         let account_id = calendar.account_id;
         let kept = match calendar.kind {
             CalendarConnectionKind::Jmap => {
                 let id = calendar.url;
-                self.change_jmap_calendars(account_id, CalendarChange::Recolor { id, color })
+                let change = CalendarChange::Recolor { id, color };
+                self.change_jmap_calendars(account_id, sharer.as_deref(), change)
                     .await?;
                 return self
                     .calendar_db
@@ -16288,6 +16455,9 @@ impl Core {
             .ok_or_else(|| CoreError::NotFound("calendar".into()))?;
         if cal.read_only {
             return Err(CoreError::Other("calendar is read-only".into()));
+        }
+        if cal.owner.is_some() {
+            return Err(not_by_default());
         }
         let account_id = cal.account_id;
         self.calendar_db
@@ -17113,7 +17283,8 @@ impl Core {
 
     /// The conversation `thread_id` as the mail list's search of `query`
     /// lists it, however far down the list, or None once nothing in it
-    /// matches. `relaxed` comes from the list's cursors. The search covers
+    /// matches. `relaxed` comes from the list's cursors. With `read_too` it
+    /// is found as well when it matched until it was read. The search covers
     /// `account_ids` when given, as
     /// [`Self::search_chronological_page_for_accounts`] does, and otherwise
     /// `account_id`.
@@ -17124,8 +17295,10 @@ impl Core {
         account_ids: Option<Vec<i64>>,
         thread_id: i64,
         relaxed: bool,
+        read_too: bool,
     ) -> Result<Option<ThreadSummary>> {
         let mut parsed = self.parse_search(&query);
+        parsed.read_too = read_too;
         parsed.account_id = account_id;
         parsed.account_ids = account_ids;
         self.db
@@ -17143,8 +17316,10 @@ impl Core {
         account_ids: Option<Vec<i64>>,
         message_id: i64,
         relaxed: bool,
+        read_too: bool,
     ) -> Result<Option<MessageSummary>> {
         let mut parsed = self.parse_search(&query);
+        parsed.read_too = read_too;
         parsed.account_id = account_id;
         parsed.account_ids = account_ids;
         self.db
@@ -20093,6 +20268,29 @@ fn store_discovered_calendars(
     repo::caldav::ensure_default_calendar(conn, connection.account_id, first)
 }
 
+/// Whom the events are of, by the addresses they name them by.
+struct EventOwners {
+    /// The user, by account.
+    accounts: HashMap<i64, repo::sender_identities::OwnAddresses>,
+    /// Whoever shares a calendar with them whose mailbox isn't open here,
+    /// by calendar (see [`event_edit::owner_in`]).
+    calendars: HashMap<i64, repo::sender_identities::OwnAddresses>,
+}
+
+impl EventOwners {
+    fn of(&self, event: &CalendarEvent) -> Option<&repo::sender_identities::OwnAddresses> {
+        event
+            .calendar_id
+            .and_then(|id| self.calendars.get(&id))
+            .or_else(|| self.accounts.get(&event.account_id))
+    }
+}
+
+/// Why someone else's calendar can't be the default one.
+fn not_by_default() -> CoreError {
+    CoreError::Other("new events can't go to someone else's calendar by default".into())
+}
+
 /// The user's own addresses in each account that has events with guests or
 /// an organizer to identify.
 pub(crate) async fn own_addresses_of<'a>(
@@ -20249,13 +20447,13 @@ fn same_text(one: Option<&str>, other: Option<&str>) -> bool {
 /// One occurrence of the repeating `series`, with its RECURRENCE-ID. One
 /// changed on its own is as its VEVENT in the series' copy (`vevents`) has
 /// it: its title, place, description, links and status. So is its guest
-/// list when that VEVENT has one, and the user's answer there, when they
-/// gave one, replaces the series' answer for it.
-pub(crate) fn occurrence_event(
+/// list when that VEVENT has one, and the answer there of whoever the event
+/// is of, `own`, when they gave one, replaces the series' answer for it.
+fn occurrence_event(
     series: &CalendarEvent,
     occurrence: caldav::rrule::Occurrence,
     vevents: &[calendar::IcsEvent],
-    own: &HashMap<i64, repo::sender_identities::OwnAddresses>,
+    own: &EventOwners,
 ) -> CalendarEvent {
     let mut event = series.clone();
     event.starts_at = occurrence.start;
@@ -20276,7 +20474,7 @@ pub(crate) fn occurrence_event(
     let guests: Vec<EventAttendee> = copy.attendees.iter().map(EventAttendee::from).collect();
     if !guests.is_empty() {
         let answer = own
-            .get(&event.account_id)
+            .of(&event)
             .and_then(|own| guests.iter().find(|guest| own.contains(&guest.email)))
             .and_then(|guest| guest.partstat.clone())
             .filter(|answer| answer != "NEEDS-ACTION");
@@ -20295,14 +20493,12 @@ pub(crate) fn reminds(event: &CalendarEvent) -> bool {
     !event.invited || matches!(event.rsvp_status.as_deref(), Some("ACCEPTED" | "TENTATIVE"))
 }
 
-/// Tell which events are the user's to answer, and fill in their answer
-/// where only the guest list holds it, as on a calendar server's copy.
-pub(crate) fn mark_invitations(
-    events: &mut [CalendarEvent],
-    own: &HashMap<i64, repo::sender_identities::OwnAddresses>,
-) {
+/// Tell which events are invitations to answer, to whoever they are of,
+/// `own`, and fill in the answer where only the guest list holds it, as on a
+/// calendar server's copy.
+fn mark_invitations(events: &mut [CalendarEvent], own: &EventOwners) {
     for event in events {
-        let Some(own) = own.get(&event.account_id) else {
+        let Some(own) = own.of(event) else {
             continue;
         };
         let organized = event
@@ -20819,6 +21015,31 @@ struct Answering {
 }
 
 impl Answering {
+    /// Answer for `owner`, in whose calendar the invitation is and whose
+    /// mailbox isn't open here, as the guest its server schedules for, as
+    /// `scheduling` says. No one can when it names no such guest.
+    fn for_owner(
+        owner: &CalendarOwner,
+        attendees: &[EventAttendee],
+        scheduling: Option<&caldav::discovery::Scheduling>,
+    ) -> Result<Self> {
+        let attendee = attendees
+            .iter()
+            .find(|attendee| {
+                scheduling.is_some_and(|scheduling| scheduling.answers_for(&attendee.email))
+            })
+            .map(|attendee| Address {
+                name: attendee.name.clone(),
+                email: attendee.email.clone(),
+            })
+            .ok_or_else(|| event_edit::no_one_told(owner))?;
+        Ok(Self {
+            from: attendee.clone(),
+            attendee,
+            sent_by: None,
+        })
+    }
+
     /// Answer as the account's identity the invitation was sent to, chosen as
     /// for a reply to mail sent to the attendees, or else as the guest its
     /// calendar's server schedules for, as `scheduling` says. An account the
@@ -28392,6 +28613,11 @@ mod local_data_reset_tests {
                      VALUES (1, 1, 'BEGIN:VCALENDAR'), (2, 98, 'BEGIN:VCALENDAR')",
                     [],
                 )?;
+                conn.execute(
+                    "INSERT INTO jmap_calendar_offers (account_id, base_url, remote_account_id)
+                     VALUES (1, 'https://jmap.test/', 'a'), (97, 'https://jmap.test/', 'b')",
+                    [],
+                )?;
                 Ok(())
             })
             .await
@@ -28416,19 +28642,20 @@ mod local_data_reset_tests {
             })
             .await
             .unwrap();
-        let calendar_events = core
+        let calendar_rows = core
             .calendar_db
             .read(|conn| {
                 Ok(conn.query_row(
                     "SELECT (SELECT COUNT(*) FROM calendar_events)
-                          + (SELECT COUNT(*) FROM message_calendars)",
+                          + (SELECT COUNT(*) FROM message_calendars)
+                          + (SELECT COUNT(*) FROM jmap_calendar_offers)",
                     [],
                     |row| row.get::<_, i64>(0),
                 )?)
             })
             .await
             .unwrap();
-        assert_eq!((accounts, operations, calendar_events), (0, 0, 0));
+        assert_eq!((accounts, operations, calendar_rows), (0, 0, 0));
         assert!(!paths.mail_dir(1).exists());
         assert!(!paths.attachments_dir(1).exists());
     }
@@ -28995,10 +29222,12 @@ mod local_data_reset_tests {
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .unwrap()
                 .join("\n");
-            // No table is read row by row, with the text of each row.
+            // No table is read row by row, with the text of each row, but
+            // the one with a row for each JMAP account.
             let reads = plan
                 .lines()
                 .filter(|step| step.starts_with("SCAN") || step.starts_with("SEARCH"))
+                .filter(|step| *step != "SCAN jmap_calendar_offers")
                 .collect::<Vec<_>>();
             assert!(!reads.is_empty(), "{plan}");
             assert!(
@@ -29523,6 +29752,23 @@ mod calendar_connection_tests {
         let temp = tempfile::tempdir().unwrap();
         let paths = Paths::for_tests(temp.path());
         let core = start_test_core(&paths).await;
+        // The mail of an account whose JMAP server is on the same site looks
+        // for calendars that others share there, whenever one comes or goes.
+        let (commands, mut asked) = tokio::sync::mpsc::channel(16);
+        core.handles
+            .write()
+            .await
+            .insert(2, AccountHandle::for_test(2, commands));
+        let jmap = server.clone();
+        core.calendar_db
+            .write(move |conn| repo::jmap_calendars::stand_by(conn, 2, &jmap, "a2"))
+            .await
+            .unwrap();
+        let mut looks = || {
+            std::iter::from_fn(|| asked.try_recv().ok())
+                .filter(|command| matches!(command, SyncCmd::RunActions))
+                .count()
+        };
 
         let own = core
             .connect_caldav(caldav(
@@ -29545,6 +29791,7 @@ mod calendar_connection_tests {
             (vec!["Me".to_owned()], vec!["Team".to_owned()])
         );
         assert_eq!(shared.username, "me");
+        assert_eq!(looks(), 2);
         assert!(own.enabled && shared.enabled);
         assert!(core.cal_tasks.is_running(1).await);
 
@@ -29580,6 +29827,7 @@ mod calendar_connection_tests {
             .await
             .unwrap();
         assert_eq!(changed.id, shared.id);
+        assert_eq!(looks(), 1);
         // Moving it to another server needs the password again; the new
         // server never sees the saved one.
         let (moved, elsewhere) =
@@ -29657,6 +29905,7 @@ mod calendar_connection_tests {
         assert_eq!(own_state.last_error, None);
 
         core.remove_calendar_connection(own.id).await.unwrap();
+        assert_eq!(looks(), 1);
         let calendars = core.list_calendars(Some(1)).await.unwrap();
         assert_eq!(calendars.len(), 1);
         assert!(calendars[0].is_default, "the account keeps a default");
@@ -29684,6 +29933,7 @@ mod calendar_connection_tests {
         // Removing the account takes the connection passwords along, which
         // the system keyring could not list by itself.
         core.remove_account(1).await.unwrap();
+        assert_eq!(looks(), 1);
         assert!(core.list_calendar_connections().await.unwrap().is_empty());
         assert!(
             credentials::load_async(core.credentials.clone(), 1, Slot::CaldavPassword(shared.id))
@@ -29937,7 +30187,8 @@ fn jmap_calendar_switch_is_send(core: &Core) {
     fn send<T: Send>(_: T) {}
     send(core.use_jmap_calendars(1));
     send(core.jmap_calendars(1));
-    send(core.change_jmap_calendars(1, CalendarChange::MakeDefault { id: "a".into() }));
+    let default = CalendarChange::MakeDefault { id: "a".into() };
+    send(core.change_jmap_calendars(1, None, default));
 }
 
 #[cfg(test)]
@@ -30035,8 +30286,11 @@ mod jmap_calendar_switch_tests {
         // team's beside it stays.
         let listed = core.list_calendar_connections().await.unwrap();
         assert_eq!(switches(listed), [(mine, true), (team, false)]);
-        core.use_jmap_calendars(1).await.unwrap();
-        let (connections, events) = core
+        // Two taps are one switch.
+        let (switched, again) =
+            tokio::join!(core.use_jmap_calendars(1), core.use_jmap_calendars(1));
+        switched.and(again).unwrap();
+        let (connections, events, carried) = core
             .calendar_db
             .read(|conn| {
                 let connections = repo::caldav::account_connections(conn, 1)?
@@ -30050,7 +30304,12 @@ mod jmap_calendar_switch_tests {
                     )?
                     .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
                     .collect::<rusqlite::Result<Vec<(String, bool, Option<i64>)>>>()?;
-                Ok((connections, events))
+                let carried: Option<String> = conn.query_row(
+                    "SELECT carried FROM jmap_calendar_offers WHERE account_id = 1",
+                    [],
+                    |row| row.get(0),
+                )?;
+                Ok((connections, events, carried.unwrap_or_default()))
             })
             .await
             .unwrap();
@@ -30071,6 +30330,8 @@ mod jmap_calendar_switch_tests {
                 ("team".to_owned(), true, None)
             ]
         );
+        // So does what the user chose for its calendar.
+        assert!(carried.contains(r#""name":"mine""#), "{carried}");
         // A second tap finds them switched.
         core.use_jmap_calendars(1).await.unwrap();
         let listed = core.list_calendar_connections().await.unwrap();
@@ -30835,11 +31096,13 @@ mod invitation_tests {
             .write(|conn| {
                 conn.execute_batch(
                     "INSERT INTO calendar_connections
-                         (id, account_id, kind, base_url, remote_account_id)
-                     VALUES (6, 1, 'jmap', 'https://jmap.example.com/', 'a1'),
-                            (7, 2, 'jmap', 'https://jmap.example.com/', 'a2');
+                         (id, account_id, kind, base_url, remote_account_id, owner_name)
+                     VALUES (6, 1, 'jmap', 'https://jmap.example.com/', 'a1', NULL),
+                            (7, 2, 'jmap', 'https://jmap.example.com/', 'a2', NULL),
+                            (8, 1, 'jmap', 'https://jmap.example.com/', 'a3', 'Carol');
                      INSERT INTO calendars (id, account_id, connection_id, url, shared_in)
-                     VALUES (60, 1, 6, 'a', 0), (61, 1, 6, 'b', 1), (70, 2, 7, 'a', 1);",
+                     VALUES (60, 1, 6, 'a', 0), (61, 1, 6, 'b', 1), (70, 2, 7, 'a', 1),
+                            (80, 1, 8, 'a', 1);",
                 )?;
                 Ok(())
             })
@@ -30871,6 +31134,7 @@ mod invitation_tests {
         add(1, Some(60), "Mine").await;
         add(1, Some(61), "Bob's").await;
         add(2, Some(70), "The team's").await;
+        add(1, Some(80), "Carol's").await;
         add(3, None, "At home").await;
         // One known from its mail alone, whose calendars don't sync here.
         add(4, None, "In support").await;
@@ -30879,8 +31143,8 @@ mod invitation_tests {
             titles.sort();
             titles
         };
-        // A calendar that someone shares with the user's own account is for
-        // the user to look at.
+        // A calendar that a server has among the user's own, though someone
+        // shares it, is for the user to look at, and Carol's events are hers.
         assert_eq!(clashes().await, ["At home", "Bob's", "Mine"]);
         // To a shared mailbox, it clashes with what is in its calendars, and
         // with nothing else.
@@ -33273,6 +33537,7 @@ mod answer_route_tests {
             color_here: false,
             read_only: false,
             shared_in: false,
+            owner: None,
             plain_events_only: false,
             enabled: true,
             is_default: true,

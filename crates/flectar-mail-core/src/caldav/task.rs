@@ -2,6 +2,7 @@
 //! (a slow calendar server must never stall mail sync). Each cycle serves
 //! every enabled connection of the account side by side, each with its own
 //! sign-in and error state, so one failing server never holds back another.
+//! Those of its JMAP server, which others share calendars on, take turns.
 //! Wakes on the selected sync cadence or when nudged (local mutation queued,
 //! "sync now", due-check).
 
@@ -9,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use futures::StreamExt;
-use tokio::sync::{RwLock, mpsc, watch};
+use tokio::sync::{OnceCell, RwLock, mpsc, watch};
 use tokio::time::Instant;
 
 use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
@@ -18,7 +19,8 @@ use crate::db::repo;
 use crate::db::repo::caldav::ConnectionConfig;
 use crate::error::{CoreError, Result};
 use crate::events::{CoreEvent, EventBus};
-use crate::jmap::client::ConnectedClient;
+use crate::jmap::calendars::Place;
+use crate::jmap::client::{ConnectedClient, is_unreached};
 use crate::models::{CalendarConnectionKind, MailProtocol, Provider, now_ms};
 use crate::net::metered::Metered;
 use crate::net::proxy::Owner;
@@ -581,7 +583,7 @@ pub fn spawn(
 }
 
 /// A connection signed in for one cycle.
-enum Session {
+enum Session<'a> {
     /// CalDAV. Google connections also carry the token their calendar list
     /// refresh needs.
     Dav {
@@ -590,23 +592,26 @@ enum Session {
     },
     /// Microsoft Graph.
     Graph { token: String },
-    /// A JMAP session of the account's server, as its mail signs in. Boxed,
-    /// as it is many times the size of the others.
-    Jmap { client: Box<ConnectedClient> },
+    /// The calendars' account on a JMAP server, in the session of the cycle,
+    /// which signs in as the account's mail does.
+    Jmap { place: Place<'a> },
     /// The Exchange Web Services of the account's mailbox, signed in as its
-    /// mail is. Boxed, as the JMAP session is.
+    /// mail is. Boxed, as it is many times the size of the others.
     Exchange {
         client: Box<crate::exchange::Client>,
     },
 }
 
-async fn sign_in(
+/// Signs `cfg` in for one cycle. `jmap` keeps the cycle's session of the
+/// account's JMAP server.
+async fn sign_in<'a>(
     db: &Db,
     mail_db: &Db,
     tokens: &TokenProvider,
     credentials: &CredentialStoreHandle,
     cfg: &ConnectionConfig,
-) -> Result<Session> {
+    jmap: &'a OnceCell<ConnectedClient>,
+) -> Result<Session<'a>> {
     match cfg.kind {
         CalendarConnectionKind::Google => {
             let token = tokens.access_token(cfg.account_id, Provider::Gmail).await?;
@@ -637,19 +642,11 @@ async fn sign_in(
             Ok(Session::Graph { token })
         }
         CalendarConnectionKind::Jmap => {
-            let account_id = cfg.account_id;
-            let config = mail_db
-                .read(move |conn| repo::accounts::get_config(conn, account_id))
-                .await?
-                .filter(|config| config.mail_protocol == MailProtocol::Jmap)
-                .ok_or_else(|| {
-                    CoreError::Jmap("the account no longer reads its mail over JMAP".into())
-                })?;
-            let client = crate::jmap::client::connect_signed_in(mail_db, credentials, &config)
-                .await
-                .map_err(jmap_sign_in_failure)?;
+            let client = jmap
+                .get_or_try_init(|| jmap_client(mail_db, credentials, cfg.account_id))
+                .await?;
             Ok(Session::Jmap {
-                client: Box::new(client),
+                place: Place::of(client)?,
             })
         }
         CalendarConnectionKind::Exchange => {
@@ -688,7 +685,8 @@ pub(crate) async fn recolor(
     url: &str,
     color: &str,
 ) -> Result<bool> {
-    match sign_in(db, mail_db, tokens, credentials, cfg).await? {
+    let jmap = OnceCell::new();
+    match sign_in(db, mail_db, tokens, credentials, cfg, &jmap).await? {
         Session::Dav {
             google_token: Some(token),
             ..
@@ -700,6 +698,22 @@ pub(crate) async fn recolor(
         Session::Dav { transport, .. } => super::push::put_color(&transport, url, color).await,
         Session::Graph { .. } | Session::Jmap { .. } | Session::Exchange { .. } => Ok(false),
     }
+}
+
+/// A session of the account's JMAP server, signed in as its mail is.
+async fn jmap_client(
+    mail_db: &Db,
+    credentials: &CredentialStoreHandle,
+    account_id: i64,
+) -> Result<ConnectedClient> {
+    let config = mail_db
+        .read(move |conn| repo::accounts::get_config(conn, account_id))
+        .await?
+        .filter(|config| config.mail_protocol == MailProtocol::Jmap)
+        .ok_or_else(|| CoreError::Jmap("the account no longer reads its mail over JMAP".into()))?;
+    crate::jmap::client::connect_signed_in(mail_db, credentials, &config)
+        .await
+        .map_err(jmap_sign_in_failure)
 }
 
 /// Why the calendars of a JMAP server could not sign in: the account's mail
@@ -829,7 +843,9 @@ struct Cycle<'a> {
     in_front: bool,
 }
 
-/// What the task remembers of a connection between cycles.
+/// What the task remembers of a connection between cycles. The account's own
+/// to a JMAP server stands for those to others' calendars there, which are
+/// asked in its session.
 #[derive(Default)]
 struct Lists {
     /// When it tries again if its last cycle failed, or its server asked to
@@ -846,6 +862,10 @@ struct Lists {
     /// What went since it had more than goes at once (see
     /// [`super::route::Routes::hold_back`]).
     sent: HashSet<(i64, bool)>,
+    /// The connections to its server in the order of their next turns: those
+    /// that the last cycle left out, then the ones it tried (see
+    /// [`Cycle::sync_in_turn`]).
+    turns: Vec<i64>,
 }
 
 impl Lists {
@@ -868,10 +888,16 @@ impl Cycle<'_> {
     /// follow at once: a connection is back, and changes waited for it.
     async fn run(&self, lists: &mut HashMap<i64, Lists>, check: Check) -> Result<bool> {
         let account_id = self.account_id;
-        let enabled: Vec<ConnectionConfig> = self
+        let (connections, others) = self
             .db
-            .read(move |conn| repo::caldav::account_connections(conn, account_id))
-            .await?
+            .read(move |conn| {
+                Ok((
+                    repo::caldav::account_connections(conn, account_id)?,
+                    repo::jmap_calendars::others(conn, account_id)?,
+                ))
+            })
+            .await?;
+        let enabled: Vec<ConnectionConfig> = connections
             .into_iter()
             .filter(|connection| connection.enabled)
             .collect();
@@ -973,9 +999,27 @@ impl Cycle<'_> {
         let mut failure =
             (!left_out.is_empty()).then(|| Outcome::of::<()>(&Err(CoreError::Offline)));
         let mut states_changed = false;
+        let jmap = OnceCell::new();
+        // The connection that stands for all those on its server.
+        let own_on_jmap = connections
+            .iter()
+            .find(|cfg| cfg.kind == CalendarConnectionKind::Jmap)
+            .map(|cfg| cfg.id);
+        let first_of = |cfg: &ConnectionConfig| match cfg.kind {
+            CalendarConnectionKind::Jmap => own_on_jmap.unwrap_or(cfg.id),
+            _ => cfg.id,
+        };
         let mut sessions = Vec::new();
         for cfg in connections {
-            match sign_in(self.db, self.mail_db, self.tokens, self.credentials, &cfg).await {
+            let signed_in = sign_in(
+                self.db,
+                self.mail_db,
+                self.tokens,
+                self.credentials,
+                &cfg,
+                &jmap,
+            );
+            match signed_in.await {
                 Ok(session) => sessions.push((cfg, session)),
                 Err(error) => {
                     tracing::warn!(
@@ -991,22 +1035,37 @@ impl Cycle<'_> {
                 }
             }
         }
+        // Others' calendars on the account's JMAP server sync in the session
+        // of its own, which says why when it can't sign in. Those of someone
+        // who no longer shares them go once the mail next syncs (see
+        // `crate::jmap::calendars::offer_others`).
+        if let (Some(client), Some(own)) = (jmap.get(), own_on_jmap) {
+            let turns = &lists.entry(own).or_default().turns;
+            let mut theirs: Vec<_> = others.iter().filter(|theirs| theirs.enabled).collect();
+            theirs.sort_by_cached_key(|theirs| turns.iter().position(|id| *id == theirs.id));
+            sessions.extend(theirs.into_iter().filter_map(|theirs| {
+                let place = Place::theirs(client, &theirs.remote_account_id)?;
+                Some((theirs.config(), Session::Jmap { place }))
+            }));
+        }
 
-        let mut ready = Vec::new();
-        for (cfg, session) in sessions {
-            match self.refresh_scheduling(&cfg, &session).await {
-                Ok(()) => ready.push((cfg, session)),
-                Err(error) => {
-                    tracing::warn!(connection_id = cfg.id, %error, "calendar connection failed");
-                    let said = error_text(&error);
-                    let failed = Err::<(), _>(error);
-                    lists.entry(cfg.id).or_default().wait.tried(&failed);
-                    failure = Outcome::worse(failure, Outcome::of(&failed));
-                    states_changed |= self.record(cfg.id, Some(said)).await?;
-                }
+        let mut waits = HashSet::new();
+        for (cfg, session) in &sessions {
+            let first = first_of(cfg);
+            if waits.contains(&first) {
+                continue;
+            }
+            if let Err(error) = self.refresh_scheduling(cfg, session).await {
+                tracing::warn!(connection_id = cfg.id, %error, "calendar connection failed");
+                let said = error_text(&error);
+                let failed = Err::<(), _>(error);
+                lists.entry(first).or_default().wait.tried(&failed);
+                failure = Outcome::worse(failure, Outcome::of(&failed));
+                states_changed |= self.record(cfg.id, Some(said)).await?;
+                waits.insert(first);
             }
         }
-        let sessions = ready;
+        sessions.retain(|(cfg, _)| !waits.contains(&first_of(cfg)));
         // Answers go before the pull, which then brings the answered copies.
         let held = self.held(lists.values()).await?;
         let mut answered = Vec::new();
@@ -1049,26 +1108,35 @@ impl Cycle<'_> {
 
         let mut held_back = HashSet::new();
         for (cfg, _) in &sessions {
-            let list = lists.entry(cfg.id).or_default();
-            if routes.hold_back(cfg.id, &mut list.sent) {
+            if let Some(list) = lists.get_mut(&cfg.id)
+                && routes.hold_back(cfg.id, &mut list.sent)
+            {
                 held_back.insert(cfg.id);
             }
         }
 
-        let work: Vec<(ConnectionConfig, Session, Vec<PendingPush>)> = sessions
+        let work: Vec<(ConnectionConfig, Session<'_>, Vec<PendingPush>)> = sessions
             .into_iter()
             .map(|(cfg, session)| {
                 let pushes = routes.pushes.remove(&cfg.id).unwrap_or_default();
                 (cfg, session, pushes)
             })
             .collect();
-        let mut listed: Vec<Lists> = work
+        // Those on the account's JMAP server take turns, its own first.
+        let (on_jmap, elsewhere): (Vec<_>, Vec<_>) = work
             .iter()
-            .map(|(cfg, _, _)| lists.remove(&cfg.id).unwrap_or_default())
+            .partition(|(_, session, _)| matches!(session, Session::Jmap { .. }));
+        let turns: Vec<Vec<_>> = std::iter::once(on_jmap)
+            .chain(elsewhere.into_iter().map(|connection| vec![connection]))
+            .filter(|turn| !turn.is_empty())
+            .collect();
+        let mut listed: Vec<Lists> = turns
+            .iter()
+            .map(|turn| lists.remove(&turn[0].0.id).unwrap_or_default())
             .collect();
         let refreshing = listing::clock();
-        let outcomes = futures::future::join_all(work.iter().zip(&mut listed).map(
-            |((cfg, session, pushes), list)| {
+        let outcomes =
+            futures::future::join_all(turns.iter().zip(&mut listed).map(|(turn, list)| {
                 if check == Check::Asked {
                     list.known.asked();
                 }
@@ -1076,7 +1144,7 @@ impl Cycle<'_> {
                 // or color.
                 let wanted = check == Check::Asked
                     && matches!(
-                        cfg.kind,
+                        turn[0].0.kind,
                         CalendarConnectionKind::Google | CalendarConnectionKind::Microsoft
                     );
                 let refresh = wanted
@@ -1087,25 +1155,35 @@ impl Cycle<'_> {
                     // Until the list is here, every check asks for it.
                     list.refreshed_at = None;
                 }
-                self.sync_connection(cfg, session, pushes, &self_email, refresh, &mut list.known)
-            },
-        ))
-        .await;
-        lists.extend(work.iter().map(|(cfg, _, _)| cfg.id).zip(listed));
+                self.sync_in_turn(turn, &self_email, refresh, &mut list.known)
+            }))
+            .await;
+        lists.extend(turns.iter().map(|turn| turn[0].0.id).zip(listed));
         let held = self.held(lists.values()).await?;
 
-        let mut changed = false;
         let mut returned = false;
+        for (turn, outcomes) in turns.iter().zip(&outcomes) {
+            let id = turn[0].0.id;
+            let list = lists.entry(id).or_default();
+            let (tried, left_out) = turn.split_at(outcomes.len());
+            let next = left_out.iter().chain(tried);
+            list.turns = next.map(|(cfg, ..)| cfg.id).collect();
+            let failures = outcomes.iter().filter_map(|(_, outcome)| match outcome {
+                Ok((synced, _)) => synced.stopped.as_ref(),
+                Err(error) => Some(error),
+            });
+            list.wait.tried_with(failures);
+            let synced = outcomes.iter().any(|(_, outcome)| outcome.is_ok());
+            returned |= synced && was_away.contains(&id) && list.wait.again_at().is_none();
+        }
+        let mut changed = false;
         let mut new_events = Vec::new();
-        for ((cfg, _, _), outcome) in work.iter().zip(outcomes) {
-            let wait = &mut lists.entry(cfg.id).or_default().wait;
+        for (cfg, outcome) in outcomes.into_iter().flatten() {
             match outcome {
-                Ok((mut synced, refreshed_list)) => {
+                Ok((synced, refreshed_list)) => {
                     if synced.stopped.is_some() {
                         held_back.remove(&cfg.id);
                     }
-                    wait.tried(&synced.stopped.take().map_or(Ok(()), Err));
-                    returned |= was_away.contains(&cfg.id) && wait.again_at().is_none();
                     if refreshed_list && let Some(list) = lists.get_mut(&cfg.id) {
                         list.refreshed_at = Some(refreshing);
                     }
@@ -1119,9 +1197,7 @@ impl Cycle<'_> {
                     held_back.remove(&cfg.id);
                     tracing::warn!(connection_id = cfg.id, %error, "calendar connection failed");
                     let said = error_text(&error);
-                    let failed = Err::<(), _>(error);
-                    wait.tried(&failed);
-                    failure = Outcome::worse(failure, Outcome::of(&failed));
+                    failure = Outcome::worse(failure, Outcome::of::<()>(&Err(error)));
                     states_changed |= self.record(cfg.id, Some(said)).await?;
                 }
             }
@@ -1221,7 +1297,9 @@ impl Cycle<'_> {
 
         // A change sent after the pull may have been told to wait as well.
         for (cfg, session, _) in &work {
-            let list = lists.entry(cfg.id).or_default();
+            let Some(list) = lists.get_mut(&cfg.id) else {
+                continue;
+            };
             if let Session::Dav { transport, .. } = session
                 && let Some(wait) = transport.asked_to_wait()
                 && !list.wait.is_named()
@@ -1325,7 +1403,11 @@ impl Cycle<'_> {
     /// ([`crate::jmap::calendars::scheduling`]). Answers to invitations in
     /// its calendars go by mail until it says so, and so do the invitations
     /// of meetings made there. Only a server that asks to wait is a failure.
-    async fn refresh_scheduling(&self, cfg: &ConnectionConfig, session: &Session) -> Result<()> {
+    async fn refresh_scheduling(
+        &self,
+        cfg: &ConnectionConfig,
+        session: &Session<'_>,
+    ) -> Result<()> {
         if !matches!(
             session,
             Session::Dav {
@@ -1354,7 +1436,7 @@ impl Cycle<'_> {
             return Ok(());
         }
         let scheduling = match session {
-            Session::Jmap { client } => crate::jmap::calendars::scheduling(client).await,
+            Session::Jmap { place } => crate::jmap::calendars::scheduling(place).await,
             Session::Dav { transport, .. } => {
                 let Some(calendar) = calendars.first() else {
                     return Ok(());
@@ -1394,7 +1476,7 @@ impl Cycle<'_> {
     /// holds its event. An event no longer there has nothing to answer.
     async fn answer(
         &self,
-        sessions: &[(ConnectionConfig, Session)],
+        sessions: &[(ConnectionConfig, Session<'_>)],
         action: &repo::actions::PendingAction,
     ) -> Result<()> {
         let answer: QueuedAnswer = serde_json::from_value(action.payload.clone())?;
@@ -1506,11 +1588,11 @@ impl Cycle<'_> {
                 )
                 .await
             }
-            Session::Jmap { client } => {
+            Session::Jmap { place } => {
                 crate::jmap::calendars::answer(
                     self.db,
                     self.bus,
-                    client,
+                    place,
                     calendar.connection_id,
                     &row,
                     &answer,
@@ -1548,7 +1630,7 @@ impl Cycle<'_> {
     /// [`crate::jmap::calendars::remind`]). Whether there were any to give.
     async fn remind(
         &self,
-        work: &[(ConnectionConfig, Session, Vec<PendingPush>)],
+        work: &[(ConnectionConfig, Session<'_>, Vec<PendingPush>)],
         action: &repo::actions::PendingAction,
     ) -> Result<bool> {
         let queued: QueuedReminders = serde_json::from_value(action.payload.clone())?;
@@ -1617,9 +1699,9 @@ impl Cycle<'_> {
             } => {
                 super::push::put_reminders(self.db, transport, &row, &calendar, &minutes).await?;
             }
-            Session::Jmap { client } => {
+            Session::Jmap { place } => {
                 let connection_id = calendar.connection_id;
-                if !crate::jmap::calendars::remind(self.db, client, connection_id, &row, &minutes)
+                if !crate::jmap::calendars::remind(self.db, place, connection_id, &row, &minutes)
                     .await?
                 {
                     return Ok(false);
@@ -1648,7 +1730,7 @@ impl Cycle<'_> {
     /// each device there. Whether its copy changed.
     async fn acknowledge(
         &self,
-        work: &[(ConnectionConfig, Session, Vec<PendingPush>)],
+        work: &[(ConnectionConfig, Session<'_>, Vec<PendingPush>)],
         action: &repo::actions::PendingAction,
         self_email: &str,
         access: &mut HashMap<i64, super::discovery::Access>,
@@ -1683,8 +1765,8 @@ impl Cycle<'_> {
         };
         // A JMAP server keeps reminders for each user (draft section 5.4),
         // also in a calendar the user may only read otherwise.
-        if let Session::Jmap { client } = session {
-            return crate::jmap::calendars::acknowledge(self.db, client, cfg.id, &row, &queued)
+        if let Session::Jmap { place } = session {
+            return crate::jmap::calendars::acknowledge(self.db, place, cfg.id, &row, &queued)
                 .await;
         }
         if calendar.read_only {
@@ -1747,7 +1829,7 @@ impl Cycle<'_> {
     /// the stable original start to a real instance, including after create.
     async fn change_occurrence(
         &self,
-        work: &[(ConnectionConfig, Session, Vec<PendingPush>)],
+        work: &[(ConnectionConfig, Session<'_>, Vec<PendingPush>)],
         action: &repo::actions::PendingAction,
     ) -> Result<bool> {
         let queued: QueuedOccurrence = serde_json::from_value(action.payload.clone())?;
@@ -1803,11 +1885,11 @@ impl Cycle<'_> {
                     )
                     .await
                 }
-                Session::Jmap { client } => {
+                Session::Jmap { place } => {
                     crate::jmap::calendars::change_occurrence(
                         self.db,
                         self.bus,
-                        client,
+                        place,
                         calendar.connection_id,
                         &row,
                         &queued,
@@ -1836,12 +1918,54 @@ impl Cycle<'_> {
         outcome
     }
 
+    /// Syncs the connections of `turn`, all to one server, one after another,
+    /// the account's own first: a server takes only so many requests of a
+    /// user at once (RFC 8620 section 2, `maxConcurrentRequests`), and refuses
+    /// any over that, also of the account's mail. Once it asks to wait, or two
+    /// in a row don't reach it, those left wait for the next cycle, where they
+    /// come right after the account's own.
+    async fn sync_in_turn<'a>(
+        &self,
+        turn: &[&'a (ConnectionConfig, Session<'_>, Vec<PendingPush>)],
+        self_email: &str,
+        refresh_list: bool,
+        known: &mut Known,
+    ) -> Vec<(&'a ConnectionConfig, Result<(Synced, bool)>)> {
+        let mut outcomes = Vec::with_capacity(turn.len());
+        let mut unreached = 0;
+        for (cfg, session, pushes) in turn {
+            let outcome = self
+                .sync_connection(cfg, session, pushes, self_email, refresh_list, known)
+                .await;
+            // What came shows now, not once the others' calendars are done.
+            if outcomes.len() + 1 < turn.len()
+                && outcome.as_ref().is_ok_and(|(synced, _)| synced.changed)
+            {
+                let account_id = self.account_id;
+                self.bus.emit(CoreEvent::CalendarUpdated { account_id });
+            }
+            unreached = match &outcome {
+                Err(error) if is_unreached(error) => unreached + 1,
+                _ => 0,
+            };
+            let waits = matches!(
+                outcome,
+                Err(CoreError::RateLimited { .. } | CoreError::Auth(_) | CoreError::NeedsReauth)
+            );
+            outcomes.push((cfg, outcome));
+            if waits || unreached == 2 {
+                break;
+            }
+        }
+        outcomes
+    }
+
     /// One connection's pushes and pull. Also reports whether its calendar
     /// list was refreshed.
     async fn sync_connection(
         &self,
         cfg: &ConnectionConfig,
-        session: &Session,
+        session: &Session<'_>,
         pushes: &[PendingPush],
         self_email: &str,
         refresh_list: bool,
@@ -1967,8 +2091,8 @@ impl Cycle<'_> {
                 synced.changed |= recolored;
                 Ok((synced, listed))
             }
-            Session::Jmap { client } => Ok((
-                crate::jmap::calendars::sync(self.db, self.bus, client, cfg.id, pushes, self_email)
+            Session::Jmap { place } => Ok((
+                crate::jmap::calendars::sync(self.db, self.bus, place, cfg.id, pushes, self_email)
                     .await?,
                 false,
             )),

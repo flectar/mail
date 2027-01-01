@@ -18,6 +18,8 @@ import { AppIcon } from "../app-icon.slint";
 import { DefaultEmailApp } from "../default-email-app.slint";
 import { SystemNotifications } from "../system-notifications.slint";
 import { Updates } from "../updates.slint";
+import { ProductNews } from "../product-news.slint";
+import { NewsCard } from "../components/news-card.slint";
 import { WhatsNew } from "../whats-new.slint";
 import { Diagnostics } from "../diagnostics.slint";
 import { AgentAccess } from "../agent-access.slint";
@@ -720,11 +722,15 @@ export component SettingsDialog inherits Rectangle {
     in-out property <string> caldav_password: "";
     in property <bool> caldav_connecting: false;
     private property <string> caldav-account-email: "";
+    // The connection's server refused its password.
+    private property <bool> caldav-signed-out: false;
     in-out property <int> carddav_account_id: -1;
     in-out property <string> carddav_url: "";
     in-out property <string> carddav_username: "";
     in-out property <string> carddav_password: "";
     in-out property <bool> carddav_manage_existing: false;
+    // The connection's server refused its password.
+    private property <bool> carddav-signed-out: false;
     in property <bool> carddav_connecting: false;
     // The account whose contacts last failed to connect, and why.
     in property <int> contacts_connect_error_account: -1;
@@ -767,6 +773,9 @@ export component SettingsDialog inherits Rectangle {
     // account has to sign in again: its server refused that password, or
     // this device has none yet, as after a restore.
     private property <bool> keeps_account_password: false;
+    // Without a saved one to keep, an edit is about the password, so its field
+    // starts with the focus.
+    private property <bool> asks_account_password: root.account_editing && !root.keeps_account_password;
     private property <bool> show_account_status: false;
     // The open form shows the status, so the page behind it doesn't.
     private property <bool> form_shows_status: root.account_form_open && root.show_account_status;
@@ -1419,7 +1428,8 @@ export component SettingsDialog inherits Rectangle {
             : @tr("about version credits contributors license flectar") + " " + @tr("Privacy policy")
                 + (Diagnostics.offered ? " " + @tr("Copy diagnostics") : "")
                 + (root.privacy-consent-withdrawable ? " " + @tr("Withdraw consent…") : "")
-                + (Updates.offered ? " " + @tr("updates new version release download check") : "");
+                + (Updates.offered ? " " + @tr("updates new version release download check") : "")
+                + (ProductNews.offered ? " " + @tr("news newsletter email subscribe unsubscribe") : "");
         return root.settings-search-matches(terms, root.settings-search-query);
     }
 
@@ -1885,6 +1895,7 @@ export component SettingsDialog inherits Rectangle {
     function add-caldav(account: AccountRow) {
         root.caldav_account_id = account.id;
         root.caldav_connection_id = -1;
+        root.caldav-signed-out = false;
         root.caldav-account-email = account.email;
         root.caldav_url = "";
         root.caldav_username = account.username != "" ? account.username : account.email;
@@ -1895,6 +1906,7 @@ export component SettingsDialog inherits Rectangle {
     function edit-caldav(account: AccountRow, connection: CalendarConnectionRow) {
         root.caldav_account_id = account.id;
         root.caldav_connection_id = connection.id;
+        root.caldav-signed-out = connection.error == "needs_reauth";
         root.caldav-account-email = account.email;
         root.caldav_url = connection.base_url;
         root.caldav_username = connection.username;
@@ -1917,6 +1929,7 @@ export component SettingsDialog inherits Rectangle {
             : account.username != "" ? account.username : account.email;
         root.carddav_password = "";
         root.carddav_manage_existing = account.carddav_connected;
+        root.carddav-signed-out = account.carddav_connected && account.carddav_status == "needs_reauth";
         if account.carddav_connected || account.carddav_url != "" {
             DavLookup.stop();
         } else {
@@ -5755,6 +5768,13 @@ export component SettingsDialog inherits Rectangle {
                                 }
                             }
 
+                            if ProductNews.offered : NewsCard {
+                                fill: root.surface;
+                                edge: root.border-subtle;
+                                compact: root.compact;
+                                open-privacy-policy => { root.open-link(root.privacy-policy-url); }
+                            }
+
                             Rectangle {
                                 height: credits-links.y + credits-links.height + 10px;
                                 vertical-stretch: 0;
@@ -5975,7 +5995,14 @@ export component SettingsDialog inherits Rectangle {
             caldav-panel := FormCard {
                 name: root.caldav_connection_id > 0 ? @tr("CalDAV settings") : @tr("Add CalDAV calendar");
                 open: root.caldav_account_id > 0;
-                enter => { caldav-url-input.focus(); }
+                typing: root.caldav-signed-out;
+                enter => {
+                    if root.caldav-signed-out {
+                        caldav-password-input.focus();
+                    } else {
+                        caldav-url-input.focus();
+                    }
+                }
                 leave => { root.close-caldav-settings(); }
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -6112,9 +6139,17 @@ export component SettingsDialog inherits Rectangle {
 
             carddav-panel := FormCard {
                 name: root.carddav_manage_existing ? @tr("CardDAV settings") : @tr("Connect CardDAV");
-                // A new one starts with its address.
-                typing: !root.carddav_manage_existing;
-                enter => { carddav-url-input.focus(); }
+                // A new one starts with its address, and one that is there
+                // with the password it needs to reconnect. One that works may
+                // be opened to disconnect it, without a phone's keyboard.
+                typing: !root.carddav_manage_existing || root.carddav-signed-out;
+                enter => {
+                    if root.carddav_manage_existing {
+                        carddav-password-input.focus();
+                    } else {
+                        carddav-url-input.focus();
+                    }
+                }
                 leave => { root.close-carddav-settings(); }
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -6248,8 +6283,9 @@ export component SettingsDialog inherits Rectangle {
             InputShield { clicked => { root.account_form_open = false; } }
 
             account-panel := FormCard {
-                name: root.account_editing ? @tr("Edit mail account") : root.account_gmail ? GmailAppPassword.title : @tr("Connect a mail account");
+                name: root.account_editing ? @tr("Edit {}", root.account_email) : root.account_gmail ? GmailAppPassword.title : @tr("Connect a mail account");
                 open: root.account_form_open;
+                typing: root.asks_account_password;
                 // Adding Gmail puts its own fields in place of the others as
                 // the form opens, so the focus waits for them.
                 enter => { self.entering = true; }
@@ -6346,7 +6382,7 @@ export component SettingsDialog inherits Rectangle {
                             account-start := FocusScope { x: 0px; y: 0px; width: 0px; height: 0px; enabled: false; }
                             Timer {
                                 interval: 0ms;
-                                running: account-panel.entering;
+                                running: account-panel.entering && !root.asks_account_password;
                                 triggered => {
                                     account-panel.entering = false;
                                     if root.account_form_open { account-start.focus(); }
@@ -6419,7 +6455,15 @@ export component SettingsDialog inherits Rectangle {
                                         open-link(url) => { root.open-link(url); }
                                         shown(top, height) => { account-panel.show-whole(top, height + parent.spacing + account-password-field.height); }
                                     }
-                                    account-password-field := FormField { enabled: !root.account_setup_in_progress; height: self.preferred-height; label: root.account_protocol == "jmap" ? @tr("Password, app password, or API token") : root.account_protocol == "exchange" ? @tr("Password") : @tr("Password or app password"); value <=> root.account_password; changed composing => { root.account_composing_field = self.composing ? "password" : ""; } placeholder: root.keeps_account_password ? @tr("Leave blank to keep the current one") : @tr("Stored securely in your system keyring"); input-type: password; label-color: root.secondary-text; }
+                                    account-password-field := FormField { enabled: !root.account_setup_in_progress; height: self.preferred-height; label: root.account_protocol == "jmap" ? @tr("Password, app password, or API token") : root.account_protocol == "exchange" ? @tr("Password") : @tr("Password or app password"); value <=> root.account_password; changed composing => { root.account_composing_field = self.composing ? "password" : ""; } placeholder: root.keeps_account_password ? @tr("Leave blank to keep the current one") : @tr("Stored securely in your system keyring"); input-type: password; label-color: root.secondary-text; accepted => { if root.account_form_valid && !root.account_setup_in_progress { root.connect-account(); } } }
+                                    Timer {
+                                        interval: 0ms;
+                                        running: account-panel.entering && root.asks_account_password;
+                                        triggered => {
+                                            account-panel.entering = false;
+                                            if root.account_form_open { account-password-field.focus(); }
+                                        }
+                                    }
                                 }
                                 // POP3 mail exists only on this device, so an account
                                 // never switches to or from POP3. Nor, yet, to or

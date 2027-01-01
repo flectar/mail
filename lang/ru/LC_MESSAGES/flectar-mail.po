@@ -4838,9 +4838,9 @@ msgctxt "a stored file's details, before the properties its server keeps"
 msgid "WebDAV properties:"
 msgstr "Свойства WebDAV:"
 
-#: ui/app.slint ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/tray.slint
-#: ui/views/onboarding-view.slint
+#: ui/app.slint ui/components/news-card.slint
+#: ui/components/workspace-navigation.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint ui/tray.slint ui/views/onboarding-view.slint
 msgid "Flectar Mail"
 msgstr "Flectar Mail"
 
@@ -5623,6 +5623,16 @@ msgstr ""
 
 #: ui/calendars.slint
 msgid ""
+"The calendars on this account's server, and those other people share with "
+"it. New events go to the default one, and events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+"Календари на сервере этой учётной записи и те, которыми с ней поделились "
+"другие люди. Новые события попадают в календарь по умолчанию, а события, "
+"которые есть только в несинхронизируемых календарях, остаются на сервере."
+
+#: ui/calendars.slint
+msgid ""
 "The calendars on this account's server. New events go to the default one, "
 "and events only in calendars that don't sync stay on the server."
 msgstr ""
@@ -5883,7 +5893,8 @@ msgstr "Подключить календарь Outlook"
 msgid "Add CalDAV calendar"
 msgstr "Добавить календарь CalDAV"
 
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
+#: ui/components/account-calendars.slint ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Invitations for events you create here are sent from {}."
 msgstr "Приглашения на созданные здесь события отправляются с адреса {}."
 
@@ -6096,9 +6107,10 @@ msgstr ""
 "принял ли он последнее сообщение."
 
 #: ui/components/account-mail-preferences.slint
-#: ui/components/gmail-app-password.slint ui/dialogs/settings-dialog.slint
-#: ui/remote-images.slint ui/shared-mailboxes.slint
-#: ui/views/contacts-view.slint ui/views/onboarding-view.slint
+#: ui/components/gmail-app-password.slint ui/components/news-card.slint
+#: ui/dialogs/settings-dialog.slint ui/remote-images.slint
+#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
+#: ui/views/onboarding-view.slint
 msgid "Email address"
 msgstr "Адрес электронной почты"
 
@@ -7336,6 +7348,10 @@ msgstr ""
 "CalDAV в настройках."
 
 #: ui/components/calendar.slint
+msgid "Shared by {}"
+msgstr "Календарём делится {}"
+
+#: ui/components/calendar.slint
 msgid "Read only"
 msgstr "Только чтение"
 
@@ -7875,7 +7891,8 @@ msgstr[2] "{n} фотографий, {0}"
 msgid "Save signature"
 msgstr "Сохранить подпись"
 
-#: ui/components/composer-actions.slint ui/quick-reply.slint
+#: ui/components/composer-actions.slint ui/components/news-card.slint
+#: ui/quick-reply.slint
 msgid "Sending…"
 msgstr "Отправка…"
 
@@ -9152,6 +9169,73 @@ msgstr "Уже"
 #: ui/components/mail-table.slint
 msgid "Hide column"
 msgstr "Скрыть столбец"
+
+#: ui/components/news-card.slint
+msgid "Confirm your address"
+msgstr "Подтвердите свой адрес"
+
+#: ui/components/news-card.slint
+msgid "See what's new"
+msgstr "Посмотрите, что нового"
+
+#: ui/components/news-card.slint
+msgid "Choose one of your addresses"
+msgstr "Выбрать один из своих адресов"
+
+#: ui/components/news-card.slint
+msgid "Enter an email address such as {}"
+msgstr "Введите адрес электронной почты, например {}"
+
+#: ui/components/news-card.slint
+msgid "flectar.com couldn't be reached. Try again in a moment."
+msgstr "Не удалось связаться с flectar.com. Повторите попытку чуть позже."
+
+#: ui/components/news-card.slint
+msgid "Check your inbox"
+msgstr "Проверьте «Входящие»"
+
+#: ui/components/news-card.slint
+msgid "News in your inbox"
+msgstr "Новости на вашу почту"
+
+#: ui/components/news-card.slint
+msgid "A link is on its way to {}. Open it to start getting the news."
+msgstr ""
+"Ссылка уже отправлена на {}. Откройте её, чтобы начать получать новости."
+
+#: ui/components/news-card.slint
+msgid "New features and releases. No account needed."
+msgstr "Новые функции и новые версии. Аккаунт не нужен."
+
+#: ui/components/news-card.slint
+msgctxt "news by email"
+msgid "Subscribe"
+msgstr "Подписаться"
+
+#: ui/components/news-card.slint
+msgid "Go to inbox"
+msgstr "Перейти во «Входящие»"
+
+#: ui/components/news-card.slint
+msgid "Use another address"
+msgstr "Указать другой адрес"
+
+#: ui/components/news-card.slint
+msgid "Nothing there yet? Look in the spam folder too."
+msgstr "Пока ничего нет? Загляните и в папку «Спам»."
+
+#: ui/components/news-card.slint
+msgid "Only this address is sent. Unsubscribe any time."
+msgstr "Отправляется только этот адрес. Отписаться можно в любое время."
+
+#: ui/components/news-card.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "Privacy policy"
+msgstr "Политика конфиденциальности"
+
+#: ui/components/news-card.slint
+msgid "It goes to {} once you've opened the link sent there."
+msgstr "Они приходят на {}, если вы открыли отправленную туда ссылку."
 
 #: ui/components/notice-toast.slint
 msgid "Open draft"
@@ -13893,10 +13977,6 @@ msgstr ""
 msgid "about version credits contributors license flectar"
 msgstr "о программе версия благодарности участники лицензия flectar"
 
-#: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
-msgid "Privacy policy"
-msgstr "Политика конфиденциальности"
-
 #: ui/dialogs/settings-dialog.slint
 msgid "Withdraw consent…"
 msgstr "Отозвать согласие…"
@@ -13904,6 +13984,10 @@ msgstr "Отозвать согласие…"
 #: ui/dialogs/settings-dialog.slint
 msgid "updates new version release download check"
 msgstr "обновления новая версия выпуск загрузка проверка"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "news newsletter email subscribe unsubscribe"
+msgstr "новости рассылка письма почта подписаться подписка отписаться"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Search settings"
@@ -15690,10 +15774,6 @@ msgstr "Настройки CardDAV"
 #: ui/dialogs/settings-dialog.slint
 msgid "https://contacts.example.com/"
 msgstr "https://contacts.example.com/"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Edit mail account"
-msgstr "Изменить почтовую учётную запись"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Connect a mail account"
@@ -19819,6 +19899,9 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Восстановить"
+
+#~ msgid "Edit mail account"
+#~ msgstr "Изменить почтовую учётную запись"
 
 #~ msgid "OAuth app credentials"
 #~ msgstr "Ключи приложения OAuth"

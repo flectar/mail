@@ -247,7 +247,12 @@ fn address_contains(field: &str, n: usize) -> String {
 /// One operator's predicate over the `m` alias, binding its value. Placeholders
 /// are `?n` keyed off the running `bind` length, so this composes with any
 /// binds already pushed by the caller. `in:anywhere` keeps every message.
-fn filter_clause(filter: &Filter, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>>) -> String {
+/// `read_too` as in [`ParsedQuery`].
+fn filter_clause(
+    filter: &Filter,
+    read_too: bool,
+    bind: &mut Vec<Box<dyn rusqlite::types::ToSql>>,
+) -> String {
     match filter {
         Filter::From(from) => {
             bind.push(Box::new(containing(&from.to_lowercase())));
@@ -271,6 +276,7 @@ fn filter_clause(filter: &Filter, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>
             )
         }
         Filter::Anywhere => "1".to_owned(),
+        Filter::Unread if read_too => "1".to_owned(),
         Filter::Unread => "m.is_read = 0".to_owned(),
         Filter::Starred => "m.is_starred = 1".to_owned(),
         Filter::HasAttachment => "m.has_attachments = 1".to_owned(),
@@ -313,12 +319,16 @@ fn filter_clause(filter: &Filter, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>
 
 /// A boolean query's predicate over the `m` alias: words through the full-text
 /// index, operators as in [`filter_clause`].
-fn expression_clause(expression: &Expr, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>>) -> String {
+fn expression_clause(
+    expression: &Expr,
+    read_too: bool,
+    bind: &mut Vec<Box<dyn rusqlite::types::ToSql>>,
+) -> String {
     let join =
         |parts: &[Expr], connector: &str, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>>| {
             let parts = parts
                 .iter()
-                .map(|part| expression_clause(part, bind))
+                .map(|part| expression_clause(part, read_too, bind))
                 .collect::<Vec<_>>();
             format!("({})", parts.join(connector))
         };
@@ -330,8 +340,8 @@ fn expression_clause(expression: &Expr, bind: &mut Vec<Box<dyn rusqlite::types::
                 bind.len()
             )
         }
-        Expr::Filter(filter) => filter_clause(filter, bind),
-        Expr::Not(inner) => format!("NOT {}", expression_clause(inner, bind)),
+        Expr::Filter(filter) => filter_clause(filter, read_too, bind),
+        Expr::Not(inner) => format!("NOT {}", expression_clause(inner, read_too, bind)),
         Expr::And(parts) => join(parts, " AND ", bind),
         Expr::Or(parts) => join(parts, " OR ", bind),
     }
@@ -346,12 +356,12 @@ fn append_operator_clauses(
 ) {
     for filter in &q.filters {
         if *filter != Filter::Anywhere {
-            let clause = filter_clause(filter, bind);
+            let clause = filter_clause(filter, q.read_too, bind);
             where_clauses.push(clause);
         }
     }
     if let Some(expression) = &q.expression {
-        let clause = expression_clause(expression, bind);
+        let clause = expression_clause(expression, q.read_too, bind);
         where_clauses.push(clause);
     }
     if !q.names_folder() && has_matcher(q) && q.folder_ids.is_none() {
@@ -414,7 +424,7 @@ fn match_clause(
                 | Filter::Smaller(_)
                 | Filter::MessageId(_)
         ) {
-            let clause = filter_clause(filter, bind);
+            let clause = filter_clause(filter, q.read_too, bind);
             // Microsoft Graph tells no size, so the server's word counts
             // until the message is downloaded. Until then, a size here is
             // only the least it can be (see `fetch_body` in
@@ -2155,6 +2165,17 @@ mod tests {
         assert_eq!(message(&query, unrelated, false), None);
         assert_eq!(message(&query, unrelated, true), Some(unrelated));
         assert_eq!(message(&query, reply, true), None);
+
+        // One for unread mail also tells what it listed before that was read.
+        c.execute("UPDATE messages SET is_read = 1", []).unwrap();
+        for text in ["rosterplan is:unread", "(rosterplan OR other) is:unread"] {
+            let mut query = crate::search::parse(text);
+            assert_eq!(thread(&query, plan, false), None, "{text}");
+            query.read_too = true;
+            assert_eq!(thread(&query, plan, false), Some(plan), "{text}");
+            assert_eq!(message(&query, first, false), Some(first), "{text}");
+            assert_eq!(message(&query, unrelated, false), None, "{text}");
+        }
 
         // Once it stops matching, it is no longer listed.
         c.execute(

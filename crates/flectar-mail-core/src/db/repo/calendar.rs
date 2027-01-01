@@ -31,7 +31,10 @@ macro_rules! sync_event_select {
             "ical_uid, sequence, caldav_href, etag, ical_raw, deleted, chosen_reminders, ",
             "edited_fields, server_raw, reminder_minutes, server_schedules, ",
             "(SELECT url FROM calendars WHERE calendars.id = calendar_events.calendar_id) ",
-            "AS calendar_url ",
+            "AS calendar_url, ",
+            "EXISTS (SELECT 1 FROM calendars c ",
+            "JOIN calendar_connections k ON k.id = c.connection_id ",
+            "WHERE c.id = calendar_events.calendar_id AND k.kind = 'microsoft') AS on_outlook ",
             "FROM calendar_events ",
             $($tail),+
         )
@@ -86,6 +89,7 @@ fn from_row(row: &Row) -> rusqlite::Result<CalendarEvent> {
         answerable: false,
         removable: false,
         private: false,
+        owner: None,
         recurrence_id: None,
     })
 }
@@ -114,6 +118,9 @@ pub struct SyncRow {
     /// Its calendar is on Google, whose copies keep a formatted description
     /// as HTML in DESCRIPTION (see [`crate::calendar::description_text`]).
     pub on_google: bool,
+    /// Its calendar is on Outlook, which keeps each occurrence of a series as
+    /// an event of its own.
+    pub on_outlook: bool,
 }
 
 fn sync_row(row: &Row) -> rusqlite::Result<SyncRow> {
@@ -130,6 +137,7 @@ fn sync_row(row: &Row) -> rusqlite::Result<SyncRow> {
         edited: EditedFields::from_bits(row.get("edited_fields")?),
         server_schedules: row.get::<_, i64>("server_schedules")? != 0,
         on_google: on_google(row.get("calendar_url")?),
+        on_outlook: row.get("on_outlook")?,
     })
 }
 
@@ -292,17 +300,47 @@ fn attendees_over(conn: &Connection, event_id: i64, ev: &IcsEvent) -> Result<Opt
     attendees_to_json(&list)
 }
 
-const PREFERRED_MAIL_ROW_SQL: &str = "
-    SELECT id FROM calendar_events
-    WHERE account_id = ?1 AND ical_uid = ?2
-    ORDER BY (message_id IS NOT NULL) DESC,
-             (calendar_id IS NULL) DESC, id
-    LIMIT 1";
+/// That a row isn't a copy in a calendar someone else shares with the
+/// account (see [`crate::models::Calendar::owner`]). What the account's mail
+/// says of a meeting is about the user's own part in it, and theirs is
+/// their server's to keep.
+macro_rules! not_someone_elses {
+    () => {
+        "NOT EXISTS (
+           SELECT 1 FROM calendars c
+           JOIN calendar_connections k ON k.id = c.connection_id
+           WHERE c.id = calendar_events.calendar_id AND k.owner_name IS NOT NULL)"
+    };
+}
+
+/// Whether one of the account's own calendars has the event `uid`.
+pub(super) fn in_own_calendar(conn: &Connection, account_id: i64, uid: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        concat!(
+            "SELECT EXISTS (
+               SELECT 1 FROM calendar_events
+               WHERE account_id = ?1 AND ical_uid = ?2 AND calendar_id IS NOT NULL AND ",
+            not_someone_elses!(),
+            ")"
+        ),
+        params![account_id, uid],
+        |row| row.get(0),
+    )?)
+}
+
+const PREFERRED_MAIL_ROW_SQL: &str = concat!(
+    "SELECT id FROM calendar_events
+     WHERE account_id = ?1 AND ical_uid = ?2 AND ",
+    not_someone_elses!(),
+    " ORDER BY (message_id IS NOT NULL) DESC,
+               (calendar_id IS NULL) DESC, id
+     LIMIT 1"
+);
 
 /// Pick the one row an email invitation is allowed to update. Prefer the row
 /// already linked to mail, then a detached row, then a stable provider copy.
 /// A UID may exist in multiple provider calendars, so callers must never
-/// update every matching row.
+/// update every matching row. Never one in someone else's calendar.
 fn preferred_mail_row(conn: &Connection, account_id: i64, uid: &str) -> Result<Option<i64>> {
     conn.query_row(PREFERRED_MAIL_ROW_SQL, params![account_id, uid], |row| {
         row.get(0)
@@ -1046,11 +1084,12 @@ fn apply_reply(
     if reply.recurrence_id_ms.is_some() {
         return Ok(());
     }
-    let mut statement = conn.prepare(
+    let mut statement = conn.prepare(concat!(
         "SELECT id, sequence, attendees_json, organizer, is_local
          FROM calendar_events
-         WHERE account_id IN (?1, 0) AND ical_uid = ?2 AND deleted = 0",
-    )?;
+         WHERE account_id IN (?1, 0) AND ical_uid = ?2 AND deleted = 0 AND ",
+        not_someone_elses!(),
+    ))?;
     let rows = statement
         .query_map(params![account_id, reply.uid], |row| {
             Ok((
@@ -1219,10 +1258,11 @@ pub(super) fn set_kept_apart(conn: &Connection, account_id: i64, uid: &str) -> R
 /// href), then by UID within that same collection (resource renames), with an
 /// unfiled UID fallback that adopts rows which arrived first as mail invites,
 /// or that a switch to a JMAP server handed over (see
-/// [`super::caldav::hand_over_calendar`]).
-/// A same-UID row in a different provider calendar is deliberately distinct,
-/// and so are the unfiled events of this device (account 0), which a calendar
-/// subscription's file must not replace.
+/// [`super::caldav::hand_over_calendar`]). Those are the user's own part in
+/// a meeting, so a calendar someone else shares with them adopts none, nor
+/// does the file of a calendar subscription, and both leave what only this
+/// device has as it is.
+/// A same-UID row in a different provider calendar is deliberately distinct.
 /// Rows with local unsynced edits (dirty/deleted) are never clobbered - the
 /// push path resolves them via If-Match - and neither are events that only
 /// this device has (see [`set_kept_apart`]).
@@ -1239,7 +1279,16 @@ pub fn upsert_remote(
     ical_raw: &str,
     ev: &IcsEvent,
 ) -> Result<bool> {
-    if account_id != 0 {
+    let own = conn
+        .prepare_cached(
+            "SELECT k.owner_name IS NULL AND k.kind <> 'subscription' FROM calendars c
+             JOIN calendar_connections k ON k.id = c.connection_id
+             WHERE c.id = ?1",
+        )?
+        .query_row(params![calendar_id], |row| row.get::<_, bool>(0))
+        .optional()?
+        .unwrap_or(true);
+    if own {
         set_kept_apart(conn, account_id, &ev.uid)?;
     }
     let existing: Option<(i64, i64, i64, Option<i64>, bool)> = conn
@@ -1249,7 +1298,7 @@ pub fn upsert_remote(
              FROM calendar_events
              WHERE (calendar_id = ?1 AND caldav_href = ?2)
                 OR (account_id = ?3 AND ical_uid = ?4
-                    AND (calendar_id = ?1 OR (calendar_id IS NULL AND account_id <> 0)))
+                    AND (calendar_id = ?1 OR (calendar_id IS NULL AND ?5)))
              ORDER BY CASE
                         WHEN calendar_id = ?1 AND caldav_href = ?2 THEN 0
                         WHEN calendar_id = ?1 THEN 1
@@ -1258,7 +1307,7 @@ pub fn upsert_remote(
                       END,
                       id
              LIMIT 1",
-            params![calendar_id, href, account_id, ev.uid],
+            params![calendar_id, href, account_id, ev.uid, own],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()?;
@@ -2052,12 +2101,12 @@ pub fn dirty_rows(conn: &Connection, account_id: i64) -> Result<Vec<SyncRow>> {
     Ok(rows)
 }
 
-/// Edits of a collection's events from its server that never reached it,
-/// those of invitations from mail aside.
+/// Edits of a collection's events from its server that never reached it.
+/// An invitation from mail that is only answered isn't one.
 pub fn unsent_edits(conn: &Connection, calendar_id: i64) -> Result<Vec<SyncRow>> {
     let mut stmt = conn.prepare(sync_event_select!(
-        "WHERE calendar_id = ?1 AND dirty = 1 AND deleted = 0
-           AND caldav_href IS NOT NULL AND message_id IS NULL"
+        "WHERE calendar_id = ?1 AND dirty = 1 AND deleted = 0 AND caldav_href IS NOT NULL
+           AND (message_id IS NULL OR is_local = 1 OR edited_fields <> 0)"
     ))?;
     let rows = stmt
         .query_map(params![calendar_id], sync_row)?
@@ -2342,8 +2391,9 @@ pub fn forget_event(conn: &Connection, event_id: i64) -> Result<()> {
     conn.execute(
         "UPDATE calendar_events
          SET calendar_id = NULL, caldav_href = NULL, etag = NULL, dirty = 0, edited_fields = 0,
-             server_raw = NULL,
-             is_local = CASE WHEN message_id IS NULL THEN 1 ELSE is_local END
+             server_raw = NULL, server_schedules = 0,
+             is_local = CASE WHEN message_id IS NULL THEN 1 ELSE is_local END,
+             account_id = CASE WHEN message_id IS NULL THEN 0 ELSE account_id END
          WHERE id = ?1 AND (message_id IS NOT NULL OR (dirty = 1 AND deleted = 0))",
         params![event_id],
     )?;
@@ -3487,6 +3537,178 @@ mod tests {
         let ev = get(&c, id).unwrap().unwrap();
         assert_eq!(ev.summary.as_deref(), Some("Review"));
         assert_eq!(ev.organizer.as_deref(), Some("me@test.dev"));
+    }
+
+    /// The calendar of account 1 (10), and one that Ann shares with it (20).
+    fn beside_anns_calendar() -> (Connection, i64, i64) {
+        let c = testutil::calendar_conn();
+        c.execute_batch(
+            "INSERT INTO calendar_connections
+               (id, account_id, kind, base_url, remote_account_id, owner_name)
+             VALUES (1, 1, 'jmap', 'https://jmap.test/', 'mine', NULL),
+                    (2, 1, 'jmap', 'https://jmap.test/', 'anns', 'Ann');
+             INSERT INTO calendars (id, account_id, connection_id, url)
+             VALUES (10, 1, 1, 'Default'), (20, 1, 2, 'Default');",
+        )
+        .unwrap();
+        (c, 10, 20)
+    }
+
+    /// Whether the server's copy `raw` in a calendar is a new event here.
+    fn pull(c: &Connection, calendar: i64, raw: &str) -> bool {
+        let event = crate::calendar::parse_ics(raw).remove(0);
+        upsert_remote(c, 1, calendar, &event.uid, "", raw, &event).unwrap()
+    }
+
+    #[test]
+    fn someone_elses_copy_leaves_the_users_events_as_they_are() {
+        let (c, mine, anns) = beside_anns_calendar();
+        let meeting = |uid: &str, title: &str| {
+            MEETING
+                .replace("UID:meet-1", &format!("UID:{uid}"))
+                .replace("SUMMARY:Review", &format!("SUMMARY:{title}"))
+        };
+        // One on this device alone, as from a calendar file, and one of the
+        // account's from before its calendars synced.
+        for (account, uid) in [(0, "file"), (1, "early")] {
+            let me = "me@test.dev";
+            insert_local(
+                &c,
+                account,
+                None,
+                uid,
+                "Mine",
+                None,
+                None,
+                None,
+                None,
+                me,
+                &[],
+                5_000,
+                6_000,
+                false,
+            )
+            .unwrap();
+        }
+        // One in the user's calendar, with a change its server doesn't have.
+        assert!(pull(&c, mine, &meeting("edited", "Mine")));
+        c.execute(
+            "UPDATE calendar_events SET dirty = 1, edited_fields = 1 WHERE calendar_id = ?1",
+            [mine],
+        )
+        .unwrap();
+
+        for uid in ["file", "early", "edited"] {
+            assert!(pull(&c, anns, &meeting(uid, "Hers")), "{uid}");
+        }
+        crate::db::repo::caldav::forget_calendar(&c, mine).unwrap();
+
+        let left: Vec<(String, i64, Option<i64>, String)> = c
+            .prepare(
+                "SELECT ical_uid, account_id, calendar_id, summary FROM calendar_events
+                 ORDER BY ical_uid, calendar_id",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let expected = [("early", 1), ("edited", 0), ("file", 0)].map(|(uid, account)| {
+            [
+                (uid.to_owned(), account, None, "Mine".to_owned()),
+                (uid.to_owned(), 1, Some(anns), "Hers".to_owned()),
+            ]
+        });
+        assert_eq!(left, expected.concat());
+    }
+
+    #[test]
+    fn mail_never_touches_a_copy_in_someone_elses_calendar() {
+        let (c, mine, anns) = beside_anns_calendar();
+        let pull = |calendar: i64, raw: &str| pull(&c, calendar, raw);
+        // Its calendar, the mail it came with, its title and its status.
+        type Copied = (Option<i64>, Option<i64>, String, Option<String>);
+        let copies = |uid: &str| -> Vec<Copied> {
+            c.prepare(
+                "SELECT calendar_id, message_id, summary, status FROM calendar_events
+                 WHERE ical_uid = ?1 ORDER BY calendar_id",
+            )
+            .unwrap()
+            .query_map([uid], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+        };
+        let named = |title: &str| MEETING.replace("SUMMARY:Review", &format!("SUMMARY:{title}"));
+
+        // Ann is invited to the meeting too. Her copy isn't the user's
+        // version of it, which their invitation brings.
+        assert!(pull(anns, &named("Hers")));
+        assert!(version(&c, 1, "meet-1").unwrap().is_none());
+        apply_from(&c, 80, MEETING, "boss@example.com", true);
+        let hers = (Some(anns), None, "Hers".to_owned(), None);
+        let invited = (None, Some(80), "Review".to_owned(), None);
+        assert_eq!(copies("meet-1"), [invited.clone(), hers.clone()]);
+        let known = version(&c, 1, "meet-1").unwrap().unwrap().event;
+        assert_eq!(known.message_id, Some(80));
+
+        // Nor does her calendar take the invitation, read again or first.
+        assert!(!pull(anns, &named("Hers")));
+        c.execute("DELETE FROM calendar_events WHERE calendar_id = ?1", [anns])
+            .unwrap();
+        assert!(pull(anns, &named("Hers")));
+        assert_eq!(copies("meet-1"), [invited, hers.clone()]);
+        // The user's own calendar does.
+        assert!(!pull(mine, MEETING));
+        let kept = (Some(mine), Some(80), "Review".to_owned(), None);
+        assert_eq!(copies("meet-1"), [kept, hers.clone()]);
+
+        // The organizer's mail to the user changes their copy alone.
+        let cancel = MEETING
+            .replace("METHOD:REQUEST", "METHOD:CANCEL")
+            .replace("SEQUENCE:0", "SEQUENCE:1");
+        apply_from(&c, 81, &cancel, "boss@example.com", true);
+        let statuses: Vec<_> = copies("meet-1").into_iter().map(|copy| copy.3).collect();
+        assert_eq!(statuses, [Some("CANCELLED".to_owned()), None]);
+
+        // So does an answer to a meeting of the user's that Ann is in too.
+        let organized = MEETING
+            .replace("UID:meet-1", "UID:meet-2")
+            .replace("mailto:boss@example.com", "mailto:me@test.dev");
+        assert!(pull(anns, &organized) && pull(mine, &organized));
+        let answer = organized
+            .replace("METHOD:REQUEST", "METHOD:REPLY")
+            .replace("ATTENDEE:mailto:me@test.dev\r\n", "")
+            .replace(
+                "ATTENDEE:mailto:guest",
+                "ATTENDEE;PARTSTAT=DECLINED:mailto:guest",
+            );
+        apply_from(&c, 82, &answer, "guest@example.org", true);
+        let answers: Vec<(i64, Option<String>)> = c
+            .prepare(
+                "SELECT id, calendar_id FROM calendar_events
+                 WHERE ical_uid = 'meet-2' ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<(i64, i64)>>>()
+            .unwrap()
+            .into_iter()
+            .map(|(id, calendar)| {
+                let guests = get(&c, id).unwrap().unwrap().attendees;
+                let guest = guests
+                    .into_iter()
+                    .find(|guest| guest.email == "guest@example.org")
+                    .unwrap();
+                (calendar, guest.partstat)
+            })
+            .collect();
+        assert_eq!(answers, [(anns, None), (mine, Some("DECLINED".to_owned()))]);
     }
 
     #[test]
@@ -4734,6 +4956,28 @@ mod tests {
         assert!(on_google(Some(google)));
         assert!(!on_google(Some(other)));
         assert!(!on_google(None));
+    }
+
+    #[test]
+    fn a_row_knows_its_calendar_is_on_outlook() {
+        for outlook in [true, false] {
+            let c = testutil::calendar_conn();
+            let calendar = if outlook {
+                seed_outlook_calendar(&c)
+            } else {
+                seed_calendar(&c)
+            };
+            for (calendar, expected) in [(Some(calendar), outlook), (None, false)] {
+                c.execute(
+                    "INSERT INTO calendar_events (account_id, ical_uid, starts_at, calendar_id)
+                     VALUES (1, 'a@example.com', 5000, ?1)",
+                    params![calendar],
+                )
+                .unwrap();
+                let row = sync_row_for(&c, c.last_insert_rowid()).unwrap().unwrap();
+                assert_eq!(row.on_outlook, expected);
+            }
+        }
     }
 
     #[test]

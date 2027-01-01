@@ -490,6 +490,10 @@ only heard of the first ones. The app waits for a frame before it opens a mail,
 and waited 50 ms each time instead. What the filter answers counts, as with
 winit's own event, and one that is running already isn't called again.
 
+`0038-windows-frame-a-window-made-hidden.patch` gives the size that patch 0007 sets
+to a window that the event loop made while the application kept it hidden, as at a
+start into the tray, too. It came up taller by a title bar.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -581,4 +585,5 @@ backend passes them, and the kind of glide goes with the core's 0032.
 Patch 0034 stays until a Slint release turns these reports off, and patch 0035
 until one tells the filter of these frames. Its test is
 `tests/redraws_on_a_mac.rs`, which has to be run on a Mac.
+Patch 0038 goes with patch 0007.
 Remove the vendored crate when none is left.

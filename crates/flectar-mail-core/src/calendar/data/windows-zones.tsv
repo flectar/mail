@@ -2,6 +2,7 @@ AUS Central Standard Time	Australia/Darwin
 AUS Eastern Standard Time	Australia/Sydney Australia/Melbourne
 Afghanistan Standard Time	Asia/Kabul
 Alaskan Standard Time	America/Anchorage America/Juneau America/Metlakatla America/Nome America/Sitka America/Yakutat
+Alberta Standard Time	America/Edmonton America/Inuvik
 Aleutian Standard Time	America/Adak
 Altai Standard Time	Asia/Barnaul
 Arab Standard Time	Asia/Riyadh Asia/Aden Asia/Bahrain Asia/Kuwait Asia/Qatar
@@ -17,6 +18,7 @@ Bahia Standard Time	America/Bahia
 Bangladesh Standard Time	Asia/Dhaka Asia/Thimphu
 Belarus Standard Time	Europe/Minsk
 Bougainville Standard Time	Pacific/Bougainville
+British Columbia Standard Time	America/Vancouver
 Canada Central Standard Time	America/Regina America/Swift_Current
 Cape Verde Standard Time	Atlantic/Cape_Verde Etc/GMT+1
 Caucasus Standard Time	Asia/Yerevan
@@ -27,7 +29,7 @@ Central Brazilian Standard Time	America/Cuiaba America/Campo_Grande
 Central Europe Standard Time	Europe/Budapest Europe/Belgrade Europe/Bratislava Europe/Ljubljana Europe/Podgorica Europe/Prague Europe/Tirane
 Central European Standard Time	Europe/Warsaw Europe/Sarajevo Europe/Skopje Europe/Zagreb
 Central Pacific Standard Time	Pacific/Guadalcanal Antarctica/Casey Etc/GMT-11 Pacific/Efate Pacific/Kosrae Pacific/Noumea Pacific/Ponape
-Central Standard Time	America/Chicago America/Indiana/Knox America/Indiana/Tell_City America/Matamoros America/Menominee America/North_Dakota/Beulah America/North_Dakota/Center America/North_Dakota/New_Salem America/Ojinaga America/Rankin_Inlet America/Resolute America/Winnipeg
+Central Standard Time	America/Chicago America/Indiana/Knox America/Indiana/Tell_City America/Matamoros America/Menominee America/North_Dakota/Beulah America/North_Dakota/Center America/North_Dakota/New_Salem America/Ojinaga America/Rankin_Inlet America/Resolute
 Central Standard Time (Mexico)	America/Mexico_City America/Bahia_Banderas America/Chihuahua America/Merida America/Monterrey
 Chatham Islands Standard Time	Pacific/Chatham
 China Standard Time	Asia/Shanghai Asia/Hong_Kong Asia/Macau
@@ -62,12 +64,13 @@ Line Islands Standard Time	Pacific/Kiritimati Etc/GMT-14
 Lord Howe Standard Time	Australia/Lord_Howe
 Magadan Standard Time	Asia/Magadan
 Magallanes Standard Time	America/Punta_Arenas America/Coyhaique
+Manitoba Standard Time	America/Winnipeg
 Marquesas Standard Time	Pacific/Marquesas
 Mauritius Standard Time	Indian/Mauritius Indian/Mahe Indian/Reunion
 Middle East Standard Time	Asia/Beirut
 Montevideo Standard Time	America/Montevideo
 Morocco Standard Time	Africa/Casablanca Africa/El_Aaiun
-Mountain Standard Time	America/Denver America/Boise America/Cambridge_Bay America/Ciudad_Juarez America/Edmonton America/Inuvik
+Mountain Standard Time	America/Denver America/Boise America/Cambridge_Bay America/Ciudad_Juarez
 Mountain Standard Time (Mexico)	America/Mazatlan
 Myanmar Standard Time	Asia/Rangoon Indian/Cocos
 N. Central Asia Standard Time	Asia/Novosibirsk
@@ -81,7 +84,7 @@ North Asia Standard Time	Asia/Krasnoyarsk Asia/Novokuznetsk
 North Korea Standard Time	Asia/Pyongyang
 Omsk Standard Time	Asia/Omsk
 Pacific SA Standard Time	America/Santiago
-Pacific Standard Time	America/Los_Angeles America/Vancouver
+Pacific Standard Time	America/Los_Angeles
 Pacific Standard Time (Mexico)	America/Tijuana
 Pakistan Standard Time	Asia/Karachi
 Paraguay Standard Time	America/Asuncion

@@ -21,6 +21,7 @@ use crate::caldav::route::PendingPush;
 use crate::caldav::sync::Synced;
 use crate::caldav::task::QueuedAcknowledgement;
 use crate::calendar::editor::event_copy as graph_event_copy;
+use crate::calendar::windows_zones::{graph_time_zone, older_zone};
 use crate::calendar::{IcsAttendee, IcsEvent, meeting_link_in, own_meeting_link};
 use crate::db::Db;
 use crate::db::repo;
@@ -197,6 +198,10 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
             if !row.edited.is_empty() {
                 let mut ev = graph_event(&row.event, row.edited);
                 editor_fields(&mut ev, row, row.edited)?;
+                ev.zone_there = zone_there(owner, token, row, href).await?;
+                if ev.zone_there.is_some() && !row.edited.any(EditedFields::RECURRENCE) {
+                    ev.recurrence = None;
+                }
                 graph::update_calendar_event(owner, token, href, &ev).await?;
             }
             href.clone()
@@ -334,6 +339,48 @@ pub(crate) fn editor_fields(
     editor_fields_at(ev, row, fields, None)
 }
 
+/// The time zone the event of `row` is in.
+fn time_zone(row: &SyncRow) -> Option<String> {
+    crate::calendar::editor::time_zone(row.ical_raw.as_deref().unwrap_or_default(), &row.ical_uid)
+}
+
+/// Windows' name for the zone of `row`, when it is one that Windows has only
+/// had since the autumn of 2026.
+fn new_zone(row: &SyncRow) -> Option<String> {
+    let zone = graph_time_zone(&time_zone(row)?).ok()?;
+    older_zone(&zone).is_some().then_some(zone)
+}
+
+/// The name Outlook has for the zone of the series `row`, `href` there, when
+/// that is one of the two its zone goes by (see [`older_zone`]). Its times
+/// can then change without the pattern, which would have Outlook forget the
+/// dates that were changed on their own.
+///
+/// The zone of the pattern says so, as that is what goes up with each change
+/// of zone. The event's `originalStartTimeZone` is the one it was made in.
+async fn zone_there(
+    owner: Owner,
+    token: &str,
+    row: &SyncRow,
+    href: &str,
+) -> Result<Option<String>> {
+    let Some(new) = new_zone(row) else {
+        return Ok(None);
+    };
+    if row.event.rrule.is_none()
+        || !row
+            .edited
+            .any(EditedFields::TIMES | EditedFields::RECURRENCE)
+    {
+        return Ok(None);
+    }
+    let there = graph::series_time_zone(owner, token, href).await?;
+    Ok(there.filter(|there| {
+        graph_time_zone(there)
+            .is_ok_and(|there| there == new || older_zone(&new) == Some(there.as_str()))
+    }))
+}
+
 fn editor_fields_at(
     ev: &mut graph::GraphEvent<'_>,
     row: &SyncRow,
@@ -368,22 +415,23 @@ fn editor_fields_at(
     if fields.any(EditedFields::CATEGORIES) {
         ev.categories = Some(details.categories);
     }
-    if fields.any(EditedFields::RECURRENCE) {
+    let zone = time_zone(row);
+    // Outlook may still have a series in the zone that Windows had for this
+    // place before (see [`zone_there`]). It takes another one only along with
+    // the pattern.
+    let changes_zone = fields.any(EditedFields::TIMES)
+        && occurrence.is_none()
+        && details.rrule.is_some()
+        && new_zone(row).is_some();
+    if fields.any(EditedFields::RECURRENCE) || changes_zone {
         ev.recurrence = Some(crate::calendar::editor::graph_recurrence_in(
             details.rrule.as_deref(),
             row.event.starts_at,
-            crate::calendar::editor::time_zone(
-                row.ical_raw.as_deref().unwrap_or_default(),
-                &row.ical_uid,
-            )
-            .as_deref(),
+            zone.as_deref(),
         )?);
     }
     if details.rrule.is_some() && fields.any(EditedFields::RECURRENCE | EditedFields::TIMES) {
-        ev.time_zone = crate::calendar::editor::time_zone(
-            row.ical_raw.as_deref().unwrap_or_default(),
-            &row.ical_uid,
-        );
+        ev.time_zone = zone;
         if occurrence.is_none() {
             ev.times = Some(graph::GraphTimes {
                 start_ms: row.event.starts_at,
@@ -976,6 +1024,58 @@ fn original_start(ev: &graph::DeltaEvent, master: &SyncRow) -> Option<i64> {
     .into_iter()
     .min_by_key(|occurrence| (occurrence.original - original).abs())
     .map(|occurrence| occurrence.original)
+}
+
+/// How far, in ms, Outlook shows the occurrence `original` of the series
+/// `row` from where the series' own copy has it (see [`off_clock`]).
+pub(crate) fn apart(row: &SyncRow, original: i64) -> i64 {
+    // With an edit still to go up, the copy's own time is the one shown.
+    if row.edited.is_empty() {
+        off_clock(row, original)
+    } else {
+        0
+    }
+}
+
+/// How far, in ms, `original` is from the occurrence it names in the own copy
+/// of the series `row`, made here. That is nothing unless Outlook still has
+/// the series in the zone that Windows had for its place before. On any other
+/// server a name can also be left from where the series was before, which says
+/// nothing about where it is.
+pub(crate) fn off_clock(row: &SyncRow, original: i64) -> i64 {
+    const HALF_DAY_MS: i64 = DAY_MS / 2;
+    let Some(rule) = row.event.rrule.as_deref() else {
+        return 0;
+    };
+    if !row.on_outlook || row.event.all_day || row.caldav_href.is_none() || new_zone(row).is_none()
+    {
+        return 0;
+    }
+    crate::caldav::rrule::expand(
+        rule,
+        row.event.starts_at,
+        0,
+        false,
+        row.ical_raw.as_deref(),
+        original - HALF_DAY_MS,
+        original + HALF_DAY_MS,
+    )
+    .into_iter()
+    .flatten()
+    .map(|occurrence| original - occurrence.original)
+    .min_by_key(|apart| apart.abs())
+    .unwrap_or_default()
+}
+
+/// The own copy of the series `row` with its occurrences changed or left out
+/// on their own named by the copy's time, not by the one Outlook showed them
+/// at (see [`off_clock`]). None for a series that isn't on Outlook, or in any
+/// zone but the ones new in Windows.
+pub(crate) fn on_own_clock(row: &SyncRow) -> Option<String> {
+    new_zone(row).filter(|_| row.on_outlook)?;
+    let raw = row.ical_raw.as_deref()?;
+    let off = |original| off_clock(row, original);
+    crate::calendar::edit::renamed_occurrences(raw, &row.ical_uid, off)
 }
 
 /// Keep only real server exceptions in the master, under its own UID. Ordinary
@@ -1937,6 +2037,7 @@ mod tests {
             answerable: false,
             removable: false,
             private: false,
+            owner: None,
             recurrence_id: None,
         };
         let ev = graph_event(&event, EditedFields::LOCATION);

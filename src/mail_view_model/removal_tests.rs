@@ -454,6 +454,7 @@ fn background_removal_keeps_the_reader_and_visible_selection_in_sync() {
                             row.body_pending = true;
                             row
                         }),
+                        read_since: false,
                     })
                 }),
             },

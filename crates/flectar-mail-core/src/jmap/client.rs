@@ -423,7 +423,7 @@ impl ConnectedClient {
     /// Calls `method` on each of `accounts`, by their ids, with `arguments`
     /// besides the account, as many in a request as the server takes. None
     /// for the accounts whose request failed.
-    async fn call_each(
+    pub(super) async fn call_each(
         &self,
         capabilities: &[&str],
         accounts: &[String],

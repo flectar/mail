@@ -4769,9 +4769,9 @@ msgctxt "a stored file's details, before the properties its server keeps"
 msgid "WebDAV properties:"
 msgstr "WebDAV-egenskaber:"
 
-#: ui/app.slint ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/tray.slint
-#: ui/views/onboarding-view.slint
+#: ui/app.slint ui/components/news-card.slint
+#: ui/components/workspace-navigation.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint ui/tray.slint ui/views/onboarding-view.slint
 msgid "Flectar Mail"
 msgstr "Flectar Mail"
 
@@ -5541,6 +5541,16 @@ msgstr ""
 
 #: ui/calendars.slint
 msgid ""
+"The calendars on this account's server, and those other people share with "
+"it. New events go to the default one, and events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+"Kalenderne på denne kontos server og dem, andre deler med den. Nye "
+"begivenheder gemmes i standardkalenderen, og begivenheder, der kun findes i "
+"kalendere, som ikke synkroniseres, bliver på serveren."
+
+#: ui/calendars.slint
+msgid ""
 "The calendars on this account's server. New events go to the default one, "
 "and events only in calendars that don't sync stay on the server."
 msgstr ""
@@ -5800,7 +5810,8 @@ msgstr "Forbind Outlook-kalender"
 msgid "Add CalDAV calendar"
 msgstr "Tilføj CalDAV-kalender"
 
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
+#: ui/components/account-calendars.slint ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Invitations for events you create here are sent from {}."
 msgstr "Invitationer til begivenheder, du opretter her, sendes fra {}."
 
@@ -6012,9 +6023,10 @@ msgstr ""
 "den sidste besked."
 
 #: ui/components/account-mail-preferences.slint
-#: ui/components/gmail-app-password.slint ui/dialogs/settings-dialog.slint
-#: ui/remote-images.slint ui/shared-mailboxes.slint
-#: ui/views/contacts-view.slint ui/views/onboarding-view.slint
+#: ui/components/gmail-app-password.slint ui/components/news-card.slint
+#: ui/dialogs/settings-dialog.slint ui/remote-images.slint
+#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
+#: ui/views/onboarding-view.slint
 msgid "Email address"
 msgstr "E-mailadresse"
 
@@ -7234,6 +7246,10 @@ msgstr ""
 "server under Indstillinger."
 
 #: ui/components/calendar.slint
+msgid "Shared by {}"
+msgstr "Delt af {}"
+
+#: ui/components/calendar.slint
 msgid "Read only"
 msgstr "Skrivebeskyttet"
 
@@ -7767,7 +7783,8 @@ msgstr[1] "{n} billeder, {0}"
 msgid "Save signature"
 msgstr "Gem signatur"
 
-#: ui/components/composer-actions.slint ui/quick-reply.slint
+#: ui/components/composer-actions.slint ui/components/news-card.slint
+#: ui/quick-reply.slint
 msgid "Sending…"
 msgstr "Sender…"
 
@@ -9037,6 +9054,73 @@ msgstr "Smallere"
 #: ui/components/mail-table.slint
 msgid "Hide column"
 msgstr "Skjul kolonne"
+
+#: ui/components/news-card.slint
+msgid "Confirm your address"
+msgstr "Bekræft din adresse"
+
+#: ui/components/news-card.slint
+msgid "See what's new"
+msgstr "Se, hvad der er nyt"
+
+#: ui/components/news-card.slint
+msgid "Choose one of your addresses"
+msgstr "Vælg en af dine adresser"
+
+#: ui/components/news-card.slint
+msgid "Enter an email address such as {}"
+msgstr "Indtast en e-mailadresse, f.eks. {}"
+
+#: ui/components/news-card.slint
+msgid "flectar.com couldn't be reached. Try again in a moment."
+msgstr "flectar.com kunne ikke nås. Prøv igen om et øjeblik."
+
+#: ui/components/news-card.slint
+msgid "Check your inbox"
+msgstr "Tjek din indbakke"
+
+#: ui/components/news-card.slint
+msgid "News in your inbox"
+msgstr "Nyheder i din indbakke"
+
+#: ui/components/news-card.slint
+msgid "A link is on its way to {}. Open it to start getting the news."
+msgstr "Der er et link på vej til {}. Åbn det for at begynde at få nyhederne."
+
+#: ui/components/news-card.slint
+msgid "New features and releases. No account needed."
+msgstr "Nye funktioner og udgivelser. Ingen konto nødvendig."
+
+#: ui/components/news-card.slint
+msgctxt "news by email"
+msgid "Subscribe"
+msgstr "Abonnér"
+
+#: ui/components/news-card.slint
+msgid "Go to inbox"
+msgstr "Gå til indbakken"
+
+#: ui/components/news-card.slint
+msgid "Use another address"
+msgstr "Brug en anden adresse"
+
+#: ui/components/news-card.slint
+msgid "Nothing there yet? Look in the spam folder too."
+msgstr "Er der ikke kommet noget endnu? Se også i spammappen."
+
+#: ui/components/news-card.slint
+msgid "Only this address is sent. Unsubscribe any time."
+msgstr "Kun denne adresse sendes. Du kan afmelde dig når som helst."
+
+#: ui/components/news-card.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "Privacy policy"
+msgstr "Privatlivspolitik"
+
+#: ui/components/news-card.slint
+msgid "It goes to {} once you've opened the link sent there."
+msgstr ""
+"Nyhederne kommer til {}, når du har åbnet linket, der blev sendt dertil."
 
 #: ui/components/notice-toast.slint
 msgid "Open draft"
@@ -13713,10 +13797,6 @@ msgstr ""
 msgid "about version credits contributors license flectar"
 msgstr "om version krediteringer bidragydere licens flectar"
 
-#: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
-msgid "Privacy policy"
-msgstr "Privatlivspolitik"
-
 #: ui/dialogs/settings-dialog.slint
 msgid "Withdraw consent…"
 msgstr "Tilbagekald samtykke…"
@@ -13724,6 +13804,10 @@ msgstr "Tilbagekald samtykke…"
 #: ui/dialogs/settings-dialog.slint
 msgid "updates new version release download check"
 msgstr "opdateringer ny version udgivelse download tjek"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "news newsletter email subscribe unsubscribe"
+msgstr "nyheder nyhedsbrev e-mail abonnér afmeld opsig abonnement"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Search settings"
@@ -15470,10 +15554,6 @@ msgstr "CardDAV-indstillinger"
 #: ui/dialogs/settings-dialog.slint
 msgid "https://contacts.example.com/"
 msgstr "https://contacts.example.com/"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Edit mail account"
-msgstr "Redigér mailkonto"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Connect a mail account"
@@ -19533,6 +19613,9 @@ msgstr "Send fotos, filer og links fra andre apps som en ny besked."
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Gendan"
+
+#~ msgid "Edit mail account"
+#~ msgstr "Redigér mailkonto"
 
 #~ msgid "OAuth app credentials"
 #~ msgstr "OAuth-appoplysninger"

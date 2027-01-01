@@ -9857,6 +9857,21 @@ mod catch_up_tests {
             let went_out = tokio::time::timeout(Duration::from_secs(20), asked(2)).await;
             assert!(went_out.is_ok(), "it waited for the page's room");
             assert_eq!(sync.remote().asked, [["new"], ["modify m-a"]]);
+            // Its answer is in too, or the minute would run out on it.
+            let waiting = async || {
+                let left = sync.ctx.db.read(|conn| {
+                    let left = "SELECT COUNT(*) FROM pending_actions WHERE state != 'done'";
+                    Ok(conn.query_row(left, [], |row| row.get::<_, i64>(0))?)
+                });
+                left.await.unwrap()
+            };
+            let answered = async {
+                while waiting().await > 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            let answered = tokio::time::timeout(Duration::from_secs(20), answered).await;
+            assert!(answered.is_ok(), "the answer didn't come");
             tokio::time::pause();
             tokio::time::advance(Duration::from_secs(61)).await;
             tokio::time::resume();

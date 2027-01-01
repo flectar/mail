@@ -557,6 +557,9 @@ export component LineEdit inherits Rectangle {
     // the text.
     in property <string> input-description;
     in property <InputType> input-type: InputType.text;
+    // Whether it takes words, which phone keyboards begin with a capital
+    // letter and correct. They leave an address as it is typed.
+    in property <bool> takes-words: true;
     in property <bool> enabled: true;
     in property <bool> read-only: false;
     in property <bool> invalid: false;
@@ -680,9 +683,9 @@ export component LineEdit inherits Rectangle {
                 // The macOS backend also keeps Dictation out of a revealed
                 // password. Keep the field's hints when only its mask changes.
                 input-method-hints: {
-                    capitalization: root.input-type == InputType.password
+                    capitalization: root.input-type == InputType.password || !root.takes-words
                         ? CapitalizationMode.none : CapitalizationMode.sentences,
-                    auto-correct: root.input-type != InputType.password,
+                    auto-correct: root.input-type != InputType.password && root.takes-words,
                     auto-complete: root.input-type != InputType.password,
                 };
                 accessible-label: root.input-label != "" ? root.input-label : root.placeholder-text;
