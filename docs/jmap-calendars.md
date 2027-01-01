@@ -261,12 +261,24 @@ shared mailboxes too, with these differences.
 ## Switching from CalDAV
 
 An account that already syncs its calendars over CalDAV from the same site,
-signed in as the same user (a user name that is the account's login name or
-address, without regard to case), keeps doing so, as every event would show
-twice. Its JMAP connection gives way, and `jmap_calendar_offers` keeps the
-offer for **Switch to JMAP** on that CalDAV row in Settings. A CalDAV server
-signed in as someone else, such as a team's account, is other calendars, and
-syncs beside the JMAP ones.
+signed in as the same user, keeps doing so, as every event would show twice.
+The CalDAV connection is the same user when its user name is the account's
+login name or address, or when its principal schedules for one of those
+(`calendar-user-address-set`, RFC 6638 section 2.4.1, which the connection's
+syncs keep in `schedule_addresses`), without regard to case. The second lets
+Nextcloud's own CalDAV, signed in with a user name such as `jdoe`, stand for
+a JMAP server that knows the user as `jane.doe@example.com`. A server that
+doesn't schedule says no addresses, and only the user name counts. Until a
+connection's first sync has asked, the JMAP calendars sync too, and they give
+way at the next pass of mail. Syncs ask again at most once a day, so a changed
+address takes up to a day to count, and a connection edited to sign in to
+another server, as another user or to another principal forgets the addresses
+until its next sync asks. The JMAP connection gives way, and
+`jmap_calendar_offers` keeps the offer for **Switch to JMAP** on that CalDAV
+row in Settings. A CalDAV server signed in as someone else, such as a team's
+account, is other calendars, and syncs beside the JMAP ones. So is one whose
+principal schedules for an address in another domain, even with the same
+user name.
 
 **Switch to JMAP** runs a last CalDAV sync, then makes these changes in one
 transaction.

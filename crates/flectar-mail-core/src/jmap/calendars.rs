@@ -269,25 +269,53 @@ const OWNER: &str = "urn:ietf:params:jmap:principals:owner";
 /// as this app's events name people by email. It sends the scheduling
 /// messages of a change it is asked to (section 5.9.2), which it can only do
 /// for those. A server that names none schedules for no one.
-pub(crate) async fn scheduling(place: &Place<'_>) -> Result<Scheduling> {
-    let mut addresses: Vec<String> = if place.shared {
-        owner_address(place).await?.into_iter().collect()
+///
+/// With it, the state of the participant identities it read them from, when
+/// the server tells it: a change of that state asks again (see
+/// [`repo::caldav::identities_seen`]).
+pub(crate) async fn scheduling(place: &Place<'_>) -> Result<(Scheduling, Option<String>)> {
+    let (mut addresses, state): (Vec<String>, _) = if place.shared {
+        (owner_address(place).await?.into_iter().collect(), None)
     } else {
         let get = json!({
             "accountId": place.remote, "ids": null, "properties": ["calendarAddress"],
         });
-        answered(IDENTITIES, place.call(IDENTITIES, get).await?)?
+        let answer = place.call(IDENTITIES, get).await?;
+        let state = identities_state(&answer);
+        let addresses = answered(IDENTITIES, answer)?
             .iter()
             .filter_map(|identity| identity["calendarAddress"].as_str())
             .filter_map(email_of)
-            .collect()
+            .collect();
+        (addresses, state)
     };
     addresses.sort();
     addresses.dedup();
-    Ok(Scheduling {
-        auto_schedule: !addresses.is_empty(),
-        addresses,
-    })
+    Ok((
+        Scheduling {
+            auto_schedule: !addresses.is_empty(),
+            addresses,
+        },
+        state,
+    ))
+}
+
+/// A ParticipantIdentity/get of none of them, which tells only their
+/// state, for the account `remote` (see [`identities_state`]).
+fn identities_probe(remote: &str) -> (&'static str, Value) {
+    (IDENTITIES, json!({"accountId": remote, "ids": []}))
+}
+
+/// The state of the participant identities that the answer to a
+/// ParticipantIdentity/get tells, if any.
+fn identities_state(answer: &Answer) -> Option<String> {
+    match answer {
+        Answer::Done(response) => response["state"]
+            .as_str()
+            .filter(|state| !state.is_empty())
+            .map(str::to_owned),
+        _ => None,
+    }
 }
 
 /// The address of whoever owns the account of `place`, which is shared with
@@ -582,7 +610,7 @@ struct Present {
     accounts: HashSet<String>,
     /// The CalDAV servers here, which sync the calendars of whomever they are
     /// signed in to as (see [`syncs_the_same`]).
-    over_caldav: Vec<(String, String)>,
+    over_caldav: Vec<(String, String, Vec<String>)>,
 }
 
 impl Present {
@@ -600,9 +628,9 @@ impl Present {
             let address = SessionOwner::of(c, account).address;
             let names = session_name(c, account).into_iter().chain(address);
             let names: Vec<String> = names.filter(|name| !name.is_empty()).collect();
-            self.over_caldav
-                .iter()
-                .any(|(url, user)| same_calendars(kind, url, user, &c.base_url, &names))
+            self.over_caldav.iter().any(|(url, user, scheduled_for)| {
+                same_calendars(kind, url, user, scheduled_for, &c.base_url, &names)
+            })
         };
         c.client
             .session()
@@ -1043,36 +1071,58 @@ pub(crate) fn logins(config: &AccountConfig) -> Vec<String> {
 
 /// Whether the CalDAV `connection` syncs the calendars that the JMAP
 /// server at `base_url` offers the account whose `logins` these are: a
-/// generic one on the server's site that signs in as the account does. One
-/// signing in as someone else, such as a team's account on the same
-/// server, syncs other calendars, and they sync beside it.
+/// generic one on the server's site that signs in as the account does, or
+/// whose principal schedules for one of its addresses (see
+/// [`same_calendars`]). One signing in as someone else, such as a team's
+/// account on the same server, syncs other calendars, and they sync beside
+/// it.
 pub(crate) fn syncs_the_same(
+    conn: &Connection,
     connection: &repo::caldav::ConnectionConfig,
     base_url: &str,
     logins: &[String],
-) -> bool {
-    same_calendars(
+) -> Result<bool> {
+    Ok(same_calendars(
         connection.kind,
         &connection.base_url,
         &connection.username,
+        &scheduled_for(conn, connection.id)?,
         base_url,
         logins,
-    )
+    ))
 }
 
 /// [`syncs_the_same`], for a CalDAV connection of `kind` to `caldav_url`
-/// signing in as `username`.
+/// signing in as `username`, whose principal schedules for
+/// `scheduled_for` (its calendar-user-address-set, RFC 6638 section
+/// 2.4.1). A server that schedules for one of the account's addresses says
+/// the calendars are the account's, whatever name signs in to them, as
+/// Nextcloud does for a user who signs in with a user name other than
+/// their address.
 pub(crate) fn same_calendars(
     kind: CalendarConnectionKind,
     caldav_url: &str,
     username: &str,
+    scheduled_for: &[String],
     base_url: &str,
     logins: &[String],
 ) -> bool {
-    let user = username.trim();
+    let is_login = |name: &str| {
+        let name = name.trim();
+        !name.is_empty() && logins.iter().any(|login| login.eq_ignore_ascii_case(name))
+    };
     kind == CalendarConnectionKind::Generic
         && same_site(caldav_url, base_url)
-        && logins.iter().any(|login| login.eq_ignore_ascii_case(user))
+        && (is_login(username) || scheduled_for.iter().any(|address| is_login(address)))
+}
+
+/// The addresses the principal of the CalDAV connection schedules for, as
+/// its last sync found them: none before its first, or when its server
+/// doesn't schedule.
+pub(crate) fn scheduled_for(conn: &Connection, connection_id: i64) -> Result<Vec<String>> {
+    Ok(repo::caldav::scheduling(conn, connection_id)?
+        .map(|(scheduling, _)| scheduling.addresses)
+        .unwrap_or_default())
 }
 
 /// A shared mailbox, to find its calendars and address books on the CalDAV
@@ -1117,12 +1167,10 @@ fn caldav_syncs(
     base_url: &str,
     signs_in: &SignIn,
 ) -> Result<bool> {
-    let own = repo::caldav::account_connections(conn, account_id)?;
-    if own
-        .iter()
-        .any(|connection| syncs_the_same(connection, base_url, &signs_in.logins))
-    {
-        return Ok(true);
+    for connection in repo::caldav::account_connections(conn, account_id)? {
+        if syncs_the_same(conn, &connection, base_url, &signs_in.logins)? {
+            return Ok(true);
+        }
     }
     let Some(mailbox) = &signs_in.opened else {
         return Ok(false);
@@ -1149,7 +1197,7 @@ pub(crate) fn give_way(
     logins: &[String],
 ) -> Result<bool> {
     match repo::jmap_calendars::of_account(conn, connection.account_id)? {
-        Some(jmap) if syncs_the_same(connection, &jmap.base_url, logins) => {
+        Some(jmap) if syncs_the_same(conn, connection, &jmap.base_url, logins)? => {
             repo::jmap_calendars::give_way(conn, connection.account_id)
         }
         _ => Ok(false),
@@ -3042,12 +3090,24 @@ impl<'a> Source<'a> {
             synced.changed |= self.list_events(&known).await?;
             return Ok(synced);
         };
-        // One request asks for the changes of both.
+        // One request asks for the changes of both. It asks too for the
+        // state of the user's participant identities, a change of which may
+        // change whom the server schedules for. A shared account's server
+        // schedules for its owner (see `scheduling`).
         let mut calls = self.change_calls(&CALENDARS, &calendar_state, 0);
         calls.extend(self.change_calls(&EVENTS, &event_state, 3));
+        if !self.place.shared {
+            calls.push(identities_probe(&self.place.remote));
+        }
         let mut answers = self.place.calls(calls).await?.into_iter();
         let calendars = read_changes(&CALENDARS, &mut answers)?;
         let events = read_changes(&EVENTS, &mut answers)?;
+        if let Some(state) = answers.next().as_ref().and_then(identities_state) {
+            let connection_id = self.connection.id;
+            self.db
+                .write(move |conn| repo::caldav::identities_seen(conn, connection_id, &state))
+                .await?;
+        }
         let (put, widened) = match calendars {
             Some(calendars) if !calendars.more => self.store_calendars(calendars, false).await?,
             // Calendars are few, so any doubt lists them again.
@@ -3904,6 +3964,124 @@ mod tests {
         assert!(
             repo::jmap_calendars::standing_by(&conn, 1, "https://jmap.example.com", "u1").unwrap()
         );
+    }
+
+    #[test]
+    fn a_caldav_server_that_schedules_for_their_address_has_their_calendars() {
+        let jmap = "https://jmap.example.com";
+        let logins = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+        let same = |url: &str, username: &str, scheduled_for: &[&str], logins: &Vec<String>| {
+            let scheduled_for: Vec<String> =
+                scheduled_for.iter().map(|a| (*a).to_owned()).collect();
+            same_calendars(
+                CalendarConnectionKind::Generic,
+                url,
+                username,
+                &scheduled_for,
+                jmap,
+                logins,
+            )
+        };
+        let jane = logins(&["jane.doe@example.com"]);
+        let caldav = "https://cloud.example.com/remote.php/dav/";
+        // A user name that is neither the login nor the address, when the
+        // server schedules for the address.
+        assert!(same(caldav, "jdoe", &["jane.doe@example.com"], &jane));
+        assert!(same(caldav, "jdoe", &["Jane.Doe@Example.com "], &jane));
+        // Without addresses, as before the connection's first sync or from
+        // a server that doesn't schedule, only the login tells.
+        assert!(!same(caldav, "jdoe", &[], &jane));
+        assert!(same(caldav, "jane.doe@example.com", &[], &jane));
+        // Someone with the same name in another domain is someone else.
+        let alice = logins(&["alice@example.org"]);
+        assert!(!same(caldav, "alice", &["alice@example.net"], &alice));
+        // As is a matching address on another site.
+        let elsewhere = "https://cloud.example.net/remote.php/dav/";
+        assert!(!same(elsewhere, "jdoe", &["jane.doe@example.com"], &jane));
+        // Only the whole address matches.
+        for address in [
+            "jane.doe@example.com.example",
+            "xjane.doe@example.com",
+            "jane.doe@example",
+            "mailto:jane.doe@example.com",
+        ] {
+            assert!(!same(caldav, "jdoe", &[address], &jane), "{address}");
+        }
+        // Nothing empty matches, even an empty login.
+        let with_empty = logins(&["", "jane.doe@example.com"]);
+        assert!(!same(caldav, " ", &[], &with_empty));
+        assert!(!same(caldav, "jdoe", &["", " "], &with_empty));
+        // A shared mailbox has the logins of the account that opens it
+        // too, so the opener's principal has its calendars, as the opener's
+        // login does.
+        let shared = logins(&["sales@example.com", "jane.doe@example.com"]);
+        assert!(same(caldav, "jdoe", &["jane.doe@example.com"], &shared));
+        assert!(!same(caldav, "jdoe", &["someone@example.com"], &shared));
+    }
+
+    #[test]
+    fn the_calendars_give_way_once_the_caldav_server_says_whose_they_are() {
+        let conn = crate::db::testutil::calendar_conn();
+        repo::jmap_calendars::offer(&conn, 1, "https://jmap.example.com", "u1").unwrap();
+        let logins = vec!["jane.doe@example.com".to_owned()];
+        let mut connection = repo::caldav::ConnectionConfig {
+            id: 0,
+            account_id: 1,
+            kind: CalendarConnectionKind::Generic,
+            base_url: "https://cloud.example.com/remote.php/dav/".to_owned(),
+            username: "jdoe".to_owned(),
+            principal_url: None,
+            home_set_url: None,
+            enabled: true,
+            last_error: None,
+        };
+        connection.id = repo::caldav::insert_connection(&conn, &connection).unwrap();
+        // Its first sync hasn't told yet whom the principal schedules for.
+        assert!(!give_way(&conn, &connection, &logins).unwrap());
+        let scheduling = crate::caldav::discovery::Scheduling {
+            auto_schedule: true,
+            addresses: vec!["jane.doe@example.com".to_owned()],
+        };
+        assert!(repo::caldav::set_scheduling(&conn, &connection, &scheduling, None, 1).unwrap());
+        assert!(give_way(&conn, &connection, &logins).unwrap());
+        assert!(
+            repo::jmap_calendars::standing_by(&conn, 1, "https://jmap.example.com", "u1").unwrap()
+        );
+        // Saved again as it was, the connection keeps what its server said.
+        repo::caldav::update_connection(&conn, &connection).unwrap();
+        assert!(syncs_the_same(&conn, &connection, "https://jmap.example.com", &logins).unwrap());
+        // Signing in as someone else, such as a team, it is someone else
+        // until its server says whom it schedules for.
+        let team = repo::caldav::ConnectionConfig {
+            username: "office".to_owned(),
+            ..connection.clone()
+        };
+        repo::caldav::update_connection(&conn, &team).unwrap();
+        assert!(repo::caldav::scheduling(&conn, team.id).unwrap().is_none());
+        assert!(!syncs_the_same(&conn, &team, "https://jmap.example.com", &logins).unwrap());
+        // A sync that asked as it was, before the edit, doesn't bring the
+        // old principal's addresses back.
+        assert!(!repo::caldav::set_scheduling(&conn, &connection, &scheduling, None, 2).unwrap());
+        assert!(repo::caldav::scheduling(&conn, team.id).unwrap().is_none());
+        assert!(!syncs_the_same(&conn, &team, "https://jmap.example.com", &logins).unwrap());
+        // As on another principal or server.
+        for moved in [
+            repo::caldav::ConnectionConfig {
+                principal_url: Some("https://cloud.example.com/principals/office/".to_owned()),
+                ..connection.clone()
+            },
+            repo::caldav::ConnectionConfig {
+                base_url: "https://cloud2.example.com/remote.php/dav/".to_owned(),
+                ..connection.clone()
+            },
+        ] {
+            repo::caldav::update_connection(&conn, &connection).unwrap();
+            assert!(
+                repo::caldav::set_scheduling(&conn, &connection, &scheduling, None, 1).unwrap()
+            );
+            repo::caldav::update_connection(&conn, &moved).unwrap();
+            assert!(repo::caldav::scheduling(&conn, moved.id).unwrap().is_none());
+        }
     }
 
     #[test]
