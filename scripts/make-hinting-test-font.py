@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Build resources/test-fonts/Hinting.ttf, a font that is hinted like those of Windows.
 
-Its one glyph is a horizontal stroke, 60 of 1000 units thick, mapped to "-".
-The glyph's program asks whether edges are smoothed from top to bottom. If they
+Its hyphen is a horizontal stroke, 60 of 1000 units thick. The glyph's program asks whether edges are smoothed from top to bottom. If they
 aren't, it makes the stroke two pixels thick, as Calibri does from 20 pixels
 up. The `gasp` table asks for that smoothing above 19 pixels, as Segoe UI's.
+
+Its bar is an upright stroke that opts out of the older ClearType's rules, as
+the letters of SimSun do. Its program rounds the stroke's place and then moves it
+half a pixel to the right.
 
 Generated with FontTools 4.69.1. Run from the repository root:
 
@@ -40,6 +43,23 @@ MDAP[1]
 IUP[0]
 """
 
+BAR = """
+PUSHB[] 4 3
+INSTCTRL[]
+SVTCA[1]
+PUSHB[] 0
+MDAP[1]
+PUSHB[] 1
+ALIGNRP[]
+PUSHB[] 2
+MDRP[00000]
+PUSHB[] 3
+MDRP[00000]
+PUSHB[] 0 1 2 3 32 4
+SLOOP[]
+SHPIX[]
+"""
+
 
 def box(x0, y0, x1, y1, program=None):
     pen = TTGlyphPen(None)
@@ -57,10 +77,15 @@ def box(x0, y0, x1, y1, program=None):
 
 def main():
     font = FontBuilder(1000)
-    font.setupGlyphOrder([".notdef", "hyphen"])
-    font.setupCharacterMap({0x2D: "hyphen"})
-    font.setupGlyf({".notdef": box(100, 0, 500, 700), "hyphen": box(100, 0, 500, 60, STROKE)})
-    font.setupHorizontalMetrics({name: (600, 100) for name in [".notdef", "hyphen"]})
+    font.setupGlyphOrder([".notdef", "hyphen", "bar"])
+    font.setupCharacterMap({0x2D: "hyphen", 0x7C: "bar"})
+    glyphs = {
+        ".notdef": box(100, 0, 500, 700),
+        "hyphen": box(100, 0, 500, 60, STROKE),
+        "bar": box(115, 0, 175, 700, BAR),
+    }
+    font.setupGlyf(glyphs)
+    font.setupHorizontalMetrics({name: (600, glyphs[name].xMin) for name in glyphs})
     font.setupHorizontalHeader(ascent=800, descent=-200)
     font.setupNameTable({"familyName": "Flectar Hinting Test", "styleName": "Regular"})
     font.setupOS2(sTypoAscender=800, sTypoDescender=-200, usWinAscent=800, usWinDescent=200)

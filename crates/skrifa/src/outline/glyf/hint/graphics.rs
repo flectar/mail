@@ -151,10 +151,12 @@ impl GraphicsState<'_> {
         let scale = self.scale;
         let ppem = self.ppem;
         let mode = self.target;
+        let native_cleartype = self.native_cleartype;
         self.retained = RetainedGraphicsState {
             scale,
             ppem,
             target: mode,
+            native_cleartype,
             ..Default::default()
         }
     }
@@ -262,6 +264,9 @@ pub struct RetainedGraphicsState {
     pub is_rotated: bool,
     /// True if a non-uniform scale is being applied.
     pub is_stretched: bool,
+    /// True if fonts that opt out of backward compatibility keep fractional
+    /// horizontal positions, as on Windows.
+    pub native_cleartype: bool,
 }
 
 impl RetainedGraphicsState {
@@ -297,6 +302,7 @@ impl Default for RetainedGraphicsState {
             ppem: 0,
             is_rotated: false,
             is_stretched: false,
+            native_cleartype: false,
         }
     }
 }

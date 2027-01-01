@@ -39,6 +39,7 @@ impl HintInstance {
         scale: i32,
         ppem: i32,
         target: Target,
+        native_cleartype: bool,
         coords: &[F2Dot14],
     ) -> Result<(), HintError> {
         self.setup(outlines, scale, coords);
@@ -53,7 +54,8 @@ impl HintInstance {
         let glyph = Zone::default();
         let mut stack_buf = vec![0; self.max_stack];
         let value_stack = ValueStack::new(&mut stack_buf, false);
-        let graphics = RetainedGraphicsState::new(scale, ppem, target);
+        let mut graphics = RetainedGraphicsState::new(scale, ppem, target);
+        graphics.native_cleartype = native_cleartype;
         let mut engine = Engine::new(
             outlines,
             ProgramState::new(outlines.fpgm, outlines.prep, &[], Program::Font),
@@ -261,7 +263,7 @@ mod tests {
         // ppem * 64 / upem
         let scale = 67109;
         instance
-            .reconfigure(&outlines, scale, ppem, Default::default(), &coords)
+            .reconfigure(&outlines, scale, ppem, Default::default(), false, &coords)
             .unwrap();
         let expected = [
             778, 10, 731, 0, 731, 10, 549, 10, 0, 0, 0, -10, 0, -10, -256, -10, 0, 0, 0, 0, 0, 0,

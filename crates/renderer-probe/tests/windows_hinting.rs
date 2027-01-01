@@ -34,16 +34,20 @@ fn outline(letter: char, size: f32, windows: bool) -> String {
     pen.to_string()
 }
 
-/// The lowest and the highest row an outline reaches.
-fn rows(outline: &str) -> (f32, f32) {
+/// From where to where an outline reaches, from left to right or from the bottom up.
+fn extent(outline: &str, axis: usize) -> (f32, f32) {
     let numbers: Vec<f32> = outline
         .split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
         .filter_map(|number| number.parse().ok())
         .collect();
-    let rows = numbers.chunks_exact(2).map(|point| point[1]);
-    rows.fold((f32::MAX, f32::MIN), |(low, high), y| {
-        (low.min(y), high.max(y))
+    let places = numbers.chunks_exact(2).map(|point| point[axis]);
+    places.fold((f32::MAX, f32::MIN), |(low, high), place| {
+        (low.min(place), high.max(place))
     })
+}
+
+fn rows(outline: &str) -> (f32, f32) {
+    extent(outline, 1)
 }
 
 #[test]
@@ -52,7 +56,20 @@ fn a_stroke_keeps_its_thickness_where_the_font_asks_for_smoothing() {
     assert_eq!(rows(&outline('-', 16.0, true)), (0.0, 2.0));
     for size in [20.0, 22.0, 24.0_f32] {
         let (low, high) = rows(&outline('-', size, true));
-        assert!(low == 0.0 && (high - size * 0.06).abs() < 0.05, "{size}: {high}");
+        assert!(
+            low == 0.0 && (high - size * 0.06).abs() < 0.05,
+            "{size}: {high}"
+        );
         assert_eq!(rows(&outline('-', size, false)), (0.0, 2.0));
+    }
+}
+
+#[test]
+fn a_font_that_opts_out_moves_its_strokes_sideways_by_parts_of_a_pixel() {
+    // The stroke starts at 2.3 pixels, and its program moves it by half a pixel.
+    for (windows, left) in [(true, 2.8), (false, 2.3_f32)] {
+        let (low, high) = extent(&outline('|', 20.0, windows), 0);
+        assert!((low - left).abs() < 0.05, "{windows}: {low}");
+        assert!((high - low - 1.2).abs() < 0.05, "{windows}: {high}");
     }
 }

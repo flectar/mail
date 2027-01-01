@@ -23,8 +23,15 @@ impl Engine<'_> {
     /// See <https://learn.microsoft.com/en-us/typography/opentype/spec/tt_instructions#round-value>
     /// and <https://gitlab.freedesktop.org/freetype/freetype/-/blob/57617782464411201ce7bbc93b086c1b4d7d84a5/src/truetype/ttinterp.c#L3143>
     pub(super) fn op_round(&mut self) -> OpResult {
+        // ClearType rounds to its own finer horizontal grid, which the
+        // interpreter approximates by not rounding at all.
+        let native_cleartype_x = self.native_cleartype_x();
         let n1 = self.value_stack.pop_f26dot6()?;
-        let n2 = self.graphics.round(n1);
+        let n2 = if native_cleartype_x {
+            n1
+        } else {
+            self.graphics.round(n1)
+        };
         self.value_stack.push(n2.to_bits())
     }
 }

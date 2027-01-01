@@ -333,7 +333,8 @@ impl HintingInstance {
 
     /// As [`reconfigure`](Self::reconfigure), and says whether a TrueType font
     /// is hinted as on Windows, where its `gasp` table chooses the symmetric
-    /// rendering and not the options.
+    /// rendering and not the options, and where it may opt out of backward
+    /// compatibility.
     #[doc(hidden)]
     pub fn reconfigure_for<'a>(
         &mut self,
@@ -374,7 +375,14 @@ impl HintingInstance {
                     } else {
                         self.target
                     };
-                    hint_instance.reconfigure(glyf, scale, rounded_ppem, target, &self.coords)?;
+                    hint_instance.reconfigure(
+                        glyf,
+                        scale,
+                        rounded_ppem,
+                        target,
+                        windows,
+                        &self.coords,
+                    )?;
                     self.kind = HinterKind::Glyf(hint_instance);
                 }
                 OutlineCollectionKind::Cff(cff) => {
@@ -561,12 +569,7 @@ impl Target {
     ///
     /// See <https://learn.microsoft.com/en-us/typography/opentype/spec/gasp>.
     fn on_windows(self, glyf: &super::glyf::Outlines, ppem: i32) -> Self {
-        let Self::Smooth {
-            mode,
-            preserve_linear_metrics,
-            ..
-        } = self
-        else {
+        let Self::Smooth { mode, .. } = self else {
             return self;
         };
         let range = glyf.font.gasp().ok().filter(|gasp| gasp.version() >= 1);
@@ -585,7 +588,9 @@ impl Target {
         Self::Smooth {
             mode,
             symmetric_rendering,
-            preserve_linear_metrics,
+            // Only a font that opts out moves points horizontally. Its
+            // program may count on that when it places them vertically.
+            preserve_linear_metrics: false,
         }
     }
 

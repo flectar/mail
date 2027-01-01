@@ -27,7 +27,7 @@ use super::{
     error::{HintError, HintErrorKind},
     graphics::{GraphicsState, RetainedGraphicsState},
     math,
-    program::ProgramState,
+    program::{Program, ProgramState},
     storage::Storage,
     value_stack::ValueStack,
     zone::Zone,
@@ -86,6 +86,22 @@ impl<'a> Engine<'a> {
             axis_count,
             coords,
         }
+    }
+
+    /// Returns true while a glyph program moves points along the horizontal
+    /// axis of native ClearType.
+    ///
+    /// ClearType has sixteen horizontal positions per pixel, and the
+    /// interpreter has one. The interpreter approximates the finer grid by
+    /// leaving the affected distances unrounded.
+    #[inline]
+    fn native_cleartype_x(&self) -> bool {
+        self.graphics.native_cleartype
+            && self.program.initial == Program::Glyph
+            && self.graphics.target.is_smooth()
+            && !self.graphics.backward_compatibility
+            && self.graphics.proj_vector.y == 0
+            && self.graphics.freedom_vector.y == 0
     }
 
     pub fn backward_compatibility(&self) -> bool {

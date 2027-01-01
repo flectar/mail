@@ -24,6 +24,21 @@ describes. A font without the newer version of the table gets the smoothing
 above 20 pixels, as DirectWrite does it. skrifa 0.50 has the same rule in its
 new `ScalerFont`, which neither renderer uses yet.
 
+## Spikes on SimSun's M and w
+
+Since ClearType, fonts run in a mode that ignores what their programs move
+sideways. SimSun, Constantia and Corbel opt out of it. Both renderers ask for
+the mode regardless, and skrifa then ignores the opt-out. The programs of
+SimSun's M and w first move points sideways and then place others on the lines
+between them. With the first step left out, the point in the middle of the M
+ends far below the line and the w gets a spike on top.
+
+`0002-fonts-that-opt-out-of-backward-compatibility.patch` lets such fonts move
+points sideways on Windows. Without it they would land on whole pixels, while
+ClearType has sixteen places in each. The patch takes over how skrifa 0.50's
+`ScalerFont` leaves these distances unrounded. Fonts that don't opt out stay as
+they are, and letters keep the distances the layout gives them.
+
 ## Verification and removal
 
 ```sh
