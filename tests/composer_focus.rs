@@ -716,8 +716,10 @@ fn the_buttons_of_the_quoted_text_come_into_view() {
     let composer = writing.ui.global::<ComposerUi>();
     composer.set_quote("reply".into());
     composer.set_quote_height(2000.0);
-    let bottom = writing.find("Send").map_to_window(Default::default()).y
-        - writing.find(TEXT).map_to_window(Default::default()).y;
+    // The text begins 14 px below the top of its view.
+    let text = writing.find(TEXT);
+    let view = text.map_to_window(text.geometry().origin).y - 14.0;
+    let bottom = writing.find("Send").map_to_window(Default::default()).y - view;
     let mut long = 0.0;
     for open in [false, true] {
         composer.set_quote_expanded(open);
