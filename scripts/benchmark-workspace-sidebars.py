@@ -92,7 +92,7 @@ def main():
         controls.write_text(source)
         calendar = directory / "ui/components/calendar.slint"
         source = calendar.read_text()
-        declaration = "for calendar in root.sources: Rectangle {"
+        declaration = "for calendar[index] in root.sources: Rectangle {"
         assert declaration in source
         calendar.write_text(source.replace(declaration, declaration + f'\n init => {{ debug("{MARKER}"); }}'))
 
