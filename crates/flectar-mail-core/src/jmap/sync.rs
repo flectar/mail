@@ -22,8 +22,9 @@ use crate::queue::{batch::in_parts, note_each};
 use crate::sync::body_failures::{self, BodyFailure};
 use crate::sync::engine::{
     BodyFetch, FolderChecks, PauseEnd, PriorityFetchCmd, SERVER_SEARCH_PAGES, ServerHits, SyncCmd,
-    SyncCtx, caught_up, check_interval, current_settings, note_limit, set_state, set_state_error,
-    showing_checks, tell_caught_up, wait_for_turn, wait_out_pause,
+    SyncCtx, begin_pass, caught_up, check_interval, current_settings, note_limit, set_state,
+    set_state_error, showing_checks, store_end, stored_sync_interval, tell_caught_up, tell_state,
+    wait_for_turn, wait_out_pause,
 };
 use crate::sync::pacing;
 use crate::waiting::large_step;
@@ -281,7 +282,21 @@ async fn actor(
         // Before the settings are read, so a change that comes later needs
         // another sync for agents.
         let started = now_ms();
-        config.settings = current_settings(&ctx, config.id, &mut settings).await;
+        let account_id = config.id;
+        let (stored, start) = match &session {
+            Some(_) => {
+                begin_pass(&ctx, account_id, &mut settings, move |conn| {
+                    Start::read(conn, account_id)
+                })
+                .await
+            }
+            // An account that isn't connected shows that until it is.
+            None => (
+                current_settings(&ctx, account_id, &mut settings).await,
+                None,
+            ),
+        };
+        config.settings = stored;
         if !pacing::push(&config.settings) {
             listener = None;
         } else if listener.is_none() {
@@ -313,6 +328,7 @@ async fn actor(
             &ctx,
             &config,
             reused,
+            start,
             &mut kept,
             &mut send_rx,
             &folder_checks,
@@ -322,16 +338,20 @@ async fn actor(
         .await;
         // The next check as the account's settings say, varied a little so
         // accounts don't check together; none when it checks only when asked.
-        let interval = check_interval(&ctx.db, &config.settings).await;
+        let at_rest = outcome.as_ref().ok().and_then(|(_, end)| end.at_rest);
+        let interval = match at_rest {
+            Some(app) => pacing::check_interval(&config.settings, app),
+            None => check_interval(&ctx.db, &config.settings).await,
+        };
         let refused = matches!(outcome, Err(CoreError::Auth(_) | CoreError::NeedsReauth));
         let (connected, delay) = match outcome {
-            Ok((connected, actions_remaining)) => {
+            Ok((connected, end)) => {
                 retry.reset();
                 ctx.pace.account(config.id).reached();
                 if let Ok(owner) = crate::sync::engine::token_owner(&ctx.db, &config).await {
                     ctx.push_hubs.reached(owner);
                 }
-                if actions_remaining {
+                if end.more {
                     // The rest of a long queue goes on in passes of its own
                     // at once. Without push, nothing else would start them
                     // before the next check.
@@ -340,7 +360,9 @@ async fn actor(
                     session = Some(connected);
                     continue;
                 }
-                set_state(&ctx, config.id, "idle").await;
+                if at_rest.is_none() {
+                    set_state(&ctx, config.id, "idle").await;
+                }
                 ctx.bus.emit(CoreEvent::NetworkState { online: true });
                 finish_waiters(&mut waiters, Ok(()));
                 let signed_in = MailSession::Jmap(connected.clone());
@@ -556,19 +578,61 @@ impl Default for Kept {
     }
 }
 
-/// One pass over `reused`, or a new connection without one. Returns the
-/// connection and whether another pass goes on at once.
+/// What a pass needs from the store before it asks the server anything.
+struct Start {
+    /// The Email state that new mail is asked for from, once the account's
+    /// mail is here, unless a change of the user waits to go out, and the
+    /// headers its rules test.
+    since: Option<(String, Vec<String>)>,
+}
+
+impl Start {
+    fn read(conn: &rusqlite::Connection, account_id: i64) -> Result<Self> {
+        let state = conn
+            .query_row(
+                "SELECT email_state FROM jmap_sync_state
+                 WHERE account_id = ?1 AND full_sync_state IS NULL
+                   AND mailbox_state IS NOT NULL",
+                [account_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        let since = match state {
+            Some(state) if !repo::actions::has_due(conn, account_id, now_ms())? => {
+                Some((state, crate::rules::header_names(conn, account_id)?))
+            }
+            _ => None,
+        };
+        Ok(Self { since })
+    }
+}
+
+/// How a pass ended.
+#[derive(Default)]
+struct PassEnd {
+    /// Another pass goes on at once.
+    more: bool,
+    /// The app's interval between checks, of a pass that already brought the
+    /// account to rest.
+    at_rest: Option<std::time::Duration>,
+}
+
+/// One pass over `reused`, or a new connection without one. `start` is what
+/// was read for the first, as the account's check began. Returns the
+/// connection and how the pass ended.
 #[allow(clippy::too_many_arguments)]
 async fn sync_pass(
     ctx: &SyncCtx,
     config: &AccountConfig,
     reused: Option<Arc<ConnectedClient>>,
+    start: Option<Start>,
     kept: &mut Kept,
     send_rx: &mut mpsc::Receiver<()>,
     folder_checks: &FolderChecks,
     live_since: i64,
     started: i64,
-) -> Result<(Arc<ConnectedClient>, bool)> {
+) -> Result<(Arc<ConnectedClient>, PassEnd)> {
     let connects = reused.is_none();
     let connected = match reused {
         Some(connected) => connected,
@@ -585,13 +649,27 @@ async fn sync_pass(
     // asked for before anything that it doesn't need.
     let settings_first = std::mem::take(&mut kept.settings_first);
     kept.all_downloaded = false;
-    let since = state_to_go_on_from(ctx, config.id).await?;
+    // A new connection may have found another account.
+    let start = start.filter(|_| !connects);
+    let begun = start.is_some();
+    let account_id = config.id;
+    let Start { since } = match start {
+        Some(start) => start,
+        None => {
+            let read = move |conn: &mut rusqlite::Connection| Start::read(conn, account_id);
+            ctx.db.read(read).await?
+        }
+    };
     let mail_first = since.is_some() && !settings_first;
     if !mail_first {
         read_settings(ctx, config, &connected, kept, connects).await;
     }
+    // The account is at rest once what is read after its mail is here.
+    let settings_follow = mail_first && settings_due(kept, connects);
     let mail = async {
-        set_state(ctx, config.id, "syncing").await;
+        if !begun {
+            set_state(ctx, config.id, "syncing").await;
+        }
         // Before any send, which would make the mailboxes for drafts and
         // sent mail if they weren't known yet.
         let news = match since {
@@ -601,21 +679,20 @@ async fn sync_pass(
             None => None,
         };
         let news = match news {
-            Some(((state, _), news))
-                if nothing_new(
+            Some((mailboxes, news)) => {
+                let quiet = nothing_new(
                     ctx,
                     config,
                     &connected,
                     kept,
                     folder_checks,
-                    (&state, &news),
+                    (&mailboxes.0, &news),
                     started,
-                )
-                .await? =>
-            {
-                return Ok(false);
-            }
-            Some((mailboxes, news)) => {
+                    !settings_follow,
+                );
+                if let Some(end) = quiet.await? {
+                    return Ok(end);
+                }
                 let mailboxes = every_mailbox(&connected, mailboxes).await?;
                 let folders = store_mailboxes(ctx, config.id, &connected, mailboxes).await?;
                 kept.folders = Some(folders);
@@ -659,7 +736,10 @@ async fn sync_pass(
             super::calendars::offer(ctx, config.id, &connected, known)
                 .await
                 .then(std::time::Instant::now);
-        Ok::<_, CoreError>(actions_remaining)
+        Ok::<_, CoreError>(PassEnd {
+            more: actions_remaining,
+            at_rest: None,
+        })
     }
     .await;
     // A server that can't be reached, asked to wait or refused the sign-in
@@ -678,6 +758,16 @@ async fn sync_pass(
         read_settings(ctx, config, &connected, kept, connects).await;
     }
     Ok((connected, mail?))
+}
+
+fn identities_due(kept: &Kept) -> bool {
+    kept.identities_synced_at
+        .is_none_or(|at| at.elapsed() >= IDENTITY_REFRESH_INTERVAL)
+}
+
+/// Whether [`read_settings`] has something to do.
+fn settings_due(kept: &Kept, connects: bool) -> bool {
+    connects || identities_due(kept)
 }
 
 /// Reads what an account has besides its mail: once `connects` made a new
@@ -701,10 +791,7 @@ async fn read_settings(
             },
         )));
     }
-    if kept
-        .identities_synced_at
-        .is_some_and(|at| at.elapsed() < IDENTITY_REFRESH_INTERVAL)
-    {
+    if !identities_due(kept) {
         return;
     }
     // A shared mailbox the user can't send from has none, and its server
@@ -737,9 +824,11 @@ async fn read_settings(
 
 /// Whether the server's answer, its Mailbox state and `news`, brings nothing
 /// new and nothing waits here either. One step in the database tells, and
-/// notes that the account is caught up. Otherwise the pass goes on as if this
-/// hadn't looked. The calendar connection is looked after by a whole pass from
-/// time to time, as nothing here tells whether it has to be.
+/// notes that the account is caught up, and with `rests` that it is at rest.
+/// Otherwise the pass goes on as if this hadn't looked. The calendar connection
+/// is looked after by a whole pass from time to time, as nothing here tells
+/// whether it has to be.
+#[allow(clippy::too_many_arguments)]
 async fn nothing_new(
     ctx: &SyncCtx,
     config: &AccountConfig,
@@ -748,7 +837,8 @@ async fn nothing_new(
     folder_checks: &FolderChecks,
     (mailbox_state, news): (&str, &News),
     started: i64,
-) -> Result<bool> {
+    rests: bool,
+) -> Result<Option<PassEnd>> {
     use repo::messages::{jmap_attachment_listing_queue, jmap_body_download_queue};
 
     let account_id = config.id;
@@ -766,17 +856,18 @@ async fn nothing_new(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .is_empty();
     if !empty || !calendars_kept || !checks_none || ctx.jmap_sends.left_some() {
-        return Ok(false);
+        return Ok(None);
     }
     // They are kept again by the next pass that stores mailboxes.
     let Some(folders) = kept.folders.take() else {
-        return Ok(false);
+        return Ok(None);
     };
     let (mailbox_state, email_state) = (mailbox_state.to_owned(), news.state.clone());
     let unsynced = config.settings.unsynced_folders.clone();
     let since = config.settings.mail_history.cutoff_ms_at(now_ms());
     let downloads =
         config.settings.download != DownloadPolicy::Headers && !ctx.metered.downloads_wait();
+    let (pace, baseline) = (ctx.pace.clone(), ctx.sync_baseline.clone());
     let quiet = ctx
         .db
         .write_telling(move |conn| {
@@ -810,47 +901,32 @@ async fn nothing_new(
             let all_downloaded = (!downloads
                 || jmap_body_download_queue(&tx, account_id, since, 1, &skip)?.is_empty())
                 && jmap_attachment_listing_queue(&tx, account_id, 1, &skip)?.is_empty();
+            let at_rest = rests.then(|| stored_sync_interval(&tx)).transpose()?;
             tx.commit()?;
-            Ok((Some((folders, all_downloaded)), false))
+            let (mut shown, mut tells) = (false, false);
+            if rests {
+                // First, so that no agent reads the state with the sync of
+                // before.
+                baseline.completed(account_id, started);
+                let stored = store_end(conn, &pace, account_id, "idle", None, None)?;
+                (shown, tells) = (stored.changed, stored.tells);
+            }
+            Ok((Some((folders, all_downloaded, at_rest, shown)), tells))
         })
         .await?;
-    let Some((folders, all_downloaded)) = quiet else {
-        return Ok(false);
+    let Some((folders, all_downloaded, at_rest, shown)) = quiet else {
+        return Ok(None);
     };
     kept.folders = Some(folders);
     kept.all_downloaded = all_downloaded;
     tell_caught_up(ctx, account_id, started);
-    Ok(true)
-}
-
-/// The Email state that new mail is asked for from, once the account's mail
-/// is here, unless a change of the user waits to go out, and the headers its
-/// rules test.
-async fn state_to_go_on_from(
-    ctx: &SyncCtx,
-    account_id: i64,
-) -> Result<Option<(String, Vec<String>)>> {
-    ctx.db
-        .read(move |conn| {
-            let state = conn
-                .query_row(
-                    "SELECT email_state FROM jmap_sync_state
-                     WHERE account_id = ?1 AND full_sync_state IS NULL
-                       AND mailbox_state IS NOT NULL",
-                    [account_id],
-                    |row| row.get::<_, Option<String>>(0),
-                )
-                .optional()?
-                .flatten();
-            let Some(state) = state else {
-                return Ok(None);
-            };
-            if repo::actions::has_due(conn, account_id, now_ms())? {
-                return Ok(None);
-            }
-            Ok(Some((state, crate::rules::header_names(conn, account_id)?)))
-        })
-        .await
+    if shown {
+        tell_state(ctx, account_id, "idle", None, None);
+    }
+    Ok(Some(PassEnd {
+        more: false,
+        at_rest,
+    }))
 }
 
 /// The first changes to the account's mail since a pass before, with the

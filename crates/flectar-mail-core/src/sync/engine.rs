@@ -1215,7 +1215,7 @@ pub(crate) async fn configured_sync_interval(db: &Db) -> std::time::Duration {
         .unwrap_or_else(|_| sync_interval(5))
 }
 
-fn stored_sync_interval(conn: &Connection) -> Result<std::time::Duration> {
+pub(crate) fn stored_sync_interval(conn: &Connection) -> Result<std::time::Duration> {
     Ok(sync_interval(
         repo::settings::get(conn)?.sync_interval_minutes,
     ))
@@ -2208,7 +2208,11 @@ async fn run_actor(
                 (settings, Err(error))
             }
             Ok(None) => {
-                let (settings, start) = begin_cycle(&ctx, account_id, &mut settings_rx).await;
+                let (settings, start) =
+                    begin_pass(&ctx, account_id, &mut settings_rx, move |conn| {
+                        CycleStart::read(conn, account_id)
+                    })
+                    .await;
                 listing.subscribed_only(settings.subscribed_folders_only);
                 let foreground_only = !sync_waiters.is_empty();
                 // Folders opened since the last cycle; a foreground pass leaves
@@ -2906,16 +2910,16 @@ async fn set_state_inner(
     }
 }
 
-struct StoredState {
-    changed: bool,
+pub(crate) struct StoredState {
+    pub changed: bool,
     /// Whether it changed for those who follow the writes too.
-    tells: bool,
+    pub tells: bool,
 }
 
 /// Stores `state`, which ends the account's check. That comes first: a check
 /// whose time to show came just now is stored after this, and must see that it
 /// is over.
-fn store_end(
+pub(crate) fn store_end(
     conn: &Connection,
     pace: &pacing::Pace,
     account_id: i64,
@@ -3043,7 +3047,7 @@ fn store_state(
     })
 }
 
-fn tell_state(
+pub(crate) fn tell_state(
     ctx: &SyncCtx,
     account_id: i64,
     state: &str,
@@ -3071,13 +3075,14 @@ fn tell_syncing(ctx: &SyncCtx, account_id: i64, ran: std::time::Duration) {
 }
 
 /// Notes that a check begins, and reads the account's settings and what its
-/// cycle starts from, all in one job: each job wakes the store's thread and
-/// this one. Without what it starts from, the cycle reads it itself.
-async fn begin_cycle(
+/// pass starts from with `read`, all in one job: each job wakes the store's
+/// thread and this one. Without what it starts from, the pass reads it itself.
+pub(crate) async fn begin_pass<T: Send + 'static>(
     ctx: &SyncCtx,
     account_id: i64,
     sent: &mut watch::Receiver<AccountSettings>,
-) -> (AccountSettings, Option<CycleStart>) {
+    read: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
+) -> (AccountSettings, Option<T>) {
     // Seen before the read, so that a later change wakes the worker again.
     let sent = sent.borrow_and_update().clone();
     let account = ctx.pace.account(account_id);
@@ -3087,7 +3092,7 @@ async fn begin_cycle(
         .write_telling(move |conn| {
             let (shows, tells) = begin_check(conn, &account, account_id, began)?;
             let config = repo::accounts::get_config(conn, account_id);
-            let start = CycleStart::read(conn, account_id);
+            let start = read(conn);
             Ok(((shows, config, start.ok()), tells))
         })
         .await;

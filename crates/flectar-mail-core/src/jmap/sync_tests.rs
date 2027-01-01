@@ -127,6 +127,8 @@ async fn snoozed_thread(ctx: &SyncCtx) -> (Option<i64>, Option<i64>) {
 /// A JMAP server answering from fixed data. Every connection is served on its
 /// own task, and every method call is recorded.
 struct MockJmap {
+    /// Keeps back the answer to a request, until a test lets it go.
+    pause: Option<Arc<Pause>>,
     mailboxes: Vec<Value>,
     /// Those that Mailbox/set made since the start.
     made_mailboxes: Arc<std::sync::Mutex<Vec<Value>>>,
@@ -395,10 +397,56 @@ impl Default for MockJmap {
             own_uploads_only: false,
             withheld: Arc::default(),
             session_withholds: false,
+            pause: None,
             data_down: Arc::default(),
             session_state: Arc::new(std::sync::Mutex::new("session-0")),
             owner: None,
         }
+    }
+}
+
+/// Stops the answer to the next request with a method, once.
+struct Pause {
+    method: &'static str,
+    armed: AtomicBool,
+    asked: tokio::sync::Notify,
+    answers: tokio::sync::Notify,
+}
+
+impl Pause {
+    fn at(method: &'static str) -> Arc<Self> {
+        Arc::new(Self {
+            method,
+            armed: AtomicBool::new(false),
+            asked: tokio::sync::Notify::new(),
+            answers: tokio::sync::Notify::new(),
+        })
+    }
+
+    async fn holds(&self, request: &[u8]) {
+        let named = String::from_utf8_lossy(request).contains(self.method);
+        if named && self.armed.swap(false, Ordering::SeqCst) {
+            self.asked.notify_one();
+            self.answers.notified().await;
+        }
+    }
+
+    /// Runs `check`, and `change` while its request waits for the answer.
+    async fn during<T>(
+        &self,
+        check: impl Future<Output = T>,
+        change: impl Future<Output = ()>,
+    ) -> T {
+        self.armed.store(true, Ordering::SeqCst);
+        let change = async {
+            self.asked.notified().await;
+            change.await;
+            self.answers.notify_one();
+        };
+        let both = async { tokio::join!(check, change).0 };
+        tokio::time::timeout(Duration::from_secs(20), both)
+            .await
+            .expect("the check asks the server")
     }
 }
 
@@ -772,6 +820,9 @@ impl MockJmap {
                 response
             );
             tokio::time::sleep(hold).await;
+            if request && let Some(pause) = &self.pause {
+                pause.holds(&body).await;
+            }
             if request {
                 self.answering.fetch_sub(1, Ordering::SeqCst);
             }
