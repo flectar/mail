@@ -370,12 +370,15 @@ impl HintingInstance {
                     .to_bits()
                         + 32)
                         >> 6;
+                    // Programs that put a glyph's parts in place run as elsewhere.
+                    let native_cleartype = windows && !outlines.require_interpreter();
                     let target = if windows {
-                        let Some(target) = self.target.on_windows(glyf, rounded_ppem) else {
+                        match self.target.on_windows(glyf, rounded_ppem, native_cleartype) {
+                            Some(target) => target,
                             // Without an instance the glyphs are drawn unhinted.
-                            return Ok(());
-                        };
-                        target
+                            None if native_cleartype => return Ok(()),
+                            None => self.target,
+                        }
                     } else {
                         self.target
                     };
@@ -384,7 +387,7 @@ impl HintingInstance {
                         scale,
                         rounded_ppem,
                         target,
-                        windows,
+                        native_cleartype,
                         &self.coords,
                     )?;
                     self.kind = HinterKind::Glyf(hint_instance);
@@ -574,8 +577,18 @@ impl Target {
     /// Returns `None` where the font asks for no grid fitting at this size.
     ///
     /// See <https://learn.microsoft.com/en-us/typography/opentype/spec/gasp>.
-    fn on_windows(self, glyf: &super::glyf::Outlines, ppem: i32) -> Option<Self> {
-        let Self::Smooth { mode, .. } = self else {
+    fn on_windows(
+        self,
+        glyf: &super::glyf::Outlines,
+        ppem: i32,
+        native_cleartype: bool,
+    ) -> Option<Self> {
+        let Self::Smooth {
+            mode,
+            preserve_linear_metrics,
+            ..
+        } = self
+        else {
             return Some(self);
         };
         let range = glyf.font.gasp().ok().filter(|gasp| gasp.version() >= 1);
@@ -597,7 +610,7 @@ impl Target {
             symmetric_rendering,
             // Only a font that opts out moves points horizontally. Its
             // program may count on that when it places them vertically.
-            preserve_linear_metrics: false,
+            preserve_linear_metrics: preserve_linear_metrics && !native_cleartype,
         })
     }
 

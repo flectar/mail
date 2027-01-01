@@ -266,7 +266,7 @@ index 9675233..974107a 100644
          let expected = [
              778, 10, 731, 0, 731, 10, 549, 10, 0, 0, 0, -10, 0, -10, -256, -10, 0, 0, 0, 0, 0, 0,
 diff --git a/crates/skrifa/src/outline/hint.rs b/crates/skrifa/src/outline/hint.rs
-index 0635060..02b5952 100644
+index 063506031d..2418e53950 100644
 --- a/crates/skrifa/src/outline/hint.rs
 +++ b/crates/skrifa/src/outline/hint.rs
 @@ -333,7 +333,8 @@ impl HintingInstance {
@@ -279,7 +279,15 @@ index 0635060..02b5952 100644
      #[doc(hidden)]
      pub fn reconfigure_for<'a>(
          &mut self,
-@@ -374,7 +375,14 @@ impl HintingInstance {
+@@ -369,12 +370,21 @@ impl HintingInstance {
+                     .to_bits()
+                         + 32)
+                         >> 6;
++                    // Programs that put a glyph's parts in place run as elsewhere.
++                    let native_cleartype = windows && !outlines.require_interpreter();
+                     let target = if windows {
+-                        self.target.on_windows(glyf, rounded_ppem)
++                        self.target.on_windows(glyf, rounded_ppem, native_cleartype)
                      } else {
                          self.target
                      };
@@ -289,34 +297,34 @@ index 0635060..02b5952 100644
 +                        scale,
 +                        rounded_ppem,
 +                        target,
-+                        windows,
++                        native_cleartype,
 +                        &self.coords,
 +                    )?;
                      self.kind = HinterKind::Glyf(hint_instance);
                  }
                  OutlineCollectionKind::Cff(cff) => {
-@@ -561,12 +569,7 @@ impl Target {
+@@ -560,7 +570,12 @@ impl Target {
+     /// doubles the ones that are wider than a row.
      ///
      /// See <https://learn.microsoft.com/en-us/typography/opentype/spec/gasp>.
-     fn on_windows(self, glyf: &super::glyf::Outlines, ppem: i32) -> Self {
--        let Self::Smooth {
--            mode,
--            preserve_linear_metrics,
--            ..
--        } = self
--        else {
-+        let Self::Smooth { mode, .. } = self else {
-             return self;
-         };
-         let range = glyf.font.gasp().ok().filter(|gasp| gasp.version() >= 1);
-@@ -585,7 +588,9 @@ impl Target {
+-    fn on_windows(self, glyf: &super::glyf::Outlines, ppem: i32) -> Self {
++    fn on_windows(
++        self,
++        glyf: &super::glyf::Outlines,
++        ppem: i32,
++        native_cleartype: bool,
++    ) -> Self {
+         let Self::Smooth {
+             mode,
+             preserve_linear_metrics,
+@@ -585,7 +600,9 @@ impl Target {
          Self::Smooth {
              mode,
              symmetric_rendering,
 -            preserve_linear_metrics,
 +            // Only a font that opts out moves points horizontally. Its
 +            // program may count on that when it places them vertically.
-+            preserve_linear_metrics: false,
++            preserve_linear_metrics: preserve_linear_metrics && !native_cleartype,
          }
      }
  

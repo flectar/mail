@@ -89,7 +89,7 @@ def main():
     font.setupGlyf(glyphs)
     font.setupHorizontalMetrics({name: (600, glyphs[name].xMin) for name in glyphs})
     font.setupHorizontalHeader(ascent=800, descent=-200)
-    font.setupNameTable({"familyName": "Flectar Hinting Test", "styleName": "Regular"})
+    font.setupNameTable({"familyName": "Flectar Hinting", "styleName": "Regular"})
     font.setupOS2(sTypoAscender=800, sTypoDescender=-200, usWinAscent=800, usWinDescent=200)
     font.setupPost()
     tables = font.font

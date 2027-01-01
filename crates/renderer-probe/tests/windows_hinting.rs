@@ -9,29 +9,55 @@ use skrifa::{
 
 const FONT: &[u8] = include_bytes!("../../../resources/test-fonts/Hinting.ttf");
 
-/// The outline of `letter` with the options both of the app's renderers hint with.
-fn outline(letter: char, size: f32, windows: bool) -> String {
-    let font = FontRef::new(FONT).unwrap();
+/// The options both renderers of messages hint with.
+const OPTIONS: HintingOptions = HintingOptions {
+    engine: Engine::AutoFallback,
+    target: Target::Smooth {
+        mode: SmoothMode::Lcd,
+        symmetric_rendering: false,
+        preserve_linear_metrics: true,
+    },
+};
+
+/// The outline of `letter` in `font`. `windows` says whether it is hinted as on Windows, and
+/// without it the system says so.
+fn outline_in(font: &[u8], letter: char, size: f32, windows: Option<bool>) -> String {
+    let font = FontRef::new(font).unwrap();
     let outlines = font.outline_glyphs();
-    let options = HintingOptions {
-        engine: Engine::AutoFallback,
-        target: Target::Smooth {
-            mode: SmoothMode::Lcd,
-            symmetric_rendering: false,
-            preserve_linear_metrics: true,
-        },
-    };
     let (size, location) = (Size::new(size), LocationRef::default());
-    let mut hinter = HintingInstance::new(&outlines, size, location, options.clone()).unwrap();
-    hinter
-        .reconfigure_for(windows, &outlines, size, location, options)
-        .unwrap();
+    let mut hinter = HintingInstance::new(&outlines, size, location, OPTIONS).unwrap();
+    if let Some(windows) = windows {
+        hinter
+            .reconfigure_for(windows, &outlines, size, location, OPTIONS)
+            .unwrap();
+    }
     let glyph = outlines.get(font.charmap().map(letter).unwrap()).unwrap();
     let mut pen = SvgPen::new();
     glyph
         .draw(DrawSettings::hinted(&hinter, true), &mut pen)
         .unwrap();
     pen.to_string()
+}
+
+fn outline(letter: char, size: f32, windows: bool) -> String {
+    outline_in(FONT, letter, size, Some(windows))
+}
+
+/// The font with `from` changed to `to`, which is as long, as ASCII and as UTF-16.
+fn font_with(from: &str, to: &str) -> Vec<u8> {
+    let wide = |text: &str| text.bytes().flat_map(|b| [0, b]).collect::<Vec<u8>>();
+    let mut font = FONT.to_vec();
+    let mut changed = 0;
+    for (from, to) in [(from.into(), to.into()), (wide(from), wide(to))] {
+        for at in 0..font.len() - from.len() {
+            if font[at..].starts_with(&from) {
+                font[at..at + to.len()].copy_from_slice(&to);
+                changed += 1;
+            }
+        }
+    }
+    assert!(changed > 0, "the font has no {from}");
+    font
 }
 
 /// From where to where an outline reaches, from left to right or from the bottom up.
@@ -79,4 +105,38 @@ fn a_font_isnt_moved_to_whole_rows_where_it_asks_for_no_grid_fitting() {
     let (low, high) = rows(&outline('-', 9.0, true));
     assert!(low == 0.0 && (high - 0.54).abs() < 0.05, "{high}");
     assert_eq!(rows(&outline('-', 9.0, false)), (0.0, 2.0));
+}
+
+#[test]
+fn letters_are_hinted_as_the_system_does_it() {
+    let (here, elsewhere) = (cfg!(windows), !cfg!(windows));
+    for (letter, size) in [('-', 24.0), ('|', 20.0), ('-', 9.0)] {
+        let drawn = outline_in(FONT, letter, size, None);
+        assert_eq!(drawn, outline(letter, size, here), "{letter} at {size}");
+        assert_ne!(
+            drawn,
+            outline(letter, size, elsewhere),
+            "{letter} at {size}"
+        );
+    }
+}
+
+#[test]
+fn a_font_without_a_gasp_table_is_smoothed_above_20_pixels() {
+    let font = font_with("gasp", "gasq");
+    let height = |size| rows(&outline_in(&font, '-', size, Some(true))).1;
+    assert_eq!(height(20.0), 2.0);
+    assert!((height(21.0) - 1.26).abs() < 0.05, "{}", height(21.0));
+}
+
+#[test]
+fn a_font_that_needs_its_hinting_keeps_it() {
+    // skrifa knows such fonts by their names.
+    let font = font_with("Flectar", "MingLiU");
+    let drawn = |letter, size, windows| outline_in(&font, letter, size, Some(windows));
+    for (letter, size) in [('-', 9.0), ('|', 20.0)] {
+        assert_eq!(drawn(letter, size, true), drawn(letter, size, false));
+        assert_ne!(drawn(letter, size, true), outline(letter, size, true));
+    }
+    assert_eq!(drawn('-', 24.0, true), outline('-', 24.0, true));
 }
