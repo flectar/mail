@@ -1779,7 +1779,8 @@ fn may_create_calendars(place: &Place<'_>) -> bool {
 /// deleted, as when no server tells the guests.
 ///
 /// Where the user may not change it, as in a calendar that turned read-only
-/// since, the series gives way to the server's (see [`dates_give_way`]).
+/// since or a meeting someone else organizes, the series gives way to the
+/// server's (see [`dates_give_way`]).
 pub(crate) async fn change_occurrence(
     db: &Db,
     bus: &EventBus,
@@ -1823,11 +1824,8 @@ pub(crate) async fn change_occurrence(
     if patch.is_empty() {
         return Ok(false);
     }
-    if !rights_take(&server, &patch, &known) {
+    if !rights_take(&server, &patch, &known) || !origin_takes(&server, &patch) {
         return dates_give_way(db, bus, connection, event_id).await;
-    }
-    if !origin_takes(&server, &patch) {
-        return Err(CoreError::Jmap(NOT_ORIGIN.into()));
     }
     let mut schedule =
         queued.schedule && has_guests(&server) && !changes::per_user_only(&patch, &server);
@@ -1944,7 +1942,7 @@ impl GivenBack {
             kept,
             summary,
         } = self;
-        tracing::warn!(event_id, "the calendar of changed dates is read-only");
+        tracing::warn!(event_id, "the user may not change these dates of a series");
         if kept {
             bus.emit(CoreEvent::CalendarConflict { event_id, summary });
         }
@@ -1952,9 +1950,9 @@ impl GivenBack {
 }
 
 /// Gives the series `event_id` the server's copy back over the changes of
-/// its dates, as the user may not change them there any more and couldn't
-/// take them back here: the server would refuse them every time, or did so
-/// for good before. Changed dates stay in a copy of the series that only
+/// its dates, as the user may not change them there, in a read-only calendar
+/// or a meeting someone else organizes, and couldn't take them back here: the
+/// server would refuse them every time, or did so for good before. Changed dates stay in a copy of the series that only
 /// this device has (see [`keep_conflict_copy`]), one for all of them, and
 /// deleted ones come back. None when no date has a change left.
 fn give_dates_back(
@@ -2358,9 +2356,6 @@ async fn set_per_user(
     Ok(true)
 }
 
-/// Why an edit of a meeting someone else organizes doesn't go up.
-const NOT_ORIGIN: &str = "the server lets only the organizer change this meeting";
-
 fn unreadable() -> CoreError {
     CoreError::Jmap("the server's copy of the event can't be read".into())
 }
@@ -2371,6 +2366,37 @@ fn unreadable() -> CoreError {
 /// leave to the client.
 fn origin_takes(server: &Map<String, Value>, patch: &Map<String, Value>) -> bool {
     server.get("isOrigin") != Some(&Value::Bool(false)) || changes::per_user_only(patch, server)
+}
+
+/// Whether the changes of dates of the series `event_id` that failed for good
+/// are only the organizer's to make (see [`origin_takes`]). The server has the
+/// series as `server`, and as `current` in iCalendar.
+fn failed_for_origin(
+    conn: &Connection,
+    event_id: i64,
+    server: &Map<String, Value>,
+    current: Option<&str>,
+) -> Result<bool> {
+    if server.get("isOrigin") != Some(&Value::Bool(false)) {
+        return Ok(false);
+    }
+    let (Some(row), Some(current)) = (repo::calendar::sync_row_for(conn, event_id)?, current)
+    else {
+        return Ok(false);
+    };
+    let uid = &row.ical_uid;
+    let mut copy = current.to_owned();
+    for payload in repo::actions::failed_occurrences(conn, event_id)? {
+        if let Ok(queued) = serde_json::from_value::<QueuedOccurrence>(payload)
+            && let Some(changed) = queued.applied(&copy, uid, false)
+        {
+            copy = changed;
+        }
+    }
+    Ok(matches!(
+        changes::edits(current, &copy, current, server, uid),
+        Ok(Edit::Patch(patch)) if !origin_takes(server, &patch)
+    ))
 }
 
 /// What uploading changes came to.
@@ -3276,8 +3302,8 @@ impl<'a> Source<'a> {
     }
 
     /// Gives the series whose changed or deleted dates failed for good the
-    /// server's copy back where the user may not write (see
-    /// [`give_dates_back`]): no later change there would make up for them.
+    /// server's copy back where the user may not make those changes (see
+    /// [`give_dates_back`]): no later one there would make up for them.
     /// Whether there were any.
     async fn give_failed_dates_back(&self, bus: &EventBus) -> Result<bool> {
         let connection_id = self.connection.id;
@@ -3297,11 +3323,13 @@ impl<'a> Source<'a> {
                 let mut given = Vec::new();
                 for event_id in failed {
                     let events = repo::jmap_calendars::row_events(&tx, &connection, event_id)?;
-                    let Some((_, object, _)) = events.series else {
+                    let Some((_, object, current)) = events.series else {
                         continue;
                     };
                     let server: Map<String, Value> = serde_json::from_str(&object)?;
-                    if !all_writable(&calendar_ids(&server), &known) {
+                    if !all_writable(&calendar_ids(&server), &known)
+                        || failed_for_origin(&tx, event_id, &server, current.as_deref())?
+                    {
                         given.extend(give_dates_back(&tx, &connection, event_id)?);
                     }
                 }

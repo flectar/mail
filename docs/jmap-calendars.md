@@ -89,7 +89,8 @@ people](#calendars-of-other-people)).
   its events or their own (`mayWriteAll`, `mayWriteOwn`). In an event the user
   doesn't organize (`isOrigin` false), they may change only what is theirs
   alone, such as their reminders and their answer. An edit that changes more
-  becomes a conflict copy.
+  becomes a conflict copy, and changed dates of a series give way as in a
+  calendar that turned read-only, below.
 - A calendar may turn read-only while a change made here waits. An event takes
   a change only when `myRights` allow it in each calendar it is in, so an edit
   they don't allow becomes a conflict copy too, and a deleted event comes back.
