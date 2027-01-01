@@ -2016,6 +2016,26 @@ it after you began, so that you see the new message. A message you schedule
 archives nothing. In Settings → Keyboard shortcuts you can give **Send and archive** a
 key, which works without the button too.
 
+On a computer you can write a message in an editor of your own. Give its command
+in **External editor** in Settings → General → Composing, and the composer's menu
+has **Edit in external editor**, as does Ctrl+E (Command-E on a Mac). `%f` in
+the command stands for the message's file, which goes at the end without it. An
+editor that runs in a terminal needs the terminal in front.
+
+```text
+alacritty -e vim --cmd "set nomodeline" %f
+code --wait %f
+```
+
+While the editor has the message, its text can't be changed in Flectar Mail. Each
+save in the editor comes over as plain text, together with the original that a
+reply quotes, and **Undo** brings back the formatting and pictures. The message
+is free again once the editor closes after a save, or when you click **Done**.
+With `--wait`, as some editors call it, the command lasts as long as the file is
+open there, so Flectar Mail sees it close. Save the file as UTF-8. A Mac may need
+the editor's full path, such as `/opt/homebrew/bin/code`. Each device keeps its
+own command. The Flatpak can't start other programs, so the setting isn't there.
+
 If a message can't be sent, the notice says why, the message stays in Drafts,
 and **Open draft** brings it back to fix and send again. A server can also take
 a message and refuse some of its recipients. The notice then names them with the
