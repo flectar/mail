@@ -999,7 +999,14 @@ fn collect_details_children(
         let display = doc.nodes[summary]
             .display_style()
             .unwrap_or(Display::inline());
-        if display.outside() == DisplayOutside::Inline {
+        if display.inside() == DisplayInside::Contents {
+            let wrap = Some(WrapContext {
+                container_node_id,
+                needs_wrap: block_item_needs_wrap,
+                splits_inlines: true,
+            });
+            collect_layout_children_with_wrap(doc, summary, out, wrap);
+        } else if display.outside() == DisplayOutside::Inline {
             out.push_wrapped(container_node_id, summary, doc);
         } else {
             out.push(summary, doc);

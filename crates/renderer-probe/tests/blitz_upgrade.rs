@@ -3443,6 +3443,49 @@ fn a_details_lays_out_its_summary_first_and_hides_the_rest_while_closed() {
 }
 
 #[test]
+fn a_display_contents_summary_shows_its_text() {
+    let mut doc =
+        document("<details id=d><summary style='display:contents'>More</summary>Text</details>");
+    let details = doc.query_selector("#d").unwrap().unwrap();
+    assert_eq!(laid_out_text(&doc), ["More"]);
+    doc.mutate()
+        .set_attribute(details, blitz_dom::qual_name!("open"), "");
+    doc.resolve(0.0);
+    assert_eq!(laid_out_text(&doc), ["More", "Text"]);
+    doc.mutate()
+        .clear_attribute(details, blitz_dom::qual_name!("open"));
+    doc.resolve(0.0);
+    assert_eq!(laid_out_text(&doc), ["More"]);
+}
+
+#[test]
+fn a_display_contents_summary_keeps_the_blocks_it_holds() {
+    let doc = document(
+        "<details><summary style='display:contents'>A<div>B</div>C</summary>Text</details>",
+    );
+    assert_eq!(laid_out_text(&doc), ["A", "B", "C"]);
+}
+
+fn laid_out_text(doc: &HtmlDocument) -> Vec<String> {
+    let mut texts = Vec::new();
+    let mut boxes = vec![doc.root_element().id];
+    while let Some(id) = boxes.pop() {
+        let node = doc.get_node(id).unwrap();
+        if let Some(layout) = node
+            .element_data()
+            .and_then(|element| element.inline_layout_data.as_ref())
+        {
+            texts.push(layout.text.clone());
+        }
+        if let Some(children) = node.layout_children.borrow().as_ref() {
+            boxes.extend(children.iter().rev().copied());
+        }
+    }
+    texts.retain(|text| !text.is_empty());
+    texts
+}
+
+#[test]
 fn empty_inline_elements_make_no_line_and_keep_their_blocks_sizes() {
     // A line box with only an empty inline element and white space that
     // collapses away is a zero-height line box (CSS 2.1 section 9.4.2), so
