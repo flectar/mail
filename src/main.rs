@@ -8326,11 +8326,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let request = {
             let state = state_for_empty_trash.borrow();
             if !state.using_core { return; }
-            // A negative id empties the trash currently shown.
-            let account_id = match (requested_account_id, state.scope) {
-                (0, _) | (..0, Scope::Unified(StandardMailbox::Trash)) => None,
-                (1.., _) => Some(i64::from(requested_account_id)),
-                (_, Scope::Account { account_id, mailbox: StandardMailbox::Trash }) => Some(account_id),
+            let account_id = match requested_account_id {
+                0 => None,
+                1.. => Some(i64::from(requested_account_id)),
                 _ => return,
             };
             // Every account's trash means every shown account's while a
