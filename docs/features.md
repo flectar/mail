@@ -1343,8 +1343,8 @@ Exchange calendars, and those whose server refuses the color, keep it on this
 device, whatever the server says later, until **Reset** there goes back to the
 server's color.
 
-In the calendar's sidebar, an account that has both calendars of yours and of
-others shows them in two lists: **My calendars** has those you own or manage,
+In the calendar's sidebar, an account with calendars of your own and of others
+shows them in two lists: **My calendars** has those you own or manage,
 and **Other calendars** the rest, such as holidays and those others share with
 you, even if you can edit them. Calendars that someone shares with you on a JMAP
 server are under that person's name instead, and Outlook and Exchange calendars
