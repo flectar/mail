@@ -12,9 +12,10 @@ use crate::rich_compose::{
     InlineImage, LayoutBlock, OBJECT_PLACEHOLDER, Rgb, RichComposeDocument, STRIKE, UNDERLINE,
 };
 use cosmic_text::{
-    Action, Affinity, Attrs, Buffer, BufferLine, CacheKey, Color as CosmicColor, Cursor, Edit,
-    Editor, Family, FontSystem, LayoutGlyph, Metrics, Motion, PhysicalGlyph, Renderer, Scroll,
-    Selection, Style, SwashContent, SwashImage, UnderlineStyle, Weight, Wrap, fontdb::Source,
+    Action, Affinity, Attrs, AttrsOwned, Buffer, BufferLine, CacheKey, Color as CosmicColor,
+    Cursor, Edit, Editor, Family, FontSystem, LayoutGlyph, Metrics, Motion, PhysicalGlyph,
+    Renderer, Scroll, Selection, Shaping, Style, SwashContent, SwashImage, UnderlineStyle, Weight,
+    Wrap, fontdb::Source,
 };
 use i_slint_core::{
     input::PressTime,
@@ -32,6 +33,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -117,8 +119,8 @@ struct LayoutKey {
 pub struct CosmicComposeEditor {
     /// The app's font alone until a text takes another, and all fonts from then on.
     font_system: FontSystem,
-    /// Reads all fonts, as long as `font_system` holds the app's alone.
-    all_fonts: Option<ReadFonts>,
+    /// All fonts, as long as `font_system` holds the app's alone.
+    all_fonts: Option<OtherFonts>,
     glyphs: GlyphImages,
     editor: Editor<'static>,
     layout_key: Option<LayoutKey>,
@@ -213,37 +215,61 @@ impl DrawnText for EditorText {
     }
 }
 
-type ReadFonts = Box<dyn FnOnce() -> FontSystem>;
+/// The installed fonts, for the first text that takes another than the app's.
+struct OtherFonts {
+    read: fn() -> FontSystem,
+    reading: Option<JoinHandle<FontSystem>>,
+}
 
-/// Whether a text took other fonts than the app's since the app started. Those who write in
-/// Greek, or with emoji, are likely to do so again.
+impl OtherFonts {
+    fn new(read: fn() -> FontSystem) -> Self {
+        Self {
+            read,
+            reading: None,
+        }
+    }
+
+    /// Starts reading them on a thread of its own, for the text that takes them to wait for the
+    /// rest alone. They then also have what a letter with `attrs` needs.
+    fn read_ahead(&mut self, attrs: Option<AttrsOwned>) {
+        if self.reading.is_some() {
+            return;
+        }
+        let read = self.read;
+        self.reading = std::thread::Builder::new()
+            .name("flectar-mail-compose-fonts".into())
+            .spawn(move || {
+                let mut fonts = read();
+                if let Some(attrs) = attrs {
+                    let metrics = Metrics::new(FONT_SIZE_LOGICAL, LINE_HEIGHT_LOGICAL);
+                    let mut letter = Buffer::new(&mut fonts, metrics);
+                    letter.set_text("a", &attrs.as_attrs(), Shaping::Advanced, None);
+                    letter.shape_until_scroll(&mut fonts, false);
+                }
+                fonts
+            })
+            .ok();
+    }
+
+    fn take(self) -> FontSystem {
+        self.reading
+            .and_then(|reading| reading.join().ok())
+            .unwrap_or_else(self.read)
+    }
+}
+
+/// Whether a text took other fonts than the app's for its characters since the app started.
+/// Those who write in Greek, or with emoji, are likely to do so again.
 static OTHER_FONTS_TAKEN: AtomicBool = AtomicBool::new(false);
 
 impl Default for CosmicComposeEditor {
     fn default() -> Self {
-        Self::with_ui_font(if OTHER_FONTS_TAKEN.load(Ordering::Relaxed) {
-            read_ahead(all_fonts)
-        } else {
-            Box::new(|| {
-                OTHER_FONTS_TAKEN.store(true, Ordering::Relaxed);
-                all_fonts()
-            })
-        })
+        let mut fonts = OtherFonts::new(all_fonts);
+        if OTHER_FONTS_TAKEN.load(Ordering::Relaxed) {
+            fonts.read_ahead(None);
+        }
+        Self::with_ui_font(fonts)
     }
-}
-
-/// Starts reading fonts on a thread of its own, for the text that takes them to wait for the
-/// rest alone.
-fn read_ahead(read: fn() -> FontSystem) -> ReadFonts {
-    let reading = std::thread::Builder::new()
-        .name("flectar-mail-compose-fonts".into())
-        .spawn(read);
-    Box::new(move || {
-        reading
-            .ok()
-            .and_then(|reading| reading.join().ok())
-            .unwrap_or_else(read)
-    })
 }
 
 /// The app's own font, for a text that takes no other. The bytes already live in the executable
@@ -325,7 +351,7 @@ fn shows_in_ui_font(line: &BufferLine) -> bool {
 
 impl CosmicComposeEditor {
     /// Starts with the app's font, and reads the others with `all_fonts` when a text takes them.
-    fn with_ui_font(all_fonts: ReadFonts) -> Self {
+    fn with_ui_font(all_fonts: OtherFonts) -> Self {
         let mut db = cosmic_text::fontdb::Database::new();
         db.load_font_source(ui_font());
         let fonts = FontSystem::new_with_locale_and_db("en-US".to_owned(), db);
@@ -915,12 +941,18 @@ impl CosmicComposeEditor {
             // Shaping costs grow with the whole draft, including a reply's
             // quoted text, so only the paragraphs an edit changed are replaced.
             let mut replaced = replace_changed_lines(buffer, lines);
+            // What's written next, such as a reply to plain text, can be for another font.
+            let next = character_attrs(&default_attrs, document.typing_style(), look);
+            let next_in_ui_font = next.family == Family::Name(UI_FONT_FAMILY);
             // The other lines have shown in the app's font already.
             if let Some(all_fonts) = self
                 .all_fonts
                 .take_if(|_| !buffer.lines[replaced.clone()].iter().all(shows_in_ui_font))
             {
-                self.font_system = all_fonts();
+                if next_in_ui_font {
+                    OTHER_FONTS_TAKEN.store(true, Ordering::Relaxed);
+                }
+                self.font_system = all_fonts.take();
                 // The same number stands for another font there, so nothing
                 // laid out or drawn with the app's font alone can stay.
                 self.glyphs = GlyphImages::default();
@@ -929,6 +961,10 @@ impl CosmicComposeEditor {
                     line.reset();
                 }
                 replaced = 0..buffer.lines.len();
+            } else if let Some(all_fonts) = &mut self.all_fonts
+                && !next_in_ui_font
+            {
+                all_fonts.read_ahead(Some(AttrsOwned::new(&next)));
             }
             buffer.set_scroll(Scroll::default());
             // cosmic-text does not count a new line as out of date, so its
@@ -2974,7 +3010,8 @@ mod tests {
 
     #[test]
     fn a_text_in_the_apps_letters_reads_no_other_font() {
-        let mut editor = CosmicComposeEditor::with_ui_font(Box::new(|| panic!("read the fonts")));
+        let mut editor =
+            CosmicComposeEditor::with_ui_font(OtherFonts::new(|| panic!("read the fonts")));
         let mut document = RichComposeDocument::default();
         let text = "Bold, italic\n\n\t„Łódź“ – 5 €\u{a0}…\nViệt Nam • plain";
         document.format("bold", text, 0, 4);
@@ -2982,19 +3019,36 @@ mod tests {
         document.set_link("https://example.com", text, 2, 9);
         painted(&mut editor, &document, 320.0, 1.0, spelling_style());
         assert_eq!(editor.font_system.db().len(), 1);
-        // Nor does an empty text, whatever font it's for.
+        assert!(
+            editor
+                .all_fonts
+                .is_some_and(|fonts| fonts.reading.is_none())
+        );
+    }
+
+    /// A reply to plain text starts empty, and its first letter is a fixed-width one.
+    #[test]
+    fn an_empty_text_for_another_font_reads_the_fonts_ahead() {
         let fixed = ComposeEditorStyle {
             fixed_width: true,
             ..spelling_style()
         };
-        painted(
-            &mut editor,
-            &RichComposeDocument::default(),
-            320.0,
-            1.0,
-            fixed,
-        );
-        assert_eq!(editor.font_system.db().len(), 1);
+        let empty = RichComposeDocument::default();
+        let mut in_serif = RichComposeDocument::default();
+        in_serif.set_base_style(FontFamily::Serif, Default::default());
+        for (document, style, early) in [
+            (&empty, spelling_style(), false),
+            (&empty, fixed, true),
+            (&in_serif, spelling_style(), true),
+        ] {
+            let mut editor = CosmicComposeEditor::with_ui_font(OtherFonts::new(test_fonts));
+            painted(&mut editor, document, 320.0, 1.0, style);
+            // The window doesn't wait for them.
+            assert_eq!(editor.font_system.db().len(), 1);
+            let fonts = editor.all_fonts.unwrap();
+            assert_eq!(fonts.reading.is_some(), early);
+            assert!(fonts.take().db().len() > 1);
+        }
     }
 
     #[test]
@@ -3050,13 +3104,14 @@ mod tests {
             (typed(""), fixed, ""),
         ];
         for (index, (document, style, preedit)) in cases.into_iter().enumerate() {
-            for (scale, read) in [
-                (1.0, Box::new(test_fonts) as ReadFonts),
-                (1.5, read_ahead(test_fonts)),
-            ] {
+            for (scale, ahead) in [(1.0, false), (1.5, true)] {
+                let mut fonts = OtherFonts::new(test_fonts);
+                if ahead {
+                    fonts.read_ahead(None);
+                }
                 let mut before = RichComposeDocument::default();
                 before.load(first, 0, 0);
-                let mut late = CosmicComposeEditor::with_ui_font(read);
+                let mut late = CosmicComposeEditor::with_ui_font(fonts);
                 painted(&mut late, &before, 320.0, scale, plain);
                 assert_eq!(late.font_system.db().len(), 1);
                 let mut full = CosmicComposeEditor::with_fonts(test_fonts());
