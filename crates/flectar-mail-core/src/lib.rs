@@ -7042,6 +7042,8 @@ impl Core {
     /// requested accounts has one.
     pub async fn sync_accounts(&self, account_ids: Option<&[i64]>) -> Result<()> {
         self.credentials.ask_again();
+        // Only here, as the app's own checks come just when the network is slow.
+        self.web_sign_ins.look_again(account_ids);
         // Diagnostics name the account when there is exactly one.
         let account_id = match account_ids {
             Some([id]) => Some(*id),

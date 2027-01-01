@@ -426,6 +426,40 @@ async fn only_a_page_that_waits_for_the_user_needs_them() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_check_the_user_asks_for_looks_again_at_once() {
+    let f = fixture(vec![Does::WaitsForUser, Does::WaitsForUser]);
+    let account = f.account();
+    let first = account.session(None).await;
+    assert!(matches!(first, Err(CoreError::Offline)), "{first:?}");
+    // One of another account is none of this one.
+    f.sign_ins.look_again(Some(&[2]));
+    assert!(account.session(None).await.is_err());
+    assert_eq!(f.starts(), 1);
+    let asked = Instant::now();
+    f.sign_ins.look_again(Some(&[1]));
+    let second = account.session(None).await;
+    assert!(matches!(second, Err(CoreError::NeedsReauth)), "{second:?}");
+    assert!(asked.elapsed() < Duration::from_secs(60));
+    assert_eq!(f.starts(), 2);
+
+    // After a crash, or a page that didn't get on, nothing starts for it, also
+    // when that was the second look.
+    for (does, starts) in [
+        (vec![Does::Ends], 1),
+        (vec![Does::Unreachable], 1),
+        (vec![Does::WaitsForUser, Does::Ends], 2),
+    ] {
+        let f = fixture(does);
+        let account = f.account();
+        for _ in 0..4 {
+            assert!(account.session(None).await.is_err());
+            f.sign_ins.look_again(None);
+        }
+        assert_eq!(f.starts(), starts);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_network_that_goes_away_on_the_way_is_no_fault_of_the_page() {
     for does in [Does::WaitsForUser, Does::ShowsOutlook] {
         let f = fixture(vec![does.clone(), does, asks("ana", "1")]);

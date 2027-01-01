@@ -524,8 +524,16 @@ struct State {
 /// While it lasts, no hidden browser starts.
 struct Pause {
     until: Instant,
-    /// What went wrong, or none for the network.
-    why: Option<String>,
+    why: Why,
+}
+
+enum Why {
+    /// A network that is slow or away.
+    Network,
+    /// The next browser makes sure that only the user gets on.
+    SecondLook,
+    /// This went wrong.
+    Failed(String),
 }
 
 impl Pause {
@@ -533,9 +541,9 @@ impl Pause {
         Self {
             until: Instant::now() + wait,
             why: match error {
-                CoreError::Offline => None,
-                CoreError::Exchange(why) => Some(why.clone()),
-                other => Some(other.to_string()),
+                CoreError::Offline => Why::Network,
+                CoreError::Exchange(why) => Why::Failed(why.clone()),
+                other => Why::Failed(other.to_string()),
             },
         }
     }
@@ -551,7 +559,10 @@ impl State {
             return CoreError::NeedsReauth;
         }
         self.seemed_to = true;
-        self.pause = Some(Pause::after(again, &CoreError::Offline));
+        self.pause = Some(Pause {
+            until: Instant::now() + again,
+            why: Why::SecondLook,
+        });
         CoreError::Offline
     }
 }
@@ -598,10 +609,19 @@ impl Account {
         let pause = state.pause.as_ref()?;
         (Instant::now() < pause.until).then(|| {
             Err(match &pause.why {
-                None => CoreError::Offline,
-                Some(why) => CoreError::Exchange(why.clone()),
+                Why::Network | Why::SecondLook => CoreError::Offline,
+                Why::Failed(why) => CoreError::Exchange(why.clone()),
             })
         })
+    }
+
+    /// The user asks for a check: a second look doesn't wait any longer. What
+    /// went wrong keeps its pause.
+    fn look_again(&self) {
+        let mut state = lock(&self.state);
+        if matches!(&state.pause, Some(pause) if matches!(pause.why, Why::SecondLook)) {
+            state.pause = None;
+        }
     }
 
     /// Opens the page without a window for a new token.
@@ -1012,6 +1032,16 @@ impl SignIns {
     /// The sign-in of the account `config`.
     pub(crate) fn of(&self, config: &AccountConfig) -> Result<Arc<Account>> {
         self.shared.account(config)
+    }
+
+    /// The user asks for a check of these accounts, or of all (see
+    /// [`Account::look_again`]).
+    pub(crate) fn look_again(&self, ids: Option<&[i64]>) {
+        for (id, account) in &*lock(&self.shared.accounts) {
+            if ids.is_none_or(|ids| ids.contains(id)) {
+                account.look_again();
+            }
+        }
     }
 
     /// Opens a window for the user to sign in to a mailbox that is no account
