@@ -266,11 +266,11 @@ export component EmailComposer inherits Rectangle {
     callback send-and-archive();
     // An external editor currently holds the message body.
     in property <bool> external-editor-open: false;
-    in property <bool> external-editor-detached: false;
+    in property <bool> external-editor-unreadable: false;
     in property <int> external-editor-focus: 0;
     callback open-external-editor();
     callback finish-external-editor();
-    callback cancel-external-editor();
+    callback leave-external-editor();
     // What sending asks first: "subject", or "attachment" with the keyword
     // the message mentions. Answered "send", "attach" or "cancel".
     in-out property <bool> send-check-open: false;
@@ -1299,9 +1299,7 @@ export component EmailComposer inherits Rectangle {
             background: root.accent-background;
             height: external-editor-row.preferred-height;
             accessible-role: text;
-            accessible-label: root.external-editor-detached
-                ? @tr("External editor opened in the background. Save there to sync changes, then click Done.")
-                : @tr("Editing in external editor. Changes sync when you save or close it.");
+            accessible-label: external-editor-text.text;
             accessible-live-region: polite;
             external-editor-row := HorizontalLayout {
                 padding-left: 16px;
@@ -1317,30 +1315,34 @@ export component EmailComposer inherits Rectangle {
                     colorize: root.accent-color;
                     accessible-role: none;
                 }
-                Text {
+                external-editor-text := Text {
                     horizontal-stretch: 1;
-                    text: root.external-editor-detached
-                        ? @tr("External editor opened in the background. Save there to sync changes, then click Done.")
-                        : @tr("Editing in external editor. Changes sync when you save or close it.");
+                    min-width: 0px;
+                    text: root.external-editor-unreadable
+                        ? @tr("Flectar Mail can't read the saved file. Save it as UTF-8 in your editor, then click Done.")
+                        : @tr("This message is open in your external editor. Saving there replaces the text here with plain text. Click Done after your last save.");
                     color: root.title-color;
                     font-size: TypeScale.secondary;
                     vertical-alignment: center;
                     wrap: word-wrap;
+                    accessible-role: none;
                 }
-                if root.external-editor-detached : Button {
+                if root.external-editor-unreadable : Button {
                     y: (parent.height - self.height) / 2;
+                    horizontal-stretch: 0;
+                    min-width: max(64px, self.content-width);
+                    height: LayoutMetrics.small-control-height;
+                    text: @tr("Discard changes");
+                    clicked => { root.leave-external-editor(); }
+                }
+                Button {
+                    y: (parent.height - self.height) / 2;
+                    horizontal-stretch: 0;
                     min-width: max(64px, self.content-width);
                     height: LayoutMetrics.small-control-height;
                     text: @tr("Done");
                     primary: true;
                     clicked => { root.finish-external-editor(); }
-                }
-                if !root.external-editor-detached : Button {
-                    y: (parent.height - self.height) / 2;
-                    min-width: max(64px, self.content-width);
-                    height: LayoutMetrics.small-control-height;
-                    text: @tr("Cancel");
-                    clicked => { root.cancel-external-editor(); }
                 }
             }
         }

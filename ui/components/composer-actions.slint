@@ -1657,7 +1657,7 @@ export component ComposerFooter inherits Rectangle {
                             title: @tr("Edit in external editor"),
                             icon: Icons.external-link,
                             shortcut: Shortcuts.menu-text(Shortcuts.external-editor),
-                            hidden: !ExternalEditor.available,
+                            hidden: !ExternalEditor.ready,
                             disabled: root.sending || root.external-editor-open,
                         },
                         { id: "zoom-in", title: @tr("Zoom in"), icon: Icons.zoom-in, shortcut: Shortcuts.menu-text(Shortcuts.zoom-in), group: 3, disabled: ComposeZoom.factor >= ComposeZoom.most },

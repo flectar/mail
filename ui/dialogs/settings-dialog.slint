@@ -2964,7 +2964,7 @@ export component SettingsDialog inherits Rectangle {
                                         if ExternalEditor.available : SettingsTextRow {
                                             compact: root.compact;
                                             title: @tr("External editor");
-                                            description: @tr("Command to edit a message in another editor. Use %f for the file path, or leave it out to append it.");
+                                            description: @tr("Adds “Edit in external editor” to the composer's menu. In the command, %f stands for the message's file, which otherwise goes at the end.");
                                             value: ExternalEditor.command;
                                             placeholder: "alacritty -e vim %f";
                                             title-color: root.body-text;

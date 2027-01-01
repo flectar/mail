@@ -191,14 +191,13 @@ export global ComposerUi {
     callback send-and-archive();
     // An external editor has the message body open, locking local body edits.
     in property <bool> external-editor-open: false;
-    // True when the launched command exited immediately (e.g. a single-instance
-    // terminal daemon) and Flectar Mail is watching the temp file until Done.
-    in property <bool> external-editor-detached: false;
+    // What the editor saved last can't be read.
+    in property <bool> external-editor-unreadable: false;
     // Bumped when the external editor exits so keyboard focus returns to the body.
     in property <int> external-editor-focus: 0;
     callback open-external-editor();
     callback finish-external-editor();
-    callback cancel-external-editor();
+    callback leave-external-editor();
     callback pick-attachments();
     // Pick when the message goes out, or reminds the user, in this window.
     callback schedule-send();
@@ -442,11 +441,11 @@ export component BoundComposer inherits EmailComposer {
     offers-archive: ComposerUi.offers-archive;
     send-and-archive => { ComposerUi.send-and-archive(); }
     external-editor-open: ComposerUi.external-editor-open;
-    external-editor-detached: ComposerUi.external-editor-detached;
+    external-editor-unreadable: ComposerUi.external-editor-unreadable;
     external-editor-focus: ComposerUi.external-editor-focus;
     open-external-editor => { ComposerUi.open-external-editor(); }
     finish-external-editor => { ComposerUi.finish-external-editor(); }
-    cancel-external-editor => { ComposerUi.cancel-external-editor(); }
+    leave-external-editor => { ComposerUi.leave-external-editor(); }
     schedule-send => { ComposerUi.schedule-send(); }
     remind => { ComposerUi.remind(); }
     pick-attachments => { ComposerUi.pick-attachments(); }

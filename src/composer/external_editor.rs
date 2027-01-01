@@ -1,11 +1,9 @@
-//! Edit a message's body in an external desktop editor such as Vim, Emacs or
-//! VS Code.
+//! Edit a message's text in an external desktop editor.
 //!
-//! The composer writes the message's plain text — with any collapsed reply or
-//! forward quote inlined as plain-text quotes — to a private temporary `.eml`
-//! file, spawns the configured command, locks the body against concurrent
-//! edits while the editor runs, and syncs saves and the final file back into
-//! the composer as undoable plain text.
+//! The composer writes the message as plain text, with the original a reply
+//! or forward carries as quoted lines, to a file in a private folder and runs
+//! the command from Settings on it. Until Done the message can't be changed
+//! here, and each save there replaces its text as an edit that undo takes back.
 
 use super::*;
 use crate::ExternalEditor;
@@ -29,12 +27,10 @@ static NEXT_EDIT_ID: AtomicU64 = AtomicU64::new(1);
 #[cfg(desktop)]
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
 
-/// If the spawned command exits cleanly with no edits faster than this, assume
-/// it handed off to an existing daemon (e.g. `xfce4-terminal`, `gnome-terminal`,
-/// `gvim`, `code`) and keep watching the temporary file until the user clicks
-/// Done.
+/// Each edit has a folder of its own below the temporary files, which also
+/// takes what the editor puts beside the message and goes as a whole.
 #[cfg(desktop)]
-const DETACH_THRESHOLD: Duration = Duration::from_secs(1);
+const EDIT_FOLDER_PREFIX: &str = "message-in-editor-";
 
 /// How long Settings waits after the last keystroke in the external editor
 /// command field before writing it to disk.
@@ -42,25 +38,43 @@ const DETACH_THRESHOLD: Duration = Duration::from_secs(1);
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(200);
 
 /// An external editor currently open for one composer session. Dropping it
-/// stops watching the process and removes the temporary file.
+/// stops watching the file and removes its folder.
 #[cfg(desktop)]
 pub(super) struct Active {
     id: u64,
-    temp_path: PathBuf,
+    file: PathBuf,
     abort: tokio::task::AbortHandle,
-    /// The last text written to or read from `temp_path`, so clicking Done in
-    /// detached mode can tell whether the file changed since the last poll.
+    /// The last text written to or read from `file`, to tell whether it
+    /// changed since.
     last_text: String,
-    /// True once an edited file has been applied back to the composer, so
-    /// switching to plain text and inlining the quote happens only once.
-    applied_changes: bool,
+    _folder: tempfile::TempDir,
 }
 
 #[cfg(desktop)]
 impl Drop for Active {
     fn drop(&mut self) {
         self.abort.abort();
-        let _ = std::fs::remove_file(&self.temp_path);
+    }
+}
+
+/// Removes the folders that a crash left behind, all from before `start`.
+#[cfg(desktop)]
+fn remove_left_folders(temp_dir: &Path, start: SystemTime) {
+    let Ok(entries) = std::fs::read_dir(temp_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let is_ours = entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(EDIT_FOLDER_PREFIX);
+        let is_older = || {
+            let changed = entry.metadata().and_then(|meta| meta.modified());
+            changed.is_ok_and(|changed| changed < start)
+        };
+        if is_ours && is_older() {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
     }
 }
 
@@ -70,13 +84,18 @@ pub(super) fn install(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
+    temp_dir: &std::path::Path,
 ) {
     let ui = app.global::<ExternalEditor>();
-    ui.set_available(cfg!(desktop));
+    ui.set_available(is_available());
     answer_keys(&ui, &app.as_weak());
 
     #[cfg(desktop)]
     {
+        let left = temp_dir.to_path_buf();
+        let start = SystemTime::now();
+        runtime.spawn_blocking(move || remove_left_folders(&left, start));
+
         let pending = Rc::new(RefCell::new(None::<String>));
         let debounce = Rc::new(Timer::default());
 
@@ -114,11 +133,8 @@ pub(super) fn install(
         let persist_for_edit = Rc::clone(&persist);
         ui.on_set_command(move |command| {
             let raw: String = command.into();
-            if let Some(app) = weak_for_edit.upgrade()
-                && app.global::<ExternalEditor>().get_command().as_str() != raw
-            {
-                app.global::<ExternalEditor>()
-                    .set_command(raw.clone().into());
+            if let Some(app) = weak_for_edit.upgrade() {
+                apply(&app, &raw);
             }
             *pending_for_edit.borrow_mut() = Some(raw);
             let persist = Rc::clone(&persist_for_edit);
@@ -137,23 +153,50 @@ pub(super) fn install(
 
     #[cfg(mobile)]
     {
-        let _ = (state, runtime);
+        let _ = (state, runtime, temp_dir);
         ui.on_set_command(|_| {});
         ui.on_flush(|| {});
     }
 }
 
+fn is_available() -> bool {
+    can_start_programs(crate::exchange_setup::in_flatpak())
+}
+
+/// Whether the app can start the person's own programs, which the Flatpak's
+/// sandbox has none of.
+fn can_start_programs(in_flatpak: bool) -> bool {
+    cfg!(desktop) && !in_flatpak
+}
+
+fn is_ready(app: &AppWindow) -> bool {
+    let command = app.global::<ExternalEditor>().get_command();
+    is_available() && !command.trim().is_empty()
+}
+
+/// The menu item and the key show in every composer once a command is set.
+fn offer(app: &AppWindow) {
+    let is_ready = is_ready(app);
+    app.global::<ExternalEditor>().set_ready(is_ready);
+    with_composers(|composers| {
+        for session in composers.sessions.borrow().iter() {
+            if let Some(host) = session.host() {
+                host.global::<ExternalEditor>().set_ready(is_ready);
+            }
+        }
+    });
+}
+
 /// Applies the saved external editor command to the main window's Settings.
 pub(crate) fn apply(app: &AppWindow, command: &str) {
-    let ui = app.global::<ExternalEditor>();
-    ui.set_available(cfg!(desktop));
-    ui.set_command(command.into());
+    app.global::<ExternalEditor>().set_command(command.into());
+    offer(app);
 }
 
 /// Answers whether a key pressed in a composer window invokes the external
 /// editor.
 pub(crate) fn answer_keys(ui: &ExternalEditor<'_>, app: &slint::Weak<AppWindow>) {
-    ui.set_available(cfg!(desktop));
+    ui.set_ready(app.upgrade().is_some_and(|app| is_ready(&app)));
     #[cfg(desktop)]
     {
         let app = app.clone();
@@ -180,15 +223,15 @@ pub(crate) fn answer_keys(ui: &ExternalEditor<'_>, app: &slint::Weak<AppWindow>)
 }
 
 /// Splits a command template into program and arguments without invoking a
-/// shell. Supports single quotes, double quotes, and backslash escapes, and
-/// substitutes `%f` with `file` (or appends `file` as the final argument when
-/// no token contains `%f`).
+/// shell. Supports double quotes, and outside Windows, where paths have them,
+/// single quotes and backslash escapes. Puts `file` where `%f` stands, or at
+/// the end without one.
 #[cfg(any(desktop, test))]
 pub(crate) fn parse_command(
     template: &str,
     file: &Path,
 ) -> Result<(OsString, Vec<OsString>), &'static str> {
-    let tokens = split_command_tokens(template)?;
+    let tokens = split_command_tokens(template, cfg!(windows))?;
     let Some((program, rest)) = tokens.split_first() else {
         return Err("empty");
     };
@@ -227,7 +270,7 @@ pub(crate) fn parse_command(
 }
 
 #[cfg(any(desktop, test))]
-fn split_command_tokens(input: &str) -> Result<Vec<String>, &'static str> {
+fn split_command_tokens(input: &str, windows: bool) -> Result<Vec<String>, &'static str> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut in_token = false;
@@ -261,10 +304,10 @@ fn split_command_tokens(input: &str) -> Result<Vec<String>, &'static str> {
                         tokens.push(std::mem::take(&mut current));
                         in_token = false;
                     }
-                } else if ch == '\'' || ch == '"' {
+                } else if ch == '"' || (ch == '\'' && !windows) {
                     quote = Some(ch);
                     in_token = true;
-                } else if !cfg!(windows) && ch == '\\' {
+                } else if !windows && ch == '\\' {
                     in_token = true;
                     if let Some(next) = chars.next() {
                         current.push(next);
@@ -287,6 +330,76 @@ fn split_command_tokens(input: &str) -> Result<Vec<String>, &'static str> {
         tokens.push(current);
     }
     Ok(tokens)
+}
+
+/// The command script that `program` names, as `code` does `code.cmd`, unless
+/// there is a program of that name. Windows itself looks for `.exe` only.
+#[cfg(any(windows, test))]
+fn command_script(program: &Path, folders: &[PathBuf]) -> Option<PathBuf> {
+    if program.extension().is_some() {
+        return None;
+    }
+    // A program with a path stays at that place.
+    let has_folder = program.components().nth(1).is_some();
+    let own = [PathBuf::new()];
+    let folders = if has_folder { &own[..] } else { folders };
+    for folder in folders {
+        let named = |extension| folder.join(program).with_extension(extension);
+        if named("exe").is_file() {
+            return None;
+        }
+        if let Some(script) = ["cmd", "bat"].map(named).into_iter().find(|s| s.is_file()) {
+            return Some(script);
+        }
+    }
+    None
+}
+
+/// Where other programs find `file`, which Windows keeps in the private
+/// folder of the Microsoft Store package `family`.
+#[cfg(any(windows, test))]
+fn outside_package(file: &Path, local_app_data: &Path, family: &str) -> Option<PathBuf> {
+    let rest = file.strip_prefix(local_app_data).ok()?;
+    Some(
+        local_app_data
+            .join("Packages")
+            .join(family)
+            .join("LocalCache")
+            .join("Local")
+            .join(rest),
+    )
+}
+
+/// The path of `file` as the editor gets it.
+#[cfg(desktop)]
+fn path_for_editor(file: &Path) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(family) = crate::platform::windows_install::package_family_name()
+        && let Some(local) = std::env::var_os("LOCALAPPDATA")
+        && let Some(path) = outside_package(file, Path::new(&local), &family)
+        && path.is_file()
+    {
+        return path;
+    }
+    file.to_path_buf()
+}
+
+#[cfg(desktop)]
+fn editor_command(program: &std::ffi::OsStr) -> tokio::process::Command {
+    #[cfg(windows)]
+    {
+        let folders: Vec<PathBuf> = std::env::var_os("PATH")
+            .map(|path| std::env::split_paths(&path).collect())
+            .unwrap_or_default();
+        if let Some(script) = command_script(Path::new(program), &folders) {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let mut command = tokio::process::Command::new(script);
+            // Or the script's empty console stays open beside the editor.
+            command.creation_flags(CREATE_NO_WINDOW);
+            return command;
+        }
+    }
+    tokio::process::Command::new(program)
 }
 
 /// Formats composer text for the temporary file with a POSIX trailing newline
@@ -324,10 +437,144 @@ fn compose_initial_text(body_plain: &str, quote_plain: Option<&str>) -> String {
     }
 }
 
+/// What the editor left in the message's file.
+#[cfg(any(desktop, test))]
+#[derive(Debug, PartialEq, Eq)]
+enum Saved {
+    Text(String),
+    Unreadable,
+    Gone,
+}
+
+#[cfg(any(desktop, test))]
+fn read_saved(file: &Path) -> Saved {
+    match std::fs::read(file) {
+        Ok(bytes) => decode(&bytes).map_or(Saved::Unreadable, |text| {
+            Saved::Text(from_editor_file(&text))
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Saved::Gone,
+        Err(_) => Saved::Unreadable,
+    }
+}
+
+/// The text in `bytes`, as UTF-8 or as UTF-16 that starts with its byte order
+/// mark. UTF-16 without the mark can pass for UTF-8 full of NULs.
+#[cfg(any(desktop, test))]
+fn decode(bytes: &[u8]) -> Option<String> {
+    let utf16 = |bytes: &[u8], to_unit: fn([u8; 2]) -> u16| {
+        let (units, rest) = bytes.as_chunks::<2>();
+        if !rest.is_empty() {
+            return None;
+        }
+        char::decode_utf16(units.iter().map(|pair| to_unit(*pair)))
+            .collect::<Result<String, _>>()
+            .ok()
+    };
+    if let Some(rest) = bytes.strip_prefix(b"\xff\xfe") {
+        return utf16(rest, u16::from_le_bytes);
+    }
+    if let Some(rest) = bytes.strip_prefix(b"\xfe\xff") {
+        return utf16(rest, u16::from_be_bytes);
+    }
+    let text = std::str::from_utf8(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)).ok()?;
+    (!text.contains('\0')).then(|| text.to_owned())
+}
+
 #[cfg(desktop)]
-fn file_stamp(path: &Path) -> Option<(Option<SystemTime>, u64)> {
+async fn read_saved_soon(file: &Path) -> Saved {
+    let file = file.to_path_buf();
+    tokio::task::spawn_blocking(move || read_saved(&file))
+        .await
+        .unwrap_or(Saved::Unreadable)
+}
+
+#[cfg(desktop)]
+type FileStamp = Option<(Option<SystemTime>, u64)>;
+
+#[cfg(desktop)]
+fn file_stamp(path: &Path) -> FileStamp {
     let meta = std::fs::metadata(path).ok()?;
     Some((meta.modified().ok(), meta.len()))
+}
+
+/// Runs `then` on the message that edit `edit_id` belongs to, if it's still
+/// open.
+#[cfg(desktop)]
+fn tell(edit_id: u64, then: impl FnOnce(&Rc<ComposeSession>) + Send + 'static) {
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(session) = session_for_edit(edit_id) {
+            then(&session);
+        }
+    });
+}
+
+/// Takes each save over into the message, until the editor closes after one
+/// or the person says they're done. Many commands only hand the file to an
+/// editor that runs already and end at once, others take a while for that.
+/// So a command that ended with nothing saved doesn't mean the editor closed.
+#[cfg(desktop)]
+async fn watch(
+    mut editor: tokio::process::Child,
+    file: PathBuf,
+    edit_id: u64,
+    mut stamp: FileStamp,
+    mut known: String,
+) {
+    let mut runs = true;
+    let mut has_saved = false;
+    // An editor may be caught between emptying the file and writing it, so
+    // an empty or unreadable one counts once it is the same a moment later.
+    let mut doubtful = false;
+    loop {
+        let ended = tokio::select! {
+            ended = editor.wait(), if runs => Some(ended.is_ok_and(|status| status.success())),
+            () = tokio::time::sleep(POLL_INTERVAL) => None,
+        };
+        let now = file_stamp(&file);
+        if let Some(succeeded) = ended {
+            runs = false;
+            let text = match read_saved_soon(&file).await {
+                Saved::Unreadable => {
+                    (stamp, doubtful) = (now, false);
+                    tell(edit_id, |session| session.show_unreadable_save(true));
+                    continue;
+                }
+                Saved::Gone => None,
+                Saved::Text(text) => (text != known).then_some(text),
+            };
+            if succeeded && !has_saved && text.is_none() {
+                continue;
+            }
+            let succeeded = succeeded || has_saved;
+            tell(edit_id, move |session| {
+                session.external_editor_closed(text, succeeded);
+            });
+            return;
+        }
+        if now == stamp && !doubtful {
+            continue;
+        }
+        let is_same = now == stamp;
+        stamp = now;
+        match read_saved_soon(&file).await {
+            Saved::Text(text) if text == known => {
+                doubtful = false;
+                tell(edit_id, |session| session.show_unreadable_save(false));
+            }
+            Saved::Text(text) if !text.is_empty() || (doubtful && is_same) => {
+                doubtful = false;
+                has_saved = true;
+                known.clone_from(&text);
+                tell(edit_id, move |session| session.take_external_save(text));
+            }
+            Saved::Unreadable if doubtful && is_same => {
+                doubtful = false;
+                tell(edit_id, |session| session.show_unreadable_save(true));
+            }
+            Saved::Gone => doubtful = false,
+            Saved::Text(_) | Saved::Unreadable => doubtful = true,
+        }
+    }
 }
 
 #[cfg(desktop)]
@@ -374,116 +621,69 @@ impl ComposeSession {
             return;
         }
 
-        let command_template: String = composers
+        let command: String = composers
             .app
             .upgrade()
             .map(|app| app.global::<ExternalEditor>().get_command().into())
             .unwrap_or_default();
-        if command_template.trim().is_empty() {
-            host.ui().set_notice(
-                UiMessage::plain(
-                    "Set an external editor command in Settings → General → Composing.",
-                ),
-                false,
-            );
+        if !is_available() || command.trim().is_empty() {
             return;
         }
-
-        if let Err(error) = std::fs::create_dir_all(&composers.temp_dir) {
-            host.ui().set_notice(
-                UiMessage::detail(
-                    "Could not create a temporary file for the external editor: {}",
-                    error,
-                ),
-                true,
-            );
-            return;
-        }
-        let temp_file = match tempfile::Builder::new()
-            .prefix("flectar-mail-")
-            .suffix(".eml")
-            .tempfile_in(&composers.temp_dir)
-        {
-            Ok(file) => file,
-            Err(error) => {
-                host.ui().set_notice(
-                    UiMessage::detail(
-                        "Could not create a temporary file for the external editor: {}",
-                        error,
-                    ),
-                    true,
-                );
-                return;
-            }
-        };
-        let temp_path = match temp_file.into_temp_path().keep() {
-            Ok(path) => path,
-            Err(error) => {
-                host.ui().set_notice(
-                    UiMessage::detail(
-                        "Could not create a temporary file for the external editor: {}",
-                        error,
-                    ),
-                    true,
-                );
-                return;
-            }
-        };
-
-        let (program, args) = match parse_command(&command_template, &temp_path) {
-            Ok(parsed) => parsed,
-            Err("unclosed_quote") => {
-                let _ = std::fs::remove_file(&temp_path);
-                host.ui().set_notice(
-                    UiMessage::plain("The external editor command has an unclosed quote."),
-                    true,
-                );
-                return;
-            }
-            Err(_) => {
-                let _ = std::fs::remove_file(&temp_path);
-                host.ui().set_notice(
-                    UiMessage::plain(
-                        "Set an external editor command in Settings → General → Composing.",
-                    ),
-                    false,
-                );
-                return;
-            }
-        };
 
         let initial_text = {
             let document = self.document.borrow();
-            let body_plain = crate::rich_compose::with_plain_text_quotes(&document.plain_text());
+            // As the message becomes plain text, without what stands for pictures.
+            let body = document.plain_text_in(0..document.text().len());
             let quote = self.quote.borrow();
             compose_initial_text(
-                &body_plain,
+                &crate::rich_compose::with_plain_text_quotes(&body),
                 quote.as_ref().map(|quote| quote.plain.as_str()),
             )
         };
-        if let Err(error) = std::fs::write(&temp_path, to_editor_file(&initial_text)) {
-            let _ = std::fs::remove_file(&temp_path);
+        let made = std::fs::create_dir_all(&composers.temp_dir)
+            .and_then(|()| {
+                tempfile::Builder::new()
+                    .prefix(EDIT_FOLDER_PREFIX)
+                    .tempdir_in(&composers.temp_dir)
+            })
+            .and_then(|folder| {
+                let file = folder.path().join("message.eml");
+                std::fs::write(&file, to_editor_file(&initial_text))?;
+                Ok((folder, file))
+            });
+        let (folder, file) = match made {
+            Ok(made) => made,
+            Err(error) => {
+                host.ui().set_notice(
+                    UiMessage::detail(
+                        "Could not create a temporary file for the external editor: {}",
+                        error,
+                    ),
+                    true,
+                );
+                return;
+            }
+        };
+
+        let Ok((program, args)) = parse_command(&command, &path_for_editor(&file)) else {
             host.ui().set_notice(
-                UiMessage::detail(
-                    "Could not create a temporary file for the external editor: {}",
-                    error,
-                ),
+                UiMessage::plain("The external editor command has an unclosed quote."),
                 true,
             );
             return;
-        }
-
+        };
+        // From before the editor starts, which may save at once.
+        let stamp = file_stamp(&file);
         let _runtime_guard = composers.runtime.enter();
-        let mut child = match tokio::process::Command::new(&program)
+        let editor = match editor_command(&program)
             .args(&args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
         {
-            Ok(child) => child,
+            Ok(editor) => editor,
             Err(error) => {
-                let _ = std::fs::remove_file(&temp_path);
                 host.ui().set_notice(
                     UiMessage::detail("Could not start the external editor: {}", error),
                     true,
@@ -492,225 +692,116 @@ impl ComposeSession {
             }
         };
 
-        let edit_id = NEXT_EDIT_ID.fetch_add(1, Ordering::Relaxed);
+        let id = NEXT_EDIT_ID.fetch_add(1, Ordering::Relaxed);
         host.ui().set_notice(UiMessage::EMPTY, false);
-        host.ui().set_external_editor_detached(false);
+        host.ui().set_external_editor_unreadable(false);
         host.ui().set_external_editor_open(true);
-
-        let watch_path = temp_path.clone();
-        let initial_stamp = file_stamp(&watch_path);
-        let initial_for_active = initial_text.clone();
-        let started = Instant::now();
-        let task = composers.runtime.spawn(async move {
-            let mut last_stamp = initial_stamp;
-            let mut last_text = initial_text;
-            let mut synced_any = false;
-            let exit = loop {
-                tokio::select! {
-                    status = child.wait() => break status,
-                    () = tokio::time::sleep(POLL_INTERVAL) => {
-                        let stamp = file_stamp(&watch_path);
-                        if stamp != last_stamp {
-                            last_stamp = stamp;
-                            if let Ok(raw) = tokio::fs::read_to_string(&watch_path).await {
-                                let text = from_editor_file(&raw);
-                                if text != last_text {
-                                    last_text = text.clone();
-                                    synced_any = true;
-                                    let _ = slint::invoke_from_event_loop(move || {
-                                        if let Some(session) = session_for_edit(edit_id) {
-                                            session.sync_external_editor_text(edit_id, text);
-                                        }
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
-            };
-
-            let final_text = tokio::fs::read_to_string(&watch_path)
-                .await
-                .ok()
-                .map(|raw| from_editor_file(&raw))
-                .filter(|text| *text != last_text);
-            let exit_ok = match exit {
-                Ok(status) => Ok(status.success()),
-                Err(error) => Err(error.to_string()),
-            };
-
-            // Single-instance terminals and GUI editors (e.g. xfce4-terminal,
-            // gnome-terminal, gvim, code without --wait) hand off to an
-            // existing daemon and exit 0 immediately before the editor even
-            // opens the file. Keep the temporary file alive and watch for
-            // saves until the user clicks Done.
-            if matches!(exit_ok, Ok(true))
-                && !synced_any
-                && final_text.is_none()
-                && started.elapsed() < DETACH_THRESHOLD
-            {
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(session) = session_for_edit(edit_id) {
-                        session.mark_external_editor_detached(edit_id);
-                    }
-                });
-                loop {
-                    tokio::time::sleep(POLL_INTERVAL).await;
-                    let stamp = file_stamp(&watch_path);
-                    if stamp != last_stamp {
-                        last_stamp = stamp;
-                        if let Ok(raw) = tokio::fs::read_to_string(&watch_path).await {
-                            let text = from_editor_file(&raw);
-                            if text != last_text {
-                                last_text = text.clone();
-                                let _ = slint::invoke_from_event_loop(move || {
-                                    if let Some(session) = session_for_edit(edit_id) {
-                                        session.sync_external_editor_text(edit_id, text);
-                                    }
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(session) = session_for_edit(edit_id) {
-                    session.finish_external_editor(edit_id, final_text, exit_ok);
-                }
-            });
-        });
-
+        let task =
+            composers
+                .runtime
+                .spawn(watch(editor, file.clone(), id, stamp, initial_text.clone()));
         *self.external_editor.borrow_mut() = Some(Active {
-            id: edit_id,
-            temp_path,
+            id,
+            file,
             abort: task.abort_handle(),
-            last_text: initial_for_active,
-            applied_changes: false,
+            last_text: initial_text,
+            _folder: folder,
         });
     }
 
     #[cfg(mobile)]
     pub(super) fn open_external_editor(self: &Rc<Self>) {}
 
-    /// Finishes a detached external-editor session when the user clicks Done:
-    /// reads the temporary file one last time, syncs any remaining edits,
-    /// deletes the file, and unlocks the composer.
+    /// Whether the text belongs to an external editor for now, whose next save
+    /// replaces all of it.
     #[cfg(desktop)]
-    pub(super) fn finish_detached_external_editor(self: &Rc<Self>) {
-        let Some(active) = self.external_editor.borrow_mut().take() else {
-            return;
-        };
-        let final_text = std::fs::read_to_string(&active.temp_path)
-            .ok()
-            .map(|raw| from_editor_file(&raw))
-            .filter(|text| *text != active.last_text);
-        drop(active);
+    pub(super) fn is_edited_outside(&self) -> bool {
+        self.external_editor.borrow().is_some() && !self.takes_external_save.get()
+    }
 
-        if self.disposed.get() {
+    #[cfg(mobile)]
+    pub(super) fn is_edited_outside(&self) -> bool {
+        false
+    }
+
+    /// Done with the external editor: reads the file once more and gives the
+    /// message free. A file that can't be read stays, as does the editor.
+    #[cfg(desktop)]
+    pub(super) fn finish_external_editor(self: &Rc<Self>) {
+        let text = match self.external_editor.borrow().as_ref() {
+            None => return,
+            Some(active) => match read_saved(&active.file) {
+                Saved::Unreadable => None,
+                Saved::Gone => Some(None),
+                Saved::Text(text) => Some((text != active.last_text).then_some(text)),
+            },
+        };
+        match text {
+            Some(text) => self.external_editor_closed(text, true),
+            None => self.show_unreadable_save(true),
+        }
+    }
+
+    #[cfg(mobile)]
+    pub(super) fn finish_external_editor(self: &Rc<Self>) {}
+
+    /// Gives the message free as it is, and removes the editor's file.
+    #[cfg(desktop)]
+    pub(super) fn leave_external_editor(&self) {
+        let left = self.external_editor.borrow_mut().take();
+        if left.is_none() {
             return;
         }
         if let Some(host) = self.host() {
             let ui = host.ui();
             ui.set_external_editor_open(false);
-            ui.set_external_editor_detached(false);
-        }
-        if let Some(text) = final_text {
-            self.apply_external_editor_text(text);
-        }
-        if let Some(host) = self.host() {
-            let ui = host.ui();
+            ui.set_external_editor_unreadable(false);
             ui.set_external_editor_focus(ui.get_external_editor_focus().wrapping_add(1));
         }
     }
 
     #[cfg(mobile)]
-    pub(super) fn finish_detached_external_editor(self: &Rc<Self>) {}
+    pub(super) fn leave_external_editor(&self) {}
 
-    /// Unlocks the composer and stops watching the external editor.
     #[cfg(desktop)]
-    pub(super) fn cancel_external_editor(&self) {
-        self.external_editor.borrow_mut().take();
+    fn show_unreadable_save(&self, unreadable: bool) {
         if let Some(host) = self.host() {
-            let ui = host.ui();
-            ui.set_external_editor_open(false);
-            ui.set_external_editor_detached(false);
+            host.ui().set_external_editor_unreadable(unreadable);
         }
     }
 
-    #[cfg(mobile)]
-    pub(super) fn cancel_external_editor(&self) {}
-
-    /// Updates the banner when the spawned launcher exited immediately (daemon
-    /// hand-off) so the user knows to click Done after saving.
+    /// A save in the editor, which goes on.
     #[cfg(desktop)]
-    fn mark_external_editor_detached(&self, edit_id: u64) {
-        if self.disposed.get() || !self.has_external_editor(edit_id) {
-            return;
-        }
-        if let Some(host) = self.host() {
-            host.ui().set_external_editor_detached(true);
-        }
-    }
-
-    /// Applies updated text saved by the external editor while it is still
-    /// running.
-    #[cfg(desktop)]
-    fn sync_external_editor_text(self: &Rc<Self>, edit_id: u64, text: String) {
-        if self.disposed.get() || !self.has_external_editor(edit_id) {
-            return;
-        }
+    fn take_external_save(self: &Rc<Self>, text: String) {
+        self.show_unreadable_save(false);
         if let Some(active) = self.external_editor.borrow_mut().as_mut() {
-            active.last_text = text.clone();
-            active.applied_changes = true;
+            active.last_text.clone_from(&text);
         }
+        self.takes_external_save.set(true);
         self.apply_external_editor_text(text);
+        self.takes_external_save.set(false);
     }
 
-    /// Cleans up after the external editor process exits, syncing any final
-    /// edits and unlocking the composer.
+    /// The editor closed, or the person is done with it. `text` is what it
+    /// saved since the last look.
     #[cfg(desktop)]
-    fn finish_external_editor(
-        self: &Rc<Self>,
-        edit_id: u64,
-        final_text: Option<String>,
-        exit_ok: Result<bool, String>,
-    ) {
-        let active = {
-            let mut slot = self.external_editor.borrow_mut();
-            if slot.as_ref().is_none_or(|active| active.id != edit_id) {
-                return;
-            }
-            slot.take()
-        };
-        let had_changes =
-            active.is_some_and(|active| active.applied_changes) || final_text.is_some();
-
+    fn external_editor_closed(self: &Rc<Self>, text: Option<String>, succeeded: bool) {
         if self.disposed.get() {
             return;
         }
-        if let Some(host) = self.host() {
-            let ui = host.ui();
-            ui.set_external_editor_open(false);
-            ui.set_external_editor_detached(false);
-        }
-        if let Some(text) = final_text {
+        let is_changed = text.is_some();
+        self.leave_external_editor();
+        if let Some(text) = text {
             self.apply_external_editor_text(text);
         }
-        if let Some(host) = self.host() {
-            let ui = host.ui();
-            match exit_ok {
-                Err(error) => ui.set_notice(
-                    UiMessage::detail("The external editor stopped unexpectedly: {}", error),
-                    true,
-                ),
-                Ok(false) if !had_changes => ui.set_notice(
-                    UiMessage::plain("The external editor exited with an error."),
-                    true,
-                ),
-                _ => {}
-            }
-            ui.set_external_editor_focus(ui.get_external_editor_focus().wrapping_add(1));
+        if !succeeded
+            && !is_changed
+            && let Some(host) = self.host()
+        {
+            host.ui().set_notice(
+                UiMessage::plain("The external editor exited with an error."),
+                true,
+            );
         }
     }
 
@@ -788,7 +879,113 @@ mod tests {
         let file = Path::new("/tmp/draft.eml");
         assert_eq!(parse_command("   ", file), Err("empty"));
         assert_eq!(parse_command("vim \"unclosed", file), Err("unclosed_quote"));
-        assert_eq!(parse_command("vim 'unclosed", file), Err("unclosed_quote"));
+        assert_eq!(
+            split_command_tokens("vim 'unclosed", false),
+            Err("unclosed_quote")
+        );
+    }
+
+    #[test]
+    fn the_flatpak_and_phones_have_no_external_editor() {
+        assert!(!can_start_programs(true));
+        assert_eq!(can_start_programs(false), cfg!(desktop));
+    }
+
+    #[test]
+    fn a_single_quote_belongs_to_a_path_on_windows() {
+        assert_eq!(
+            split_command_tokens(r"C:\Users\O'Neil\editor.exe --wait", true).unwrap(),
+            [r"C:\Users\O'Neil\editor.exe", "--wait"]
+        );
+    }
+
+    #[test]
+    fn a_name_without_a_program_finds_its_command_script() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = ["first", "second"].map(|name| dir.path().join(name));
+        for folder in &folders {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let script = folders[1].join("code.cmd");
+        std::fs::write(&script, "").unwrap();
+        let find = |program: &Path| command_script(program, &folders);
+        assert_eq!(find(Path::new("code")).as_ref(), Some(&script));
+        assert_eq!(find(&folders[1].join("code")).as_ref(), Some(&script));
+        assert_eq!(find(&folders[0].join("code")), None);
+        assert_eq!(find(Path::new("code.cmd")), None);
+        // A program comes first.
+        std::fs::write(folders[0].join("code.exe"), "").unwrap();
+        assert_eq!(find(Path::new("code")), None);
+    }
+
+    #[test]
+    fn a_store_package_names_the_folder_that_others_see() {
+        let local = Path::new("Local");
+        assert_eq!(
+            outside_package(&local.join("Flectar").join("message.eml"), local, "Mail_1"),
+            Some(
+                [
+                    "Local",
+                    "Packages",
+                    "Mail_1",
+                    "LocalCache",
+                    "Local",
+                    "Flectar",
+                    "message.eml"
+                ]
+                .iter()
+                .collect()
+            )
+        );
+        assert_eq!(outside_package(Path::new("other"), local, "Mail_1"), None);
+    }
+
+    #[test]
+    fn saves_are_read_as_utf_8_or_as_utf_16_with_its_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("message.eml");
+        assert_eq!(read_saved(&file), Saved::Gone);
+        let text = "Grüße 🙂";
+        let utf16 = |mark: &[u8], bytes: fn(u16) -> [u8; 2]| {
+            let mut all = mark.to_vec();
+            all.extend(text.encode_utf16().flat_map(bytes));
+            all
+        };
+        for bytes in [
+            text.as_bytes().to_vec(),
+            [b"\xef\xbb\xbf", text.as_bytes()].concat(),
+            utf16(b"\xff\xfe", u16::to_le_bytes),
+            utf16(b"\xfe\xff", u16::to_be_bytes),
+        ] {
+            std::fs::write(&file, bytes).unwrap();
+            assert_eq!(read_saved(&file), Saved::Text(text.into()));
+        }
+        for bytes in [
+            &b"Gr\xfc\xdfe"[..],
+            b"G\0r\0",
+            b"\xff\xfeG",
+            b"\xff\xfe\x00\xd8",
+        ] {
+            std::fs::write(&file, bytes).unwrap();
+            assert_eq!(read_saved(&file), Saved::Unreadable);
+        }
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn only_folders_of_an_edit_go_at_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let left = dir.path().join(format!("{EDIT_FOLDER_PREFIX}1"));
+        std::fs::create_dir(&left).unwrap();
+        std::fs::write(left.join(".message.eml.swp"), "text").unwrap();
+        let other = dir.path().join("email-1.html");
+        std::fs::write(&other, "<p></p>").unwrap();
+        // The cleanup may come late, when a message is in an editor already.
+        remove_left_folders(dir.path(), SystemTime::UNIX_EPOCH);
+        assert!(left.join(".message.eml.swp").exists());
+        remove_left_folders(dir.path(), SystemTime::now() + Duration::from_secs(60));
+        assert!(!left.exists());
+        assert!(other.exists());
     }
 
     #[test]
@@ -822,6 +1019,28 @@ mod tests {
         assert_eq!(compose_initial_text("Plain body", None), "Plain body");
     }
 
+    #[cfg(all(desktop, unix))]
+    fn file_of(session: &ComposeSession) -> PathBuf {
+        session
+            .external_editor
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .file
+            .clone()
+    }
+
+    /// Lets the watcher look at the file a few times.
+    #[cfg(all(desktop, unix))]
+    fn pump_for(
+        setup: &super::super::tests::Setup,
+        events: &std::sync::mpsc::Receiver<super::super::tests::Event>,
+        time: Duration,
+    ) {
+        let until = Instant::now() + time;
+        pump_until(&setup._runtime, events, || Instant::now() > until);
+    }
+
     #[cfg(desktop)]
     fn pump_until(
         runtime: &tokio::runtime::Runtime,
@@ -845,19 +1064,12 @@ mod tests {
 
     #[cfg(desktop)]
     #[test]
-    fn empty_unclosed_and_missing_commands_report_notices_without_locking() {
+    fn commands_that_cannot_start_say_so_without_locking() {
         let (setup, _events) = super::super::tests::setup_that_waits();
         setup.app.invoke_open_compose("alice@example.test".into());
         let session = setup.composers.in_app().unwrap();
         let host = session.host().unwrap();
         let ui = host.ui();
-
-        ui.invoke_open_external_editor();
-        assert!(!ui.get_external_editor_open());
-        assert_eq!(
-            ui.get_message().key.as_str(),
-            "Set an external editor command in Settings → General → Composing."
-        );
 
         apply(&setup.app, "vim \"unclosed");
         ui.invoke_open_external_editor();
@@ -911,18 +1123,12 @@ mod tests {
 
         ui.invoke_open_external_editor();
         assert!(ui.get_external_editor_open());
-        let temp_path = session
-            .external_editor
-            .borrow()
-            .as_ref()
-            .unwrap()
-            .temp_path
-            .clone();
+        let file = file_of(&session);
 
         pump_until(&setup._runtime, &events, || !ui.get_external_editor_open());
 
         assert!(
-            !temp_path.exists(),
+            !file.parent().unwrap().exists(),
             "temporary file should be deleted on exit"
         );
         let seen = std::fs::read_to_string(&capture).unwrap();
@@ -966,24 +1172,16 @@ mod tests {
         ui.invoke_open_external_editor();
         assert!(ui.get_external_editor_open());
 
-        // Fast clean exit enters detached mode and keeps the temp file alive.
-        pump_until(&setup._runtime, &events, || {
-            ui.get_external_editor_detached()
-        });
-        let temp_path = session
-            .external_editor
-            .borrow()
-            .as_ref()
-            .unwrap()
-            .temp_path
-            .clone();
-        assert!(temp_path.exists());
+        // The command ended well with nothing saved, so the editor may be open.
+        pump_for(&setup, &events, Duration::from_secs(1));
+        assert!(ui.get_external_editor_open());
+        let file = file_of(&session);
+        assert!(file.exists());
 
         // Finishing without edits leaves formatting and quote intact and cleans up.
         ui.invoke_finish_external_editor();
         assert!(!ui.get_external_editor_open());
-        assert!(!ui.get_external_editor_detached());
-        assert!(!temp_path.exists());
+        assert!(!file.parent().unwrap().exists());
         assert!(!ui.get_plain_text());
         assert_eq!(ui.get_quote().as_str(), "reply");
         assert_eq!(ui.get_body().as_str(), "Hello");
@@ -991,7 +1189,7 @@ mod tests {
 
     #[cfg(all(desktop, unix))]
     #[test]
-    fn detached_daemon_editor_keeps_temp_file_and_syncs_edits_on_done() {
+    fn a_command_that_hands_the_file_over_slowly_keeps_it_until_done() {
         let (setup, events) = super::super::tests::setup_that_waits();
         setup.app.invoke_open_compose("alice@example.test".into());
         let session = setup.composers.in_app().unwrap();
@@ -1001,34 +1199,32 @@ mod tests {
         let quote = ComposeQuote::reply("On Tue, Alice wrote:", "Original line", None);
         session.set_quote(&ui, Some(quote));
 
-        // Simulate a daemonized terminal launcher like `xfce4-terminal -e "vim %f"`
-        // that exits 0 immediately while the editor opens the file afterward.
-        apply(&setup.app, "true %f");
+        // As a launcher does that hands the file to an editor that runs already.
+        apply(&setup.app, "sh -c 'sleep 1.5' %f");
         ui.invoke_open_external_editor();
-        pump_until(&setup._runtime, &events, || {
-            ui.get_external_editor_detached()
-        });
+        pump_for(&setup, &events, Duration::from_millis(2500));
+        assert!(ui.get_external_editor_open());
 
-        let temp_path = session
-            .external_editor
-            .borrow()
-            .as_ref()
-            .unwrap()
-            .temp_path
-            .clone();
+        let file = file_of(&session);
         assert_eq!(
-            std::fs::read_to_string(&temp_path).unwrap(),
+            std::fs::read_to_string(&file).unwrap(),
             "\n\nOn Tue, Alice wrote:\n> Original line\n"
         );
 
-        // Simulate Vim writing edits after the launcher exited.
-        std::fs::write(&temp_path, "Looks good!\n\n> Original line\n").unwrap();
-        ui.invoke_finish_external_editor();
-
-        assert!(!ui.get_external_editor_open());
-        assert!(!temp_path.exists());
+        // A save shows at once, and the editor goes on.
+        std::fs::write(&file, "Looks good!\n\n> Original line\n").unwrap();
+        pump_until(&setup._runtime, &events, || {
+            ui.get_body() == "Looks good!\n\n> Original line"
+        });
+        assert!(ui.get_external_editor_open());
         assert!(ui.get_plain_text());
-        assert_eq!(ui.get_body().as_str(), "Looks good!\n\n> Original line");
+
+        // Done takes what was saved a moment before.
+        std::fs::write(&file, "Looks great!\n").unwrap();
+        ui.invoke_finish_external_editor();
+        assert!(!ui.get_external_editor_open());
+        assert!(!file.parent().unwrap().exists());
+        assert_eq!(ui.get_body().as_str(), "Looks great!");
     }
 
     #[cfg(all(desktop, unix))]
@@ -1053,33 +1249,82 @@ mod tests {
 
     #[cfg(all(desktop, unix))]
     #[test]
-    fn cancel_unlocks_composer_and_deletes_temp_file() {
-        let (setup, _events) = super::super::tests::setup_that_waits();
+    fn a_save_that_cannot_be_read_keeps_the_file_and_the_lock() {
+        let (setup, events) = super::super::tests::setup_that_waits();
         setup.app.invoke_open_compose("alice@example.test".into());
         let session = setup.composers.in_app().unwrap();
         let host = session.host().unwrap();
         let ui = host.ui();
 
-        apply(&setup.app, "sleep 2");
+        // An editor that runs until the edit is over.
+        apply(
+            &setup.app,
+            r#"sh -c 'while [ -e "$0" ]; do sleep 0.1; done' %f"#,
+        );
         ui.invoke_open_external_editor();
-        assert!(ui.get_external_editor_open());
-        let temp_path = session
-            .external_editor
-            .borrow()
-            .as_ref()
-            .unwrap()
-            .temp_path
-            .clone();
-        assert!(temp_path.exists());
+        let file = file_of(&session);
+        std::fs::write(&file, "First\n").unwrap();
+        pump_until(&setup._runtime, &events, || ui.get_body() == "First");
 
-        ui.invoke_cancel_external_editor();
+        std::fs::write(&file, b"Gr\xfc\xdfe\n").unwrap();
+        pump_until(&setup._runtime, &events, || {
+            ui.get_external_editor_unreadable()
+        });
+        ui.invoke_finish_external_editor();
+        assert!(ui.get_external_editor_open());
+        assert!(file.exists());
+        assert_eq!(ui.get_body().as_str(), "First");
+
+        std::fs::write(&file, "Grüße\n").unwrap();
+        pump_until(&setup._runtime, &events, || {
+            !ui.get_external_editor_unreadable()
+        });
+        assert_eq!(ui.get_body().as_str(), "Grüße");
+
+        // Discarding leaves what came over before.
+        std::fs::write(&file, b"\xff").unwrap();
+        ui.invoke_finish_external_editor();
+        assert!(ui.get_external_editor_unreadable());
+        ui.invoke_leave_external_editor();
         assert!(!ui.get_external_editor_open());
-        assert!(!temp_path.exists());
+        assert!(!ui.get_external_editor_unreadable());
+        assert!(!file.parent().unwrap().exists());
+        assert_eq!(ui.get_body().as_str(), "Grüße");
     }
 
     #[cfg(all(desktop, unix))]
     #[test]
-    fn ctrl_e_shortcut_opens_external_editor_from_composer() {
+    fn quitting_takes_what_the_editor_saved_last() {
+        let (setup, _events) = super::super::tests::setup_that_waits();
+        setup.app.invoke_open_compose("alice@example.test".into());
+        let session = setup.composers.in_app().unwrap();
+        let host = session.host().unwrap();
+
+        apply(&setup.app, "true %f");
+        host.ui().invoke_open_external_editor();
+        let file = file_of(&session);
+        std::fs::write(&file, "Last words\n").unwrap();
+        super::super::save_open_messages(Duration::ZERO);
+        assert_eq!(host.ui().get_body().as_str(), "Last words");
+        assert!(!file.exists());
+    }
+
+    #[cfg(all(desktop, unix))]
+    #[test]
+    fn a_picture_leaves_nothing_in_the_file() {
+        let (setup, _events) = super::super::tests::setup_that_waits();
+        let writing = super::super::cursor_tests::Writing::on(setup, "See it");
+        writing.drop_pictures(1);
+        assert_eq!(writing.body(), "See it\u{fffc}");
+        apply(&writing._setup.app, "true %f");
+        writing.host.ui().invoke_open_external_editor();
+        let text = std::fs::read_to_string(file_of(&writing.session)).unwrap();
+        assert_eq!(text, "See it\n");
+    }
+
+    #[cfg(all(desktop, unix))]
+    #[test]
+    fn ctrl_e_opens_the_editor_once_settings_have_a_command() {
         let (setup, events) = super::super::tests::setup_that_waits();
         crate::shortcuts::apply(&setup.app, &std::collections::BTreeMap::new());
         super::super::tests::on_screen(&setup.app);
@@ -1088,21 +1333,31 @@ mod tests {
         let host = session.host().unwrap();
         super::super::tests::settle(host.window());
 
+        let press_ctrl_e = || {
+            let window = host.window();
+            let ctrl: slint::SharedString = slint::platform::Key::Control.into();
+            window.dispatch_event(slint::platform::WindowEvent::KeyPressed { text: ctrl.clone() });
+            super::super::tests::press_key(window, "e");
+            window.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: ctrl });
+        };
+        let ui = host.ui();
+
+        // Nothing of it is there before Settings have a command.
+        for command in ["", "  "] {
+            apply(&setup.app, command);
+            assert!(!host.global::<ExternalEditor>().get_ready());
+            press_ctrl_e();
+            ui.invoke_open_external_editor();
+            assert!(!ui.get_external_editor_open());
+            assert_eq!(ui.get_message().key.as_str(), "");
+        }
+
         let script = setup._dir.path().join("ctrl-e-editor.sh");
         std::fs::write(&script, "#!/bin/sh\nprintf 'From Ctrl+E\\n' > \"$1\"\n").unwrap();
         apply(&setup.app, &format!("sh \"{}\" %f", script.display()));
 
-        let window = host.window();
-        let ctrl: slint::SharedString = slint::platform::Key::Control.into();
-        let e_key: slint::SharedString = "e".into();
-        window.dispatch_event(slint::platform::WindowEvent::KeyPressed { text: ctrl.clone() });
-        window.dispatch_event(slint::platform::WindowEvent::KeyPressed {
-            text: e_key.clone(),
-        });
-        window.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: e_key });
-        window.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: ctrl });
-
-        let ui = host.ui();
+        assert!(host.global::<ExternalEditor>().get_ready());
+        press_ctrl_e();
         assert!(ui.get_external_editor_open());
         pump_until(&setup._runtime, &events, || !ui.get_external_editor_open());
         assert_eq!(ui.get_body().as_str(), "From Ctrl+E");
@@ -1123,7 +1378,7 @@ mod tests {
             .block_on(
                 core.file_core()
                     .db
-                    .read(flectar_mail_core::db::repo::settings::get),
+                    .read(|conn| flectar_mail_core::db::repo::settings::get(conn)),
             )
             .unwrap()
             .external_editor;

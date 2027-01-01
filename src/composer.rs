@@ -307,6 +307,9 @@ pub(super) struct ComposeSession {
     /// An external editor process open for this message, while it runs.
     #[cfg(desktop)]
     external_editor: RefCell<Option<external_editor::Active>>,
+    /// A save of the external editor goes into the text right now.
+    #[cfg(desktop)]
+    takes_external_save: Cell<bool>,
     /// Closed, and waiting for the event loop to let its window go.
     disposed: Cell<bool>,
     /// What sending asks, while its question is open.
@@ -517,7 +520,7 @@ pub(super) fn install(
     });
     COMPOSERS.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&composers)));
     answered::install(app, state, runtime);
-    external_editor::install(app, state, runtime);
+    external_editor::install(app, state, runtime, &composers.temp_dir);
     #[cfg(desktop)]
     crate::agents::on_send_review(|draft_id, agent| {
         let posted = slint::invoke_from_event_loop(move || {
@@ -987,6 +990,8 @@ pub(super) fn save_open_messages(limit: std::time::Duration) {
                 continue;
             };
             crate::input_method::finish_word(host.window());
+            // What an external editor saved a moment ago goes along.
+            session.finish_external_editor();
             session.make_waiting_changes();
             session.take_original_until(originals_until);
             // A reply that waited in Send goes out, as every other send does.
@@ -1315,7 +1320,7 @@ fn copy_composer(from: &ComposerUi<'_>, to: &ComposerUi<'_>) {
     to.set_remind_time(from.get_remind_time());
     to.set_offers_archive(from.get_offers_archive());
     to.set_external_editor_open(from.get_external_editor_open());
-    to.set_external_editor_detached(from.get_external_editor_detached());
+    to.set_external_editor_unreadable(from.get_external_editor_unreadable());
 }
 
 /// The sender and signature a message chose, for it moving to another window.
@@ -1545,6 +1550,8 @@ impl Composers {
             plain_as_original: Cell::new(false),
             #[cfg(desktop)]
             external_editor: RefCell::default(),
+            #[cfg(desktop)]
+            takes_external_save: Cell::new(false),
             disposed: Cell::new(false),
             send_question: RefCell::default(),
             sent_without: RefCell::default(),
@@ -3104,7 +3111,7 @@ impl ComposeSession {
         ui.set_remind_time("".into());
         ui.set_offers_archive(false);
         ui.set_external_editor_open(false);
-        ui.set_external_editor_detached(false);
+        ui.set_external_editor_unreadable(false);
         ui.set_notice(UiMessage::EMPTY, false);
         ui.set_review_note("".into());
         apply_rich_compose_state(&ui, &self.document.borrow(), ComposeSelection::default());
@@ -3418,7 +3425,8 @@ impl ComposeSession {
             crate::agents::review_ended(draft_id);
         }
         self.stop_keeping();
-        self.cancel_external_editor();
+        #[cfg(desktop)]
+        self.external_editor.borrow_mut().take();
         self.end_translation();
         self.waiting_changes.borrow_mut().clear();
         *self.foreign_draft.borrow_mut() = None;
@@ -3729,13 +3737,13 @@ impl ComposeSession {
         let weak = self.reference();
         ui.on_finish_external_editor(move || {
             if let Some(session) = weak.upgrade() {
-                session.finish_detached_external_editor();
+                session.finish_external_editor();
             }
         });
         let weak = self.reference();
-        ui.on_cancel_external_editor(move || {
+        ui.on_leave_external_editor(move || {
             if let Some(session) = weak.upgrade() {
-                session.cancel_external_editor();
+                session.leave_external_editor();
             }
         });
         let weak = self.reference();
@@ -4248,8 +4256,15 @@ impl ComposeSession {
         self.edit_outside_field(|document| document.load(text, 0, 0));
     }
 
-    /// Apply an edit to the document and show the result.
+    /// Apply an edit to the document and show the result. While an external
+    /// editor has the text, its next save would replace the edit.
     fn edit(&self, change: impl FnOnce(&mut RichComposeDocument) -> ComposeSelection) {
+        if !self.is_edited_outside() {
+            self.edit_now(change);
+        }
+    }
+
+    fn edit_now(&self, change: impl FnOnce(&mut RichComposeDocument) -> ComposeSelection) {
         let Some(host) = self.host() else {
             return;
         };
@@ -7395,7 +7410,7 @@ mod tests {
             &state,
             runtime.handle(),
             documents,
-            std::env::temp_dir(),
+            dir.path().to_path_buf(),
             true,
         );
 
